@@ -54,15 +54,31 @@ block size, the block's index in the grid and the grid size, each with `.x`,
 
 Pass the PTX text to `cuModuleLoadData`, find the kernel with
 `cuModuleGetFunction`, and start it with `cuLaunchKernel`. Scalars and
-pointers are passed as in C. A struct parameter is passed by value with the
-C layout of its fields, padded to a multiple of eight bytes: a struct of two
-`u32` fields and one `f32` occupies sixteen bytes on the host side.
+pointers are passed as in C. A struct parameter is passed by value: the host
+passes a C struct with the same fields in the same order.
+
+## Sharing memory between threads
+
+The standard library's atomic cells work in a kernel. Include them with the
+`std:` prefix, which names this installation's standard library from any
+project:
+
+```elisa
+include "std:elisacore_runtime_atomics.elisa"
+
+def announce(arrivals: mutable AtomicCell[i64]&) -> void can[Atomics.Rmw]:
+    _ = atomic_fetch_add_acqrel(arrivals, 1)
+```
+
+On a GPU these order against the other threads of the same device, not
+against the host or other devices.
 
 ## Limits
 
-- A kernel must not reach the Elisa runtime. Allocation, panics with
-  messages and console output have no GPU implementation, and the CUDA
-  driver refuses to load PTX that refers to them. Failed overflow and bounds
-  checks stop the kernel with a trap.
+- A kernel must not reach the Elisa runtime. Allocation, `region` blocks,
+  panics with messages and console output have no GPU implementation, so
+  the compiler refuses the kernel and names the functions it called. Failed
+  overflow and bounds checks stop the kernel with a trap; `-foverflow=wrap`
+  removes the overflow checks.
 - Kernels are written against raw pointers. Shared block memory and math
   library calls are not wrapped yet.

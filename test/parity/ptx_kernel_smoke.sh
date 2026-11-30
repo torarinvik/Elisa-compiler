@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # `-emit ptx` must write NVIDIA PTX in which an exported `@callconv(ptx_kernel)`
-# function is a kernel entry point and a fixed-signature intrinsic keeps its name.
+# function is a kernel entry point, a fixed-signature intrinsic keeps its name, a
+# struct parameter is passed by value, and standard library atomics become
+# device-scoped atomic instructions. Code that needs the runtime must be refused.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,8 +24,19 @@ for level in -O0 -O2; do
     grep -q '^\.visible \.entry relax(' "$kernel" || fail "$level did not emit a kernel entry"
     grep -q 'bar\.sync' "$kernel" || fail "$level did not lower the block barrier"
     ! grep -q 'call.*llvm\.nvvm' "$kernel" || fail "$level left an intrinsic as a call"
+    grep -q '\.param \.align 4 \.b8 relax_param_2\[12\]' "$kernel" || fail "$level did not pass the struct by value"
+    grep -Eq 'atom\.acq_rel\.gpu\.(global\.)?add' "$kernel" || fail "$level did not emit a device-scoped atomic add"
     echo "  $level: PTX kernel entry emitted"
 done
+
+# A kernel that needs the runtime is refused at compile time, naming what it called.
+printf '@callconv(ptx_kernel)\ndef scaled_entry(values: mutable f32&, count: u32) -> void:\n    region scratch:\n        doubled: darray[f32] = [values[index] * 2.0 for index in 0..<count]\n        values[0] <- doubled[0]\n\nexport fn scaled(values: mutable f32&, count: u32) -> void = scaled_entry\n' >"$WORK/runtime.elisa"
+if "$STAGE1" -O2 -emit ptx -o "$WORK/runtime.ptx" "$WORK/runtime.elisa" >"$WORK/runtime.log" 2>&1; then
+    fail "a kernel that allocates was accepted"
+fi
+grep -q 'arena_alloc' "$WORK/runtime.log" || fail "the refusal did not name the runtime function"
+[[ ! -e "$WORK/runtime.ptx" ]] || fail "a refused kernel still wrote PTX"
+echo "  runtime use refused"
 
 # The marker is a no-op off the GPU, so kernel sources stay checkable on the host.
 printf '@callconv(ptx_kernel)\ndef twice(value: i32) -> i32:\n    return value + value\n\nexport fn twice_exported(value: i32) -> i32 = twice\n' >"$WORK/host.elisa"
