@@ -283,3 +283,32 @@ The scanner result favors keeping prefetch enabled. For warm edits the
 partition-lowering profile points to a different cost. Cloning the
 `fillMayAdoptSet` call-graph summary alone allocated 103.86 MiB across
 specializations of the measured EDIR body edit.
+
+### Frozen fill-adoption facts
+
+Stage0 `41f6b6bd` lets specialization workers consult the frozen call-graph
+summary when their private declaration map has no entry. Private entries
+take precedence, including explicit false values. An unknown declaration
+retains the conservative result. A heap profile of an EDIR body edit found
+no sampled allocation at the summary clone site (previously 103.86 MiB).
+The instrumented build spent 1.727 s preparing IR and partitions, including
+103 ms emitting one native partition, followed by 67 ms merging objects.
+
+| O0 edit of Stage1 `efef0a72e` | Five warm linked builds (seconds) | Median | Slowest |
+| --- | --- | ---: | ---: |
+| EDIR body | 3.499, 3.409, 3.366, 3.353, 3.435 | 3.409 | 3.499 |
+| Python binding diagnostic | 3.448, 3.364, 3.390, 3.419, 3.371 | 3.390 | 3.448 |
+| Shared EDIR version | 3.583, 3.547, 3.593, 3.600, 3.890 | 3.593 | 3.890 |
+
+Starting from empty caches took 89.075 s across four invocations
+(27.085, 20.860, 18.848 and 22.282 s). The first invocation overlapped
+with the end of an earlier experiment. The cold build and each edited
+compiler reproduced the 35,099 baseline diagnostics. All 15 behavior
+fixtures passed. The restored compiler passed all 20 tests of library
+`abc1692` from a clean export, and the two-layer example ran and type-checked.
+
+A second comparison alternated parent and candidate order across five new
+body edits, using each compiler's own warm cache and checking the emitted
+operand after every link. The parent median was 3.738 s (maximum 4.136 s).
+The candidate median was 3.748 s (maximum 4.063 s). The allocation saving
+did not produce a measurable linked-build speedup in this comparison.
