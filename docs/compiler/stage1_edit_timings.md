@@ -10,6 +10,25 @@ Each compiler build ran under the 30-second process-group deadline.
 | Python writable-buffer diagnostic, function body | 3.872, 3.774, 3.755, 3.658, 3.745 | 3.755 | 3.872 |
 | EDIR program version, shared constant | 4.062, 4.110, 4.015, 4.029, 4.168 | 4.062 | 4.168 |
 
+## Reproduce the measurements
+
+On macOS, run the benchmark from the repository root with a Stage0 executable,
+LLVM and a Python interpreter with development headers. Give each run a new
+output directory. The benchmark exports the committed Stage1 sources at HEAD
+there, so edits in your working tree stay intact.
+
+```sh
+python3 test/bench/stage1_edits/measure.py \
+  --stage0 /absolute/path/to/elisac \
+  --output /tmp/elisa-stage1-edit-measurement
+```
+
+The directory contains the source export, initially empty caches, linked
+compiler, build logs, checked artifacts, and `results.json`. Cold timings
+list each checkpointed invocation. Warm timings include five linked rebuilds
+for each of the three edit types. A deadline or a fixture mismatch stops the
+run. Use the same Python and LLVM toolchain for comparisons.
+
 ## Build configuration
 
 Compile `src/driver/elisac.elisa` with Stage0 at `-emit obj -O0`. Build the
@@ -112,3 +131,21 @@ Workers can check obligations concurrently, so these totals overlap in wall
 time. The trace ends at the deadline and excludes unfinished checks. The EASM
 operand scanner and span composer are candidates for reducing proof cost while
 retaining their contracts and positive and negative proof fixtures.
+
+### Function value usage scan
+
+Stage0 `08ee18dc` skips scalar fields while looking for identifiers used as
+values. Across five runs of `BenchmarkRetainedFuncNameUsageUpdate/full_scan`
+(4,096 declarations), the median fell from 2.081 ms to 1.360 ms. The parent
+and candidate cold builds emitted the same 35,099 diagnostic lines after
+normalizing their different source-export paths.
+
+The checked benchmark above used this Stage0 and Stage1 revision `1c3c6bd2d`.
+The empty-cache build took 82.448 s across four invocations. The three edit
+series each reused those caches and passed all five runtime checks.
+
+| Edit | Five linked build times (seconds) | Median | Slowest |
+| --- | --- | ---: | ---: |
+| EDIR body | 3.368, 3.273, 3.321, 3.555, 3.583 | 3.368 | 3.583 |
+| Python binding diagnostic | 3.463, 3.459, 3.685, 3.463, 3.516 | 3.463 | 3.685 |
+| Shared EDIR version | 3.699, 3.735, 3.779, 3.661, 3.693 | 3.699 | 3.779 |
