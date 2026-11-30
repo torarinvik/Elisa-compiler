@@ -387,3 +387,20 @@ to its analysis step. The outer supervisor killed the process group at its
 10-second deadline (10.024 s including supervision). The invocation exited
 124 before publishing a checkpoint or a linked compiler. The CPU profile
 covers the Go process and excludes external solver CPU time.
+
+With the 10-second supervisor, Stage0 `41f6b6bd` compiled and linked
+Stage1 `efef0a72e` at O0 using its warm 96-partition caches. The five edits
+per series used the distinct markers 50271, 50372, 50473, 50574 and 50675.
+
+| Edit | Median linked seconds | Slowest seconds |
+| --- | ---: | ---: |
+| EDIR body | 3.549 | 3.778 |
+| Python binding diagnostic | 3.483 | 3.562 |
+| Shared EDIR version | 3.717 | 3.818 |
+
+Each linked product passed its behavior fixture. Each baseline restoration
+reproduced the original driver object and EDIR fixture. All 18 builds
+reproduced the cold baseline's 35,099 diagnostic lines. Using the last
+restored product, a clean export of library `cd132a1` passed all 21 tests,
+including the independent trajectory comparison. Its two-layer example ran
+and type-checked. Fresh-cache completion remains open.
