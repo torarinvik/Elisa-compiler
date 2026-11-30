@@ -74,3 +74,21 @@ and the candidate took 89.403 s across four. Each of the first three
 invocations saved an analysis checkpoint. Neither build met the 30 s
 single-invocation goal. The candidate met the 5 s shared-edit target and
 both local-edit medians remained above 2 s.
+
+### On-demand specialization graph rows
+
+Stage0 `4adae921` reads frozen call edges and strongly connected component
+rows on demand. Five different EDIR body edits were applied separately to each
+bootstrap compiler in alternating order, using the same warm O0 configuration.
+
+| Stage0 | Five linked build times (seconds) | Median | Slowest |
+| --- | --- | ---: | ---: |
+| Parent `58da1c12` | 3.668, 3.605, 3.584, 3.817, 3.689 | 3.668 | 3.817 |
+| On-demand rows | 3.603, 3.323, 3.678, 3.512, 3.794 | 3.603 | 3.794 |
+
+Three pairs were faster and two were slower. Every fixture observed the edited
+operand, each pair produced identical diagnostic logs, and the final driver
+objects matched byte for byte. The candidate's empty-cache build took 88.175 s
+across four invocations (23.302, 21.050, 20.205 and 23.618 s). Its linked
+compiler built the library from a clean source export, passed all 13 library
+tests, and ran the two-layer experiment.
