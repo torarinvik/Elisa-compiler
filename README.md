@@ -111,6 +111,7 @@ Run `scripts/install_stage1.sh` to install a snapshot as `elisac-stage1` under `
 - [Language style guide](STYLE_GUIDE.md) covers common syntax and idioms.
 - [Python extensions](docs/interop/python.md) explains native modules and generated type stubs.
 - [WebAssembly](docs/interop/wasm.md) shows how to export a function and call it from JavaScript.
+- [NVIDIA GPUs](docs/interop/nvidia.md) shows how to compile a kernel to PTX.
 - [Documentation index](docs/) links to language notes, compiler internals, and development guides.
 
 ## Find your way around the repository
