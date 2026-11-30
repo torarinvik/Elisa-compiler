@@ -35,12 +35,34 @@ with tempfile.TemporaryDirectory(prefix="elisa-buffer-stubs-") as directory:
     assert "__elisa_buffers.Buffer" in collided
     (root / "collisions.pyi").write_text(collided)
     runpy.run_path(str(root / "collisions.pyi"))
+    # A layer can expose state through a typed, read-only Python property while
+    # its arrays remain writable by native code.
+    records = {"structs": [
+        {"name": "State", "fields": [{"name": "property", "type": "view[f32]", "mutable": True},
+                                     {"name": "weights", "type": "view[f32]", "mutable": True}]},
+        {"name": "Layer", "fields": [{"name": "state", "type": "State"}]},
+    ], "functions": [{"name": "step", "parameters": [{"name": "layer", "type": "Layer"}], "return": "void"}]}
+    (root / "layers.pyi").write_text(render(records))
+    runpy.run_path(str(root / "layers.pyi"))
     scalar = render({"functions": [{"name": "identity", "parameters": [], "return": "i64"}]})
     assert "_elisa_buffers" not in scalar
     pyright = shutil.which("pyright")
     if pyright:
         valid = '''from array import array
 from arrays import read, write, text
+from layers import step
+
+class State:
+    property = array("f", [0.0])
+    weights = array("f", [1.0])
+
+class Layer:
+    @property
+    def state(self) -> State:
+        return State()
+
+step(Layer())
+step({"state": {"property": array("f"), "weights": array("f")}})
 
 class Exporter:
     def __buffer__(self, flags: int, /) -> memoryview:

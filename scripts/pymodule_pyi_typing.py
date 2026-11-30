@@ -1,6 +1,9 @@
 """Versioned typing imports and buffer annotations for Python interfaces."""
 from __future__ import annotations
 
+import re
+import keyword
+
 NUMERIC_ELEMENTS = frozenset({
     "i8", "i16", "i32", "i64", "int", "isize", "u8", "u16", "u32", "u64",
     "usize", "uintptr", "f32", "f64",
@@ -55,3 +58,31 @@ def compatibility_imports(checking_alias: str, optional_alias: str | None = None
         backport,
         "",
     ]
+
+def writable_input_records(structs):
+    """Include enclosing records whose input mapping differs from its output."""
+    records = {record["name"] for record in structs
+               if any(field.get("mutable") for field in record.get("fields", []))}
+    parents = {}
+    for record in structs:
+        for field in record.get("fields", []):
+            for name in re.findall(r"[A-Za-z_][A-Za-z_0-9]*", field.get("type", "")):
+                parents.setdefault(name, set()).add(record["name"])
+    pending = list(records)
+    while pending:
+        new = parents.get(pending.pop(), set()) - records
+        records.update(new)
+        pending.extend(new)
+    return records
+
+
+def typed_dict_class_safe(name: str, fields: list[dict]) -> bool:
+    """Whether a TypedDict can use the readable class-body spelling."""
+    if not name.isidentifier() or keyword.iskeyword(name):
+        return False
+    return all(
+        isinstance(field.get("name"), str)
+        and field["name"].isidentifier()
+        and not keyword.iskeyword(field["name"])
+        for field in fields
+    )

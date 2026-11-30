@@ -52,3 +52,13 @@ rank, contiguity, alignment and write permission remain runtime constraints.
 The stubs use `collections.abc.Buffer` on Python 3.12+, and the official
 `typing_extensions.Buffer` backport under a type-checking-only import for
 older Python targets. Native module imports gain no backport dependency.
+
+A record field declared as `mutable view[f32]` (or another supported numeric
+element type) borrows the caller's writable buffer for the duration of the
+native call. Pass the buffer as a mapping value or an object attribute.
+Updates are visible immediately in the original storage. Field conversion
+checks format, alignment, rank and contiguity before entering native code.
+An object can also expose a nested record through a read-only Python property.
+For example, a layer's `state` property can return an object whose `weights`
+attribute is an `array('f')`. The generated input protocol accepts that object
+and Elisa can update the elements through the writable buffer.

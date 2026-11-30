@@ -8,7 +8,7 @@ import keyword
 import sys
 from pathlib import Path
 
-from pymodule_pyi_typing import buffer_imports, compatibility_imports, numeric_view, uses_buffers
+from pymodule_pyi_typing import buffer_imports, compatibility_imports, numeric_view, uses_buffers, writable_input_records, typed_dict_class_safe
 
 
 PRIMITIVES = {
@@ -76,18 +76,6 @@ def ascii_identifier(name: str) -> bool:
         or "0" <= character <= "9"
         for character in name[1:]
     ) and not keyword.iskeyword(name) and name != "__debug__"
-
-
-def typed_dict_class_safe(name: str, fields: list[dict]) -> bool:
-    """Whether a TypedDict can use the readable class-body spelling."""
-    if not name.isidentifier() or keyword.iskeyword(name):
-        return False
-    return all(
-        isinstance(field.get("name"), str)
-        and field["name"].isidentifier()
-        and not keyword.iskeyword(field["name"])
-        for field in fields
-    )
 
 
 def split_pair(text: str) -> tuple[str, str] | None:
@@ -174,7 +162,10 @@ def python_type(
     struct_name = known_structs.get(type_name)
     if struct_name is None:
         return qualified_type_symbol("Any", type_context)
-    return f"{struct_name} | {struct_name}Input" if input_position else struct_name
+    if input_position:
+        mapping = (type_context or {}).get(f"record-input:{struct_name}", struct_name)
+        return f"{mapping} | {struct_name}Input"
+    return struct_name
 
 
 def stub_parameter_name(name: object, index: int) -> tuple[str, str | None]:
@@ -308,6 +299,14 @@ def validate_manifest(manifest: dict) -> None:
                 )
 
 
+def input_field_annotation(field, aliases, context):
+    annotation = (qualified_type_symbol("Buffer", context) if field.get("mutable") else
+                  python_type(field["type"], aliases, input_position=True, type_context=context))
+    if field.get("optional") or field.get("default") is not None:
+        return f"{qualified_type_symbol('NotRequired', context)}[{annotation}]"
+    return annotation
+
+
 def render(manifest: dict) -> str:
     validate_manifest(manifest)
     structs = manifest.get("structs", [])
@@ -361,9 +360,19 @@ def render(manifest: dict) -> str:
         used_struct_names.add(f"{alias}Input")
 
     reserved_names.update(struct_aliases.values())
-    builtin_alias = unique_private_alias("_elisa_builtins", reserved_names)
+    field_names = {field["name"] for record in structs for field in record.get("fields", [])}
+    builtin_alias = "_elisa_builtins"
+    while builtin_alias in reserved_names or builtin_alias in field_names:
+        builtin_alias += "_"
     typing_alias = unique_private_alias("_elisa_typing", reserved_names | {builtin_alias})
     type_context: dict[str, str] = {}
+    for name in sorted(writable_input_records(structs)):
+        alias = struct_aliases[name]
+        mapping = unique_private_alias(f"_{alias}InputFields", reserved_names | used_struct_names)
+        type_context[f"record-input:{alias}"] = mapping
+        used_struct_names.add(mapping)
+    if any(key.startswith("record-input:") for key in type_context) and "property" in (field_names | reserved_names):
+        type_context["property"] = builtin_alias
     if reserved_names.intersection(BUILTIN_TYPE_NAMES):
         for name in BUILTIN_TYPE_NAMES:
             if name in reserved_names:
@@ -453,6 +462,12 @@ def render(manifest: dict) -> str:
             lines.append(f"{alias} = {qualified_type_symbol('TypedDict', type_context)}({name_text!r}, {{{fields_literal}}})")
         lines.append("")
 
+        mapping = type_context.get(f"record-input:{alias}")
+        if mapping:
+            entries = [f"{field['name']!r}: {input_field_annotation(field, struct_aliases, type_context)!r}" for field in fields]
+            lines.append(f"{mapping} = {qualified_type_symbol('TypedDict', type_context)}({mapping!r}, {{{', '.join(entries)}}})")
+            lines.append("")
+
         lines.append(f"class {alias}Input({qualified_type_symbol('Protocol', type_context)}):")
         required_fields = [
             field
@@ -464,6 +479,8 @@ def render(manifest: dict) -> str:
         for field in fields:
             field_name = field.get("name", "field")
             field_type = python_type(field.get("type", ""), struct_aliases, input_position=True, type_context=type_context)
+            if field.get("mutable"):
+                field_type = qualified_type_symbol("Buffer", type_context)
             if field.get("optional") and field.get("default") is None and " | None" not in field_type:
                 field_type = f"{field_type} | None"
             if field.get("default") is not None or field.get("optional"):
@@ -476,7 +493,10 @@ def render(manifest: dict) -> str:
                     lines.append(f"    # optional attribute {field_name!r}: {field_type}")
                 continue
             if isinstance(field_name, str) and field_name.isidentifier() and not keyword.iskeyword(field_name):
-                lines.append(f"    {field_name}: {field_type}")
+                if mapping:
+                    lines.extend([f"    @{qualified_type_symbol('property', type_context)}", f"    def {field_name}(self) -> {field_type}: ..."])
+                else:
+                    lines.append(f"    {field_name}: {field_type}")
             else:
                 lines.append(f"    # attribute {field_name!r}: {field_type}")
         lines.append("")
