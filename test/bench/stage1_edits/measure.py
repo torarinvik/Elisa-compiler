@@ -1,6 +1,7 @@
 """Measure checked, linked O0 Stage1 rebuilds on a private export of HEAD (macOS)."""
 import argparse
 import hashlib
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+EDIT_VALUES = (102, 203, 104, 205, 106)
 EDITS = {
     "body": ("src/driver/emit_edir/core_ir_artifacts.elisa",
              "CONSTANT_OPCODE, program.left, program.left_position", 2),
@@ -37,6 +39,26 @@ def timed_build(source, out, env, label, *, cold=False):
         if cold and status == 75 and "checkpoint saved" in log.read_text() and len(times) < 32:
             continue
         raise SystemExit(f"Rebuild stopped with exit {status}. See {log}")
+
+
+def diagnostic_lines(log):
+    with log.open("rb") as stream:
+        for line in stream:
+            if b": warning:" in line or b": error:" in line:
+                yield line
+
+
+def verify_diagnostics(out, cold_log):
+    # Compare after all timings so scanning logs cannot affect the measured interval.
+    expected = list(diagnostic_lines(cold_log))
+    for kind in EDITS:
+        labels = [f"{kind}-{cycle}" for cycle in range(1, len(EDIT_VALUES) + 1)] + [f"restore-{kind}"]
+        for label in labels:
+            log = out / f"{label}-1.log"
+            for index, (actual, baseline) in enumerate(zip_longest(diagnostic_lines(log), expected), 1):
+                if actual != baseline:
+                    raise SystemExit(f"Diagnostic {index} differs between {log} and {cold_log}")
+    return len(expected)
 
 
 def emit(source, env, mode, output, fixture):
@@ -71,7 +93,7 @@ def measure_edits(source, out, env, baseline, fixture, kind):
         raise SystemExit(f"Edit fixture no longer matches {relative}")
     times = []
     try:
-        for cycle, value in enumerate((102, 203, 104, 205, 106), 1):
+        for cycle, value in enumerate(EDIT_VALUES, 1):
             marker = f"revision-{value}"
             if kind == "body":
                 replacement = needle.replace("program.left,", f"{value},")
@@ -102,7 +124,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, required=True, help="existing Stage0 executable")
     parser.add_argument("--output", type=Path, required=True, help="new directory for cache, logs and results")
+    parser.add_argument("--partitions", type=int, default=96,
+                        help="number of native object partitions (1 to 128, default 96)")
     args = parser.parse_args()
+    if not 1 <= args.partitions <= 128:
+        parser.error("--partitions must be from 1 to 128")
     stage0 = args.stage0.resolve(strict=True)
     if sys.platform != "darwin" or not stage0.is_file() or not os.access(stage0, os.X_OK):
         parser.error("this benchmark requires macOS and an executable Stage0")
@@ -128,7 +154,7 @@ def main():
                XDG_CACHE_HOME=str(out / "xdg"), ELISACORE_SMT_CACHE_DIR=str(out / "proofs"),
                ELISACORE_SMT_CACHE_DECLINED="1", ELISACORE_RETAINED_SERVER="", ELISA_REBUILD_SUPERVISED="1",
                ELISACORE_TRUSTED_RUNTIME_SOURCE=str(source / "elisacore_std/elisacore_runtime_concurrency.elisa"),
-               ELISACORE_OBJECT_PARTITIONS="96", ELISACORE_PARALLEL_OPT="1", ELISACORE_PARALLEL_IR="1",
+               ELISACORE_OBJECT_PARTITIONS=str(args.partitions), ELISACORE_PARALLEL_OPT="1", ELISACORE_PARALLEL_IR="1",
                GOGC="300", ELISA_EDIR_SOURCE_ROOT=str(out), ELISA_STAGE1_BIN=str(product / "bin/elisac-stage1"),
                PYTHON_BIN=sys.executable)
     cold = timed_build(source, out, env, "cold", cold=True)
@@ -143,7 +169,7 @@ def main():
     baseline_driver = hashlib.sha256((out / "driver.o").read_bytes()).digest()
     report = dict(stage1_revision=revision, stage0=str(stage0),
                   stage0_sha256=hashlib.sha256(stage0.read_bytes()).hexdigest(),
-                  host=platform.platform(), python=sys.version.split()[0], optimization="O0",
+                  host=platform.platform(), python=sys.version.split()[0], optimization="O0", partitions=args.partitions,
                   cold_invocations=cold, cold_total=sum(cold), warm_edits={})
     for kind in EDITS:
         report["warm_edits"][kind] = measure_edits(source, out, env, baseline, fixture, kind)
@@ -157,6 +183,7 @@ def main():
         emit(source, env, "edir", restored, fixture)
         if restored.read_bytes() != baseline:
             raise SystemExit(f"{label}: restored compiler differs from the baseline fixture")
+    report["diagnostic_lines_per_build"] = verify_diagnostics(out, out / f"cold-{len(cold)}.log")
     encoded = json.dumps(report, indent=2)
     (out / "results.json").write_text(encoded + "\n")
     print(encoded)

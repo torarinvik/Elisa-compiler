@@ -23,6 +23,11 @@ python3 test/bench/stage1_edits/measure.py \
   --output /tmp/elisa-stage1-edit-measurement
 ```
 
+Use `--partitions N` to select a native object partition count from 1 to 128.
+The default is 96. The report records the count and the number of warning and
+error lines in the completed cold build. After timing, the benchmark compares
+those lines in order with every edited build and every baseline restoration.
+
 The directory contains the source export, initially empty caches, linked
 compiler, build logs, checked artifacts, and `results.json`. Cold timings
 list each checkpointed invocation. Warm timings include five linked rebuilds
@@ -335,3 +340,35 @@ ordering but cannot certify that a changed declaration or semantic fact leaves
 the generated bitcode unchanged. The profile attributed 3.58 CPU seconds
 to function-body lowering and 0.93 CPU seconds to serializing partition bitcode.
 These CPU samples include parallel workers and do not add up to wall time.
+
+### Partition count on the O0 edit workload
+
+Stage0 `41f6b6bd` linked five distinct warm body edits per layout on the
+10-core M5. Each layout received one priming edit before timing. Subsequent
+edits interleaved layouts and used unique literal values. Every linked
+compiler emitted its expected operand. Every timed build emitted native
+code for one partition.
+
+| Partitions | Median linked seconds | Slowest seconds | Median IR and partition seconds | Median native ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 32 | 3.539 | 3.607 | 1.713 | 336 |
+| 64 | 3.428 | 3.462 | 1.598 | 149 |
+| 96 | 3.559 | 3.634 | 1.628 | 88 |
+
+A separate full run used `--partitions 64` on Stage1 `095672e1a`. The
+empty-cache build took 80.593 s across four invocations (20.643, 21.044,
+17.524 and 21.382 s). The linked compilers from five warm edits of each
+kind gave these results.
+
+| Edit | Median seconds | Slowest seconds |
+| --- | ---: | ---: |
+| EDIR body | 3.351 | 3.489 |
+| Python binding diagnostic | 3.499 | 3.568 |
+| Shared EDIR version | 3.641 | 3.699 |
+
+All edited products passed their behavior fixtures. The completed cold build,
+all edited builds and all baseline restorations emitted identical sequences
+of 35,099 diagnostic lines. The restored compiler passed all 21 tests from
+a clean export of library `cd132a1`. Its two-layer example ran and type-checked.
+The 64-partition advantage was small and workload-specific. The benchmark
+continues to default to 96 for comparison with earlier runs.
