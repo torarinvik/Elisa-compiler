@@ -1,5 +1,6 @@
 """Stable file identities and hashes for Stage1 provenance."""
 import hashlib
+import os
 from pathlib import Path
 
 
@@ -54,20 +55,26 @@ def fingerprint_artifact(path, previous=None, exact=False, description="artifact
 
 
 def file_inventory(root, paths):
-    files = []
+    files = set()
     for path in paths:
-        if path.is_dir():
-            files.extend(candidate for candidate in path.rglob("*") if candidate.is_file())
-        elif path.is_file():
-            files.append(path)
-    # Store each relative name once. The POSIX prefix is the common case;
-    # relative_to retains Path's handling of other path spellings.
-    prefix = root.as_posix().rstrip("/") + "/"
+        if not path.is_dir():
+            if path.is_file():
+                files.add(str(path))
+            continue
+        directories = [path]
+        while directories:
+            with os.scandir(directories.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        directories.append(entry.path)
+                    elif entry.is_file():
+                        files.add(entry.path)
     inventory = []
-    for path in set(files):
-        name = path.as_posix()
+    prefix = str(root).rstrip(os.sep) + os.sep
+    for name in files:
+        path = Path(name)
         relative = name[len(prefix):] if name.startswith(prefix) else path.relative_to(root).as_posix()
-        inventory.append((relative, path))
+        inventory.append((relative.replace(os.sep, "/"), path))
     return sorted(inventory)
 
 
@@ -107,9 +114,9 @@ def stat_inventory_digest(inventory, freshness_extensions=(), *, writes_only=Fal
         write_digest.update(("{" + fields).encode("ascii"))
         # Preserve the former `find ... -newer BIN` freshness rule while collecting it
         # during this inventory pass. `find -type f` does not follow file symlinks.
-        if freshness_extensions and path.suffix in freshness_extensions and not path.is_symlink():
+        if freshness_extensions and path.suffix in freshness_extensions:
             mtime_ns = stat.st_mtime_ns
-            if newest_source_mtime_ns is None or mtime_ns > newest_source_mtime_ns:
+            if (newest_source_mtime_ns is None or mtime_ns > newest_source_mtime_ns) and not path.is_symlink():
                 newest_source_mtime_ns = mtime_ns
                 newest_source_path = relative
     return digest.hexdigest() if digest is not None else None, write_digest.hexdigest(), newest_source_mtime_ns, newest_source_path

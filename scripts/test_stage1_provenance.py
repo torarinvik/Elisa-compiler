@@ -15,6 +15,24 @@ import stage1_provenance
 import stage1_artifact_fingerprint
 
 
+# Record linked files once per source path. Never descend into linked directories
+# or use a linked file in the newest-source check.
+with tempfile.TemporaryDirectory() as directory:
+    root = Path(directory)
+    source = root / "src"
+    source.mkdir()
+    unit = source / "main.elisa"
+    unit.write_text("unit")
+    target = root / "outside.elisa"
+    target.write_text("outside")
+    os.utime(unit, (1, 1))
+    (source / "link.elisa").symlink_to(target)
+    (source / "cycle").symlink_to(source, target_is_directory=True)
+    (source / "missing").symlink_to(root / "missing")
+    inventory = stage1_artifact_fingerprint.file_inventory(root, [source, unit])
+    assert [name for name, _ in inventory] == ["src/link.elisa", "src/main.elisa"]
+    assert stage1_artifact_fingerprint.stat_inventory_digest(inventory, {".elisa"})[-1] == "src/main.elisa"
+
 # Duplicate search directories preserve first-match lookup, including when the
 # inherited environment repeats them. Distinct directory order and repeated
 # libraries remain significant and must not be erased from provenance.
