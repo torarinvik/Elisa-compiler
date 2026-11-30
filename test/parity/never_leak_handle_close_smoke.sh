@@ -41,7 +41,7 @@ fi
 
 cat >"$WORK/drop.elisa" <<'ELISA'
 struct Tally:
-    count: usize
+    count: mutable usize
 
 def bump(tally: mutable Tally&) -> void:
     tally.count <- tally.count + 1
