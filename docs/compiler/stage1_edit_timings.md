@@ -404,3 +404,32 @@ reproduced the cold baseline's 35,099 diagnostic lines. Using the last
 restored product, a clean export of library `cd132a1` passed all 21 tests,
 including the independent trajectory comparison. Its two-layer example ran
 and type-checked. Fresh-cache completion remains open.
+
+### Input preparation for cold scanner proofs
+
+Stage0 `41f6b6bd` compiled the O0 operand-scanner fixture above with an empty
+proof cache. A stdin tee captured the 12 Z3 5.4.1 process streams, including
+speculative checks. Replaying the 955 independent checks serially, with an
+echo barrier after reset, after sending the declarations and assertions, and
+after check-sat, separated preparation from solving. Preparation includes
+pipe transfer, parsing, assertion processing and barrier latency.
+
+| Offline replay | Setup bytes | Reset seconds | Preparation seconds | Check-sat seconds |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 172,168,393 | 0.086 | 9.819 | 5.505 |
+| Repeated subexpression bound with let | 105,288,864 | 0.098 | 6.458 | 5.609 |
+
+The experiment factored one repeated parenthesized term of 64 to 8192 bytes
+per eligible assertion of at least 1024 bytes. It selected the largest
+estimated saving above 128 bytes and skipped assertions with quantifiers,
+existing binders, annotations, strings or comments. Each pair of checks
+returned the same verdict and Z3 resource count. A second replay used all
+commands in the original order, including model and reason queries, on each
+of the 12 streams. Responses matched after excluding timing and allocation
+statistics, retaining resource counts and normalizing warning coordinates.
+
+The replay excludes transformation time and serializes work that overlaps in
+the compiler. This result identifies repeated SMT text as a cold-build cost.
+The production compiler still emits the original queries. Generalizing the
+experiment requires scope-safe construction and end-to-end timing with the
+transformation included.
