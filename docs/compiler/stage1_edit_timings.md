@@ -454,3 +454,21 @@ deadline. The first six seconds of its Go profile included 0.28 CPU seconds
 in system calls under declaration analysis. The profile excludes solver
 processes. The scheduler still budgeted 16.473 s for its first analysis
 step, and the invocation produced neither a checkpoint nor a linked compiler.
+
+### Signed slice-bound sharing experiment
+
+A private Stage0 build also used a let binding for the input to the
+signed 64-bit slice-bound conversion. A solver test with arbitrary integer
+inputs passed, including an input that refers to a free name matching the
+local binder. The original scanner comparison protocol used a fresh proof
+cache on each invocation and ran parent, candidate, candidate, parent.
+The parent took 7.087 and 7.208 s. The candidate took 7.547 and 9.040 s.
+The objects and diagnostic logs were byte-identical. The additional binding
+was dropped after the comparison.
+
+In the earlier faster run with only slice-length sharing enabled,
+`scan_instruction` still accounted for 532 physical checks and 6.523 s
+of aggregate solver exchange time. `next_top_level_separator` accounted for
+77 checks and 1.614 s. These exchange times include solver input preparation
+and can overlap. They point to the checks within those two functions as
+the larger remaining costs on this fixture.
