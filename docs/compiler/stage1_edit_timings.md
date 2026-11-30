@@ -2,7 +2,7 @@
 
 Measurements on 2026-11-30 used Stage1 source revision `785e85ad6`, the Stage0
 bootstrap, and a new process per build. All timings include the linked executable.
-Each compiler build ran under the 30-second process-group deadline.
+These historical measurements used a 30-second process-group deadline. The current benchmark enforces 10 seconds per invocation, including linking, and stops on timeout.
 
 | Edit | Five wall times (seconds) | Median | Slowest |
 | --- | --- | ---: | ---: |
@@ -372,3 +372,18 @@ of 35,099 diagnostic lines. The restored compiler passed all 21 tests from
 a clean export of library `cd132a1`. Its two-layer example ran and type-checked.
 The 64-partition advantage was small and workload-specific. The benchmark
 continues to default to 96 for comparison with earlier runs.
+
+### Ten-second rebuild deadline
+
+The benchmark applies a 10-second process-group deadline to each Stage1 build,
+including the link, and records that limit in successful reports. With warm
+96-partition caches, Stage0 `41f6b6bd` built a new EDIR body edit in 4.013 s.
+The linked compiler emitted the edited operand 9102711.
+
+A separate fresh-cache run used a private Stage0 with an experimental
+checkpoint integer encoder and captured the first six seconds of its CPU
+profile. At 2.425 s into Stage0, the bootstrap scheduler allocated 16.542 s
+to its analysis step. The outer supervisor killed the process group at its
+10-second deadline (10.024 s including supervision). The invocation exited
+124 before publishing a checkpoint or a linked compiler. The CPU profile
+covers the Go process and excludes external solver CPU time.

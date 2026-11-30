@@ -13,6 +13,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+REBUILD_TIMEOUT_SECONDS = 10
 EDIT_VALUES = (102, 203, 104, 205, 106)
 EDITS = {
     "body": ("src/driver/emit_edir/core_ir_artifacts.elisa",
@@ -29,7 +30,7 @@ def timed_build(source, out, env, label, *, cold=False):
         with log.open("w") as stream:
             start = time.monotonic()
             status = subprocess.run(
-                [sys.executable, "scripts/run_with_timeout.py", "30", "--", "bash", HERE / "build.sh"],
+                [sys.executable, "scripts/run_with_timeout.py", str(REBUILD_TIMEOUT_SECONDS), "--", "bash", HERE / "build.sh"],
                 cwd=source, env=env, stdout=stream, stderr=subprocess.STDOUT,
             ).returncode
             times.append(time.monotonic() - start)
@@ -170,7 +171,7 @@ def main():
     report = dict(stage1_revision=revision, stage0=str(stage0),
                   stage0_sha256=hashlib.sha256(stage0.read_bytes()).hexdigest(),
                   host=platform.platform(), python=sys.version.split()[0], optimization="O0", partitions=args.partitions,
-                  cold_invocations=cold, cold_total=sum(cold), warm_edits={})
+                  rebuild_timeout_seconds=REBUILD_TIMEOUT_SECONDS, cold_invocations=cold, cold_total=sum(cold), warm_edits={})
     for kind in EDITS:
         report["warm_edits"][kind] = measure_edits(source, out, env, baseline, fixture, kind)
         # measure_edits restored the source. Relink it before the next series
