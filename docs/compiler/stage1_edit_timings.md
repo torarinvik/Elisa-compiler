@@ -46,3 +46,31 @@ restored 466,507,790 bytes of semantic state in 900 ms and updated one body in
 240 ms. Partitioned IR and object preparation took 1.917 seconds and merging took
 64 ms. Only one native partition was emitted (80 ms). Reducing full-module IR
 preparation and baseline restoration is the next opportunity for warm builds.
+
+## Stage0 specialization change
+
+Stage0 revision `58da1c12` shares immutable aligned-call arguments between
+parallel specialization workers. The comparison used Stage1 revision
+`6eb293ab5`, two Stage0 binaries built with the same Go toolchain and
+`-buildvcs=false`, and separate caches populated from empty directories.
+All edit builds used the warm-cache O0 configuration above. The order of the
+control and candidate alternated for the five EDIR body edits.
+
+| Stage0 and edit | Five linked build times (seconds) | Median | Slowest |
+| --- | --- | ---: | ---: |
+| Control `ffb9ba36`, EDIR body | 3.969, 3.932, 3.919, 4.237, 3.882 | 3.932 | 4.237 |
+| Candidate, same EDIR body edits | 3.639, 3.413, 3.653, 3.452, 3.654 | 3.639 | 3.654 |
+| Candidate, Python writable-buffer diagnostic | 3.342, 3.423, 3.362, 3.407, 3.460 | 3.407 | 3.460 |
+| Candidate, shared EDIR version | 3.737, 3.601, 3.564, 3.619, 3.591 | 3.601 | 3.737 |
+
+Each edit completed in one invocation and passed its runtime check above.
+The matched body edits produced identical diagnostic streams for both compilers.
+A separate candidate body edit spent 903 ms restoring 466,890,079 bytes of
+semantic state and 1.451 s preparing IR and partitions. It emitted one native
+partition in 78 ms and merged objects in 62 ms.
+
+Starting from empty caches, the control took 82.892 s across four invocations
+and the candidate took 89.403 s across four. Each of the first three
+invocations saved an analysis checkpoint. Neither build met the 30 s
+single-invocation goal. The candidate met the 5 s shared-edit target and
+both local-edit medians remained above 2 s.
