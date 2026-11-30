@@ -43,6 +43,9 @@ esac
 if [[ "$(uname -s)" == "Linux" ]]; then export ELISA_HOST_LINUX=1; fi
 case "$(uname -s)" in MINGW*|MSYS*|UCRT*|CYGWIN*) export ELISA_HOST_WINDOWS=1 ;; esac
 if [[ "$(uname -m)" == "x86_64" ]]; then export ELISA_HOST_X86_64=1; fi
+# Position-independent on Linux. This object is linked into Python extension modules as well
+# as executables, and a Linux shared object accepts no other kind of code.
+if [[ "$(uname -s)" == "Linux" ]]; then export ELISA_STAGE1_PIC="${ELISA_STAGE1_PIC:-1}"; fi
 
 [[ -x "$PRODUCT" ]] || {
   echo "missing stage1 product: $PRODUCT (run: $ROOT/scripts/elisac_stage1.sh --seed, which builds the runtime after the product)" >&2
@@ -92,6 +95,7 @@ runtime_input_digest() {
     printf 'fp-mode %s\n' "$RUNTIME_FP_MODE"
     # And the target: an object stamped under other host flags must not count as fresh.
     printf 'host-flags linux=%s windows=%s x86_64=%s\n' "${ELISA_HOST_LINUX:-}" "${ELISA_HOST_WINDOWS:-}" "${ELISA_HOST_X86_64:-}"
+    printf 'position-independent %s\n' "${ELISA_STAGE1_PIC:-}"
   } | LC_ALL=C sort | "${HASH_COMMAND[@]}" | awk '{print $1}'
 }
 runtime_object_digest() {

@@ -74,6 +74,11 @@ if [[ -z "${LLVM_CONFIG:-}" ]]; then
         LLVM_CONFIG="$_ep_llvm_prefix/bin/llvm-config"
     else
         LLVM_CONFIG="$(command -v llvm-config 2>/dev/null || true)"
+        # Debian and Ubuntu keep each LLVM under its own version and put no plain
+        # `llvm-config` on PATH, so take the newest of those installations.
+        if [[ -z "$LLVM_CONFIG" ]]; then
+            LLVM_CONFIG="$(ls -1 /usr/lib/llvm-*/bin/llvm-config 2>/dev/null | sort -V | tail -n 1 || true)"
+        fi
         [[ -n "$LLVM_CONFIG" ]] || LLVM_CONFIG="llvm-config"
     fi
     unset _ep_brew _ep_llvm_prefix
