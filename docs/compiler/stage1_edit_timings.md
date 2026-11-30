@@ -433,3 +433,24 @@ the compiler. This result identifies repeated SMT text as a cold-build cost.
 The production compiler still emits the original queries. Generalizing the
 experiment requires scope-safe construction and end-to-end timing with the
 transformation included.
+
+### Compact string-slice length terms
+
+Stage0 `c9a87318` emits nested SMT-LIB let bindings for the common clamp
+expression used by two string-view slice length paths. The bindings share
+the base length and bound terms in their caller scope. The solver test
+checks equivalence to the expanded expression even when the supplied
+terms use the same names as the local bindings.
+
+The O0 scanner fixture used empty proof caches and no build cache. In
+parent, candidate, candidate, parent order, compile times were 14.365,
+7.801, 7.155 and 12.335 s. All four objects and diagnostic logs matched
+byte for byte. Each run recorded 37 satisfiable and 162 undecided checks.
+Speculative checks varied slightly in count, with 756 to 759 unsatisfiable
+checks per run.
+
+The fresh-cache linked Stage1 attempt still exited 124 at the 10-second
+deadline. The first six seconds of its Go profile included 0.28 CPU seconds
+in system calls under declaration analysis. The profile excludes solver
+processes. The scheduler still budgeted 16.473 s for its first analysis
+step, and the invocation produced neither a checkpoint nor a linked compiler.
