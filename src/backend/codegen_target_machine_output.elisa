@@ -1,6 +1,33 @@
 include "./codegen_llvm_option_policy.elisa"
 
+"""
+The diagnostic handler `Backend::emit_to_file` installs while the code generator runs. Prints errors and warnings as
+LLVM's own handler would, and counts the errors in the 32-bit cell that
+`error_count` points to.
+"""
+def report_code_generator_diagnostic(info: void&, error_count: void&?) -> void can[Abort.Panic, Unsafe.PointerCast, Console]:
+    severity: i32 = LLVMGetDiagInfoSeverity(info)
+    return if severity > 1
+    description: cstr = LLVMGetDiagInfoDescription(info)
+    characters: u8& = description.cast[u8&] can Unsafe.PointerCast
+    label: sview = "error: " if severity == 0 else "warning: "
+    line: mutable darray[u8] = [label[index] for index in 0..<label.len]
+    for index in 0..<strlen(description) |line, characters|:
+        line.push(characters[index])
+    line.push(10)
+    line_start: void& = (&line[0]).cast[void&] can Unsafe.PointerCast
+    can Console:
+        _ = write(2, line_start, line.count)
+    LLVMDisposeMessage(description)
+    if severity == 0 and error_count is cell:
+        counter: mutable u32& = cell.cast[mutable u32&] can Unsafe.PointerCast
+        counter[0] <- counter[0] + 1
+
 extend Backend:
+    private:
+        const LLVM_INTERNAL_LINKAGE: u32 = 8
+        const LLVM_PTX_KERNEL_CALLING_CONVENTION: u32 = 71
+
     public:
         def run_optimization(machine: void&, m: LLVMModuleRef, pipeline: sview) -> bool can[Abort.Panic, Memory.Allocate]:
             pipeline_storage: mutable darray[u8] = []
@@ -129,29 +156,58 @@ extend Backend:
             # Take a NUL-terminated path (cstr), not sview: stage1 meta-compile does not
             # lower the runtime `sview(cstr?,…)` constructor reliably, and the product
             # driver already holds a terminated path buffer for gen2.
-            # LLVM reports a char** allocated with LLVM's allocator. Keep the out-cell
-            # ABI-shaped like the other LLVM C bindings and release the message even
-            # when object emission fails; snapshot-cache misses can emit many shards.
-            error_storage: mutable void&? = null
-            error_slot: mutable u8&& = (&error_storage).cast[mutable u8&&] can Unsafe.PointerCast
-            error_pointer: void& = (&error_storage).cast[void&] can Unsafe.PointerCast
-            emit_status: i32 = LLVMTargetMachineEmitToFile(machine, m, path, 1, error_pointer)
-            if error_storage is error_raw:
-                error_message: cstr = error_slot[0].cast[cstr] can Unsafe.PointerCast
-                LLVMDisposeMessage(error_message)
-            return emit_status == 0
+            emit_to_file(machine, m, path, 1)
 
         # Writes the target's textual assembly. For an NVIDIA target that text is PTX,
         # the form the CUDA driver loads; the target cannot write object files.
         def emit_assembly(machine: void&, m: LLVMModuleRef, path: cstr) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            emit_to_file(machine, m, path, 0)
+
+        """
+        Runs the code generator for `m` into `path`: assembly for file kind 0, an
+        object file for 1. The code generator reports some failures, such as an
+        intrinsic the target cannot lower, only as diagnostics and still returns
+        success, so this counts them and fails if there are any. A failed run
+        leaves no file behind.
+        """
+        def emit_to_file(machine: void&, m: LLVMModuleRef, path: cstr, file_kind: i32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            error_count: mutable u32 = 0
+            error_cell: void& = (&error_count).cast[void&] can Unsafe.PointerCast
+            handler: void& = report_code_generator_diagnostic.cast[void&] can Unsafe.PointerCast
+            LLVMContextSetDiagnosticHandler(LLVMGetModuleContext(m), handler, error_cell)
+            # LLVM reports a char** allocated with LLVM's allocator. Keep the out-cell
+            # ABI-shaped like the other LLVM C bindings and release the message even
+            # when emission fails; snapshot-cache misses can emit many shards.
             error_storage: mutable void&? = null
             error_slot: mutable u8&& = (&error_storage).cast[mutable u8&&] can Unsafe.PointerCast
             error_pointer: void& = (&error_storage).cast[void&] can Unsafe.PointerCast
-            emit_status: i32 = LLVMTargetMachineEmitToFile(machine, m, path, 0, error_pointer)
+            emit_status: i32 = LLVMTargetMachineEmitToFile(machine, m, path, file_kind, error_pointer)
+            LLVMContextSetDiagnosticHandler(LLVMGetModuleContext(m), null, null)
             if error_storage is error_raw:
                 error_message: cstr = error_slot[0].cast[cstr] can Unsafe.PointerCast
                 LLVMDisposeMessage(error_message)
-            return emit_status == 0
+            succeeded: bool = emit_status == 0 and error_count == 0
+            if not succeeded:
+                _ = unlink(path)
+            return succeeded
+
+        """
+        Makes every definition except the kernel entry points local to the module. PTX
+        has no linker, so nothing else can be reached from outside, and the code
+        generator rewrites only local names into ones PTX accepts: a module function's
+        name contains a dot, which PTX does not allow.
+        """
+        def keep_only_kernel_entries_visible(m: LLVMModuleRef) -> void can[Abort.Panic]:
+            function: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function is function_handle |function|:
+                if LLVMIsDeclaration(function_handle) == 0 and LLVMGetFunctionCallConv(function_handle) != LLVM_PTX_KERNEL_CALLING_CONVENTION:
+                    LLVMSetLinkage(function_handle, LLVM_INTERNAL_LINKAGE)
+                function <- LLVMGetNextFunction(function_handle)
+            variable: mutable LLVMValueRef? = LLVMGetFirstGlobal(m)
+            while variable is variable_handle |variable|:
+                if LLVMIsDeclaration(variable_handle) == 0:
+                    LLVMSetLinkage(variable_handle, LLVM_INTERNAL_LINKAGE)
+                variable <- LLVMGetNextGlobal(variable_handle)
 
         # True for LLVM's own intrinsics, which the target lowers without a definition.
         def function_name_is_intrinsic(name: u8&, length: usize) -> bool can[Abort.Panic, Unsafe.PointerArithmetic]:

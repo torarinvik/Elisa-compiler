@@ -38,6 +38,28 @@ grep -q 'arena_alloc' "$WORK/runtime.log" || fail "the refusal did not name the 
 [[ ! -e "$WORK/runtime.ptx" ]] || fail "a refused kernel still wrote PTX"
 echo "  runtime use refused"
 
+# The code generator reports an operation the target cannot lower as a diagnostic
+# and carries on. The compile must fail and leave no PTX behind.
+printf '@intrinsic("llvm.stacksave")\nextern stack_position() -> void&\n\n@callconv(ptx_kernel)\ndef saved_entry(positions: mutable uintptr&) -> void:\n    positions[0] <- stack_position().cast[uintptr]\n\nexport fn saved(positions: mutable uintptr&) -> void = saved_entry\n' >"$WORK/unsupported.elisa"
+if "$STAGE1" -O2 -mcpu=sm_50 -emit ptx -o "$WORK/unsupported.ptx" "$WORK/unsupported.elisa" >"$WORK/unsupported.log" 2>&1; then
+    fail "a kernel the target cannot lower was accepted"
+fi
+grep -q '^error: .*stacksave' "$WORK/unsupported.log" || fail "the code generator's error was not reported"
+[[ ! -e "$WORK/unsupported.ptx" ]] || fail "a failed code generation still wrote PTX"
+echo "  code generator error fails the compile"
+
+# The compiler turns only its own standard library's atomic operations into atomic
+# instructions. Run from a place with no standard library beside it, it must refuse
+# them rather than compile their plain bodies, which race.
+mkdir -p "$WORK/elsewhere"
+cp "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" "$WORK/elsewhere/elisac-stage1"
+if ELISA_ALLOW_STALE_STAGE1=1 ELISA_STAGE1_BIN="$WORK/elsewhere/elisac-stage1" "$STAGE1" -O2 -mcpu=sm_80 -emit ptx -o "$WORK/elsewhere.ptx" "$SOURCE" >"$WORK/elsewhere.log" 2>&1; then
+    fail "atomics from an unrecognised standard library were accepted"
+fi
+grep -q 'error: atomic operation `fetch_add`' "$WORK/elsewhere.log" || fail "the refusal did not name the atomic operation"
+[[ ! -e "$WORK/elsewhere.ptx" ]] || fail "refused atomics still wrote PTX"
+echo "  atomics from an unrecognised standard library refused"
+
 # The marker is a no-op off the GPU, so kernel sources stay checkable on the host.
 printf '@callconv(ptx_kernel)\ndef twice(value: i32) -> i32:\n    return value + value\n\nexport fn twice_exported(value: i32) -> i32 = twice\n' >"$WORK/host.elisa"
 "$STAGE1" -emit llvm -o "$WORK/host.ll" "$WORK/host.elisa" >"$WORK/host.log" 2>&1 || { cat "$WORK/host.log" >&2; fail "host build rejected the marker"; }

@@ -21,9 +21,11 @@ Mark the function with `@callconv(ptx_kernel)` and export it under the name
 the host program will look up:
 
 ```elisa
+include "std:gpu_nvidia.elisa"
+
 @callconv(ptx_kernel)
 def scale_add_element(values: mutable f32&, addend: f32&, scale: f32, count: u32) -> void:
-    index: u32 = (block_in_grid() * threads_per_block() + thread_in_block()).u32()
+    index: u32 = Gpu::thread_in_grid()
     if index < count:
         values[index] <- values[index] * scale + addend[index]
 
@@ -36,19 +38,63 @@ stays an ordinary function, so other GPU code can call it. A kernel returns
 
 ## Reaching GPU features
 
-Thread positions, barriers and other GPU operations are LLVM intrinsics,
-declared like any other intrinsic:
+The standard library's GPU module wraps what a kernel asks of the device.
+Include it with the `std:` prefix, which names this installation's standard
+library from any project:
 
 ```elisa
-@intrinsic("llvm.nvvm.read.ptx.sreg.tid.x")
-extern thread_in_block() -> i32
-@intrinsic("llvm.nvvm.barrier.cta.sync.aligned.all")
-extern block_barrier(identifier: i32) -> void
+include "std:gpu_nvidia.elisa"
+
+@callconv(ptx_kernel)
+def squash_element(values: mutable f32&, count: u32) -> void:
+    index: u32 = Gpu::thread_in_grid()
+    if index < count:
+        values[index] <- Gpu::hyperbolic_tangent(values[index])
+```
+
+| Need | Functions |
+| --- | --- |
+| Where this thread is | `Gpu::thread_in_block`, `Gpu::threads_per_block`, `Gpu::block_in_grid`, `Gpu::blocks_in_grid`, `Gpu::thread_in_grid`, `Gpu::threads_in_grid` |
+| Waiting for other threads | `Gpu::block_barrier`, `Gpu::grid_barrier` |
+| Single-precision math | `Gpu::square_root`, `Gpu::absolute`, `Gpu::exponential`, `Gpu::natural_logarithm`, `Gpu::sine`, `Gpu::cosine`, `Gpu::hyperbolic_tangent`, `Gpu::logistic` |
+
+The positions describe a launch laid out along one dimension. The math
+functions other than the square root and the absolute value use the GPU's
+approximate instructions, accurate to a few units in the last place.
+
+`Gpu::grid_barrier` holds every thread of the launch, so every block must be
+running at once. Launch such a kernel with `cuLaunchCooperativeKernel`, which
+refuses a grid too large for that, and pass a zeroed `AtomicCell[i64]` on the
+device for the barrier to count arrivals in.
+
+Anything the module does not wrap is an LLVM intrinsic, declared like any
+other:
+
+```elisa
+@intrinsic("llvm.nvvm.read.ptx.sreg.tid.y")
+extern thread_row_in_block() -> i32
 ```
 
 `tid`, `ntid`, `ctaid` and `nctaid` give the thread's index in its block, the
 block size, the block's index in the grid and the grid size, each with `.x`,
 `.y` and `.z` forms.
+
+## Memory shared by a block
+
+A `global mutable` of type `BlockShared[T]` lives in block-shared memory:
+each block of a launch gets its own copy, visible to all of its threads.
+
+```elisa
+global mutable partial_sums: BlockShared[array[f32, 256]]
+
+def leave_partial_sum(sum: f32) -> void can[Global.Write]:
+    can Global.Write:
+        partial_sums.value[Gpu::thread_in_block()] <- sum
+```
+
+The memory starts with no defined contents and lasts until the block ends.
+Its size counts toward the block's shared-memory limit. On any other target a
+`BlockShared` global is an ordinary global.
 
 ## Loading a kernel
 
@@ -59,9 +105,8 @@ passes a C struct with the same fields in the same order.
 
 ## Sharing memory between threads
 
-The standard library's atomic cells work in a kernel. Include them with the
-`std:` prefix, which names this installation's standard library from any
-project:
+The standard library's atomic cells work in a kernel. The GPU module includes
+them; without it, include them directly:
 
 ```elisa
 include "std:elisacore_runtime_atomics.elisa"
@@ -73,6 +118,11 @@ def announce(arrivals: mutable AtomicCell[i64]&) -> void can[Atomics.Rmw]:
 On a GPU these order against the other threads of the same device, not
 against the host or other devices.
 
+The compiler turns only its own standard library's atomic operations into
+atomic instructions. Compiling a copy of the standard library from somewhere
+else is an error, because its atomics would otherwise run as ordinary reads
+and writes.
+
 ## Limits
 
 - A kernel must not reach the Elisa runtime. Allocation, `region` blocks,
@@ -80,5 +130,8 @@ against the host or other devices.
   the compiler refuses the kernel and names the functions it called. Failed
   overflow and bounds checks stop the kernel with a trap; `-foverflow=wrap`
   removes the overflow checks.
-- Kernels are written against raw pointers. Shared block memory and math
-  library calls are not wrapped yet.
+- Kernels are written against raw pointers.
+- Only kernel entry points are visible outside a PTX module. Every other
+  function and global is local to it.
+- An operation the target cannot perform, such as one that needs a newer GPU
+  generation than `-mcpu` names, fails the compile with LLVM's message.
