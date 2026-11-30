@@ -149,3 +149,27 @@ series each reused those caches and passed all five runtime checks.
 | EDIR body | 3.368, 3.273, 3.321, 3.555, 3.583 | 3.368 | 3.583 |
 | Python binding diagnostic | 3.463, 3.459, 3.685, 3.463, 3.516 | 3.463 | 3.685 |
 | Shared EDIR version | 3.699, 3.735, 3.779, 3.661, 3.693 | 3.699 | 3.779 |
+
+### Restoring object descriptors
+
+Stage0 `e729e733` uses eight bytes per object descriptor and stores alias
+dimensions with the alias record. Five paired fresh-process restores of the
+same 443 MiB Stage1 semantic snapshot compared this change with its parent
+`74e43244` at GOGC=300. Median restore time was 801 ms, down from 830 ms.
+Median allocations during restoration fell from 2,103 MiB to 2,065 MiB.
+
+The linked O0 benchmark used Stage1 `3b56c5d48`. Starting with empty caches,
+four bounded invocations took 21.902, 21.230, 19.728 and 21.672 s, totaling
+84.532 s. The warm edits reused those caches.
+
+| Edit | Five linked build times (seconds) | Median | Slowest |
+| --- | --- | ---: | ---: |
+| EDIR body | 3.393, 3.215, 3.198, 3.368, 3.405 | 3.368 | 3.405 |
+| Python binding diagnostic | 3.239, 3.265, 3.243, 3.413, 3.301 | 3.265 | 3.413 |
+| Shared EDIR version | 3.528, 3.534, 3.453, 3.474, 3.526 | 3.526 | 3.534 |
+
+All 15 edited executables passed their behavior checks. Each completed build
+produced the same 35,099 diagnostics as its corresponding run in the preceding
+table after normalizing the source paths. The linked body-edit median matched
+that earlier run to three decimal places. The rebuilt compiler also passed
+all 18 library tests with NumPy, and the two-layer example ran and type-checked.
