@@ -15,9 +15,9 @@ PYTHONPATH=build/python python3 -c 'import fastmath; print(fastmath.add(20, 22))
 Compile with the same Python version that will import the module. To generate
 only the interface, use `-emit pymodule-pyi` with a `.pyi` output path.
 
-The interface declares the records an exported function or constant can reach,
-through its parameters, its result and the fields of those records. Records
-that only the unit's own code or an included library uses are left out.
+The interface declares every record of the unit's own sources. A record of the
+standard library is declared only where an exported function or constant
+reaches it, through a parameter, a result or a field of a declared record.
 
 ## Type conversion
 

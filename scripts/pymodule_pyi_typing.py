@@ -93,22 +93,24 @@ def _identifiers(value: object) -> set[str]:
     if isinstance(value, str):
         return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", value))
     if isinstance(value, dict):
-        return set().union(*(_identifiers(part) for key, part in value.items() if key != "name"))
+        return set().union(*(_identifiers(part) for key, part in value.items() if key not in ("name", "library")))
     if isinstance(value, list):
         return set().union(*map(_identifiers, value)) if value else set()
     return set()
 
 
 def interface_structs(manifest: dict) -> list:
-    """The records an exported function or constant can reach, in their declared order.
+    """The records that belong in the stub, in their declared order.
 
-    A unit lists every record it compiles, including those of the libraries it includes.
-    Only the ones named by an export, or by a field of a record already kept, are part of
-    the module's interface.
+    The unit's own records are all declared. A record of a library the unit includes is
+    part of the interface only where an export names it, directly or through the fields
+    of a record already kept.
     """
     records = [record for record in manifest.get("structs", []) if isinstance(record, dict)]
     named = _identifiers(manifest.get("functions", [])) | _identifiers(manifest.get("constants", []))
-    kept: set[int] = set()
+    kept = {position for position, record in enumerate(records) if not record.get("library")}
+    for position in kept:
+        named |= _identifiers(records[position].get("fields", []))
     grew = True
     while grew:
         grew = False

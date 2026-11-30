@@ -1,0 +1,64 @@
+# Call-argument exclusivity
+
+A call may lend one piece of storage to several parameters only when none of
+them writes it. A parameter that writes is the single writer of what its
+argument names; every other parameter of the same call must name storage that
+does not overlap it.
+
+## What writes
+
+- A `mutable T&` parameter writes the referent of its argument.
+- A `mutable view[T]` parameter writes the elements its argument views.
+- A reference parameter of a function value is taken as mutable, because the
+  value may be any function of that type.
+
+Every other reference or view parameter reads.
+
+## What overlaps
+
+Two arguments overlap when they name the same binding and neither path is
+provably apart from the other. Different fields are apart, and so are
+different literal indices. An index or slice that is not a literal may name any
+element, so `swap(&values[i], &values[j])` and
+`copy(values[0:half], values[half:count])` are refused.
+
+```elisa
+def copy_shifted(source: view[f32], target: mutable view[f32]) -> void:
+    for index in 1..<source.len:
+        target[index] <- source[index - 1]
+
+def run(values: mutable view[f32], other: view[f32]) -> void:
+    copy_shifted(other, values)     # two buffers
+    copy_shifted(values, values)    # refused: `target` writes what `source` reads
+```
+
+Borrows are followed through reference locals, references returned by calls,
+borrows stored in records, and views taken of a container. A call that lends a
+global to a callee that writes the same global by name is refused as well.
+
+The rule covers calls that resolve by name to one declared function, including
+an instance of a generic function, and calls through a function value. Calls to
+built-in methods, extern functions and overloaded names are not checked.
+
+## Opting out
+
+When the parts are known to be apart but the compiler cannot see it, grant
+`Unsafe.Alias` around the call. The caller then answers for the parts being
+disjoint.
+
+```elisa
+can Unsafe.Alias:
+    copy(values[0:half], values[half:count])
+```
+
+## What the optimiser may assume
+
+`-fnoalias` lets the compiler pass these guarantees to LLVM:
+
+- a `mutable T&` parameter to a number is the only path to that number;
+- a read-only `T&` parameter to a record points at a whole, aligned record
+  that nothing writes during the call, so its fields are read once instead of
+  after every store.
+
+The flag is off by default. Functions exported to C or Python keep no such
+promise at their boundary, since a foreign caller is not checked.
