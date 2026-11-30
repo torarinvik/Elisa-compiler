@@ -223,3 +223,28 @@ the EDIR header. The partition schedule placed the dependent
 code (84 ms). Partition 0, containing the unrelated `Backend.cabi_hfa_count`,
 reused its native code. IR and partition preparation took 1.355 s and the
 object merge took 54 ms.
+
+### Cold operand scanner branch experiment
+
+Stage0 `056ae8ea` compiled a small O0 object that includes
+`src/backend/easm_text_scan.elisa` and `src/backend/easm_operand_scan.elisa`
+and returns the operand count for `movq (%rax), %rbx`. Each invocation used a
+fresh SMT cache, disabled the build cache and retained server, and wrote
+physical solver-check timings with `ELISA_SMT_RLIMIT_LOG`. The source path
+stayed fixed. The order was original, combined, combined, original.
+
+| Closing-parenthesis rejection | Object build wall seconds | Physical checks attributed to scanner | Aggregate solver seconds |
+| --- | --- | ---: | --- |
+| Separate early returns | 12.223, 12.463 | 532 each | 13.516, 13.615 |
+| Combined with short-circuit `or` | 11.767, 12.090 | 500 each | 12.591, 13.075 |
+
+All four object builds succeeded with the same padding warning. The combined
+condition rejected a closing offset before the opening offset or at the
+end of the operands. Neither branch changed the public contract. The
+source-binding gate checks the two original returns individually. The
+experiment stayed in a private source copy.
+
+The baseline trace attributed 238 checks to initial quantifier weakening
+(4.32 aggregate seconds) and 14 to its full-budget retry (1.16 aggregate
+seconds). Solver checks can overlap. These figures isolate one scanner and
+do not establish a linked Stage1 speedup.
