@@ -472,3 +472,21 @@ of aggregate solver exchange time. `next_top_level_separator` accounted for
 77 checks and 1.614 s. These exchange times include solver input preparation
 and can overlap. They point to the checks within those two functions as
 the larger remaining costs on this fixture.
+
+### Slice-length zero-case experiment
+
+The candidate combined the empty-view and reversed-bound checks into one
+condition before subtracting the clamped bounds. The symbolic equivalence
+test and focused string-view semantic tests passed. In parent, candidate,
+candidate, parent order, the fresh-proof-cache scanner runs took 9.022,
+7.919, 7.191 and 7.127 s. All four objects and diagnostic logs matched
+byte for byte. Each candidate run recorded 166 undecided solver responses,
+compared with 162 in each parent run. This comparison did not establish a
+repeatable speedup, and the extra undecided results favor keeping the
+current encoding.
+
+The candidate's Stage1 build from empty caches again exited 124 at the
+10-second deadline, with 10.025 s elapsed including supervision. The
+compiler budgeted 16.402 s for its first analysis step. The Go profile
+covered the first six seconds, including 0.36 CPU seconds in function body
+analysis. Solver processes are outside that profile.
