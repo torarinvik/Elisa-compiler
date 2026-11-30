@@ -416,5 +416,6 @@ grep -Fq "_arg0 represents Elisa parameter 'class'" "$WORK/keyword_params.pyi"
 "$PYTHON_BIN" -m py_compile "$WORK/keyword_params.pyi"
 
 "$PYTHON_BIN" "$ROOT/scripts/test_pymodule_pyi_buffers.py"
+"$PYTHON_BIN" "$ROOT/scripts/test_pymodule_pyi_interface.py"
 
 echo "pymodule pyi smoke OK"

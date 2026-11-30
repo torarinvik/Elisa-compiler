@@ -8,7 +8,7 @@ import keyword
 import sys
 from pathlib import Path
 
-from pymodule_pyi_typing import buffer_imports, compatibility_imports, numeric_view, uses_buffers, writable_input_records, typed_dict_class_safe
+from pymodule_pyi_typing import buffer_imports, interface_structs, compatibility_imports, numeric_view, uses_buffers, writable_input_records, typed_dict_class_safe
 
 
 PRIMITIVES = {
@@ -309,7 +309,7 @@ def input_field_annotation(field, aliases, context):
 
 def render(manifest: dict) -> str:
     validate_manifest(manifest)
-    structs = manifest.get("structs", [])
+    structs = interface_structs(manifest)
     error_classes: dict[str, str] = {}
     for function in manifest.get("functions", []):
         family = function.get("raises")
@@ -387,7 +387,7 @@ def render(manifest: dict) -> str:
     optional_alias = unique_private_alias("_elisa_optional_typing", reserved_names | {buffer_alias, checking_alias})
     if "NotRequired" in type_context:
         type_context["NotRequired"] = optional_alias
-    if uses_buffers(manifest):
+    if uses_buffers({**manifest, "structs": structs}):
         type_context["Buffer"] = buffer_alias
 
     typing_imports = [name for name in ("Any", "Final", "Iterable", "Literal", "Mapping", "Protocol", "Sequence", "TypedDict")

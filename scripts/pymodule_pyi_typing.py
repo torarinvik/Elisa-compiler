@@ -86,3 +86,38 @@ def typed_dict_class_safe(name: str, fields: list[dict]) -> bool:
         and not keyword.iskeyword(field["name"])
         for field in fields
     )
+
+
+def _identifiers(value: object) -> set[str]:
+    """Every identifier in the type strings of a manifest entry; what an entry is called is not a type."""
+    if isinstance(value, str):
+        return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", value))
+    if isinstance(value, dict):
+        return set().union(*(_identifiers(part) for key, part in value.items() if key != "name"))
+    if isinstance(value, list):
+        return set().union(*map(_identifiers, value)) if value else set()
+    return set()
+
+
+def interface_structs(manifest: dict) -> list:
+    """The records an exported function or constant can reach, in their declared order.
+
+    A unit lists every record it compiles, including those of the libraries it includes.
+    Only the ones named by an export, or by a field of a record already kept, are part of
+    the module's interface.
+    """
+    records = [record for record in manifest.get("structs", []) if isinstance(record, dict)]
+    named = _identifiers(manifest.get("functions", [])) | _identifiers(manifest.get("constants", []))
+    kept: set[int] = set()
+    grew = True
+    while grew:
+        grew = False
+        for position, record in enumerate(records):
+            name = record.get("name", "")
+            if position in kept or not _identifiers(name) & named:
+                continue
+            kept.add(position)
+            named |= _identifiers(record.get("fields", []))
+            grew = True
+    return [record for position, record in enumerate(records) if position in kept]
+
