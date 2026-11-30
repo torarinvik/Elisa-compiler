@@ -36,9 +36,10 @@ Borrows are followed through reference locals, references returned by calls,
 borrows stored in records, and views taken of a container. A call that lends a
 global to a callee that writes the same global by name is refused as well.
 
-The rule covers calls that resolve by name to one declared function, including
-an instance of a generic function, and calls through a function value. Calls to
-built-in methods, extern functions and overloaded names are not checked.
+The rule covers calls that resolve by name to a declared function, including
+an instance of a generic function, and calls through a function value. A name
+that several functions share is checked against each of them that takes that
+many arguments, since any of them may be the one called.
 
 ## Opting out
 
@@ -51,14 +52,25 @@ can Unsafe.Alias:
     copy(values[0:half], values[half:count])
 ```
 
-## What the optimiser may assume
+## What the optimiser assumes
 
-`-fnoalias` lets the compiler pass these guarantees to LLVM:
+The compiler passes these guarantees to LLVM:
 
 - a `mutable T&` parameter to a number is the only path to that number;
 - a read-only `T&` parameter to a record points at a whole, aligned record
   that nothing writes during the call, so its fields are read once instead of
   after every store.
 
-The flag is off by default. Functions exported to C or Python keep no such
-promise at their boundary, since a foreign caller is not checked.
+Functions exported to C or Python keep no such promise at their boundary,
+since a foreign caller is not checked.
+
+A program that lends storage that really does overlap, under `Unsafe.Alias`
+or through pointer casts, and relies on the overlap, must be compiled with
+`-fmay-alias`, which withdraws the promise for the whole unit. `-fnoalias`
+names the default and is accepted for build lines that already pass it.
+
+## Limits of the check
+
+Calls to built-in methods and extern functions are not checked; neither is
+given the promise. A view copied into a local with no declared type is not
+traced back to the view it copies.
