@@ -511,3 +511,36 @@ seconds to writing 64-bit frame-size entries and 1.44 CPU seconds to
 decoding values, including callees. The step cap enables progress through
 declaration analysis under the supervisor. The run did not produce a linked
 compiler or establish a complete checkpointed time.
+
+### Rebuilds after edits with the compact slice proofs
+
+Stage0 `c9a87318` linked the Stage1 benchmark at O0 using its saved analysis
+state. With warm 96-partition caches, each of the following series ran five
+distinct edits through the 10-second supervisor.
+
+| Edit | Median linked seconds | Slowest seconds |
+| --- | ---: | ---: |
+| EDIR body | 3.412 | 3.480 |
+| Python binding diagnostic | 3.446 | 3.512 |
+| Shared EDIR version | 3.657 | 3.729 |
+
+All 15 linked compilers passed their behavior fixtures. They and the three
+baseline restorations reproduced all 35,099 baseline diagnostic lines.
+The restored driver objects and EDIR fixtures matched the originals.
+A separate warm Stage0 rebuild after a Go function-body edit took 1.83 s
+including linking. The rebuilt executable printed the edited help text.
+
+A clean source export of library `dd74f66` built with the restored Stage1
+compiler and ran the two-layer example on Python 3.14. Pyright reported
+zero errors for the example and native interface test. The independent
+trajectory reference passed. A second build with a NumPy-enabled Python
+ran all 22 tests, including the optional NumPy matrix check.
+
+The 10-second acceptance limit applies to rebuilds after edits. The
+checkpointed fresh-cache experiment is a separate measurement. Its
+saved declaration checkpoint was resumed with one step per invocation
+(`ELISACORE_ANALYSIS_BOOTSTRAP=1` with a one-second analysis cap). A
+later invocation completed analysis and published the state before the
+supervisor stopped it. The next invocation linked in 4.274 s from that
+state. Nominal invocation wall times totaled 197.963 s across 40
+invocations, including the two timeouts and the final link.
