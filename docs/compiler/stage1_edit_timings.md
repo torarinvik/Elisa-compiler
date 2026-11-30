@@ -26,7 +26,12 @@ python3 test/bench/stage1_edits/measure.py \
 The directory contains the source export, initially empty caches, linked
 compiler, build logs, checked artifacts, and `results.json`. Cold timings
 list each checkpointed invocation. Warm timings include five linked rebuilds
-for each of the three edit types. A deadline or a fixture mismatch stops the
+for each of the three edit types. After each series, a separate rebuild, excluded
+from the edit timings, restores the baseline compiler. Its driver object must match the cold
+build byte for byte, and its linked executable must reproduce the baseline
+EDIR fixture. Earlier runs through Stage1 revision `247101f3e` restored only
+the source between series, so the first build in the next series also reverted
+the previous edit. A deadline or a fixture mismatch stops the
 run. Use the same Python and LLVM toolchain for comparisons.
 
 ## Build configuration
@@ -197,3 +202,24 @@ matched the earlier build for each edit after normalizing source paths.
 Starting with empty caches, the four bounded invocations took 21.095, 21.209,
 16.848 and 21.221 s (80.373 s total). These wall times come from separate
 benchmark runs and include run-to-run variation.
+
+### Isolated edit series
+
+With baseline rebuilds between series, Stage0 `056ae8ea` compiled Stage1
+`9052f1115` at O0 from empty caches in 80.060 s across four invocations.
+All three baseline rebuilds reproduced the cold driver object and EDIR fixture.
+The restored product passed the 20 library tests from a clean source export.
+
+| Edit | Five warm linked build times (seconds) | Median | Slowest |
+| --- | --- | ---: | ---: |
+| EDIR body | 3.355, 3.246, 3.188, 3.282, 3.301 | 3.282 | 3.355 |
+| Python binding diagnostic | 3.282, 3.283, 3.340, 3.287, 3.359 | 3.287 | 3.359 |
+| Shared EDIR version | 3.513, 3.434, 3.562, 3.554, 3.606 | 3.554 | 3.606 |
+
+In a separate build with `ELISACORE_BUILD_TIMING=1`, changing
+`PROGRAM_VERSION` from 8 to 700 changed exactly the four version bytes in
+the EDIR header. The partition schedule placed the dependent
+`ElisaEDIR.append_header` in partition 23. Only that partition emitted native
+code (84 ms). Partition 0, containing the unrelated `Backend.cabi_hfa_count`,
+reused its native code. IR and partition preparation took 1.355 s and the
+object merge took 54 ms.

@@ -140,12 +140,23 @@ def main():
     baseline = artifact.read_bytes()
     if int.from_bytes(baseline[79:87], "little") != 42 or int.from_bytes(baseline[4:8], "little") != 8:
         raise SystemExit("Baseline EDIR layout changed. Update the benchmark fixture.")
+    baseline_driver = hashlib.sha256((out / "driver.o").read_bytes()).digest()
     report = dict(stage1_revision=revision, stage0=str(stage0),
                   stage0_sha256=hashlib.sha256(stage0.read_bytes()).hexdigest(),
                   host=platform.platform(), python=sys.version.split()[0], optimization="O0",
                   cold_invocations=cold, cold_total=sum(cold), warm_edits={})
     for kind in EDITS:
         report["warm_edits"][kind] = measure_edits(source, out, env, baseline, fixture, kind)
+        # measure_edits restored the source. Relink it before the next series
+        # so reversing the prior edit cannot count toward the next timing.
+        label = f"restore-{kind}"
+        timed_build(source, out, env, label)
+        if hashlib.sha256((out / "driver.o").read_bytes()).digest() != baseline_driver:
+            raise SystemExit(f"{label}: restored driver object differs from the cold build")
+        restored = out / f"{label}.edir"
+        emit(source, env, "edir", restored, fixture)
+        if restored.read_bytes() != baseline:
+            raise SystemExit(f"{label}: restored compiler differs from the baseline fixture")
     encoded = json.dumps(report, indent=2)
     (out / "results.json").write_text(encoded + "\n")
     print(encoded)
