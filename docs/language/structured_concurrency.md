@@ -5,6 +5,11 @@ continues. The nursery owns its worker pool, collects every unqualified `submit`
 waits for the tasks when its block ends, and then shuts the pool down.
 
 ```elisa
+include "std:elisacore_runtime_concurrency.elisa"
+include "std:elisacore_runtime_prelude.elisa"
+include "std:collections.elisa"
+include "std:elisacore_runtime_strings.elisa"
+
 def visit(index: usize) -> usize:
     return index
 
@@ -14,6 +19,10 @@ def visit_all(count: usize) -> void:
             for i in 0..<count:
                 submit visit(i)
 ```
+
+The includes bring in the concurrency runtime that every block on this page
+needs; the later examples leave them out. Inside the block the pool is named
+`workers`, so give no local that the body reads the same name.
 
 Start with `nursery:` to use the runtime's default worker count. Use
 `nursery workers(count):` when the workload calls for a fixed worker count. A
