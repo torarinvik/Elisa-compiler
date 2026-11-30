@@ -248,3 +248,38 @@ The baseline trace attributed 238 checks to initial quantifier weakening
 (4.32 aggregate seconds) and 14 to its full-budget retry (1.16 aggregate
 seconds). Solver checks can overlap. These figures isolate one scanner and
 do not establish a linked Stage1 speedup.
+
+### Speculative solver queries during cold compilation
+
+Using the same unmodified scanner fixture and fresh caches, compare Stage0
+`056ae8ea` with a private build that sets `maxPrefetchHelpers` to zero.
+This switch makes the worker finish the cheaper proof attempt before starting
+the full query. The solver budgets and required proofs are identical.
+
+| Solver configuration | Object build seconds | Physical checks across the fixture | Aggregate solver seconds |
+| --- | --- | --- | --- |
+| Prefetch enabled (first and fourth runs) | 12.205, 11.968 | 955, 956 | 17.177, 16.698 |
+| Prefetch disabled (middle two runs) | 13.953, 13.652 | 708, 708 | 12.208, 12.415 |
+
+All four builds produced byte-identical objects and diagnostics. Disabling
+prefetch saved solver work but increased median wall time by 1.72 s. The
+additional queries overlap on the tested host.
+
+The private build also linked Stage1 `872e5c16d` at O0 from empty caches
+in 82.613 s across four invocations (21.764, 20.853, 18.298 and 21.698 s).
+The earlier prefetch-enabled run took 80.060 s. These full-build measurements
+were taken separately, with other inspection work on the host, so the
+2.553 s difference cannot be attributed solely to prefetch.
+
+| Warm edit | Median of five linked builds (seconds) | Slowest (seconds) |
+| --- | ---: | ---: |
+| EDIR body | 3.443 | 3.568 |
+| Python binding diagnostic | 3.550 | 3.689 |
+| Shared EDIR version | 3.699 | 3.934 |
+
+All 15 edited compilers passed their behavior checks. Each emitted the
+same 35,099 diagnostics as its baseline after source-path normalization.
+The scanner result favors keeping prefetch enabled. For warm edits the
+partition-lowering profile points to a different cost. Cloning the
+`fillMayAdoptSet` call-graph summary alone allocated 103.86 MiB across
+specializations of the measured EDIR body edit.
