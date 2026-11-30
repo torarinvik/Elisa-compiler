@@ -58,6 +58,8 @@ element type) borrows the caller's writable buffer for the duration of the
 native call. Pass the buffer as a mapping value or an object attribute.
 Updates are visible immediately in the original storage. Field conversion
 checks format, alignment, rank and contiguity before entering native code.
+If a list or incompatible buffer is supplied, the TypeError identifies the field
+and its required native element type.
 An object can also expose a nested record through a read-only Python property.
 For example, a layer's `state` property can return an object whose `weights`
 attribute is an `array('f')`. The generated input protocol accepts that object

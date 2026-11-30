@@ -14,8 +14,8 @@ def main():
     for invalid in (memoryview(bytes(4)).cast("i"), array("d", [0]), [0]):
         try:
             update({"values": values, "counter": invalid})
-        except TypeError:
-            pass
+        except TypeError as error:
+            assert "counter" in str(error) and "buffer of i32" in str(error), error
         else:
             raise AssertionError("expected invalid second field to fail")
         values.append(0)  # The first export was released on partial failure.
