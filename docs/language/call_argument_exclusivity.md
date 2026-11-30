@@ -69,8 +69,21 @@ or through pointer casts, and relies on the overlap, must be compiled with
 `-fmay-alias`, which withdraws the promise for the whole unit. `-fnoalias`
 names the default and is accepted for build lines that already pass it.
 
+## Extern functions and built-in methods
+
+An extern function is checked like a declared one, from the parameter types
+in its declaration, even though it is not given the promise. Code that
+means to pass one place twice, as `memmove` allows, says so with
+`can Unsafe.Alias`.
+
+`buffer.extend(source)` grows `buffer`, which may move it, and then reads
+`source`. It is checked as a call that lends `buffer` to a writer and
+`source` to a view, so `values.extend(values[0:2])` is rejected. The other
+built-in methods take element values, which are copied before the receiver
+changes.
+
 ## Limits of the check
 
-Calls to built-in methods and extern functions are not checked; neither is
-given the promise. A view copied into a local with no declared type is not
-traced back to the view it copies.
+A view that reaches a local through a call result, a field of a record
+returned by a call, or a container element is not traced back to the
+storage it views.
