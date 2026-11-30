@@ -92,3 +92,23 @@ objects matched byte for byte. The candidate's empty-cache build took 88.175 s
 across four invocations (23.302, 21.050, 20.205 and 23.618 s). Its linked
 compiler built the library from a clean source export, passed all 13 library
 tests, and ran the two-layer experiment.
+
+### Cold solver profile
+
+Starting with empty caches, the same Stage0 candidate compiled the O0 driver
+under the 30 s supervisor with `ELISA_SMT_RLIMIT_LOG` enabled. This observer
+requires fresh semantic analysis. The deadline terminated the build during
+analysis. Grouping the completed log rows by function and summing the solver's
+elapsed microseconds identified the following proof workloads.
+
+| Function | Completed checks | Accumulated solver seconds |
+| --- | ---: | ---: |
+| `scan_instruction` | 514 | 18.864 |
+| `easm_compose_span` | 249 | 11.767 |
+| `next_top_level_separator` | 80 | 2.458 |
+| `paths_overlap` | 68 | 1.922 |
+
+Workers can check obligations concurrently, so these totals overlap in wall
+time. The trace ends at the deadline and excludes unfinished checks. The EASM
+operand scanner and span composer are candidates for reducing proof cost while
+retaining their contracts and positive and negative proof fixtures.
