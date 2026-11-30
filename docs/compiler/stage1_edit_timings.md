@@ -173,3 +173,27 @@ produced the same 35,099 diagnostics as its corresponding run in the preceding
 table after normalizing the source paths. The linked body-edit median matched
 that earlier run to three decimal places. The rebuilt compiler also passed
 all 18 library tests with NumPy, and the two-layer example ran and type-checked.
+
+### Store-scan cache during shared specialization
+
+A synchronized Go heap profile of an O0 EDIR operand edit attributed 122.9 MiB
+of allocations to copying the store-scan taint map during partition lowering.
+Stage0 `056ae8ea` reads settled rows from the frozen analyzer and saves new
+rows in the private worker. On the same edit, the candidate profile contained
+no sampled allocation at that clone site. Other map clones in partition
+lowering still accounted for about 1.54 GiB.
+
+Five distinct checked edits of each kind used Stage1 `247101f3e` and the
+warm-cache linked benchmark above.
+
+| Edit | Five linked build times (seconds) | Median | Slowest |
+| --- | --- | ---: | ---: |
+| EDIR body | 3.306, 3.219, 3.164, 3.294, 3.205 | 3.219 | 3.306 |
+| Python binding diagnostic | 3.300, 3.315, 3.328, 3.217, 3.316 | 3.315 | 3.328 |
+| Shared EDIR version | 3.421, 3.406, 3.418, 3.469, 3.519 | 3.421 | 3.519 |
+
+All 15 edited compilers passed their behavior checks. All 35,099 diagnostics
+matched the earlier build for each edit after normalizing source paths.
+Starting with empty caches, the four bounded invocations took 21.095, 21.209,
+16.848 and 21.221 s (80.373 s total). These wall times come from separate
+benchmark runs and include run-to-run variation.
