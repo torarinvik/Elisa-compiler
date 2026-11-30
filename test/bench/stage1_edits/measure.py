@@ -127,7 +127,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="new directory for cache, logs and results")
     parser.add_argument("--partitions", type=int, default=96,
                         help="number of native object partitions (1 to 128, default 96)")
+    parser.add_argument("--bootstrap-step-seconds", type=float,
+                        help="cap each cold analysis step before checkpointing (0.001 to 15)")
     args = parser.parse_args()
+    if args.bootstrap_step_seconds is not None and not 0.001 <= args.bootstrap_step_seconds <= 15:
+        parser.error("--bootstrap-step-seconds must be from 0.001 to 15")
     if not 1 <= args.partitions <= 128:
         parser.error("--partitions must be from 1 to 128")
     stage0 = args.stage0.resolve(strict=True)
@@ -158,7 +162,10 @@ def main():
                ELISACORE_OBJECT_PARTITIONS=str(args.partitions), ELISACORE_PARALLEL_OPT="1", ELISACORE_PARALLEL_IR="1",
                GOGC="300", ELISA_EDIR_SOURCE_ROOT=str(out), ELISA_STAGE1_BIN=str(product / "bin/elisac-stage1"),
                PYTHON_BIN=sys.executable)
-    cold = timed_build(source, out, env, "cold", cold=True)
+    cold_env = env.copy()
+    if args.bootstrap_step_seconds is not None:
+        cold_env["ELISACORE_ANALYSIS_BOOTSTRAP_SECONDS"] = str(args.bootstrap_step_seconds)
+    cold = timed_build(source, out, cold_env, "cold", cold=True)
     subprocess.run(["bash", "scripts/build_runtime_object.sh"], cwd=source, env=env, check=True)
     fixture = out / "number.elisa"
     fixture.write_text("def main() -> i64: return 42\n")
@@ -171,7 +178,9 @@ def main():
     report = dict(stage1_revision=revision, stage0=str(stage0),
                   stage0_sha256=hashlib.sha256(stage0.read_bytes()).hexdigest(),
                   host=platform.platform(), python=sys.version.split()[0], optimization="O0", partitions=args.partitions,
-                  rebuild_timeout_seconds=REBUILD_TIMEOUT_SECONDS, cold_invocations=cold, cold_total=sum(cold), warm_edits={})
+                  rebuild_timeout_seconds=REBUILD_TIMEOUT_SECONDS,
+                  bootstrap_step_seconds=args.bootstrap_step_seconds,
+                  cold_invocations=cold, cold_total=sum(cold), warm_edits={})
     for kind in EDITS:
         report["warm_edits"][kind] = measure_edits(source, out, env, baseline, fixture, kind)
         # measure_edits restored the source. Relink it before the next series

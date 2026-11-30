@@ -490,3 +490,24 @@ The candidate's Stage1 build from empty caches again exited 124 at the
 compiler budgeted 16.402 s for its first analysis step. The Go profile
 covered the first six seconds, including 0.36 CPU seconds in function body
 analysis. Solver processes are outside that profile.
+
+### Cold analysis with a one-second step cap
+
+Use `--bootstrap-step-seconds 1` to reproduce this checkpoint scheduling
+experiment. It caps each cold analysis step. A declaration can still run
+past that cap. The supervisor continues to enforce 10 seconds on each
+invocation through linking.
+
+Stage0 `c9a87318` started from empty caches. The first 28 invocations each
+saved a checkpoint and exited 75, taking 118.268 s in total. The slowest
+was 8.212 s. Invocation 29 checkpointed all 19,540 declarations, spending
+3.143 s on the 383,891,832-byte checkpoint. It then processed 3,919
+late return-borrow frames before the supervisor terminated the process
+group. The partial run took 128.294 s across all invocations. The durable
+checkpoint includes the completed declarations and no final-check phases.
+
+The timed-out invocation's six-second CPU profile attributed 0.99 CPU
+seconds to writing 64-bit frame-size entries and 1.44 CPU seconds to
+decoding values, including callees. The step cap enables progress through
+declaration analysis under the supervisor. The run did not produce a linked
+compiler or establish a complete checkpointed time.
