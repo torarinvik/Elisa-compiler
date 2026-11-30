@@ -312,3 +312,26 @@ body edits, using each compiler's own warm cache and checking the emitted
 operand after every link. The parent median was 3.738 s (maximum 4.136 s).
 The candidate median was 3.748 s (maximum 4.063 s). The allocation saving
 did not produce a measurable linked-build speedup in this comparison.
+
+### Worker count on warm body edits
+
+On the 10-core M5, Stage0 `41f6b6bd` built and linked Stage1 `efef0a72e`
+at O0 for five distinct EDIR body edits per setting. All runs shared the
+warm caches and used 96 partitions, GOGC 300 and build timing enabled.
+The settings were interleaved. Each emitted operand matched its edit, and
+each build reproduced all 35,099 diagnostics.
+
+| GOMAXPROCS | Median linked seconds | Slowest seconds |
+| --- | ---: | ---: |
+| Host default | 3.530 | 3.565 |
+| 8 | 3.582 | 3.678 |
+| 6 | 3.706 | 3.939 |
+| 4 | 4.295 | 4.400 |
+
+A separate CPU-profiled edit emitted native code for one partition in 101 ms.
+Partition preparation took 1.934 s wall time. Lookup compares exact current
+LLVM bitcode after lowering. The saved schedule supplies membership for work
+ordering but cannot certify that a changed declaration or semantic fact leaves
+the generated bitcode unchanged. The profile attributed 3.58 CPU seconds
+to function-body lowering and 0.93 CPU seconds to serializing partition bitcode.
+These CPU samples include parallel workers and do not add up to wall time.
