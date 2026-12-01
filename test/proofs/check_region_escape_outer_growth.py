@@ -16,6 +16,7 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 POSITIVE = HERE / "region_escape_outer_growth.elisa"
 NEGATIVE = HERE / "region_escape_outer_growth_rejected.elisa"
 IMPLEMENTATION = ROOT / "src/semantic/region_escape_stores.elisa"
+PROJECTED_REGIONS = ROOT / "src/semantic/check_region_escape/projected_regions.elisa"
 INTEGRATION = ROOT / "src/semantic/check_region_escape.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
@@ -25,7 +26,7 @@ if not __debug__:
 
 
 def source_function(name: str) -> str:
-    source = IMPLEMENTATION.read_text()
+    source = IMPLEMENTATION.read_text() + PROJECTED_REGIONS.read_text()
     start = source.find(f"def {name}(")
     if start < 0:
         raise SystemExit(f"production region-growth helper is missing: {name}")

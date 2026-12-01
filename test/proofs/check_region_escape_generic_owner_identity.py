@@ -5,6 +5,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[2]
 IMPLEMENTATION = ROOT / "src/semantic/region_escape_stores.elisa"
+PROJECTED_REGIONS = ROOT / "src/semantic/check_region_escape/projected_regions.elisa"
 FIXTURE = ROOT / "test/repro/region_escape_generic_owner_line_collision.elisa"
 SMOKE = ROOT / "test/parity/region_escape_generic_owner_line_collision_smoke.sh"
 
@@ -19,7 +20,7 @@ def function_source(source: str, name: str) -> str:
     return match.group(0)
 
 
-implementation = IMPLEMENTATION.read_text()
+implementation = IMPLEMENTATION.read_text() + PROJECTED_REGIONS.read_text()
 fixture = FIXTURE.read_text()
 smoke = SMOKE.read_text()
 receiver_region = function_source(implementation, "region_escape_receiver_storage_region")
