@@ -118,10 +118,9 @@ def announce(arrivals: mutable AtomicCell[i64]&) -> void can[Atomics.Rmw]:
 On a GPU these order against the other threads of the same device, not
 against the host or other devices.
 
-The compiler turns only its own standard library's atomic operations into
-atomic instructions. Compiling a copy of the standard library from somewhere
-else is an error, because its atomics would otherwise run as ordinary reads
-and writes.
+The compiler turns the standard library's atomic operations into atomic
+instructions, whether the library is the installed one or a copy kept in a
+directory of the same name elsewhere.
 
 ## Limits
 

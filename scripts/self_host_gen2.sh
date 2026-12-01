@@ -88,12 +88,20 @@ file "$BIN"
 # seed_build: emit_expression recurses once per AST level, and this is the product binary.
 # The bridge and the compiler object have independent inputs. Start the bridge
 # before compiling so its cache lookup or build can overlap the frontend.
-bash "$ROOT/scripts/build_stage1_llvm_bridge.sh" "$OUT_DIR/llvm_bridge.o" &
-bridge_pid=$!
+# The bridge records its own exit status: `wait` on its process id fails when the
+# guarded compile has already reaped this shell's children.
+bridge_status_file="$OUT_DIR/llvm_bridge.status"
+rm -f "$bridge_status_file"
+(
+    bridge_exit=0
+    bash "$ROOT/scripts/build_stage1_llvm_bridge.sh" "$OUT_DIR/llvm_bridge.o" || bridge_exit=$?
+    echo "$bridge_exit" > "$bridge_status_file"
+) &
 compile_status=0
-bridge_status=0
 run_guarded_stage1 || compile_status=$?
-wait "$bridge_pid" || bridge_status=$?
+wait || true
+bridge_status="$(cat "$bridge_status_file" 2>/dev/null || echo 1)"
+rm -f "$bridge_status_file"
 (( compile_status == 0 )) || exit "$compile_status"
 (( bridge_status == 0 )) || exit "$bridge_status"
 CXX_RUNTIME=-lc++

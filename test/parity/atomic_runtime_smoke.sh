@@ -78,4 +78,16 @@ for optimization in 0 2; do
     done
 done
 
-echo "atomic-runtime smoke OK: integer/bool/pointer/float atomics, fence IR, pointer exchange, and 4-thread CAS increments at O0/O2 on Stage0/Stage1"
+# A copy of the runtime kept outside the installation is the atomic API too: its
+# operations must become atomic instructions, not calls to their plain bodies.
+mkdir -p "$WORK/elsewhere/elisacore_std" "$WORK/elsewhere/program"
+cp "$ROOT"/elisacore_std/*.elisa "$WORK/elsewhere/elisacore_std/"
+sed 's#"../../elisacore_std/#"../elisacore_std/#' "$SOURCE" > "$WORK/elsewhere/program/atomic_runtime_operations.elisa"
+copy_ir="$WORK/copy.ll"
+if ! "$STAGE1" -emit llvm -O0 -o "$copy_ir" "$WORK/elsewhere/program/atomic_runtime_operations.elisa" >"$WORK/copy.log" 2>&1; then
+    fail "stage1 rejected atomics from a runtime copy: $(tail -n 12 "$WORK/copy.log")"
+fi
+grep -Eq 'atomicrmw add .* acq_rel' "$copy_ir" || fail "stage1 left a runtime copy's fetch_add as a plain call"
+grep -Eq 'cmpxchg .* acq_rel acquire' "$copy_ir" || fail "stage1 left a runtime copy's compare_exchange as a plain call"
+
+echo "atomic-runtime smoke OK: runtime copies, integer/bool/pointer/float atomics, fence IR, pointer exchange, and 4-thread CAS increments at O0/O2 on Stage0/Stage1"
