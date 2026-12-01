@@ -1,0 +1,105 @@
+# Stage1 backend — selective imports. `from Mod import name` binds `name` in the importing
+# module to Mod's member, so an unqualified call reaches Mod's function even when another
+# module declares the same name, as Stage0 resolves it. An import inside static-if arms
+# binds only when every enclosing arm is selected.
+# Part of `module Backend` (see codegen.elisa).
+extend Backend:
+    private:
+        # The source row that `record_from_import_member` writes after a member row (and
+        # after that member's static-branch markers), or the annotation count when absent.
+        def selective_import_source_row(annotations: darray[Ast::EnumAnnotation]&, member_row: usize) -> usize can[Abort.Panic]:
+            member: Ast::EnumAnnotation = annotations[member_row]
+            row: mutable usize = member_row + 1.usize()
+            while row < annotations.count |row, annotations, member|:
+                candidate: Ast::EnumAnnotation = annotations[row]
+                return row if candidate.owner == "__from_src" and candidate.module == member.module and candidate.line == member.line and candidate.offset == member.offset
+                break if candidate.owner != "__static_if_branch"
+                row <- row + 1.usize()
+            return annotations.count
+
+        # Whether OWNER_MODULE is CANDIDATE or nested inside it. The top level holds every module.
+        def module_is_within(owner_module: sview, candidate: sview) -> bool can[Abort.Panic]:
+            return true if candidate == "" or candidate == owner_module
+            return false if candidate.len + 2.usize() >= owner_module.len
+            for offset in 0..<candidate.len |candidate, owner_module|:
+                return false if candidate[offset] != owner_module[offset]
+            return owner_module[candidate.len] == 58 and owner_module[candidate.len + 1.usize()] == 58
+
+        # How near IMPORT_SCOPE the module path SOURCE resolves to OWNER: 0 for SOURCE written from
+        # the top level, one more than the prefix length for `Prefix::SOURCE` where Prefix is
+        # IMPORT_SCOPE or one of its ancestors, and -1 when OWNER is not SOURCE seen from IMPORT_SCOPE.
+        def import_owner_rank(owner: sview, source: sview, import_scope: sview) -> i64 can[Abort.Panic]:
+            return 0 if owner == source
+            return -1 if owner.len <= source.len + 2.usize()
+            prefix_length: usize = owner.len - source.len - 2.usize()
+            return -1 if owner[prefix_length] != 58 or owner[prefix_length + 1.usize()] != 58
+            for offset in 0..<source.len |owner, source, prefix_length|:
+                return -1 if owner[prefix_length + 2.usize() + offset] != source[offset]
+            return -1 if prefix_length > import_scope.len
+            for offset in 0..<prefix_length |owner, import_scope|:
+                return -1 if owner[offset] != import_scope[offset]
+            within: bool = prefix_length == import_scope.len or (import_scope[prefix_length] == 58 and import_scope[prefix_length + 1.usize()] == 58)
+            return (prefix_length + 1.usize()).i64() if within else -1
+
+        # The row of NAME in the module SOURCE names from IMPORT_SCOPE: the nearest resolution wins,
+        # and within that module a row that fits the call shape, else its first row, so typed
+        # overload selection can still choose among the module's own overloads.
+        def imported_function_row(fns: FnTable&, name: sview, source: sview, import_scope: sview, arguments: darray[Expr]&, argument_names: darray[sview]&, has_receiver: bool) -> i64 can[Abort.Panic, Memory.Allocate]:
+            best_row: mutable i64 = -1
+            best_rank: mutable i64 = -1
+            best_fits: mutable bool = false
+            index_cursor: mutable i64 = first_function_named(fns, name)
+            while index_cursor >= 0 |index_cursor, best_row, best_rank, best_fits, fns, name, source, import_scope, arguments, argument_names, has_receiver|:
+                index: usize = index_cursor.usize()
+                index_cursor <- next_function_named(fns, name, index_cursor)
+                continue if fns.names[index] != name
+                rank: i64 = import_owner_rank(fns.owners[index], source, import_scope)
+                continue if rank < 0 or rank < best_rank
+                fits: bool = overload_candidate_matches_call_shape(index, arguments, argument_names, fns, has_receiver)
+                if rank > best_rank or (fits and not best_fits):
+                    best_row <- index.i64()
+                    best_rank <- rank
+                    best_fits <- fits
+            return best_row
+
+        # The row a selective import visible from the current module gives NAME, or -1. The
+        # import declared in the module nearest the call wins.
+        def selective_import_function_row(fns: FnTable&, structs: StructTable&, name: sview, arguments: darray[Expr]&, argument_names: darray[sview]&, has_receiver: bool) -> i64 can[Abort.Panic, Memory.Allocate]:
+            current_owner: sview = structs.visibility.current_owner
+            best_row: mutable i64 = -1
+            best_scope_length: mutable i64 = -1
+            for import_index in 0..<structs.aliases.selective_import_names.count |best_row, best_scope_length, structs, fns, name, current_owner, arguments, argument_names, has_receiver|:
+                continue if structs.aliases.selective_import_names[import_index] != name
+                import_scope: sview = structs.aliases.selective_import_scopes[import_index]
+                continue if not module_is_within(current_owner, import_scope) or import_scope.len.i64() <= best_scope_length
+                row: i64 = imported_function_row(fns, name, structs.aliases.selective_import_sources[import_index], import_scope, arguments, argument_names, has_receiver)
+                if row >= 0:
+                    best_row <- row
+                    best_scope_length <- import_scope.len.i64()
+            return best_row
+
+    public:
+        # Record every selective import whose enclosing static-if arms are all selected.
+        def register_selected_imports(annotations: darray[Ast::EnumAnnotation]&, selected_rows: darray[u32]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            blocked: mutable darray[u32] = []
+            for marker in annotations |blocked, selected_rows|:
+                if marker.owner == "__static_if_branch" and marker.name == "__from_member_static_branch" and not static_branch_is_taken(selected_rows, marker.identity_id):
+                    blocked.push(marker.offset)
+            structs.aliases.selective_import_names <- structs.aliases.selective_import_names.truncate(0)
+            structs.aliases.selective_import_scopes <- structs.aliases.selective_import_scopes.truncate(0)
+            structs.aliases.selective_import_sources <- structs.aliases.selective_import_sources.truncate(0)
+            for member_row in 0..<annotations.count |structs, blocked, annotations|:
+                member: Ast::EnumAnnotation = annotations[member_row]
+                continue if member.owner != "__from_member" or static_branch_is_taken(blocked, member.offset)
+                source_row: usize = selective_import_source_row(annotations, member_row)
+                continue if source_row >= annotations.count
+                structs.aliases.selective_import_names.push(member.name)
+                structs.aliases.selective_import_scopes.push(member.module)
+                structs.aliases.selective_import_sources.push(annotations[source_row].name)
+
+        # The function row an unqualified call names: a visible selective import first, as
+        # Stage0 binds it, otherwise the unique owner by name or by call shape.
+        def function_index_for_call_owner(fns: FnTable&, structs: StructTable&, name: sview, arguments: darray[Expr]&, argument_names: darray[sview]&, has_receiver: bool = false) -> i64 can[Abort.Panic, Memory.Allocate]:
+            imported_row: i64 = selective_import_function_row(fns, structs, name, arguments, argument_names, has_receiver)
+            return imported_row if imported_row >= 0
+            return function_index_for_unique_call_owner(fns, name, arguments, argument_names, has_receiver)
