@@ -58,7 +58,7 @@ def sum_of_squares(limit: i64) -> i64:
 
 ### Bootstrap the compiler
 
-These steps use Bash on macOS or Linux. Install Git, Go, Make, Python 3, LLVM development libraries with `llvm-config`, Clang, and Z3. The [Elisa-core build instructions](https://github.com/torarinvik/Elisa-core#build-the-compiler) cover platform-specific setup.
+These steps use Bash on macOS or Linux. For Windows, see [Building and using Elisa on Windows](docs/development/windows.md). Install Git, Go, Make, Python 3, LLVM development libraries with `llvm-config`, Clang, and Z3. The [Elisa-core build instructions](https://github.com/torarinvik/Elisa-core#build-the-compiler) cover platform-specific setup.
 
 From a directory where you keep your projects, clone both repositories and build Stage0 first:
 
