@@ -21,7 +21,9 @@ def visit_all(count: usize) -> void:
 ```
 
 The includes bring in the concurrency runtime that every block on this page
-needs; the later examples leave them out. Inside the block the pool is named
+needs; the later examples leave them out. Include it through `std:`: a copy of
+the standard library at another path is not trusted to join the block's tasks,
+and the block is declined. Inside the block the pool is named
 `workers`, so give no local that the body reads the same name.
 
 Start with `nursery:` to use the runtime's default worker count. Use
