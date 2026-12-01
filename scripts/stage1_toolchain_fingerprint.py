@@ -23,14 +23,22 @@ def stage1_seed_link_recipe():
         return host_os, ["-Wl,-dead_strip", "-Wl,-stack_size,0x20000000", "-Wl,-search_paths_first"], ""
     raise RuntimeError(f"unsupported Stage1 seed host OS: {host_os}")
 
-def normalize_linker_probe_argv(argv):
+def normalize_linker_probe_argv(argv, inherited_search_directories=()):
     # Clang's `-###` prints a randomized temporary object name for the `/dev/null`
     # translation unit. That path is not part of the selected linker or its recipe,
     # and would make exact Stage1 input fingerprints differ on every invocation.
+    #
+    # Clang also turns each LIBRARY_PATH directory into a `-L`. Those come from
+    # whoever runs the compiler, not from the toolchain: the libraries Stage1 links
+    # are resolved without them and recorded on their own. They are left out, so an
+    # installed compiler stays current under any LIBRARY_PATH.
     temporary_directory = Path(tempfile.gettempdir()).resolve()
+    inherited = {f"-L{directory}" for directory in inherited_search_directories}
     normalized = []
     search_directories = set()
     for argument in argv:
+        if argument in inherited:
+            continue
         # Clang emits joined -L options, including inherited LIBRARY_PATH entries.
         # Repeating exactly the same directory cannot alter its first-match search
         # order. Preserve the first occurrence; do not normalize library options,
@@ -48,6 +56,17 @@ def normalize_linker_probe_argv(argv):
         else:
             normalized.append(argument)
     return normalized
+
+def inherited_library_path(config_libdir, link_flags, executable_link_flags):
+    """LIBRARY_PATH directories that the Stage1 link recipe does not name itself."""
+    explicit = {str(config_libdir)}
+    for token in [*shlex.split(link_flags), *shlex.split(executable_link_flags)]:
+        if token.startswith("-L") and len(token) > 2:
+            explicit.add(token[2:])
+    return [
+        directory for directory in os.environ.get("LIBRARY_PATH", "").split(os.pathsep)
+        if directory and directory not in explicit
+    ]
 
 def effective_developer_dir(host_os):
     raw = os.environ.get("DEVELOPER_DIR", "")
@@ -135,7 +154,10 @@ def selected_external_linker(clang, clang_artifact, config_libdir, link_flags, p
             raise RuntimeError(f"could not identify the Stage1 external linker: {excerpt}")
         resolved_command = shutil.which(linker_command, path=path_env) or linker_command
         linker_path = Path(resolved_command).expanduser().resolve()
-    linker_argv = normalize_linker_probe_argv(linker_argv) if linker_argv else None
+    linker_argv = (
+        normalize_linker_probe_argv(linker_argv, inherited_library_path(config_libdir, link_flags, executable_link_flags))
+        if linker_argv else None
+    )
     if not linker_path.is_file() or not os.access(linker_path, os.X_OK):
         raise RuntimeError(f"selected Stage1 external linker is not executable: {linker_path}")
     linker_artifact = fingerprint_artifact(

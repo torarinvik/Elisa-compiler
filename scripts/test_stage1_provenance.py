@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import stage1_provenance
 import stage1_artifact_fingerprint
+import stage1_toolchain_fingerprint
 
 
 # Record linked files once per source path. Never descend into linked directories
@@ -50,6 +51,26 @@ for count in range(5):
             )
 assert stage1_provenance.normalize_linker_probe_argv(["ld", "-L/first", "-L/second"]) != stage1_provenance.normalize_linker_probe_argv(["ld", "-L/second", "-L/first"])
 
+# Directories Clang inherits from LIBRARY_PATH belong to the caller, not the toolchain:
+# a compiler built under one LIBRARY_PATH stays current under another.
+assert stage1_provenance.normalize_linker_probe_argv(
+    ["ld", "-L/llvm/lib", "-L/caller/lib", "-lLLVM"], ["/caller/lib"]
+) == stage1_provenance.normalize_linker_probe_argv(["ld", "-L/llvm/lib", "-lLLVM"])
+with patch.dict(os.environ, {"LIBRARY_PATH": "/caller/lib::/llvm/lib:/flagged/lib"}):
+    assert stage1_toolchain_fingerprint.inherited_library_path("/llvm/lib", "-L/flagged/lib -lLLVM", "") == ["/caller/lib"]
+
+
+# A Stage1 record names the Stage0 commit behind its seed, whether the seed came
+# from Stage0 itself or from a Stage1 that Stage0 seeded.
+with tempfile.TemporaryDirectory() as directory:
+    stage0, stage1 = Path(directory) / "elisac", Path(directory) / "elisac-stage1"
+    revision = {"commit": "0123abc", "matches_sources": True}
+    Path(f"{stage0}.provenance.json").write_text(json.dumps({"source_revision": revision}))
+    Path(f"{stage1}.provenance.json").write_text(json.dumps({"source_revision": "stage1-commit", "stage0_source_revision": revision}))
+    assert stage1_artifact_fingerprint.recorded_stage0_revision(str(stage0)) == revision
+    assert stage1_artifact_fingerprint.recorded_stage0_revision(str(stage1)) == revision
+    assert stage1_artifact_fingerprint.recorded_stage0_revision(str(Path(directory) / "missing")) is None
+    assert stage1_artifact_fingerprint.recorded_stage0_revision(None) is None
 
 # An oracle cache wrapper is not the compiler that produced the Stage1 seed.
 with patch.dict(os.environ, {"ELISACORE_BIN": "/tools/s0cache", "ELISA_S0_REAL": "/core/elisac"}, clear=True):

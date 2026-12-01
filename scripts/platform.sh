@@ -8,7 +8,7 @@
 #   ELISA_HOST_OS            Darwin | Linux | ...
 #   ELISA_LLVM_BIN_DIR       llvm-config --bindir   (clang, opt, llc, llvm-mc, wasm-ld ...)
 #   LLVM_CONFIG              explicit $LLVM_CONFIG, else newest installed Homebrew LLVM on
-#                            Darwin (required), else llvm-config on PATH/versioned fallback
+#                            Darwin (required), else the newest installed (newest_llvm_config.sh)
 #   ELISA_LLVM_LIBDIR        llvm-config --libdir
 #   ELISA_LLVM_LIBS          what replaces `-lLLVM`: -lLLVM when libLLVM.{so,dylib} exists,
 #                            else -lLLVM-<major>, else the static archives in one link group
@@ -73,12 +73,9 @@ if [[ -z "${LLVM_CONFIG:-}" ]]; then
         fi
         LLVM_CONFIG="$_ep_llvm_prefix/bin/llvm-config"
     else
-        LLVM_CONFIG="$(command -v llvm-config 2>/dev/null || true)"
-        # Debian and Ubuntu keep each LLVM under its own version and put no plain
-        # `llvm-config` on PATH, so take the newest of those installations.
-        if [[ -z "$LLVM_CONFIG" ]]; then
-            LLVM_CONFIG="$(ls -1 /usr/lib/llvm-*/bin/llvm-config 2>/dev/null | sort -V | tail -n 1 || true)"
-        fi
+        # Always the newest LLVM installed, wherever it is: a plain or versioned
+        # llvm-config on PATH, or Debian and Ubuntu's /usr/lib/llvm-<major>.
+        LLVM_CONFIG="$(bash "${BASH_SOURCE[0]%/*}/newest_llvm_config.sh")"
         [[ -n "$LLVM_CONFIG" ]] || LLVM_CONFIG="llvm-config"
     fi
     unset _ep_brew _ep_llvm_prefix

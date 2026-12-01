@@ -39,9 +39,11 @@ t=$(stamp)
   flock 9
   if [[ ! -x "$S0BIN" ]]; then
     mkdir -p "$(dirname "$S0BIN")"
+    # A revision new to this host is a first build, not a rebuild: with a cold Go cache it
+    # takes minutes, so it runs without the 5-second rebuild limit.
     cd "$S0/compiler" && CGO_CFLAGS="-I$LLVM_INCLUDE_DIR" \
       CGO_LDFLAGS="-L$LLVM_LIB_DIR -Wl,-rpath,$LLVM_LIB_DIR" \
-      bash "$RUNDIR/compiler_rebuild_timeout.sh" go build -o "$S0BIN.part" ./src && mv "$S0BIN.part" "$S0BIN"
+      go build -buildvcs=false -o "$S0BIN.part" ./src && mv "$S0BIN.part" "$S0BIN"
   fi
 ) 9>"$S0LOCK" > "$RUNDIR/stage0_build.log" 2>&1
 [[ -x "$S0BIN" ]] || { echo "stage0 build FAILED:"; tail -20 "$RUNDIR/stage0_build.log"; finish 2; }
@@ -61,7 +63,15 @@ t=$(stamp)
     # Linux seeds can exceed the Mac-sized 4 GB guard. Configure this limit for
     # the verified host's available memory; the remote default is 32 GB.
     mkdir -p bin build/runtime build/tmp
-    bash scripts/elisac_stage1.sh --seed && [[ -x bin/elisac-stage1 && -f build/runtime/elisacore_runtime.o ]] && touch .seeded
+    # A seed of a fresh tree is a first build too, so it runs without the 5-second limit.
+    # It may stop at a saved checkpoint (status 75); running it again resumes from there.
+    export ELISA_STAGE1_SEED_TIMEOUT_WRAPPED=1
+    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+      seed_status=0; bash scripts/elisac_stage1.sh --seed || seed_status=$?
+      [[ "$seed_status" == 75 ]] || break
+      echo "seed attempt $attempt stopped at a checkpoint; resuming"
+    done
+    [[ "$seed_status" == 0 && -x bin/elisac-stage1 && -f build/runtime/elisacore_runtime.o ]] && touch .seeded
   fi
 ) 9>"$W/locks/seed-$KEY.lock" > "$RUNDIR/seed.log" 2>&1
 if [[ ! -f "$SEED/.seeded" ]]; then

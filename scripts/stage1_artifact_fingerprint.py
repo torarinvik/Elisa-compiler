@@ -1,5 +1,6 @@
 """Stable file identities and hashes for Stage1 provenance."""
 import hashlib
+import json
 import os
 from pathlib import Path
 
@@ -120,3 +121,21 @@ def stat_inventory_digest(inventory, freshness_extensions=(), *, writes_only=Fal
                 newest_source_mtime_ns = mtime_ns
                 newest_source_path = relative
     return digest.hexdigest() if digest is not None else None, write_digest.hexdigest(), newest_source_mtime_ns, newest_source_path
+
+
+def recorded_stage0_revision(compiler):
+    """The Stage0 commit behind a compiler, read from the build record beside it, or None.
+
+    A Stage0 record names its own commit; a Stage1 record names the Stage0 commit
+    that seeded it.
+    """
+    if not compiler:
+        return None
+    try:
+        record = json.loads(Path(f"{Path(compiler).expanduser().resolve()}.provenance.json").read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    revision = record.get("stage0_source_revision", record.get("source_revision"))
+    return revision if isinstance(revision, dict) else None

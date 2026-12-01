@@ -12,7 +12,7 @@ import sys
 import tempfile
 
 from stage1_artifact_fingerprint import (file_stat_identity, valid_sha256, sha256_file, fingerprint_artifact,
-                                         digest_files, file_inventory, stat_inventory_digest)
+                                         digest_files, file_inventory, stat_inventory_digest, recorded_stage0_revision)
 from stage1_toolchain_fingerprint import (stage1_seed_link_recipe, normalize_linker_probe_argv,
                                           effective_developer_dir, selected_external_linker, llvm_toolchain_fingerprint)
 
@@ -359,17 +359,11 @@ def record_verified(root, binary, inputs):
     if not isinstance(inputs, dict) or set(inputs) != set(input_fingerprint_keys()):
         raise RuntimeError("verified Stage1 input fingerprint is incomplete")
     binary = Path(binary).resolve()
-    manifest = manifest_path(binary)
-    data = snapshot(root, binary, exact_content=True, verified_inputs=inputs)
-    temporary = manifest.with_name(f"{manifest.name}.tmp.{os.getpid()}")
-    temporary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
-    os.replace(temporary, manifest)
-    print(f"stage1 provenance: recorded {data['source_revision']} for {binary}")
+    write_record(binary, snapshot(root, binary, exact_content=True, verified_inputs=inputs))
 
 
 def record(root, binary, expected_inputs=None):
     binary = Path(binary).resolve()
-    manifest = manifest_path(binary)
     previous_toolchain = expected_inputs.get("llvm_toolchain") if isinstance(expected_inputs, dict) else None
     data = snapshot(
         root,
@@ -393,6 +387,13 @@ def record(root, binary, expected_inputs=None):
                 "Stage1 inputs changed during seed; refusing to record provenance for "
                 + ", ".join(changed)
             )
+    write_record(binary, data)
+
+
+def write_record(binary, data):
+    """Write the record beside the product, naming for people the Stage0 commit that seeded it."""
+    data["stage0_source_revision"] = recorded_stage0_revision(selected_seed_bootstrap())
+    manifest = manifest_path(binary)
     temporary = manifest.with_name(f"{manifest.name}.tmp.{os.getpid()}")
     temporary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
     os.replace(temporary, manifest)

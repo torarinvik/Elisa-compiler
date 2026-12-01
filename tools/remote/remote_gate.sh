@@ -67,11 +67,15 @@ t0=$(date +%s)
 # Concurrent runs from several agents share the host: a tree is unpacked into a private
 # .part.<run> dir and published by rename under a per-tree flock, so a reader never sees a
 # half-written tree and two shippers of one rev never interleave.
+# An archive has no .git, so each tree gets a SNAPSHOT naming its commit, which the
+# provenance scripts read in place of `git rev-parse`.
 ship() {  # repo rev dir
   if rssh "test -f $3/.shipped"; then return 0; fi
+  local commit; commit="$(git -C "$1" rev-parse "$2^{commit}")"
   git -C "$1" archive --format=tar "$2" | rssh "mkdir -p $W/locks && exec 9>$W/locks/ship-\$(basename $3).lock && flock 9 &&
     if [ -f $3/.shipped ]; then cat > /dev/null; else
-      rm -rf $3.part.$RUN && mkdir -p $3.part.$RUN && tar -x -C $3.part.$RUN && touch $3.part.$RUN/.shipped &&
+      rm -rf $3.part.$RUN && mkdir -p $3.part.$RUN && tar -x -C $3.part.$RUN &&
+      echo 'source_revision: $commit' > $3.part.$RUN/SNAPSHOT && touch $3.part.$RUN/.shipped &&
       rm -rf $3 && mv $3.part.$RUN $3; fi"
 }
 ship "$S0_REPO" "$S0_REV" "$W/src/s0-$s0" & p0=$!
