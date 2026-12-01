@@ -22,6 +22,8 @@
 #
 #   Usage: test/parity/differential_corpus.sh [--verbose]
 #
+#   --verbose also lists the slowest compiles, by wall seconds, with the compiler that ran them.
+#
 # PARALLEL (Phase T, 2026-09-06): every program is independent, so the per-program work
 # runs under `xargs -P` (ELISA_CORPUS_JOBS, default = core count). The script re-enters
 # itself as `--batch <work> <src>...` for small batches. Each worker verifies compiler
@@ -123,10 +125,16 @@ COMPILE_TIMEOUT=$((60 * CORPUS_TIMEOUT_SCALE))
 # below reads a nonzero exit as "stage1 dropped a function", so on a loaded host a slow
 # compile was filed as a language gap (5 spurious declines against a baseline of 0 in one
 # run; the same corpus on a quiet host declined only the known `lmut_threading_value`).
+# Every labelled compile appends its wall seconds to $WORK/compile_times, so a verbose run
+# can name the programs whose compiles needed the long budget.
 COMPILE() {
+    local compile_started=$SECONDS
     bounded "$COMPILE_TIMEOUT" "$@" >"${COMPILE_LOG:-/dev/null}" 2>&1 </dev/null
     if [ "$BOUNDED_STATUS" -eq "$EXPIRED" ]; then
         bounded "$LONG_TIMEOUT" "$@" >>"${COMPILE_LOG:-/dev/null}" 2>&1 </dev/null
+    fi
+    if [ -n "${COMPILE_LABEL:-}" ]; then
+        printf '%s\t%s\n' "$((SECONDS - compile_started))" "$COMPILE_LABEL" >> "$WORK/compile_times"
     fi
     [ "$BOUNDED_STATUS" -eq 0 ]
 }
@@ -258,7 +266,7 @@ one_program() {
     work="$(mktemp -d "$WORK/p.XXXXXX")"
     # ---- stage0 is the ORACLE. If IT cannot produce a running program, this file is not
     # a parity signal (a fixture meant to fail to compile, a driver needing stdin, ...).
-    local COMPILE_LOG="$work/stage0.compile.log" compile_status
+    local COMPILE_LOG="$work/stage0.compile.log" COMPILE_LABEL="stage0 $src" compile_status
     # Each fixture gets a single oracle invocation. Finish its analysis within
     # the existing compile deadline instead of returning a resumable checkpoint.
     if COMPILE env ELISACORE_ANALYSIS_BOOTSTRAP=0 "$ELISACORE_BIN" -emit obj -o "$work/s0.o" "$src"; then
@@ -283,6 +291,7 @@ one_program() {
     # ---- stage1. A compile or link failure is the ACCEPTANCE gap, not a wrong answer:
     # a declined function is dropped, so the link fails with an undefined symbol.
     COMPILE_LOG="$work/stage1.compile.log"
+    COMPILE_LABEL="stage1 $src"
     if COMPILE env ELISA_STAGE1_BIN="$STAGE1" bash "$ROOT/scripts/elisac_stage1.sh" \
             -o "$work/s1.o" "$src"; then
         :
@@ -395,6 +404,10 @@ fi
 if [ "$declined" -gt 0 ]; then
     echo "declined by stage1:" >&2
     cat "$WORK/declines.txt" >&2
+fi
+if [ "$VERBOSE" -eq 1 ] && [ -s "$WORK/compile_times" ]; then
+    echo "slowest compiles (wall seconds, compiler, program):" >&2
+    sort -rn "$WORK/compile_times" | head -12 >&2
 fi
 
 # Ratchet. MISMATCH must be 0 — a wrong answer is never acceptable. DECLINED rides a
