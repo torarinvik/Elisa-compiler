@@ -415,7 +415,7 @@ seed_build() {
   # callback and varargs entry points are unreachable from the compiler itself.
   # Darwin removes them with dead_strip; Linux uses weak host-callback fallbacks
   # because GNU --gc-sections does not discard every reference from this object.
-  case "$(uname -s)" in
+  case "$ELISA_HOST_OS" in
     Linux)
       seed_link_flags=(-no-pie -Wl,--gc-sections)
       seed_hook_mode=--host-callbacks
@@ -424,8 +424,14 @@ seed_build() {
       seed_link_flags=(-Wl,-dead_strip -Wl,-stack_size,0x20000000 -Wl,-search_paths_first)
       seed_hook_mode=""
       ;;
+    Windows)
+      # MinGW-style through lld. The main thread gets the same deep-recursion headroom
+      # as on Darwin.
+      seed_link_flags=(-Wl,--gc-sections -Wl,--stack,0x20000000)
+      seed_hook_mode=--host-callbacks
+      ;;
     *)
-      echo "seed: unsupported host for native product linking: $(uname -s) (supported: Linux, Darwin)" >&2
+      echo "seed: unsupported host for native product linking: $ELISA_HOST_OS (supported: Linux, Darwin, Windows)" >&2
       exit 2
   esac
   if [[ -n "${ELISA_STAGE1_SEED_LINKER:-}" ]]; then
@@ -451,9 +457,12 @@ seed_build() {
   ELISA_SEED_BRIDGE_PID=""
   seed_link_objects+=("$seed_llvm_bridge")
   local seed_cxx_lib=-lc++
-  [[ "$(uname -s)" == Linux ]] && seed_cxx_lib=-lstdc++
+  [[ "$ELISA_HOST_OS" == Linux ]] && seed_cxx_lib=-lstdc++
   libdir="$("$LLVM_CONFIG" --libdir)"
-  "$ELISA_CLANG_TOOL" -fno-builtin "${seed_link_flags[@]}" -o "$seed_output" "${seed_link_objects[@]}" "$seed_profile_hook_source" -L"$libdir" $ELISA_LLVM_LIBS "$seed_cxx_lib" $ELISA_LINK_EXE_FLAGS -Wl,-rpath,"$libdir"
+  # Windows has no rpath: the LLVM DLL is found beside clang on PATH.
+  local -a seed_rpath=(-Wl,-rpath,"$libdir")
+  [[ "$ELISA_HOST_OS" == Windows ]] && seed_rpath=()
+  "$ELISA_CLANG_TOOL" -fno-builtin "${seed_link_flags[@]}" -o "$seed_output" "${seed_link_objects[@]}" "$seed_profile_hook_source" -L"$libdir" $ELISA_LLVM_LIBS "$seed_cxx_lib" $ELISA_LINK_EXE_FLAGS "${seed_rpath[@]}"
   rm -f "$seed_llvm_bridge"
   if [[ -n "$seed_runtime_obj" ]]; then
     seed_runtime_sha256_actual="$(elisa_sha256 "$seed_runtime_obj" | awk '{print $1}')"

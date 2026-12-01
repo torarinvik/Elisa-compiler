@@ -5,7 +5,8 @@
 # string (no arrays) so child scripts and generated helpers inherit it; expand the flag
 # variables UNQUOTED so an empty value vanishes and a multi-flag value splits.
 #
-#   ELISA_HOST_OS            Darwin | Linux | ...
+#   ELISA_HOST_OS            Darwin | Linux | Windows (MSYS2, Git Bash or Cygwin) | ...
+#   ELISA_HOST_ARCH          aarch64 | x86_64: the machine the selected toolchain builds for
 #   ELISA_LLVM_BIN_DIR       llvm-config --bindir   (clang, opt, llc, llvm-mc, wasm-ld ...)
 #   LLVM_CONFIG              explicit $LLVM_CONFIG, else newest installed Homebrew LLVM on
 #                            Darwin (required), else the newest installed (newest_llvm_config.sh)
@@ -34,10 +35,16 @@
 #                            SDKROOT for its children, so the recorded linker probe would
 #                            depend on who ran the compiler.
 #   ELISA_NPROC              online CPU count
+#   elisa_export_host_predicates  exports ELISA_HOST_LINUX / ELISA_HOST_WINDOWS / ELISA_HOST_X86_64,
+#                            the flags the self-hosted compiler reads its target predicates from
+#   elisa_archive_objects OUT OBJ...  Windows' stand-in for a relocatable (-r) merge
 #   elisa_sha256 [FILE...]   sha256sum-compatible output (stdin when no file)
 if [[ -z "${ELISA_PLATFORM_SOURCED:-}" ]]; then
 export ELISA_PLATFORM_SOURCED=1
-export ELISA_HOST_OS="${ELISA_HOST_OS:-$(uname -s)}"
+ELISA_HOST_OS="${ELISA_HOST_OS:-$(uname -s)}"
+# MSYS2, Git Bash and Cygwin name the kernel MINGW64_NT-..., MSYS_NT-... or CYGWIN_NT-...
+case "$ELISA_HOST_OS" in MINGW*|MSYS*|CYGWIN*) ELISA_HOST_OS=Windows ;; esac
+export ELISA_HOST_OS
 
 if [[ "$ELISA_HOST_OS" == Darwin && -d /opt/homebrew/bin ]]; then
     export ELISA_BREW_BIN="${ELISA_BREW_BIN:-/opt/homebrew/bin}"
@@ -96,6 +103,18 @@ if [[ -z "${ELISA_LLVM_LIBDIR:-}" && -z "$_ep_llvm_libdir" ]]; then
     echo "Unable to query LLVM libdir from $LLVM_CONFIG; set ELISA_LLVM_LIBDIR explicitly" >&2
     return 2
 fi
+# The machine the selected toolchain builds for. MSYS2's own tools run emulated on Windows
+# on ARM and report x86_64, so on Windows the toolchain's host target decides.
+if [[ -z "${ELISA_HOST_ARCH:-}" ]]; then
+    if [[ "$ELISA_HOST_OS" == Windows ]]; then
+        _ep_host_target="$("$LLVM_CONFIG" --host-target 2>/dev/null || true)"
+        ELISA_HOST_ARCH="${_ep_host_target%%-*}"
+        unset _ep_host_target
+    fi
+    ELISA_HOST_ARCH="${ELISA_HOST_ARCH:-$(uname -m)}"
+fi
+case "$ELISA_HOST_ARCH" in arm64|ARM64) ELISA_HOST_ARCH=aarch64 ;; amd64|AMD64) ELISA_HOST_ARCH=x86_64 ;; esac
+export ELISA_HOST_ARCH
 export ELISA_LLVM_BIN_DIR="${ELISA_LLVM_BIN_DIR:-$_ep_llvm_bindir}"
 export ELISA_LLVM_LIBDIR="${ELISA_LLVM_LIBDIR:-$_ep_llvm_libdir}"
 # Keep bare host builds on the selected LLVM toolchain. Preserve a configured Linux shim
@@ -117,7 +136,7 @@ if [[ -z "${ELISA_LLVM_LIBS:-}" ]]; then
     _ep_major="$("$LLVM_CONFIG" --version 2>/dev/null | cut -d. -f1)"
     if compgen -G "$ELISA_LLVM_LIBDIR/libLLVM.dylib" >/dev/null || compgen -G "$ELISA_LLVM_LIBDIR/libLLVM.so" >/dev/null; then
         ELISA_LLVM_LIBS="-lLLVM"
-    elif [[ -n "$_ep_major" ]] && compgen -G "$ELISA_LLVM_LIBDIR/libLLVM-$_ep_major.so*" >/dev/null; then
+    elif [[ -n "$_ep_major" ]] && { compgen -G "$ELISA_LLVM_LIBDIR/libLLVM-$_ep_major.so*" >/dev/null || compgen -G "$ELISA_LLVM_LIBDIR/libLLVM-$_ep_major.dll.a" >/dev/null; }; then
         ELISA_LLVM_LIBS="-lLLVM-$_ep_major"
     elif [[ "$ELISA_HOST_OS" != Darwin ]] && "$LLVM_CONFIG" --version >/dev/null 2>&1; then
         # Upstream release tarballs ship no libLLVM*.so: the static archives, one link group.
@@ -136,6 +155,14 @@ if [[ "$ELISA_HOST_OS" == Darwin ]]; then
     export ELISA_LINK_EXE_FLAGS=""
     export ELISA_LD_ALLOW_UNDEFINED="-Wl,-undefined,dynamic_lookup"
     export ELISA_SHARED_MODULE_FLAGS="-bundle -undefined dynamic_lookup"
+elif [[ "$ELISA_HOST_OS" == Windows ]]; then
+    # MinGW-style links through LLVM's lld. The main thread's stack is set in the image;
+    # PE images resolve every symbol at link time, so nothing may stay undefined.
+    export ELISA_LD_DEAD_STRIP="-Wl,--gc-sections"
+    export ELISA_LD_STACK_512M="-Wl,--stack,0x20000000"
+    export ELISA_LINK_EXE_FLAGS=""
+    export ELISA_LD_ALLOW_UNDEFINED=""
+    export ELISA_SHARED_MODULE_FLAGS="-shared"
 else
     export ELISA_LD_DEAD_STRIP="-Wl,--gc-sections"
     export ELISA_LD_STACK_512M=""
@@ -173,6 +200,21 @@ elisa_stage1_provenance() {
     ELISA_PROVENANCE_SDKROOT_SET="${SDKROOT+x}" \
     ELISA_PROVENANCE_SDKROOT_VALUE="${SDKROOT-}" \
         "$ELISA_TOOL_PYTHON" "${BASH_SOURCE[0]%/*}/stage1_provenance.py" "$@"
+}
+
+elisa_export_host_predicates() {
+    if [[ "$ELISA_HOST_OS" == Linux ]]; then export ELISA_HOST_LINUX=1; fi
+    if [[ "$ELISA_HOST_OS" == Windows ]]; then export ELISA_HOST_WINDOWS=1; fi
+    if [[ "$ELISA_HOST_ARCH" == x86_64 ]]; then export ELISA_HOST_X86_64=1; fi
+}
+
+# COFF linkers have no relocatable (-r) output, so on Windows several objects become one
+# linkable input as an archive, which every later link reads like a merged object.
+elisa_archive_objects() {
+    local output="$1"
+    shift
+    rm -f "$output"
+    "$ELISA_LLVM_BIN_DIR/llvm-ar" rcs "$output" "$@"
 }
 
 elisa_sha256() {

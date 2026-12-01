@@ -19,8 +19,7 @@ if [[ "${ELISA_SELF_HOST_GEN2_TIMEOUT_WRAPPED:-0}" != "1" &&
 fi
 # Host predicates for products built by a compiler invoked DIRECTLY here (not through the
 # wrapper, which exports the same two flags): see register_target_consts.
-if [[ "$(uname -s)" == "Linux" ]]; then export ELISA_HOST_LINUX=1; fi
-if [[ "$(uname -m)" == "x86_64" ]]; then export ELISA_HOST_X86_64=1; fi
+elisa_export_host_predicates
 OUT_DIR="${1:-$ROOT/build/self_host_gen2}"
 mkdir -p "$OUT_DIR"
 BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"

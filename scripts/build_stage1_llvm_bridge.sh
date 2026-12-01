@@ -54,7 +54,8 @@ for source in sys.argv[2:]:
         digest.update(str(path).encode() + b"\0")
         digest.update(hashlib.sha256(content).digest())
         pending.extend(path.parent / name.decode() for name in includes.findall(content))
-    print(digest.hexdigest())
+    # Plain newlines: on Windows a native Python would end lines with CR LF.
+    sys.stdout.buffer.write(digest.hexdigest().encode() + b"\n")
 PY_KEYS
 }
 keys="$(bridge_keys)"
@@ -112,6 +113,10 @@ if (( ${#temporary[@]} )); then
 fi
 merged_tmp="$(mktemp "$merged.tmp.XXXXXXXX")"
 temporary+=("$merged_tmp")
-"$cxx" -nostdlib -r "${objects[@]}" -o "$merged_tmp"
+if [[ "$ELISA_HOST_OS" == Windows ]]; then
+  elisa_archive_objects "$merged_tmp" "${objects[@]}"
+else
+  "$cxx" -nostdlib -r "${objects[@]}" -o "$merged_tmp"
+fi
 mv -f "$merged_tmp" "$merged"
 cp "$merged" "$1"
