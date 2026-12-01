@@ -347,7 +347,8 @@ decline_case penum_wrong_label 'enum Shape:\n    Circle(r: i64)\n\ndef main() ->
 # backend-only gate because it protects callers that invoke the emitter without the CLI's
 # semantic diagnostics.
 decline_case new_unknown_region_selector 'def main() -> i64:\n    return new[missing] 7\n'
-decline_case new_missing_perm_region_owner 'def main() -> i64:\n    return new[perm] 7\n'
+# `perm` with no binding in scope is the process-lifetime arena, so this allocates and reads back.
+run_case new_perm_process_arena 'def main() -> i64:\n    return new[perm] 7\n' 7
 decline_case new_non_arena_ref_selector 'def main() -> i64:\n    value: i64 = 41\n    pointer: i64& = &value\n    return new[pointer] 7\n'
 # A FILTERED comprehension declines: the output count is not known up front, so the presized
 # form does not apply -- and stage0 itself says only the filter-free form auto-vectorizes.
