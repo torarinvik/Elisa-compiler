@@ -92,11 +92,23 @@ CORPUS_TIMEOUT_SCALE="${ELISA_CORPUS_TIMEOUT_SCALE:-1}"
 RUN_TIMEOUT=$((10 * CORPUS_TIMEOUT_SCALE))
 RUN_RETRY_TIMEOUT=$((30 * CORPUS_TIMEOUT_SCALE))
 LONG_TIMEOUT="${ELISA_CORPUS_LONG_TIMEOUT:-$((180 * CORPUS_TIMEOUT_SCALE))}"
+# `timeout` reports an expiry as exit 124, and a program may return 124 itself (two corpus
+# programs do). The two are told apart by elapsed time: only a 124 that took the whole budget
+# is an expiry. Each helper leaves the outcome in BOUNDED_STATUS: the program's own exit code,
+# or EXPIRED, which no exit code can equal.
+EXPIRED=1000
+BOUNDED_STATUS=0
+bounded() {
+    local budget="$1" started=$SECONDS status
+    shift
+    timeout "$budget" "$@"
+    status=$?
+    if [ "$status" -eq 124 ] && [ $((SECONDS - started)) -ge "$budget" ]; then status=$EXPIRED; fi
+    BOUNDED_STATUS=$status
+}
 RUN() {
-    timeout "$RUN_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null
-    local status=$?
-    if [ "$status" -eq 124 ]; then timeout "$RUN_RETRY_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null; status=$?; fi
-    return $status
+    bounded "$RUN_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null
+    if [ "$BOUNDED_STATUS" -eq "$EXPIRED" ]; then bounded "$RUN_RETRY_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null; fi
 }
 # Last resort for a program that expired BOTH budgets while the other compiler answered: on a
 # host running several gates at once the thread/pool fixtures need more than 30 s of wall for
@@ -104,7 +116,7 @@ RUN() {
 # — a fabricated MISMATCH (8 of them in one loaded run, none on a quiet host). A real runaway
 # expires this budget too and is still reported.
 RUN_LONG() {
-    timeout "$LONG_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null
+    bounded "$LONG_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null
 }
 COMPILE_TIMEOUT=$((60 * CORPUS_TIMEOUT_SCALE))
 # …and the same rule for COMPILING. A compile that expires is not a DECLINE — the classifier
@@ -112,12 +124,11 @@ COMPILE_TIMEOUT=$((60 * CORPUS_TIMEOUT_SCALE))
 # compile was filed as a language gap (5 spurious declines against a baseline of 0 in one
 # run; the same corpus on a quiet host declined only the known `lmut_threading_value`).
 COMPILE() {
-    timeout "$COMPILE_TIMEOUT" "$@" >"${COMPILE_LOG:-/dev/null}" 2>&1 </dev/null
-    local status=$?
-    if [ "$status" -eq 124 ]; then
-        timeout "$LONG_TIMEOUT" "$@" >>"${COMPILE_LOG:-/dev/null}" 2>&1 </dev/null; status=$?
+    bounded "$COMPILE_TIMEOUT" "$@" >"${COMPILE_LOG:-/dev/null}" 2>&1 </dev/null
+    if [ "$BOUNDED_STATUS" -eq "$EXPIRED" ]; then
+        bounded "$LONG_TIMEOUT" "$@" >>"${COMPILE_LOG:-/dev/null}" 2>&1 </dev/null
     fi
-    return $status
+    [ "$BOUNDED_STATUS" -eq 0 ]
 }
 
 # Link an object into a runnable program. THREE recipes, tried in order, because the plain
@@ -253,8 +264,8 @@ one_program() {
     if COMPILE env ELISACORE_ANALYSIS_BOOTSTRAP=0 "$ELISACORE_BIN" -emit obj -o "$work/s0.o" "$src"; then
         :
     else
-        compile_status=$?
-        if [[ "$compile_status" -eq 124 ]]; then
+        compile_status=$BOUNDED_STATUS
+        if [[ "$compile_status" -eq "$EXPIRED" ]]; then
             printf 'TIMEOUT\t%s\tstage0 compile; log=%s\n' "$name" "$COMPILE_LOG"
         elif [[ "$compile_status" -gt 125 ]] || grep -Eq '^(panic: |fatal error: |Stage0 provenance mismatch:|Stage0 oracle binary is stale|build incomplete:|error: open .+: no such file or directory)' "$COMPILE_LOG"; then
             printf 'ORACLE_FAILURE\t%s\tstage0 compile exit=%s; log=%s\n' "$name" "$compile_status" "$COMPILE_LOG"
@@ -264,8 +275,8 @@ one_program() {
         return 0
     fi
     if ! link_program "$work/s0" "$work/s0.o"; then printf 'SKIP\t%s\t\n' "$name"; return 0; fi
-    RUN "$work/s0"; local s0_rc=$?
-    if [ "$s0_rc" -eq 124 ]; then
+    RUN "$work/s0"; local s0_rc=$BOUNDED_STATUS
+    if [ "$s0_rc" -eq "$EXPIRED" ]; then
         printf 'TIMEOUT\t%s\tstage0 run; executable=%s\n' "$name" "$work/s0"
         return 0
     fi
@@ -276,8 +287,8 @@ one_program() {
             -o "$work/s1.o" "$src"; then
         :
     else
-        compile_status=$?
-        if [[ "$compile_status" -eq 124 ]]; then
+        compile_status=$BOUNDED_STATUS
+        if [[ "$compile_status" -eq "$EXPIRED" ]]; then
             printf 'TIMEOUT\t%s\tstage1 compile; log=%s\n' "$name" "$COMPILE_LOG"
         else
             printf 'DECLINED\t%s\t(compile exit=%s; log=%s)\n' "$name" "$compile_status" "$COMPILE_LOG"
@@ -287,25 +298,25 @@ one_program() {
     if ! link_program "$work/s1" "$work/s1.o"; then
         printf 'DECLINED\t%s\t(link: a declined function was dropped)\n' "$name"; return 0
     fi
-    RUN "$work/s1"; local s1_rc=$?
+    RUN "$work/s1"; local s1_rc=$BOUNDED_STATUS
     # A disagreement must REPRODUCE before it counts (nondeterministic concurrency smokes in
     # stage0's tree; a stage1 run that timed out under load). Re-running only on
     # disagreement keeps the happy path at one run per compiler.
     if [ "$s0_rc" != "$s1_rc" ]; then
-        RUN "$work/s0"; local s0_rc2=$?
-        RUN "$work/s1"; local s1_rc2=$?
-        if [ "$s1_rc2" -eq 124 ]; then
-            RUN_LONG "$work/s1"; s1_rc2=$?
-            if [ "$s1_rc2" -eq 124 ]; then
+        RUN "$work/s0"; local s0_rc2=$BOUNDED_STATUS
+        RUN "$work/s1"; local s1_rc2=$BOUNDED_STATUS
+        if [ "$s1_rc2" -eq "$EXPIRED" ]; then
+            RUN_LONG "$work/s1"; s1_rc2=$BOUNDED_STATUS
+            if [ "$s1_rc2" -eq "$EXPIRED" ]; then
                 printf 'TIMEOUT\t%s\tstage1 run; executable=%s\n' "$name" "$work/s1"
                 return 0
             fi
         fi
-        if [ "$s1_rc" -eq 124 ]; then s1_rc=$s1_rc2; fi
+        if [ "$s1_rc" -eq "$EXPIRED" ]; then s1_rc=$s1_rc2; fi
         # Only an UNSTABLE ORACLE justifies a skip. An unstable STAGE1 is a stage1 defect
         # (an intermittent segfault is worse than a steady wrong answer, not a reason to
         # look away): it is reported as a MISMATCH unless triaged in KNOWN_INTERMITTENT.
-        if [ "$s0_rc2" -eq 124 ]; then
+        if [ "$s0_rc2" -eq "$EXPIRED" ]; then
             printf 'TIMEOUT\t%s\tstage0 repeat run; executable=%s\n' "$name" "$work/s0"
             return 0
         fi
