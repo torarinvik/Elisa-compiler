@@ -38,13 +38,14 @@ def counts(text):
     return untyped, bare
 
 # Families chosen so every obligation kind and every evidence tag appears at least once, and so
-# both sides of the biconditional are exercised. `clean` is the shape a binding family should
+# both sides of the biconditional are exercised. `-emit unsafe` enforces the Unsafe permissions,
+# so every extern call carries its `can Unsafe.RawExtern` grant. `clean` is the shape a binding family should
 # reach: every row proven or checked, and -strict-externs silent.
 FAMILIES = {
     'clean': '''extern resource CFile
 
 def __drop__(self: CFile) -> void:
-    _ = fclose(move self)
+    _ = fclose(move self) can Unsafe.RawExtern
 
 @callconv(c)
 extern fclose(file: CFile) -> i32 ensure result <= 0
@@ -55,13 +56,13 @@ extern strnlen(text: view[u8]) -> usize ensure result <= text.len
 def main() -> i64:
     text: mutable darray[u8] = []
     text.push(0)
-    return strnlen(text[0:1]).i64()
+    return strnlen(text[0:1]).i64() can Unsafe.RawExtern
 ''',
     'uncovered_pointer': '''@callconv(c)
 extern probe(text: cstr, limit: usize) -> usize ensure result <= limit
 
 def main() -> i64:
-    return probe("hi", 8).i64()
+    return probe("hi", 8).i64() can Unsafe.RawExtern
 ''',
     'bare_family': '''@callconv(c)
 extern strnlen(text: view[u8]) -> usize
@@ -69,14 +70,14 @@ extern strnlen(text: view[u8]) -> usize
 def main() -> i64:
     text: mutable darray[u8] = []
     text.push(0)
-    return strnlen(text[0:1]).i64()
+    return strnlen(text[0:1]).i64() can Unsafe.RawExtern
 ''',
     'trusted_family': '''@callconv(c)
 @trusted("the platform test suite validates libc strlen")
 extern strlen(s: cstr) -> usize
 
 def main() -> i64:
-    return strlen("hi").i64() - 2
+    return strlen("hi").i64() - 2 can Unsafe.RawExtern
 ''',
     # The only family that reaches `owned` (a returned handle the caller must release) and
     # `void`. Every row is `assumed` here, which is what one @trusted per extern buys — and the
@@ -84,7 +85,7 @@ def main() -> i64:
     'owned_handle': '''extern resource CFile
 
 def __drop__(self: CFile) -> void:
-    _ = fclose(move self)
+    _ = fclose(move self) can Unsafe.RawExtern
 
 @callconv(c)
 @trusted("libc fopen hands back the platform's own file handle")
@@ -111,7 +112,7 @@ def main() -> i64:
 def main() -> i64:
     payload: mutable darray[u8] = []
     payload.push(0)
-    return Net::send_bytes(payload[0:1])
+    return Net::send_bytes(payload[0:1]) can Unsafe.RawExtern
 ''',
     'bounds_family': '''@callconv(c)
 @bounds(text, cap)
@@ -120,7 +121,7 @@ extern strnlen(text: u8&, cap: usize) -> usize ensure result <= text.len
 def main() -> i64:
     t: mutable darray[u8] = []
     t.push(0)
-    return strnlen(t[0:1]).i64()
+    return strnlen(t[0:1]).i64() can Unsafe.RawExtern
 ''',
 }
 
