@@ -29,6 +29,9 @@ else
   WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-differential.XXXXXX")"
   trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 fi
+# The std's arena calls the profiler hooks on every allocation, so a stage0 program that
+# uses collections links only with their weak fallbacks beside it. Built once per run.
+HOOKS="$WORK/profiler_hooks.o"
 
 pass=0
 diverged=0
@@ -73,7 +76,7 @@ one_case() {
   # stage0 bundles the runtime into its object; stage1 links against the
   # separately built runtime object. A case that pulls in std collections still
   # wants the runtime object, so fall back to linking it in.
-  clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.s0" "$WORK/$name.s0.o" >>"$WORK/$name.s0.log" 2>&1 ||
+  clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.s0" "$WORK/$name.s0.o" "$HOOKS" >>"$WORK/$name.s0.log" 2>&1 ||
     clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.s0" "$WORK/$name.s0.o" "$RUNTIME" >>"$WORK/$name.s0.log" 2>&1
   clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.s1" "$WORK/$name.s1.o" "$RUNTIME" >>"$WORK/$name.s1.log" 2>&1
   if [[ ! -x "$WORK/$name.s0" || ! -x "$WORK/$name.s1" ]]; then
@@ -107,6 +110,8 @@ fi
 source "$ROOT/test/parity/host_jobs.sh"
 JOBS="${ELISA_DIFF_JOBS:-$(elisa_host_jobs)}"
 mkdir -p "$WORK/res"
+bash "$ROOT/scripts/write_profiler_hook_fallbacks.sh" > "$WORK/profiler_hooks.c"
+clang -c -o "$HOOKS" "$WORK/profiler_hooks.c" || { echo "unable to build the profiler hook fallbacks" >&2; exit 2; }
 find "$CASES" -maxdepth 1 -name '*.elisa' -print0 \
   | xargs -0 -P "$JOBS" -n 1 env ELISACORE_BIN="$STAGE0" bash "$0" --one "$WORK"
 
