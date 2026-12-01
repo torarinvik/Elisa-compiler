@@ -109,8 +109,8 @@ if not all(fragment in param_import_filter for fragment in (
     raise SystemExit("ErrorSet parameter inference must drop known-inactive imports while retaining unresolved branch rows")
 if not all(fragment in param_import_entrypoint for fragment in (
         "errorset_active_import_annotations(file, table)",
-        "errorset_collect_candidates(file.top_decls, annotations, names, params, modules, file, table)",
-        "errorset_walk_decls(file.top_decls, names, params, modules, annotations, \"\", file, table)")):
+        "errorset_collect_candidates(file.top_decls, annotations, names, params, modules, bound_by_expected_type, file, table)",
+        "errorset_walk_decls(file.top_decls, candidates, annotations, \"\", file, table)")):
     raise SystemExit("ErrorSet parameter inference must use branch-filtered imports for candidate lookup and call walking")
 parser_import_source = PARSER_IMPORTS.read_text() + PARSER_IMPORTS.with_name("parser_decl_imports.elisa").read_text()
 if not all(fragment in param_import_order for fragment in (
@@ -127,8 +127,8 @@ if not all(fragment in parser_import_source for fragment in (
     raise SystemExit("parser-backed ErrorSet import rows must retain a source-span presence marker for byte-zero offsets")
 if not all(fragment in param_call_walk for fragment in (
         "line.line, line.offset, line.end_offset > line.offset",
-        "errorset_param_for_scope(names, params, modules, annotations, target.name, target.module_path, current_module, line.line, line.offset, line.end_offset > line.offset")) or \
-        "errorset_import_scope(annotations, modules[index], wanted, current_module, call_line, call_offset, call_offset_present)" not in param_scope_lookup:
+        "errorset_param_for_scope(candidates, annotations, target.name, target.module_path, current_module, line.line, line.offset, line.end_offset > line.offset")) or \
+        "errorset_import_scope(annotations, candidate_module, wanted, current_module, call_line, call_offset, call_offset_present)" not in param_scope_lookup:
     raise SystemExit("ErrorSet import ordering must receive the parser-backed call-offset presence bit")
 if not all(fragment in param_identity_atom for fragment in (
         'offset: 0, pos: Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 3, end_offset: 3}',
@@ -146,7 +146,7 @@ if not all(fragment in static_import_fixture for fragment in (
         "from InactiveProvider import wrap",
         "static else:",
         "from ActiveProvider import wrap",
-        "return wrap()")) or not all(fragment in static_import_smoke for fragment in (
+        "wrap()\n        return 0")) or not all(fragment in static_import_smoke for fragment in (
         "errorset_param_static_import_branch.elisa",
         "cannot infer error-set parameter",
         'L22 cannot infer error-set parameter "S" for call to "wrap"')):
@@ -176,12 +176,12 @@ static_scope_smoke = (ROOT / "test/parity/errorset_param_static_scope_smoke.sh")
 if not all(fragment in static_scope_fixture for fragment in (
         "static if false:",
         "def hidden_wrap[errorset H]()",
-        "return hidden_wrap()",
+        "hidden_wrap()\n        return 0",
         "def inactive_statement_call()",
         "active_wrap()",
         "def active_call()")) or not all(fragment in static_scope_smoke for fragment in (
         "errorset_param_static_scope.elisa",
-        'L22 cannot infer error-set parameter "A" for call to "active_wrap"')):
+        'L24 cannot infer error-set parameter "A" for call to "active_wrap"')):
     raise SystemExit("ErrorSet static-scope coverage must keep only its active call diagnostic")
 
 param_expression_walk = function_source("errorset_walk_expression", ERRORSET_PARAM)
@@ -196,10 +196,10 @@ type_path_alias_selection = function_source("type_path_alias_selection", ROOT / 
 nested_expression_fixture = NESTED_EXPR_FIXTURE.read_text()
 nested_expression_smoke = NESTED_EXPR_SMOKE.read_text()
 if not all(fragment in param_expression_walk for fragment in (
-        "errorset_walk_expression(callee, names, params, modules, annotations, current_module, file, table)",
+        "errorset_walk_expression(callee, false, candidates, annotations, current_module, file, table)",
         "errorset_call_target(callee, table)",
         "target.module_path",
-        "Expr.StaticEffectCall(_, operation, candidates, arguments, argument_names, line)",
+        "Expr.StaticEffectCall(_, operation, effect_candidates, arguments, argument_names, line)",
         "Expr.If(condition, then_expression, else_expression, line)",
         "Expr.Array(elements, line) | Expr.Tuple(elements, line) | Expr.SetLit(elements, line)",
         "Expr.Match(scrutinee, arms, line) | Expr.Catch(scrutinee, arms, line)",
@@ -208,7 +208,7 @@ if not all(fragment in param_expression_walk for fragment in (
         "Expr.Construct(_, fields, line)",
         "Expr.Block(statements, value, captures, line)")) or not all(fragment in param_statement_walk for fragment in (
         "Stmt.Assign(target, operator, value, line)",
-        "errorset_walk_expression(target, names, params, modules, annotations, current_module, file, table)",
+        "errorset_walk_expression(target, false, candidates, annotations, current_module, file, table)",
         "Stmt.While(condition, body, line)",
         "Stmt.Contract(kind, expression, line)",
         'kind == "requires" or kind == "require" or kind == "assert" or kind == "ensure" or kind == "ensures"')) or not all(fragment in param_declaration_walk for fragment in (
@@ -217,7 +217,7 @@ if not all(fragment in param_expression_walk for fragment in (
         "def wrap[errorset R]() -> i64 error[R]",
         "def nested_conditional_call() -> i64 error[CallerFault]",
         "return 7 if (try wrap()) == 1 else 0",
-        "def default_parameter_call(value: i64 = wrap()) -> i64:",
+        "def default_parameter_call(value: i64 = wrap(), other: i64 = opaque()) -> i64:",
         "value: i64 = wrap()",
         "def qualified_call() -> i64:",
         "QualifiedProvider::Nested::wrap()",
@@ -225,12 +225,32 @@ if not all(fragment in param_expression_walk for fragment in (
         "def alias_qualified_call() -> i64:",
         "QP::Nested::wrap()")) or not all(fragment in nested_expression_smoke for fragment in (
         "errorset_param_nested_expression.elisa",
-        'L9 cannot infer error-set parameter "R" for call to "wrap"',
-        'L11 cannot infer error-set parameter "R" for call to "wrap"',
-        'L15 cannot infer error-set parameter "R" for call to "wrap"',
-        'L24 cannot infer error-set parameter "Q" for call to "wrap"',
-        'L30 cannot infer error-set parameter "Q" for call to "wrap"')):
+        'L14 cannot infer error-set parameter "R" for call to "wrap"',
+        'L16 cannot infer error-set parameter "O" for call to "opaque"',
+        'L29 cannot infer error-set parameter "Q" for call to "wrap"',
+        'L36 cannot infer error-set parameter "Q" for call to "wrap"')):
     raise SystemExit("ErrorSet inference must recursively visit nested expression and statement call sites")
+expected_type_fixture = (ROOT / "test/repro/errorset_param_expected_type.elisa").read_text()
+expected_type_smoke = (ROOT / "test/parity/errorset_param_expected_type_smoke.sh").read_text()
+if not all(fragment in param_expression_walk for fragment in (
+        "uninferable: bool = selected.param != \"\" and not (expected and selected.bound_by_expected_type)",
+        "errorset_walk_expression(argument, true, candidates, annotations, current_module, file, table)",
+        "errorset_walk_expression(left, false, candidates, annotations, current_module, file, table)")) or \
+        not all(fragment in param_statement_walk for fragment in (
+        "annotated: bool = not (type_expression is Expr.Invalid) and not (type_expression is Expr.Absent)",
+        "errorset_walk_expression(value, operator == TokenKind.LArrow, candidates, annotations, current_module, file, table)",
+        "errorset_walk_expression(returned, true, candidates, annotations, current_module, file, table)")) or \
+        "errorset_return_clause_names(file, name, line, errorset_r)" not in param_candidate_collection or \
+        not all(fragment in expected_type_fixture for fragment in (
+        "def opaque[errorset O]() -> i64:",
+        "value <- wrap()",
+        "return take(wrap())",
+        "catch wrap():")) or not all(fragment in expected_type_smoke for fragment in (
+        "errorset_param_expected_type.elisa",
+        'L50 cannot infer error-set parameter "R" for call to "wrap"',
+        'L54 cannot infer error-set parameter "R" for call to "wrap"',
+        'L61 cannot infer error-set parameter "O" for call to "opaque"')):
+    raise SystemExit("ErrorSet inference must bind a return-clause parameter from the expected type, as Stage0 does, and nowhere else")
 if "errorset_walk_expression(effect_type" in param_expression_walk or "errorset_walk_expression(type_expression" in param_expression_walk:
     raise SystemExit("ErrorSet inference must only walk runtime-evaluated effect captures and constructor fields")
 if not all(fragment in param_call_target for fragment in (
@@ -266,5 +286,5 @@ if not all(fragment in param_call_target for fragment in (
     raise SystemExit("qualified ErrorSet calls must resolve an exact module identity after lexical, alias, and root lookup")
 
 print(
-    '{"source_bound": true, "candidate_order": 5, "declaration_id_cycle_guard": true, "raw_import_path": true, "static_import_branch": true, "nested_expression_walk": true, "declaration_defaults": true, "runtime_contracts_only": true, "runtime_value_children_only": true, "errorset_parameter_module_identity": true, "qualified_call_path": true, "alias_qualified_call_path": true, "qualified_alias_source_cutoff": true}'
+    '{"source_bound": true, "candidate_order": 5, "declaration_id_cycle_guard": true, "raw_import_path": true, "static_import_branch": true, "nested_expression_walk": true, "declaration_defaults": true, "runtime_contracts_only": true, "runtime_value_children_only": true, "errorset_parameter_module_identity": true, "qualified_call_path": true, "alias_qualified_call_path": true, "qualified_alias_source_cutoff": true, "expected_type_binding": true}'
 )
