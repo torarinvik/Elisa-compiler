@@ -280,6 +280,74 @@ extend Backend:
             return false
 
 
+        # Whether a counted fill is keeping `array_slot`'s count outside its header just now,
+        # so the header's count may be stale until that fill ends.
+        def darray_count_kept_elsewhere(array_slot: LLVMValueRef, structs: StructTable&) -> bool:
+            kept: mutable bool = false
+            for fast_cursor in structs.memory.memory_fast_push_cursors:
+                kept <- true if fast_cursor.array_slot == array_slot
+            for proven_slot in structs.memory.memory_fast_push_slots:
+                kept <- true if proven_slot == array_slot
+            kept
+
+
+        # Grows `array_slot` once, by push's policy, so it holds `wanted` elements: 8 for an
+        # empty array, else double, never below `wanted`. This is the capacity stage0's
+        # `resize` leaves, where pushing one element at a time would double repeatedly.
+        # Nothing is emitted when the growth helper cannot be had.
+        def emit_darray_grow_to_hold(array_slot: LLVMValueRef, array_type: ValueType, wanted: LLVMValueRef, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            element_type: ValueType = darray_element_of(array_type, structs)
+            return false if element_type.kind == TypeKind.Unmodeled
+            if (darray_grow_callee(false, structs, runtime, ctx, builder) can Global{Read,Write}) is grow_function:
+                header: LLVMTypeRef = darray_llvm_type(structs, ctx)
+                stride: LLVMValueRef = element_stride(element_type, structs, ctx)
+                capacity_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, header, array_slot, 2, "hold.cap.ptr")
+                capacity: LLVMValueRef = darray_load_size_i64(capacity_pointer, ctx, builder, "hold.cap", structs.target.target_pointer_bits)
+                function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+                grow_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "hold.grow")
+                held_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "hold.done")
+                # 35 = UGE: capacities are unsigned.
+                _ = LLVMBuildCondBr(builder, LLVMBuildICmp(builder, 35, capacity, wanted, "hold.cap.ok"), held_block, grow_block)
+                LLVMPositionBuilderAtEnd(builder, grow_block)
+                grow_arguments: mutable darray[LLVMValueRef] = [array_slot, wanted, stride, runtime.arena]
+                grow_pointer: void& = (&grow_arguments[0]).cast[void&] can Unsafe.PointerCast
+                _ = LLVMBuildCall2(builder, LLVMGlobalGetValueType(grow_function), grow_function, grow_pointer, 4, "")
+                _ = LLVMBuildBr(builder, held_block)
+                LLVMPositionBuilderAtEnd(builder, held_block)
+                return true
+            false
+
+
+        # The rest of `xs.resize(n)` for elements whose zero value is all zero bits, once
+        # `emit_darray_grow_to_hold` has made room: one memset of the new tail, then `n`
+        # stored as the count, which is also the whole of a shrink. The per-element push
+        # loop it replaces loaded and stored the count in memory for every element it added.
+        def emit_darray_zero_tail(array_slot: LLVMValueRef, array_type: ValueType, wanted: LLVMValueRef, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            element_type: ValueType = darray_element_of(array_type, structs)
+            header: LLVMTypeRef = darray_llvm_type(structs, ctx)
+            stride: LLVMValueRef = element_stride(element_type, structs, ctx)
+            items_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, header, array_slot, 0, "resize.items.ptr")
+            count_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, header, array_slot, 1, "resize.count.ptr")
+            count: LLVMValueRef = darray_load_size_i64(count_pointer, ctx, builder, "resize.count", structs.target.target_pointer_bits)
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            fill_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "resize.fill")
+            done_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "resize.done")
+            # 36 = ULT: counts are unsigned. Not growing leaves only the count to store.
+            _ = LLVMBuildCondBr(builder, LLVMBuildICmp(builder, 36, count, wanted, "resize.grows"), fill_block, done_block)
+            LLVMPositionBuilderAtEnd(builder, fill_block)
+            items: LLVMValueRef = LLVMBuildLoad2(builder, LLVMPointerTypeInContext(ctx, 0), items_pointer, "resize.items")
+            indices: mutable darray[LLVMValueRef] = [count]
+            indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+            destination: LLVMValueRef = LLVMBuildGEP2(builder, llvm_type_of(element_type, structs, ctx), items, indices_pointer, 1, "resize.tail")
+            # Cannot wrap: the backing holds `wanted` elements, so `wanted * stride` was
+            # checked when its capacity was sized.
+            byte_count: LLVMValueRef = LLVMBuildMul(builder, LLVMBuildSub(builder, wanted, count, "resize.added"), stride, "resize.bytes")
+            _ = LLVMBuildMemSet(builder, destination, LLVMConstInt(LLVMInt8TypeInContext(ctx), 0, 0), runtime_size_argument(byte_count, ctx, builder, structs.target.target_pointer_bits), 1)
+            _ = LLVMBuildBr(builder, done_block)
+            LLVMPositionBuilderAtEnd(builder, done_block)
+            darray_store_size(builder, wanted, count_pointer, ctx, structs.target.target_pointer_bits)
+
+
         # Addressing the push receiver once is equivalent to evaluating it for every loop
         # iteration only when it is a stable identifier/field path. Reject subscripts and
         # calls: they can mention the loop binder or have per-iteration side effects.
