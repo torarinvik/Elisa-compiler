@@ -1,0 +1,235 @@
+"""
+Stable-base darrays: a function-local `mutable darray[scalar]` that a view or a
+reference is taken from, and that is otherwise only indexed, counted, pushed,
+cleared, iterated or copied, gets its own reserve-and-commit arena, provided no
+view of it can leave the function (ast_stable_base_escape.elisa). The arena
+reserves a large address range once and commits pages as the array grows, so
+growth extends the buffer in place and its base never moves. A view or a
+reference into such an array therefore stays valid across `push` and `clear`.
+
+The storage-view check and the backend both call `stable_base_darray_names`, so
+the check accepts a view across growth exactly where the backend gives its
+source that arena. Every rule fails closed: any mention of the array outside the
+forms below leaves it an ordinary relocatable darray.
+"""
+extend Ast:
+    private:
+        # Element types whose values never allocate, so the array is the only
+        # allocation its arena ever holds and every growth is a tail growth.
+        def stable_base_scalar_name(type_name: sview) -> bool:
+            return when type_name:
+                "i8" | "i16" | "i32" | "i64" | "isize" | "int" | "u8" | "u16" | "u32" | "u64" | "usize" | "uintptr" | "f32" | "f64" | "bool" | "char" -> true
+                _ -> false
+
+        # True for the annotation `mutable darray[scalar]`.
+        def stable_base_scalar_darray_annotation(type_expression: Expr) -> bool:
+            if type_expression is Expr.Unary(operator, inner, _):
+                if operator == TokenKind.Mutable and inner is Expr.Index(head, element, _):
+                    if head is Expr.Ident(container, _) and element is Expr.Ident(element_name, _):
+                        return container == "darray" and stable_base_scalar_name(element_name)
+            false
+
+        def stable_base_is_name(expression: Expr, name: sview) -> bool:
+            match expression:
+                Expr.Ident(identifier, _):
+                    return identifier == name
+                Expr.Paren(inner, _):
+                    return stable_base_is_name(inner, name)
+                _:
+                    return false
+
+        def stable_base_expressions_allowed(expressions: darray[Expr]&, name: sview) -> bool:
+            for expression in expressions |name|:
+                return false if not stable_base_expression_allowed(expression, name)
+            true
+
+        # True when every mention of `name` inside `expression` is an indexed read, a
+        # slice, a borrow of an element, a count, or a by-value call argument.
+        def stable_base_expression_allowed(expression: Expr, name: sview) -> bool:
+            match expression:
+                Expr.Invalid:
+                    return true
+                Expr.Absent:
+                    return true
+                Expr.IntLit(_, _):
+                    return true
+                Expr.FloatLit(_, _):
+                    return true
+                Expr.StringLit(_, _):
+                    return true
+                Expr.CharLit(_, _):
+                    return true
+                Expr.BoolLit(_, _):
+                    return true
+                Expr.Ident(identifier, _):
+                    return identifier != name
+                Expr.Field(object, field, _):
+                    return field == "count" or field == "len" if stable_base_is_name(object, name)
+                    return stable_base_expression_allowed(object, name)
+                Expr.Index(object, index, _):
+                    return false if not stable_base_is_name(object, name) and not stable_base_expression_allowed(object, name)
+                    return stable_base_expression_allowed(index, name)
+                Expr.Slice(object, low, high, _):
+                    return false if not stable_base_is_name(object, name) and not stable_base_expression_allowed(object, name)
+                    return stable_base_expression_allowed(low, name) and stable_base_expression_allowed(high, name)
+                Expr.Unary(_, operand, _):
+                    return stable_base_expression_allowed(operand, name)
+                Expr.Binary(left, _, right, _):
+                    return stable_base_expression_allowed(left, name) and stable_base_expression_allowed(right, name)
+                Expr.Paren(inner, _):
+                    return stable_base_expression_allowed(inner, name)
+                Expr.If(condition, then_value, else_value, _):
+                    return stable_base_expression_allowed(condition, name) and stable_base_expression_allowed(then_value, name) and stable_base_expression_allowed(else_value, name)
+                Expr.Call(callee, arguments, _, _):
+                    if callee is Expr.Field(object, _, _):
+                        return false if stable_base_is_name(object, name)
+                    return false if not stable_base_expression_allowed(callee, name)
+                    # A darray passed by value is read or copied by the callee, never grown.
+                    for argument in arguments |name|:
+                        return false if not stable_base_is_name(argument, name) and not stable_base_expression_allowed(argument, name)
+                    return true
+                Expr.Array(elements, _):
+                    return stable_base_expressions_allowed(elements, name)
+                Expr.Tuple(elements, _):
+                    return stable_base_expressions_allowed(elements, name)
+                Expr.Construct(_, fields, _):
+                    for field in fields |name|:
+                        return false if not stable_base_expression_allowed(field.value, name)
+                    return true
+                _:
+                    return false
+
+        # True when `expression` takes a view or a reference into `name`'s buffer.
+        def stable_base_expression_views(expression: Expr, name: sview) -> bool:
+            match expression:
+                Expr.Slice(object, _, _, _):
+                    return stable_base_is_name(object, name) or stable_base_expression_views(object, name)
+                Expr.Unary(operator, operand, _):
+                    if operator == TokenKind.Ampersand and operand is Expr.Index(object, _, _):
+                        return true if stable_base_is_name(object, name)
+                    return stable_base_expression_views(operand, name)
+                Expr.Paren(inner, _):
+                    return stable_base_expression_views(inner, name)
+                Expr.Binary(left, _, right, _):
+                    return stable_base_expression_views(left, name) or stable_base_expression_views(right, name)
+                Expr.Call(callee, arguments, _, _):
+                    for argument in arguments |name|:
+                        return true if stable_base_expression_views(argument, name)
+                    return false
+                Expr.Construct(_, fields, _):
+                    for field in fields |name|:
+                        return true if stable_base_expression_views(field.value, name)
+                    return false
+                _:
+                    return false
+
+        # Each mention of `name` in a statement list, folded into a scan.
+        struct StableBaseScan:
+            allowed: mutable bool = true
+            declarations: mutable i64 = 0
+            viewed: mutable bool = false
+
+        # The declaration's own initializer: a scalar list literal or a copy of another darray.
+        def stable_base_initializer_allowed(value: Expr, name: sview) -> bool:
+            match value:
+                Expr.Array(elements, _):
+                    return stable_base_expressions_allowed(elements, name)
+                Expr.Ident(identifier, _):
+                    return identifier != name
+                _:
+                    return false
+
+        def stable_base_growth_call(expression: Expr, name: sview) -> bool:
+            if expression is Expr.Call(callee, arguments, _, _):
+                if callee is Expr.Field(object, method, _):
+                    if stable_base_is_name(object, name):
+                        return arguments.count == 0 if method == "clear"
+                        return method == "push" and arguments.count == 1 and stable_base_expression_allowed(arguments[0], name)
+            false
+
+        def stable_base_scan_expression(expression: Expr, name: sview, scan: mutable StableBaseScan&) -> void:
+            scan.allowed <- false if not stable_base_expression_allowed(expression, name)
+            scan.viewed <- true if stable_base_expression_views(expression, name)
+
+        def stable_base_scan_statements(statements: darray[Stmt]&, name: sview, top_level: bool, scan: mutable StableBaseScan&) -> void:
+            for statement in statements |name, top_level, scan|:
+                return if not scan.allowed
+                match statement:
+                    Stmt.Expr(expression, _):
+                        if expression is Expr.Block(nested, value, _, _):
+                            # A loop with a capture list: the captures thread the array, not copy it.
+                            stable_base_scan_statements(nested, name, false, scan)
+                            stable_base_scan_expression(value, name, scan) if not stable_base_is_name(value, name)
+                        elif not stable_base_growth_call(expression, name):
+                            stable_base_scan_expression(expression, name, scan)
+                    Stmt.VarDecl(declared, _, value, _):
+                        if declared == name:
+                            scan.declarations <- scan.declarations + 1
+                            scan.allowed <- false if not top_level or not stable_base_initializer_allowed(value, name)
+                            scan.viewed <- true if value is Expr.Ident(_, _)
+                        elif stable_base_is_name(value, name):
+                            # A copy of the array into another local.
+                            scan.viewed <- true
+                        else:
+                            stable_base_scan_expression(value, name, scan)
+                    Stmt.Assign(target, _, value, _):
+                        if target is Expr.Index(object, index, _):
+                            if stable_base_is_name(object, name):
+                                stable_base_scan_expression(index, name, scan)
+                            else:
+                                stable_base_scan_expression(target, name, scan)
+                        else:
+                            stable_base_scan_expression(target, name, scan)
+                        stable_base_scan_expression(value, name, scan)
+                    Stmt.If(condition, then_body, else_body, _):
+                        stable_base_scan_expression(condition, name, scan)
+                        stable_base_scan_statements(then_body, name, false, scan)
+                        stable_base_scan_statements(else_body, name, false, scan)
+                    Stmt.While(condition, nested, _):
+                        stable_base_scan_expression(condition, name, scan)
+                        stable_base_scan_statements(nested, name, false, scan)
+                    Stmt.For(bind, variables, iterable, nested, _):
+                        if stable_base_is_name(iterable, name):
+                            scan.allowed <- false if bind != ""
+                        else:
+                            stable_base_scan_expression(iterable, name, scan)
+                        for variable in variables |name, scan|:
+                            scan.allowed <- false if variable == name
+                        stable_base_scan_statements(nested, name, false, scan)
+                    Stmt.Return(value, _):
+                        if value is returned:
+                            stable_base_scan_expression(returned, name, scan)
+                    Stmt.Break(_, _):
+                        pass
+                    Stmt.Continue(_, _):
+                        pass
+                    Stmt.Block(kind, _, binding, nested, _):
+                        # "loop" wraps a loop that carries a capture list.
+                        scan.allowed <- false if (kind != "can" and kind != "label" and kind != "loop") or binding == name
+                        stable_base_scan_statements(nested, name, top_level and kind == "can", scan)
+                    _:
+                        scan.allowed <- false
+
+        def stable_base_collect_candidates(statements: darray[Stmt]&, names: mutable darray[sview]&) -> void:
+            for statement in statements |names|:
+                match statement:
+                    Stmt.VarDecl(declared, type_expression, _, _):
+                        names.push(declared) if stable_base_scalar_darray_annotation(type_expression)
+                    Stmt.Block(kind, _, _, nested, _):
+                        stable_base_collect_candidates(nested, names) if kind == "can"
+                    _:
+                        pass
+
+    public:
+        # The function-local darrays that get a reserve-and-commit arena, for a function
+        # with this body and return type.
+        def stable_base_darray_names(body: darray[Stmt]&, return_type: Expr?) -> darray[sview]:
+            candidates: mutable darray[sview] = []
+            stable_base_collect_candidates(body, candidates)
+            [name for name in candidates if stable_base_darray_eligible(body, return_type, name)]
+
+        def stable_base_darray_eligible(body: darray[Stmt]&, return_type: Expr?, name: sview) -> bool:
+            scan: mutable StableBaseScan = StableBaseScan{}
+            stable_base_scan_statements(body, name, true, scan)
+            return false if not scan.allowed or scan.declarations != 1 or not scan.viewed
+            stable_base_stays_local(body, return_type, name)
