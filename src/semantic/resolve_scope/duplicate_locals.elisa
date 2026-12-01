@@ -1,0 +1,112 @@
+extend Semantic:
+    private:
+        # Flag same-list local redefinitions: a repeated `x: T = v` declaration or an
+        # `x = v` binding definition over an existing same-list local/param. Nested
+        # blocks start a FRESH list -- shadowing an outer name there is legal (stage0
+        # semantics), so only the current statement list's names are consulted.
+        # docs/119 §2.2 rule 1: a value block (and a loop header, which lowers to one) is its
+        # own scope — its locals may shadow outer names, but two of its own may not share one
+        # (`|r: i64 = 0, r: i64 = 1|`). The walk below never looked inside a block VALUE.
+        def check_duplicate_locals_in_value(file: Ast::File&, value: Ast::Expr, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Block(block_statements, block_tail, block_captures, block_line):
+                        block_names: mutable darray[sview @source] = []
+                        block_kinds: mutable darray[sview] = []
+                        table <- check_duplicate_locals(file, block_statements, block_names, block_kinds, table)
+                        table <- check_duplicate_locals_in_value(file, block_tail, table)
+                    _:
+                        pass
+
+        def check_duplicate_locals(file: Ast::File&, statements: darray[Ast::Stmt], here: mutable darray[sview @source]&, here_kinds: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table, here, here_kinds| -> table:
+                    match statement:
+                        Stmt.VarDecl(name, type_expression, value, line):
+                            held_index: int = bound_last_index(here, name)
+                            if held_index >= 0:
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DuplicateLocal, name: name, pos: line, line: line.line, expected: "", actual: here_kinds[held_index.usize()]})
+                            else:
+                                here.push(name)
+                                here_kinds.push("local")
+                            table <- check_duplicate_locals_in_value(file, value, table)
+                        Stmt.Assign(target, operator, value, line):
+                            table <- check_duplicate_locals_in_value(file, value, table)
+                            # `=` DEFINES a local; a bare-ident `=` target over an
+                            # existing same-list name is a redefinition. `<-`/compound
+                            # mutate (checked elsewhere); multi-target arrays unmodeled.
+                            # `_` is the discard sink — `_ = a` then `_ = b` in one list
+                            # is idiomatic and never a redefinition.
+                            if operator == TokenKind.Assign:
+                                match target:
+                                    Expr.Ident(name, ident_line):
+                                        if name != "_":
+                                            held_index: int = bound_last_index(here, name)
+                                            if held_index >= 0:
+                                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DuplicateLocal, name: name, pos: line, line: line.line, expected: "", actual: here_kinds[held_index.usize()]})
+                                            else:
+                                                here.push(name)
+                                                here_kinds.push("local")
+                                    _:
+                                        pass
+                        Stmt.If(condition, then_body, else_body, line):
+                            then_scope: mutable darray[sview @source] = []
+                            then_scope_kinds: mutable darray[sview] = []
+                            table <- check_duplicate_locals(file, then_body, then_scope, then_scope_kinds, table)
+                            else_scope: mutable darray[sview @source] = []
+                            else_scope_kinds: mutable darray[sview] = []
+                            table <- check_duplicate_locals(file, else_body, else_scope, else_scope_kinds, table)
+                        Stmt.While(condition, body, line):
+                            while_scope: mutable darray[sview @source] = []
+                            while_scope_kinds: mutable darray[sview] = []
+                            table <- check_duplicate_locals(file, body, while_scope, while_scope_kinds, table)
+                        Stmt.For(bind, variables, iterable, body, line):
+                            # Stage0 binds loop variables in the body's own scope, so the
+                            # body redeclaring one (`for i ...: i = 5`) is a duplicate.
+                            for_scope: mutable darray[sview @source] = [variable for variable in variables]
+                            for_scope_kinds: mutable darray[sview] = ["local" for variable in variables]
+                            table <- check_duplicate_locals(file, body, for_scope, for_scope_kinds, table)
+                        Stmt.Block(kind, clause, binding, body, line):
+                            # Stage0 analyzes only the selected arm of a static if, and in the
+                            # enclosing list's scope; an unresolved one keeps its own list.
+                            static_selection: (known: bool, selected: bool) = pma_static_scope_selection(file, line, table.current_module, table) if kind == "static" else (false, false)
+                            continue if static_selection.known and not static_selection.selected
+                            if static_selection.known:
+                                table <- check_duplicate_locals(file, body, here, here_kinds, table)
+                                continue
+                            # `region NAME(size)` (the declaration form: no body, the name in
+                            # the binding slot) introduces a local exactly as a VarDecl does;
+                            # stage0 reports a second `region NAME` in one list, or a region
+                            # over a same-list local/param, as `duplicate local` naming what
+                            # the FIRST definition was. The block form `region NAME(size):`
+                            # registers nothing in the enclosing list (stage0 accepts a
+                            # declaration and a block of the same name side by side).
+                            if kind == "region" and binding != "" and body.count == 0:
+                                region_held_index: int = bound_last_index(here, binding)
+                                if region_held_index >= 0:
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DuplicateLocal, name: binding, pos: line, line: line.line, expected: "", actual: here_kinds[region_held_index.usize()]})
+                                else:
+                                    here.push(binding)
+                                    here_kinds.push("region")
+                            block_scope: mutable darray[sview @source] = []
+                            block_scope_kinds: mutable darray[sview] = []
+                            table <- check_duplicate_locals(file, body, block_scope, block_scope_kinds, table)
+                        Stmt.Match(scrutinee, arms, line):
+                            for arm in arms |table| -> table:
+                                # Pattern binders share the arm body's scope, as loop variables do.
+                                arm_scope: mutable darray[sview @source] @source = []
+                                region_escape_collect_pattern_binding_names(arm.pattern, arm_scope)
+                                arm_scope_kinds: mutable darray[sview] = ["local" for arm_binder in arm_scope]
+                                table <- check_duplicate_locals(file, arm.body, arm_scope, arm_scope_kinds, table)
+                        Stmt.Expr(expression, line):
+                            table <- check_duplicate_locals_in_value(file, expression, table)
+                        Stmt.Return(value, line):
+                            table <- check_duplicate_locals_in_value(file, returned, table) if value is returned
+                        Stmt.Contract(kind, expression, line):
+                            pass
+                        Stmt.Invalid:
+                            pass
+                        Stmt.Break(label, line):
+                            pass
+                        Stmt.Continue(label, line):
+                            pass
