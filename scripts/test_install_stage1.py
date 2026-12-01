@@ -15,7 +15,8 @@ with tempfile.TemporaryDirectory(prefix="elisa-install-control-") as directory:
     prefix = Path(directory) / "installed"
     for name in ["scripts", "src", "elisacore_std", "bin", "build/runtime"]:
         (root / name).mkdir(parents=True, exist_ok=True)
-    for name in ("install_stage1.sh", "stage1_snapshot.py", "stage1_provenance.py"):
+    for name in ("install_stage1.sh", "stage1_snapshot.py", "stage1_provenance.py",
+                 "stage1_artifact_fingerprint.py", "stage1_toolchain_fingerprint.py"):
         shutil.copy2(installer.with_name(name), root / "scripts" / name)
     product = root / "bin/elisac-stage1"
     product.write_text("#!/bin/sh\nexit 0\n")
