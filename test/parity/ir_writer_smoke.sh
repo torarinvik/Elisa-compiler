@@ -44,7 +44,7 @@ cmp -s "$WORK/decorated.source.lowered" "$WORK/decorated.stage1.lowered"
 # while the stage1 AST remains compact. The command must decline by name rather than emit
 # a weaker extern signature. Decorators themselves are encoded losslessly in the bundle.
 NEGATIVE="$WORK/optional.elisa"
-printf '%s\n' '@link_name(probe_write)' 'extern probe_write(fd: i32) -> i32?' >"$NEGATIVE"
+printf '%s\n' '@link_name(probe_write)' 'extern probe_write(fd: i32) -> i32&?' >"$NEGATIVE"
 if ELISA_STAGE1_BIN="$STAGE1" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit ir -o "$WORK/negative.elisair" "$NEGATIVE" >/dev/null 2>"$WORK/negative.err"; then
     echo "ir writer FAILED: optional extern shape was emitted without its type information" >&2

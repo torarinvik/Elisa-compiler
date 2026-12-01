@@ -1,0 +1,101 @@
+"""
+Optionals at the C boundary. `T?` is a tag and a payload, a shape C does not
+have, so an optional in a native extern signature is only representable when the
+payload is a pointer whose null is spare: an `extern` handle type, an `extern
+resource`, a function, or a reference. The null pointer then means absent.
+
+This pass rejects a top-level optional parameter or return whose payload has no
+such null: a scalar, `cstr`, a string view, a plain struct or an enum, directly
+or through an alias. A generic extern declares an Elisa function, not a C one,
+and is left alone; the driver drops these findings for a module interface, whose
+externs are all Elisa functions. A payload the pass cannot classify is accepted.
+Mirrors stage0's semantic/extern_optional_abi.go.
+"""
+extend Semantic:
+    private:
+        const EXTERN_OPTIONAL_ALIAS_DEPTH: u32 = 16
+
+        def extern_optional_builtin_without_null(type_name: sview) -> bool:
+            return extern_scalar_type_name(type_name) or type_name == "cstr" or type_name == "sview" or type_name == "string"
+
+        # The type `type_name` resolves to when it is declared here as a struct, an enum,
+        # or an alias of a type without a null value; empty otherwise. A resource struct
+        # is its handle at the boundary.
+        def extern_optional_declared_without_null(declarations: darray[Ast::Decl], all_declarations: darray[Ast::Decl], resource_rows: darray[Ast::EnumAnnotation]&, type_name: sview, depth: u32) -> sview:
+            can Abort.Panic:
+                for declaration in declarations:
+                    match declaration:
+                        Decl.Struct(struct_name, members, affinity, has_named_states, has_derive, invariants, struct_pos):
+                            if struct_name == type_name:
+                                return "" if resource_name_declared(resource_rows, struct_name)
+                                return struct_name
+                        Decl.Enum(enum_name, variants, is_const, storage_type, enum_pos):
+                            return enum_name if enum_name == type_name
+                        Decl.Alias(alias_name, target, alias_pos):
+                            if alias_name == type_name:
+                                match target:
+                                    Expr.Ident(target_name, target_pos):
+                                        return extern_optional_payload_without_null(all_declarations, resource_rows, target_name, depth + 1)
+                                    _:
+                                        return ""
+                        Decl.Module(module_name, module_body, module_pos):
+                            nested: sview = extern_optional_declared_without_null(module_body, all_declarations, resource_rows, type_name, depth)
+                            return nested if nested != ""
+                        Decl.Scoped(scoped_body, scoped_pos):
+                            nested: sview = extern_optional_declared_without_null(scoped_body, all_declarations, resource_rows, type_name, depth)
+                            return nested if nested != ""
+                        _:
+                            pass
+                return ""
+
+        # The resolved payload type when it has no null value to mean absent; empty
+        # when it has one or cannot be classified.
+        def extern_optional_payload_without_null(all_declarations: darray[Ast::Decl], resource_rows: darray[Ast::EnumAnnotation]&, type_name: sview, depth: u32) -> sview:
+            can Abort.Panic:
+                return "" if depth > EXTERN_OPTIONAL_ALIAS_DEPTH
+                return type_name if extern_optional_builtin_without_null(type_name)
+                return extern_optional_declared_without_null(all_declarations, all_declarations, resource_rows, type_name, depth)
+
+        # True when the return spelling is exactly `Name?`: the optional is the whole
+        # return type, not a part of a container or a function type.
+        def extern_optional_return_is_bare(annotations: darray[Ast::EnumAnnotation]&, return_type_name: sview, line: u32, offset: u32) -> bool:
+            can Abort.Panic:
+                for annotation in annotations:
+                    if annotation.owner == "__extern_return_text" and annotation.line == line and annotation.offset == offset:
+                        spelling: sview = annotation.name
+                        return spelling.len == return_type_name.len + 1 and SemanticPrivateModuleBoundary::prefix_matches(spelling, return_type_name) and spelling[return_type_name.len] == '?'
+                return false
+
+        # True for a parameter whose whole type is `Name?`.
+        def extern_optional_param_is_bare(param: Ast::ExternParam&) -> bool:
+            return param.optional and not param.is_ref and param.element_type_name == "" and param.fn_type_param_count == 0 and param.fn_type_line == 0
+
+        def check_extern_optional_abi_in(declarations: darray[Ast::Decl], all_declarations: darray[Ast::Decl], extern_params: darray[Ast::ExternParam]&, annotations: darray[Ast::EnumAnnotation]&, resource_rows: darray[Ast::EnumAnnotation]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table| -> table:
+                    match declaration:
+                        Decl.Extern(name, param_start, arity, variadic, callable, return_type_name, decorators, line):
+                            is_generic: bool = any generic_name in table.generic_extern_names where generic_name == name
+                            if callable and not is_generic:
+                                for position in 0..<arity |table| -> table:
+                                    index: usize = (param_start + position).usize()
+                                    if index < extern_params.count:
+                                        param: Ast::ExternParam = extern_params[index]
+                                        param_payload: sview = extern_optional_payload_without_null(all_declarations, resource_rows, param.type_name, 0) if extern_optional_param_is_bare(param) else ""
+                                        if param_payload != "":
+                                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ExternOptionalNoNullValue, name: name, line: param.pos.line, pos: param.pos, expected: param.name, actual: param_payload})
+                                returns_bare_optional: bool = return_type_name != "" and not extern_return_flag(annotations, "__extern_return_ptr", name, line.line, line.offset) and extern_optional_return_is_bare(annotations, return_type_name, line.line, line.offset)
+                                return_payload: sview = extern_optional_payload_without_null(all_declarations, resource_rows, return_type_name, 0) if returns_bare_optional else ""
+                                if return_payload != "":
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ExternOptionalNoNullValue, name: name, line: line.line, pos: line, expected: "", actual: return_payload})
+                        Decl.Module(module_name, module_body, module_pos):
+                            table <- check_extern_optional_abi_in(module_body, all_declarations, extern_params, annotations, resource_rows, table)
+                        Decl.Scoped(scoped_body, scoped_pos):
+                            table <- check_extern_optional_abi_in(scoped_body, all_declarations, extern_params, annotations, resource_rows, table)
+                        _:
+                            pass
+
+        def check_extern_optional_abi(declarations: darray[Ast::Decl], extern_params: darray[Ast::ExternParam]&, annotations: darray[Ast::EnumAnnotation]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                resource_rows: darray[Ast::EnumAnnotation] = [row for row in annotations if row.name == "__extern_resource"]
+                table <- check_extern_optional_abi_in(declarations, declarations, extern_params, annotations, resource_rows, table)
