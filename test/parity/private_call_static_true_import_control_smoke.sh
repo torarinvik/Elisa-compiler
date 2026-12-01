@@ -30,4 +30,26 @@ if grep -qF 'is private to module' <<< "$stage1_output"; then
     fail "Stage1 reported the inactive private import: $stage1_output"
 fi
 
+# The conditions `'A' == 65` and `Flags::ENABLED` fold for the backend, so the global
+# authority pass must select the same import arms rather than treat every function as
+# touching globals. Both compilers build the program and compute the same answer.
+. "$REPO_ROOT/scripts/platform.sh"
+RUNTIME="${ELISA_RUNTIME_OBJ:-$REPO_ROOT/build/runtime/elisacore_runtime.o}"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-private-call-static.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT INT TERM HUP
+"$ELISACORE_BIN" -emit obj -o "$WORK/stage0.o" "$FIXTURE" >/dev/null || fail "Stage0 did not build the fixture"
+ELISA_STAGE1_BIN="$STAGE1" bash "$REPO_ROOT/scripts/elisac_stage1.sh" -o "$WORK/stage1.o" "$FIXTURE" > "$WORK/stage1.log" 2>&1 \
+    || fail "Stage1 did not build the fixture: $(cat "$WORK/stage1.log")"
+for compiler in stage0 stage1; do
+    clang $ELISA_LD_ALLOW_UNDEFINED $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$compiler" "$WORK/$compiler.o" "$RUNTIME"
+done
+set +e
+"$WORK/stage0"
+stage0_answer=$?
+"$WORK/stage1"
+stage1_answer=$?
+set -e
+[[ "$stage0_answer" == 12 ]] || fail "Stage0's program returned $stage0_answer, expected 12"
+[[ "$stage1_answer" == "$stage0_answer" ]] || fail "Stage1's program returned $stage1_answer, Stage0's $stage0_answer"
+
 echo "private call static-true import visibility smoke OK"
