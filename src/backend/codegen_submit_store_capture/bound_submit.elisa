@@ -1,0 +1,82 @@
+extend Backend:
+    private:
+        # `task: Task[R, S] = submit f(x)` — a POOL SUBMISSION whose Task a binding owns. The
+        # parser wraps the submitted call in a value block and marks its token offset
+        # `__submit`; stage0 rewrites it to `pool_submitN(&activePool, @f, args…)`, taking the
+        # pool from the enclosing `pool workers(N):` block (`local_scope.pool_names`). Rewritten
+        # here rather than emitted directly, so the ordinary call path resolves the overload,
+        # passes the function by raw pointer and converts the arguments. A typed declaration
+        # and each element of a tuple of submits lower through this one path.
+        # Null when the submit is not a supported shape; the caller declines.
+        def emit_bound_submit_task(submit_block: Expr, line: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            manual_group_add: bool = submit_group_has_manual_add_owner(local_scope)
+            match submit_block:
+                Expr.Block(_, Expr.Call(callee, arguments, argument_names, call_line), _, block_position):
+                    return null if not submit_marker_at(block_position.offset, structs)
+                    # An EXPLICIT `submit[pool]` selector names its own pool; otherwise the
+                    # enclosing `pool workers(N):` block supplies it.
+                    explicit_pool: sview = submit_pool_name_at(block_position.offset, structs)
+                    return null if explicit_pool == "" and local_scope.pool_names.count == 0
+                    pool_name: sview = explicit_pool if explicit_pool != "" else local_scope.pool_names[local_scope.pool_names.count - 1]
+                    # One argument only: `pool_submit1` is the only arity stage0's own corpus
+                    # uses, and the helper name is per-arity. A wider submit keeps declining
+                    # rather than calling a name that may not exist.
+                    return null if arguments.count != 1
+                    # Generic function formal labels are not available through the
+                    # instantiated submit ABI yet. Do not infer a generic worker from named
+                    # arguments until those labels can be checked.
+                    match callee:
+                        Expr.Index(_, _, _) | Expr.IndexN(_, _, _):
+                            return null if not submit_call_has_only_positional_arguments(arguments.count, argument_names)
+                        _:
+                            pass
+                    worker_row: i64 = match callee:
+                        Expr.Ident(worker_name, _): submit_worker_index(worker_name, arguments[0], argument_names, fns, structs, generics, local_scope)
+                        _: -1
+                    return null if worker_row < 0
+                    worker_parameter_start: usize = fns.param_start[worker_row.usize()]
+                    worker_argument_type: ValueType = copied_type(fns.param_types[worker_parameter_start])
+                    worker_return_type: ValueType = copied_type(fns.returns[worker_row.usize()])
+                    return null if backend_expression_may_contain_pool_lifetime_handle(arguments[0], worker_argument_type, local_scope, fns, structs, generics)
+                    if submit_worker_requires_store(worker_row, fns):
+                        return emit_store_capturing_submit(worker_row, pool_name, arguments[0], worker_argument_type, worker_return_type, call_line, local_scope, manual_group_add, manual_group_add, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    return null if not submit_worker_is_plain(worker_row, worker_argument_type, worker_return_type, fns, structs, ctx)
+                    # An explicit pool that is already a reference is passed as-is, never as
+                    # the address of its own slot (a `Pool&&`).
+                    pool_target: Expr = Expr.Ident(pool_name, line)
+                    pool_argument: Expr = pool_target if lookup_type(local_scope, pool_name).kind == TypeKind.Ref else (Expr.Unary(TokenKind.Ampersand, pool_target, line))
+                    call_types: mutable darray[ValueType] = [worker_argument_type, worker_return_type]
+                    call_arguments: mutable darray[Expr] = [pool_argument, callee, arguments[0]]
+                    if (emit_generic_call("pool_submit1", call_types, call_arguments, [], local_scope, fns, structs, generics, runtime, m, ctx, builder, -1, 1, worker_row) can Global{Read,Write}) is submitted_task:
+                        return submitted_task if local_scope.group_names.count == 0 or manual_group_add
+                        # A nursery group collects the Task so the pool's cleanup joins it.
+                        group_index: usize = local_scope.group_names.count - 1.usize()
+                        return null if group_index >= local_scope.group_slots.count
+                        group_slot: LLVMValueRef = local_scope.group_slots[group_index]
+                        if (emit_task_group_add_value(group_slot, submitted_task, worker_return_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is added_task:
+                            _ = added_task
+                            return submitted_task
+                    return null
+                _:
+                    return null
+
+        # `tasks = (submit f(x), submit[other] g(y))`: each element is submitted as its own
+        # bound submit, in order, and the tuple of Tasks is the binding's value. Null when an
+        # element declines or the tuple type does not have one Task field per element.
+        def emit_bound_submit_tuple(tuple_value: Expr, tuple_type: ValueType, line: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if tuple_type.kind != TypeKind.Struct
+            match tuple_value:
+                Expr.Tuple(elements, _):
+                    tuple_slot_index: usize = tuple_type.bits.usize()
+                    return null if structs.records.field_count[tuple_slot_index] != elements.count
+                    tuple_llvm_type: LLVMTypeRef = llvm_type_of(tuple_type, structs, ctx)
+                    tuple_storage: LLVMValueRef = build_entry_alloca(builder, tuple_llvm_type, "submit.tuple")
+                    for element_index in 0..<elements.count |local_scope, fns, structs, generics, runtime, m, ctx, builder|:
+                        if (emit_bound_submit_task(elements[element_index], line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is element_task:
+                            field_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, tuple_llvm_type, tuple_storage, element_index.u32(), "submit.tuple.field")
+                            _ = LLVMBuildStore(builder, element_task, field_pointer)
+                        else:
+                            return null
+                    return LLVMBuildLoad2(builder, tuple_llvm_type, tuple_storage, "submit.tuple.value")
+                _:
+                    return null
