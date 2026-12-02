@@ -32,6 +32,13 @@ fi
 # The std's arena calls the profiler hooks on every allocation, so a stage0 program that
 # uses collections links only with their weak fallbacks beside it. Built once per run.
 HOOKS="$WORK/profiler_hooks.o"
+# Hosts whose executable links ignore unresolved symbols (scripts/platform.sh) would let a
+# stage0 object that needs the runtime link beside the hooks alone and crash when run. That
+# one link reports them again, so such an object fails it and falls back to the runtime.
+HOOKS_ONLY_LINK_FLAGS=""
+if [[ " $ELISA_LINK_EXE_FLAGS " == *" -Wl,--unresolved-symbols=ignore-all "* ]]; then
+  HOOKS_ONLY_LINK_FLAGS="-Wl,--unresolved-symbols=report-all"
+fi
 
 pass=0
 diverged=0
@@ -76,7 +83,7 @@ one_case() {
   # stage0 bundles the runtime into its object; stage1 links against the
   # separately built runtime object. A case that pulls in std collections still
   # wants the runtime object, so fall back to linking it in.
-  clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.s0" "$WORK/$name.s0.o" "$HOOKS" >>"$WORK/$name.s0.log" 2>&1 ||
+  clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS $HOOKS_ONLY_LINK_FLAGS -o "$WORK/$name.s0" "$WORK/$name.s0.o" "$HOOKS" >>"$WORK/$name.s0.log" 2>&1 ||
     clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.s0" "$WORK/$name.s0.o" "$RUNTIME" >>"$WORK/$name.s0.log" 2>&1
   clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.s1" "$WORK/$name.s1.o" "$RUNTIME" >>"$WORK/$name.s1.log" 2>&1
   if [[ ! -x "$WORK/$name.s0" || ! -x "$WORK/$name.s1" ]]; then

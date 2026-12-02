@@ -1861,10 +1861,8 @@ Done on the box, to be landed in-repo: stage0 needs LLVM >= 19 (`LLVMDIBuilderIn
   shim mapped them to `--gc-sections`/`-lLLVM-21`/`-no-pie`. Land a `uname`-gated branch.
 - the runtime object references optional `elisa_native_callback_*` entry points that
   `-dead_strip` drops on macOS but GNU ld rejects; link `scripts/pymodule_runtime_fallback.c`
-  (or a Linux twin) instead of `--unresolved-symbols=ignore-all`.
-- **stage0's own native output segfaults on Linux** (every `run_differential` divergence
-  was `stage0 exit=139`; stage1's products run fine). Until that is fixed the box can run
-  every non-native check and the gen3 fixpoint but NOT the execution oracles.
+  (or a Linux twin) instead of `--unresolved-symbols=ignore-all`, which also lets any link
+  that lacks the runtime succeed and crash when run.
 - ~~stage1's own products abort on x86_64 Linux~~ FIXED 2026-09-06: not an ABI problem —
   `register_target_consts` hard-coded the macOS/arm64 predicates, so every stage1-built
   product took the macOS `MAP_ANON` flag in `elisacore_std/arena.elisa` and its first mmap
