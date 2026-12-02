@@ -60,6 +60,14 @@ bin/elisac-stage1.exe -emit test my_tests.elisa
 
 Paths may use `\` or `/`, and drive-absolute paths such as `C:\work\main.elisa` work.
 
+`-emit pymodule-so` builds a Python extension as a DLL, named with a suffix Python loads
+there, such as `.pyd`. Set `PYTHON_BIN` to a Windows CPython: the extension links against
+that interpreter's import library, `libs\pythonXY.lib` under its base prefix.
+
+```sh
+PYTHON_BIN=C:/Python313/python.exe bin/elisac-stage1.exe -emit pymodule-so -o demo.pyd demo.elisa
+```
+
 ## Differences from macOS and Linux
 
 - A panic prints its message but no stack trace.

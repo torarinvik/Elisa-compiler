@@ -85,22 +85,13 @@ def pymodule_so_word_equals(text: darray[u8]&, start: usize, stop: usize, wanted
 # through their generated `elisa_pymodule_*` wrappers, so any same-named definition already
 # in the runtime must stay local to the module object — a common name like `fail` otherwise
 # fails the link before Python can import anything. Localizing exactly the intersection
-# preserves every public wrapper.
+# preserves every public wrapper. llvm-objcopy cannot localize a COFF symbol, so on Windows
+# the module's copies are renamed apart from the runtime's instead.
 def pymodule_so_localize(nm_tool: darray[u8]&, objcopy_tool: darray[u8]&, object_path: darray[u8]&, runtime_object: darray[u8]&, work: darray[u8]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
     module_defined: mutable darray[u8] = []
-    module_command: mutable darray[u8] = []
-    carchive_push_quoted(&module_command, nm_tool)
-    emit_tokens_push_sview(&module_command, " --defined-only -g --format=posix ")
-    carchive_push_quoted(&module_command, object_path)
-    emit_tokens_push_sview(&module_command, " | awk '{print $1}' | sort -u")
-    return if not (pymodule_so_capture(module_command, work, &module_defined) can Global{Read,Write})
+    return if not (pymodule_so_defined_names(nm_tool, object_path, work, &module_defined) can Global{Read,Write})
     runtime_defined: mutable darray[u8] = []
-    runtime_command: mutable darray[u8] = []
-    carchive_push_quoted(&runtime_command, nm_tool)
-    emit_tokens_push_sview(&runtime_command, " --defined-only -g --format=posix ")
-    carchive_push_quoted(&runtime_command, runtime_object)
-    emit_tokens_push_sview(&runtime_command, " | awk '{print $1}' | sort -u")
-    return if not (pymodule_so_capture(runtime_command, work, &runtime_defined) can Global{Read,Write})
+    return if not (pymodule_so_defined_names(nm_tool, runtime_object, work, &runtime_defined) can Global{Read,Write})
 
     shared: mutable darray[u8] = []
     start: mutable usize = 0.usize()
@@ -113,16 +104,76 @@ def pymodule_so_localize(nm_tool: darray[u8]&, objcopy_tool: darray[u8]&, object
         start <- stop + 1.usize()
     return if shared.count == 0
 
+    renaming: bool = host_platform_is_windows()
     list_path: mutable darray[u8] = []
-    pymodule_so_join(&list_path, work, "localize-symbols.txt")
-    return if not write_file_bytes(list_path, shared)
+    pymodule_so_join(&list_path, work, "rename-symbols.txt" if renaming else "localize-symbols.txt")
+    contents: darray[u8] = pymodule_so_private_names(shared) if renaming else [entry for entry in shared]
+    return if not write_file_bytes(list_path, contents)
     command: mutable darray[u8] = []
     carchive_push_quoted(&command, objcopy_tool)
-    emit_tokens_push_sview(&command, " --localize-symbols=")
+    emit_tokens_push_sview(&command, " --redefine-syms=" if renaming else " --localize-symbols=")
     carchive_push_quoted(&command, list_path)
     command.push(32)
     carchive_push_quoted(&command, object_path)
     _ = wasm_run(command, "llvm-objcopy") can Global{Read,Write}
+
+
+
+
+# The global names `object_path` defines, one per line, read by llvm-nm. An object lists each
+# name once; an archive may list a name once per member that defines it.
+def pymodule_so_defined_names(nm_tool: darray[u8]&, object_path: darray[u8]&, work: darray[u8]&, names: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
+    command: mutable darray[u8] = []
+    carchive_push_quoted(&command, nm_tool)
+    emit_tokens_push_sview(&command, " --defined-only -g --format=posix ")
+    carchive_push_quoted(&command, object_path)
+    listing: mutable darray[u8] = []
+    return false if not (pymodule_so_capture(command, work, &listing) can Global{Read,Write})
+    words: darray[u8] = pymodule_so_first_words(listing)
+    for index in 0..<words.count |names, words|:
+        names.push(words[index])
+    return true
+
+
+
+
+# The first word of each line of `listing`, one per line: the names in the listing
+# `llvm-nm --format=posix` prints. Read here rather than by a shell pipeline, so the step
+# needs no `awk` on a Windows PATH.
+def pymodule_so_first_words(listing: darray[u8]&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+    words: mutable darray[u8] = []
+    start: mutable usize = 0.usize()
+    while start < listing.count |start, words, listing|:
+        stop: usize = pymodule_so_line_stop(listing, start)
+        end: mutable usize = start
+        while end < stop and not pymodule_so_is_space(listing[end]) |end, listing, stop|:
+            end <- end + 1.usize()
+        if end > start:
+            for index in start..<end |words, listing|:
+                words.push(listing[index])
+            words.push(10)
+        start <- stop + 1.usize()
+    return words
+
+
+
+
+# What the module's copy of each of the `names`, one per line, is renamed to: one
+# `name name<suffix>` line each, as `--redefine-syms` reads them.
+def pymodule_so_private_names(names: darray[u8]&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+    renames: mutable darray[u8] = []
+    start: mutable usize = 0.usize()
+    while start < names.count |start, renames, names|:
+        stop: usize = pymodule_so_line_stop(names, start)
+        if stop > start:
+            for index in start..<stop |renames, names|:
+                renames.push(names[index])
+            renames.push(32)
+            for index in start..<stop |renames, names|:
+                renames.push(names[index])
+            emit_tokens_push_sview(&renames, "__elisa_pymodule_own\n")
+        start <- stop + 1.usize()
+    return renames
 
 
 
@@ -147,17 +198,28 @@ def pymodule_so_line_present(haystack: darray[u8]&, text: darray[u8]&, start: us
 # runtime object as well as an auto-built one. Supplying the documented fallbacks whenever
 # those imports are present is what keeps `import demo` from failing on
 # `_elisa_native_callback_call_i32_voidp`, which is unrelated to anything the module exports.
+# On Windows the runtime is an archive with its hooks in a member of their own, so a hook one
+# member uses is unresolved only when no member defines it.
 def pymodule_so_needs_callback_fallback(nm_tool: darray[u8]&, runtime_object: darray[u8]&, work: darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
     return false if nm_tool.count == 0
     command: mutable darray[u8] = []
     carchive_push_quoted(&command, nm_tool)
-    emit_tokens_push_sview(&command, " -u ")
+    emit_tokens_push_sview(&command, " -u --format=posix ")
     carchive_push_quoted(&command, runtime_object)
-    unresolved: mutable darray[u8] = []
-    return false if not (pymodule_so_capture(command, work, &unresolved) can Global{Read,Write})
+    listing: mutable darray[u8] = []
+    return false if not (pymodule_so_capture(command, work, &listing) can Global{Read,Write})
+    unresolved: darray[u8] = pymodule_so_first_words(listing)
+    defined: mutable darray[u8] = []
+    _ = pymodule_so_defined_names(nm_tool, runtime_object, work, &defined) can Global{Read,Write}
     needle: mutable darray[u8] = []
     emit_tokens_push_sview(&needle, "elisa_native_callback_")
-    return pymodule_so_contains(unresolved, needle)
+    start: mutable usize = 0.usize()
+    while start < unresolved.count |start, unresolved, defined, needle|:
+        stop: usize = pymodule_so_line_stop(unresolved, start)
+        name: darray[u8] = [unresolved[index] for index in start..<stop]
+        return true if pymodule_so_contains(name, needle) and not pymodule_so_line_present(defined, unresolved, start, stop)
+        start <- stop + 1.usize()
+    return false
 
 
 
