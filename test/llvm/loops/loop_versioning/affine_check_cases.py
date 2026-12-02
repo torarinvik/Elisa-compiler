@@ -191,6 +191,37 @@ trap:
 }
 ''')
 
+# Ones written to data[k] for k below n, each index checked against the length and, after
+# the store, the overflow bit of twice the stride, computed before the loop: one test on
+# entry settles both.
+INVARIANT = module('''define void @invariant(ptr %data, i64 %len, i64 %stride, i64 %n) {
+entry:
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %exit, label %preheader
+preheader:
+  %doubled = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 2, i64 %stride)
+  %overflow = extractvalue { i64, i1 } %doubled, 1
+  br label %body
+body:
+  %k = phi i64 [ 0, %preheader ], [ %k.next, %continue ]
+  %inside = icmp ult i64 %k, %len
+  br i1 %inside, label %fits, label %trap
+fits:
+  %address = getelementptr float, ptr %data, i64 %k
+  store float 1.0, ptr %address
+  br i1 %overflow, label %trap, label %continue
+continue:
+  %k.next = add nuw i64 %k, 1
+  %more = icmp ult i64 %k.next, %n
+  br i1 %more, label %body, label %exit
+exit:
+  ret void
+trap:
+  call void @llvm.trap()
+  unreachable
+}
+''')
+
 CASES = {
     'strided': STRIDED,
     'slice': SLICE,
@@ -220,6 +251,12 @@ CASES = {
     # A loaded index has no range: no copy.
     'loaded index': varied(STRIDED, ('%scaled = mul i64 %k, %stride\n  %index = add i64 %scaled, %start',
                                      '%slot = getelementptr i64, ptr %data, i64 %k\n  %index = load i64, ptr %slot')),
+    'invariant overflow': INVARIANT,
+    # A check on an argument, passing when it is true, is the loop's only check: the checked
+    # copy runs only when it fails, so it stores once and traps.
+    'invariant argument': varied(INVARIANT, ('%inside = icmp ult i64 %k, %len\n  br i1 %inside, label %fits, label %trap', 'br label %fits'),
+                                 ('i64 %n)', 'i64 %n, i1 %ready)'),
+                                 ('br i1 %overflow, label %trap, label %continue', 'br i1 %ready, label %continue, label %trap')),
     'varying bound': varied(STRIDED, ('%inside = icmp ult i64 %index, %len', '%inside = icmp ult i64 %index, %k.bound'),
                             ('%scaled = mul i64 %k, %stride', '%scaled = mul i64 %k, %stride\n  %k.bound = mul i64 %k, %k')),
 }
@@ -238,4 +275,6 @@ EXPECTED = {
     'signed index': (1, 0, 1),
     'masked load': (1, 0, 1),
     'loaded index': (0, 1, 0),
+    'invariant overflow': (1, 0, 2),
+    'invariant argument': (1, 0, 0),
 }
