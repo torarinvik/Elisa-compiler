@@ -46,6 +46,10 @@ def total(values: Slice[usize]) -> usize:
     return reduce(values, 0.usize(), add)
 ```
 
+A `pool` or `nursery` block that leaves its pool idle sets the workers aside, and the next
+block of the same width takes them over, so blocks opened one after another do not each
+spawn threads. A pool made with `pool_new` is not set aside: `pool_shutdown` joins its workers.
+
 Use `nursery on(pool):` when a caller-owned pool should serve multiple batches.
 Each block joins its unqualified `submit` calls while leaving the pool alive for the
 caller. An explicit `submit[pool] work(arg)` still returns a task handle that must
