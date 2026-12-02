@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # The affine check versioning (src/backend/llvm_passes/affine_checks/) at run time, from
-# stage1 at -O2 and -O3: strided reads and four-element slices of a 64-element view, with
-# the start, stride and count read at run time so that the loops keep their checks and
-# are versioned. A loop whose last index lands in bounds, on the last element or short of
+# stage1 at -O2 and -O3: strided reads, four-element slices and reads in runs of four
+# (`k / 4` and `k % 4`) of a 64-element view, with the start, stride and count read at
+# run time so that the loops keep their checks and are versioned. A loop whose last index lands in bounds, on the last element or short of
 # it, must give its sum; one whose last index or slice end lands past the view must trap
 # as the checked loop would. The emitted IR must hold the checked copy, so the pass ran.
 set -uo pipefail
@@ -36,6 +36,11 @@ def slice_sum(data: view[u32], start: usize, stride: usize, count: usize) -> u64
         offset: usize = start + k * stride
         row: view[u32] = data[offset:offset + 4]
         total <- total + row[3].u64()
+
+# The sum of data[start + (k / 4) * stride + k % 4] for k below count: runs of four, stride apart.
+def run_sum(data: view[u32], start: usize, stride: usize, count: usize) -> u64:
+    for k in 0..<count |total: u64 = 0| -> total:
+        total <- total + data[start + (k / 4) * stride + k % 4].u64()
 
 def main() -> i64:
     values: mutable darray[u32] = []
@@ -81,7 +86,14 @@ wanted() {   # $1 = start, $2 = stride, $3 = count, $4 = offset
     echo $((total % 251))
 }
 
-for summing in strided_sum slice_sum; do
+# As `wanted`, for the runs of four that run_sum reads.
+wanted_runs() {   # $1 = start, $2 = stride, $3 = count
+    local total=0 k
+    for ((k = 0; k < $3; k++)); do total=$((total + $1 + (k / 4) * $2 + k % 4)); done
+    echo $((total % 251))
+}
+
+for summing in strided_sum slice_sum run_sum; do
     for opt in -O2 -O3; do
         program "$summing" 3 5 12 >"$WORK/$summing.elisa"
         if ! "$STAGE1" -emit llvm "$opt" -o "$WORK/$summing.ll" "$WORK/$summing.elisa" >/dev/null 2>&1 || ! grep -q '\.checked' "$WORK/$summing.ll"; then
@@ -93,6 +105,10 @@ for summing in strided_sum slice_sum; do
             expect "$summing" "$opt" 3 5 12 "$(wanted 3 5 12 0)"
             expect "$summing" "$opt" 3 5 13 "$(wanted 3 5 13 0)"    # the last index is the last element
             expect "$summing" "$opt" 4 5 13 trap                    # the last index is one past it
+        elif [[ "$summing" == run_sum ]]; then
+            expect "$summing" "$opt" 3 16 15 "$(wanted_runs 3 16 15)"
+            expect "$summing" "$opt" 12 16 16 "$(wanted_runs 12 16 16)"   # the last read is the last element
+            expect "$summing" "$opt" 13 16 16 trap                        # the last read is one past it
         else
             expect "$summing" "$opt" 3 5 12 "$(wanted 3 5 12 3)"
             expect "$summing" "$opt" 0 5 13 "$(wanted 0 5 13 3)"    # the last slice ends at the view's end
@@ -105,4 +121,4 @@ if [[ "$failed" -ne 0 ]]; then
     echo "affine check smoke FAILED: $failed check(s)" >&2
     exit 1
 fi
-echo "affine check smoke OK: versioned strided reads and slices sum in bounds and trap past them at -O2 and -O3"
+echo "affine check smoke OK: versioned strided reads, slices and runs sum in bounds and trap past them at -O2 and -O3"

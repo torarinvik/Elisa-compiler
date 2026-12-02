@@ -1,0 +1,242 @@
+# The unsigned range a loop's integer keeps on the iterations a block runs, as values
+# written before the loop (affine_check_versioning.elisa): its lowest and highest values,
+# and whether computing them did not wrap. An invariant is its own range and an affine
+# recurrence runs from its start to its last value; sums, differences, products,
+# overflow-checked arithmetic, shifts, quotients and remainders by constants, masks,
+# minimums, maximums, saturating differences, selects and zero extensions combine the
+# ranges of their operands. A range whose computation wrapped says nothing, so every test
+# built on it fails.
+include "./affine_entry_tests.elisa"
+
+const module BoundedRangeLimit:
+    # How deep operands are followed; the walk does not share common operands, so this bounds its work.
+    DEPTH: u32 = 8
+
+# From `low` to `high` on every iteration, when `exact` is true.
+struct ValueRange:
+    low: LLVMValueRef
+    high: LLVMValueRef
+    exact: LLVMValueRef
+
+# The ranges of an instruction's first two operands.
+struct RangePair:
+    left: ValueRange
+    right: ValueRange
+
+# The intrinsics whose results have ranges.
+struct RangeIntrinsics:
+    minimum: u32
+    maximum: u32
+    saturating_subtract: u32
+    unsigned_add: u32
+    signed_add: u32
+    unsigned_subtract: u32
+    signed_subtract: u32
+    unsigned_multiply: u32
+    signed_multiply: u32
+
+# The operation of an overflow-checked intrinsic, and whether it checks a signed overflow.
+struct OverflowKind:
+    opcode: u32
+    signed: bool
+
+# Where the ranges of one check are written, for the iterations its condition's block runs.
+struct RangeSite:
+    entry: EntryTestSite
+    span: IterationSpan
+    intrinsics: RangeIntrinsics
+
+extend Backend:
+    private:
+        def range_builder(site: RangeSite&) -> LLVMBuilderRef:
+            position_builder_before(site.entry.builder, site.entry.before)
+            site.entry.builder
+
+        def boolean_constant(site: RangeSite&, value: u64) -> LLVMValueRef:
+            LLVMConstInt(LLVMInt1TypeInContext(LLVMGetModuleContext(site.entry.module)), value, 0)
+
+        def all_of(site: RangeSite&, first: LLVMValueRef, second: LLVMValueRef) -> LLVMValueRef:
+            LLVMBuildAnd(range_builder(site), first, second, "bounded.exact")
+
+        # A call of the overloaded intrinsic NAME on LEFT and RIGHT.
+        def intrinsic_of(site: RangeSite&, name: sview, left: LLVMValueRef, right: LLVMValueRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            arguments: darray[LLVMValueRef] = [left, right]
+            build_overloaded_intrinsic(range_builder(site), site.entry.module, name, &arguments)
+
+        # LEFT and RIGHT through the with-overflow intrinsic NAME: the result, and whether it did not wrap.
+        def checked_result(site: RangeSite&, name: sview, left: LLVMValueRef, right: LLVMValueRef) -> LastValue can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            call: LLVMValueRef = intrinsic_of(site, name, left, right)
+            builder: LLVMBuilderRef = range_builder(site)
+            LastValue{value: LLVMBuildExtractValue(builder, call, 0, "bounded.value"), exact: LLVMBuildNot(builder, LLVMBuildExtractValue(builder, call, 1, "bounded.wrapped"), "bounded.fits")}
+
+        # Whether VALUE, as a signed integer, is not negative.
+        def below_sign(site: RangeSite&, value: LLVMValueRef) -> LLVMValueRef:
+            LLVMBuildICmp(range_builder(site), LLVMIntPredicate::SGT, value, LLVMConstAllOnes(LLVMTypeOf(value)), "bounded.unsigned")
+
+        def single_range(site: RangeSite&, value: LLVMValueRef) -> ValueRange:
+            ValueRange{low: value, high: value, exact: boolean_constant(site, 1)}
+
+        def pair_exact(site: RangeSite&, pair: RangePair&) -> LLVMValueRef:
+            all_of(site, pair.left.exact, pair.right.exact)
+
+        def sum_range(site: RangeSite&, pair: RangePair&) -> ValueRange can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            high: LastValue = checked_result(site, "llvm.uadd.with.overflow", pair.left.high, pair.right.high)
+            low: LLVMValueRef = LLVMBuildAdd(range_builder(site), pair.left.low, pair.right.low, "bounded.low")
+            ValueRange{low: low, high: high.value, exact: all_of(site, pair_exact(site, pair), high.exact)}
+
+        # A difference never below zero: the left operand's lowest value is at least the right's highest.
+        def difference_range(site: RangeSite&, pair: RangePair&) -> ValueRange can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            low: LastValue = checked_result(site, "llvm.usub.with.overflow", pair.left.low, pair.right.high)
+            high: LLVMValueRef = LLVMBuildSub(range_builder(site), pair.left.high, pair.right.low, "bounded.high")
+            ValueRange{low: low.value, high: high, exact: all_of(site, pair_exact(site, pair), low.exact)}
+
+        def product_range(site: RangeSite&, pair: RangePair&) -> ValueRange can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            high: LastValue = checked_result(site, "llvm.umul.with.overflow", pair.left.high, pair.right.high)
+            low: LLVMValueRef = LLVMBuildMul(range_builder(site), pair.left.low, pair.right.low, "bounded.low")
+            ValueRange{low: low, high: high.value, exact: all_of(site, pair_exact(site, pair), high.exact)}
+
+        # An `or` lies between the larger operand and the sum of both.
+        def union_range(site: RangeSite&, pair: RangePair&) -> ValueRange can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            high: LastValue = checked_result(site, "llvm.uadd.with.overflow", pair.left.high, pair.right.high)
+            low: LLVMValueRef = intrinsic_of(site, "llvm.umax", pair.left.low, pair.right.low)
+            ValueRange{low: low, high: high.value, exact: all_of(site, pair_exact(site, pair), high.exact)}
+
+        """
+        The range of a sum, difference or product. SIGNED asks that both operands
+        and the result stay below the sign bit, where the signed operation is the
+        unsigned one.
+        """
+        def arithmetic_range(site: RangeSite&, opcode: u32, pair: RangePair&, signed: bool) -> ValueRange? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            result: ValueRange =
+                if opcode == LLVMOpcode::ADD:
+                    sum_range(site, pair)
+                elif opcode == LLVMOpcode::SUB:
+                    difference_range(site, pair)
+                elif opcode == LLVMOpcode::MUL:
+                    product_range(site, pair)
+                else:
+                    return null
+            return result if not signed
+            unsigned_operands: LLVMValueRef = all_of(site, below_sign(site, pair.left.high), below_sign(site, pair.right.high))
+            ValueRange{low: result.low, high: result.high, exact: all_of(site, result.exact, all_of(site, unsigned_operands, below_sign(site, result.high)))}
+
+        def operand_ranges(site: RangeSite&, instruction: LLVMValueRef, depth: u32) -> RangePair? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            left: ValueRange = get value_range(site, LLVMGetOperand(instruction, 0), depth) else return null
+            right: ValueRange = get value_range(site, LLVMGetOperand(instruction, 1), depth) else return null
+            RangePair{left: left, right: right}
+
+        # The operation CALL checks for overflow, when it is a with-overflow intrinsic.
+        def overflow_kind(site: RangeSite&, call: LLVMValueRef) -> OverflowKind?:
+            return null if not is_llvm_instruction_with_opcode(call, LLVMOpcode::CALL)
+            identifier: u32 = called_intrinsic_id(call)
+            return OverflowKind{opcode: LLVMOpcode::ADD, signed: false} if identifier == site.intrinsics.unsigned_add
+            return OverflowKind{opcode: LLVMOpcode::ADD, signed: true} if identifier == site.intrinsics.signed_add
+            return OverflowKind{opcode: LLVMOpcode::SUB, signed: false} if identifier == site.intrinsics.unsigned_subtract
+            return OverflowKind{opcode: LLVMOpcode::SUB, signed: true} if identifier == site.intrinsics.signed_subtract
+            return OverflowKind{opcode: LLVMOpcode::MUL, signed: false} if identifier == site.intrinsics.unsigned_multiply
+            return OverflowKind{opcode: LLVMOpcode::MUL, signed: true} if identifier == site.intrinsics.signed_multiply
+            null
+
+        # The range of a with-overflow call's result, which is exact on the iterations that do not trap.
+        def checked_call_range(site: RangeSite&, call: LLVMValueRef, depth: u32) -> ValueRange? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            kind: OverflowKind = get overflow_kind(site, call) else return null
+            pair: RangePair = get operand_ranges(site, call, depth) else return null
+            arithmetic_range(site, kind.opcode, &pair, kind.signed)
+
+        # The range of a minimum, maximum or saturating difference.
+        def intrinsic_range(site: RangeSite&, call: LLVMValueRef, depth: u32) -> ValueRange? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            identifier: u32 = called_intrinsic_id(call)
+            return null if identifier != site.intrinsics.minimum and identifier != site.intrinsics.maximum and identifier != site.intrinsics.saturating_subtract
+            pair: RangePair = get operand_ranges(site, call, depth) else return null
+            if identifier == site.intrinsics.saturating_subtract:
+                low: LLVMValueRef = intrinsic_of(site, "llvm.usub.sat", pair.left.low, pair.right.high)
+                return ValueRange{low: low, high: intrinsic_of(site, "llvm.usub.sat", pair.left.high, pair.right.low), exact: pair_exact(site, &pair)}
+            name: sview = "llvm.umin" if identifier == site.intrinsics.minimum else "llvm.umax"
+            low: LLVMValueRef = intrinsic_of(site, name, pair.left.low, pair.right.low)
+            ValueRange{low: low, high: intrinsic_of(site, name, pair.left.high, pair.right.high), exact: pair_exact(site, &pair)}
+
+        # Either of a select's values.
+        def select_range(site: RangeSite&, select: LLVMValueRef, depth: u32) -> ValueRange? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            chosen: ValueRange = get value_range(site, LLVMGetOperand(select, 1), depth) else return null
+            other: ValueRange = get value_range(site, LLVMGetOperand(select, 2), depth) else return null
+            low: LLVMValueRef = intrinsic_of(site, "llvm.umin", chosen.low, other.low)
+            ValueRange{low: low, high: intrinsic_of(site, "llvm.umax", chosen.high, other.high), exact: all_of(site, chosen.exact, other.exact)}
+
+        """
+        A mask's or remainder's range: from zero to LARGEST whatever the operand,
+        and no higher than the operand's highest value when its range is exact.
+        """
+        def masked_range(site: RangeSite&, operand: ValueRange?, largest: LLVMValueRef) -> ValueRange can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            zero: LLVMValueRef = LLVMConstInt(LLVMTypeOf(largest), 0, 0)
+            known: ValueRange = get operand else return ValueRange{low: zero, high: largest, exact: boolean_constant(site, 1)}
+            lower: LLVMValueRef = intrinsic_of(site, "llvm.umin", known.high, largest)
+            ValueRange{low: zero, high: LLVMBuildSelect(range_builder(site), known.exact, lower, largest, "bounded.high"), exact: boolean_constant(site, 1)}
+
+        # The range of a shift, quotient, remainder or mask by the constant SECOND operand.
+        def constant_operand_range(site: RangeSite&, instruction: LLVMValueRef, opcode: u32, depth: u32) -> ValueRange? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            first_constant: bool = opcode == LLVMOpcode::AND and LLVMIsAConstantInt(LLVMGetOperand(instruction, 0)) != null
+            constant: LLVMValueRef = LLVMGetOperand(instruction, 0 if first_constant else 1)
+            return null if LLVMIsAConstantInt(constant) == null
+            followed: ValueRange? = value_range(site, LLVMGetOperand(instruction, 1 if first_constant else 0), depth)
+            amount: u64 = LLVMConstIntGetZExtValue(constant)
+            return null if (opcode == LLVMOpcode::UREM or opcode == LLVMOpcode::UDIV) and amount == 0
+            return masked_range(site, followed, constant) if opcode == LLVMOpcode::AND
+            return masked_range(site, followed, LLVMConstInt(LLVMTypeOf(instruction), amount - 1, 0)) if opcode == LLVMOpcode::UREM
+            operand: ValueRange = get followed else return null
+            fits_width: bool = amount < LLVMGetIntTypeWidth(LLVMTypeOf(instruction)).u64()
+            builder: LLVMBuilderRef = range_builder(site)
+            if opcode == LLVMOpcode::UDIV:
+                return ValueRange{low: LLVMBuildUDiv(builder, operand.low, constant, "bounded.low"), high: LLVMBuildUDiv(builder, operand.high, constant, "bounded.high"), exact: operand.exact}
+            return null if not fits_width
+            if opcode == LLVMOpcode::LSHR:
+                return ValueRange{low: LLVMBuildLShr(builder, operand.low, constant, "bounded.low"), high: LLVMBuildLShr(builder, operand.high, constant, "bounded.high"), exact: operand.exact}
+            return null if opcode != LLVMOpcode::SHL
+            high: LLVMValueRef = LLVMBuildShl(builder, operand.high, constant, "bounded.high")
+            kept: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, LLVMBuildLShr(builder, high, constant, "bounded.back"), operand.high, "bounded.kept")
+            ValueRange{low: LLVMBuildShl(builder, operand.low, constant, "bounded.low"), high: high, exact: all_of(site, operand.exact, kept)}
+
+        # The range of an invariant or an affine recurrence of the loop, from scalar evolution.
+        def affine_range(site: RangeSite&, value: LLVMValueRef) -> ValueRange? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            shape: AffineShape = get affine_shape(site.entry.analyses, site.entry.loop, term_of(site.entry.analyses, value)) else return null
+            start: LLVMValueRef = get expanded(&site.entry, shape.start) else return null
+            return single_range(site, start) if shape.step == null
+            last: LastValue = get last_value(&site.entry, &shape, &site.span) else return null
+            ValueRange{low: start, high: last.value, exact: last.exact}
+
+        # The range of an instruction of the loop that scalar evolution does not follow.
+        def operation_range(site: RangeSite&, value: LLVMValueRef, depth: u32) -> ValueRange? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            opcode: u32 = LLVMGetInstructionOpcode(value)
+            if opcode == LLVMOpcode::ZEXT:
+                operand: ValueRange = get value_range(site, LLVMGetOperand(value, 0), depth) else return null
+                builder: LLVMBuilderRef = range_builder(site)
+                return ValueRange{low: LLVMBuildZExt(builder, operand.low, LLVMTypeOf(value), "bounded.low"), high: LLVMBuildZExt(builder, operand.high, LLVMTypeOf(value), "bounded.high"), exact: operand.exact}
+            if opcode == LLVMOpcode::EXTRACT_VALUE:
+                return null if not is_extract_of_field(value, 0)
+                return checked_call_range(site, LLVMGetOperand(value, 0), depth)
+            return intrinsic_range(site, value, depth) if opcode == LLVMOpcode::CALL
+            return select_range(site, value, depth) if opcode == LLVMOpcode::SELECT
+            if opcode == LLVMOpcode::ADD or opcode == LLVMOpcode::SUB or opcode == LLVMOpcode::MUL or opcode == LLVMOpcode::OR:
+                pair: RangePair = get operand_ranges(site, value, depth) else return null
+                return union_range(site, &pair) if opcode == LLVMOpcode::OR
+                return arithmetic_range(site, opcode, &pair, false)
+            return constant_operand_range(site, value, opcode, depth) if opcode == LLVMOpcode::AND or opcode == LLVMOpcode::UREM or opcode == LLVMOpcode::UDIV or opcode == LLVMOpcode::LSHR or opcode == LLVMOpcode::SHL
+            null
+
+    public:
+        # The intrinsics `value_range` follows.
+        def range_intrinsics() -> RangeIntrinsics can[Abort.Panic, Memory.Allocate]:
+            RangeIntrinsics{minimum: intrinsic_identifier("llvm.umin"), maximum: intrinsic_identifier("llvm.umax"), saturating_subtract: intrinsic_identifier("llvm.usub.sat"), unsigned_add: intrinsic_identifier("llvm.uadd.with.overflow"), signed_add: intrinsic_identifier("llvm.sadd.with.overflow"), unsigned_subtract: intrinsic_identifier("llvm.usub.with.overflow"), signed_subtract: intrinsic_identifier("llvm.ssub.with.overflow"), unsigned_multiply: intrinsic_identifier("llvm.umul.with.overflow"), signed_multiply: intrinsic_identifier("llvm.smul.with.overflow")}
+
+        """
+        The unsigned range of the integer VALUE over the iterations of the site's
+        span, following operands DEPTH deep; null when it is not one this follows.
+        Values from before the loop are their own range.
+        """
+        def value_range(site: RangeSite&, value: LLVMValueRef, depth: u32) -> ValueRange? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if not is_scalar_integer(value)
+            if LLVMIsAInstruction(value) == null or ElisaLLVMLoopContainsBlock(site.entry.loop, LLVMGetInstructionParent(value)) == 0:
+                return single_range(site, value)
+            if affine_range(site, value) is known:
+                return known
+            return null if depth == 0
+            operation_range(site, value, depth - 1)

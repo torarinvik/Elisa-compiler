@@ -2,13 +2,16 @@
 # after the O2 and O3 pipelines. A loop whose bounds checks compare affine recurrences of
 # it with invariant bounds, directly or through slices' clamped ends, becomes two copies
 # behind one test on entry: a fast copy in which every such check passes and every clamp
-# keeps its operand, and the checked loop as it was. The test holds only when each of
-# those facts holds on every iteration the loop can run (affine_entry_tests.elisa), so
+# keeps its operand, and the checked loop as it was. The checks no affine fact settles are
+# settled by the ranges of their operands (bounded_checks.elisa) where those are ordered.
+# The test holds only when each of those facts holds on every iteration the loop can run
+# (affine_entry_tests.elisa), so
 # the fast copy computes exactly what the checked one would; when a check could fail, the
 # checked copy runs and traps where it always did. Loops go inner ones first, each once:
 # a copy is never versioned again. The functions that changed are cleaned up, and their
 # fast copies given to the loop vectorizer, which the checks kept from them.
 include "./affine_entry_tests.elisa"
+include "./bounded_checks.elisa"
 include "../ir/pass_pipelines.elisa"
 include "../ir/loop_pass_policy.elisa"
 include "../late_cleanup/bounded_unswitch.elisa"
@@ -23,7 +26,8 @@ const module AffineCheckLimit:
     GROWN_INSTRUCTIONS: u32 = 30000
     TOKEN_TYPE: u32 = 16
     PREPARE: sview = "loop-simplify,lcssa"
-    CLEANUP: sview = "instcombine<no-verify-fixpoint>,simplifycfg,loop-mssa(licm),loop-vectorize,instcombine<no-verify-fixpoint>,simplifycfg"
+    # Merges the entry tests' repeated bounds first.
+    CLEANUP: sview = "early-cse,instcombine<no-verify-fixpoint>,simplifycfg,loop-mssa(licm),loop-vectorize,instcombine<no-verify-fixpoint>,simplifycfg"
     # Removes the entry tests of loops that kept their checks.
     UNUSED_TESTS: sview = "dce"
 
@@ -50,6 +54,19 @@ struct FastCopyFacts:
     choices: darray[OperandChoice]
     kept_checks: darray[bool]
     kept_choices: darray[bool]
+    # The checks no affine fact settles, settled by ranges where they can be.
+    bounded: darray[BoundedCheck]
+    kept_bounded: darray[bool]
+    test: LLVMValueRef?
+
+# What versioning one loop did, and how many instructions its checked copy added.
+struct LoopVersioning:
+    outcome: u32
+    cloned: u32
+
+# The entry test of the checks a fast copy keeps, and which of them it keeps.
+struct KeptTests:
+    kept: darray[bool]
     test: LLVMValueRef?
 
 extend Backend:
@@ -114,8 +131,32 @@ extend Backend:
             return null if is_boolean_constant(joined, 0)
             joined
 
+        # TEST joined with ADDED, which goes before the preheader's branch.
+        def joined_with(site: EntryTestSite&, test: LLVMValueRef?, added: LLVMValueRef) -> LLVMValueRef:
+            earlier: LLVMValueRef = get test else return added
+            position_builder_before(site.builder, site.before)
+            LLVMBuildAnd(site.builder, earlier, added, "affine.fast")
+
+        # Whether CONDITION is the compare of a check the fast copy already keeps.
+        def settled_by_fact(checks: darray[PassingCheck]&, kept_checks: darray[bool]&, condition: LLVMValueRef) -> bool:
+            for position in 0..<checks.count |checks, kept_checks, condition|:
+                return true if kept_checks[position] and checks[position].compare == condition
+            false
+
+        # The bounded checks the fast copy keeps besides those settled by facts, and TEST joined with their entry tests.
+        def kept_bounded_tests(site: EntryTestSite&, bounded: darray[BoundedCheck]&, checks: darray[PassingCheck]&, kept_checks: darray[bool]&, test: LLVMValueRef?) -> KeptTests can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            intrinsics: RangeIntrinsics = range_intrinsics()
+            kept: mutable darray[bool] = []
+            joined: mutable LLVMValueRef? = test
+            for position in 0..<bounded.count |kept, joined, site, bounded, checks, kept_checks, intrinsics|:
+                bounded_test: LLVMValueRef? = null if settled_by_fact(checks, kept_checks, bounded[position].condition) else bounded_check_test(site, bounded[position], intrinsics)
+                kept.push(bounded_test != null)
+                if bounded_test is holds:
+                    joined <- joined_with(site, joined, holds)
+            KeptTests{kept: kept, test: joined}
+
         # The checks the fast copy keeps, each with the choices it rests on, and the test joining their entry tests.
-        def fast_copy_facts(site: EntryTestSite&, checks: darray[PassingCheck], choices: darray[OperandChoice]) -> FastCopyFacts can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def fast_copy_facts(site: EntryTestSite&, checks: darray[PassingCheck], choices: darray[OperandChoice], bounded: darray[BoundedCheck]) -> FastCopyFacts can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             built: mutable ChoiceTests = ChoiceTests{states: [], tests: []}
             kept_choices: mutable darray[bool] = []
             for slot in 0..<choices.count |built, kept_choices, site|:
@@ -131,12 +172,9 @@ extend Backend:
                 if check_test is passing:
                     for index in 0..<needed.count |kept_choices, needed|:
                         kept_choices[needed[index].usize()] <- true
-                    if test is earlier:
-                        position_builder_before(site.builder, site.before)
-                        test <- LLVMBuildAnd(site.builder, earlier, passing, "affine.fast")
-                    else:
-                        test <- passing
-            FastCopyFacts{checks: checks, choices: choices, kept_checks: kept_checks, kept_choices: kept_choices, test: test}
+                    test <- joined_with(site, test, passing)
+            ranged: KeptTests = kept_bounded_tests(site, &bounded, &checks, &kept_checks, test)
+            FastCopyFacts{checks: checks, choices: choices, kept_checks: kept_checks, kept_choices: kept_choices, bounded: bounded, kept_bounded: ranged.kept, test: ranged.test}
 
         # Clones LOOP behind a branch on the frozen TEST, true to LOOP itself and false to the clone; whether it was.
         def clone_behind_test(loop: ElisaLoopRef, preheader: LLVMBasicBlockRef, test: LLVMValueRef, analyses: ElisaFunctionAnalysesRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -165,39 +203,48 @@ extend Backend:
             for position in 0..<facts.choices.count |facts|:
                 if facts.kept_choices[position]:
                     LLVMReplaceAllUsesWith(facts.choices[position].value, facts.choices[position].picked)
+            for position in 0..<facts.bounded.count |facts, boolean|:
+                if facts.kept_bounded[position]:
+                    passing: u64 = 1 if facts.bounded[position].passing else 0
+                    LLVMReplaceAllUsesWith(facts.bounded[position].condition, LLVMConstInt(boolean, passing, 0))
 
-        # LOOP, eligible and holding checks, as a fast and a checked copy.
-        def version_eligible_loop(loop: ElisaLoopRef, preheader: LLVMBasicBlockRef, analyses: ElisaFunctionAnalysesRef, module: LLVMModuleRef, builder: LLVMBuilderRef) -> u32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def unversioned(outcome: u32) -> LoopVersioning:
+            LoopVersioning{outcome: outcome, cloned: 0}
+
+        # LOOP, eligible, holding checks and SIZE instructions long, as a fast and a checked copy.
+        def version_eligible_loop(loop: ElisaLoopRef, preheader: LLVMBasicBlockRef, analyses: ElisaFunctionAnalysesRef, module: LLVMModuleRef, builder: LLVMBuilderRef, size: u32) -> LoopVersioning can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             blocks: darray[LLVMBasicBlockRef] = own_loop_blocks(loop, analyses)
             intrinsics: AffineIntrinsics = affine_intrinsics()
             choices: darray[OperandChoice] = operand_choices(analyses, loop, &blocks, &intrinsics)
             checks: darray[PassingCheck] = passing_checks(analyses, loop, &blocks, &choices)
-            return AffineLoopOutcome::UNCHANGED if checks.count == 0
-            before: LLVMValueRef = get LLVMGetBasicBlockTerminator(preheader) else return AffineLoopOutcome::UNCHANGED
+            bounded: darray[BoundedCheck] = bounded_checks(loop, &blocks)
+            return unversioned(AffineLoopOutcome::UNCHANGED) if checks.count == 0 and bounded.count == 0
+            before: LLVMValueRef = get LLVMGetBasicBlockTerminator(preheader) else return unversioned(AffineLoopOutcome::UNCHANGED)
             site: EntryTestSite = EntryTestSite{analyses: analyses, loop: loop, before: before, builder: builder, module: module}
             function: LLVMValueRef = LLVMGetBasicBlockParent(preheader)
             size_before: u32 = function_instruction_count(function)
-            facts: FastCopyFacts = fast_copy_facts(&site, checks, choices)
+            facts: FastCopyFacts = fast_copy_facts(&site, checks, choices, bounded)
             unsettled: u32 = AffineLoopOutcome::TESTS_WRITTEN if function_instruction_count(function) != size_before else AffineLoopOutcome::UNCHANGED
-            test: LLVMValueRef = get facts.test else return unsettled
-            if not is_boolean_constant(test, 1):
-                return AffineLoopOutcome::TESTS_WRITTEN if not clone_behind_test(loop, preheader, test, analyses, builder)
+            test: LLVMValueRef = get facts.test else return unversioned(unsettled)
+            cloned: u32 = 0 if is_boolean_constant(test, 1) else size
+            if cloned != 0:
+                return unversioned(AffineLoopOutcome::TESTS_WRITTEN) if not clone_behind_test(loop, preheader, test, analyses, builder)
             settle_fast_copy(&facts, module)
-            AffineLoopOutcome::SETTLED
+            LoopVersioning{outcome: AffineLoopOutcome::SETTLED, cloned: cloned}
 
-        # The loop headed by HEADER, versioned when it may be.
-        def version_affine_loop(function: LLVMValueRef, header: LLVMBasicBlockRef, module: LLVMModuleRef, builder: LLVMBuilderRef) -> u32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            analyses: ElisaFunctionAnalysesRef = get ElisaLLVMCreateFunctionAnalyses(function) else return AffineLoopOutcome::UNCHANGED
-            outcome: mutable u32 = AffineLoopOutcome::UNCHANGED
+        # The loop headed by HEADER, versioned when it may be and its copy fits in ROOM instructions.
+        def version_affine_loop(function: LLVMValueRef, header: LLVMBasicBlockRef, module: LLVMModuleRef, builder: LLVMBuilderRef, room: u32) -> LoopVersioning can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            analyses: ElisaFunctionAnalysesRef = get ElisaLLVMCreateFunctionAnalyses(function) else return unversioned(AffineLoopOutcome::UNCHANGED)
+            versioning: mutable LoopVersioning = unversioned(AffineLoopOutcome::UNCHANGED)
             if ElisaLLVMLoopForBlock(analyses, header) is loop:
                 eligible: bool = ElisaLLVMLoopHeader(loop) == header and ElisaLLVMLoopIsSimplifyForm(loop) != 0 and ElisaLLVMLoopBlockCount(loop) <= AffineCheckLimit::LOOP_BLOCKS
                 if eligible:
                     if affine_loop_size(loop) is size:
-                        if size <= AffineCheckLimit::LOOP_INSTRUCTIONS:
+                        if size <= AffineCheckLimit::LOOP_INSTRUCTIONS and size <= room:
                             if ElisaLLVMLoopPreheader(loop) is preheader:
-                                outcome <- version_eligible_loop(loop, preheader, analyses, module, builder)
+                                versioning <- version_eligible_loop(loop, preheader, analyses, module, builder, size)
             ElisaLLVMDisposeFunctionAnalyses(analyses)
-            outcome
+            versioning
 
         # The headers of FUNCTION's loops, inner loops before the loops around them.
         def loop_headers_inner_first(function: LLVMValueRef) -> darray[LLVMBasicBlockRef] can[Abort.Panic, Memory.Allocate]:
@@ -220,19 +267,25 @@ extend Backend:
             ElisaLLVMDisposeFunctionAnalyses(analyses)
             found
 
-        # FUNCTION's loops versioned, inner ones first, while it stays under three times its size; whether one was.
+        # FUNCTION's loops versioned, inner ones first, while their checked copies keep it under three times its size; whether one was.
         def version_function_affine_checks(function: LLVMValueRef, module: LLVMModuleRef, target: void&?, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return false if skipped_by_loop_pass_policy(function, module) or not has_looped_trap_branch(function)
             initial: u32 = function_instruction_count(function)
             return false if initial > AffineCheckLimit::FUNCTION_INSTRUCTIONS
-            grown: u32 = initial * AffineCheckLimit::GROWTH_FACTOR
-            budget: u32 = grown if grown < AffineCheckLimit::GROWN_INSTRUCTIONS else AffineCheckLimit::GROWN_INSTRUCTIONS
+            # The entry tests run once per entry, so only the checked copies count against the growth.
+            allowance: u32 =
+                grown: u32 = initial * (AffineCheckLimit::GROWTH_FACTOR - 1)
+                largest: u32 = AffineCheckLimit::GROWN_INSTRUCTIONS - initial
+                grown if grown < largest else largest
             _ = run_function_pipeline(function, target, AffineCheckLimit::PREPARE)
             settled: mutable bool = false
             written: mutable bool = false
-            for header in loop_headers_inner_first(function) |settled, written, function, module, target, builder, budget|:
-                break if function_instruction_count(function) >= budget
-                outcome: u32 = version_affine_loop(function, header, module, builder)
+            cloned: mutable u32 = 0
+            for header in loop_headers_inner_first(function) |settled, written, cloned, function, module, target, builder, allowance|:
+                break if cloned >= allowance
+                versioning: LoopVersioning = version_affine_loop(function, header, module, builder, allowance - cloned)
+                outcome: u32 = versioning.outcome
+                cloned <- cloned + versioning.cloned
                 written <- written or outcome == AffineLoopOutcome::TESTS_WRITTEN
                 if outcome == AffineLoopOutcome::SETTLED:
                     settled <- true

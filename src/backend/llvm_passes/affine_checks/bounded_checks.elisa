@@ -1,0 +1,137 @@
+# The checks of a loop that its fast copy settles by ranges (affine_check_versioning.elisa):
+# a branch to a block that only traps on a compare, an overflow bit, or a logical `and`
+# or `or` of them, whose condition keeps its passing value on every iteration when the
+# ranges of its operands (bounded_ranges.elisa) are ordered so. They cover what affine
+# facts do not: indexes through quotients, remainders and masks of the counter, and the
+# overflow checks of index arithmetic.
+include "./bounded_ranges.elisa"
+
+# A branch whose condition has `passing` on every iteration the loop does not trap.
+struct BoundedCheck:
+    condition: LLVMValueRef
+    passing: bool
+
+extend Backend:
+    private:
+        # The test that `left predicate right` holds between the ranges: an unsigned order, or a signed one over values below the sign bit.
+        def ordered_ranges_test(site: RangeSite&, predicate: i32, left: ValueRange&, right: ValueRange&) -> LLVMValueRef?:
+            builder: LLVMBuilderRef = range_builder(site)
+            exact: LLVMValueRef = all_of(site, left.exact, right.exact)
+            unsigned_predicate: i32 =
+                if predicate == LLVMIntPredicate::SLT:
+                    LLVMIntPredicate::ULT
+                elif predicate == LLVMIntPredicate::SLE:
+                    LLVMIntPredicate::ULE
+                elif predicate == LLVMIntPredicate::SGT:
+                    LLVMIntPredicate::UGT
+                elif predicate == LLVMIntPredicate::SGE:
+                    LLVMIntPredicate::UGE
+                else:
+                    predicate
+            # Below a bound that starts at zero, or above one that does, ranges decide nothing.
+            return null if (unsigned_predicate == LLVMIntPredicate::ULT and is_zero_constant(right.low)) or (unsigned_predicate == LLVMIntPredicate::UGT and is_zero_constant(left.low))
+            sign_free: LLVMValueRef = all_of(site, below_sign(site, left.high), below_sign(site, right.high)) if unsigned_predicate != predicate else boolean_constant(site, 1)
+            order: LLVMValueRef =
+                if unsigned_predicate == LLVMIntPredicate::ULT or unsigned_predicate == LLVMIntPredicate::ULE:
+                    LLVMBuildICmp(builder, unsigned_predicate, left.high, right.low, "bounded.order")
+                elif unsigned_predicate == LLVMIntPredicate::UGT or unsigned_predicate == LLVMIntPredicate::UGE:
+                    LLVMBuildICmp(builder, unsigned_predicate, left.low, right.high, "bounded.order")
+                elif unsigned_predicate == LLVMIntPredicate::NE:
+                    # Unequal throughout when the ranges do not meet: a counter that stops short of a bound.
+                    below: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::ULT, left.high, right.low, "bounded.below")
+                    LLVMBuildOr(builder, below, LLVMBuildICmp(builder, LLVMIntPredicate::UGT, left.low, right.high, "bounded.above"), "bounded.apart")
+                else:
+                    return null
+            all_of(site, exact, all_of(site, sign_free, order))
+
+        # Whether COMPARE asks that its first operand not be negative: `x > -1` or `x >= 0`, signed.
+        def is_sign_test(predicate: i32, bound: LLVMValueRef) -> bool:
+            return false if LLVMIsAConstantInt(bound) == null
+            (predicate == LLVMIntPredicate::SGT and LLVMConstIntGetSExtValue(bound) == -1) or (predicate == LLVMIntPredicate::SGE and LLVMConstIntGetZExtValue(bound) == 0)
+
+        # The test that COMPARE has PASSING on every iteration.
+        def compare_test(site: RangeSite&, compare: LLVMValueRef, passing: bool) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if not is_scalar_integer(LLVMGetOperand(compare, 0))
+            predicate: i32 = LLVMGetICmpPredicate(compare) if passing else inverse_integer_predicate(LLVMGetICmpPredicate(compare))
+            left: ValueRange = get value_range(site, LLVMGetOperand(compare, 0), BoundedRangeLimit::DEPTH) else return null
+            if is_sign_test(predicate, LLVMGetOperand(compare, 1)):
+                return all_of(site, left.exact, below_sign(site, left.high))
+            right: ValueRange = get value_range(site, LLVMGetOperand(compare, 1), BoundedRangeLimit::DEPTH) else return null
+            ordered_ranges_test(site, predicate, &left, &right)
+
+        # The test that the overflow bit EXTRACT stays clear, which is all a check asks of it.
+        def overflow_test(site: RangeSite&, extract: LLVMValueRef, passing: bool) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if passing or not is_extract_of_field(extract, 1)
+            call: LLVMValueRef = LLVMGetOperand(extract, 0)
+            kind: OverflowKind = get overflow_kind(site, call) else return null
+            pair: RangePair = get operand_ranges(site, call, BoundedRangeLimit::DEPTH) else return null
+            result: ValueRange = get arithmetic_range(site, kind.opcode, &pair, kind.signed) else return null
+            result.exact
+
+        """
+        The test that FIRST and SECOND, joined by a logical `and` or `or`, give
+        PASSING. Both parts must have it when BOTH; otherwise either suffices.
+        """
+        def joined_test(site: RangeSite&, first: LLVMValueRef, second: LLVMValueRef, passing: bool, both: bool, depth: u32) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            first_test: LLVMValueRef? = condition_test(site, first, passing, depth)
+            second_test: LLVMValueRef? = condition_test(site, second, passing, depth)
+            if both:
+                first_holds: LLVMValueRef = get first_test else return null
+                second_holds: LLVMValueRef = get second_test else return null
+                return all_of(site, first_holds, second_holds)
+            if first_test is first_holds:
+                if second_test is second_holds:
+                    return LLVMBuildOr(range_builder(site), first_holds, second_holds, "bounded.either")
+                return first_holds
+            second_test
+
+        # Whether VALUE is the i1 constant TRUTH.
+        def is_truth(value: LLVMValueRef, truth: u64) -> bool:
+            LLVMIsAConstantInt(value) != null and LLVMConstIntGetZExtValue(value) == truth
+
+        # The test of a logical `and` or `or`, written as the instruction or as a select; null for any other value.
+        def logical_test(site: RangeSite&, condition: LLVMValueRef, opcode: u32, passing: bool, depth: u32) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            first: LLVMValueRef = LLVMGetOperand(condition, 0)
+            if opcode == LLVMOpcode::AND or opcode == LLVMOpcode::OR:
+                return joined_test(site, first, LLVMGetOperand(condition, 1), passing, passing == (opcode == LLVMOpcode::AND), depth)
+            return null if opcode != LLVMOpcode::SELECT
+            # `select c, x, false` is `c and x`; `select c, true, x` is `c or x`.
+            if is_truth(LLVMGetOperand(condition, 2), 0):
+                return joined_test(site, first, LLVMGetOperand(condition, 1), passing, passing, depth)
+            return null if not is_truth(LLVMGetOperand(condition, 1), 1)
+            joined_test(site, first, LLVMGetOperand(condition, 2), passing, not passing, depth)
+
+        # The test that the i1 CONDITION has PASSING on every iteration, following logical joins DEPTH deep.
+        def condition_test(site: RangeSite&, condition: LLVMValueRef, passing: bool, depth: u32) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if depth == 0 or LLVMIsAInstruction(condition) == null or LLVMGetTypeKind(LLVMTypeOf(condition)) != LLVMTypeKindValue::INTEGER
+            opcode: u32 = LLVMGetInstructionOpcode(condition)
+            return compare_test(site, condition, passing) if opcode == LLVMOpcode::ICMP
+            return overflow_test(site, condition, passing) if opcode == LLVMOpcode::EXTRACT_VALUE
+            if opcode == LLVMOpcode::XOR and is_truth(LLVMGetOperand(condition, 1), 1):
+                return condition_test(site, LLVMGetOperand(condition, 0), not passing, depth - 1)
+            logical_test(site, condition, opcode, passing, depth - 1)
+
+    public:
+        # The checks ending BLOCKS whose conditions the loop computes.
+        def bounded_checks(loop: ElisaLoopRef, blocks: darray[LLVMBasicBlockRef]&) -> darray[BoundedCheck] can[Abort.Panic, Memory.Allocate]:
+            checks: mutable darray[BoundedCheck] = []
+            for position in 0..<blocks.count |checks, loop, blocks|:
+                if conditional_terminator(blocks[position]) is branch:
+                    if trapping_successor(branch) is trapping:
+                        condition: LLVMValueRef = LLVMGetCondition(branch)
+                        if LLVMIsAInstruction(condition) != null and ElisaLLVMLoopContainsBlock(loop, LLVMGetInstructionParent(condition)) != 0:
+                            checks.push(BoundedCheck{condition: condition, passing: trapping == 1})
+            checks
+
+        """
+        The entry test of CHECK: its condition keeps its passing value on every
+        iteration that computes it. Null when a range is not followed or cannot be
+        computed before the loop.
+        """
+        def bounded_check_test(site: EntryTestSite&, check: BoundedCheck, intrinsics: RangeIntrinsics) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            span: IterationSpan = get iteration_span(site, LLVMGetInstructionParent(check.condition)) else return null
+            range_site: RangeSite = RangeSite{entry: EntryTestSite{analyses: site.analyses, loop: site.loop, before: site.before, builder: site.builder, module: site.module}, span: span, intrinsics: intrinsics}
+            holds: LLVMValueRef = get condition_test(&range_site, check.condition, check.passing, BoundedRangeLimit::DEPTH) else return null
+            never: LLVMValueRef = get span.never else return holds
+            position_builder_before(site.builder, site.before)
+            LLVMBuildOr(site.builder, never, holds, "bounded.vacuous")

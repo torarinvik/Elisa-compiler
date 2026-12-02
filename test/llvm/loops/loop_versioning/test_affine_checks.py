@@ -41,6 +41,9 @@ def trapping_checks(module):
     listed = blocks(module)
     traps = {label for label, lines in listed if [line.split(' ;')[0] for line in lines]
              in (['call void @llvm.trap()', 'unreachable'], ['tail call void @llvm.trap()', 'unreachable'])}
+    # A loop's own exit that only branches on to a shared trap traps too.
+    traps |= {label for label, lines in listed
+              if len(lines) == 1 and lines[0].split(' ;')[0] in {f'br label %{trap}' for trap in traps}}
     fast = checked = 0
     for label, lines in listed:
         for line in lines:

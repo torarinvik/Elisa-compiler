@@ -11,6 +11,7 @@ DECLARATIONS = '''
 declare void @llvm.trap()
 declare i64 @llvm.umin.i64(i64, i64)
 declare i64 @llvm.umax.i64(i64, i64)
+declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 declare void @opaque() convergent
 '''
 
@@ -117,19 +118,108 @@ trap:
 }
 ''')
 
+# Sixty-four lanes of four runs of sixteen: lane k goes to `(k >> 4) * stride + (k & 15)`,
+# the multiply checked for signed overflow. Neither the index nor the multiply is affine
+# in k; their ranges over the lanes are.
+LANES = module('''define void @lanes(ptr %data, i64 %len, i64 %stride) {
+entry:
+  br label %body
+body:
+  %lane = phi i64 [ 0, %entry ], [ %lane.next, %continue ]
+  %run = lshr i64 %lane, 4
+  %scaled = call { i64, i1 } @llvm.smul.with.overflow.i64(i64 %run, i64 %stride)
+  %overflow = extractvalue { i64, i1 } %scaled, 1
+  br i1 %overflow, label %trap, label %fits
+fits:
+  %offset = extractvalue { i64, i1 } %scaled, 0
+  %column = and i64 %lane, 15
+  %index = or i64 %offset, %column
+  %inside = icmp ult i64 %index, %len
+  br i1 %inside, label %continue, label %trap
+continue:
+  %address = getelementptr float, ptr %data, i64 %index
+  store float 1.0, ptr %address
+  %lane.next = add nuw nsw i64 %lane, 1
+  %more = icmp ult i64 %lane.next, 64
+  br i1 %more, label %body, label %exit
+exit:
+  ret void
+trap:
+  call void @llvm.trap()
+  unreachable
+}
+''')
+
+# A signed index check: the index may be neither negative nor past the length.
+SIGNED = varied(STRIDED, ('%inside = icmp ult i64 %index, %len',
+                          '%nonnegative = icmp sgt i64 %index, -1\n  %below = icmp ult i64 %index, %len\n'
+                          '  %inside = and i1 %nonnegative, %below'))
+
+# Two checked loops in a row, each reading data[k] for k below n: the second is versioned
+# too, however large the first one's entry test.
+TWO_LOOPS = module('''define void @two_loops(ptr %data, i64 %len, i64 %n) {
+entry:
+  %empty = icmp eq i64 %n, 0
+  br i1 %empty, label %exit, label %first
+first:
+  %i = phi i64 [ 0, %entry ], [ %i.next, %first.continue ]
+  %first.inside = icmp ult i64 %i, %len
+  br i1 %first.inside, label %first.continue, label %trap
+first.continue:
+  %first.address = getelementptr i32, ptr %data, i64 %i
+  store i32 1, ptr %first.address
+  %i.next = add nuw i64 %i, 1
+  %first.more = icmp ult i64 %i.next, %n
+  br i1 %first.more, label %first, label %between
+between:
+  br label %second
+second:
+  %j = phi i64 [ 0, %between ], [ %j.next, %second.continue ]
+  %second.inside = icmp ult i64 %j, %len
+  br i1 %second.inside, label %second.continue, label %trap
+second.continue:
+  %second.address = getelementptr i32, ptr %data, i64 %j
+  store i32 2, ptr %second.address
+  %j.next = add nuw i64 %j, 1
+  %second.more = icmp ult i64 %j.next, %n
+  br i1 %second.more, label %second, label %exit
+exit:
+  ret void
+trap:
+  call void @llvm.trap()
+  unreachable
+}
+''')
+
 CASES = {
     'strided': STRIDED,
     'slice': SLICE,
     'header exit': HEADER_EXIT,
-    # An index that falls by one each iteration has a negative step: no copy.
+    # An index that falls by one each iteration is no affine fact, but its range from
+    # `start - (n - 1)` to `start` is.
     'decreasing': varied(STRIDED, ('%scaled = mul i64 %k, %stride\n  %index = add i64 %scaled, %start',
                                    '%index = sub i64 %start, %k')),
-    # The square of the counter is not an affine recurrence: no copy.
+    # The square of the counter is not an affine recurrence, but its range is.
     'squared': varied(STRIDED, ('%scaled = mul i64 %k, %stride', '%scaled = mul i64 %k, %k')),
     # A loop that calls a convergent function may not be copied.
     'convergent call': varied(STRIDED, ('  store float %doubled, ptr %address\n',
                                         '  store float %doubled, ptr %address\n  call void @opaque()\n')),
-    # A check against a bound the loop changes is not decided.
+    # A check against a bound the loop changes, from zero up, is not decided.
+    'lanes': LANES,
+    'two loops': TWO_LOOPS,
+    # A check rewritten to trap where the counter meets the length.
+    'meeting counter': varied(STRIDED, ('%scaled = mul i64 %k, %stride\n  %index = add i64 %scaled, %start\n'
+                                        '  %inside = icmp ult i64 %index, %len\n  br i1 %inside, label %continue, label %trap',
+                                        '%index = add i64 %k, 0\n  %meets = icmp eq i64 %k, %len\n'
+                                        '  br i1 %meets, label %trap, label %continue')),
+    'signed index': SIGNED,
+    # A loaded index masked below sixteen needs only that sixteen fit.
+    'masked load': varied(STRIDED, ('%scaled = mul i64 %k, %stride\n  %index = add i64 %scaled, %start',
+                                    '%slot = getelementptr i64, ptr %data, i64 %k\n  %raw = load i64, ptr %slot\n'
+                                    '  %index = and i64 %raw, 15')),
+    # A loaded index has no range: no copy.
+    'loaded index': varied(STRIDED, ('%scaled = mul i64 %k, %stride\n  %index = add i64 %scaled, %start',
+                                     '%slot = getelementptr i64, ptr %data, i64 %k\n  %index = load i64, ptr %slot')),
     'varying bound': varied(STRIDED, ('%inside = icmp ult i64 %index, %len', '%inside = icmp ult i64 %index, %k.bound'),
                             ('%scaled = mul i64 %k, %stride', '%scaled = mul i64 %k, %stride\n  %k.bound = mul i64 %k, %k')),
 }
@@ -138,8 +228,14 @@ EXPECTED = {
     'strided': (1, 0, 1),
     'slice': (1, 0, 1),
     'header exit': (1, 0, 1),
-    'decreasing': (0, 1, 0),
-    'squared': (0, 1, 0),
+    'decreasing': (1, 0, 1),
+    'squared': (1, 0, 1),
     'convergent call': (0, 1, 0),
     'varying bound': (0, 1, 0),
+    'lanes': (1, 0, 2),
+    'two loops': (1, 0, 2),
+    'meeting counter': (1, 0, 1),
+    'signed index': (1, 0, 1),
+    'masked load': (1, 0, 1),
+    'loaded index': (0, 1, 0),
 }
