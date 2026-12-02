@@ -713,7 +713,7 @@ and still need triage. Source review found the exclusivity helper has no current
 returns neither local accumulator; the readonly checker passes a local `SymbolTable` through a
 synchronous recursive walk and returns no table. These also look like possible no-escape false
 positives around mutable out-parameters, pending confirmation against the candidate StoreFlow
-summary. Three additional candidate-only reports say values escape an `in auto:` scope
+summary. Three additional candidate-only reports say values escape their inferred region
 in `check_borrow_after_move.elisa:1272`, `:1277`, and `:1278`; the two direct longer-lived-region
 store rows in `check_global_permissions.elisa` are present in both runs. Thus the net StoreFlow/lifetime
 increase is 16 new call-store rows plus three new scope-escape rows, not a change to those two
