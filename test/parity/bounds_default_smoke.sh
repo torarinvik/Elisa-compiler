@@ -2,7 +2,7 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Index bounds checks are the DEFAULT, at every optimization level, in both compilers.
 #
-# A store one past a fixed array must trap (SIGTRAP via llvm.trap) rather than land
+# A store one past a fixed array must trap (llvm.trap) rather than land
 # on the next global -- with no flag, at -O0 and at -O2, from stage0 and from stage1.
 # The in-bounds twin must run to completion, and the emitted IR must carry the guard
 # at -O2. This is the gate for the 2026-09-09 finding: both compilers guarded only at
@@ -17,6 +17,12 @@ RUNTIME="$REPO_ROOT/build/runtime/elisacore_runtime.o"
 [[ -x "$STAGE0" ]] || { echo "bounds smoke: no stage0 at $STAGE0" >&2; exit 2; }
 [[ -x "$STAGE1" ]] || { echo "bounds smoke: no stage1 product at $STAGE1" >&2; exit 2; }
 [[ -f "$RUNTIME" ]] || { echo "bounds smoke: no runtime object at $RUNTIME" >&2; exit 2; }
+# llvm.trap is ud2 on x86-64 (SIGILL) and brk on AArch64 (SIGTRAP); the shell reports a
+# signal as 128 + its number.
+case "$ELISA_HOST_ARCH" in
+    x86_64) TRAP_STATUS=132 ;;
+    *) TRAP_STATUS=133 ;;
+esac
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -65,9 +71,8 @@ check() {   # $1 = compiler label, $2 = compiler, $3 = opt level
         echo "bounds smoke FAILED: $label $opt: in-bounds store exited $in_status, want 0" >&2
         failed=$((failed + 1))
     fi
-    # SIGTRAP is reported as 128+5 by the shell; llvm.trap is what both backends emit.
-    if [[ "$out_status" -ne 133 ]]; then
-        echo "bounds smoke FAILED: $label $opt: out-of-bounds store exited $out_status, want 133 (trap)" >&2
+    if [[ "$out_status" -ne "$TRAP_STATUS" ]]; then
+        echo "bounds smoke FAILED: $label $opt: out-of-bounds store exited $out_status, want $TRAP_STATUS (trap)" >&2
         failed=$((failed + 1))
     fi
     local ll="$WORK/${label}_${opt}.ll"
