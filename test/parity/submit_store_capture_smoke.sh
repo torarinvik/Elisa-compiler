@@ -36,7 +36,7 @@ if [[ "$secondary_pool_submits" -ne 2 ]]; then
     exit 1
 fi
 generated_thunks=$(grep -Ec '^define .*@__submit_store_thunk_[1-9][0-9]*\(' "$WORK/control.ll" || true)
-if [[ "$generated_thunks" -ne 7 ]] || ! grep -Eq '^define .*@__submit_store_thunk_0\(' "$WORK/control.ll"; then
+if [[ "$generated_thunks" -ne 8 ]] || ! grep -Eq '^define .*@__submit_store_thunk_0\(' "$WORK/control.ll"; then
     echo "capture thunk naming emitted $generated_thunks unique thunks or collided with the source symbol" >&2
     grep -n '@__submit_store_thunk_' "$WORK/control.ll" >&2 || true
     exit 1
