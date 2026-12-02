@@ -1,0 +1,92 @@
+# Short loops over private arrays unrolled in full (pass `private-array-unroll`), marked
+# before the O2 pipeline. A loop whose counter indexes an array its function keeps on the
+# stack, such as the running totals of a fixed number of lanes, leaves the array in memory
+# unless it is unrolled: only constant indexes let SROA keep the elements in registers,
+# and while they stay in memory the loop around them stays scalar. The O2 unroll threshold
+# leaves such a loop rolled once its body carries the bounds and overflow checks of a
+# dozen lanes, so every innermost loop of at most 64 iterations and 4096 unrolled
+# instructions that indexes a private array with a value it computes is marked
+# `llvm.loop.unroll.full`. A loop that already has loop metadata keeps it as it is.
+include "./ir/llvm_ir_queries.elisa"
+include "./ir/loop_pass_policy.elisa"
+
+const module PrivateArrayUnrollLimit:
+    MOST_TRIPS: u64 = 64
+    MOST_UNROLLED_INSTRUCTIONS: u64 = 4096
+
+# A loop's instruction count, and whether one of its element addresses indexes a private array with a value the loop computes.
+struct PrivateArrayLoop:
+    instructions: u64
+    indexes_array: bool
+
+extend Backend:
+    private:
+        # Whether VALUE is computed by an instruction of LOOP.
+        def computed_in(loop: ElisaLoopRef, value: LLVMValueRef) -> bool:
+            LLVMIsAInstruction(value) != null and ElisaLLVMLoopContainsBlock(loop, LLVMGetInstructionParent(value)) != 0
+
+        # Whether INSTRUCTION is the address of an element of a private array at an index LOOP computes.
+        def indexes_private_array(loop: ElisaLoopRef, instruction: LLVMValueRef) -> bool:
+            return false if LLVMGetInstructionOpcode(instruction) != LLVMOpcode::GET_ELEMENT_PTR
+            base: LLVMValueRef = LLVMGetOperand(instruction, 0)
+            return false if LLVMIsAAllocaInst(base) == null or LLVMGetTypeKind(LLVMGetAllocatedType(base)) != LLVMTypeKindValue::ARRAY
+            for position in 1..<LLVMGetNumOperands(instruction).usize() |loop, instruction|:
+                return true if computed_in(loop, LLVMGetOperand(instruction, position.u32()))
+            false
+
+        # The instruction count of BLOCK added to SHAPE, and whether BLOCK indexes a private array with a value LOOP computes.
+        def with_block(shape: PrivateArrayLoop, loop: ElisaLoopRef, block: LLVMBasicBlockRef) -> PrivateArrayLoop:
+            cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(block)
+            while cursor is instruction |cursor, result: PrivateArrayLoop = shape| -> result:
+                result <- PrivateArrayLoop{instructions: result.instructions + 1, indexes_array: result.indexes_array or indexes_private_array(loop, instruction)}
+                cursor <- LLVMGetNextInstruction(instruction)
+
+        def private_array_loop(loop: ElisaLoopRef) -> PrivateArrayLoop:
+            for index in 0..<ElisaLLVMLoopBlockCount(loop).usize() |shape: PrivateArrayLoop = PrivateArrayLoop{instructions: 0, indexes_array: false}| -> shape:
+                shape <- with_block(shape, loop, ElisaLLVMLoopBlockAt(loop, index.u32()))
+
+        # Whether LOOP is innermost, unmarked, runs a known number of times within the limits, and indexes a private array with its own values.
+        def unrolls_in_full(analyses: ElisaFunctionAnalysesRef, loop: ElisaLoopRef) -> bool:
+            return false if ElisaLLVMLoopGetLoopID(loop) != null or ElisaLLVMLoopSubLoopCount(loop) != 0 or ElisaLLVMLoopLatch(loop) == null
+            backedges: mutable u64 = 0
+            return false if ElisaLLVMConstantMaxBackedgeTakenCount(analyses, loop, &backedges) == 0 or backedges >= PrivateArrayUnrollLimit::MOST_TRIPS
+            shape: PrivateArrayLoop = private_array_loop(loop)
+            shape.indexes_array and shape.instructions * (backedges + 1) <= PrivateArrayUnrollLimit::MOST_UNROLLED_INSTRUCTIONS
+
+        def unroll_in_full(loop: ElisaLoopRef, context: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name_storage: mutable darray[u8] = []
+            name: sview = "llvm.loop.unroll.full"
+            property_operands: mutable darray[LLVMMetadataRef] = [LLVMMDStringInContext2(context, sview_to_cstr(name, name_storage), name.len.usize())]
+            property_slots: void& = (&property_operands[0]).cast[void&] can Unsafe.PointerCast
+            properties: mutable darray[LLVMMetadataRef] = [LLVMMDNodeInContext2(context, property_slots, 1)]
+            properties_slots: void& = (&properties[0]).cast[void&] can Unsafe.PointerCast
+            ElisaLLVMLoopSetLoopID(loop, ElisaLLVMCreateLoopID(context, properties_slots, 1))
+
+        # Whether FUNCTION's entry block allocates an array, which only then can a loop index.
+        def allocates_array(function: LLVMValueRef) -> bool:
+            entry: LLVMBasicBlockRef = get LLVMGetFirstBasicBlock(function) else return false
+            cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(entry)
+            while cursor is instruction |cursor|:
+                return true if LLVMIsAAllocaInst(instruction) != null and LLVMGetTypeKind(LLVMGetAllocatedType(instruction)) == LLVMTypeKindValue::ARRAY
+                cursor <- LLVMGetNextInstruction(instruction)
+            false
+
+        def mark_function_array_loops(function: LLVMValueRef, context: LLVMContextRef) -> u32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            analyses: ElisaFunctionAnalysesRef = get ElisaLLVMCreateFunctionAnalyses(function) else return 0
+            marked: u32 = for index in 0..<ElisaLLVMLoopCount(analyses).usize() |count: u32 = 0| -> count:
+                loop: ElisaLoopRef = ElisaLLVMLoopAt(analyses, index.u32())
+                if unrolls_in_full(analyses, loop):
+                    unroll_in_full(loop, context)
+                    count <- count + 1
+            ElisaLLVMDisposeFunctionAnalyses(analyses)
+            marked
+
+    public:
+        # The loops marked to unroll in full, in every function the loop passes may change.
+        def mark_private_array_loops(module: LLVMModuleRef) -> u32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            context: LLVMContextRef = LLVMGetModuleContext(module)
+            function_cursor: mutable LLVMValueRef? = LLVMGetFirstFunction(module)
+            while function_cursor is function |function_cursor, marked: u32 = 0| -> marked:
+                function_cursor <- LLVMGetNextFunction(function)
+                if not skipped_by_loop_pass_policy(function, module) and allocates_array(function):
+                    marked <- marked + mark_function_array_loops(function, context)
