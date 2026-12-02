@@ -4,9 +4,12 @@
 # unless it is unrolled: only constant indexes let SROA keep the elements in registers,
 # and while they stay in memory the loop around them stays scalar. The O2 unroll threshold
 # leaves such a loop rolled once its body carries the bounds and overflow checks of a
-# dozen lanes, so every innermost loop of at most 64 iterations and 4096 unrolled
-# instructions that indexes a private array with a value it computes is marked
-# `llvm.loop.unroll.full`. A loop that already has loop metadata keeps it as it is.
+# dozen lanes, so an innermost loop that indexes a private array with a value it computes
+# is marked `llvm.loop.unroll.full` when LLVM can honour the mark: one of its exits stops
+# it after a known number of iterations, at most 64, the unrolled loop holds at most 4096
+# instructions, and it calls no function that inlining could still make larger. LLVM
+# unrolls a loop in full by the fewest iterations any exit counts exactly, and warns of
+# a mark it cannot honour. A loop that already has loop metadata keeps it as it is.
 include "./ir/llvm_ir_queries.elisa"
 include "./ir/loop_pass_policy.elisa"
 
@@ -14,10 +17,11 @@ const module PrivateArrayUnrollLimit:
     MOST_TRIPS: u64 = 64
     MOST_UNROLLED_INSTRUCTIONS: u64 = 4096
 
-# A loop's instruction count, and whether one of its element addresses indexes a private array with a value the loop computes.
+# A loop's instruction count, whether one of its element addresses indexes a private array with a value the loop computes, and whether it calls a function.
 struct PrivateArrayLoop:
     instructions: u64
     indexes_array: bool
+    calls: bool
 
 extend Backend:
     private:
@@ -34,24 +38,35 @@ extend Backend:
                 return true if computed_in(loop, LLVMGetOperand(instruction, position.u32()))
             false
 
-        # The instruction count of BLOCK added to SHAPE, and whether BLOCK indexes a private array with a value LOOP computes.
+        # Whether INSTRUCTION calls a function that is not an intrinsic.
+        def calls_non_intrinsic(instruction: LLVMValueRef) -> bool:
+            opcode: u32 = LLVMGetInstructionOpcode(instruction)
+            (opcode == LLVMOpcode::CALL or opcode == LLVMOpcode::INVOKE) and LLVMIsAIntrinsicInst(instruction) == null
+
+        # The instruction count of BLOCK added to SHAPE, whether BLOCK indexes a private array with a value LOOP computes, and whether it calls a function.
         def with_block(shape: PrivateArrayLoop, loop: ElisaLoopRef, block: LLVMBasicBlockRef) -> PrivateArrayLoop:
             cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(block)
             while cursor is instruction |cursor, result: PrivateArrayLoop = shape| -> result:
-                result <- PrivateArrayLoop{instructions: result.instructions + 1, indexes_array: result.indexes_array or indexes_private_array(loop, instruction)}
+                result <- PrivateArrayLoop{instructions: result.instructions + 1, indexes_array: result.indexes_array or indexes_private_array(loop, instruction), calls: result.calls or calls_non_intrinsic(instruction)}
                 cursor <- LLVMGetNextInstruction(instruction)
 
         def private_array_loop(loop: ElisaLoopRef) -> PrivateArrayLoop:
-            for index in 0..<ElisaLLVMLoopBlockCount(loop).usize() |shape: PrivateArrayLoop = PrivateArrayLoop{instructions: 0, indexes_array: false}| -> shape:
+            for index in 0..<ElisaLLVMLoopBlockCount(loop).usize() |shape: PrivateArrayLoop = PrivateArrayLoop{instructions: 0, indexes_array: false, calls: false}| -> shape:
                 shape <- with_block(shape, loop, ElisaLLVMLoopBlockAt(loop, index.u32()))
 
-        # Whether LOOP is innermost, unmarked, runs a known number of times within the limits, and indexes a private array with its own values.
+        # The fewest iterations after which one of LOOP's exits leaves it, where that exit's count is a known constant, or zero when no exit's is.
+        def exact_trips(analyses: ElisaFunctionAnalysesRef, loop: ElisaLoopRef) -> u32:
+            for index in 0..<ElisaLLVMLoopBlockCount(loop).usize() |fewest: u32 = 0| -> fewest:
+                trips: u32 = ElisaLLVMSmallConstantTripCount(analyses, loop, ElisaLLVMLoopBlockAt(loop, index.u32()))
+                fewest <- trips if trips != 0 and (fewest == 0 or trips < fewest) else fewest
+
+        # Whether LOOP is innermost and unmarked, runs a known number of times within the limits, calls no function, and indexes a private array with its own values.
         def unrolls_in_full(analyses: ElisaFunctionAnalysesRef, loop: ElisaLoopRef) -> bool:
             return false if ElisaLLVMLoopGetLoopID(loop) != null or ElisaLLVMLoopSubLoopCount(loop) != 0 or ElisaLLVMLoopLatch(loop) == null
-            backedges: mutable u64 = 0
-            return false if ElisaLLVMConstantMaxBackedgeTakenCount(analyses, loop, &backedges) == 0 or backedges >= PrivateArrayUnrollLimit::MOST_TRIPS
+            trips: u64 = exact_trips(analyses, loop).u64()
+            return false if trips == 0 or trips > PrivateArrayUnrollLimit::MOST_TRIPS
             shape: PrivateArrayLoop = private_array_loop(loop)
-            shape.indexes_array and shape.instructions * (backedges + 1) <= PrivateArrayUnrollLimit::MOST_UNROLLED_INSTRUCTIONS
+            shape.indexes_array and not shape.calls and shape.instructions * trips <= PrivateArrayUnrollLimit::MOST_UNROLLED_INSTRUCTIONS
 
         def unroll_in_full(loop: ElisaLoopRef, context: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             name_storage: mutable darray[u8] = []

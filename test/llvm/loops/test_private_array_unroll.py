@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Check which loops the private array unroll marks, and a compiled lanes kernel at -O2.
 
-An innermost loop with a known trip count of at most 64 whose own values index an array
-its function allocates is marked `llvm.loop.unroll.full`. A loop that indexes an array
-it was handed, indexes with a value from outside the loop, runs too many or an unknown
-number of times, or already has loop metadata is left alone.
+An innermost loop that one exit stops after a known number of iterations, at most 64,
+whose own values index an array its function allocates is marked `llvm.loop.unroll.full`.
+A loop that indexes an array it was handed, indexes with a value from outside the loop,
+runs too many times, runs a number of times known only as a bound, calls a function, or
+already has loop metadata is left alone, and LLVM unrolls every loop it marks.
 """
 import re
 import subprocess
@@ -18,13 +19,15 @@ from elisa_llvm_pass import COMPILER, run_pass
 UNROLL_FULL = '!"llvm.loop.unroll.full"'
 
 
-def module(trips='12', size=12, slot_base='%totals', slot_index='%lane', metadata=''):
+def module(trips='12', size=12, slot_base='%totals', slot_index='%lane', metadata='', bound='', call=''):
     """A feature loop around a lane loop that adds a row of the weights to each lane's total."""
     array_index = 'i64 0, ' if slot_base == '%totals' else ''
     slot_type = f'[{size} x float]' if slot_base == '%totals' else 'float'
     marker = ', !llvm.loop !0' if metadata else ''
     return f'''target triple = "x86_64-unknown-linux-gnu"
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)
+declare i64 @llvm.umin.i64(i64, i64)
+declare void @observe(float)
 define float @lanes(ptr %weights, ptr %handed, i64 %width, i64 %count, i64 %pick) {{
 entry:
   %totals = alloca [{size} x float], align 4
@@ -32,7 +35,7 @@ entry:
   br label %feature
 feature:
   %column = phi i64 [ 0, %entry ], [ %next.column, %feature.end ]
-  br label %lane.body
+{bound}  br label %lane.body
 lane.body:
   %lane = phi i64 [ 0, %feature ], [ %next.lane, %lane.body ]
   %slot = getelementptr {slot_type}, ptr {slot_base}, {array_index}i64 {slot_index}
@@ -43,7 +46,7 @@ lane.body:
   %weight = load float, ptr %weight.address, align 4
   %sum = fadd float %total, %weight
   store float %sum, ptr %slot, align 4
-  %next.lane = add nuw nsw i64 %lane, 1
+{call}  %next.lane = add nuw nsw i64 %lane, 1
   %more.lanes = icmp ult i64 %next.lane, {trips}
   br i1 %more.lanes, label %lane.body, label %feature.end{marker}
 feature.end:
@@ -67,6 +70,8 @@ CASES = {
     'hundred lanes': (module(trips='100', size=100), 0),
     'unknown lanes': (module(trips='%count'), 0),
     'already marked': (module(metadata=MARKED), 0),
+    'lanes up to a bound': (module(trips='%limit', bound='  %limit = call i64 @llvm.umin.i64(i64 %count, i64 12)\n'), 0),
+    'lanes that call': (module(call='  call void @observe(float %sum)\n'), 0),
 }
 
 for name, (ir, want) in CASES.items():
@@ -97,9 +102,10 @@ with tempfile.TemporaryDirectory(prefix='private-array-unroll-') as temporary:
     source = Path(temporary) / 'lanes.elisa'
     output = Path(temporary) / 'lanes.ll'
     source.write_text(SOURCE)
-    subprocess.run([str(COMPILER), '-O2', '-emit', 'llvm', '-o', str(output), str(source)],
-                   capture_output=True, text=True, check=True, timeout=120)
+    run = subprocess.run([str(COMPILER), '-O2', '-emit', 'llvm', '-o', str(output), str(source)],
+                         capture_output=True, text=True, check=True, timeout=120)
     compiled = output.read_text()
+assert 'not unrolled' not in run.stderr, run.stderr
 assert 'alloca [12 x float]' not in compiled, compiled
 assert re.search(r'<\d+ x float>', compiled), compiled
 print('PASS compiled twelve lanes')
