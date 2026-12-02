@@ -1,0 +1,127 @@
+# A worker reads the storage its joined view borrows until the nursery joins. The nursery
+# body must not write that storage after the submit that hands it over, nor anywhere in a
+# loop of the body that also submits it, since the loop's next pass runs beside the worker an
+# earlier pass started. Each open nursery records what its submits borrow and what its body
+# writes: assignments, moves, `lmut` arguments, mutable-reference arguments and collection
+# mutators. The pairs that overlap are reported when the nursery ends. A borrowed binding is
+# always declared before its nursery, so storage declared in a loop of the body, new on every
+# pass, never races.
+extend Semantic:
+    private:
+        def thread_nursery_open(callbacks: mutable ThreadCallbackIndex&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                callbacks.nursery_races.loop_bases.push(callbacks.nursery_races.loop_offsets.count)
+
+        def thread_loop_open(offset: u32, callbacks: mutable ThreadCallbackIndex&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                callbacks.nursery_races.loop_offsets.push(offset)
+
+        def thread_loop_close(callbacks: mutable ThreadCallbackIndex&) -> void:
+            can Abort.Panic:
+                open_loops: usize = callbacks.nursery_races.loop_offsets.count
+                callbacks.nursery_races.loop_offsets <- callbacks.nursery_races.loop_offsets.truncate(open_loops - 1.usize()) if open_loops > 0
+
+        # The outermost loop of nursery `depth`'s body around the current point.
+        def thread_nursery_loop(races: ThreadNurseryRaces&, depth: usize) -> u32:
+            can Abort.Panic:
+                base: usize = races.loop_bases[depth]
+                return races.loop_offsets[base] if base < races.loop_offsets.count else THREAD_NURSERY_NO_LOOP
+
+        def thread_note_nursery_borrow(slot: usize, pos: Ast::Pos, callbacks: mutable ThreadCallbackIndex&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                open_nurseries: usize = callbacks.nursery_races.loop_bases.count
+                return if open_nurseries == 0
+                depth: usize = open_nurseries - 1.usize()
+                loop_offset: u32 = thread_nursery_loop(callbacks.nursery_races, depth)
+                callbacks.nursery_races.accesses.push(ThreadNurseryAccess{slot: slot, depth: depth, pos: pos, loop_offset: loop_offset, is_write: false})
+
+        def thread_nursery_recording(callbacks: ThreadCallbackIndex&) -> bool:
+            return callbacks.nursery_races.loop_bases.count > callbacks.nursery_races.recording_floor
+
+        # A write to the binding `name` counts for every open nursery.
+        def thread_note_nursery_write(name: sview, pos: Ast::Pos, names: darray[sview @source]&, callbacks: mutable ThreadCallbackIndex&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not thread_nursery_recording(callbacks)
+                slot: usize = thread_binding_slot(names, name)
+                return if slot >= names.count
+                for depth in callbacks.nursery_races.recording_floor..<callbacks.nursery_races.loop_bases.count |callbacks|:
+                    loop_offset: u32 = thread_nursery_loop(callbacks.nursery_races, depth)
+                    callbacks.nursery_races.accesses.push(ThreadNurseryAccess{slot: slot, depth: depth, pos: pos, loop_offset: loop_offset, is_write: true})
+
+        # The binding a place written through belongs to.
+        def thread_written_root(place: Ast::Expr) -> sview:
+            match place:
+                Expr.Unary(_, operand, _) | Expr.Move(operand, _) | Expr.Paren(operand, _):
+                    return thread_written_root(operand)
+                _:
+                    return affine_root(place)
+
+        def thread_note_nursery_assignment(target: Ast::Expr, names: darray[sview @source]&, callbacks: mutable ThreadCallbackIndex&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not thread_nursery_recording(callbacks)
+                if target is Expr.Array(targets, _):
+                    for element in targets |callbacks|:
+                        thread_note_nursery_assignment(element, names, callbacks)
+                    return
+                thread_note_nursery_write(thread_written_root(target), Ast::expr_pos(target), names, callbacks)
+
+        def thread_argument_is_lmut(argument: Ast::Expr) -> bool:
+            match argument:
+                Expr.Unary(operator, _, _):
+                    return operator == TokenKind.Lmut
+                Expr.Paren(inner, _):
+                    return thread_argument_is_lmut(inner)
+                _:
+                    return false
+
+        # A call writes the receiver of a collection mutator or of a method taking it by
+        # mutable reference, every `lmut` argument, and every argument passed to a mutable
+        # reference parameter.
+        def thread_note_nursery_call_writes(callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview], names: darray[sview @source]&, callbacks: mutable ThreadCallbackIndex&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not thread_nursery_recording(callbacks)
+                callee_name: mutable sview = ""
+                positional: mutable u32 = 0
+                match callee:
+                    Expr.Ident(name, _):
+                        callee_name <- name
+                    Expr.Field(receiver, method, _):
+                        callee_name <- method
+                        positional <- 1
+                        thread_note_nursery_write(chv_mutator_receiver_root(receiver, 0), Ast::expr_pos(receiver), names, callbacks) if chv_collection_mutator(method) or iter_call_argument_is_mutable_ref(table, method, 0, "")
+                    _:
+                        pass
+                for argument_index in 0..<arguments.count |positional, callbacks|:
+                    argument_name: sview = argument_names[argument_index] if argument_index < argument_names.count else ""
+                    argument: Ast::Expr = arguments[argument_index]
+                    mutated: bool = thread_argument_is_lmut(argument) or (callee_name != "" and iter_call_argument_is_mutable_ref(table, callee_name, positional, argument_name))
+                    thread_note_nursery_write(thread_written_root(argument), Ast::expr_pos(argument), names, callbacks) if mutated
+                    positional <- positional + 1.u32() if argument_name == ""
+
+        def thread_write_meets_borrow(write: ThreadNurseryAccess, borrow: ThreadNurseryAccess) -> bool:
+            return true if write.pos.offset > borrow.pos.offset
+            return write.loop_offset != THREAD_NURSERY_NO_LOOP and write.loop_offset == borrow.loop_offset
+
+        # Report each write of the innermost nursery that a worker it submitted may race,
+        # then forget that nursery's accesses.
+        def thread_nursery_close(names: darray[sview @source]&, callbacks: mutable ThreadCallbackIndex&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                open_nurseries: usize = callbacks.nursery_races.loop_bases.count
+                return if open_nurseries == 0
+                depth: usize = open_nurseries - 1.usize()
+                borrows: darray[ThreadNurseryAccess] = [access for access in callbacks.nursery_races.accesses if not access.is_write and access.depth == depth]
+                for write in callbacks.nursery_races.accesses |table|:
+                    continue if borrows.count == 0 or not write.is_write or write.depth != depth
+                    for borrow in borrows |table|:
+                        if borrow.slot == write.slot and thread_write_meets_borrow(write, borrow):
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NurseryWriteRacesWorker, name: names[write.slot], line: write.pos.line, pos: write.pos, expected: "", actual: "", actual_count: borrow.pos.line, secondary_line: borrow.pos.line})
+                            break
+                callbacks.nursery_races.accesses <- [access for access in callbacks.nursery_races.accesses if access.depth != depth]
+                callbacks.nursery_races.loop_bases <- callbacks.nursery_races.loop_bases.truncate(depth)
+
+        def thread_nursery_reset(callbacks: mutable ThreadCallbackIndex&) -> void:
+            can Abort.Panic:
+                callbacks.nursery_races.accesses.clear()
+                callbacks.nursery_races.loop_bases.clear()
+                callbacks.nursery_races.loop_offsets.clear()
+                callbacks.nursery_races.recording_floor <- 0

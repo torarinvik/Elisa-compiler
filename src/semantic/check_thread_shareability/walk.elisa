@@ -5,6 +5,7 @@ extend Semantic:
                 match expression:
                     Expr.Call(callee, arguments, argument_names, line):
                         table <- check_thread_boundary_call(callee, arguments, line.line, names, flags, callbacks, table)
+                        thread_note_nursery_call_writes(callee, arguments, argument_names, names, callbacks, table)
                         table <- walk_thread_shareability_expression(callee, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
                         for argument in arguments |table|:
                             table <- walk_thread_shareability_expression(argument, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
@@ -24,7 +25,10 @@ extend Semantic:
                         table <- walk_thread_shareability_expression(object, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
                         table <- walk_thread_shareability_expression(low, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
                         table <- walk_thread_shareability_expression(high, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
-                    Expr.Unary(operator, operand, _) | Expr.Move(operand, _) | Expr.RegionNew(operand, _, _) | Expr.Paren(operand, _):
+                    Expr.Move(operand, _):
+                        thread_note_nursery_write(thread_written_root(operand), Ast::expr_pos(operand), names, callbacks)
+                        table <- walk_thread_shareability_expression(operand, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
+                    Expr.Unary(operator, operand, _) | Expr.RegionNew(operand, _, _) | Expr.Paren(operand, _):
                         table <- walk_thread_shareability_expression(operand, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
                     Expr.Array(elements, _) | Expr.Tuple(elements, _) | Expr.SetLit(elements, _):
                         for element in elements |table|:
@@ -85,6 +89,10 @@ extend Semantic:
                         names_before: usize = names.count
                         outer_join_active: bool = callbacks.join_active
                         callbacks.join_active <- false
+                        # The lambda's body runs whenever it is called, not here: its writes
+                        # count only for the nurseries it opens itself.
+                        outer_recording_floor: usize = callbacks.nursery_races.recording_floor
+                        callbacks.nursery_races.recording_floor <- callbacks.nursery_races.loop_bases.count
                         for parameter in parameters |names, flags, element_flags, pool_types, pool_mutability|:
                             names.push(parameter)
                             flags.push(true)
@@ -93,6 +101,7 @@ extend Semantic:
                             pool_mutability.push(false)
                         table <- walk_thread_shareability_statements(body, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
                         callbacks.join_active <- outer_join_active
+                        callbacks.nursery_races.recording_floor <- outer_recording_floor
                         thread_restore_scope(names, flags, element_flags, pool_types, pool_mutability, callbacks, names_before)
                     # `submit f(a, b)` parses as a statement-less value block around the call and
                     # lowers to pool_submit1(pool, f, payload): every argument is a payload.
@@ -102,7 +111,10 @@ extend Semantic:
                             match block_value:
                                 Expr.Call(_, task_arguments, _, task_pos):
                                     for task_argument in task_arguments |table|:
-                                        table <- report_thread_payload("pool_submit1", task_argument, task_pos.line, names, flags, callbacks, table) if not thread_joined_view(task_argument, names, callbacks)
+                                        if thread_joined_view(task_argument, names, callbacks):
+                                            thread_note_nursery_borrows(task_argument, task_pos, names, callbacks)
+                                        else:
+                                            table <- report_thread_payload("pool_submit1", task_argument, task_pos.line, names, flags, callbacks, table)
                                         table <- walk_thread_shareability_expression(task_argument, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
                                 _:
                                     pass
@@ -143,7 +155,7 @@ extend Semantic:
                             if not declared_value_may_reference and ((type_expression is Expr.Absent) or (type_expression is Expr.Invalid)):
                                 declared_value_may_reference <- thread_expression_type_contains_nonstatic_reference(value, callbacks, table)
                             binding_mutable: bool = local_binding_is_mutable(name, line.line, line.offset, type_expression, table)
-                            thread_note_join_source(type_expression, value, binding_mutable, names, callbacks)
+                            thread_note_join_source(type_expression, value, binding_mutable, declared_elements_may_reference, names, callbacks)
                             if thread_local_fixed_array(type_expression) or thread_local_array_literal(type_expression, value):
                                 callbacks.local_array_slots.push(names.count)
                             names.push(name)
@@ -154,6 +166,7 @@ extend Semantic:
                         Stmt.Assign(target, operator, value, line):
                             table <- walk_thread_shareability_expression(target, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
                             table <- walk_thread_shareability_expression(value, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
+                            thread_note_nursery_assignment(target, names, callbacks)
                             thread_invalidate_join_source(target, names, callbacks)
                             if operator == TokenKind.Assign:
                                 match target:
@@ -198,17 +211,22 @@ extend Semantic:
                             if kind == "nursery":
                                 callbacks.join_active <- true
                                 callbacks.join_floor <- names_before
+                                thread_nursery_open(callbacks)
                             elif kind == "pool":
                                 callbacks.join_active <- false
                             table <- walk_thread_shareability_statements(body, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
+                            table <- thread_nursery_close(names, callbacks, table) if kind == "nursery"
                             callbacks.join_active <- outer_join_active
                             callbacks.join_floor <- outer_join_floor
                             thread_restore_scope(names, flags, element_flags, pool_types, pool_mutability, callbacks, names_before)
                         Stmt.While(condition, body, line):
+                            # The condition runs on every pass, so it belongs to the loop.
+                            thread_loop_open(line.offset, callbacks)
                             table <- walk_thread_shareability_expression(condition, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
                             names_before: usize = names.count
                             table <- walk_thread_shareability_statements(body, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
                             thread_restore_scope(names, flags, element_flags, pool_types, pool_mutability, callbacks, names_before)
+                            thread_loop_close(callbacks)
                         Stmt.For(_, variables, iterable, body, line):
                             table <- walk_thread_shareability_expression(iterable, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
                             names_before: usize = names.count
@@ -220,7 +238,9 @@ extend Semantic:
                                 element_flags.push(loop_items_may_reference)
                                 pool_types.push("")
                                 pool_mutability.push(false)
+                            thread_loop_open(line.offset, callbacks)
                             table <- walk_thread_shareability_statements(body, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
+                            thread_loop_close(callbacks)
                             thread_restore_scope(names, flags, element_flags, pool_types, pool_mutability, callbacks, names_before)
                         Stmt.Match(scrutinee, arms, line):
                             table <- walk_thread_shareability_expression(scrutinee, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)
@@ -332,6 +352,7 @@ extend Semantic:
                             pool_mutability: mutable darray[bool] = []
                             callbacks.join_sources.clear()
                             callbacks.local_array_slots.clear()
+                            thread_nursery_reset(callbacks)
                             callbacks.function_line <- line.line
                             callbacks.function_offset <- line.offset
                             callbacks.function_name <- name
@@ -352,7 +373,9 @@ extend Semantic:
                                 callbacks.function_param_deferred.push(callbacks.generic_deferred and not param_may_reference)
                                 callbacks.function_param_is_fn.push(thread_type_is_fn(param.type_expression))
                                 flags.push(param_may_reference)
-                                element_flags.push(type_iterable_element_may_reference(param.type_expression, table, callbacks))
+                                param_elements_may_reference: bool = type_iterable_element_may_reference(param.type_expression, table, callbacks)
+                                element_flags.push(param_elements_may_reference)
+                                thread_note_parameter_join_source(names.count - 1.usize(), param.type_expression, param.is_mutable, param_elements_may_reference, callbacks)
                                 pool_types.push(thread_submit_type_name(param.type_expression, Ast::Expr.Absent, table))
                                 pool_mutability.push(thread_submit_binding_writable(param.type_expression, param.is_mutable))
                             table <- walk_thread_shareability_statements(body, annotations, names, flags, element_flags, pool_types, pool_mutability, callbacks, table)

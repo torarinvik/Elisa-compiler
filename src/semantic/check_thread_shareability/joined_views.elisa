@@ -1,0 +1,141 @@
+# A nursery joins its workers before its block ends, so a worker it submits may borrow a
+# read-only view of storage that outlives the block. The walk tracks the bindings that can
+# lend such a view, its join sources: an owned array whose elements hold no reference (the
+# storage lives as long as the binding), a view parameter (the caller's storage outlives the
+# call), and an immutable view taken from either. Each source records its backing, the slot
+# of the binding that owns the storage; a payload is a joined view when its backing was
+# declared before the nursery.
+extend Semantic:
+    private:
+        # The slot of the innermost binding named `name`, or names.count when there is none.
+        def thread_binding_slot(names: darray[sview @source]&, name: sview) -> usize:
+            can Abort.Panic:
+                return names.count if name == ""
+                slot: mutable usize = names.count
+                while slot > 0 |slot|:
+                    slot <- slot - 1.usize()
+                    return slot if names[slot] == name
+                return names.count
+
+        # The backing of the join source at `slot`, or names.count when it is none (or, when
+        # `view_only`, when it owns its storage instead of viewing it).
+        def thread_join_backing_of_slot(slot: usize, names: darray[sview @source]&, callbacks: ThreadCallbackIndex&, view_only: bool) -> usize:
+            can Abort.Panic:
+                return names.count if slot >= names.count
+                for source in callbacks.join_sources:
+                    return source.backing_slot if source.slot == slot and (source.is_view or not view_only) and source.backing_slot < names.count
+                return names.count
+
+        # The backing of the storage a view is taken from: a source of either kind.
+        def thread_join_storage_backing(expression: Ast::Expr, names: darray[sview @source]&, callbacks: ThreadCallbackIndex&) -> usize:
+            can Abort.Panic:
+                match expression:
+                    Expr.Paren(inner, _):
+                        return thread_join_storage_backing(inner, names, callbacks)
+                    _:
+                        return thread_join_backing_of_slot(thread_binding_slot(names, ident_name_of(expression)), names, callbacks, false)
+
+        # The backing of a view expression: a view source, a slice of a source, or the view
+        # a source's `as_sview` returns.
+        def thread_join_view_backing(expression: Ast::Expr, names: darray[sview @source]&, callbacks: ThreadCallbackIndex&) -> usize:
+            can Abort.Panic:
+                match expression:
+                    Expr.Paren(inner, _):
+                        return thread_join_view_backing(inner, names, callbacks)
+                    Expr.Slice(object, _, _, _):
+                        return thread_join_storage_backing(object, names, callbacks)
+                    Expr.Call(Expr.Field(receiver, method, _), arguments, _, _) if method == "as_sview" and arguments.count == 0:
+                        return thread_join_storage_backing(receiver, names, callbacks)
+                    _:
+                        return thread_join_backing_of_slot(thread_binding_slot(names, ident_name_of(expression)), names, callbacks, true)
+
+        # The binding a view expression names: the view itself, or the storage it is taken from.
+        def thread_view_root_name(expression: Ast::Expr) -> sview @source:
+            match expression:
+                Expr.Paren(inner, _) | Expr.Slice(inner, _, _, _):
+                    return thread_view_root_name(inner)
+                Expr.Call(Expr.Field(receiver, _, _), _, _, _):
+                    return thread_view_root_name(receiver)
+                _:
+                    return ident_name_of(expression)
+
+        # An owned dynamic array: `darray[T]`, possibly `mutable`.
+        def thread_join_owned_type(type_expression: Ast::Expr) -> bool:
+            match type_expression:
+                Expr.Index(Expr.Ident(name, _), _, _):
+                    return name == "darray"
+                Expr.Unary(operator, inner, _) if operator == TokenKind.Mutable:
+                    return thread_join_owned_type(inner)
+                Expr.Paren(inner, _):
+                    return thread_join_owned_type(inner)
+                _:
+                    return false
+
+        # A read-only view type: `sview` or `view[T]`.
+        def thread_join_view_type(type_expression: Ast::Expr) -> bool:
+            match type_expression:
+                Expr.Ident(name, _):
+                    return name == "sview"
+                Expr.Index(Expr.Ident(name, _), _, _):
+                    return name == "view"
+                Expr.Paren(inner, _):
+                    return thread_join_view_type(inner)
+                _:
+                    return false
+
+        def thread_type_is_inferred(type_expression: Ast::Expr) -> bool:
+            return (type_expression is Expr.Absent) or (type_expression is Expr.Invalid)
+
+        # Record a local binding as a join source: an owned array, or an immutable view of a
+        # source. An array whose elements may hold a reference could point at storage the
+        # nursery body makes, so it lends nothing; a view's elements are its backing's.
+        def thread_note_join_source(type_expression: Ast::Expr, value: Ast::Expr, binding_mutable: bool, elements_may_reference: bool, names: darray[sview @source]&, callbacks: mutable ThreadCallbackIndex&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if thread_join_owned_type(type_expression) or ((value is Expr.Array(_, _)) and thread_type_is_inferred(type_expression)):
+                    callbacks.join_sources.push(ThreadJoinSource{slot: names.count, backing_slot: names.count, is_view: false}) if not elements_may_reference
+                    return
+                return if binding_mutable or not (thread_join_view_type(type_expression) or thread_type_is_inferred(type_expression))
+                backing: usize = thread_join_view_backing(value, names, callbacks)
+                callbacks.join_sources.push(ThreadJoinSource{slot: names.count, backing_slot: backing, is_view: true}) if backing < names.count
+
+        # Record a parameter as a join source: the caller's storage outlives the call, so an
+        # owned array or an immutable view parameter backs itself.
+        def thread_note_parameter_join_source(slot: usize, type_expression: Ast::Expr, parameter_mutable: bool, elements_may_reference: bool, callbacks: mutable ThreadCallbackIndex&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if elements_may_reference
+                owned: bool = thread_join_owned_type(type_expression)
+                return if not owned and (parameter_mutable or not thread_join_view_type(type_expression))
+                callbacks.join_sources.push(ThreadJoinSource{slot: slot, backing_slot: slot, is_view: not owned})
+
+        # Assigning a binding replaces its storage: it and every view of it lend nothing more.
+        def thread_invalidate_join_source(target: Ast::Expr, names: darray[sview @source]&, callbacks: mutable ThreadCallbackIndex&) -> void:
+            can Abort.Panic:
+                return if callbacks.join_sources.count == 0
+                if target is Expr.Array(targets, _):
+                    for element in targets |callbacks|:
+                        thread_invalidate_join_source(element, names, callbacks)
+                    return
+                slot: usize = thread_binding_slot(names, ident_name_of(target))
+                return if slot >= names.count
+                for index in 0..<callbacks.join_sources.count |callbacks, slot|:
+                    if callbacks.join_sources[index].slot == slot or callbacks.join_sources[index].backing_slot == slot:
+                        callbacks.join_sources[index] <- ThreadJoinSource{slot: callbacks.join_sources[index].slot, backing_slot: 0.usize() - 1.usize(), is_view: false}
+
+        # A payload a nursery worker may borrow: a view whose backing was declared before the
+        # nursery, so the storage outlives the join. The race check below keeps the nursery
+        # body from writing that storage while the worker reads it.
+        def thread_joined_view(payload: Ast::Expr, names: darray[sview @source]&, callbacks: ThreadCallbackIndex&) -> bool:
+            can Abort.Panic:
+                return false if not callbacks.join_active
+                backing: usize = thread_join_view_backing(payload, names, callbacks)
+                return backing < names.count and backing < callbacks.join_floor
+
+        # Record what a joined view payload borrows until the nursery ends: the storage's
+        # owner, and the binding the payload names when it is another one declared before the
+        # nursery (a binding declared inside it may lend its slot to a later one).
+        def thread_note_nursery_borrows(payload: Ast::Expr, pos: Ast::Pos, names: darray[sview @source]&, callbacks: mutable ThreadCallbackIndex&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                backing: usize = thread_join_view_backing(payload, names, callbacks)
+                thread_note_nursery_borrow(backing, pos, callbacks)
+                root: usize = thread_binding_slot(names, thread_view_root_name(payload))
+                thread_note_nursery_borrow(root, pos, callbacks) if root != backing and root < callbacks.join_floor

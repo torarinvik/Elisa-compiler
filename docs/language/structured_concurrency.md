@@ -88,3 +88,48 @@ Pass values that are safe to transfer to a worker. The compiler checks thread
 shareability and whether borrowed storage stays valid until the nursery or task
 group joins. Moving owned job data into a worker is the usual choice when that
 data must not be accessed concurrently by the caller.
+
+## Lending storage to workers
+
+A worker submitted inside a nursery may borrow a read-only view of storage
+declared before the nursery: a slice or `as_sview()` of an array whose elements
+hold no reference, a view parameter, or an immutable view taken from either.
+The nursery joins its workers before its block ends, so the storage outlives
+every reader and nothing is copied:
+
+```elisa
+def total(values: view[f32]) -> i64:
+    sum: mutable f32 = 0.0
+    for value in values |sum|:
+        sum <- sum + value
+    return sum.i64()
+
+def total_suffixes() -> void:
+    can Parallel, Memory.Allocate, Abort.Panic:
+        data: mutable darray[f32] = [1.0, 2.0, 3.0]
+        data.push(4.0)
+        nursery workers(4):
+            for start in 0..<4.usize():
+                submit total(data[start:4])
+        data[0] <- 0.0
+```
+
+Until the join the storage is shared with the workers, so the nursery body must
+not write it after the submit that lends it, nor anywhere in a loop of the body
+that also submits it: the loop's next pass runs beside the worker an earlier
+pass started. Write it before the first submit or after the block. Assignments,
+element stores, growth such as `push`, moves, and `lmut` or mutable-reference
+arguments all count as writes, and the compiler names the submit a write races
+with:
+
+```text
+"data" is read by a worker submitted at line 12 until the nursery ends; writing it
+here races with that worker. Finish the writes before the submit, or after the
+nursery block
+```
+
+Storage declared inside the nursery is not lent: it may be gone before the join.
+A worker never receives a mutable reference or a mutable view, since every
+worker a loop submits would receive the same one; share counters through
+`AtomicCell`. A task submitted with `submit[pool]` is not joined by any block,
+so it borrows nothing.
