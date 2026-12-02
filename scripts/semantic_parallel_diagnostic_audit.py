@@ -40,12 +40,16 @@ def diagnostic_literal(section: str) -> str:
     raise AssertionError("unterminated Diagnostic initializer")
 
 
+# One effect in a `can` row, such as `Unsafe.Alias` or `Global{Read,Write}`.
+EFFECT = r"\w+(?:\.\w+)*(?:\{[^{}]*\})?"
+
+
 def normalized_expression(expression: str) -> str:
     """Ignore harmless grouping and explicit effect rows around an initializer call."""
     value = expression.rstrip(",").strip()
     if value.startswith("(") and value.endswith(")"):
         value = value[1:-1].strip()
-    value = re.sub(r"\s+can Global\{Read,Write\}$", "", value)
+    value = re.sub(rf"\s+can\s+{EFFECT}(?:\s*,\s*{EFFECT})*$", "", value)
     return value
 
 

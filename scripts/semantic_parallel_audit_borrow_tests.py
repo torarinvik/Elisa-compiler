@@ -79,6 +79,15 @@ lookalike = sharedness
             "sview",
         )
 
+    def test_diagnostic_ownership_audit_ignores_every_effect_in_a_grant(self):
+        for grant in ("Global{Read,Write}", "Global{Read,Write}, Unsafe.Alias", "Unsafe.Alias"):
+            self.assertEqual(
+                diagnostic_audit.normalized_expression(
+                    f"(par_pass_job_text(&job.arena, source.name) can {grant}),"
+                ),
+                "par_pass_job_text(&job.arena, source.name)",
+            )
+
     def test_copy_value_type_resolution_handles_deep_alias_chains(self):
         aliases = {"Alias0": ["sview"]}
         for index in range(1, 1200):
