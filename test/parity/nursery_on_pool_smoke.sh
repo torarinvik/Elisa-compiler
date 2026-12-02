@@ -6,6 +6,9 @@ STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-nursery-on-pool.XXXXXX")"
+# A `pool` block takes its workers from the runtime's scope entry points and hands them back.
+POOL_OPEN='call .*@pool_scope_open'
+POOL_CLOSE='call .*@pool_scope_close'
 trap 'rm -rf "$WORK"' EXIT
 
 # Task-group lowering requires the trusted runtime definitions.
@@ -54,7 +57,7 @@ fi
 awk '/^define .*@main\(/,/^}/' "$WORK/shared-pool.ll" >"$WORK/main.ll"
 grep -Eq 'call .*@pool_submit1[^;]*ptr %workers[, )]' "$WORK/main.ll" || {
     echo "implicit submit did not use the caller-owned pool slot after a body-local shadow" >&2
-    grep -n 'pool_submit1\|pool_new\|task_group_wait_all\|pool_shutdown' "$WORK/main.ll" >&2 || true
+    grep -n 'pool_submit1\|pool_scope_open\|task_group_wait_all\|pool_scope_close' "$WORK/main.ll" >&2 || true
     exit 1
 }
 grep -Eq 'call .*@task_group_wait_all' "$WORK/main.ll" || {
@@ -69,41 +72,41 @@ if [[ "$main_join_count" -ne 2 ]]; then
     exit 1
 fi
 main_join_line="$(grep -n 'call .*@task_group_wait_all' "$WORK/main.ll" | tail -n 1 | cut -d: -f1 || true)"
-main_shutdown_line="$(grep -n 'call .*@pool_shutdown' "$WORK/main.ll" | head -n 1 | cut -d: -f1 || true)"
+main_shutdown_line="$(grep -n "$POOL_CLOSE" "$WORK/main.ll" | head -n 1 | cut -d: -f1 || true)"
 if [[ -z "$main_join_line" || -z "$main_shutdown_line" || "$main_join_line" -ge "$main_shutdown_line" ]]; then
     echo "shared-pool batches did not join before the caller's pool scope shut down" >&2
     cat "$WORK/main.ll" >&2
     exit 1
 fi
-pool_shutdowns="$(grep -Ec 'call .*@pool_shutdown' "$WORK/main.ll" || true)"
+pool_shutdowns="$(grep -Ec "$POOL_CLOSE" "$WORK/main.ll" || true)"
 if [[ "$pool_shutdowns" -ne 1 ]]; then
     echo "shared-pool nursery emitted $pool_shutdowns pool shutdowns in main; expected only the caller's" >&2
     cat "$WORK/main.ll" >&2
     exit 1
 fi
-pool_creations="$(grep -Ec 'call .*@pool_new' "$WORK/main.ll" || true)"
+pool_creations="$(grep -Ec "$POOL_OPEN" "$WORK/main.ll" || true)"
 if [[ "$pool_creations" -ne 1 ]]; then
     echo "shared-pool nursery created $pool_creations pools in main; expected only the caller-owned pool" >&2
-    grep -n 'pool_new\|pool_shutdown' "$WORK/main.ll" >&2 || true
+    grep -n 'pool_scope_open\|pool_scope_close' "$WORK/main.ll" >&2 || true
     exit 1
 fi
 pool_submissions="$(grep -Ec 'call .*@pool_submit1[^;]*ptr %workers[, )]' "$WORK/main.ll" || true)"
 if [[ "$pool_submissions" -ne 2 ]]; then
     echo "shared-pool batches submitted $pool_submissions tasks to the caller-owned pool; expected 2" >&2
-    grep -n 'pool_submit1\|task_group_wait_all\|pool_new\|pool_shutdown' "$WORK/main.ll" >&2 || true
+    grep -n 'pool_submit1\|task_group_wait_all\|pool_scope_open\|pool_scope_close' "$WORK/main.ll" >&2 || true
     exit 1
 fi
 
 awk '/^define .*@early_exit\(/,/^}/' "$WORK/shared-pool.ll" >"$WORK/early-exit.ll"
 join_line="$(grep -n 'call .*@task_group_wait_all' "$WORK/early-exit.ll" | head -n 1 | cut -d: -f1 || true)"
-shutdown_line="$(grep -n 'call .*@pool_shutdown' "$WORK/early-exit.ll" | head -n 1 | cut -d: -f1 || true)"
+shutdown_line="$(grep -n "$POOL_CLOSE" "$WORK/early-exit.ll" | head -n 1 | cut -d: -f1 || true)"
 return_line="$(grep -n 'ret i64 17' "$WORK/early-exit.ll" | head -n 1 | cut -d: -f1 || true)"
 if [[ -z "$join_line" || -z "$shutdown_line" || -z "$return_line" || "$join_line" -ge "$shutdown_line" || "$shutdown_line" -ge "$return_line" ]]; then
     echo "early return did not join the nursery before the caller's pool scope shut down" >&2
     cat "$WORK/early-exit.ll" >&2
     exit 1
 fi
-early_shutdowns="$(grep -Ec 'call .*@pool_shutdown' "$WORK/early-exit.ll" || true)"
+early_shutdowns="$(grep -Ec "$POOL_CLOSE" "$WORK/early-exit.ll" || true)"
 if [[ "$early_shutdowns" -ne 1 ]]; then
     echo "early return emitted $early_shutdowns pool shutdowns; expected only the caller's" >&2
     cat "$WORK/early-exit.ll" >&2
