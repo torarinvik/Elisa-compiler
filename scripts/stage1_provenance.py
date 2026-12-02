@@ -36,6 +36,7 @@ BUILD_RECIPES = (
     "scripts/build_runtime_object.sh",
     "scripts/build_stage1_llvm_bridge.sh",
     "scripts/write_profiler_hook_fallbacks.sh",
+    "scripts/profiler_hook_fallbacks.h",
     "scripts/stage1_provenance.py",
     "scripts/stage1_artifact_fingerprint.py",
     "scripts/stage1_toolchain_fingerprint.py",

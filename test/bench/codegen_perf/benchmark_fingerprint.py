@@ -115,6 +115,7 @@ def benchmark_helper_hashes(_context):
         _context['root'] / "scripts" / "elisac_stage1.sh",
         _context['root'] / "scripts" / "build_runtime_object.sh",
         _context['root'] / "scripts" / "write_profiler_hook_fallbacks.sh",
+        _context['root'] / "scripts" / "profiler_hook_fallbacks.h",
     )
     return {
         path.relative_to(_context['root']).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -165,6 +166,7 @@ def shared_runtime_source_manifest(_context):
     paths.extend((
         _context['root'] / "scripts" / "build_runtime_object.sh",
         _context['root'] / "scripts" / "write_profiler_hook_fallbacks.sh",
+        _context['root'] / "scripts" / "profiler_hook_fallbacks.h",
     ))
     rows = []
     for path in sorted(set(paths)):

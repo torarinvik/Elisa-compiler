@@ -21,6 +21,7 @@ STAGE1_BUILD_RECIPES = (
     "scripts/process_rss.sh",
     "scripts/build_runtime_object.sh",
     "scripts/write_profiler_hook_fallbacks.sh",
+    "scripts/profiler_hook_fallbacks.h",
     "scripts/stage1_provenance.py",
 )
 ELISA_INCLUDE = re.compile(r'^\s*include\s+"([^"]+)"', re.MULTILINE)

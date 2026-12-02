@@ -32,6 +32,7 @@ for part in \
   assert_stage1_fresh.sh \
   elisac_stage1_seed.sh \
   write_profiler_hook_fallbacks.sh \
+  profiler_hook_fallbacks.h \
   build_runtime_object.sh \
   build_stage1_llvm_bridge.sh \
   stage1_provenance.py \

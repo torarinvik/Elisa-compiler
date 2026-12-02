@@ -8,9 +8,10 @@ FIXTURE="$WORK/compiler with spaces"
 mkdir -p "$FIXTURE/scripts" "$FIXTURE/elisacore_std" "$FIXTURE/tools"
 cp "$ROOT/scripts/build_runtime_object.sh" "$FIXTURE/scripts/build_runtime_object.sh"
 # The helper fingerprints its own inputs, and write_profiler_hook_fallbacks.sh is
-# one of them (3c7e6552), so the fixture needs it present or sha256sum fails
-# before any rebuild decision is made.
+# one of them (3c7e6552), as is the header it prints, so the fixture needs both present
+# or sha256sum fails before any rebuild decision is made.
 cp "$ROOT/scripts/write_profiler_hook_fallbacks.sh" "$FIXTURE/scripts/write_profiler_hook_fallbacks.sh"
+cp "$ROOT/scripts/profiler_hook_fallbacks.h" "$FIXTURE/scripts/profiler_hook_fallbacks.h"
 printf 'include "./arena.elisa"\n' > "$FIXTURE/elisacore_std/native_runtime_support.elisa"
 printf '# original include\n' > "$FIXTURE/elisacore_std/arena.elisa"
 cat > "$FIXTURE/tools/compiler" <<'TOOL'

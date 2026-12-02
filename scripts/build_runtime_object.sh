@@ -78,7 +78,7 @@ runtime_input_digest() {
     find "$ROOT/elisacore_std" -type f \( -name '*.elisa' -o -name '*.elisai' \) \
       -exec "${HASH_COMMAND[@]}" {} + || return
     # The PRODUCT is an input: a reseed changes the compiler that builds the object.
-    "${HASH_COMMAND[@]}" "$BUILD_SCRIPT" "$ROOT/scripts/write_profiler_hook_fallbacks.sh" "$ELISA_CLANG_TOOL" || return
+    "${HASH_COMMAND[@]}" "$BUILD_SCRIPT" "$ROOT/scripts/write_profiler_hook_fallbacks.sh" "$ROOT/scripts/profiler_hook_fallbacks.h" "$ELISA_CLANG_TOOL" || return
     printf 'product %s %s\n' "$product_digest" "$PRODUCT_IDENTITY_PATH"
     # So is the optimisation level: an -O0 and an -O2 object are different products.
     printf 'opt-level %s\n' "$RUNTIME_OPT_LEVEL"

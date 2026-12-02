@@ -45,6 +45,8 @@ void elisa_native_callback_context_free(void *ctx) {
     (void)ctx;
 }
 #define ELISA_WEAK
+/* A runtime the driver builds itself has no profiler hooks folded in, so they come from here. */
+#include "profiler_hook_fallbacks.h"
 /* These exports implement Elisa's pointer-based varargs ABI, not the C builtin
  * signatures. Keep their linker names while avoiding builtin C identifiers. */
 #define ELISA_SYMBOL_STRING_INNER(value) #value

@@ -11,7 +11,8 @@
 # started calling elisa_profile_allocation_event_v1, the seed and the runtime linked and
 # emit_native did not ("Undefined symbols: _elisa_profile_allocation_event_v1"), taking
 # backend_native_smoke down with it. A consumer that links a stage0 object sources this
-# script; there is nothing to keep in sync.
+# script; there is nothing to keep in sync. The definitions themselves live in
+# profiler_hook_fallbacks.h, which pymodule_runtime_fallback.c includes too.
 #
 # `--host-callbacks` also prints WEAK fallbacks for the native-callback family and
 # va_copy/va_end. build_runtime_object.sh folds them into elisacore_runtime.o, so a plain
@@ -28,13 +29,8 @@ cat <<'EOF'
 #else
 #define ELISA_WEAK
 #endif
-ELISA_WEAK uint32_t elisa_profile_allocation_negotiate(uint32_t version) { (void)version; return 0; }
-ELISA_WEAK uint32_t elisa_profile_region_layout_negotiate(uint32_t version) { (void)version; return 0; }
-ELISA_WEAK void elisa_profile_region_layout_v1(uintptr_t arena, size_t region, uintptr_t header, uintptr_t data, size_t capacity) { (void)arena; (void)region; (void)header; (void)data; (void)capacity; }
-ELISA_WEAK void elisa_profile_allocation_event_v1(uint32_t kind, uintptr_t address, size_t size, uintptr_t old_address, size_t old_size, uintptr_t arena, size_t region) {
-  (void)kind; (void)address; (void)size; (void)old_address; (void)old_size; (void)arena; (void)region;
-}
 EOF
+cat "$(dirname "${BASH_SOURCE[0]}")/profiler_hook_fallbacks.h"
 if [[ "${1:-}" == "--host-callbacks" ]]; then
 cat <<'EOF'
 ELISA_WEAK void *elisa_native_callback_ptr(uint8_t *name) { (void)name; return NULL; }
