@@ -106,6 +106,11 @@ Hello, Elisa!
 
 Run `scripts/install_stage1.sh` to install a snapshot as `elisac-stage1` under `~/.elisac`.
 
+If the compiler itself fails while compiling, it prints a line starting with
+`elisac: internal compiler error:` that names what it was doing, and exits
+with status 70. That is a bug in the compiler, not in your program; report it
+with the source that triggered it.
+
 ## Explore Elisa
 
 - [Language style guide](STYLE_GUIDE.md) covers common syntax and idioms.
