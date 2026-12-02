@@ -20,6 +20,7 @@ sources=(
   "$backend/llvm_c_api/analysis/elisa_llvm_scalar_evolution_algebra.cpp"
   "$backend/llvm_c_api/transforms/elisa_llvm_ir_edits.cpp"
   "$backend/llvm_c_api/transforms/elisa_llvm_loop_transforms.cpp"
+  "$backend/llvm_c_api/transforms/elisa_llvm_scalar_evolution_expansion.cpp"
   "$backend/llvm_c_api/constants/elisa_llvm_constant_range.cpp"
   "$backend/llvm_c_api/transforms/elisa_llvm_weak_values.cpp"
   "$backend/llvm_c_api/constants/elisa_llvm_constant_folding.cpp"

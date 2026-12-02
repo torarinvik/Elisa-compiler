@@ -1,0 +1,136 @@
+# The entry tests of affine facts (affine_facts.elisa): an i1 written before a loop's
+# preheader branch that is true only when the fact holds on every iteration. A
+# recurrence `start + step * iteration` that does not wrap only grows, so its first and
+# last values bound it; its last value, at the last iteration the fact's block can run,
+# is computed with overflow checks, and an overflow fails the test. The test of an order
+# between two recurrences of one step needs neither to wrap: their difference is then the
+# difference of their starts on every iteration.
+include "./affine_facts.elisa"
+include "../../llvm_c_api/transforms/elisa_llvm_scalar_evolution_expansion.elisa"
+
+# Where the tests of one loop are written.
+struct EntryTestSite:
+    analyses: ElisaFunctionAnalysesRef
+    loop: ElisaLoopRef
+    # The preheader's branch; the tests go before it.
+    before: LLVMValueRef
+    builder: LLVMBuilderRef
+    module: LLVMModuleRef
+
+# The iterations a block runs: from 0 to `last`, and none when `never` is true.
+struct IterationSpan:
+    last: LLVMValueRef
+    never: LLVMValueRef?
+
+# A recurrence's value at the last iteration, and whether computing it did not wrap.
+struct LastValue:
+    value: LLVMValueRef
+    exact: LLVMValueRef
+
+extend Backend:
+    private:
+        def expanded(site: EntryTestSite&, expression: ElisaScalarEvolutionExpressionRef) -> LLVMValueRef?:
+            ElisaLLVMExpandScalarEvolution(site.analyses, expression, site.before)
+
+        # The header's exit count, when the header leaves the loop on one side of a
+        # conditional branch and stays on the other.
+        def header_exit_count(site: EntryTestSite&) -> ElisaScalarEvolutionExpressionRef?:
+            header: LLVMBasicBlockRef = ElisaLLVMLoopHeader(site.loop)
+            branch: LLVMValueRef = get conditional_terminator(header) else return null
+            first_inside: bool = ElisaLLVMLoopContainsBlock(site.loop, LLVMGetSuccessor(branch, 0)) != 0
+            return null if first_inside == (ElisaLLVMLoopContainsBlock(site.loop, LLVMGetSuccessor(branch, 1)) != 0)
+            count: ElisaScalarEvolutionExpressionRef = ElisaLLVMScalarEvolutionExitCount(site.analyses, site.loop, header)
+            return null if term_kind(count) == ElisaScalarEvolutionKind::COULD_NOT_COMPUTE
+            count
+
+        """
+        The iterations BLOCK runs. A block after a header that exits runs on one
+        iteration fewer than the header's exit count, and on none when that count is
+        zero; any other block runs at most up to the loop's maximum backedge count.
+        """
+        def iteration_span(site: EntryTestSite&, block: LLVMBasicBlockRef) -> IterationSpan? can[Abort.Panic, Memory.Allocate]:
+            if block != ElisaLLVMLoopHeader(site.loop):
+                if header_exit_count(site) is count:
+                    count_value: LLVMValueRef = get expanded(site, count) else return null
+                    position_builder_before(site.builder, site.before)
+                    zero: LLVMValueRef = LLVMConstInt(LLVMTypeOf(count_value), 0, 0)
+                    never: LLVMValueRef = LLVMBuildICmp(site.builder, LLVMIntPredicate::EQ, count_value, zero, "affine.never")
+                    last: LLVMValueRef = LLVMBuildSub(site.builder, count_value, LLVMConstInt(LLVMTypeOf(count_value), 1, 0), "affine.last")
+                    return IterationSpan{last: last, never: never}
+            count: ElisaScalarEvolutionExpressionRef = ElisaLLVMScalarEvolutionSymbolicMaxBackedgeTakenCount(site.analyses, site.loop)
+            return null if term_kind(count) == ElisaScalarEvolutionKind::COULD_NOT_COMPUTE
+            last: LLVMValueRef = get expanded(site, count) else return null
+            IterationSpan{last: last, never: null}
+
+        # LAST at the width of TYPE, when it is no wider.
+        def widened_last(site: EntryTestSite&, last: LLVMValueRef, type: LLVMTypeRef) -> LLVMValueRef?:
+            have: u32 = LLVMGetIntTypeWidth(LLVMTypeOf(last))
+            want: u32 = LLVMGetIntTypeWidth(type)
+            return null if have > want
+            return last if have == want
+            position_builder_before(site.builder, site.before)
+            LLVMBuildZExt(site.builder, last, type, "affine.last.wide")
+
+        # One result of a `{value, overflow}` intrinsic call.
+        def overflow_part(site: EntryTestSite&, call: LLVMValueRef, index: u32) -> LLVMValueRef:
+            LLVMBuildExtractValue(site.builder, call, index, "")
+
+        # `start + last * step`, and whether it did not wrap.
+        def last_value(site: EntryTestSite&, shape: AffineShape&, span: IterationSpan&) -> LastValue? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            step_expression: ElisaScalarEvolutionExpressionRef = get shape.step else return null
+            start: LLVMValueRef = get expanded(site, shape.start) else return null
+            step: LLVMValueRef = get expanded(site, step_expression) else return null
+            last: LLVMValueRef = get widened_last(site, span.last, LLVMTypeOf(start)) else return null
+            position_builder_before(site.builder, site.before)
+            product_arguments: darray[LLVMValueRef] = [last, step]
+            product: LLVMValueRef = build_overloaded_intrinsic(site.builder, site.module, "llvm.umul.with.overflow", &product_arguments)
+            sum_arguments: darray[LLVMValueRef] = [start, overflow_part(site, product, 0)]
+            sum: LLVMValueRef = build_overloaded_intrinsic(site.builder, site.module, "llvm.uadd.with.overflow", &sum_arguments)
+            wrapped: LLVMValueRef = LLVMBuildOr(site.builder, overflow_part(site, product, 1), overflow_part(site, sum, 1), "affine.wrapped")
+            LastValue{value: overflow_part(site, sum, 0), exact: LLVMBuildNot(site.builder, wrapped, "affine.exact")}
+
+        # `recurrence predicate bound` on every iteration: the last value for a bound
+        # above, the start for a bound below.
+        def recurrence_bound_test(site: EntryTestSite&, recurrence: AffineShape&, predicate: i32, bound: LLVMValueRef, span: IterationSpan&) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            at_last: LastValue = get last_value(site, recurrence, span) else return null
+            start: LLVMValueRef = get expanded(site, recurrence.start) else return null
+            below: bool = predicate == LLVMIntPredicate::ULT or predicate == LLVMIntPredicate::ULE
+            extreme: LLVMValueRef = at_last.value if below else start
+            position_builder_before(site.builder, site.before)
+            LLVMBuildAnd(site.builder, at_last.exact, LLVMBuildICmp(site.builder, predicate, extreme, bound, "affine.bound"), "affine.holds")
+
+        # `left predicate right` between two recurrences of one step: neither wraps and their starts are so ordered.
+        def recurrence_pair_test(site: EntryTestSite&, left: AffineShape&, predicate: i32, right: AffineShape&, span: IterationSpan&) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            left_last: LastValue = get last_value(site, left, span) else return null
+            right_last: LastValue = get last_value(site, right, span) else return null
+            left_start: LLVMValueRef = get expanded(site, left.start) else return null
+            right_start: LLVMValueRef = get expanded(site, right.start) else return null
+            position_builder_before(site.builder, site.before)
+            exact: LLVMValueRef = LLVMBuildAnd(site.builder, left_last.exact, right_last.exact, "affine.exact.both")
+            LLVMBuildAnd(site.builder, exact, LLVMBuildICmp(site.builder, predicate, left_start, right_start, "affine.starts"), "affine.holds")
+
+        # The test of FACT's order once its shapes are known, on SPAN's iterations.
+        def shaped_fact_test(site: EntryTestSite&, left: AffineShape&, predicate: i32, right: AffineShape&, span: IterationSpan&) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if left.step is left_step:
+                if right.step is right_step:
+                    return null if left_step != right_step
+                    return recurrence_pair_test(site, left, predicate, right, span)
+                bound: LLVMValueRef = get expanded(site, right.start) else return null
+                return recurrence_bound_test(site, left, predicate, bound, span)
+            invariant: LLVMValueRef = get expanded(site, left.start) else return null
+            if right.step != null:
+                return recurrence_bound_test(site, right, swapped_integer_predicate(predicate), invariant, span)
+            other: LLVMValueRef = get expanded(site, right.start) else return null
+            position_builder_before(site.builder, site.before)
+            LLVMBuildICmp(site.builder, predicate, invariant, other, "affine.invariant")
+
+    public:
+        # The entry test of FACT, or null when its expressions are not affine in the loop or cannot be computed before it.
+        def affine_fact_test(site: EntryTestSite&, fact: AffineFact) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            left: AffineShape = get affine_shape(site.analyses, site.loop, fact.left) else return null
+            right: AffineShape = get affine_shape(site.analyses, site.loop, fact.right) else return null
+            span: IterationSpan = get iteration_span(site, fact.block) else return null
+            holds: LLVMValueRef = get shaped_fact_test(site, &left, fact.predicate, &right, &span) else return null
+            never: LLVMValueRef = get span.never else return holds
+            position_builder_before(site.builder, site.before)
+            LLVMBuildOr(site.builder, never, holds, "affine.vacuous")

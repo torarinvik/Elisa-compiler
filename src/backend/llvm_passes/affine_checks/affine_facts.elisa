@@ -1,0 +1,236 @@
+# What a loop's checked copy proves of its fast copy (affine_check_versioning.elisa): a
+# bounds check that passes, or a minimum or maximum that equals one operand, on every
+# iteration, as an unsigned order between two expressions that are each loop invariant
+# or an affine recurrence of the loop. Expressions are taken in the fast copy, where
+# every earlier minimum is already its chosen operand, so a slice's count of
+# `min(end, length) - min(start, length)` becomes the difference of two recurrences.
+include "../ir/llvm_ir_queries.elisa"
+include "../ir/ir_editing.elisa"
+include "../ir/trap_blocks.elisa"
+include "../index_proofs/proof_terms.elisa"
+include "../../llvm_c_api/analysis/elisa_llvm_scalar_evolution_algebra.elisa"
+
+const module AffineFactLimit:
+    # How deep sums, differences and products are followed to reach a chosen minimum.
+    EXPRESSION_DEPTH: u32 = 8
+
+# `left predicate right`, an unsigned order, on every iteration of the loop on which
+# `block` runs.
+struct AffineFact:
+    left: ElisaScalarEvolutionExpressionRef
+    predicate: i32
+    right: ElisaScalarEvolutionExpressionRef
+    block: LLVMBasicBlockRef
+
+# A minimum or maximum (`llvm.umin`, `llvm.umax`, or a select between the two operands
+# of its own compare) that equals `picked` on every iteration when `fact` holds.
+struct OperandChoice:
+    value: LLVMValueRef
+    picked: LLVMValueRef
+    fact: AffineFact
+    # The earlier choices the fact's expressions were taken through.
+    needs: darray[u32]
+
+# A bounds check whose compare has `passing` on every iteration when `fact` holds.
+struct PassingCheck:
+    compare: LLVMValueRef
+    passing: bool
+    fact: AffineFact
+    needs: darray[u32]
+
+# A minimum or maximum as `first` when `first predicate second` holds, else `second`.
+struct OrderedPair:
+    first: LLVMValueRef
+    second: LLVMValueRef
+    predicate: i32
+
+# An expression of a loop as `start + step * iteration`; no step when it is invariant.
+struct AffineShape:
+    start: ElisaScalarEvolutionExpressionRef
+    step: ElisaScalarEvolutionExpressionRef?
+
+# The minimum and maximum intrinsics' identifiers.
+struct AffineIntrinsics:
+    unsigned_minimum: u32
+    unsigned_maximum: u32
+
+# The expressions of one compare in the fast copy, and the choices they were taken through.
+struct EffectiveOperands:
+    left: ElisaScalarEvolutionExpressionRef
+    right: ElisaScalarEvolutionExpressionRef
+    needs: darray[u32]
+
+extend Backend:
+    private:
+        def is_unsigned_order(predicate: i32) -> bool:
+            predicate == LLVMIntPredicate::ULT or predicate == LLVMIntPredicate::ULE or predicate == LLVMIntPredicate::UGT or predicate == LLVMIntPredicate::UGE
+
+        # Whether VALUE is a scalar integer.
+        def is_scalar_integer(value: LLVMValueRef) -> bool:
+            LLVMGetTypeKind(LLVMTypeOf(value)) == LLVMTypeKindValue::INTEGER
+
+        # The position of VALUE's choice in CHOICES.
+        def choice_position(choices: darray[OperandChoice]&, value: LLVMValueRef) -> u32?:
+            for position in 0..<choices.count |choices, value|:
+                return position.u32() if choices[position].value == value
+            null
+
+        def push_new_position(positions: mutable darray[u32]&, position: u32) -> void can[Memory.Allocate]:
+            positions.push(position) if not (any known in positions where known == position)
+
+        """
+        VALUE's expression in the loop's fast copy: a chosen minimum is its picked
+        operand, and sums, differences, products and constant shifts in the loop are
+        rebuilt from their operands' expressions. The choices consulted go to NEEDS.
+        """
+        def effective_expression(analyses: ElisaFunctionAnalysesRef, loop: ElisaLoopRef, choices: darray[OperandChoice]&, value: LLVMValueRef, needs: mutable darray[u32]&, depth: u32) -> ElisaScalarEvolutionExpressionRef can[Abort.Panic, Memory.Allocate]:
+            if choice_position(choices, value) is position:
+                push_new_position(needs, position)
+                return effective_expression(analyses, loop, choices, choices[position.usize()].picked, needs, depth)
+            return term_of(analyses, value) if choices.count == 0 or depth == 0 or LLVMIsAInstruction(value) == null
+            return term_of(analyses, value) if ElisaLLVMLoopContainsBlock(loop, LLVMGetInstructionParent(value)) == 0
+            opcode: u32 = LLVMGetInstructionOpcode(value)
+            if opcode == LLVMOpcode::ADD or opcode == LLVMOpcode::SUB or opcode == LLVMOpcode::MUL:
+                left: ElisaScalarEvolutionExpressionRef = effective_expression(analyses, loop, choices, LLVMGetOperand(value, 0), needs, depth - 1)
+                right: ElisaScalarEvolutionExpressionRef = effective_expression(analyses, loop, choices, LLVMGetOperand(value, 1), needs, depth - 1)
+                return ElisaLLVMScalarEvolutionAdd(analyses, left, right) if opcode == LLVMOpcode::ADD
+                return ElisaLLVMScalarEvolutionMinus(analyses, left, right) if opcode == LLVMOpcode::SUB
+                return ElisaLLVMScalarEvolutionMultiply(analyses, left, right)
+            if opcode == LLVMOpcode::SHL and LLVMIsAConstantInt(LLVMGetOperand(value, 1)) != null:
+                shift: u64 = LLVMConstIntGetZExtValue(LLVMGetOperand(value, 1))
+                if shift < 64 and shift < LLVMGetIntTypeWidth(LLVMTypeOf(value)).u64():
+                    shifted: ElisaScalarEvolutionExpressionRef = effective_expression(analyses, loop, choices, LLVMGetOperand(value, 0), needs, depth - 1)
+                    return ElisaLLVMScalarEvolutionMultiply(analyses, shifted, ElisaLLVMScalarEvolutionConstantOf(analyses, LLVMTypeOf(value), 1.u64() << shift))
+            term_of(analyses, value)
+
+        # The expressions of FIRST and SECOND in the fast copy.
+        def effective_operands(analyses: ElisaFunctionAnalysesRef, loop: ElisaLoopRef, choices: darray[OperandChoice]&, first: LLVMValueRef, second: LLVMValueRef) -> EffectiveOperands can[Abort.Panic, Memory.Allocate]:
+            needs: mutable darray[u32] = []
+            left: ElisaScalarEvolutionExpressionRef = effective_expression(analyses, loop, choices, first, &needs, AffineFactLimit::EXPRESSION_DEPTH)
+            right: ElisaScalarEvolutionExpressionRef = effective_expression(analyses, loop, choices, second, &needs, AffineFactLimit::EXPRESSION_DEPTH)
+            EffectiveOperands{left: left, right: right, needs: needs}
+
+    public:
+        # EXPRESSION as `start + step * iteration` of LOOP, with an invariant start and step.
+        def affine_shape(analyses: ElisaFunctionAnalysesRef, loop: ElisaLoopRef, expression: ElisaScalarEvolutionExpressionRef) -> AffineShape?:
+            kind: u32 = term_kind(expression)
+            return null if kind == ElisaScalarEvolutionKind::COULD_NOT_COMPUTE
+            if ElisaLLVMScalarEvolutionIsLoopInvariant(analyses, expression, loop) != 0:
+                return AffineShape{start: expression, step: null}
+            return null if kind != ElisaScalarEvolutionKind::ADD_RECURRENCE or term_operand_count(expression) != 2
+            recurrence_loop: ElisaLoopRef = get ElisaLLVMScalarEvolutionRecurrenceLoop(expression) else return null
+            return null if recurrence_loop != loop
+            start: ElisaScalarEvolutionExpressionRef = term_operand(expression, 0)
+            step: ElisaScalarEvolutionExpressionRef = ElisaLLVMScalarEvolutionStepRecurrence(analyses, expression)
+            return null if ElisaLLVMScalarEvolutionIsLoopInvariant(analyses, start, loop) == 0 or ElisaLLVMScalarEvolutionIsLoopInvariant(analyses, step, loop) == 0
+            # A step that is a negative constant wraps at once, so its tests could never hold.
+            return null if is_term_negative(step)
+            AffineShape{start: start, step: step}
+
+    private:
+        # Whether `first predicate second` holds when FIRST is SECOND plus the signed
+        # DIFFERENCE without wrapping; null when it differs by nothing.
+        def holds_for_difference(predicate: i32, difference: LLVMValueRef) -> bool?:
+            return null if ElisaLLVMIsConstantZero(difference) != 0
+            negative: bool = ElisaLLVMConstantIntIsNegative(difference) != 0
+            return negative if predicate == LLVMIntPredicate::ULT or predicate == LLVMIntPredicate::ULE
+            not negative
+
+        """
+        Whether the fast copy takes PAIR's first operand: the recurrence over an
+        invariant, or between two recurrences of one step the one a constant
+        difference puts on the predicate's side. Null when neither is sure to win.
+        """
+        def takes_first(analyses: ElisaFunctionAnalysesRef, loop: ElisaLoopRef, pair: OrderedPair, operands: EffectiveOperands&) -> bool?:
+            first: AffineShape = get affine_shape(analyses, loop, operands.left) else return null
+            second: AffineShape = get affine_shape(analyses, loop, operands.right) else return null
+            if first.step is first_step:
+                if second.step is second_step:
+                    return null if first_step != second_step
+                    difference: LLVMValueRef = get term_constant(ElisaLLVMScalarEvolutionMinus(analyses, operands.left, operands.right)) else return null
+                    return holds_for_difference(pair.predicate, difference)
+                return true
+            return null if second.step == null
+            false
+
+        # The pair a minimum, maximum or select between its compare's operands orders.
+        def ordered_pair(value: LLVMValueRef, intrinsics: AffineIntrinsics&) -> OrderedPair?:
+            return null if not is_scalar_integer(value)
+            if is_llvm_instruction_with_opcode(value, LLVMOpcode::CALL):
+                identifier: u32 = called_intrinsic_id(value)
+                return OrderedPair{first: LLVMGetOperand(value, 0), second: LLVMGetOperand(value, 1), predicate: LLVMIntPredicate::ULE} if identifier == intrinsics.unsigned_minimum
+                return OrderedPair{first: LLVMGetOperand(value, 0), second: LLVMGetOperand(value, 1), predicate: LLVMIntPredicate::UGE} if identifier == intrinsics.unsigned_maximum
+                return null
+            return null if not is_llvm_instruction_with_opcode(value, LLVMOpcode::SELECT)
+            compare: LLVMValueRef = LLVMGetOperand(value, 0)
+            return null if not is_llvm_instruction_with_opcode(compare, LLVMOpcode::ICMP) or not is_unsigned_order(LLVMGetICmpPredicate(compare))
+            left: LLVMValueRef = LLVMGetOperand(compare, 0)
+            right: LLVMValueRef = LLVMGetOperand(compare, 1)
+            chosen: LLVMValueRef = LLVMGetOperand(value, 1)
+            other: LLVMValueRef = LLVMGetOperand(value, 2)
+            return OrderedPair{first: left, second: right, predicate: LLVMGetICmpPredicate(compare)} if chosen == left and other == right
+            return OrderedPair{first: right, second: left, predicate: swapped_integer_predicate(LLVMGetICmpPredicate(compare))} if chosen == right and other == left
+            null
+
+        # VALUE's choice, when it is a minimum or maximum whose winner the fast copy knows.
+        def operand_choice(analyses: ElisaFunctionAnalysesRef, loop: ElisaLoopRef, choices: darray[OperandChoice]&, value: LLVMValueRef, intrinsics: AffineIntrinsics&) -> OperandChoice? can[Abort.Panic, Memory.Allocate]:
+            pair: OrderedPair = get ordered_pair(value, intrinsics) else return null
+            operands: EffectiveOperands = effective_operands(analyses, loop, choices, pair.first, pair.second)
+            first: bool = get takes_first(analyses, loop, pair, &operands) else return null
+            predicate: i32 = pair.predicate if first else inverse_integer_predicate(pair.predicate)
+            OperandChoice{value: value, picked: (pair.first if first else pair.second), fact: AffineFact{left: operands.left, predicate: predicate, right: operands.right, block: LLVMGetInstructionParent(value)}, needs: operands.needs}
+
+        # The successor of BRANCH that only traps, as 0 or 1, when exactly one does.
+        def trapping_successor(branch: LLVMValueRef) -> u32? can[Abort.Panic, Memory.Allocate]:
+            first_traps: bool = is_bare_trap_block(LLVMGetSuccessor(branch, 0))
+            second_traps: bool = is_bare_trap_block(LLVMGetSuccessor(branch, 1))
+            return null if first_traps == second_traps
+            0 if first_traps else 1
+
+        # BLOCK's bounds check, when it ends in one: an unsigned order between integers whose failing side only traps.
+        def passing_check(analyses: ElisaFunctionAnalysesRef, loop: ElisaLoopRef, choices: darray[OperandChoice]&, block: LLVMBasicBlockRef) -> PassingCheck? can[Abort.Panic, Memory.Allocate]:
+            branch: LLVMValueRef = get conditional_terminator(block) else return null
+            trapping: u32 = get trapping_successor(branch) else return null
+            compare: LLVMValueRef = LLVMGetCondition(branch)
+            return null if not is_llvm_instruction_with_opcode(compare, LLVMOpcode::ICMP) or not is_unsigned_order(LLVMGetICmpPredicate(compare))
+            return null if not is_scalar_integer(LLVMGetOperand(compare, 0))
+            passing: bool = trapping == 1
+            predicate: i32 = LLVMGetICmpPredicate(compare) if passing else inverse_integer_predicate(LLVMGetICmpPredicate(compare))
+            operands: EffectiveOperands = effective_operands(analyses, loop, choices, LLVMGetOperand(compare, 0), LLVMGetOperand(compare, 1))
+            PassingCheck{compare: compare, passing: passing, fact: AffineFact{left: operands.left, predicate: predicate, right: operands.right, block: block}, needs: operands.needs}
+
+    public:
+        # The minimum and maximum intrinsics a choice may be.
+        def affine_intrinsics() -> AffineIntrinsics can[Abort.Panic, Memory.Allocate]:
+            AffineIntrinsics{unsigned_minimum: intrinsic_identifier("llvm.umin"), unsigned_maximum: intrinsic_identifier("llvm.umax")}
+
+        # The choices among BLOCKS' instructions, in order, each taken through the earlier ones.
+        def operand_choices(analyses: ElisaFunctionAnalysesRef, loop: ElisaLoopRef, blocks: darray[LLVMBasicBlockRef]&, intrinsics: AffineIntrinsics&) -> darray[OperandChoice] can[Abort.Panic, Memory.Allocate]:
+            choices: mutable darray[OperandChoice] = []
+            for position in 0..<blocks.count |choices, analyses, loop, blocks, intrinsics|:
+                cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(blocks[position])
+                while cursor is instruction |cursor, choices, analyses, loop, intrinsics|:
+                    cursor <- LLVMGetNextInstruction(instruction)
+                    if operand_choice(analyses, loop, &choices, instruction, intrinsics) is choice:
+                        choices.push(choice)
+            choices
+
+        # The bounds checks ending BLOCKS, each taken through CHOICES.
+        def passing_checks(analyses: ElisaFunctionAnalysesRef, loop: ElisaLoopRef, blocks: darray[LLVMBasicBlockRef]&, choices: darray[OperandChoice]&) -> darray[PassingCheck] can[Abort.Panic, Memory.Allocate]:
+            checks: mutable darray[PassingCheck] = []
+            for position in 0..<blocks.count |checks, analyses, loop, blocks, choices|:
+                if passing_check(analyses, loop, choices, blocks[position]) is check:
+                    checks.push(check)
+            checks
+
+        # The choices CHECK needs, with those they need in turn.
+        def needed_choices(check: PassingCheck&, choices: darray[OperandChoice]&) -> darray[u32] can[Memory.Allocate]:
+            needed: mutable darray[u32] = []
+            pending: mutable darray[u32] = []
+            pending.extend(check.needs)
+            while pending.count > 0 |needed, pending, choices|:
+                position: u32 = pending.pop()
+                continue if any known in needed where known == position
+                needed.push(position)
+                pending.extend(choices[position.usize()].needs)
+            needed
