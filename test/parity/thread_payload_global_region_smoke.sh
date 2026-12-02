@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # A struct field whose view lives in a program-lived `global region` crosses a thread
-# boundary like a `static` reference; the same view in an ordinary field, or in a
-# container field without that region, stays frame-bound and is refused.
+# boundary like a `static` reference; the same view in an ordinary field stays
+# frame-bound and is refused. A growable container (darray, dict) is refused whatever
+# its region: the copied payload would share its backing buffer with the submitter.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -58,7 +59,10 @@ expect_refused() {
 }
 
 expect_accepted global_view 'sview @program' '"text"'
-expect_accepted global_view_elements 'darray[sview @program] @program' '[]'
 expect_refused plain_view 'sview' '"text"'
 expect_refused plain_view_elements 'darray[sview]' '[]'
+expect_refused global_view_elements 'darray[sview @program] @program' '[]'
+expect_refused plain_numbers 'darray[i64]' '[1, 2]'
+expect_refused global_numbers 'darray[i64] @program' '[1, 2]'
+expect_refused global_table 'dict[i64, i64] @program' '{1: 2}'
 echo "thread payload global region smoke OK"
