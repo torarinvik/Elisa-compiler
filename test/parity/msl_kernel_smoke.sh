@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # `-emit msl` must write Metal Shading Language in which an exported
 # `@callconv(gpu_kernel)` function is a kernel, each parameter is bound at the
-# buffer of its position, a struct parameter is read from its buffer, and the
-# block barrier is a threadgroup barrier. What Metal cannot express must be
-# refused. Where the machine has a Metal GPU and a Swift compiler, the GPU's own
-# compiler must accept the source.
+# buffer of its position, a struct parameter is read from its buffer, the block
+# barrier is a threadgroup barrier, and a `BlockShared` global lives in the
+# threadgroup's memory. What Metal cannot express must be refused. Where the
+# machine has a Metal GPU and a Swift compiler, the GPU's own compiler must
+# accept the source, and the kernel's threads must share the memory when it runs.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -24,9 +25,13 @@ kernel="$WORK/kernel.metal"
 grep -q '^kernel void relax(device float \* values \[\[buffer(0)\]\], device float \* totals \[\[buffer(1)\]\], constant Plan &plan \[\[buffer(2)\]\]' "$kernel" || fail "the kernel's parameters are not bound at their buffers"
 grep -q '^struct Plan {' "$kernel" || fail "the struct parameter's type was not written"
 grep -q '^constant float DAMPING = 0.5f;' "$kernel" || fail "the constant was not written"
-grep -q 'threadgroup_barrier(mem_flags::mem_device)' "$kernel" || fail "the block barrier is not a threadgroup barrier"
+grep -q 'threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup)' "$kernel" || fail "the block barrier is not a threadgroup barrier"
 grep -q '^static float Relaxation__step(' "$kernel" || fail "the module's function was not written under its module's name"
 grep -q 'thread_position_in_threadgroup' "$kernel" || fail "the kernel does not learn its thread's position"
+grep -q '^    array<float, 64> block_sums;' "$kernel" || fail "the shared global is not a field of the shared struct"
+grep -q 'threadgroup ElisaShared elisa_shared;' "$kernel" || fail "the kernel does not declare its threadgroup's memory"
+grep -q 'elisa_shared.block_sums\[' "$kernel" || fail "the shared global is not reached through the shared struct"
+grep -q 'mem_flags::mem_threadgroup' "$kernel" || fail "the block barrier does not order shared memory"
 echo "  Metal kernel emitted"
 
 # Metal has no double precision, so a kernel that uses it is refused by name.
@@ -48,13 +53,14 @@ echo "  program without a kernel refused"
 
 if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT/test/parity/msl_device_check.swift" >"$WORK/swift.log" 2>&1; then
     status=0
-    "$WORK/device_check" "$kernel" >"$WORK/device.log" 2>&1 || status=$?
+    "$WORK/device_check" "$kernel" run >"$WORK/device.log" 2>&1 || status=$?
     if [[ "$status" == 2 ]]; then
         echo "  no Metal GPU: device compile skipped"
     else
         [[ "$status" == 0 ]] || { cat "$WORK/device.log" >&2; fail "the GPU's compiler refused the source"; }
         grep -qx 'relax' "$WORK/device.log" || fail "the GPU's compiler found no kernel named relax"
-        echo "  the GPU's compiler accepts the source"
+        grep -qx "every thread saw the block's sum" "$WORK/device.log" || { cat "$WORK/device.log" >&2; fail "the threads did not share the block's memory"; }
+        echo "  the GPU's compiler accepts the source, and the threads share the block's memory"
     fi
 else
     echo "  no Swift compiler with Metal: device compile skipped"

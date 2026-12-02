@@ -44,8 +44,23 @@ module is written as `Module__name`.
 
 A block is a Metal threadgroup, and the positions describe a launch laid out
 along one dimension. `Gpu::block_barrier` is a threadgroup barrier that also
-makes each thread's writes to device memory visible to the rest of its
-block.
+makes each thread's writes to device memory and to the block's shared memory
+visible to the rest of its block.
+
+## Memory shared by a block
+
+A `global mutable` of type `BlockShared[T]` lives in the memory each
+threadgroup has for its own threads:
+
+```elisa
+global mutable partial_sums: BlockShared[array[f32, 256]]
+```
+
+Reach it through `.value`, as in `partial_sums.value[index]`. Its contents
+are undefined when the threadgroup starts and last until it ends. Metal
+gives a threadgroup at most 32 KB of such memory, and every `BlockShared`
+global of the program counts toward it in every kernel. `T` may be a
+scalar, a struct or a fixed array, `array[T, N]`.
 
 ## Loading a kernel
 
@@ -73,8 +88,8 @@ the example does.
 ## Limits
 
 - Metal has no double precision, so `f64` is refused.
-- `Gpu::grid_barrier`, `BlockShared` memory and the standard library's atomic
-  cells are not written yet and are refused.
+- `Gpu::grid_barrier` and the standard library's atomic cells are not
+  written yet and are refused.
 - A kernel must not reach the Elisa runtime: allocation, `region` blocks,
   panics and console output have no GPU implementation. Overflow and bounds
   are not checked in Metal source.
