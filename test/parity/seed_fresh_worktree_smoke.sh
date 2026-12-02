@@ -41,7 +41,8 @@ for part in \
 done
 printf '%s\n' '# seed fixture source' > "$WORK/src/driver/elisac.elisa"
 mkdir -p "$WORK/src/backend"
-for source in llvm_c_api/transforms/elisa_llvm_codegen_options; do
+# Every bridge source the build script names gets a stub, so the fixture follows its list.
+for source in $(sed -n 's|^  "\$backend/\(.*\)\.cpp"$|\1|p' "$ROOT/scripts/build_stage1_llvm_bridge.sh"); do
   mkdir -p "$(dirname "$WORK/src/backend/$source")"
   printf '%s\n' '// LLVM bridge fixture' > "$WORK/src/backend/$source.cpp"
 done
