@@ -19,7 +19,7 @@ def main():
     prefix=[timeout,'-k','.1s','29s']
     with tempfile.TemporaryDirectory(prefix='elisa-runtime-fp-cache-') as tmp:
         root=Path(tmp);(root/'scripts').mkdir();(root/'elisacore_std').mkdir()
-        for name in ['build_runtime_object.sh','write_profiler_hook_fallbacks.sh','profiler_hook_fallbacks.h']:
+        for name in ['build_runtime_object.sh','write_profiler_hook_fallbacks.sh','profiler_hook_fallbacks.h','platform.sh']:
             shutil.copy2(repo/'scripts'/name,root/'scripts'/name)
         (root/'elisacore_std/native_runtime_support.elisa').write_text('# cache input fixture\n')
         product=root/'compiler';calls=root/'calls';out=root/'runtime.o'

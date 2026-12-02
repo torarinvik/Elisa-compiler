@@ -12,6 +12,8 @@ cp "$ROOT/scripts/build_runtime_object.sh" "$FIXTURE/scripts/build_runtime_objec
 # or sha256sum fails before any rebuild decision is made.
 cp "$ROOT/scripts/write_profiler_hook_fallbacks.sh" "$FIXTURE/scripts/write_profiler_hook_fallbacks.sh"
 cp "$ROOT/scripts/profiler_hook_fallbacks.h" "$FIXTURE/scripts/profiler_hook_fallbacks.h"
+# The helper sources the host flags, as every build script does.
+cp "$ROOT/scripts/platform.sh" "$FIXTURE/scripts/platform.sh"
 printf 'include "./arena.elisa"\n' > "$FIXTURE/elisacore_std/native_runtime_support.elisa"
 printf '# original include\n' > "$FIXTURE/elisacore_std/arena.elisa"
 cat > "$FIXTURE/tools/compiler" <<'TOOL'
