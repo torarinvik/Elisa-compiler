@@ -183,8 +183,8 @@ stage1_ir_absent_case store_not_underaligned 'def main() -> i64:\n    xs: darray
 stage1_ir_case autovec_marker 'def main() -> i64:\n    xs: darray[i64] = [i for i in 0..<10]\n    return (xs[0] can Unsafe.UncheckedIndex) + 42\n' 'elisa.autovec.expected'
 # The self-reference is asserted SEPARATELY because LLVM requires a loop-ID node's operand 0
 # to be the node itself, and silently IGNORES a node that is not -- the marker would be
-# "present" and useless.
-stage1_ir_case autovec_loop_selfref 'def main() -> i64:\n    xs: darray[i64] = [i for i in 0..<10]\n    return (xs[0] can Unsafe.UncheckedIndex) + 42\n' '^!0 = distinct .\{!0, !1\}'
+# "present" and useless. The node's number is whatever other metadata leaves it.
+stage1_ir_case autovec_loop_selfref 'def main() -> i64:\n    xs: darray[i64] = [i for i in 0..<10]\n    return (xs[0] can Unsafe.UncheckedIndex) + 42\n' '^!([0-9]+) = distinct .\{!\1, '
 
 # Function decorators are semantic declarations that stage0 lowers into LLVM function
 # attributes. Keep these checks on stage1's IR because LLVM may renumber attribute groups

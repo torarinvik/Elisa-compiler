@@ -1,0 +1,91 @@
+# Removes a function's auto region when nothing allocates in it. Code generation gives a
+# function that may allocate a region of its own, marked `elisa.auto.region`: zeroed in
+# the entry block, created on the first allocation, and released at every return. When
+# the function only zeroes and releases the region, the region never holds a block and
+# its release does nothing, so removing it leaves the function without the stack slot
+# and the call, and smaller to inline.
+include "./ir/llvm_ir_queries.elisa"
+include "./ir/loop_pass_policy.elisa"
+
+extend Backend:
+    private:
+        # Whether USER is a plain store of zero to ADDRESS.
+        def is_zero_store_to(user: LLVMValueRef, address: LLVMValueRef) -> bool:
+            return false if not is_llvm_instruction_with_opcode(user, LLVMOpcode::STORE)
+            LLVMGetOperand(user, 1) == address and LLVMGetVolatile(user) == 0 and LLVMGetOrdering(user) == 0 and LLVMIsNull(LLVMGetOperand(user, 0)) != 0
+
+        # Whether ADDRESS is used only by stores of zero.
+        def is_only_zeroed(address: LLVMValueRef) -> bool:
+            cursor: mutable LLVMUseRef? = LLVMGetFirstUse(address)
+            while cursor is use |cursor, address|:
+                cursor <- LLVMGetNextUse(use)
+                return false if not is_zero_store_to(LLVMGetUser(use), address)
+            true
+
+        # Whether USER is a field address into REGION that is only zeroed.
+        def is_zeroed_field_of(user: LLVMValueRef, region: LLVMValueRef) -> bool:
+            is_llvm_instruction_with_opcode(user, LLVMOpcode::GET_ELEMENT_PTR) and LLVMGetOperand(user, 0) == region and is_only_zeroed(user)
+
+        # Whether USER is `RELEASE(REGION)`.
+        def is_release_of(user: LLVMValueRef, region: LLVMValueRef, release: LLVMValueRef) -> bool:
+            return false if not is_llvm_instruction_with_opcode(user, LLVMOpcode::CALL)
+            LLVMGetCalledValue(user) == release and LLVMGetNumArgOperands(user) == 1 and LLVMGetOperand(user, 0) == region
+
+        # Whether every use of REGION zeroes it, zeroes one of its fields, or releases it.
+        def is_unused_region(region: LLVMValueRef, release: LLVMValueRef) -> bool:
+            cursor: mutable LLVMUseRef? = LLVMGetFirstUse(region)
+            while cursor is use |cursor, region, release|:
+                cursor <- LLVMGetNextUse(use)
+                user: LLVMValueRef = LLVMGetUser(use)
+                return false if not (is_zero_store_to(user, region) or is_zeroed_field_of(user, region) or is_release_of(user, region, release))
+            true
+
+        # The instructions that use VALUE.
+        def users_of(value: LLVMValueRef) -> darray[LLVMValueRef] can[Abort.Panic, Memory.Allocate]:
+            users: mutable darray[LLVMValueRef] = []
+            cursor: mutable LLVMUseRef? = LLVMGetFirstUse(value)
+            while cursor is use |cursor, users|:
+                cursor <- LLVMGetNextUse(use)
+                users.push(LLVMGetUser(use))
+            users
+
+        # Erases REGION with its stores, field addresses and releases.
+        def remove_region(region: LLVMValueRef) -> void can[Abort.Panic, Memory.Allocate]:
+            for user in users_of(region):
+                for field_store in users_of(user):
+                    LLVMInstructionEraseFromParent(field_store)
+                LLVMInstructionEraseFromParent(user)
+            LLVMInstructionEraseFromParent(region)
+
+        # The marked regions of FUNCTION, from its entry block.
+        def marked_regions(function: LLVMValueRef, kind: u32) -> darray[LLVMValueRef] can[Abort.Panic, Memory.Allocate]:
+            regions: mutable darray[LLVMValueRef] = []
+            entry: LLVMBasicBlockRef = get LLVMGetFirstBasicBlock(function) else return regions
+            cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(entry)
+            while cursor is instruction |cursor, regions, kind|:
+                cursor <- LLVMGetNextInstruction(instruction)
+                if is_llvm_instruction_with_opcode(instruction, LLVMOpcode::ALLOCA) and LLVMGetMetadata(instruction, kind) != null:
+                    regions.push(instruction)
+            regions
+
+    public:
+        # The metadata kind that marks an auto region.
+        def auto_region_metadata_kind(context: LLVMContextRef) -> u32:
+            LLVMGetMDKindIDInContext(context, "elisa.auto.region", 17)
+
+        # The unused auto regions removed from MODULE. A module with debug information keeps
+        # them, so a debugger still finds every region it names.
+        def elide_unused_auto_regions(module: LLVMModuleRef) -> u32 can[Abort.Panic, Memory.Allocate]:
+            return 0 if module_has_debug_info(module)
+            release: LLVMValueRef = get LLVMGetNamedFunction(module, "arena_free") else return 0
+            kind: u32 = auto_region_metadata_kind(LLVMGetModuleContext(module))
+            removed: mutable u32 = 0
+            function_cursor: mutable LLVMValueRef? = LLVMGetFirstFunction(module)
+            while function_cursor is function |function_cursor, removed, release, kind|:
+                function_cursor <- LLVMGetNextFunction(function)
+                continue if LLVMIsDeclaration(function) != 0
+                for region in marked_regions(function, kind) |removed, release|:
+                    if is_unused_region(region, release):
+                        remove_region(region)
+                        removed <- removed + 1
+            removed
