@@ -5,6 +5,7 @@ it with invariant bounds a fast copy without those checks, behind one test on en
 keeps the checked loop as it was for every other entry. Each case is a loop as the O2
 pipeline leaves it; EXPECTED says whether the pass versions it (its change count) and
 how many trapping checks each copy is left with: (count, fast copy, checked copy).
+FAST_ONLY names the cases whose entry test always passes, so no checked copy is left.
 """
 TRIPLE = 'x86_64-unknown-linux-gnu'
 DECLARATIONS = '''
@@ -222,6 +223,34 @@ trap:
 }
 ''')
 
+# Eight iterations of a loop whose header traps when its counter meets 1000, as a bounds
+# check against a long buffer is rewritten, and which then checks the counter below sixteen.
+# The second check runs on no iteration the latch does not allow, the eighth at most, not on
+# every one the header does.
+SHORT_LATCH = module('''define void @short_latch(ptr %data) {
+entry:
+  br label %body
+body:
+  %k = phi i64 [ 0, %entry ], [ %k.next, %continue ]
+  %meets = icmp eq i64 %k, 1000
+  br i1 %meets, label %trap, label %fits
+fits:
+  %inside = icmp ult i64 %k, 16
+  br i1 %inside, label %continue, label %trap
+continue:
+  %address = getelementptr i32, ptr %data, i64 %k
+  store i32 7, ptr %address
+  %k.next = add nuw i64 %k, 1
+  %more = icmp ult i64 %k.next, 8
+  br i1 %more, label %body, label %exit
+exit:
+  ret void
+trap:
+  call void @llvm.trap()
+  unreachable
+}
+''')
+
 CASES = {
     'strided': STRIDED,
     'slice': SLICE,
@@ -252,6 +281,7 @@ CASES = {
     'loaded index': varied(STRIDED, ('%scaled = mul i64 %k, %stride\n  %index = add i64 %scaled, %start',
                                      '%slot = getelementptr i64, ptr %data, i64 %k\n  %index = load i64, ptr %slot')),
     'invariant overflow': INVARIANT,
+    'short latch': SHORT_LATCH,
     # A check on an argument, passing when it is true, is the loop's only check: the checked
     # copy runs only when it fails, so it stores once and traps.
     'invariant argument': varied(INVARIANT, ('%inside = icmp ult i64 %k, %len\n  br i1 %inside, label %fits, label %trap', 'br label %fits'),
@@ -276,5 +306,8 @@ EXPECTED = {
     'masked load': (1, 0, 1),
     'loaded index': (0, 1, 0),
     'invariant overflow': (1, 0, 2),
+    'short latch': (1, 0, 0),
     'invariant argument': (1, 0, 0),
 }
+
+FAST_ONLY = {'short latch'}

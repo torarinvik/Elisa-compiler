@@ -4,7 +4,8 @@
 Each case (affine_check_cases.py) runs through `elisac llvm-pass affine-check-versioning`.
 What is checked is its change count and how many branches to a block that only traps
 are left in the fast copy (blocks without the `.checked` suffix) and in the checked copy:
-a versioned loop keeps its checks in the checked copy only.
+a versioned loop keeps its checks in the checked copy only. A case in FAST_ONLY must be
+left with no checked copy at all.
 """
 import re
 import sys
@@ -13,7 +14,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 sys.path.insert(0, str(HERE))
-from affine_check_cases import CASES, EXPECTED
+from affine_check_cases import CASES, EXPECTED, FAST_ONLY
 from elisa_llvm_pass import run_pass
 
 PASS = 'affine-check-versioning'
@@ -60,7 +61,11 @@ failures = 0
 for name, source in CASES.items():
     count, module = run_pass(PASS, source)
     got = (count, *trapping_checks(module))
-    if got == EXPECTED[name]:
+    if name in FAST_ONLY and any('.checked' in label for label, _ in blocks(module)):
+        failures += 1
+        print('FAIL', name, 'kept a checked copy')
+        print(module)
+    elif got == EXPECTED[name]:
         print('PASS', name)
     else:
         failures += 1
