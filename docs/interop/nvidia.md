@@ -3,12 +3,12 @@
 Elisa compiles GPU kernels to PTX, the text form of GPU code that the CUDA
 driver loads at run time. No CUDA toolkit is needed to compile; an NVIDIA
 driver is needed to run. Compile the
-[scale-and-add example](../../examples/nvidia_scale_add.elisa) from the
+[scale-and-add example](../../examples/gpu_scale_add.elisa) from the
 repository root:
 
 ```sh
 mkdir -p build
-scripts/elisac_stage1.sh -O2 -mcpu=sm_80 -emit ptx -o build/scale_add.ptx examples/nvidia_scale_add.elisa
+scripts/elisac_stage1.sh -O2 -mcpu=sm_80 -emit ptx -o build/scale_add.ptx examples/gpu_scale_add.elisa
 ```
 
 `-emit ptx` selects the `nvptx64-nvidia-cuda` target by itself. `-mcpu` names
@@ -17,13 +17,14 @@ A100; without it LLVM picks its own default.
 
 ## Writing a kernel
 
-Mark the function with `@callconv(ptx_kernel)` and export it under the name
-the host program will look up:
+The same source compiles for NVIDIA and [AMD](amd.md) GPUs. Include the
+standard library's GPU module, mark the function with `@callconv(gpu_kernel)`
+and export it under the name the host program will look up:
 
 ```elisa
-include "std:gpu_nvidia.elisa"
+include "std:gpu.elisa"
 
-@callconv(ptx_kernel)
+@callconv(gpu_kernel)
 def scale_add_element(values: mutable f32&, addend: f32&, scale: f32, count: u32) -> void:
     index: u32 = Gpu::thread_in_grid()
     if index < count:
@@ -34,7 +35,10 @@ export fn scale_add(values: mutable f32&, addend: f32&, scale: f32, count: u32) 
 
 Only the exported entry point becomes a kernel. The marked function itself
 stays an ordinary function, so other GPU code can call it. A kernel returns
-`void`. On any other target the marker does nothing.
+`void`. `@callconv(ptx_kernel)` marks a kernel for NVIDIA GPUs only, and
+`std:gpu_nvidia.elisa` is the GPU module's earlier name. On any target that
+is not a GPU the markers do nothing, and the module's functions describe a
+launch of a single thread.
 
 ## Reaching GPU features
 
@@ -43,9 +47,9 @@ Include it with the `std:` prefix, which names this installation's standard
 library from any project:
 
 ```elisa
-include "std:gpu_nvidia.elisa"
+include "std:gpu.elisa"
 
-@callconv(ptx_kernel)
+@callconv(gpu_kernel)
 def squash_element(values: mutable f32&, count: u32) -> void:
     index: u32 = Gpu::thread_in_grid()
     if index < count:

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# The standard library's GPU module must compile to an AMD GPU code object HIP
+# can load: thread positions and math become instructions, a `BlockShared`
+# global becomes the block's own memory, both barriers are present, and only
+# the kernel is visible outside the code object. Needs `ld.lld` and LLVM's
+# `llvm-objdump` and `llvm-readelf`; skips when either is missing.
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+STAGE1="$ROOT/scripts/elisac_stage1.sh"
+SOURCE="$ROOT/test/repro/gpu_library_kernel.elisa"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/hsaco-gpu-library.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT INT TERM HUP
+
+fail() { echo "hsaco gpu library smoke FAIL: $1" >&2; exit 1; }
+[[ -x "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" ]] || fail "stage1 unavailable"
+
+# LLVM's tools: on the PATH, or beside the llvm-config the build uses.
+tool() {
+    command -v "$1" 2>/dev/null && return
+    local directory
+    directory="$(llvm-config --bindir 2>/dev/null || true)"
+    [[ -n "$directory" && -x "$directory/$1" ]] && { echo "$directory/$1"; return; }
+    [[ -x "/opt/homebrew/opt/llvm/bin/$1" ]] && { echo "/opt/homebrew/opt/llvm/bin/$1"; return; }
+    return 1
+}
+LINKER="${ELISA_LD_LLD:-$(tool ld.lld || true)}"
+OBJDUMP="$(tool llvm-objdump || true)"
+READELF="$(tool llvm-readelf || true)"
+if [[ -z "$LINKER" || -z "$OBJDUMP" || -z "$READELF" ]]; then
+    echo "hsaco gpu library smoke SKIP: needs ld.lld, llvm-objdump and llvm-readelf"
+    exit 0
+fi
+
+for level in -O0 -O2; do
+    kernel="$WORK/kernel$level.hsaco"
+    ELISA_LD_LLD="$LINKER" "$STAGE1" "$level" -mcpu=gfx1200 -emit hsaco -o "$kernel" "$SOURCE" >"$WORK/compile.log" 2>&1 || {
+        cat "$WORK/compile.log" >&2
+        fail "$level did not compile"
+    }
+    "$OBJDUMP" -d --mcpu=gfx1200 "$kernel" >"$WORK/code.s"
+    "$READELF" --notes --syms "$kernel" >"$WORK/notes.txt"
+    grep -q '\.name: *squash$' "$WORK/notes.txt" || fail "$level did not describe the kernel"
+    grep -q '\.group_segment_fixed_size: *1024$' "$WORK/notes.txt" || fail "$level did not place the BlockShared global in the block's memory"
+    grep -q 'v_exp_f32' "$WORK/code.s" || fail "$level did not lower the exponential"
+    grep -q 'v_log_f32' "$WORK/code.s" || fail "$level did not lower the logarithm"
+    grep -q 'v_sqrt_f32' "$WORK/code.s" || fail "$level did not lower the square root"
+    grep -q 's_barrier' "$WORK/code.s" || fail "$level did not lower the block barrier"
+    grep -Eq '(global|flat)_atomic_add_u64' "$WORK/code.s" || fail "$level did not emit the grid barrier's atomic add"
+    visible="$(awk '$5 == "GLOBAL" || $5 == "WEAK" { print $8 }' "$WORK/notes.txt" | sort -u | tr '\n' ' ')"
+    [[ "$visible" == "squash squash.kd " ]] || fail "$level left more than the kernel visible: $visible"
+    echo "  $level: GPU library kernel emitted"
+done
+echo "hsaco gpu library smoke OK"

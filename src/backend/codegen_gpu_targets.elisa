@@ -1,0 +1,243 @@
+"""
+How lowering differs between GPUs. An AMD GPU keeps each thread's stack in
+private memory and a module's globals in global memory, which LLVM addresses
+apart from the generic memory every other pointer uses. The `elisa.gpu.*` builtins give the standard library's
+GPU module one name for what each GPU spells with its own instructions; on
+any other target they describe a launch of a single thread.
+"""
+
+extend Backend:
+    private:
+        # LLVM's number for the address space of the AMD GPU's global memory.
+        const AMD_GPU_GLOBAL_ADDRESS_SPACE: u32 = 1
+        # Byte offsets in an AMD GPU's dispatch packet of the block size and of the grid size counted in threads.
+        const DISPATCH_BLOCK_SIZE_OFFSET: u64 = 4
+        const DISPATCH_GRID_SIZE_OFFSET: u64 = 12
+        # LLVMAtomicOrdering values.
+        const ACQUIRE_ORDERING: i32 = 4
+        const RELEASE_ORDERING: i32 = 5
+        # The builtins, numbered so that those returning a thread position come first, then the barrier, then the math.
+        const GPU_THREAD_IN_BLOCK: u32 = 1
+        const GPU_THREADS_PER_BLOCK: u32 = 2
+        const GPU_BLOCK_IN_GRID: u32 = 3
+        const GPU_BLOCKS_IN_GRID: u32 = 4
+        const GPU_BLOCK_BARRIER: u32 = 5
+        const GPU_POWER_OF_TWO: u32 = 6
+        const GPU_BINARY_LOGARITHM: u32 = 7
+        const GPU_SINE: u32 = 8
+        const GPU_COSINE: u32 = 9
+
+        # Which builtin `name` is, or zero when it is none of them.
+        def gpu_builtin_kind(name: sview) -> u32:
+            when name:
+                "elisa.gpu.thread_in_block" -> GPU_THREAD_IN_BLOCK
+                "elisa.gpu.threads_per_block" -> GPU_THREADS_PER_BLOCK
+                "elisa.gpu.block_in_grid" -> GPU_BLOCK_IN_GRID
+                "elisa.gpu.blocks_in_grid" -> GPU_BLOCKS_IN_GRID
+                "elisa.gpu.block_barrier" -> GPU_BLOCK_BARRIER
+                "elisa.gpu.power_of_two" -> GPU_POWER_OF_TWO
+                "elisa.gpu.binary_logarithm" -> GPU_BINARY_LOGARITHM
+                "elisa.gpu.sine" -> GPU_SINE
+                "elisa.gpu.cosine" -> GPU_COSINE
+                _ -> 0
+
+        def gpu_builtin_type(ctx: LLVMContextRef, kind: u32) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return LLVMFunctionType(LLVMInt32TypeInContext(ctx), null, 0, 0) if kind < GPU_BLOCK_BARRIER
+            return LLVMFunctionType(LLVMVoidTypeInContext(ctx), null, 0, 0) if kind == GPU_BLOCK_BARRIER
+            parameters: darray[LLVMTypeRef] = [LLVMFloatTypeInContext(ctx)]
+            parameters_pointer: void& = (&parameters[0]).cast[void&] can Unsafe.PointerCast
+            LLVMFunctionType(LLVMFloatTypeInContext(ctx), parameters_pointer, 1, 0)
+
+        def build_gpu_builtin_body(builder: LLVMBuilderRef, m: LLVMModuleRef, ctx: LLVMContextRef, function: LLVMValueRef, kind: u32) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if kind == GPU_BLOCK_BARRIER:
+                build_block_barrier(builder, m, ctx)
+                _ = LLVMBuildRetVoid(builder)
+            elif kind > GPU_BLOCK_BARRIER:
+                _ = LLVMBuildRet(builder, call_unary_intrinsic(builder, m, ctx, math_intrinsic_name(m, kind), LLVMGetParam(function, 0)))
+            else:
+                _ = LLVMBuildRet(builder, thread_position(builder, m, ctx, kind))
+
+        def thread_position(builder: LLVMBuilderRef, m: LLVMModuleRef, ctx: LLVMContextRef, kind: u32) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return call_plain_intrinsic(builder, m, ctx, nvidia_position_intrinsic(kind)) if module_targets_nvidia_gpu(m)
+            return amd_thread_position(builder, m, ctx, kind) if module_targets_amd_gpu(m)
+            LLVMConstInt(LLVMInt32TypeInContext(ctx), 1 if kind == GPU_THREADS_PER_BLOCK or kind == GPU_BLOCKS_IN_GRID else 0, 0)
+
+        def nvidia_position_intrinsic(kind: u32) -> sview:
+            return "llvm.nvvm.read.ptx.sreg.tid.x" if kind == GPU_THREAD_IN_BLOCK
+            return "llvm.nvvm.read.ptx.sreg.ntid.x" if kind == GPU_THREADS_PER_BLOCK
+            return "llvm.nvvm.read.ptx.sreg.ctaid.x" if kind == GPU_BLOCK_IN_GRID
+            "llvm.nvvm.read.ptx.sreg.nctaid.x"
+
+        # An AMD GPU has registers for a thread's own indices only; the sizes of the launch come from its dispatch packet.
+        def amd_thread_position(builder: LLVMBuilderRef, m: LLVMModuleRef, ctx: LLVMContextRef, kind: u32) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return call_plain_intrinsic(builder, m, ctx, "llvm.amdgcn.workitem.id.x") if kind == GPU_THREAD_IN_BLOCK
+            return call_plain_intrinsic(builder, m, ctx, "llvm.amdgcn.workgroup.id.x") if kind == GPU_BLOCK_IN_GRID
+            threads: LLVMValueRef = LLVMBuildZExt(builder, dispatch_field(builder, m, ctx, DISPATCH_BLOCK_SIZE_OFFSET, LLVMInt16TypeInContext(ctx)), LLVMInt32TypeInContext(ctx), "")
+            return threads if kind == GPU_THREADS_PER_BLOCK
+            LLVMBuildUDiv(builder, dispatch_field(builder, m, ctx, DISPATCH_GRID_SIZE_OFFSET, LLVMInt32TypeInContext(ctx)), threads, "")
+
+        # The field of type `field_type` at byte `offset` of the packet that started this launch.
+        def dispatch_field(builder: LLVMBuilderRef, m: LLVMModuleRef, ctx: LLVMContextRef, offset: u64, field_type: LLVMTypeRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            indices: darray[LLVMValueRef] = [LLVMConstInt(LLVMInt64TypeInContext(ctx), offset, 0)]
+            indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+            field: LLVMValueRef = LLVMBuildGEP2(builder, LLVMInt8TypeInContext(ctx), call_plain_intrinsic(builder, m, ctx, "llvm.amdgcn.dispatch.ptr"), indices_pointer, 1, "")
+            value: LLVMValueRef = LLVMBuildLoad2(builder, field_type, field, "")
+            LLVMSetAlignment(value, 4)
+            value
+
+        def build_block_barrier(builder: LLVMBuilderRef, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if module_targets_nvidia_gpu(m):
+                _ = call_unary_intrinsic(builder, m, ctx, "llvm.nvvm.barrier.cta.sync.all", LLVMConstInt(LLVMInt32TypeInContext(ctx), 0, 0))
+            elif module_targets_amd_gpu(m):
+                # The AMD barrier holds threads but orders no memory, so fences make each thread's writes visible to its block.
+                fence_block(builder, ctx, RELEASE_ORDERING)
+                _ = call_plain_intrinsic(builder, m, ctx, "llvm.amdgcn.s.barrier")
+                fence_block(builder, ctx, ACQUIRE_ORDERING)
+
+        # A fence that orders memory against the other threads of the same block only.
+        def fence_block(builder: LLVMBuilderRef, ctx: LLVMContextRef, ordering: i32) -> void can[Abort.Panic]:
+            LLVMSetAtomicSyncScopeID(LLVMBuildFence(builder, ordering, 0, ""), LLVMGetSyncScopeID(ctx, "workgroup", 9))
+
+        # NVIDIA GPUs have approximate instructions of their own; elsewhere LLVM's generic intrinsics serve.
+        def math_intrinsic_name(m: LLVMModuleRef, kind: u32) -> sview can[Abort.Panic, Unsafe.PointerCast]:
+            nvidia: bool = module_targets_nvidia_gpu(m)
+            return ("llvm.nvvm.ex2.approx.f32" if nvidia else "llvm.exp2") if kind == GPU_POWER_OF_TWO
+            return ("llvm.nvvm.lg2.approx.f" if nvidia else "llvm.log2") if kind == GPU_BINARY_LOGARITHM
+            return ("llvm.nvvm.sin.approx.f" if nvidia else "llvm.sin") if kind == GPU_SINE
+            "llvm.nvvm.cos.approx.f" if nvidia else "llvm.cos"
+
+        def call_plain_intrinsic(builder: LLVMBuilderRef, m: LLVMModuleRef, ctx: LLVMContextRef, name: sview) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name_storage: mutable darray[u8] = []
+            identifier: u32 = LLVMLookupIntrinsicID(sview_to_cstr(name, name_storage), name.len)
+            LLVMBuildCall2(builder, LLVMIntrinsicGetType(ctx, identifier, null, 0), LLVMGetIntrinsicDeclaration(m, identifier, null, 0), null, 0, "")
+
+        # Calls intrinsic `name` on `argument`, instantiated for the argument's type when the intrinsic is overloaded.
+
+        def call_unary_intrinsic(builder: LLVMBuilderRef, m: LLVMModuleRef, ctx: LLVMContextRef, name: sview, argument: LLVMValueRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name_storage: mutable darray[u8] = []
+            identifier: u32 = LLVMLookupIntrinsicID(sview_to_cstr(name, name_storage), name.len)
+            overload_types: darray[LLVMTypeRef] = [LLVMTypeOf(argument)]
+            overload_count: usize = 1 if LLVMIntrinsicIsOverloaded(identifier) != 0 else 0
+            types_pointer: void& = (&overload_types[0]).cast[void&] can Unsafe.PointerCast
+            arguments: darray[LLVMValueRef] = [argument]
+            arguments_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
+            LLVMBuildCall2(builder, LLVMIntrinsicGetType(ctx, identifier, types_pointer, overload_count), LLVMGetIntrinsicDeclaration(m, identifier, types_pointer, overload_count), arguments_pointer, 1, "")
+
+        # Every stack slot of `m` that is still in generic memory.
+        def generic_stack_slots(m: LLVMModuleRef) -> darray[LLVMValueRef] can[Abort.Panic, Memory.Allocate]:
+            slots: mutable darray[LLVMValueRef] = []
+            function: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function is function_handle |function, slots|:
+                block: mutable LLVMBasicBlockRef? = LLVMGetFirstBasicBlock(function_handle)
+                while block is block_handle |block, slots|:
+                    instruction: mutable LLVMValueRef? = LLVMGetFirstInstruction(block_handle)
+                    while instruction is instruction_handle |instruction, slots|:
+                        if LLVMIsAAllocaInst(instruction_handle) != null and LLVMGetPointerAddressSpace(LLVMTypeOf(instruction_handle)) == 0:
+                            slots.push(instruction_handle)
+                        instruction <- LLVMGetNextInstruction(instruction_handle)
+                    block <- LLVMGetNextBasicBlock(block_handle)
+                function <- LLVMGetNextFunction(function_handle)
+            slots
+
+        # Replaces stack slot `slot` with one in private memory, which the slot's users reach through a generic address.
+        def move_slot_to_private_memory(builder: LLVMBuilderRef, slot: LLVMValueRef, generic: LLVMTypeRef) -> void can[Abort.Panic]:
+            LLVMPositionBuilderBefore(builder, slot)
+            private_slot: LLVMValueRef = LLVMBuildArrayAlloca(builder, LLVMGetAllocatedType(slot), LLVMGetOperand(slot, 0), "")
+            LLVMSetAlignment(private_slot, LLVMGetAlignment(slot))
+            LLVMReplaceAllUsesWith(slot, LLVMBuildAddrSpaceCast(builder, private_slot, generic, ""))
+            LLVMInstructionEraseFromParent(slot)
+
+        # Every global variable of `m` that is still in generic memory.
+        def generic_globals(m: LLVMModuleRef) -> darray[LLVMValueRef] can[Abort.Panic, Memory.Allocate]:
+            globals: mutable darray[LLVMValueRef] = []
+            variable: mutable LLVMValueRef? = LLVMGetFirstGlobal(m)
+            while variable is variable_handle |variable, globals|:
+                globals.push(variable_handle) if LLVMGetPointerAddressSpace(LLVMTypeOf(variable_handle)) == 0
+                variable <- LLVMGetNextGlobal(variable_handle)
+            globals
+
+        # Replaces global `variable` with one in global memory, which the variable's users reach through a generic address.
+        def move_variable_to_global_memory(m: LLVMModuleRef, variable: LLVMValueRef, generic: LLVMTypeRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            name_length: mutable usize = 0
+            name_bytes: u8& = LLVMGetValueName2(variable, &name_length)
+            name: mutable darray[u8] = [name_bytes[index] for index in 0..<name_length]
+            name.push(0)
+            LLVMSetValueName2(variable, "", 0)
+            name_text: cstr = (&name[0]).cast[cstr] can Unsafe.PointerCast
+            moved: LLVMValueRef = LLVMAddGlobalInAddressSpace(m, LLVMGlobalGetValueType(variable), name_text, AMD_GPU_GLOBAL_ADDRESS_SPACE)
+            LLVMSetLinkage(moved, LLVMGetLinkage(variable))
+            LLVMSetGlobalConstant(moved, LLVMIsGlobalConstant(variable))
+            LLVMSetAlignment(moved, LLVMGetAlignment(variable))
+            LLVMSetInitializer(moved, LLVMGetInitializer(variable)) if LLVMIsDeclaration(variable) == 0
+            LLVMReplaceAllUsesWith(variable, LLVMConstAddrSpaceCast(moved, generic))
+            LLVMDeleteGlobal(variable)
+
+        # `layout` without the entries in `unwanted`, as a terminated string.
+        def layout_without_entries(layout: sview, unwanted: darray[sview]&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            kept: mutable darray[u8] = []
+            start: mutable usize = 0
+            for index in 0..<layout.len + 1 |kept, start|:
+                if index == layout.len or layout[index] == 45:
+                    if not entry_is_listed(layout[start:index], unwanted):
+                        kept.push(45) if kept.count > 0
+                        for entry_index in start..<index |kept|:
+                            kept.push(layout[entry_index])
+                    start <- index + 1
+            kept.push(0)
+            kept
+
+        def entry_is_listed(entry: sview, listed: darray[sview]&) -> bool:
+            for candidate in listed:
+                return true if entry == candidate
+            false
+
+    public:
+        def module_targets_nvidia_gpu(m: LLVMModuleRef) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+            module_triple: void& = get LLVMGetTarget(m) else return false
+            sview_matches_prefix(sview(module_triple.cast[cstr], 0, -1), "nvptx", 0, 5)
+
+        def module_targets_amd_gpu(m: LLVMModuleRef) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+            module_triple: void& = get LLVMGetTarget(m) else return false
+            sview_matches_prefix(sview(module_triple.cast[cstr], 0, -1), "amdgcn", 0, 6)
+
+        """
+        Builds `m` with its stack and globals in generic memory, so that their
+        addresses pass wherever any address may, by dropping the data layout's
+        entries that place them elsewhere. `move_to_amd_gpu_memories` restores
+        them once the module is built.
+        """
+        def build_in_generic_memory(m: LLVMModuleRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            placements: darray[sview] = ["A5", "G1"]
+            layout: darray[u8] = layout_without_entries(sview(LLVMGetDataLayoutStr(m), 0, -1), &placements)
+            layout_text: cstr = (&layout[0]).cast[cstr] can Unsafe.PointerCast
+            LLVMSetDataLayout(m, layout_text)
+
+        # Restores the target's data layout, then moves every stack slot into private memory and every global into global memory.
+        def move_to_amd_gpu_memories(m: LLVMModuleRef, machine: void&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Unsafe.PointerArithmetic]:
+            target_data: LLVMTargetDataRef = LLVMCreateTargetDataLayout(machine)
+            layout: cstr = LLVMCopyStringRepOfTargetData(target_data)
+            LLVMSetDataLayout(m, layout)
+            LLVMDisposeMessage(layout)
+            LLVMDisposeTargetData(target_data)
+            ctx: LLVMContextRef = LLVMGetModuleContext(m)
+            builder: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
+            for slot in generic_stack_slots(m) |builder|:
+                move_slot_to_private_memory(builder, slot, LLVMPointerTypeInContext(ctx, 0))
+            LLVMDisposeBuilder(builder)
+            for variable in generic_globals(m):
+                move_variable_to_global_memory(m, variable, LLVMPointerTypeInContext(ctx, 0))
+
+        # The function behind builtin `name` in `m`, made on first use, or null when `name` is no GPU builtin.
+        def gpu_builtin_function(m: LLVMModuleRef, ctx: LLVMContextRef, name: sview, name_cstr: cstr) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            kind: u32 = gpu_builtin_kind(name)
+            return null if kind == 0
+            existing: LLVMValueRef? = LLVMGetNamedFunction(m, name_cstr)
+            return existing if existing != null
+            function: LLVMValueRef = LLVMAddFunction(m, name_cstr, gpu_builtin_type(ctx, kind))
+            LLVMSetLinkage(function, 8)
+            add_function_attribute(function, "alwaysinline", ctx)
+            builder: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
+            LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(ctx, function, "entry"))
+            build_gpu_builtin_body(builder, m, ctx, function, kind)
+            LLVMDisposeBuilder(builder)
+            function
