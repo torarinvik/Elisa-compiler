@@ -136,3 +136,7 @@ A worker never receives a mutable reference or a mutable view, since every
 worker a loop submits would receive the same one; share counters through
 `AtomicCell`. A task submitted with `submit[pool]` is not joined by any block,
 so it borrows nothing.
+
+A worker may return nothing when it is submitted for its effect, such as adding to
+an `AtomicCell`. Submit it in a nursery, a task group or a pool block, which joins
+it; there is no result to bind or await.
