@@ -88,8 +88,8 @@ Pass values that are safe to transfer to a worker. The compiler checks thread
 shareability and whether borrowed storage stays valid until the nursery or task
 group joins. A worker's argument is copied, so it may not hold a `darray` or
 `dict`, whatever region it lives in: the copy would share the container's backing
-buffer with the submitting code. A view into a program-lived `global region` may be
-passed freely. Moving owned job data into a worker is the usual choice when that
+buffer with the submitting code. A view into a program-lived `global region`, or a
+string literal, may be passed freely. Moving owned job data into a worker is the usual choice when that
 data must not be accessed concurrently by the caller.
 
 ## Lending storage to workers

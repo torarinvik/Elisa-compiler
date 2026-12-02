@@ -59,7 +59,7 @@ expect_refused() {
 }
 
 expect_accepted global_view 'sview @program' '"text"'
-expect_refused plain_view 'sview' '"text"'
+expect_accepted plain_view_literal 'sview' '"text"'
 expect_refused plain_view_elements 'darray[sview]' '[]'
 expect_refused global_view_elements 'darray[sview @program] @program' '[]'
 expect_refused plain_numbers 'darray[i64]' '[1, 2]'
