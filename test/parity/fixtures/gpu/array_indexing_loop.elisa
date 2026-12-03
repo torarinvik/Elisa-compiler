@@ -1,0 +1,50 @@
+# A reverse scan that loads runs of its line's steps into fixed-size arrays,
+# each bound from a call that returns one, and then takes the run's steps in
+# a loop that indexes both arrays with its counter. The loop's body calls a
+# function and stores only where the step lies inside the line, so LLVM's
+# own threshold would leave it rolled, with the arrays in local memory.
+include "std:gpu.elisa"
+
+module Reverse:
+    public:
+        const LOADS: u32 = 8
+
+        enum Activation:
+            Tangent
+            Logistic
+            Rectifier
+            Softplus
+
+        # The values of a line at the step before `last` and the steps before it, `stride` apart from `start`; zero past `count` of them.
+        def loaded(tape: f32&, start: u32, stride: u32, last: u32, count: u32) -> f32[LOADS]:
+            values: mutable f32[LOADS] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+            for ahead in 0..<LOADS |values, tape|:
+                values[ahead] <- tape[start + (last - 1 - ahead) * stride] if ahead < count else 0.0
+            values
+
+        def slope(kind: Activation, rate: f32) -> f32:
+            match kind:
+                Activation.Tangent: 1.0 - rate * rate
+                Activation.Logistic: rate * (1.0 - rate)
+                Activation.Rectifier: 1.0 if rate > 0.0 else 0.0
+                Activation.Softplus: 1.0 - Gpu::exponential(-rate)
+
+        # Takes the line's `count` steps from the last back, leaving each step's credit in its place and returning what the first is owed.
+        def credited(tape: mutable f32&, line: u32, stride: u32, count: u32, kind: Activation, lookahead: f32, leak: f32) -> f32:
+            for run in 0..<(count + LOADS - 1) / LOADS |adjoint: f32 = 0.0, tape| -> adjoint:
+                taken: u32 = run * LOADS
+                rates: f32[LOADS] = loaded(tape, line, stride, count - taken, count - taken)
+                carried: f32[LOADS] = loaded(tape, line + stride * count, stride, count - taken, count - taken)
+                for ahead in 0..<LOADS |adjoint, tape|:
+                    if taken + ahead < count:
+                        prospective: f32 = slope(kind, rates[ahead]) * carried[ahead]
+                        tape[line + (count - 1 - taken - ahead) * stride] <- lookahead * prospective + leak * adjoint
+                        adjoint <- (1.0 - lookahead) * prospective + (1.0 - leak) * adjoint
+
+@callconv(gpu_kernel)
+def reverse_entry(tape: mutable f32&, stride: u32, count: u32, kind: u32, owed: mutable f32&) -> void:
+    if Gpu::thread_in_grid() < stride:
+        can Global{Read, Write}:
+            owed[Gpu::thread_in_grid()] <- Reverse::credited(tape, Gpu::thread_in_grid(), stride, count, (kind % 4).Activation(), 0.25, 0.125)
+
+export fn reverse_scan(tape: mutable f32&, stride: u32, count: u32, kind: u32, owed: mutable f32&) -> void = reverse_entry

@@ -1,0 +1,155 @@
+# Stage1 backend — a counted range loop unrolled in full where that keeps a fixed-size
+# local array in registers. Part of `module Backend` (see codegen.elisa).
+#
+# A GPU keeps a thread's local array in registers only where every index into it is a
+# constant. An index a loop computes puts the array in the thread's local memory, which is
+# far slower, and so does any CPU's stack. A range loop whose bounds are constants and
+# which runs at most RangeUnroll::MOST_TRIPS times is therefore marked
+# `llvm.loop.unroll.full` when its counter indexes a fixed-size array declared before the
+# loop, whether that array was written as a literal or bound from a call that returns one.
+# LLVM unrolls the loop once inlining has put the calls of its body in place, and leaves a
+# loop rolled whose unrolled body would grow past its own limit. An interleave count the
+# source asks for wins over the automatic mark.
+
+const module RangeUnroll:
+    # The most times a loop may run and still be unrolled in full.
+    MOST_TRIPS: i64 = 32
+    # The largest bound, either way from zero, whose loop is counted: no difference of two such bounds overflows.
+    LARGEST_BOUND: i64 = 4294967296
+
+extend Backend:
+    private:
+        """
+        Whether the range loop that counts `counter` from the constant `low` to the
+        constant `high` runs at most RangeUnroll::MOST_TRIPS times and, somewhere in
+        `body`, indexes a fixed-size local array with an index that names `counter`.
+        `inclusive` says the range includes `high`, and `descending` that it counts down.
+        """
+        def range_loop_unrolls_in_full(counter: sview, low: LLVMValueRef, high: LLVMValueRef, inclusive: bool, descending: bool, body: darray[Stmt]&, local_scope: mutable Scope&) -> bool can[Abort.Panic]:
+            return false if counter == "" or counter == "_"
+            trips: i64 = constant_trips(low, high, inclusive, descending)
+            trips > 0 and trips <= RangeUnroll::MOST_TRIPS and statements_index_array(body, counter, local_scope)
+
+        # Marks a range loop's latch: with the interleave count its source asks for, else to unroll in full where `unrolls_in_full` says so.
+        def tag_range_loop(latch: LLVMValueRef, interleave_count: u32, unrolls_in_full: bool, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if interleave_count > 0:
+                tag_loop_interleave_count(latch, interleave_count, ctx)
+            elif unrolls_in_full:
+                tag_loop_unroll_full(latch, ctx)
+
+        # How many times a range from the constant `low` to the constant `high` runs, or -1 where either is no constant or lies past RangeUnroll::LARGEST_BOUND.
+        def constant_trips(low: LLVMValueRef, high: LLVMValueRef, inclusive: bool, descending: bool) -> i64:
+            return -1 if LLVMIsAConstantInt(low) == null or LLVMIsAConstantInt(high) == null
+            first: i64 = LLVMConstIntGetSExtValue(low)
+            last: i64 = LLVMConstIntGetSExtValue(high)
+            return -1 if not bounded(first) or not bounded(last)
+            span: i64 = (first - last if descending else last - first) + (1 if inclusive else 0)
+            span if span > 0 else 0
+
+        def bounded(bound: i64) -> bool:
+            bound >= 0 - RangeUnroll::LARGEST_BOUND and bound <= RangeUnroll::LARGEST_BOUND
+
+        # `!llvm.loop !{ <self>, !{ "llvm.loop.unroll.full" } }` on a loop's latch. A loop ID's first operand is the node itself, so it is built through a temporary.
+        def tag_loop_unroll_full(latch: LLVMValueRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            hint_ops: mutable darray[LLVMMetadataRef] = [LLVMMDStringInContext2(ctx, "llvm.loop.unroll.full", 21)]
+            hint_pointer: void& = (&hint_ops[0]).cast[void&] can Unsafe.PointerCast
+            hint_node: LLVMMetadataRef = LLVMMDNodeInContext2(ctx, hint_pointer, 1)
+            temporary: LLVMMetadataRef = LLVMTemporaryMDNode(ctx, null, 0)
+            loop_ops: mutable darray[LLVMMetadataRef] = [temporary, hint_node]
+            loop_pointer: void& = (&loop_ops[0]).cast[void&] can Unsafe.PointerCast
+            loop_id: LLVMMetadataRef = LLVMMDNodeInContext2(ctx, loop_pointer, 2)
+            LLVMMetadataReplaceAllUsesWith(temporary, loop_id)
+            LLVMSetMetadata(latch, LLVMGetMDKindIDInContext(ctx, "llvm.loop", 9), LLVMMetadataAsValue(ctx, loop_id))
+
+        # Whether a statement of `statements`, at any depth, indexes a fixed-size local array with an index that names `counter`.
+        def statements_index_array(statements: darray[Stmt]&, counter: sview, local_scope: mutable Scope&) -> bool can[Abort.Panic]:
+            any statement in statements where statement_indexes_array(statement, counter, local_scope)
+
+        def statement_indexes_array(statement: Stmt, counter: sview, local_scope: mutable Scope&) -> bool can[Abort.Panic]:
+            match statement:
+                Stmt.Expr(value, _):
+                    return expression_indexes_array(value, counter, local_scope)
+                Stmt.VarDecl(_, _, value, _):
+                    return expression_indexes_array(value, counter, local_scope)
+                Stmt.Assign(target, _, value, _):
+                    return expression_indexes_array(target, counter, local_scope) or expression_indexes_array(value, counter, local_scope)
+                Stmt.If(condition, then_body, else_body, _):
+                    return expression_indexes_array(condition, counter, local_scope) or statements_index_array(then_body, counter, local_scope) or statements_index_array(else_body, counter, local_scope)
+                Stmt.While(condition, loop_body, _):
+                    return expression_indexes_array(condition, counter, local_scope) or statements_index_array(loop_body, counter, local_scope)
+                Stmt.For(_, _, iterable, loop_body, _):
+                    return expression_indexes_array(iterable, counter, local_scope) or statements_index_array(loop_body, counter, local_scope)
+                Stmt.Block(_, _, _, block_body, _):
+                    return statements_index_array(block_body, counter, local_scope)
+                Stmt.Match(scrutinee, arms, _):
+                    return expression_indexes_array(scrutinee, counter, local_scope) or arms_index_array(arms, counter, local_scope)
+                Stmt.Return(returned, _):
+                    if returned is returned_value:
+                        return expression_indexes_array(returned_value, counter, local_scope)
+                    return false
+                _:
+                    return false
+
+        def arms_index_array(arms: darray[MatchArm]&, counter: sview, local_scope: mutable Scope&) -> bool can[Abort.Panic]:
+            any arm in arms where expression_indexes_array(arm.guard, counter, local_scope) or statements_index_array(arm.body, counter, local_scope)
+
+        def expressions_index_array(expressions: darray[Expr]&, counter: sview, local_scope: mutable Scope&) -> bool can[Abort.Panic]:
+            any expression in expressions where expression_indexes_array(expression, counter, local_scope)
+
+        def expression_indexes_array(node: Expr, counter: sview, local_scope: mutable Scope&) -> bool can[Abort.Panic]:
+            match node:
+                Expr.Index(indexed, index_value, _):
+                    return true if names_local_array(indexed, local_scope) and expression_names(index_value, counter)
+                    return expression_indexes_array(indexed, counter, local_scope) or expression_indexes_array(index_value, counter, local_scope)
+                Expr.Binary(left, _, right, _):
+                    return expression_indexes_array(left, counter, local_scope) or expression_indexes_array(right, counter, local_scope)
+                Expr.Unary(_, operand, _):
+                    return expression_indexes_array(operand, counter, local_scope)
+                Expr.Paren(inner, _):
+                    return expression_indexes_array(inner, counter, local_scope)
+                Expr.Field(owner, _, _):
+                    return expression_indexes_array(owner, counter, local_scope)
+                Expr.If(condition, when_true, when_false, _):
+                    return expression_indexes_array(condition, counter, local_scope) or expression_indexes_array(when_true, counter, local_scope) or expression_indexes_array(when_false, counter, local_scope)
+                Expr.Call(callee, arguments, _, _):
+                    return expression_indexes_array(callee, counter, local_scope) or expressions_index_array(arguments, counter, local_scope)
+                Expr.Array(elements, _):
+                    return expressions_index_array(elements, counter, local_scope)
+                Expr.Tuple(elements, _):
+                    return expressions_index_array(elements, counter, local_scope)
+                Expr.Construct(_, fields, _):
+                    return any field in fields where expression_indexes_array(field.value, counter, local_scope)
+                Expr.Match(scrutinee, arms, _):
+                    return expression_indexes_array(scrutinee, counter, local_scope) or arms_index_array(arms, counter, local_scope)
+                Expr.Block(block_statements, block_value, _, _):
+                    return statements_index_array(block_statements, counter, local_scope) or expression_indexes_array(block_value, counter, local_scope)
+                _:
+                    return false
+
+        # Whether `indexed` is the name of a local whose type is a fixed-size array.
+        def names_local_array(indexed: Expr, local_scope: mutable Scope&) -> bool can[Abort.Panic]:
+            if indexed is Expr.Ident(array_name, _):
+                return lookup_type(local_scope, array_name).kind == TypeKind.Array
+            false
+
+        # Whether `node` names `name` anywhere inside it.
+        def expression_names(node: Expr, name: sview) -> bool can[Abort.Panic]:
+            match node:
+                Expr.Ident(identifier_name, _):
+                    return identifier_name == name
+                Expr.Binary(left, _, right, _):
+                    return expression_names(left, name) or expression_names(right, name)
+                Expr.Unary(_, operand, _):
+                    return expression_names(operand, name)
+                Expr.Paren(inner, _):
+                    return expression_names(inner, name)
+                Expr.Field(owner, _, _):
+                    return expression_names(owner, name)
+                Expr.Index(indexed, index_value, _):
+                    return expression_names(indexed, name) or expression_names(index_value, name)
+                Expr.If(condition, when_true, when_false, _):
+                    return expression_names(condition, name) or expression_names(when_true, name) or expression_names(when_false, name)
+                Expr.Call(callee, arguments, _, _):
+                    return expression_names(callee, name) or any argument in arguments where expression_names(argument, name)
+                _:
+                    return false
