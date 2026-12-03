@@ -4,8 +4,9 @@
 # global becomes the block's own memory, both barriers are present, and only
 # the kernel is visible outside the code object. Kernels that keep fixed-size
 # local arrays compile too, and optimized, they keep the arrays in registers
-# rather than in scratch memory. Needs `ld.lld` and LLVM's `llvm-objdump` and
-# `llvm-readelf`; skips when either is missing.
+# rather than in scratch memory. Two kernels whose struct parameters share a
+# short name must each take their own module's struct. Needs `ld.lld` and
+# LLVM's `llvm-objdump` and `llvm-readelf`; skips when either is missing.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -67,4 +68,18 @@ for fixture in fixed_array_local fixed_array_returned; do
     grep -q '\.private_segment_fixed_size: *0$' "$WORK/$fixture.notes.txt" || fail "$fixture keeps its fixed-size array in scratch memory at -O2"
     echo "  $fixture: fixed-size arrays kept in registers"
 done
+
+# `First::Call` is 8 bytes and `Second::Call` 12: each kernel's description must give its
+# by-value parameter the size of the struct its own module declares.
+fixture="$ROOT/test/parity/fixtures/gpu/same_short_struct_names.elisa"
+for level in -O0 -O2; do
+    ELISA_LD_LLD="$LINKER" "$STAGE1" "$level" -mcpu=gfx1200 -emit hsaco -o "$WORK/same_names.hsaco" "$fixture" >"$WORK/same_names.log" 2>&1 || {
+        cat "$WORK/same_names.log" >&2
+        fail "the same-short-name kernels did not compile at $level"
+    }
+    "$READELF" --notes "$WORK/same_names.hsaco" >"$WORK/same_names.txt"
+    sizes="$(awk '/\.size:/ { size = $2 } /\.value_kind: *by_value/ { by_value = by_value " " size } /^ *\.name:/ { print $2 by_value; by_value = "" }' "$WORK/same_names.txt" | sort | tr '\n' ';')"
+    [[ "$sizes" == "first 8;second 12;" ]] || fail "$level gave the struct parameters the wrong sizes: $sizes"
+done
+echo "  structs of the same short name kept apart"
 echo "hsaco gpu library smoke OK"
