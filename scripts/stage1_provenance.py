@@ -14,7 +14,8 @@ import tempfile
 from stage1_artifact_fingerprint import (file_stat_identity, valid_sha256, sha256_file, fingerprint_artifact,
                                          digest_files, file_inventory, stat_inventory_digest, recorded_stage0_revision)
 from stage1_toolchain_fingerprint import (stage1_seed_link_recipe, normalize_linker_probe_argv,
-                                          effective_developer_dir, selected_external_linker, llvm_toolchain_fingerprint)
+                                          effective_developer_dir, selected_external_linker, llvm_toolchain_fingerprint,
+                                          toolchain_content_view)
 
 
 SCHEMA = "elisa-stage1-provenance-v5"
@@ -92,19 +93,6 @@ def bootstrap_compiler_kind(path):
         f"cannot determine bootstrap compiler stage for {path}; use a Stage1 provenance "
         "manifest or set ELISA_STAGE1_SEED_BOOTSTRAP_KIND explicitly"
     )
-
-
-def toolchain_content_view(value):
-    if isinstance(value, dict):
-        stat_fields = {"size", "mtime_ns", "ctime_ns", "device", "inode"}
-        return {
-            key: toolchain_content_view(item)
-            for key, item in value.items()
-            if key not in stat_fields and key != "linker_probe_cache_key"
-        }
-    if isinstance(value, list):
-        return [toolchain_content_view(item) for item in value]
-    return value
 
 
 def selected_seed_bootstrap():

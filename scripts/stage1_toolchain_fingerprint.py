@@ -13,6 +13,21 @@ import tempfile
 from stage1_artifact_fingerprint import fingerprint_artifact
 
 
+def toolchain_content_view(value):
+    """A fingerprint without its file-system stat fields and the linker probe's cache key,
+    which change when nothing a build reads does."""
+    if isinstance(value, dict):
+        stat_fields = {"size", "mtime_ns", "ctime_ns", "device", "inode"}
+        return {
+            key: toolchain_content_view(item)
+            for key, item in value.items()
+            if key not in stat_fields and key != "linker_probe_cache_key"
+        }
+    if isinstance(value, list):
+        return [toolchain_content_view(item) for item in value]
+    return value
+
+
 def stage1_seed_link_recipe():
     host_os = os.uname().sysname
     if host_os == "Linux":
