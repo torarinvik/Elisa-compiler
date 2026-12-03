@@ -62,6 +62,22 @@ gives a threadgroup at most 32 KB of such memory, and every `BlockShared`
 global of the program counts toward it in every kernel. `T` may be a
 scalar, a struct or a fixed array, `array[T, N]`.
 
+## Half precision
+
+An `f16` ([half precision](../language/half-precision.md)) is Metal's
+`half`, a buffer of them is a `device half *`, and `.f16()` is a conversion
+to `half`, which rounds to the nearest one, ties to even. A float literal
+takes the type of the float it meets, as everywhere in Elisa: beside an
+`f16`, assigned to one, passed for one or returned as one, it is written as
+the exact `half` it rounds to, such as `0.0999755859375h` for `0.1`.
+Anywhere else it is a `float`. In a program that uses `f16`, a float
+literal whose type the writer cannot tell from the declarations it reads is
+refused, since it might be either:
+
+```elisa
+limit = 0.5    # refused beside f16 values: give it a type, `limit: f16 = 0.5`
+```
+
 ## Loading a kernel
 
 Compile the source with `newLibraryWithSource:options:error:`, find the
