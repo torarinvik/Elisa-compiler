@@ -2,7 +2,13 @@
 # `-emit ptx` must write NVIDIA PTX in which an exported `@callconv(ptx_kernel)`
 # function is a kernel entry point, a fixed-signature intrinsic keeps its name, a
 # struct parameter is passed by value, and standard library atomics become
-# device-scoped atomic instructions. Code that needs the runtime must be refused.
+# device-scoped atomic instructions. Constants are reached through a path three
+# modules deep and through a path written from inside the enclosing module. Two
+# kernels whose struct parameters share a short name each take their own
+# module's struct, and block-shared scratch takes its length from a named
+# constant. A short loop that indexes fixed-size local arrays with its counter is unrolled, so
+# the arrays stay in registers and the kernel keeps no local memory. Code that
+# needs the runtime must be refused.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -28,6 +34,62 @@ for level in -O0 -O2; do
     grep -Eq 'atom\.acq_rel\.gpu\.(global\.)?add' "$kernel" || fail "$level did not emit a device-scoped atomic add"
     echo "  $level: PTX kernel entry emitted"
 done
+
+# Each fixture stores one constant at a slot another constant names, so the store the
+# optimized kernel keeps shows that both resolved. Each entry lists the fixture, then
+# the store's byte offset and the stored float's bits.
+for entry in "const_three_modules_deep:8 1048576000" "const_path_from_enclosing_module:12 1061158912"; do
+    fixture="${entry%%:*}"
+    expected="${entry#*:}"
+    for level in -O0 -O2; do
+        kernel="$WORK/$fixture$level.ptx"
+        "$STAGE1" "$level" -mcpu=sm_80 -emit ptx -o "$kernel" "$ROOT/test/parity/fixtures/gpu/$fixture.elisa" >"$WORK/$fixture.log" 2>&1 || {
+            cat "$WORK/$fixture.log" >&2
+            fail "$fixture did not compile at $level"
+        }
+        grep -q '^\.visible \.entry fill_values(' "$kernel" || fail "$fixture did not emit its kernel entry at $level"
+    done
+    grep -q "st\.global\.b32[[:space:]]*\[%rd[0-9]*+${expected% *}\], ${expected#* };" "$WORK/$fixture-O2.ptx" || fail "$fixture did not store its constant at its slot"
+    echo "  $fixture: constants reached"
+done
+
+# `First::Call` is 8 bytes and `Second::Call` 12, so each kernel's parameter takes the size
+# of the struct its own module declares, and `second` reads the third field 8 bytes in.
+fixture=same_short_struct_names
+for level in -O0 -O2; do
+    kernel="$WORK/$fixture$level.ptx"
+    "$STAGE1" "$level" -mcpu=sm_75 -emit ptx -o "$kernel" "$ROOT/test/parity/fixtures/gpu/$fixture.elisa" >"$WORK/$fixture.log" 2>&1 || {
+        cat "$WORK/$fixture.log" >&2
+        fail "$fixture did not compile at $level"
+    }
+    grep -q '\.param \.align 4 \.b8 first_param_1\[8\]' "$kernel" || fail "first did not take First::Call at $level"
+    grep -q '\.param \.align 4 \.b8 second_param_1\[12\]' "$kernel" || fail "second did not take Second::Call at $level"
+done
+grep -q 'ld\.param\.b32[[:space:]]*%r[0-9]*, \[second_param_1+8\];' "$WORK/$fixture-O2.ptx" || fail "second did not read its third field"
+echo "  structs of the same short name kept apart"
+
+# `BlockShared[array[f32, VALUES]]` with VALUES 64 is 256 bytes of the block's memory.
+fixture=block_shared_named_length
+for level in -O0 -O2; do
+    kernel="$WORK/$fixture$level.ptx"
+    "$STAGE1" "$level" -mcpu=sm_75 -emit ptx -o "$kernel" "$ROOT/test/parity/fixtures/gpu/$fixture.elisa" >"$WORK/$fixture.log" 2>&1 || {
+        cat "$WORK/$fixture.log" >&2
+        fail "$fixture did not compile at $level"
+    }
+    grep -Eq '\.shared \.align [0-9]+ \.b8 BlockScratch_\$_scratch\[256\];' "$kernel" || fail "$fixture did not give its scratch the length VALUES names at $level"
+done
+echo "  a named constant gives block-shared scratch its length"
+
+# The loop's counter indexes two arrays bound from calls that return them, past a call and
+# a guarded store, which LLVM's own threshold leaves rolled; the arrays then sit in local memory.
+loop_kernel="$WORK/array_indexing_loop.ptx"
+"$STAGE1" -O2 -foverflow=wrap -mcpu=sm_75 -emit ptx -o "$loop_kernel" "$ROOT/test/parity/fixtures/gpu/array_indexing_loop.elisa" >"$WORK/array_loop.log" 2>&1 || {
+    cat "$WORK/array_loop.log" >&2
+    fail "the array-indexing loop did not compile"
+}
+grep -q '^\.visible \.entry reverse_scan(' "$loop_kernel" || fail "the array-indexing loop's kernel entry is missing"
+! grep -q '\.local' "$loop_kernel" || fail "an array-indexing loop left its arrays in a local depot"
+echo "  array-indexing loops unrolled, their arrays in registers"
 
 # A kernel that needs the runtime is refused at compile time, naming what it called.
 printf '@callconv(ptx_kernel)\ndef scaled_entry(values: mutable f32&, count: u32) -> void:\n    region scratch:\n        doubled: darray[f32] = [values[index] * 2.0 for index in 0..<count]\n        values[0] <- doubled[0]\n\nexport fn scaled(values: mutable f32&, count: u32) -> void = scaled_entry\n' >"$WORK/runtime.elisa"

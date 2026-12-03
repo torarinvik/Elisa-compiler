@@ -1,0 +1,62 @@
+# Stage1 backend — a counted range loop unrolled in full where that keeps a fixed-size
+# local array in registers. Part of `module Backend` (see codegen.elisa).
+#
+# The rule is range_indexing.elisa's: a range loop whose bounds are constants and which
+# runs at most RangeUnroll::MOST_TRIPS times is marked `llvm.loop.unroll.full` when its
+# counter indexes a fixed-size array declared before the loop, whether that array was
+# written as a literal or bound from a call that returns one. LLVM unrolls the loop once
+# inlining has put the calls of its body in place, and leaves a loop rolled whose unrolled
+# body would grow past its own limit. An interleave count the source asks for wins over the
+# automatic mark.
+
+include "./range_indexing.elisa"
+
+extend Backend:
+    private:
+        """
+        Whether the range loop that counts `counter` from the constant `low` to the
+        constant `high` runs at most RangeUnroll::MOST_TRIPS times and, somewhere in
+        `body`, indexes a fixed-size local array with an index that names `counter`.
+        `inclusive` says the range includes `high`, and `descending` that it counts down.
+        """
+        def range_loop_unrolls_in_full(counter: sview, low: LLVMValueRef, high: LLVMValueRef, inclusive: bool, descending: bool, body: darray[Stmt]&, local_scope: mutable Scope&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if counter == "" or counter == "_"
+            trips: i64 = constant_trips(low, high, inclusive, descending)
+            trips > 0 and trips <= RangeUnroll::MOST_TRIPS and statements_index_array(body, counter, local_scope)
+
+        # Marks a range loop's latch: with the interleave count its source asks for, else to unroll in full where `unrolls_in_full` says so.
+        def tag_range_loop(latch: LLVMValueRef, interleave_count: u32, unrolls_in_full: bool, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if interleave_count > 0:
+                tag_loop_interleave_count(latch, interleave_count, ctx)
+            elif unrolls_in_full:
+                tag_loop_unroll_full(latch, ctx)
+
+        # How many times a range from the constant `low` to the constant `high` runs, or -1 where either is no constant or lies past RangeUnroll::LARGEST_BOUND.
+        def constant_trips(low: LLVMValueRef, high: LLVMValueRef, inclusive: bool, descending: bool) -> i64:
+            return -1 if LLVMIsAConstantInt(low) == null or LLVMIsAConstantInt(high) == null
+            first: i64 = LLVMConstIntGetSExtValue(low)
+            last: i64 = LLVMConstIntGetSExtValue(high)
+            return -1 if not bounded(first) or not bounded(last)
+            span: i64 = (first - last if descending else last - first) + (1 if inclusive else 0)
+            span if span > 0 else 0
+
+        def bounded(bound: i64) -> bool:
+            bound >= 0 - RangeUnroll::LARGEST_BOUND and bound <= RangeUnroll::LARGEST_BOUND
+
+        # `!llvm.loop !{ <self>, !{ "llvm.loop.unroll.full" } }` on a loop's latch. A loop ID's first operand is the node itself, so it is built through a temporary.
+        def tag_loop_unroll_full(latch: LLVMValueRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            hint_ops: mutable darray[LLVMMetadataRef] = [LLVMMDStringInContext2(ctx, "llvm.loop.unroll.full", 21)]
+            hint_pointer: void& = (&hint_ops[0]).cast[void&] can Unsafe.PointerCast
+            hint_node: LLVMMetadataRef = LLVMMDNodeInContext2(ctx, hint_pointer, 1)
+            temporary: LLVMMetadataRef = LLVMTemporaryMDNode(ctx, null, 0)
+            loop_ops: mutable darray[LLVMMetadataRef] = [temporary, hint_node]
+            loop_pointer: void& = (&loop_ops[0]).cast[void&] can Unsafe.PointerCast
+            loop_id: LLVMMetadataRef = LLVMMDNodeInContext2(ctx, loop_pointer, 2)
+            LLVMMetadataReplaceAllUsesWith(temporary, loop_id)
+            LLVMSetMetadata(latch, LLVMGetMDKindIDInContext(ctx, "llvm.loop", 9), LLVMMetadataAsValue(ctx, loop_id))
+
+        # Whether a statement of `statements`, at any depth, indexes a fixed-size local array with an index that names `counter`.
+        def statements_index_array(statements: darray[Stmt]&, counter: sview, local_scope: mutable Scope&) -> bool can[Abort.Panic, Memory.Allocate]:
+            names: mutable darray[sview] = []
+            RangeIndexing::indexed_names(statements, counter, names)
+            any name in names where lookup_type(local_scope, name).kind == TypeKind.Array

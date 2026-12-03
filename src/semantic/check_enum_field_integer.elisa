@@ -1,0 +1,99 @@
+"""
+An integer given to a struct literal's enum field (stage0 parity):
+
+    Layout::Plan{boundary: count}   # struct literal field "boundary" expects Layout.Boundary, got u32
+    Plan{boundary: 1}               # struct literal field "boundary" expects Layout.Boundary, got int
+
+A const enum is stored as its backing integer, so nothing after this check can
+tell the field's enum from a plain integer, and the backend could only decline
+the function. The struct is the one the literal's path names: from the module
+the literal is written in, then from the top. A bare name means the enclosing
+module's struct first, as the field-label checks read it. The field's enum is
+looked up where the struct declares it, then at the top level; a name either
+place declares more than once, or as something else too, is left unjudged.
+"""
+extend Semantic:
+    private:
+        # Whether `path` spells `module_name` written from inside `current_module`: as a
+        # path relative to it when `relative`, otherwise as the whole module path.
+        def literal_module_path_names(path: Ast::Expr, module_name: sview, current_module: sview, relative: bool) -> bool can[Abort.Panic]:
+            return module_path_spells(path, module_name) if not relative
+            prefix_length: usize = current_module.len + 2
+            return false if current_module == "" or module_name.len <= prefix_length
+            return false if module_name[0:current_module.len] != current_module or module_name[current_module.len] != 58 or module_name[current_module.len + 1] != 58
+            module_path_spells(path, module_name[prefix_length:module_name.len])
+
+        # The row of `field_name` in a struct `struct_name` whose module `path` names, read
+        # relative to the current module when `relative` and as a whole path otherwise; -1 for none.
+        def scoped_struct_field_row(table: SymbolTable&, path: Ast::Expr, struct_name: sview, field_name: sview, relative: bool) -> i64 can[Abort.Panic]:
+            row: mutable u32 = struct_field_owner_head(table, struct_name)
+            while row != SYMBOL_INDEX_ROW_NONE |row, table, path, struct_name, field_name, relative|:
+                index: usize = row.usize()
+                if table.struct_field_owner[index] == struct_name and table.struct_field_name[index] == field_name:
+                    return index.i64() if literal_module_path_names(path, struct_field_module_at(table, index), table.current_module, relative)
+                row <- table.struct_field_owner_next[index]
+            -1
+
+        # The row of `field_name` in the struct a literal of type `type_expression` builds, or -1.
+        def literal_struct_field_row(table: SymbolTable&, type_expression: Ast::Expr, field_name: sview) -> i64 can[Abort.Panic]:
+            match type_expression:
+                Expr.Ident(struct_name, _):
+                    return struct_field_row_in(table, struct_owner_module_for(table, table.current_module, struct_name), struct_name, field_name)
+                Expr.Scope(path, struct_name, _):
+                    relative_row: i64 = scoped_struct_field_row(table, path, struct_name, field_name, true)
+                    return relative_row if relative_row >= 0
+                    return scoped_struct_field_row(table, path, struct_name, field_name, false)
+                _:
+                    return -1
+
+        # How many declarations named `name` module `owner` holds: only its enums when `enums_only`.
+        def declarations_named_in(table: SymbolTable&, owner: sview, name: sview, enums_only: bool) -> u32 can[Abort.Panic]:
+            count: mutable u32 = 0
+            row: mutable u32 = symbol_chain_head(table, name)
+            while row != SYMBOL_INDEX_ROW_NONE |count, row, table, owner, name, enums_only|:
+                declaration: Symbol& = &table.symbols[row.usize()]
+                count <- count + 1 if declaration.name == name and declaration.module_owner == owner and (declaration.kind == SymbolKind.Enum or not enums_only)
+                row <- table.symbol_name_next[row.usize()]
+            count
+
+        # stage0's spelling of the enum a field of type `type_name`, declared in `struct_module`,
+        # holds: `Layout.Boundary`, or the bare name at the top level. "" when it is no one enum.
+        def enum_field_spelling(type_name: sview, struct_module: sview, table: lmut SymbolTable) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                return "" if type_name == ""
+                declared_in_module: bool = struct_module != "" and declarations_named_in(table, struct_module, type_name, false) > 0
+                owner: sview = struct_module if declared_in_module else ""
+                return "" if declarations_named_in(table, owner, type_name, false) != 1 or declarations_named_in(table, owner, type_name, true) != 1
+                spelled: mutable darray[u8] = []
+                append_dotted_module_name(owner, &spelled)
+                spelled.push(46) if owner != ""
+                for byte in type_name |spelled|:
+                    spelled.push(byte)
+                return intern_joined_text(spelled, table)
+
+        # The type of a struct literal's field value: what inference gives, or for a postfix
+        # conversion to an integer such as `count.u64()`, which inference leaves unknown, that integer.
+        def field_value_type(value: Ast::Expr, var_types: darray[sview]&, type_names: darray[sview @source]&, table: SymbolTable&) -> InferType can[Memory.Allocate, Abort.Panic]:
+            inferred: InferType = infer_expression_type(value, var_types, type_names, table)
+            return inferred if inferred.kind != SemTypeKind.Unknown
+            match value:
+                Expr.Call(Expr.Field(_, conversion_name, _), arguments, _, _):
+                    return InferType{kind: SemTypeKind.Int, name: conversion_name} if arguments.count == 0 and is_integer_type_name(conversion_name)
+                _:
+                    pass
+            inferred
+
+        # Report `field` of a struct literal of type `type_expression` when it gives an integer to an enum field.
+        def check_enum_field_integer(type_expression: Ast::Expr, field: Ast::FieldInit, table: lmut SymbolTable, var_types: mutable darray[sview]&, type_names: mutable darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if field.name == ""
+                value_type: InferType = field_value_type(field.value, var_types, type_names, table)
+                return if value_type.kind != SemTypeKind.Int
+                row: i64 = literal_struct_field_row(table, type_expression, field.name)
+                return if row < 0
+                field_type: sview = table.struct_field_type[row.usize()]
+                struct_module: sview = struct_field_module_at(table, row.usize())
+                rebind expected: sview @source, table = enum_field_spelling(field_type, struct_module, table)
+                return if expected == ""
+                position: Ast::Pos = Ast::expr_pos(field.value)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ConstructFieldTypeMismatch, name: field.name, pos: position, line: position.line, expected: expected, actual: stage0_expr_spelling(field.value, value_type)})

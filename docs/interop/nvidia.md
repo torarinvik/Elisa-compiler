@@ -132,6 +132,9 @@ The memory starts with no defined contents and lasts until the block ends.
 Its size counts toward the block's shared-memory limit. On any other target a
 `BlockShared` global is an ordinary global.
 
+The array's length can be a constant rather than a literal, such as
+`array[f32, VALUES]` with `const VALUES: u32 = 256` declared beside it.
+
 ## Half precision
 
 A kernel may read and write buffers of `f16`, a 16-bit float
@@ -148,12 +151,33 @@ def narrow(source: f32&, destination: mutable f16&, index: u32, scale: f32) -> v
     destination[index] <- (source[index] * scale).f16()
 ```
 
+## Arrays a thread holds
+
+A fixed-size array, such as a local `f32[8]`, stays in the thread's
+registers only where every index into it is a constant. An index the program
+computes puts the array in the thread's local memory, which is much slower.
+So a counted loop is unrolled in full when its bounds are constants, it runs
+at most 32 times, and its counter indexes such an array:
+
+```elisa
+rates: f32[LOADS] = loaded(tape, line)
+sum: f32 = for ahead in 0..<LOADS |total: f32 = 0.0| -> total:
+    total <- total + rates[ahead]
+```
+
+Unrolled, `rates[ahead]` becomes `rates[0]`, `rates[1]` and so on. A loop
+that runs more often, whose bounds are known only when it runs, or that
+indexes only memory outside the thread stays a loop.
+
 ## Loading a kernel
 
 Pass the PTX text to `cuModuleLoadData`, find the kernel with
 `cuModuleGetFunction`, and start it with `cuLaunchKernel`. Scalars and
-pointers are passed as in C. A struct parameter is passed by value: the host
-passes a C struct with the same fields in the same order.
+pointers are passed as in C. A `view[T]` parameter is two parameters, a
+pointer to its first element and the number of elements as a 64-bit
+unsigned integer, as for an [exported C function](c.md). A struct parameter
+is passed by value: the host passes a C struct with the same fields in the
+same order.
 
 ## Sharing memory between threads
 

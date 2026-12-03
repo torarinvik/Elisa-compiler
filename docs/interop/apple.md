@@ -32,7 +32,9 @@ export fn scale_add(values: mutable f32&, addend: f32&, scale: f32, count: u32) 
 
 Only the exported entry point becomes a kernel, and only the functions,
 structs, enums and constants a kernel reaches are written. A function inside
-a module is written as `Module__name`.
+a module is written as `Module__name`. A module declared inside another is
+reached as `Outer::Inner::name`, from the top of the file or from inside
+`Outer` as `Inner::name`, and written as `Outer__Inner__name`.
 
 ## Enums and `match`
 
@@ -103,6 +105,24 @@ gives a threadgroup at most 32 KB of such memory, and every `BlockShared`
 global of the program counts toward it in every kernel. `T` may be a
 scalar, a struct or a fixed array, `array[T, N]`.
 
+## Fixed-size arrays
+
+A fixed-size array, written `f32[8]` or `array[f32, 8]`, is Metal's
+`array<float, 8>`. It lives in the thread's own memory and is copied when
+it is passed or returned, so it can be a local, a parameter or a function's
+result. Its length is a whole number the writer works out from integer
+literals and constants, with `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `&`, `|`
+and `^` between them, as in `f32[LOADS]` or `f32[LOADS * 2]`, and is
+written as that number. An array literal such as `[0.0, 0.0]` is written as a
+brace initialiser, `{0.0f, 0.0f}`, and each element takes the array's
+element type.
+
+A counted loop with constant bounds that runs at most 32 times and indexes
+such an array with its counter is written after `#pragma unroll`, so Metal's
+compiler unrolls it in full. Every index into the array is then a constant,
+which lets the array stay in the thread's registers, as on [NVIDIA
+GPUs](nvidia.md#arrays-a-thread-holds).
+
 ## Half precision
 
 An `f16` ([half precision](../language/half-precision.md)) is Metal's
@@ -118,6 +138,11 @@ refused, since it might be either:
 ```elisa
 limit = 0.5    # refused beside f16 values: give it a type, `limit: f16 = 0.5`
 ```
+
+A name declared more than once in a function, such as an accumulator
+`|scale: f32 = 1.0|` in two loops, has the type its declarations agree on.
+Where they give it different types, or one has none, give the literal's
+other operand a name of its own.
 
 ## Loading a kernel
 
@@ -154,4 +179,7 @@ the example does.
   panics and console output have no GPU implementation. Overflow and bounds
   are not checked in Metal source.
 - An extern or intrinsic outside the GPU module is refused by name.
+- Each refusal names the file and line of the construct, as
+  ``kernels.elisa:12: error: -emit msl cannot express the type `f64` ``, the
+  included file's own name and line where the construct is written there.
 - A refused program leaves the output file empty.

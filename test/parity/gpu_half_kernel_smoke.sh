@@ -4,7 +4,8 @@
 # Metal source an f16 is a `half`, `.f16()` is a conversion to `half`, and a
 # float literal beside an f16 is written as the exact `half` it rounds to; a
 # literal whose type the writer cannot tell is refused in a program with f16
-# values. In PTX the narrowing is `cvt.rn.f16.f32` and the store is 16 bits
+# values, while one it can tell through another module's declarations is
+# written. In PTX the narrowing is `cvt.rn.f16.f32` and the store is 16 bits
 # wide. In an AMD code object the narrowing is `v_cvt_f16_f32`, or the mixed
 # multiply that rounds the product to an f16 in the same instruction. Where the
 # machine has a Metal GPU and a Swift compiler, the kernels must run and every
@@ -42,6 +43,51 @@ fi
 grep -q "error: -emit msl cannot express a float literal whose type it cannot tell in a program with f16 values" "$WORK/untyped.log" || { cat "$WORK/untyped.log" >&2; fail "the refusal did not name the literal"; }
 [[ ! -s "$WORK/untyped.metal" ]] || fail "a refused kernel still wrote Metal source"
 echo "  float literal of unknown type refused"
+
+# The writer tells a literal's type through a field whose struct another module
+# declares, through an accumulator two loops declare with one type, and through a
+# constant of a module declared inside another.
+cat >"$WORK/reached.elisa" <<'ELISA'
+include "std:gpu.elisa"
+
+module Layout:
+    public:
+        struct Band:
+            width: f32
+
+        struct Plan:
+            count: u32
+            band: Band
+
+module Scaling:
+    public:
+        def power_for(largest: f32) -> f32:
+            raised: f32 = for doubling in 0..<8 |scale: f32 = 1.0| -> scale:
+                scale <- 2.0 * scale if largest * scale < Limits::LOW else scale
+            for halving in 0..<8 |scale: f32 = raised| -> scale:
+                scale <- 0.5 * scale if largest * scale >= Limits::HIGH else scale
+
+    private:
+        const module Limits:
+            LOW: f32 = 16384.0
+            HIGH: f32 = 32768.0
+
+@callconv(gpu_kernel)
+def scaled_entry(source: f32&, destination: mutable f16&, plan: Layout::Plan) -> void:
+    index: u32 = Gpu::thread_in_grid()
+    if index < plan.count and plan.band.width > 0.0:
+        destination[index] <- (source[index] * Scaling::power_for(source[index])).f16()
+
+export fn scaled(source: f32&, destination: mutable f16&, plan: Layout::Plan) -> void = scaled_entry
+ELISA
+"$STAGE1" -Wnever-leak=strict -emit msl -o "$WORK/reached.metal" "$WORK/reached.elisa" >"$WORK/reached.log" 2>&1 || {
+    cat "$WORK/reached.log" >&2
+    fail "a literal whose type the declarations tell was refused"
+}
+grep -qF '(plan.band.width > 0.0f)' "$WORK/reached.metal" || fail "the literal beside a field of another module's struct is not a float"
+grep -qF '(2.0f * scale)' "$WORK/reached.metal" || fail "the literal beside an accumulator two loops declare is not a float"
+grep -qF 'constant float Scaling__Limits__LOW = 16384.0f;' "$WORK/reached.metal" || fail "the constant of a module inside another is not written under both modules' names"
+echo "  literal types told through other modules' fields, repeated accumulators and nested modules"
 
 if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/half_check" "$ROOT/test/parity/msl_half_check.swift" >"$WORK/swift.log" 2>&1; then
     status=0

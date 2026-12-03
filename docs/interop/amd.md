@@ -117,6 +117,9 @@ global mutable partial_sums: BlockShared[array[f32, 256]]
 The memory starts with no defined contents and lasts until the block ends.
 Its size counts toward the block's limit.
 
+The array's length can be a constant rather than a literal, such as
+`array[f32, VALUES]` with `const VALUES: u32 = 256` declared beside it.
+
 ## Half precision
 
 A kernel may read and write buffers of `f16`, a 16-bit float
@@ -127,13 +130,23 @@ instruction that rounds to the nearest `f16`, ties to even:
 store of an `f16` writes 16 bits. A struct parameter with `f16` fields is
 laid out as a C struct with `_Float16` fields.
 
+## Arrays a thread holds
+
+As on [NVIDIA GPUs](nvidia.md#arrays-a-thread-holds), a counted loop with
+constant bounds that runs at most 32 times and indexes a fixed-size array
+with its counter is unrolled in full. Every index into the array is then a
+constant, so the array stays in the thread's registers instead of its much
+slower scratch memory.
+
 ## Loading a kernel
 
 Load the code object with `hipModuleLoad` or `hipModuleLoadData`, find the
 kernel with `hipModuleGetFunction`, and start it with
-`hipModuleLaunchKernel`. Scalars and pointers are passed as in C. A struct
-parameter is passed by value: the host passes a C struct with the same
-fields in the same order.
+`hipModuleLaunchKernel`. Scalars and pointers are passed as in C. A `view[T]`
+parameter is two parameters, a pointer to its first element and the number
+of elements as a 64-bit unsigned integer, as for an [exported C
+function](c.md). A struct parameter is passed by value: the host passes a C
+struct with the same fields in the same order.
 
 ## Sharing memory between threads
 

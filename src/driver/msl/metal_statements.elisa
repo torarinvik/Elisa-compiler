@@ -1,8 +1,11 @@
 """
 Statements in Metal's spelling. A function that returns a value returns
 its last expression, through the branches of a last `if`. A loop over a
-range counts in the type its bounds share, and reads its upper bound once.
-An assignment to `_` evaluates its value and drops it. A condition is
+range counts in the type its bounds share, and reads its upper bound once;
+a short one whose counter indexes an array the thread holds is unrolled in
+full, by the rule every target follows (backend/range_indexing.elisa).
+An assignment to `_` evaluates its value and drops it, and `pass` is
+written as nothing. A condition is
 written in one pair of parentheses, so Metal's compiler has nothing to
 warn about. A value meets the type of what it is declared as, assigned to
 or returned as.
@@ -16,7 +19,11 @@ extend MetalWriter:
 
     private:
         def statement(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, node: Ast::Stmt, is_returned: bool) -> void can[Abort.Panic, Memory.Allocate]:
+            _ = moved_to(writer, Ast::stmt_pos(node).line)
             match node:
+                # `pass` does nothing, so it is written as nothing.
+                Stmt.Expr(Expr.Invalid, pass_pos):
+                    pass
                 Stmt.Expr(value, value_pos):
                     if is_returned:
                         text.extend("return ")
@@ -38,7 +45,7 @@ extend MetalWriter:
                     statements(text, writer, module_name, loop_body, false)
                     text.extend("}\n")
                 Stmt.For(bind, variables, iterable, range_body, range_pos):
-                    counted(text, writer, module_name, variables[0] if variables.count > 0 else bind, iterable)
+                    counted(text, writer, module_name, variables[0] if variables.count > 0 else bind, iterable, range_body)
                     statements(text, writer, module_name, range_body, false)
                     text.extend("}\n")
                 Stmt.Return(returned, return_pos):
@@ -89,7 +96,10 @@ extend MetalWriter:
                 return
             expression(text, writer, module_name, target)
             text.extend(" = ")
-            typed(text, writer, module_name, assigned, scalar_of(writer, module_name, target))
+            if is_zeroed(assigned):
+                zeroed_value(text, scalar_of(writer, module_name, target))
+            else:
+                typed(text, writer, module_name, assigned, assigned_scalar(writer, module_name, target))
             text.extend(";\n")
 
         def is_discard(target: Ast::Expr) -> bool:
@@ -106,13 +116,17 @@ extend MetalWriter:
                     pass
                 _:
                     text.extend(" = ")
-                    typed(text, writer, module_name, value, scalar_name(type_expression))
+                    if is_zeroed(value):
+                        zeroed_value(text, scalar_name(type_expression))
+                    else:
+                        typed(text, writer, module_name, value, literal_scalar(type_expression))
             text.extend(";\n")
 
-        # Opens a loop that counts `name` over the range `iterable`.
-        def counted(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, name: sview, iterable: Ast::Expr) -> void can[Abort.Panic, Memory.Allocate]:
+        # Opens a loop that counts `name` over the range `iterable`, asking Metal's compiler to unroll it in full where `body` follows the rule for that.
+        def counted(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, name: sview, iterable: Ast::Expr, body: darray[Ast::Stmt]&) -> void can[Abort.Panic, Memory.Allocate]:
             if iterable is Expr.Binary(low, range_operator, high, range_pos):
                 if range_operator == Lexer::TokenKind.RangeLt or range_operator == Lexer::TokenKind.Range:
+                    text.extend("#pragma unroll\n") if unrolls_in_full(writer, module_name, name, low, high, range_operator == Lexer::TokenKind.Range, body)
                     text.extend("for (decltype((")
                     expression(text, writer, module_name, low)
                     text.extend(") + (")
@@ -136,3 +150,27 @@ extend MetalWriter:
                     return
             problem(writer, "a loop over anything but a range", name)
             text.extend("{\n")
+
+        """
+        Whether the loop that counts `counter` from `low` up to `high` follows
+        RangeUnroll's rule: both bounds are constants, it runs at most
+        RangeUnroll::MOST_TRIPS times, and `body` indexes an array the thread
+        holds with an index that names `counter`. A bound is read as a fixed
+        array's length is (MetalProgram::fixed_length), such as `LOADS * 2`.
+        `inclusive` says the range includes `high`.
+        """
+        def unrolls_in_full(writer: Writer&, module_name: sview, counter: sview, low: Ast::Expr, high: Ast::Expr, inclusive: bool, body: darray[Ast::Stmt]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if counter == "" or counter == "_"
+            first: i64 = MetalProgram::fixed_length(writer.index, module_name, low)
+            last: i64 = MetalProgram::fixed_length(writer.index, module_name, high)
+            return false if first < 0 or last < 0 or last > RangeUnroll::LARGEST_BOUND
+            trips: i64 = last - first + (1 if inclusive else 0)
+            return false if trips <= 0 or trips > RangeUnroll::MOST_TRIPS
+            names: mutable darray[sview] = []
+            RangeIndexing::indexed_names(body, counter, names)
+            any name in names where holds_array(writer, module_name, name)
+
+        # Whether `name` is a parameter or local of the function being written whose type is a fixed array, which the thread holds itself rather than in device memory.
+        def holds_array(writer: Writer&, module_name: sview, name: sview) -> bool can[Abort.Panic]:
+            return false if declarations_named(writer, name, "") == 0
+            not (array_element(type_of_name(writer, module_name, name, 0).type_expression) is Expr.Absent)

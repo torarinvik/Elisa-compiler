@@ -29,26 +29,21 @@ src = work / 'same_branch.elisa'; src.write_text(same_branch)
 results = [compile(c, src) for c in (stage0, stage1)]
 assert all(r.returncode != 0 for r in results) and results[0].stderr == results[1].stderr, [(r.returncode, r.stderr) for r in results]
 print('static_if_module_same_branch: stage0/stage1 byte-identical rejection PASS', flush=True)
-# The RUNTIME fixture: three nested-const spellings, compiled and run by both compilers.
+# The RUNTIME fixtures: items read through nested module paths, compiled and run by
+# both compilers. `nested_module_const_deep` reads chains of three and four modules and
+# chains written from inside a module; `module_path_innermost_first` checks that every
+# kind of item resolves from the innermost module first.
 import os
 root = Path(os.environ['ROOT'])
 subprocess.run(['clang', '-c', str(root/'test/parity/profile_hooks.c'), '-o', str(work/'hooks.o')], check=True)
-codes = []
-for stage, compiler in enumerate((stage0, stage1)):
-    obj, exe = work / f'nested{stage}.o', work / f'nested{stage}'
-    r = subprocess.run([compiler, '-emit', 'obj', '-O0', '-o', str(obj), str(root/'test/differential/cases/nested_module_const.elisa')], capture_output=True, timeout=60)
-    assert r.returncode == 0, (compiler, r.stderr)
-    subprocess.run(['clang', *os.environ['ELISA_LD_DEAD_STRIP'].split(), *os.environ['ELISA_LINK_EXE_FLAGS'].split(), '-o', str(exe), str(obj), str(work/'hooks.o'), str(root/'build/runtime/elisacore_runtime.o')], check=True)
-    codes.append(subprocess.run([str(exe)], timeout=90).returncode)
-assert codes == [0, 0], codes
-print('nested_module_const: stage0/stage1 runtime PASS', flush=True)
-codes = []
-for stage, compiler in enumerate((stage0, stage1)):
-    obj, exe = work / f'kinds{stage}.o', work / f'kinds{stage}'
-    r = subprocess.run([compiler, '-emit', 'obj', '-O0', '-o', str(obj), str(root/'test/differential/cases/nested_module_const_kinds.elisa')], capture_output=True, timeout=60)
-    assert r.returncode == 0, (compiler, r.stderr)
-    subprocess.run(['clang', *os.environ['ELISA_LD_DEAD_STRIP'].split(), *os.environ['ELISA_LINK_EXE_FLAGS'].split(), '-o', str(exe), str(obj), str(work/'hooks.o'), str(root/'build/runtime/elisacore_runtime.o')], check=True)
-    codes.append(subprocess.run([str(exe)], timeout=90).returncode)
-assert codes == [0, 0], codes
-print('nested_module_const_kinds: stage0/stage1 runtime PASS', flush=True)
+for case in ('nested_module_const', 'nested_module_const_kinds', 'nested_module_const_deep', 'module_path_innermost_first'):
+    codes = []
+    for stage, compiler in enumerate((stage0, stage1)):
+        obj, exe = work / f'{case}{stage}.o', work / f'{case}{stage}'
+        r = subprocess.run([compiler, '-emit', 'obj', '-O0', '-o', str(obj), str(root/'test/differential/cases'/f'{case}.elisa')], capture_output=True, timeout=60)
+        assert r.returncode == 0, (compiler, r.stderr)
+        subprocess.run(['clang', *os.environ['ELISA_LD_DEAD_STRIP'].split(), *os.environ['ELISA_LINK_EXE_FLAGS'].split(), '-o', str(exe), str(obj), str(work/'hooks.o'), str(root/'build/runtime/elisacore_runtime.o')], check=True)
+        codes.append(subprocess.run([str(exe)], timeout=90).returncode)
+    assert codes == [0, 0], (case, codes)
+    print(f'{case}: stage0/stage1 runtime PASS', flush=True)
 PY
