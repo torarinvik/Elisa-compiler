@@ -29,13 +29,14 @@ src = work / 'same_branch.elisa'; src.write_text(same_branch)
 results = [compile(c, src) for c in (stage0, stage1)]
 assert all(r.returncode != 0 for r in results) and results[0].stderr == results[1].stderr, [(r.returncode, r.stderr) for r in results]
 print('static_if_module_same_branch: stage0/stage1 byte-identical rejection PASS', flush=True)
-# The RUNTIME fixtures: consts read through nested module paths, compiled and run by
+# The RUNTIME fixtures: items read through nested module paths, compiled and run by
 # both compilers. `nested_module_const_deep` reads chains of three and four modules and
-# chains written from inside a module.
+# chains written from inside a module; `module_path_innermost_first` checks that every
+# kind of item resolves from the innermost module first.
 import os
 root = Path(os.environ['ROOT'])
 subprocess.run(['clang', '-c', str(root/'test/parity/profile_hooks.c'), '-o', str(work/'hooks.o')], check=True)
-for case in ('nested_module_const', 'nested_module_const_kinds', 'nested_module_const_deep'):
+for case in ('nested_module_const', 'nested_module_const_kinds', 'nested_module_const_deep', 'module_path_innermost_first'):
     codes = []
     for stage, compiler in enumerate((stage0, stage1)):
         obj, exe = work / f'{case}{stage}.o', work / f'{case}{stage}'
