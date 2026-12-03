@@ -6,8 +6,8 @@
 #   bash setup_host.sh --local                      # on the host itself
 #
 # Installs: the latest stable LLVM from apt.llvm.org (or the explicitly selected
-# ELISA_REMOTE_LLVM major), the z3 5.1.0
-# RELEASE binary (apt's 4.8.12 makes contract-bearing compiles ~25x slower), Go 1.27.1, and
+# ELISA_REMOTE_LLVM major), the pinned z3 release binary (apt's older z3 is much slower
+# on contract-bearing compiles), the pinned Go release, and
 # the clang shim at /root/elisa/bin/clang (= tools/remote/clang_shim: dead_strip -> --gc-sections, drop
 # -stack_size, -lLLVM -> the selected LLVM shared library, -no-pie +
 # --unresolved-symbols=ignore-all on links).
@@ -22,7 +22,11 @@ if [[ "${1:-}" != --local ]]; then
   ssh "${SSH_ARGS[@]}" "cat > /root/elisa/clang_shim" < "$HERE/clang_shim"
   exec ssh "${SSH_ARGS[@]}" "bash /root/elisa/setup_host.sh --local"
 fi
-GO_VER=1.27.1; Z3_VER=5.1.0
+# Every box runs these exact releases; each download must match its published SHA-256.
+GO_VERSION=1.27.4
+GO_ARCHIVE_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+Z3_VERSION=5.4.1
+Z3_ARCHIVE_SHA256=b548bac48ef2452b4e09ea2945cf4b011d5f43fcf39e4799df268ee7e0769d85
 # ELISA_REMOTE_ROOT relocates the work dir on a box where /root/elisa is not ours.
 # ELISA_REMOTE_LLVM_CONFIG selects an exact installed toolchain; ELISA_REMOTE_LLVM pins a
 # major for reproducible remote runs. With neither set, install/select apt.llvm.org's latest.
@@ -30,6 +34,16 @@ W="${ELISA_REMOTE_ROOT:-/root/elisa}"
 B="$W/bin"; mkdir -p "$B" "$W/tmp"
 export DEBIAN_FRONTEND=noninteractive
 log() { echo "[setup $(date +%T)] $*"; }
+# Downloads url to destination and stops the setup unless the file's SHA-256 is expected_sha256.
+download_verified() {
+  local url="$1" destination="$2" expected_sha256="$3"
+  wget -qO "$destination" "$url"
+  if ! printf '%s  %s\n' "$expected_sha256" "$destination" | sha256sum --check --quiet -; then
+    rm -f "$destination"
+    log "SHA-256 mismatch for $url (expected $expected_sha256)"
+    exit 2
+  fi
+}
 select_existing_llvm_config() {
   local candidate
   if [[ -n "${ELISA_REMOTE_LLVM_CONFIG:-}" && -x "$ELISA_REMOTE_LLVM_CONFIG" ]]; then
@@ -91,16 +105,17 @@ fi
 if [[ ! -e "$LLVM_LIB_DIR/libLLVM-C.so" && -e "$LLVM_LIB_DIR/libLLVM.so" ]]; then
   ln -sfn "$LLVM_LIB_DIR/libLLVM.so" "$LLVM_LIB_DIR/libLLVM-C.so"
 fi
-if ! $B/z3 --version 2>/dev/null | grep -q "$Z3_VER"; then
-  log "z3 $Z3_VER release binary"
-  wget -qO $W/tmp/z3.zip "https://github.com/Z3Prover/z3/releases/download/z3-$Z3_VER/z3-$Z3_VER-x64-glibc-2.39.zip"
-  rm -rf $W/tmp/z3x && unzip -q $W/tmp/z3.zip -d $W/tmp/z3x
-  install -m755 "$(find $W/tmp/z3x -path '*/bin/z3' -type f | head -1)" $B/z3
+if ! "$B/z3" --version 2>/dev/null | grep -q "version $Z3_VERSION "; then
+  log "z3 $Z3_VERSION release binary"
+  download_verified "https://github.com/Z3Prover/z3/releases/download/z3-$Z3_VERSION/z3-$Z3_VERSION-x64-glibc-2.39.zip" \
+    "$W/tmp/z3.zip" "$Z3_ARCHIVE_SHA256"
+  rm -rf "$W/tmp/z3x" && unzip -q "$W/tmp/z3.zip" -d "$W/tmp/z3x"
+  install -m755 "$(find "$W/tmp/z3x" -path '*/bin/z3' -type f | head -1)" "$B/z3"
 fi
-if ! $W/go/bin/go version 2>/dev/null | grep -q "go$GO_VER"; then
-  log "Go $GO_VER"
-  wget -qO $W/tmp/go.tgz "https://go.dev/dl/go$GO_VER.linux-amd64.tar.gz"
-  rm -rf $W/go && tar -C $W -xzf $W/tmp/go.tgz
+if ! "$W/go/bin/go" version 2>/dev/null | grep -q "go$GO_VERSION "; then
+  log "Go $GO_VERSION"
+  download_verified "https://go.dev/dl/go$GO_VERSION.linux-amd64.tar.gz" "$W/tmp/go.tgz" "$GO_ARCHIVE_SHA256"
+  rm -rf "$W/go" && tar -C "$W" -xzf "$W/tmp/go.tgz"
 fi
 if [[ -f $W/clang_shim ]]; then
   install -m755 $W/clang_shim $B/clang
