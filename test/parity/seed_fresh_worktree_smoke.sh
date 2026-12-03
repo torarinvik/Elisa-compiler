@@ -19,27 +19,28 @@ for part in \
   platform.sh \
   run_with_timeout.py \
   elisac_stage1.sh \
-  stage1_object_cache.py \
-  stage1_object_cache_files.py \
-  stage1_object_cache_merger.py \
-  stage1_shard_cache.py \
-  stage1_shard_batch.py \
-  stage1_shard_serialization.py \
+  stage1_object_cache/stage1_object_cache.py \
+  stage1_object_cache/stage1_object_cache_files.py \
+  stage1_object_cache/stage1_object_cache_merger.py \
+  stage1_shard_cache/stage1_shard_cache.py \
+  stage1_shard_cache/stage1_shard_batch.py \
+  stage1_shard_cache/stage1_shard_serialization.py \
   stage1_artifact_fingerprint.py \
   stage1_toolchain_fingerprint.py \
-  stage1_seed_deadline.py \
+  stage1_build_support/stage1_seed_deadline.py \
   process_rss.sh \
   assert_stage0_fresh.sh \
   assert_stage1_fresh.sh \
   elisac_stage1_seed.sh \
-  elisac_stage1_seed_link.sh \
-  wait_for_files.py \
+  stage1_build_support/elisac_stage1_seed_link.sh \
+  stage1_build_support/wait_for_files.py \
   write_profiler_hook_fallbacks.sh \
   profiler_hook_fallbacks.h \
   build_runtime_object.sh \
   build_stage1_llvm_bridge.sh \
   stage1_provenance.py \
-  stage0_provenance.py; do
+  stage1_build_support/stage0_provenance.py; do
+  mkdir -p "$(dirname "$WORK/scripts/$part")"
   cp "$ROOT/scripts/$part" "$WORK/scripts/$part"
 done
 printf '%s\n' '# seed fixture source' > "$WORK/src/driver/elisac.elisa"

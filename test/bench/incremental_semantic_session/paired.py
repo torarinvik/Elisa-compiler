@@ -66,7 +66,7 @@ from session_validation import (
 
 ROOT = Path(__file__).resolve().parents[3]
 
-sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "scripts" / "host_environment"))
 from bench_load_gate import (  # noqa: E402
     LoadGateError,
     check_load_gate,
@@ -176,7 +176,7 @@ def main() -> int:
         provenance_checker,
         root / "scripts/platform.sh",
         root / "scripts/process_rss.sh",
-        root / "scripts/bench_load_gate.py",
+        root / "scripts/host_environment/bench_load_gate.py",
     ]
     pins = {str(path.resolve()): digest_file(path.resolve()) for path in pinned_paths}
     metadata: dict[str, Any] = {

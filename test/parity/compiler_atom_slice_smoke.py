@@ -30,7 +30,7 @@ def main() -> u32:
     ):
         probe.write_text("def main() -> u32:\n    " + call + "\n    return 0\n")
         subprocess.run(
-            [sys.executable, str(ROOT / "scripts/compiler_atom_slice.py"),
+            [sys.executable, str(ROOT / "scripts/development_probes/compiler_atom_slice.py"),
              str(source), str(probe), str(output)],
             check=True, capture_output=True, text=True, timeout=30,
         )
@@ -43,7 +43,7 @@ def main() -> u32:
     source.write_text('''static if FIRST:\n    def first() -> u32:\n        return 1\nstatic elif SECOND:\n    def second() -> u32:\n        return 2\nstatic else:\n    def third() -> u32:\n        return 3\n''')
     probe.write_text("def main() -> u32:\n    return 0\n")
     subprocess.run(
-        [sys.executable, str(ROOT / "scripts/compiler_atom_slice.py"),
+        [sys.executable, str(ROOT / "scripts/development_probes/compiler_atom_slice.py"),
          str(source), str(probe), str(output)],
         check=True, capture_output=True, text=True, timeout=30,
     )

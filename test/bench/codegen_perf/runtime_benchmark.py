@@ -17,7 +17,7 @@ repeat = int(sys.argv[2])
 timeout_seconds = int(sys.argv[3])
 root = Path(sys.argv[4])
 source_dir = Path(sys.argv[5])
-sys.path.insert(0, str(root / "scripts"))
+sys.path.insert(0, str(root / "scripts" / "host_environment"))
 sys.path.insert(0, str(source_dir))
 from process_counter import (
     counters_available as retired_counters_available,

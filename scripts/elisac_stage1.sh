@@ -119,7 +119,7 @@ if [[ "${1:-}" == "--seed" && "${ELISA_STAGE1_SEED_TIMEOUT_WRAPPED:-0}" != "1" &
   # developer-script invocations get the deadline of stage1_seed_deadline.py:
   # five seconds after edits, an hour from cold caches.
   export ELISA_STAGE1_SEED_TIMEOUT_WRAPPED=1
-  seed_deadline="$("$ELISA_TOOL_PYTHON" "$ROOT/scripts/stage1_seed_deadline.py" "$BIN" "$BOOTSTRAP_BIN" "$LLVM_CONFIG")" ||
+  seed_deadline="$("$ELISA_TOOL_PYTHON" "$ROOT/scripts/stage1_build_support/stage1_seed_deadline.py" "$BIN" "$BOOTSTRAP_BIN" "$LLVM_CONFIG")" ||
     seed_deadline=5
   if [[ "$seed_deadline" -le 5 ]]; then
     seed_status=0
@@ -350,7 +350,7 @@ stage1_cache_output_state=""
 # _FORCE_BOUNDS_CHECK, _OVERFLOW, _TARGET_CPU, ... from the environment, and a caller may set
 # them directly instead of through the CLI flags that are already in the argument vector.
 stage1_cache_environment() {
-  python3 "$ROOT/scripts/stage1_object_cache.py" environment-key
+  python3 "$ROOT/scripts/stage1_object_cache/stage1_object_cache.py" environment-key
 }
 stage1_cache_prepare() {
   [[ "${ELISA_STAGE1_CACHE:-0}" == 1 ]] || return 1
@@ -411,7 +411,7 @@ stage1_cache_prepare() {
   [[ "$emit" == obj && "$emit_count" -le 1 && "$output_count" == 1 && "$source_count" == 1 && -n "$source" ]] || return 1
   # A cache-hit rename must preserve the ordinary output's mode semantics and must not
   # replace a symlink, multiply-linked file, or other non-regular destination.
-  stage1_cache_output_state="$(python3 "$ROOT/scripts/stage1_object_cache.py" output-state "$stage1_cache_out" 2>/dev/null)" || return 1
+  stage1_cache_output_state="$(python3 "$ROOT/scripts/stage1_object_cache/stage1_object_cache.py" output-state "$stage1_cache_out" 2>/dev/null)" || return 1
   [[ -f "$provenance_file" && -r "$provenance_file" ]] || return 1
   stage1_cache_dir="${ELISA_STAGE1_CACHE_DIR:-$HOME/.cache/elisac-stage1}"
   stage1_cache_base_key="$(
@@ -419,13 +419,13 @@ stage1_cache_prepare() {
       printf 'elisac-stage1-object-cache v6\n'
       printf 'cwd=%s\0' "$(pwd -P)" || exit 1
       shasum -a 256 "$BIN" "$provenance_file" | cut -d' ' -f1 || exit 1
-      shasum -a 256 "$ROOT/scripts/elisac_stage1.sh" "$ROOT/scripts/stage1_object_cache.py" "$ROOT/scripts/platform.sh" | cut -d' ' -f1 || exit 1
+      shasum -a 256 "$ROOT/scripts/elisac_stage1.sh" "$ROOT/scripts/stage1_object_cache/stage1_object_cache.py" "$ROOT/scripts/platform.sh" | cut -d' ' -f1 || exit 1
       printf '%s\0' "${normalized[@]}"
       printf '\n'
       stage1_cache_environment || exit 1
       # Recomputed before restore/publication too: a stable selector must not
       # conceal an in-place linker replacement or a changed developer toolchain.
-      python3 "$ROOT/scripts/stage1_object_cache.py" merger-key 2>/dev/null || exit 1
+      python3 "$ROOT/scripts/stage1_object_cache/stage1_object_cache.py" merger-key 2>/dev/null || exit 1
       if (( ${#auxiliary_inputs[@]} > 0 )); then
         shasum -a 256 "${auxiliary_inputs[@]}" || exit 1
       fi
@@ -436,7 +436,7 @@ stage1_cache_prepare() {
 
   local dependency_index="$stage1_cache_dir/dependencies/$stage1_cache_base_key.json"
   local dependency_state="" dependency_graph="" dependency_identity=""
-  dependency_state="$(python3 "$ROOT/scripts/stage1_object_cache.py" dependency-key "$dependency_index" "$stage1_cache_base_key" "$source" 2>/dev/null)" || dependency_state=""
+  dependency_state="$(python3 "$ROOT/scripts/stage1_object_cache/stage1_object_cache.py" dependency-key "$dependency_index" "$stage1_cache_base_key" "$source" 2>/dev/null)" || dependency_state=""
   if [[ "$dependency_state" =~ ^([0-9a-f]{64})[[:space:]]([0-9a-f]{64})$ ]]; then
     dependency_graph="${BASH_REMATCH[1]}"
     dependency_identity="${BASH_REMATCH[2]}"
@@ -478,7 +478,7 @@ stage1_cache_prepare() {
       rm -f "$deps_file" "$snapshot_file"
       return 1
     fi
-    dependency_state="$(python3 "$ROOT/scripts/stage1_object_cache.py" dependency-store "$snapshot_file" "$stage1_cache_base_key" "$deps_file" "$source" 2>/dev/null)" || dependency_state=""
+    dependency_state="$(python3 "$ROOT/scripts/stage1_object_cache/stage1_object_cache.py" dependency-store "$snapshot_file" "$stage1_cache_base_key" "$deps_file" "$source" 2>/dev/null)" || dependency_state=""
     if [[ ! "$dependency_state" =~ ^([0-9a-f]{64})[[:space:]]([0-9a-f]{64})$ || ! -s "$snapshot_file" ]]; then
       rm -f "$deps_file" "$snapshot_file"
       return 1
@@ -489,7 +489,7 @@ stage1_cache_prepare() {
       rm -f "$deps_file" "$snapshot_file" "$verify_file"
       return 1
     fi
-    dependency_state="$(python3 "$ROOT/scripts/stage1_object_cache.py" dependency-confirm "$snapshot_file" "$dependency_index" "$stage1_cache_base_key" "$verify_file" "$source" 2>/dev/null)" || dependency_state=""
+    dependency_state="$(python3 "$ROOT/scripts/stage1_object_cache/stage1_object_cache.py" dependency-confirm "$snapshot_file" "$dependency_index" "$stage1_cache_base_key" "$verify_file" "$source" 2>/dev/null)" || dependency_state=""
     rm -f "$deps_file" "$snapshot_file" "$verify_file"
     if [[ "$dependency_state" =~ ^([0-9a-f]{64})[[:space:]]([0-9a-f]{64})$ ]]; then
       dependency_graph="${BASH_REMATCH[1]}"
@@ -510,7 +510,7 @@ stage1_cache_publish_if_unchanged() {
   # A cache-hit recheck may discover changed inputs and send the wrapper through
   # compilation under a new key. Publish to that key's path, not the earlier hit.
   stage1_cache_entry="$stage1_cache_dir/$stage1_cache_key.o"
-  python3 "$ROOT/scripts/stage1_object_cache.py" publish "$stage1_cache_entry" "$stage1_cache_out" "$stage1_cache_key" "$stage1_cache_logs/stdout" "$stage1_cache_logs/stderr" || true
+  python3 "$ROOT/scripts/stage1_object_cache/stage1_object_cache.py" publish "$stage1_cache_entry" "$stage1_cache_out" "$stage1_cache_key" "$stage1_cache_logs/stdout" "$stage1_cache_logs/stderr" || true
 }
 stage1_cache_restore_if_unchanged() {
   local admitted_key="$stage1_cache_key"
@@ -525,7 +525,7 @@ stage1_cache_restore_if_unchanged() {
   staged_object="$(mktemp "$restore_template" 2>/dev/null)" || return 1
   staged_stdout="${staged_object}.stdout"
   staged_stderr="${staged_object}.stderr"
-  python3 "$ROOT/scripts/stage1_object_cache.py" restore "$stage1_cache_entry" "$staged_object" "$admitted_key" "$destination" >"$staged_stdout" 2>"$staged_stderr" || restore_rc=$?
+  python3 "$ROOT/scripts/stage1_object_cache/stage1_object_cache.py" restore "$stage1_cache_entry" "$staged_object" "$admitted_key" "$destination" >"$staged_stdout" 2>"$staged_stderr" || restore_rc=$?
   if [[ "$restore_rc" -ne 0 ]]; then
     rm -f "$staged_object" "$staged_stdout" "$staged_stderr"
     return "$restore_rc"

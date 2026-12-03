@@ -97,7 +97,9 @@ run_gate() {
   # Older revs reset PATH in self_host_gen2.sh to /usr/bin first, so a
   # shared host's system clang (no Apple-flag mapping) linked gen2 and failed on -dead_strip.
   # Same one-line PATH fix the newer script carries; harness only, not compiler source.
-  grep -q ELISA_TOOL_SHIM_DIR "$d/scripts/self_host_gen2.sh" 2>/dev/null ||
+  # Those revisions predate scripts/stage1_build_support/ and keep the script at the top of scripts/.
+  [[ ! -f "$d/scripts/self_host_gen2.sh" ]] ||
+    grep -q ELISA_TOOL_SHIM_DIR "$d/scripts/self_host_gen2.sh" 2>/dev/null ||
     sed -i 's|^export PATH="/usr/bin:/bin:|export PATH="${ELISA_TOOL_SHIM_DIR:+$ELISA_TOOL_SHIM_DIR:}/usr/bin:/bin:|' "$d/scripts/self_host_gen2.sh"
   (
     cd "$d"

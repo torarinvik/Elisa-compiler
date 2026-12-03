@@ -44,7 +44,7 @@ rm -rf "$fixture"
 mkdir -p "$fixture/deps"
 cp "$ROOT/test/fixtures/easm/template_thunk.easm" "$fixture/deps/one.easm"
 cp "$ROOT/test/fixtures/easm/template_thunk.easm" "$fixture/deps/two.easm"
-report=$(python3 "$ROOT/scripts/easm_project_driver.py" "$fixture" --driver "$ROOT/build/easm_project_driver" --mode report)
+report=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$fixture" --driver "$ROOT/build/easm_project_driver" --mode report)
 case "$report" in
     *"Modules:"*"Issue duplicate-project-module"*) : ;;
     *) echo "easm_project_driver_smoke FAILED: unexpected report"; printf '%s\n' "$report"; exit 1 ;;
@@ -53,7 +53,7 @@ single="$ROOT/build/easm_project_driver_single"
 rm -rf "$single"
 mkdir -p "$single"
 cp "$ROOT/test/fixtures/easm/project_export.easm" "$single/one.easm"
-assembly=$(python3 "$ROOT/scripts/easm_project_driver.py" "$single" --driver "$ROOT/build/easm_project_driver" --mode assembly)
+assembly=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$single" --driver "$ROOT/build/easm_project_driver" --mode assembly)
 case "$assembly" in
     *".globl"*"finish"*) : ;;
     *) echo "easm_project_driver_smoke FAILED: unexpected native assembly"; printf '%s\n' "$assembly"; exit 1 ;;
@@ -62,7 +62,7 @@ invalid="$ROOT/build/easm_project_driver_invalid"
 rm -rf "$invalid"
 mkdir -p "$invalid"
 cp "$ROOT/test/fixtures/easm/lockstep_invalid_target.easm" "$invalid/invalid.easm"
-invalid_report=$(python3 "$ROOT/scripts/easm_project_driver.py" "$invalid" --driver "$ROOT/build/easm_project_driver" --mode report)
+invalid_report=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$invalid" --driver "$ROOT/build/easm_project_driver" --mode report)
 case "$invalid_report" in
     *"Issue missing-capability"*) : ;;
     *) echo "easm_project_driver_smoke FAILED: lockstep target bypassed full verifier"; printf '%s\n' "$invalid_report"; exit 1 ;;
@@ -73,7 +73,7 @@ mkdir -p "$artifact_root"
 cp "$ROOT/test/fixtures/easm/template_thunk.easm" "$artifact_root/template.easm"
 cp "$ROOT/test/fixtures/easm/project_export.easm" "$artifact_root/export.easm"
 cp "$ROOT/test/fixtures/easm/lockstep_equiv.easm" "$artifact_root/lockstep.easm"
-artifact=$(python3 "$ROOT/scripts/easm_project_driver.py" "$artifact_root" --driver "$ROOT/build/easm_project_driver" --mode artifact --llvm-mc "${LLVM_MC:-$ELISA_LLVM_BIN_DIR/llvm-mc}" --lockstep-symbolic)
+artifact=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$artifact_root" --driver "$ROOT/build/easm_project_driver" --mode artifact --llvm-mc "${LLVM_MC:-$ELISA_LLVM_BIN_DIR/llvm-mc}" --lockstep-symbolic)
 python3 -c 'import json,sys; a=json.loads(sys.argv[1]); assert "template" in a["report"]; assert "finish" in a["assembly"] or ".text" in a["assembly"]; assert a["templates"] and a["templates"][0]["image"]["patches"]' "$artifact" || {
     echo "easm_project_driver_smoke FAILED: template artifact integration was incomplete"
     exit 1

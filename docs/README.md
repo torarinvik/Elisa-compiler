@@ -5,14 +5,14 @@ Start with the [quickstart](../README.md#run-your-first-program) and
 
 ## Language and interop
 
-- [Language notes](language/) cover integer behavior, regions, concurrency, and other language features, including [optional borrows](language/optional-borrows.md), [refinements and contracts](language/refinements-and-contracts.md), [returning a grown container](language/returning-grown-containers.md), [half-precision `f16` values](language/half-precision.md), [where container literals and comprehensions allocate](language/container-literal-regions.md), [cloning values](language/cloning.md), [platform branches with `static if`](language/target-predicates.md), and [measuring elapsed time with `monotonic_microseconds`](language/monotonic-clock.md).
+- [Language notes](language/) cover integer behavior, regions, concurrency, and other language features, including [optional borrows](language/memory_and_ownership/optional-borrows.md), [refinements and contracts](language/types_and_control_flow/refinements-and-contracts.md), [returning a grown container](language/memory_and_ownership/returning-grown-containers.md), [half-precision `f16` values](language/numbers_and_platforms/half-precision.md), [where container literals and comprehensions allocate](language/memory_and_ownership/container-literal-regions.md), [cloning values](language/memory_and_ownership/cloning.md), [platform branches with `static if`](language/numbers_and_platforms/target-predicates.md), and [measuring elapsed time with `monotonic_microseconds`](language/numbers_and_platforms/monotonic-clock.md).
 - [Automatic memory management](automatic-memory-management.md) explains lifetime and allocation rules.
 - [Expression forms](119_expression_unification.md) describes how value-producing blocks and control flow fit together.
 - [Calling Elisa from C](interop/c.md), [Python extensions](interop/python.md), [WebAssembly](interop/wasm.md), and GPU kernels for [NVIDIA](interop/nvidia.md), [AMD](interop/amd.md) and [Apple](interop/apple.md) have runnable examples.
 
 ## Working on the compiler
 
-- [Contributor guide](development/) covers verification, runtime synchronization, and generated files.
+- [Contributor guide](development/) covers verification, runtime synchronization, where the helper scripts live, and generated files.
 - [Compiler internals](compiler/) covers the self-hosted implementation and incremental compilation.
 - [Qualification](qualification/) contains diagnostic and proof qualification material.
 - [Roadmap](development/roadmap/README.md) records planned work and measurements.

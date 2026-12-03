@@ -5,7 +5,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$ROOT/scripts/platform.sh"
 BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$BIN"
-python3 "$ROOT/scripts/test_stage1_object_cache.py"
+python3 "$ROOT/scripts/stage1_object_cache/test_stage1_object_cache.py"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-object-cache-integrity.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 printf 'def main() -> i64:\n    return 42\n' > "$WORK/fixture.elisa"

@@ -138,7 +138,7 @@ if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
     env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 \
       ELISA_CORE="$ELISA_CORE" ELISA_REBUILD_PROFILE="${ELISA_REBUILD_PROFILE:-0}" \
       bash "$REPO_ROOT/test/parity/compiler_rebuild_timeout.sh" --stage0-root "$ELISA_CORE/compiler" \
-      python3 "$REPO_ROOT/scripts/stage0_provenance.py" build --root "$ELISA_CORE/compiler" --binary "$S0_BUILD_TARGET" || {
+      python3 "$REPO_ROOT/scripts/stage1_build_support/stage0_provenance.py" build --root "$ELISA_CORE/compiler" --binary "$S0_BUILD_TARGET" || {
       echo "error: could not build stage0 with current provenance" >&2; exit 2; }
   fi
   # The shared reporter is a STAGE1 artifact; using stage0 here would make every semantic
@@ -220,7 +220,7 @@ export ELISA_GATE_BINS_HASH="$(python3 "$REPO_ROOT/test/parity/gate_bins_hash.py
 # libraries once for the worker pool. If any selected input cannot be inspected,
 # disable result caching for this run instead of accepting an incomplete key.
 if [[ "${ELISA_GATE_NO_CACHE:-0}" != 1 ]]; then
-  if _toolchain_hash="$(python3 "$REPO_ROOT/scripts/gate_toolchain_fingerprint.py" 2>/dev/null)" \
+  if _toolchain_hash="$(python3 "$REPO_ROOT/scripts/host_environment/gate_toolchain_fingerprint.py" 2>/dev/null)" \
       && [[ "$_toolchain_hash" =~ ^[0-9a-f]{64}$ ]]; then
     export ELISA_GATE_TOOLCHAIN_HASH="$_toolchain_hash"
   else

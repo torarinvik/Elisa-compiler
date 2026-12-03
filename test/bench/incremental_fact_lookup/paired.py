@@ -102,7 +102,7 @@ pins, fingerprints, libraries = {}, {}, {}
 # Resolve one Homebrew toolchain from the benchmark checkout. The parent source tree may
 # carry an older platform.sh, but both products must be checked against the same current LLVM.
 benchmark_root = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(benchmark_root / "scripts"))
+sys.path.insert(0, str(benchmark_root / "scripts" / "host_environment"))
 counter_helper = benchmark_root / "test/bench/codegen_perf"
 sys.path.insert(0, str(counter_helper))
 from bench_load_gate import (
@@ -152,7 +152,7 @@ for workload in manifest['workloads']:
 for path in {
     Path(__file__).resolve(),
     benchmark_root / "scripts/platform.sh",
-    benchmark_root / "scripts/bench_load_gate.py",
+    benchmark_root / "scripts/host_environment/bench_load_gate.py",
     benchmark_root / "scripts/stage1_provenance.py",
     counter_helper / "process_counter.py",
     host_qualification,

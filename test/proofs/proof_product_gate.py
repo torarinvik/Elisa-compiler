@@ -14,7 +14,7 @@ STAGE1_SOURCE_DIRS = ("src", "elisacore_std")
 STAGE1_BUILD_RECIPES = (
     "scripts/platform.sh",
     "scripts/elisac_stage1.sh",
-    "scripts/stage1_object_cache.py",
+    "scripts/stage1_object_cache/stage1_object_cache.py",
     "scripts/elisac_stage1_seed.sh",
     "scripts/assert_stage0_fresh.sh",
     "scripts/assert_stage1_fresh.sh",

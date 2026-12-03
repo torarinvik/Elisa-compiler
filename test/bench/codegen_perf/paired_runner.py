@@ -21,7 +21,7 @@ PROVENANCE_INPUTS = (
     "elisacore_std",
     "scripts/platform.sh",
     "scripts/elisac_stage1.sh",
-    "scripts/stage1_object_cache.py",
+    "scripts/stage1_object_cache/stage1_object_cache.py",
     "scripts/elisac_stage1_seed.sh",
     "scripts/assert_stage0_fresh.sh",
     "scripts/assert_stage1_fresh.sh",

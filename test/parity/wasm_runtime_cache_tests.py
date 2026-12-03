@@ -56,9 +56,9 @@ class RuntimeObjectCacheTests(unittest.TestCase):
                                 {selector: str(selected), "ELISA_Z3": str(solver)},
                                 clear=True,
                             ),
-                            patch("scripts.wasm_build.read_flat_source", return_value="flattened"),
-                            patch("scripts.wasm_build._llvm_shared_libraries", return_value=[]),
-                            patch("scripts.wasm_build._resolve_llc_executable", return_value=None),
+                            patch("scripts.interop_packaging.wasm_build.read_flat_source", return_value="flattened"),
+                            patch("scripts.interop_packaging.wasm_build._llvm_shared_libraries", return_value=[]),
+                            patch("scripts.interop_packaging.wasm_build._resolve_llc_executable", return_value=None),
                         ):
                             return runtime_cache_path(
                                 root,
@@ -98,9 +98,9 @@ class RuntimeObjectCacheTests(unittest.TestCase):
             def key() -> Path:
                 with (
                     patch.dict(os.environ, {"ELISA_Z3": str(solver)}, clear=True),
-                    patch("scripts.wasm_build.read_flat_source", return_value="flattened"),
-                    patch("scripts.wasm_build._llvm_shared_libraries", return_value=[]),
-                    patch("scripts.wasm_build._resolve_llc_executable", return_value=llc.resolve()),
+                    patch("scripts.interop_packaging.wasm_build.read_flat_source", return_value="flattened"),
+                    patch("scripts.interop_packaging.wasm_build._llvm_shared_libraries", return_value=[]),
+                    patch("scripts.interop_packaging.wasm_build._resolve_llc_executable", return_value=llc.resolve()),
                 ):
                     return runtime_cache_path(
                         root,
@@ -173,9 +173,9 @@ class RuntimeObjectCacheTests(unittest.TestCase):
                         {"ELISA_Z3": str(solver), "ELISA_LD": str(merger)},
                         clear=True,
                     ),
-                    patch("scripts.wasm_build.read_flat_source", return_value="flattened"),
-                    patch("scripts.wasm_build._llvm_shared_libraries", return_value=[]),
-                    patch("scripts.wasm_build._resolve_llc_executable", return_value=None),
+                    patch("scripts.interop_packaging.wasm_build.read_flat_source", return_value="flattened"),
+                    patch("scripts.interop_packaging.wasm_build._llvm_shared_libraries", return_value=[]),
+                    patch("scripts.interop_packaging.wasm_build._resolve_llc_executable", return_value=None),
                 ):
                     return runtime_cache_path(
                         root,
@@ -198,14 +198,14 @@ class RuntimeObjectCacheTests(unittest.TestCase):
     def test_darwin_merger_timeout_is_not_treated_as_the_system_linker(self) -> None:
         with (
             patch.dict(os.environ, {"PATH": "/usr/bin"}, clear=True),
-            patch("scripts.wasm_build.sys.platform", "darwin"),
-            patch("scripts.wasm_build.shutil.which", return_value="/usr/bin/ld"),
+            patch("scripts.interop_packaging.wasm_build.sys.platform", "darwin"),
+            patch("scripts.interop_packaging.wasm_build.shutil.which", return_value="/usr/bin/ld"),
             patch(
-                "scripts.wasm_build._resolve_executable",
+                "scripts.interop_packaging.wasm_build._resolve_executable",
                 side_effect=lambda path: Path("/usr/bin/xcrun") if str(path) == "/usr/bin/xcrun" else None,
             ),
             patch(
-                "scripts.wasm_build.subprocess.run",
+                "scripts.interop_packaging.wasm_build.subprocess.run",
                 side_effect=subprocess.TimeoutExpired(cmd="xcrun --find ld", timeout=2),
             ),
         ):
@@ -229,9 +229,9 @@ class RuntimeObjectCacheTests(unittest.TestCase):
             def key() -> Path:
                 with (
                     patch.dict(os.environ, {"PATH": str(tools)}, clear=True),
-                    patch("scripts.wasm_build.read_flat_source", return_value="flattened"),
-                    patch("scripts.wasm_build._llvm_shared_libraries", return_value=[]),
-                    patch("scripts.wasm_build._resolve_llc_executable", return_value=None),
+                    patch("scripts.interop_packaging.wasm_build.read_flat_source", return_value="flattened"),
+                    patch("scripts.interop_packaging.wasm_build._llvm_shared_libraries", return_value=[]),
+                    patch("scripts.interop_packaging.wasm_build._resolve_llc_executable", return_value=None),
                 ):
                     return runtime_cache_path(
                         root,
@@ -260,9 +260,9 @@ class RuntimeObjectCacheTests(unittest.TestCase):
             def key(source_name: str, flattened: str) -> Path:
                 with (
                     patch.dict(os.environ, {"ELISA_Z3": str(solver)}, clear=True),
-                    patch("scripts.wasm_build.read_flat_source", return_value=flattened),
-                    patch("scripts.wasm_build._llvm_shared_libraries", return_value=[]),
-                    patch("scripts.wasm_build._resolve_llc_executable", return_value=None),
+                    patch("scripts.interop_packaging.wasm_build.read_flat_source", return_value=flattened),
+                    patch("scripts.interop_packaging.wasm_build._llvm_shared_libraries", return_value=[]),
+                    patch("scripts.interop_packaging.wasm_build._resolve_llc_executable", return_value=None),
                 ):
                     return runtime_cache_path(
                         root,
@@ -298,9 +298,9 @@ class RuntimeObjectCacheTests(unittest.TestCase):
             def key(overrides: dict[str, str]) -> Path:
                 with (
                     patch.dict(os.environ, {"ELISA_Z3": str(solver), **overrides}, clear=True),
-                    patch("scripts.wasm_build.read_flat_source", return_value="flattened"),
-                    patch("scripts.wasm_build._llvm_shared_libraries", return_value=[]),
-                    patch("scripts.wasm_build._resolve_llc_executable", return_value=None),
+                    patch("scripts.interop_packaging.wasm_build.read_flat_source", return_value="flattened"),
+                    patch("scripts.interop_packaging.wasm_build._llvm_shared_libraries", return_value=[]),
+                    patch("scripts.interop_packaging.wasm_build._resolve_llc_executable", return_value=None),
                 ):
                     return runtime_cache_path(
                         root,
@@ -334,9 +334,9 @@ class RuntimeObjectCacheTests(unittest.TestCase):
 
             with (
                 patch.dict(os.environ, {}, clear=True),
-                patch("scripts.wasm_build._compile_runtime_object", side_effect=compile_candidate),
+                patch("scripts.interop_packaging.wasm_build._compile_runtime_object", side_effect=compile_candidate),
                 patch(
-                    "scripts.wasm_build._publish_runtime_cache",
+                    "scripts.interop_packaging.wasm_build._publish_runtime_cache",
                     side_effect=AssertionError("untrusted root published an object"),
                 ),
             ):
@@ -394,7 +394,7 @@ class RuntimeObjectCacheTests(unittest.TestCase):
                     observed_flags.append(flags)
                 return real_open(path, flags, *args, **kwargs)
 
-            with patch("scripts.wasm_build.os.open", side_effect=record_cache_open):
+            with patch("scripts.interop_packaging.wasm_build.os.open", side_effect=record_cache_open):
                 self.assertTrue(_publish_runtime_cache(candidate, cached))
                 self.assertTrue(_runtime_cache_entry_valid(cached))
 
@@ -411,8 +411,8 @@ class RuntimeObjectCacheTests(unittest.TestCase):
             candidate = workspace / "runtime-cache-candidate.o"
             with (
                 patch.dict(os.environ, {}, clear=True),
-                patch("scripts.wasm_build._compile_runtime_object", side_effect=lambda *_args: candidate.write_bytes(b"fresh-object")),
-                patch("scripts.wasm_build._runtime_cache_entry_valid", return_value=False),
+                patch("scripts.interop_packaging.wasm_build._compile_runtime_object", side_effect=lambda *_args: candidate.write_bytes(b"fresh-object")),
+                patch("scripts.interop_packaging.wasm_build._runtime_cache_entry_valid", return_value=False),
             ):
                 result = _runtime_object_from_cache(
                     cached,
@@ -454,10 +454,10 @@ class RuntimeObjectCacheTests(unittest.TestCase):
 
             with (
                 patch.dict(os.environ, {}, clear=True),
-                patch("scripts.wasm_build._runtime_cache_directory_ready", return_value=True),
-                patch("scripts.wasm_build._compile_runtime_object", side_effect=compile_candidate),
+                patch("scripts.interop_packaging.wasm_build._runtime_cache_directory_ready", return_value=True),
+                patch("scripts.interop_packaging.wasm_build._compile_runtime_object", side_effect=compile_candidate),
                 patch(
-                    "scripts.wasm_build._publish_runtime_cache",
+                    "scripts.interop_packaging.wasm_build._publish_runtime_cache",
                     side_effect=AssertionError("changed identity was published"),
                 ),
             ):
@@ -501,9 +501,9 @@ class RuntimeObjectCacheTests(unittest.TestCase):
 
                 with (
                     patch.dict(os.environ, {variable: value}, clear=True),
-                    patch("scripts.wasm_build._compile_runtime_object", side_effect=compile_candidate),
+                    patch("scripts.interop_packaging.wasm_build._compile_runtime_object", side_effect=compile_candidate),
                     patch(
-                        "scripts.wasm_build._publish_runtime_cache",
+                        "scripts.interop_packaging.wasm_build._publish_runtime_cache",
                         side_effect=AssertionError("observer request used cache"),
                     ),
                 ):
@@ -534,8 +534,8 @@ class RuntimeObjectCacheTests(unittest.TestCase):
             cached = root / "build" / "wasm-cache" / "runtime.o"
             with (
                 patch.dict(os.environ, {}, clear=True),
-                patch("scripts.wasm_build._compile_runtime_object", side_effect=lambda *_args: candidate.write_bytes(b"fresh-object")),
-                patch("scripts.wasm_build._publish_runtime_cache", side_effect=AssertionError("changed identity was published")),
+                patch("scripts.interop_packaging.wasm_build._compile_runtime_object", side_effect=lambda *_args: candidate.write_bytes(b"fresh-object")),
+                patch("scripts.interop_packaging.wasm_build._publish_runtime_cache", side_effect=AssertionError("changed identity was published")),
             ):
                 result = _runtime_object_from_cache(
                     cached,

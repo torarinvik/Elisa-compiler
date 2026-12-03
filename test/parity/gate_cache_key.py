@@ -42,7 +42,7 @@ try:
     update_file(script)
     update_file(__file__)
     update_file(os.path.join(root, "test/parity/run_all.sh"))
-    update_file(os.path.join(root, "scripts/gate_toolchain_fingerprint.py"))
+    update_file(os.path.join(root, "scripts/host_environment/gate_toolchain_fingerprint.py"))
 except OSError:
     raise SystemExit(1)
 tree = os.environ.get("ELISA_GATE_TREE_HASH", "")
@@ -101,7 +101,7 @@ toolchain = os.environ.get("ELISA_GATE_TOOLCHAIN_HASH", "")
 if len(toolchain) != 64 or any(c not in "0123456789abcdef" for c in toolchain):
     import subprocess
     result = subprocess.run(
-        [sys.executable, os.path.join(root, "scripts/gate_toolchain_fingerprint.py")],
+        [sys.executable, os.path.join(root, "scripts/host_environment/gate_toolchain_fingerprint.py")],
         capture_output=True, text=True, timeout=25, check=False,
     )
     if result.returncode:

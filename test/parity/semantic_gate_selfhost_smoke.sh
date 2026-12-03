@@ -40,7 +40,7 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$SEED" || exit $?
 GEN2="$ROOT/build/self_host_gen2/elisac-stage1-gen2"
 
 [ -x "$SEED" ] || { echo "semantic_gate_selfhost SKIP: no seed at $SEED"; exit 0; }
-[ -x "$GEN2" ] || { echo "semantic_gate_selfhost SKIP: no gen2 (run scripts/self_host_gen2.sh)"; exit 0; }
+[ -x "$GEN2" ] || { echo "semantic_gate_selfhost SKIP: no gen2 (run scripts/stage1_build_support/self_host_gen2.sh)"; exit 0; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP

@@ -363,7 +363,7 @@ assembly comparisons are `/tmp/elisa-helper-ctxrecord-before.asm` and `-after.as
 The measured packed-read probe is reproducible with:
 
 ```sh
-python3 scripts/authority_probe_ir.py INPUT.ll OUTPUT.ll --packed-reads
+python3 scripts/development_probes/authority_probe_ir.py INPUT.ll OUTPUT.ll --packed-reads
 ```
 
 Omitting the flag retains the original authority-only control. The tool now copies
@@ -374,7 +374,7 @@ inputs. The regenerated real probe differs from the measured IR only in the orde
 of equivalent attributes on the appended cold group.
 
 
-`scripts/compare_native_checker_snapshot.py CHECKER SNAPSHOT.json` compares every
+`scripts/development_probes/compare_native_checker_snapshot.py CHECKER SNAPSHOT.json` compares every
 captured source/status/stdout/stderr in both dependency and full-summary modes,
 with timing output disabled. The retained `/tmp/elisa-helper-summary-all-before.json`
 contains all 112 existing authority fixtures, all parser-clean. The comparator

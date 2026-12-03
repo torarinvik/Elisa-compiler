@@ -9,7 +9,7 @@
 # product links as soon as its object exists (elisac_stage1_seed_link.sh). What is left
 # after the compiler exits is the part that needs the linked product: building the runtime
 # object with it.
-. "$(dirname "${BASH_SOURCE[0]}")/elisac_stage1_seed_link.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/stage1_build_support/elisac_stage1_seed_link.sh"
 
 watch_seed_memory() {
   local pid="$1" limit="$2" interval="$3" marker="$4"
@@ -330,7 +330,7 @@ seed_build() {
   # re-runs them.
   seed_smt_cache_dir="${ELISACORE_SMT_CACHE_DIR-${XDG_CACHE_HOME:-$HOME/.cache}/elisac-smt-proofs}"
   seed_smt_cache_declined="${ELISACORE_SMT_CACHE_DECLINED-1}"
-  # A running scripts/elisac_retained_server.sh re-checks body-only edits in seconds;
+  # A running scripts/stage1_build_support/elisac_retained_server.sh re-checks body-only edits in seconds;
   # set ELISACORE_RETAINED_SERVER= (empty) to always compile locally.
   # Only this compile uses it, so other bootstrap invocations never replace the
   # analysis the server keeps.

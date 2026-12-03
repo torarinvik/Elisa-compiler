@@ -19,7 +19,7 @@ from typing import NoReturn
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from scripts.bounded_process_snapshot import (
+from scripts.host_environment.bounded_process_snapshot import (
     BoundedProcessSnapshotError,
     read_bounded_process_snapshot,
 )

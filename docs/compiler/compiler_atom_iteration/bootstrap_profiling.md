@@ -30,7 +30,7 @@ or successful current stage1 rebuild is established. The existing shard cache
 starts after analysis and cannot bypass that remaining gate.
 
 `test/breadth/check_native.elisa` is a native diagnostic driver for the complete
-current `Semantic::check` entry point; `scripts/expand_source_probe.py` prepares an
+current `Semantic::check` entry point; `scripts/development_probes/expand_source_probe.py` prepares an
 include-expanded stdin unit with an optional physical-line map. This diagnostic
 route is separate from strict full-bootstrap qualification.
 

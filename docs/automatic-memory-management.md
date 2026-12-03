@@ -9,8 +9,8 @@ because it sees every use site and never gets tired.
 
 This document fixes the invariant, maps the pieces stage1 already has onto it,
 and lays out the order of work. [memory-speed-automation.md](history/memory-speed-automation.md),
-[loop-scratch-memory.md](language/loop-scratch-memory.md) and
-[stable-base-darrays.md](language/stable-base-darrays.md) describe individual
+[loop-scratch-memory.md](language/memory_and_ownership/loop-scratch-memory.md) and
+[stable-base-darrays.md](language/memory_and_ownership/stable-base-darrays.md) describe individual
 optimizations in detail.
 
 ## The soundness invariant

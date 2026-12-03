@@ -70,7 +70,7 @@ while IFS= read -r f; do
   t=$((t + c))
 done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa')
 if [ "$t" -ne 0 ]; then
-  python3 "$REPO_ROOT/scripts/expand_source_probe.py" "$REPO_ROOT/src/driver/elisac.elisa" "$WORK/driver.elisa" "$WORK/driver-map.json" || fail "cannot expand driver includes"
+  python3 "$REPO_ROOT/scripts/development_probes/expand_source_probe.py" "$REPO_ROOT/src/driver/elisac.elisa" "$WORK/driver.elisa" "$WORK/driver-map.json" || fail "cannot expand driver includes"
   python3 - "$WORK/context-files" "$WORK/driver-map.json" <<'PY' || fail "a source with standalone parse errors was not covered by the driver expansion"
 import json
 from pathlib import Path

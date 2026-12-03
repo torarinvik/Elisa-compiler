@@ -128,7 +128,7 @@ sed -nE 's/^def (sview_basename\(.*\) -> sview):$/extern \1/p' \
 # Preserve include order and keep indented fragments with their declarations.
 frontend="$WORK/frontend.elisa"
 line_map="$WORK/frontend.json"
-python3 "$REPO_ROOT/scripts/expand_source_probe.py" "$REPO_ROOT/src/semantic/semantic.elisa" "$frontend" "$line_map"
+python3 "$REPO_ROOT/scripts/development_probes/expand_source_probe.py" "$REPO_ROOT/src/semantic/semantic.elisa" "$frontend" "$line_map"
 frontend_files="$(python3 -c 'import json, sys; print(len({row["source"] for row in json.load(sys.stdin)}))' < "$line_map")"
 names_out="$WORK/names.txt"
 unresolved="$("$WORK/run" "$frontend" "$REPO_ROOT/elisacore_std/debug_referee.elisa" \

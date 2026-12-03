@@ -7,7 +7,7 @@ Split out of adversarial_differential.py, which is still the entry point and sti
 scope note about what this corpus structurally cannot cover."""
 
 import itertools, os, subprocess, sys, tempfile, hashlib
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts", "host_environment"))
 import elisa_platform  # host link flags: scripts/platform.sh
 
 

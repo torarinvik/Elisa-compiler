@@ -134,6 +134,6 @@ with the source that triggered it.
 | [`scripts/`](scripts/), [`tools/`](tools/) | Build scripts and development utilities |
 | [`test/`](test/) | Fixtures, regressions, parity tests, and benchmarks |
 
-[Source layout](docs/compiler/source_layout.md) describes every subfolder of `src/`.
+[Source layout](docs/compiler/source_layout.md) describes every subfolder of `src/`, and the [scripts layout](docs/development/README.md#scripts-layout) describes every subfolder of `scripts/`.
 
 To check a seeded compiler, run `test/parity/stage1_product_smoke.sh`. For compiler changes, run the full parity suite with `test/parity/run_all.sh --profile full`. The suite uses Stage0 as a reference for comparing compiler behavior. See the [contributor guide](docs/development/README.md) for test prerequisites and runtime synchronization.

@@ -17,9 +17,9 @@ mkdir -p "$ROOT/build/provenance_raw" "$ROOT/build/provenance_lea" "$ROOT/build/
 cp "$ROOT/test/fixtures/easm/provenance_raw_copy.easm" "$ROOT/build/provenance_raw/input.easm"
 cp "$ROOT/test/fixtures/easm/provenance_raw_lea.easm" "$ROOT/build/provenance_lea/input.easm"
 cp "$ROOT/test/fixtures/easm/provenance_typed_copy.easm" "$ROOT/build/provenance_typed/input.easm"
-raw=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/provenance_raw" --driver "$ROOT/build/easm_project_driver" --mode report)
-lea=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/provenance_lea" --driver "$ROOT/build/easm_project_driver" --mode report)
-typed=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/provenance_typed" --driver "$ROOT/build/easm_project_driver" --mode report)
+raw=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/provenance_raw" --driver "$ROOT/build/easm_project_driver" --mode report)
+lea=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/provenance_lea" --driver "$ROOT/build/easm_project_driver" --mode report)
+typed=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/provenance_typed" --driver "$ROOT/build/easm_project_driver" --mode report)
 case "$raw" in
     *"Issue raw-memory-base"*) : ;;
     *) echo "easm_memory_provenance_smoke FAILED: copied raw carrier was accepted"; printf '%s\n' "$raw"; exit 1 ;;

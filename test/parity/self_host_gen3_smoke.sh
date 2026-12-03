@@ -2,7 +2,7 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # BOOTSTRAP CLOSURE — the check the 123-smoke gate cannot make.
 #
-# `scripts/self_host_gen2.sh` proves only that gen1 can build a gen2 that compiles
+# `scripts/stage1_build_support/self_host_gen2.sh` proves only that gen1 can build a gen2 that compiles
 # `def main() -> i64: return 42`. That is not self-hosting. Four separate stage1 backend
 # miscompiles have shipped behind a fully green fixture gate precisely because nothing
 # asked gen2 to compile anything real:
@@ -149,7 +149,7 @@ if [ -n "$(find "$ROOT/src" -name '*.elisa' -newer "$BIN" -print -quit 2>/dev/nu
     fail "seed $BIN is OLDER than src/*.elisa — rebuild it (scripts/elisac_stage1.sh --seed) or this check reports on stale code"
 fi
 ELISA_REBUILD_PROFILE=1 ELISA_SELF_HOST_GEN2_TIMEOUT_WRAPPED=1 \
-  bash "$ROOT/test/parity/compiler_rebuild_timeout.sh" bash "$ROOT/scripts/self_host_gen2.sh" "$GEN2_DIR" >"$WORK/gen2.log" 2>&1 \
+  bash "$ROOT/test/parity/compiler_rebuild_timeout.sh" bash "$ROOT/scripts/stage1_build_support/self_host_gen2.sh" "$GEN2_DIR" >"$WORK/gen2.log" 2>&1 \
   || fail "self_host_gen2.sh did not produce a working gen2 (see $WORK/gen2.log)"
 [ -x "$GEN2" ] || fail "no gen2 binary at $GEN2"
 

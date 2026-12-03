@@ -58,7 +58,7 @@ Do not add the whole parent-module content hash to per-shard keys: it would defe
 
 ## Qualification
 
-Run `python3 scripts/test_stage1_shard_cache.py`. Controls cover actual artifact/option/profile invalidation, path-independent identity, supplied-digest rejection, cached output/log restore, corrupt and oversized bundles, staged-copy mutation, atomic commit failure, changed input after compile admission, thread and cross-process publication/readers, and fatal diagnostic publication failure.
+Run `python3 scripts/stage1_shard_cache/test_stage1_shard_cache.py`. Controls cover actual artifact/option/profile invalidation, path-independent identity, supplied-digest rejection, cached output/log restore, corrupt and oversized bundles, staged-copy mutation, atomic commit failure, changed input after compile admission, thread and cross-process publication/readers, and fatal diagnostic publication failure.
 
 Backend acceptance still requires real cold/warm O0/O2 objects and behavior, zero optimizer/emitter calls on hits, one owner-body edit with only that shard missing, callee ABI edits invalidating affected declaration snapshots, globals and target changes, generated identity cold fallback, corrupted cache recovery, mixed-hit/miss worker failure and native64/wasm32 execution. Warm opt-in and cold opt-in must match behavior and diagnostic streams; separately compare runtime performance/size against current whole-module O2 before considering defaults. No compiler build, benchmark or speedup is established by helper tests.
 

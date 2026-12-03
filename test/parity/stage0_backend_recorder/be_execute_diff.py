@@ -31,7 +31,7 @@ SKIP is not a failure of stage1. Many corpus programs are not runnable at all
 Only cases where stage0 produces a running binary can adjudicate anything.
 """
 import base64, subprocess, sys, os, re, tempfile, pathlib, collections, json
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "scripts", "host_environment"))
 import elisa_platform  # host link flags: scripts/platform.sh
 
 S = os.path.dirname(os.path.abspath(__file__))

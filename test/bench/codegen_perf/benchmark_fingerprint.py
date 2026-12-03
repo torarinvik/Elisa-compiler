@@ -109,7 +109,7 @@ def comparator_toolchain_identity(_context):
 
 def benchmark_helper_hashes(_context):
     paths = (
-        _context['root'] / "scripts" / "bench_load_gate.py",
+        _context['root'] / "scripts" / "host_environment" / "bench_load_gate.py",
         _context['root'] / "scripts" / "platform.sh",
         _context['root'] / "scripts" / "stage1_provenance.py",
         _context['root'] / "scripts" / "elisac_stage1.sh",

@@ -19,7 +19,7 @@ elisa_control_artifacts "$WORK"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$BASELINE"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$CANDIDATE"
 
-source "$ROOT/scripts/sview_guard_page_runtime_inputs.sh"
+source "$ROOT/scripts/compiler_regression_tests/sview_guard_page_runtime_inputs.sh"
 sview_guard_page_resolve_runtimes "$ROOT" "$BASELINE" "$CANDIDATE"
 
 case "$(uname -s)" in

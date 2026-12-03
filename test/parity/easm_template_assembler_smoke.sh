@@ -10,7 +10,7 @@ if [[ -z "$LLVM_MC" ]]; then
     echo "easm_template_assembler_smoke SKIP: llvm-mc not found"
     exit 0
 fi
-json="$("$ROOT/scripts/easm_assemble_template.py" "$ROOT/test/fixtures/easm/template_thunk.easm" --llvm-mc "$LLVM_MC" --triple x86_64-apple-darwin)"
+json="$("$ROOT/scripts/assembly_verification/easm_assemble_template.py" "$ROOT/test/fixtures/easm/template_thunk.easm" --llvm-mc "$LLVM_MC" --triple x86_64-apple-darwin)"
 case "$json" in
     *'"bytes":[102,65,140,226,65,82,102,65,186,0,0,65,142,226,73,187,0,0,0,0,0,0,0,0,65,255,211,65,90,65,142,226,195]'*) ;;
     *) echo "easm_template_assembler_smoke FAILED: unexpected image"; echo "$json"; exit 1 ;;

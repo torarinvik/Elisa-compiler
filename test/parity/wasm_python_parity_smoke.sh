@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `-emit wasm` in the DRIVER vs scripts/wasm_build.py, byte for byte (§4.4).
+# `-emit wasm` in the DRIVER vs scripts/interop_packaging/wasm_build.py, byte for byte (§4.4).
 #
 # The Python is no longer on stage1's path — the driver builds the runtime object, runs
 # wasm-ld, and writes the manifest and the JS/TS facade itself (src/driver/wasm/emit_wasm.elisa).
@@ -61,7 +61,7 @@ RUN() { python3 "$BOUNDED_RUNNER" "$@"; }
 [ -x "$WRAPPER" ] || { echo "wasm_python_parity_smoke FAIL: no stage1 wrapper at $WRAPPER" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "wasm_python_parity_smoke SKIP: no python3"; exit 0; }
 command -v wasm-ld >/dev/null 2>&1 || { echo "wasm_python_parity_smoke SKIP: no wasm-ld"; exit 0; }
-[ -f "$ROOT/scripts/wasm_build.py" ] || { echo "wasm_python_parity_smoke SKIP: no wasm_build.py"; exit 0; }
+[ -f "$ROOT/scripts/interop_packaging/wasm_build.py" ] || { echo "wasm_python_parity_smoke SKIP: no wasm_build.py"; exit 0; }
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -89,7 +89,7 @@ compare_one() {
         sed -n '1,20p' "$WORK/driver-$label.log" >&2
         status=1; return
     }
-    RUN python3 "$ROOT/scripts/wasm_build.py" \
+    RUN python3 "$ROOT/scripts/interop_packaging/wasm_build.py" \
         --python-reference-scanner \
         --root "$ROOT" --compiler "$WRAPPER" \
         --source "$source" --output "$WORK/python/$label.wasm" \

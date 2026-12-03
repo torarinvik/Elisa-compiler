@@ -259,7 +259,7 @@ was serial, frequent under `xargs -P`. It now reads the two lines with `read`, n
 ### T.4 Faster seeds for the inner loop — HALF CLOSED 2026-09-06
 `ELISA_STAGE1_SEED_OPT_LEVEL=-O0` for iteration; measure gate wall time with an -O0 product
 (the product runs slower but the gate is dominated by process spawn and z3, not codegen).
-Pin the number in this table. NOTE: this is a SEED-only knob. `scripts/self_host_gen2.sh`
+Pin the number in this table. NOTE: this is a SEED-only knob. `scripts/stage1_build_support/self_host_gen2.sh`
 invokes the wrapper with no `-O` flag and the wrapper's default is `opt_level=0`, so gen2 and
 gen3 are ALREADY -O0 — there is no optimisation lever left in the gate's critical path. Once
 `self_host_gen3_smoke.sh` starts at t=0 (see the dispatch order in `run_all.sh`), its 636 s

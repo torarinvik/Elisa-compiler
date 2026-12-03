@@ -21,13 +21,13 @@ cp "$ROOT/test/fixtures/easm/register_zero_good.easm" "$ROOT/build/register_zero
 cp "$ROOT/test/fixtures/easm/address_register_bad.easm" "$ROOT/build/address_register_bad/input.easm"
 cp "$ROOT/test/fixtures/easm/address_index_bad.easm" "$ROOT/build/address_index_bad/input.easm"
 cp "$ROOT/test/fixtures/easm/direction_fpu_bad.easm" "$ROOT/build/direction_fpu_bad/input.easm"
-bad=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/direction_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
-good=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/direction_good" --driver "$ROOT/build/easm_project_driver" --mode report)
-register_bad=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/register_rmw_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
-zero_good=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/register_zero_good" --driver "$ROOT/build/easm_project_driver" --mode report)
-address_bad=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/address_register_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
-address_index_bad=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/address_index_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
-fpu_bad=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/direction_fpu_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
+bad=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/direction_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
+good=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/direction_good" --driver "$ROOT/build/easm_project_driver" --mode report)
+register_bad=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/register_rmw_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
+zero_good=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/register_zero_good" --driver "$ROOT/build/easm_project_driver" --mode report)
+address_bad=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/address_register_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
+address_index_bad=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/address_index_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
+fpu_bad=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/direction_fpu_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
 case "$bad" in
     *"Issue memory-read-without-clobber"*) : ;;
     *) echo "easm_memory_direction_smoke FAILED: RMW read obligation was accepted"; printf '%s\n' "$bad"; exit 1 ;;

@@ -482,7 +482,7 @@ Done:
 - stage1: store-capturing submit in codegen (codegen_submit_store_capture.elisa), 64 MB pool
   worker stacks, the parallel runner (semantic_parallel.elisa), the generated pass list
   (semantic_parallel_passes.elisa, 221 passes), and the audit/generator
-  scripts/semantic_parallel_gen.py (`--check/--write/--report`; run `--write` on main's
+  scripts/semantic_parallel_audit/semantic_parallel_gen.py (`--check/--write/--report`; run `--write` on main's
   sequential semantic_api.elisa).
 - The seed builds. Serial `-emit check` of the self-host unit works (~18.5 s).
 

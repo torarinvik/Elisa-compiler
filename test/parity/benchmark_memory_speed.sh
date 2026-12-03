@@ -11,7 +11,7 @@ if [[ -n "$(find "$OUT" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
     echo "output directory is not empty: $OUT (choose a fresh directory)" >&2
     exit 2
 fi
-source "$ROOT/scripts/benchmark_host_lock.sh"
+source "$ROOT/scripts/host_environment/benchmark_host_lock.sh"
 elisa_benchmark_lock_acquire "$OUT"
 trap elisa_benchmark_finish EXIT
 elisa_benchmark_host_qualification "$ROOT" "$OUT"

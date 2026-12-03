@@ -125,7 +125,7 @@ GPUs](nvidia.md#arrays-a-thread-holds).
 
 ## Half precision
 
-An `f16` ([half precision](../language/half-precision.md)) is Metal's
+An `f16` ([half precision](../language/numbers_and_platforms/half-precision.md)) is Metal's
 `half`, a buffer of them is a `device half *`, and `.f16()` is a conversion
 to `half`, which rounds to the nearest one, ties to even. A float literal
 takes the type of the float it meets, as everywhere in Elisa: beside an

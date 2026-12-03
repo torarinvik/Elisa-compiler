@@ -31,6 +31,46 @@ under [`elisacore_std/`](../../elisacore_std/) against it:
 scripts/check_runtime_drift.sh
 ```
 
+## Scripts layout
+
+[`scripts/`](../../scripts/) holds the build wrappers and the host-side
+helpers they use. Its top level keeps only the files people run directly and
+the files other repositories read by path from a compiler checkout:
+
+- the entry points `elisac_stage1.sh` (with its seed half
+  `elisac_stage1_seed.sh`), `install_stage1.sh`, `check_runtime_drift.sh`,
+  `build_drivers.sh`, `build_runtime_object.sh`, `build_stage1_llvm_bridge.sh`
+  and `link_windows_stage1.sh`;
+- `platform.sh`, which every script sources for host flags and paths, and
+  `process_rss.sh`, which the memory (RSS) guards use to watch a compiler
+  process;
+- the freshness checks `assert_stage0_fresh.sh` and `assert_stage1_fresh.sh`,
+  `stage1_provenance.py` with its two fingerprint modules,
+  `run_with_timeout.py`, `wasm_export_scan.py`, and the profiler-hook and
+  Python-module runtime fallbacks.
+
+Everything else lives in a folder named after its job:
+
+| Folder | Contents |
+| --- | --- |
+| [`assembly_verification/`](../../scripts/assembly_verification/) | Host tools that assemble, fuzz, run and prove EASM (Elisa assembly) modules against LLVM's assembler and the Stage0 reference checks, plus the driver that hands a folder of .easm files to the self-hosted compiler. |
+| [`compiler_regression_tests/`](../../scripts/compiler_regression_tests/) | Stand-alone regression tests that compile real compiler helpers or wrappers (region indexes, private-member checks, scheduler selection, varargs fallback, self-host guard budgets, Apple target predicates, the sview guard-page link) and check their behaviour. |
+| [`development_probes/`](../../scripts/development_probes/) | Development aids for iterating on single compiler pieces: slicing production functions into a probe, expanding includes, limiting optimisation in probe IR, comparing checker snapshots and semantic-phase timings, and profiling retired instructions. |
+| [`host_environment/`](../../scripts/host_environment/) | Helpers that describe or check the host machine: the Python twin of platform.sh, newest-LLVM discovery, toolchain fingerprints for the parity cache, bounded process snapshots, and the load gate and host lock that keep benchmark runs quiet. |
+| [`interop_packaging/`](../../scripts/interop_packaging/) | Packaging of compiled Elisa for other ecosystems: the Stage0 WebAssembly packager with its runtime cache, toolchain lookup, export-scanner client and JavaScript/TypeScript facade, the C archive bundler, and the Python stub (.pyi) generator. |
+| [`semantic_parallel_audit/`](../../scripts/semantic_parallel_audit/) | The audit and generator that decides which append-only semantic passes may run concurrently and writes the parallel pipeline, split into source scanning, syntax walking, type, alias, call and effect analysis, and generation checks. |
+| [`semantic_parallel_audit/tests/`](../../scripts/semantic_parallel_audit/tests/) | Unit tests and shared test fixtures for the semantic parallel-pass audit and the pipeline-source reader it uses. |
+| [`stage1_build_support/`](../../scripts/stage1_build_support/) | Helpers behind the Stage1 build wrappers and their tests: seed linking, seed deadlines, the retained-analysis server, install snapshots, the Stage0 provenance alias, file waiting, and the second-generation self-host build (`self_host_gen2.sh`). |
+| [`stage1_object_cache/`](../../scripts/stage1_object_cache/) | The opt-in Stage1 object cache (safe file access, merger fingerprints, publication and restore) and its unit tests. |
+| [`stage1_shard_cache/`](../../scripts/stage1_shard_cache/) | The Stage1 preoptimization shard cache (tickets, batch publication, atomic serialization) and its unit tests. |
+
+Files keep their names when they move, so `find scripts -name wasm_build.py`
+finds a helper that an older note calls `scripts/wasm_build.py`. Run every
+helper and test by its path from the repository root, for example
+`python3 scripts/stage1_object_cache/test_stage1_object_cache.py`. A helper
+that needs a module from another folder adds that folder to Python's import
+path itself, counted from its own location.
+
 ## Build outputs
 
 The bootstrap script writes the compiler to `bin/elisac-stage1` and the

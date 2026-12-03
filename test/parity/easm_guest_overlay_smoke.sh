@@ -16,8 +16,8 @@ fi
 mkdir -p "$ROOT/build/overlay_weak" "$ROOT/build/overlay_strong"
 cp "$ROOT/test/fixtures/easm/overlay_weak_guard.easm" "$ROOT/build/overlay_weak/input.easm"
 cp "$ROOT/test/fixtures/easm/overlay_strong_guard.easm" "$ROOT/build/overlay_strong/input.easm"
-weak=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/overlay_weak" --driver "$ROOT/build/easm_project_driver" --mode report)
-strong=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/overlay_strong" --driver "$ROOT/build/easm_project_driver" --mode report)
+weak=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/overlay_weak" --driver "$ROOT/build/easm_project_driver" --mode report)
+strong=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/overlay_strong" --driver "$ROOT/build/easm_project_driver" --mode report)
 case "$weak" in
     *"Issue overlay-field-needs-size-guard"*) : ;;
     *) echo "easm_guest_overlay_smoke FAILED: weak size guard was accepted"; printf '%s\n' "$weak"; exit 1 ;;

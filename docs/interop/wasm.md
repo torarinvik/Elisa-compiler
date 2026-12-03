@@ -107,7 +107,7 @@ itself must supply them too.
 
 `-emit wasm` is the compiler's own: it emits the `wasm32` object, builds the portable
 runtime object, runs the linker, and writes the manifest and the JS/TS facade itself. No
-Python is involved in that compiler path. `scripts/wasm_build.py` remains the packager for
+Python is involved in that compiler path. `scripts/interop_packaging/wasm_build.py` remains the packager for
 stage0, which has no `-emit wasm` of its own; normal stage0 runs now require the Elisascript
 scanner, configured with `--export-scan-launcher` and `--export-scan-script` or their
 `ELISASCRIPT_PUBLIC_LAUNCHER` and `ELISASCRIPT_EXPORT_SCAN_SCRIPT` environment variables.

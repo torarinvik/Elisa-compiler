@@ -73,7 +73,7 @@ if [[ -n "$STAGE0" && -x "$STAGE0" ]]; then
         local name="$3"
 
         ELISA_WASM_NO_CACHE=1 \
-          python3 "$ROOT/scripts/wasm_build.py" \
+          python3 "$ROOT/scripts/interop_packaging/wasm_build.py" \
           --python-reference-scanner \
           --root "$ROOT" \
           --compiler "$STAGE0" \

@@ -130,7 +130,7 @@ fi
 RUN_ID="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 HOST_QUALIFICATION="$OUT/host_qualification.json"
 python3 "$HERE/qualify_benchmark_host.py" "$HOST_QUALIFICATION" "$(uname -s)"
-if ! python3 "$ROOT/scripts/bench_load_gate.py" preflight "$OUT" "$HOST_QUALIFICATION" "$(uname -s)" --require-live; then
+if ! python3 "$ROOT/scripts/host_environment/bench_load_gate.py" preflight "$OUT" "$HOST_QUALIFICATION" "$(uname -s)" --require-live; then
   exit 2
 fi
 REPEAT="${REPEAT:-5}"

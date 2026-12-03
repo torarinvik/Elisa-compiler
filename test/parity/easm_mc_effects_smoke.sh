@@ -37,6 +37,6 @@ if ! timeout 45 "$CXX" "$BUILD/easm_effect_driver.o" "${ELISA_OPTIONAL_HOOK_OBJE
     exit 1
 fi
 
-timeout 45 python3 "$ROOT/scripts/easm_mc_effects_check.py" \
+timeout 45 python3 "$ROOT/scripts/assembly_verification/easm_mc_effects_check.py" \
     --driver "$BUILD/easm_effect_driver" --llvm-config "$LLVM_CONFIG" \
     --llvm-mc "$LLVM_MC" --cxx "$CXX"

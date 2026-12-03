@@ -52,11 +52,11 @@ class WasmExportScanClientTests(unittest.TestCase):
         ).encode() + b"\n"
         with (
             patch(
-                "scripts.wasm_export_scan_client._scanner_command",
+                "scripts.interop_packaging.wasm_export_scan_client._scanner_command",
                 return_value=["launcher", "scanner", "--flatten-payload", "source"],
             ) as command_builder,
             patch(
-                "scripts.wasm_export_scan_client._capture_process_output",
+                "scripts.interop_packaging.wasm_export_scan_client._capture_process_output",
                 return_value=(0, payload, b""),
             ) as capture,
         ):
@@ -85,11 +85,11 @@ class WasmExportScanClientTests(unittest.TestCase):
         payload = self.encode()
         with (
             patch(
-                "scripts.wasm_export_scan_client._scanner_command",
+                "scripts.interop_packaging.wasm_export_scan_client._scanner_command",
                 return_value=["launcher", "scanner", "--build-component-payload", "source"],
             ) as command_builder,
             patch(
-                "scripts.wasm_export_scan_client._capture_process_output",
+                "scripts.interop_packaging.wasm_export_scan_client._capture_process_output",
                 return_value=(0, payload, b""),
             ) as capture,
         ):
@@ -110,11 +110,11 @@ class WasmExportScanClientTests(unittest.TestCase):
         payload = self.encode()
         with (
             patch(
-                "scripts.wasm_export_scan_client._scanner_command",
+                "scripts.interop_packaging.wasm_export_scan_client._scanner_command",
                 return_value=["launcher", "scanner", "--build-payload", "source"],
             ) as command_builder,
             patch(
-                "scripts.wasm_export_scan_client._capture_process_output",
+                "scripts.interop_packaging.wasm_export_scan_client._capture_process_output",
                 return_value=(0, payload, b""),
             ) as capture,
         ):
@@ -134,7 +134,7 @@ class WasmExportScanClientTests(unittest.TestCase):
         # Put descendants before parents: ownership must not depend on ps row order.
         snapshot = "102 101 102 30\n101 100 100 20\n200 1 200 99\n100 1 100 10\n"
         with patch(
-            "scripts.wasm_export_scan_client._read_process_snapshot",
+            "scripts.interop_packaging.wasm_export_scan_client._read_process_snapshot",
             return_value=snapshot,
         ):
             self.assertEqual(_process_tree_rss_bytes(process), (10 + 20 + 30) * 1024)
@@ -156,12 +156,12 @@ class WasmExportScanClientTests(unittest.TestCase):
             )
             with (
                 patch(
-                    "scripts.wasm_export_scan_client.MAX_PROCESS_SNAPSHOT_BYTES",
+                    "scripts.interop_packaging.wasm_export_scan_client.MAX_PROCESS_SNAPSHOT_BYTES",
                     len(payload),
                 ),
-                patch("scripts.wasm_export_scan_client.MAX_PROCESS_SNAPSHOT_ROWS", 1),
-                patch("scripts.bounded_process_snapshot.subprocess.Popen", return_value=process) as launch,
-                patch("scripts.bounded_process_snapshot._kill_process_group") as kill,
+                patch("scripts.interop_packaging.wasm_export_scan_client.MAX_PROCESS_SNAPSHOT_ROWS", 1),
+                patch("scripts.host_environment.bounded_process_snapshot.subprocess.Popen", return_value=process) as launch,
+                patch("scripts.host_environment.bounded_process_snapshot._kill_process_group") as kill,
             ):
                 self.assertEqual(_read_process_snapshot(), payload.decode("ascii"))
             launch.assert_called_once_with(
@@ -183,7 +183,7 @@ class WasmExportScanClientTests(unittest.TestCase):
     def test_rss_sampler_fails_closed_on_malformed_snapshot(self) -> None:
         process = SimpleNamespace(pid=100)
         with patch(
-            "scripts.wasm_export_scan_client._read_process_snapshot",
+            "scripts.interop_packaging.wasm_export_scan_client._read_process_snapshot",
             return_value="100 1 100 not-a-number\n",
         ):
             self.assertIsNone(_process_tree_rss_bytes(process))
@@ -194,7 +194,7 @@ class WasmExportScanClientTests(unittest.TestCase):
         # scanner unless duplicate identities invalidate the whole snapshot.
         snapshot = "100 1 100 524288\n100 1 100 0\n"
         with patch(
-            "scripts.wasm_export_scan_client._read_process_snapshot",
+            "scripts.interop_packaging.wasm_export_scan_client._read_process_snapshot",
             return_value=snapshot,
         ):
             self.assertIsNone(_process_tree_rss_bytes(process))
@@ -214,9 +214,9 @@ class WasmExportScanClientTests(unittest.TestCase):
                 wait=lambda **_kwargs: 0,
             )
             with (
-                patch("scripts.wasm_export_scan_client.MAX_PROCESS_SNAPSHOT_BYTES", 8),
-                patch("scripts.bounded_process_snapshot.subprocess.Popen", return_value=process),
-                patch("scripts.bounded_process_snapshot._kill_process_group") as kill,
+                patch("scripts.interop_packaging.wasm_export_scan_client.MAX_PROCESS_SNAPSHOT_BYTES", 8),
+                patch("scripts.host_environment.bounded_process_snapshot.subprocess.Popen", return_value=process),
+                patch("scripts.host_environment.bounded_process_snapshot._kill_process_group") as kill,
             ):
                 self.assertIsNone(_read_process_snapshot())
             kill.assert_called_once_with(process)
@@ -241,9 +241,9 @@ class WasmExportScanClientTests(unittest.TestCase):
                 wait=lambda **_kwargs: 0,
             )
             with (
-                patch("scripts.wasm_export_scan_client.MAX_PROCESS_SNAPSHOT_ROWS", 1),
-                patch("scripts.bounded_process_snapshot.subprocess.Popen", return_value=process),
-                patch("scripts.bounded_process_snapshot._kill_process_group") as kill,
+                patch("scripts.interop_packaging.wasm_export_scan_client.MAX_PROCESS_SNAPSHOT_ROWS", 1),
+                patch("scripts.host_environment.bounded_process_snapshot.subprocess.Popen", return_value=process),
+                patch("scripts.host_environment.bounded_process_snapshot._kill_process_group") as kill,
             ):
                 self.assertIsNone(_read_process_snapshot())
             kill.assert_called_once_with(process)
@@ -266,11 +266,11 @@ class WasmExportScanClientTests(unittest.TestCase):
             )
             with (
                 patch(
-                    "scripts.wasm_export_scan_client.PROCESS_RSS_QUERY_TIMEOUT_SECONDS",
+                    "scripts.interop_packaging.wasm_export_scan_client.PROCESS_RSS_QUERY_TIMEOUT_SECONDS",
                     0.001,
                 ),
-                patch("scripts.bounded_process_snapshot.subprocess.Popen", return_value=process),
-                patch("scripts.bounded_process_snapshot._kill_process_group") as kill,
+                patch("scripts.host_environment.bounded_process_snapshot.subprocess.Popen", return_value=process),
+                patch("scripts.host_environment.bounded_process_snapshot._kill_process_group") as kill,
             ):
                 self.assertIsNone(_read_process_snapshot())
             kill.assert_called_once_with(process)

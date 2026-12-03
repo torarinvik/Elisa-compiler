@@ -149,7 +149,7 @@ COMPILE() {
 #      the object duplicates every symbol ("duplicate symbol '_perm_arena'"). This is how
 #      test/parity/build_parse_report.sh has always linked parse_report.
 #   3. object + runtime + libLLVM — a program that drives the backend calls LLVM-C directly
-#      (`_LLVMAddFunction`, `_LLVMArrayType`, …), exactly as scripts/self_host_gen2.sh links.
+#      (`_LLVMAddFunction`, `_LLVMArrayType`, …), exactly as scripts/stage1_build_support/self_host_gen2.sh links.
 #
 # Both compilers go through this same function, so whichever recipe wins is the same for
 # each and the comparison stays fair.

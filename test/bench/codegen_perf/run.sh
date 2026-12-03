@@ -162,7 +162,7 @@ load_gate() {
   python3 - "$ROOT" "$OUT" "$HOST_QUALIFICATION" "$SYSTEM" "$stage" <<'PY'
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
+sys.path.insert(0, str(Path(sys.argv[1]) / "scripts" / "host_environment"))
 from bench_load_gate import LoadGateError, check_load_gate, load_average
 try:
     check_load_gate(load_average(), sys.argv[5], Path(sys.argv[2]), sys.argv[4], Path(sys.argv[3]), require_live_linux=True)
@@ -177,7 +177,7 @@ sustained_load_gate() {
   python3 - "$ROOT" "$OUT" "$HOST_QUALIFICATION" "$SYSTEM" "$stage" <<'PY'
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv[1]) / "scripts"))
+sys.path.insert(0, str(Path(sys.argv[1]) / "scripts" / "host_environment"))
 from bench_load_gate import LoadGateError, wait_for_sustained_load_gate
 try:
     wait_for_sustained_load_gate(
@@ -247,7 +247,7 @@ from pathlib import Path
 root, out, qualification = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
 system, timeout, expected_path, executable, repeat = sys.argv[4], int(sys.argv[5]), Path(sys.argv[6]), sys.argv[7], int(sys.argv[8])
 expected = json.loads(expected_path.read_text())
-sys.path.insert(0, str(root / "scripts"))
+sys.path.insert(0, str(root / "scripts" / "host_environment"))
 from bench_load_gate import LoadGateError, check_load_gate, load_average
 variant = Path(executable).name.rsplit(".", 1)[-1]
 variant_expected = expected["variants"][variant]

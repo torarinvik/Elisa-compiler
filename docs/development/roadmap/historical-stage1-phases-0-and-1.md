@@ -11,7 +11,7 @@ Every landed change goes through, in order:
    ratcheted at zero, baseline `test/fixtures/differential_corpus.baseline` = `0`);
 3. `python3 test/breadth/adversarial_differential.py` (MISMATCH / O2_MISMATCH / DECLINE /
    PERMISSIVE all ratcheted at zero);
-4. `bash scripts/self_host_gen2.sh` then `bash test/parity/self_host_gen3_smoke.sh`
+4. `bash scripts/stage1_build_support/self_host_gen2.sh` then `bash test/parity/self_host_gen3_smoke.sh`
    (stage A 5/5, stage B gen3 builds, stage C `gen3.o == gen4.o`, stage D 40 identical runs);
 5. `ELISA_GATE_PROFILE=full bash test/parity/run_all.sh` (the ONLY profile a commit may rely
    on — a green partial profile means "I have not broken the obvious things"). The runner
@@ -61,7 +61,7 @@ rejects it for a reason that has nothing to do with the gap.
 | backend | `src/backend/` | `backend_native_smoke.sh`, `differential_corpus.sh`, `stage0_backend_recorder/be_replay_strict.py` (331/331 reachable) |
 | driver | `src/driver/` | per-mode `emit_*_parity_smoke.sh`, `project_*_smoke.sh`, `cli_includes_smoke.sh` |
 | runtime | `elisacore_std/` (VENDORED) | `scripts/check_runtime_drift.sh`, `self_host_runtime_smoke.sh` |
-| wasm | `scripts/wasm_build.py` + `elisacore_std/wasm_component_runtime.elisa` | `wasm_smoke.sh` |
+| wasm | `scripts/interop_packaging/wasm_build.py` + `elisacore_std/wasm_component_runtime.elisa` | `wasm_smoke.sh` |
 
 ---
 

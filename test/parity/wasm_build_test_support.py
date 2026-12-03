@@ -21,7 +21,7 @@ from unittest.mock import call, patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from scripts.wasm_build import (
+from scripts.interop_packaging.wasm_build import (
     WasmBuildError,
     build,
     js_bindings,
@@ -40,7 +40,7 @@ from scripts.wasm_build import (
     _runtime_object_from_cache,
     _publish_runtime_cache,
 )
-from scripts.wasm_export_scan_client import (
+from scripts.interop_packaging.wasm_export_scan_client import (
     MAX_PROCESS_SNAPSHOT_BYTES,
     MAX_PROCESS_SNAPSHOT_ROWS,
     PROCESS_RSS_LIMIT_BYTES,
@@ -54,7 +54,7 @@ from scripts.wasm_export_scan_client import (
     run_flatten_source,
 )
 from scripts.wasm_export_scan import MAX_FLATTENED_SOURCE_BYTES, MAX_SOURCE_LINES
-from scripts.wasm_facade import js_input, js_output, ts_type
+from scripts.interop_packaging.wasm_facade import js_input, js_output, ts_type
 
 
 _BOUNDED_RUNNER_SPEC = importlib.util.spec_from_file_location(

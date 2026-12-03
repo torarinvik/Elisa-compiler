@@ -28,7 +28,7 @@ set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 WORK="$(mktemp -d)"
-source "$REPO_ROOT/scripts/benchmark_host_lock.sh"
+source "$REPO_ROOT/scripts/host_environment/benchmark_host_lock.sh"
 trap 'elisa_benchmark_finish; rm -rf "$WORK"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM

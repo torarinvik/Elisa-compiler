@@ -13,7 +13,7 @@ Every subprocess has a 30-second timeout. The semantic and backend probes each
 compiled, linked, and ran in about 1.7 seconds with a warm proof cache on the local
 Mac during the 2026-10-21 continuation.
 
-`scripts/compiler_atom_slice.py` keeps the current production implementations and
+`scripts/development_probes/compiler_atom_slice.py` keeps the current production implementations and
 their direct-call closure, all data declarations, overloads with retained names,
 protocol/impl members, and the standard runtime. Handwritten probe entry points
 exercise region-only specialization, ordinary non-generic rejection, constant

@@ -28,7 +28,7 @@ class ExportScannerSelectionTests(unittest.TestCase):
                     "/tmp/output.wasm",
                 ],
             ),
-            patch("scripts.wasm_build.build") as build,
+            patch("scripts.interop_packaging.wasm_build.build") as build,
         ):
             self.assertEqual(main(), 0)
         args = build.call_args.args[0]
@@ -57,7 +57,7 @@ class ExportScannerSelectionTests(unittest.TestCase):
                     "--python-reference-scanner",
                 ],
             ),
-            patch("scripts.wasm_build.build") as build_mock,
+            patch("scripts.interop_packaging.wasm_build.build") as build_mock,
         ):
             self.assertEqual(main(), 0)
         args = build_mock.call_args.args[0]
@@ -69,8 +69,8 @@ class ExportScannerSelectionTests(unittest.TestCase):
         exports = [{"name": "answer"}]
         args = SimpleNamespace(python_reference_scanner=True)
         with (
-            patch("scripts.wasm_build.read_flat_source", return_value=flattened) as read_source,
-            patch("scripts.wasm_build.parse_exports", return_value=exports) as parse_source,
+            patch("scripts.interop_packaging.wasm_build.read_flat_source", return_value=flattened) as read_source,
+            patch("scripts.interop_packaging.wasm_build.parse_exports", return_value=exports) as parse_source,
         ):
             self.assertEqual(load_export_scan(source_path, args), (flattened, exports))
         read_source.assert_called_once_with(source_path)
@@ -82,11 +82,11 @@ class ExportScannerSelectionTests(unittest.TestCase):
         source_path = Path("/tmp/input.elisa")
         with (
             patch(
-                "scripts.wasm_build.read_flat_source",
+                "scripts.interop_packaging.wasm_build.read_flat_source",
                 side_effect=AssertionError("implicit Python fallback"),
             ) as read_source,
             patch(
-                "scripts.wasm_build.parse_exports",
+                "scripts.interop_packaging.wasm_build.parse_exports",
                 side_effect=AssertionError("implicit Python fallback"),
             ) as parse_source,
         ):
@@ -109,11 +109,11 @@ class ExportScannerSelectionTests(unittest.TestCase):
             )
             with (
                 patch(
-                    "scripts.wasm_build.read_flat_source",
+                    "scripts.interop_packaging.wasm_build.read_flat_source",
                     side_effect=AssertionError("implicit Python fallback"),
                 ) as read_source,
-                patch("scripts.wasm_build.parse_exports") as parse_source,
-                patch("scripts.wasm_build.run") as run_command,
+                patch("scripts.interop_packaging.wasm_build.parse_exports") as parse_source,
+                patch("scripts.interop_packaging.wasm_build.run") as run_command,
             ):
                 with self.assertRaisesRegex(WasmBuildError, "Elisascript export scanner is required"):
                     build(args)
@@ -132,10 +132,10 @@ class ExportScannerSelectionTests(unittest.TestCase):
         )
         with (
             patch(
-                "scripts.wasm_build._python_export_scanner",
+                "scripts.interop_packaging.wasm_build._python_export_scanner",
                 side_effect=AssertionError("opt-in path loaded the Python scanner"),
             ),
-            patch("scripts.wasm_build.run_export_scan", return_value=(flattened, exports)) as scan,
+            patch("scripts.interop_packaging.wasm_build.run_export_scan", return_value=(flattened, exports)) as scan,
         ):
             self.assertEqual(load_export_scan(source_path, args), (flattened, exports))
         scan.assert_called_once_with(
@@ -155,7 +155,7 @@ class ExportScannerSelectionTests(unittest.TestCase):
             component_types=["Widget"],
         )
         with patch(
-            "scripts.wasm_build.run_export_scan", return_value=(flattened, exports)
+            "scripts.interop_packaging.wasm_build.run_export_scan", return_value=(flattened, exports)
         ) as scan:
             self.assertEqual(load_export_scan(source_path, args), (flattened, exports))
         scan.assert_called_once_with(
@@ -169,8 +169,8 @@ class ExportScannerSelectionTests(unittest.TestCase):
         root = Path("/tmp/elisa-wasm-runtime-cache-test")
         runtime_source = root / "runtime.elisa"
         with (
-            patch("scripts.wasm_build.run_flatten_source", return_value="flattened") as flatten,
-            patch("scripts.wasm_build.read_flat_source") as python_flatten,
+            patch("scripts.interop_packaging.wasm_build.run_flatten_source", return_value="flattened") as flatten,
+            patch("scripts.interop_packaging.wasm_build.read_flat_source") as python_flatten,
         ):
             runtime_cache_path(
                 root,
@@ -191,7 +191,7 @@ class ExportScannerSelectionTests(unittest.TestCase):
         root = Path("/tmp/elisa-wasm-runtime-cache-test")
         runtime_source = root / "runtime.elisa"
         with patch(
-            "scripts.wasm_build.read_flat_source", return_value="flattened"
+            "scripts.interop_packaging.wasm_build.read_flat_source", return_value="flattened"
         ) as python_flatten:
             runtime_cache_path(
                 root,
@@ -206,7 +206,7 @@ class ExportScannerSelectionTests(unittest.TestCase):
         root = Path("/tmp/elisa-wasm-runtime-cache-test")
         runtime_source = root / "runtime.elisa"
         with patch(
-            "scripts.wasm_build.read_flat_source",
+            "scripts.interop_packaging.wasm_build.read_flat_source",
             side_effect=AssertionError("implicit Python fallback"),
         ) as python_flatten:
             with self.assertRaisesRegex(WasmBuildError, "Elisascript export scanner is required"):

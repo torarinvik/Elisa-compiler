@@ -14,7 +14,7 @@ if [[ ! -f "$runtime" || ! -f "$object" ]]; then
 fi
 mkdir -p "$ROOT/build/c_archive_smoke"
 archive="$ROOT/build/c_archive_smoke/libelisa.a"
-AR="$AR_BIN" python3 "$ROOT/scripts/emit_c_archive.py" --output "$archive" "$object" "$runtime"
+AR="$AR_BIN" python3 "$ROOT/scripts/interop_packaging/emit_c_archive.py" --output "$archive" "$object" "$runtime"
 [[ -s "$archive" ]] || { echo "backend_c_archive_smoke FAILED: archive is empty"; exit 1; }
 members="$($AR_BIN -t "$archive")"
 grep -q 'case_generic_nested_3.o' <<<"$members" || { echo "backend_c_archive_smoke FAILED: user object missing"; exit 1; }

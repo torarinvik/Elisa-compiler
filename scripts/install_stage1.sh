@@ -62,7 +62,7 @@ cp "$ROOT/bin/elisac-stage1" "$STAGING/bin/elisac-stage1"
 cp "$ROOT/bin/elisac-stage1.provenance.json" "$STAGING/bin/elisac-stage1.provenance.json"
 # Bootstrap tools are build inputs, not live dependencies on a development checkout.
 # Freeze only the bytes named by the product receipt; a changed producer is rejected.
-"${ELISA_TOOL_PYTHON:-python3}" "$ROOT/scripts/stage1_snapshot.py" "$STAGING" "$PREFIX/stage1"
+"${ELISA_TOOL_PYTHON:-python3}" "$ROOT/scripts/stage1_build_support/stage1_snapshot.py" "$STAGING" "$PREFIX/stage1"
 touch "$STAGING/bin/elisac-stage1"
 cat > "$STAGING/SNAPSHOT" <<META
 revision: ${REVISION}

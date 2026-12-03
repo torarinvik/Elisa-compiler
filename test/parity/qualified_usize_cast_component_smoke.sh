@@ -21,7 +21,7 @@ build_component() {
     local compiler="$1"
     local name="$2"
     ELISA_WASM_NO_CACHE=1 \
-      python3 "$ROOT/scripts/wasm_build.py" \
+      python3 "$ROOT/scripts/interop_packaging/wasm_build.py" \
       --python-reference-scanner \
       --root "$ROOT" \
       --compiler "$compiler" \

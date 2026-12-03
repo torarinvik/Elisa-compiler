@@ -23,7 +23,7 @@ from pathlib import Path
 import os, random, shutil, signal, subprocess, sys, tempfile
 
 ROOT = os.environ["REPO_ROOT"]
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, os.path.join(ROOT, "scripts", "host_environment"))
 import elisa_platform
 WRAP = os.path.join(ROOT, "scripts/elisac_stage1.sh")
 MUTANTS_PER_SEED = int(os.environ.get("FUZZ_MUTANTS_PER_SEED", "4"))

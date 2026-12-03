@@ -16,8 +16,8 @@ fi
 mkdir -p "$ROOT/build/preserve_bad" "$ROOT/build/preserve_good"
 cp "$ROOT/test/fixtures/easm/preserve_bad.easm" "$ROOT/build/preserve_bad/input.easm"
 cp "$ROOT/test/fixtures/easm/preserve_good.easm" "$ROOT/build/preserve_good/input.easm"
-bad=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/preserve_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
-good=$(python3 "$ROOT/scripts/easm_project_driver.py" "$ROOT/build/preserve_good" --driver "$ROOT/build/easm_project_driver" --mode report)
+bad=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/preserve_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
+good=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/preserve_good" --driver "$ROOT/build/easm_project_driver" --mode report)
 case "$bad" in
     *"Issue callee-saved-preservation-unproven"*) : ;;
     *) echo "easm_preserve_smoke FAILED: unproven preservation was accepted"; printf '%s\n' "$bad"; exit 1 ;;
