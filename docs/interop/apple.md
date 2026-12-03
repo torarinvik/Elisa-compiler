@@ -115,6 +115,12 @@ in `f32[LOADS]`. An array literal such as `[0.0, 0.0]` is written as a
 brace initialiser, `{0.0f, 0.0f}`, and each element takes the array's
 element type.
 
+A counted loop with constant bounds that runs at most 32 times and indexes
+such an array with its counter is written after `#pragma unroll`, so Metal's
+compiler unrolls it in full. Every index into the array is then a constant,
+which lets the array stay in the thread's registers, as on [NVIDIA
+GPUs](nvidia.md#arrays-a-thread-holds).
+
 ## Half precision
 
 An `f16` ([half precision](../language/half-precision.md)) is Metal's

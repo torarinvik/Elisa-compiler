@@ -10,7 +10,9 @@
 # nested module hides a top-level module of the same name. A fixed-size array
 # `T[N]` is Metal's `array<T, N>`, as a local, a parameter or a result, and its
 # literal is a brace initialiser. `zeroed` is `{}` for an array or a struct and
-# `0` for a scalar. What Metal cannot express must be refused.
+# `0` for a scalar. Only a short loop with constant bounds whose counter indexes
+# an array the thread holds is marked `#pragma unroll`. What Metal cannot express
+# must be refused.
 # Where the machine has a Metal GPU and a Swift compiler, the GPU's own compiler
 # must accept the sources, the kernel's threads must share the memory when it
 # runs, and the kernels that keep fixed-size arrays must scan their lines.
@@ -102,6 +104,16 @@ grep -q '^spare = {};' "$zeroed" || fail "an array assigned zeroed is not assign
 grep -q '^extra = 0;' "$zeroed" || fail "a scalar assigned zeroed is not assigned 0"
 echo "  zeroed values written"
 
+# Of the fixture's four loops, only the short one over an array the thread holds is unrolled.
+unrolled="$WORK/unrolled_loops.metal"
+"$STAGE1" -Wnever-leak=strict -emit msl -o "$unrolled" "$GPU_FIXTURES/unrolled_loops.elisa" >"$WORK/unrolled.log" 2>&1 || {
+    cat "$WORK/unrolled.log" >&2
+    fail "the unrolled loops could not be written"
+}
+[[ "$(grep -c '^#pragma unroll$' "$unrolled")" == 1 ]] || fail "a loop other than the short one over a held array is marked to unroll"
+grep -A1 '^#pragma unroll$' "$unrolled" | grep -q '^for (.* short_turn = 0,' || fail "the short loop over a held array is not marked to unroll"
+echo "  short loops over held arrays unrolled"
+
 # Metal has no double precision, so a kernel that uses it is refused by name.
 printf 'include "std:gpu.elisa"\n\n@callconv(gpu_kernel)\ndef widen_entry(values: mutable f32&, totals: mutable f64&) -> void:\n    totals[0] <- values[0].f64()\n\nexport fn widen(values: mutable f32&, totals: mutable f64&) -> void = widen_entry\n' >"$WORK/double.elisa"
 if "$STAGE1" -emit msl -o "$WORK/double.metal" "$WORK/double.elisa" >"$WORK/double.log" 2>&1; then
@@ -134,6 +146,8 @@ if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT
             "$WORK/device_check" "$WORK/$fixture.metal" >"$WORK/$fixture.device.log" 2>&1 || { cat "$WORK/$fixture.device.log" >&2; fail "the GPU's compiler refused $fixture"; }
             grep -qx 'fill_values' "$WORK/$fixture.device.log" || fail "the GPU's compiler found no kernel named fill_values in $fixture"
         done
+        "$WORK/device_check" "$unrolled" >"$WORK/unrolled.device.log" 2>&1 || { cat "$WORK/unrolled.device.log" >&2; fail "the GPU's compiler refused the unrolled loops"; }
+        grep -qx 'unrolled_scan' "$WORK/unrolled.device.log" || fail "the GPU's compiler found no kernel named unrolled_scan"
         for entry in "fixed_array_local:ahead_chunks" "fixed_array_returned:ahead_steps" "zeroed_values:zeroed_scan"; do
             fixture="${entry%%:*}"
             "$WORK/device_check" "$WORK/$fixture.metal" "${entry#*:}" >"$WORK/$fixture.device.log" 2>&1 || { cat "$WORK/$fixture.device.log" >&2; fail "$fixture did not compile or did not scan its lines on the GPU"; }
