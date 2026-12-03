@@ -6,7 +6,9 @@
 # threadgroup's memory, a value assigned to `_` is evaluated and dropped, a
 # condition is written in one pair of parentheses, and constants are reached
 # through paths two and three modules deep and through a path written from inside
-# the enclosing module. What Metal cannot express must be refused.
+# the enclosing module. A path resolves innermost module first, so a module's own
+# nested module hides a top-level module of the same name. What Metal cannot
+# express must be refused.
 # Where the machine has a Metal GPU and a Swift compiler, the GPU's own compiler
 # must accept the sources, and the kernel's threads must share the memory when
 # it runs.
@@ -63,6 +65,15 @@ for fixture in const_three_modules_deep const_path_from_enclosing_module; do
 done
 echo "  constants three modules deep and from the enclosing module reached"
 
+# Inside `Outer`, `Inner::GAIN` and `Scale::factor()` name Outer's own modules, not the top-level ones.
+hidden="$WORK/path_hidden_by_inner_module.metal"
+"$STAGE1" -Wnever-leak=strict -emit msl -o "$hidden" "$GPU_FIXTURES/path_hidden_by_inner_module.elisa" >"$WORK/hidden.log" 2>&1 || {
+    cat "$WORK/hidden.log" >&2
+    fail "a path hidden by an inner module could not be written"
+}
+grep -q '^values\[Outer__Inner__SLOT\] = (Outer__Inner__GAIN \* Outer__Scale__factor(' "$hidden" || fail "a path inside Outer did not resolve to Outer's own module first"
+echo "  paths resolve innermost module first"
+
 # Metal has no double precision, so a kernel that uses it is refused by name.
 printf 'include "std:gpu.elisa"\n\n@callconv(gpu_kernel)\ndef widen_entry(values: mutable f32&, totals: mutable f64&) -> void:\n    totals[0] <- values[0].f64()\n\nexport fn widen(values: mutable f32&, totals: mutable f64&) -> void = widen_entry\n' >"$WORK/double.elisa"
 if "$STAGE1" -emit msl -o "$WORK/double.metal" "$WORK/double.elisa" >"$WORK/double.log" 2>&1; then
@@ -91,7 +102,7 @@ if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT
         grep -qx "every thread saw the block's sum" "$WORK/device.log" || { cat "$WORK/device.log" >&2; fail "the threads did not share the block's memory"; }
         "$WORK/device_check" "$nested" >"$WORK/nested_device.log" 2>&1 || { cat "$WORK/nested_device.log" >&2; fail "the GPU's compiler refused the constants two modules deep"; }
         grep -qx 'fill_values' "$WORK/nested_device.log" || fail "the GPU's compiler found no kernel named fill_values"
-        for fixture in const_three_modules_deep const_path_from_enclosing_module; do
+        for fixture in const_three_modules_deep const_path_from_enclosing_module path_hidden_by_inner_module; do
             "$WORK/device_check" "$WORK/$fixture.metal" >"$WORK/$fixture.device.log" 2>&1 || { cat "$WORK/$fixture.device.log" >&2; fail "the GPU's compiler refused $fixture"; }
             grep -qx 'fill_values' "$WORK/$fixture.device.log" || fail "the GPU's compiler found no kernel named fill_values in $fixture"
         done
