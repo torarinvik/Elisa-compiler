@@ -1,0 +1,125 @@
+"""
+The protocol states that function signatures name, and the function a call
+reaches. A protocol family's state is part of a value's type:
+`Buffer[Recording]` and `Buffer[Committed]` share a layout but are different
+types, and only a transition turns one into the other. This file records the
+state each parameter and each result names, so that a call, a declaration, an
+assignment and a return can each be checked against it (see
+protocol_state_walk.elisa). A callee path resolves innermost module first,
+as every module path does.
+"""
+extend Semantic:
+    private:
+        # The protocol state a type names, if it names one, and how a value of the type is held.
+        struct ProtocolHeld:
+            identity: BindingStateIdentity
+            # The type is a reference, `T&` or `mutable T&`.
+            borrowed: bool
+            # The reference is writable, or the local is mutable.
+            writable: bool
+            # The value is a borrow of a local, which lives on the stack.
+            on_stack: bool
+
+        struct ProtocolParameter:
+            name: sview
+            held: ProtocolHeld
+
+        # A function's module and name, its parameters as a run of parameter rows, and the state its result names.
+        struct ProtocolSignature:
+            module_name: sview
+            function_name: sview
+            first_parameter: usize
+            parameter_count: usize
+            returned: ProtocolHeld
+
+        struct ProtocolSignatures:
+            rows: mutable darray[ProtocolSignature] = []
+            parameters: mutable darray[ProtocolParameter] = []
+
+        def protocol_held_unknown() -> ProtocolHeld:
+            ProtocolHeld{identity: unknown_binding_state_identity(), borrowed: false, writable: false, on_stack: false}
+
+        # Whether `held` names a state of a protocol family.
+        def protocol_held_known(held: ProtocolHeld) -> bool:
+            held.identity.known and held.identity.protocol
+
+        # Whether two held values name different states of the same protocol family.
+        def protocol_states_differ(expected: ProtocolHeld, actual: ProtocolHeld) -> bool:
+            protocol_held_known(expected) and protocol_held_known(actual) and expected.identity.family_id.value == actual.identity.family_id.value and expected.identity.state_index != actual.identity.state_index
+
+        # Whether `type_expression` is a reference, under any `mutable` or `lmut`.
+        def protocol_type_borrowed(type_expression: Ast::Expr) -> bool:
+            if type_expression is Expr.Unary(operator, operand, _):
+                return true if operator == TokenKind.Ampersand
+                return protocol_type_borrowed(operand) if operator == TokenKind.Mutable or operator == TokenKind.Lmut
+            false
+
+        # Whether `type_expression` is written `mutable T` or `mutable T&`.
+        def protocol_type_writable(type_expression: Ast::Expr) -> bool:
+            if type_expression is Expr.Unary(operator, _, _):
+                return operator == TokenKind.Mutable
+            false
+
+        # The state `type_expression` names, read in `module_name`, and how a value of it is held.
+        def protocol_held_of_type(type_expression: Ast::Expr, module_name: sview, table: lmut SymbolTable) -> ProtocolHeld:
+            can Memory.Allocate, Abort.Panic:
+                visited: mutable darray[u32] = []
+                rebind identity: BindingStateIdentity, table = resolve_binding_state_identity(type_expression, module_name, visited, table)
+                return ProtocolHeld{identity: identity, borrowed: protocol_type_borrowed(type_expression), writable: protocol_type_writable(type_expression), on_stack: false}
+
+        def collect_protocol_signatures(declarations: darray[Ast::Decl], module_name: sview, table: lmut SymbolTable, signatures: mutable ProtocolSignatures&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table, signatures|:
+                    match declaration:
+                        Decl.Func(function_name, parameters, return_type, _, _, _, _):
+                            first: usize = signatures.parameters.count
+                            for parameter in parameters |table, signatures|:
+                                rebind held: ProtocolHeld, table = protocol_held_of_type(parameter.type_expression, module_name, table)
+                                signatures.parameters.push(ProtocolParameter{name: parameter.name, held: held})
+                            returned: mutable ProtocolHeld = protocol_held_unknown()
+                            if return_type is declared_return:
+                                rebind returned, table = protocol_held_of_type(declared_return, module_name, table)
+                            signatures.rows.push(ProtocolSignature{module_name: module_name, function_name: function_name, first_parameter: first, parameter_count: parameters.count, returned: returned})
+                        Decl.Module(child_module, body, _):
+                            table <- collect_protocol_signatures(body, child_module, table, signatures)
+                        Decl.Scoped(body, _):
+                            table <- collect_protocol_signatures(body, module_name, table, signatures)
+                        _:
+                            pass
+
+        """
+        The signature row of the function `callee` names from inside
+        `module_name`: a name, or a path such as `Encoder::wait`, read from the
+        innermost module first. -1 where the callee is no path, names no
+        function, or names more than one at the nearest place it names any.
+        """
+        def protocol_callee_row(callee: Ast::Expr, module_name: sview, signatures: ProtocolSignatures&) -> i64:
+            can Abort.Panic:
+                function_name: mutable sview = ""
+                path: mutable Ast::Expr = Expr.Absent
+                match callee:
+                    Expr.Ident(name, _):
+                        function_name <- name
+                    Expr.Scope(base, name, _):
+                        function_name <- name
+                        path <- base
+                    _:
+                        return -1
+                enclosing: mutable sview = module_name
+                for _ in 0..<module_places_to_look(module_name) |enclosing, signatures, function_name, path|:
+                    found: i64 = protocol_row_inside(signatures, enclosing, path, function_name)
+                    return found if found != PROTOCOL_ROW_ABSENT
+                    enclosing <- enclosing_module_of(enclosing)
+                return -1
+
+        # The row of the one function `function_name` declared in `enclosing`, or in `path` read from inside `enclosing`; PROTOCOL_ROW_ABSENT where there is none and -1 where there are several.
+        def protocol_row_inside(signatures: ProtocolSignatures&, enclosing: sview, path: Ast::Expr, function_name: sview) -> i64:
+            can Abort.Panic:
+                for index in 0..<signatures.rows.count |found: i64 = PROTOCOL_ROW_ABSENT| -> found:
+                    row: ProtocolSignature = signatures.rows[index]
+                    if row.function_name == function_name:
+                        inside: bool = row.module_name == enclosing if path is Expr.Absent else module_path_spells_inside(path, row.module_name, enclosing)
+                        found <- (index.i64() if found == PROTOCOL_ROW_ABSENT else -1) if inside else found
+
+        # A protocol_row_inside result: no function of the name at that place.
+        const PROTOCOL_ROW_ABSENT: i64 = -2

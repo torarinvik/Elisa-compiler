@@ -604,6 +604,10 @@ protocol-state proof alone does not prove filesystem durability or OS behavior.
 - `test/parity/linear_typestate_codegen_smoke.sh`: existing legacy behavior.
 - `test/parity/generic_builtin_state_identity_smoke.sh`: distinct builtin state
   identities and rejection of runtime storage of phantom state tokens.
+- `test/parity/protocol_state_boundaries_smoke.sh`: protocol states checked at
+  every argument, declaration, assignment and return, read-only borrows that keep
+  the state, and transitions after reads, with Stage0's messages on both
+  compilers.
 
 The broader `diagnostics_diff.sh` gate is **not green**: the final 2026-10-03 run
 reported 104 missing/changed Stage0 messages. The constructor-mismatch wording
@@ -851,7 +855,45 @@ laws, not a proof of the legacy spelling-based nominal checker.
 
 A protocol family such as a command buffer's
 `Recording -> Committed -> Completed` is checked the same way by both
-compilers. The rules below are what a library can rely on.
+compilers. The rules below are what a library can rely on, and
+`test/parity/protocol_state_boundaries_smoke.sh` checks each of them on both
+compilers with the programs in `test/parity/fixtures/protocol_states`.
+
+### A value is used only in the state its type names
+
+A value's state is the one its type names: a parameter's or a local's
+declared type, or the result type of the function a call reaches. Moving a
+value into a new local does not change its state; only a transition does.
+Wherever a value goes, its state must be the one wanted there:
+
+```elisa
+recording: Encoder::Buffer[Recording] = Encoder::begin(commands)
+completed: Encoder::Buffer[Completed] = Encoder::wait(move recording)
+# argument 1 to "Encoder.wait" expects Encoder.Buffer[Committed], got Encoder.Buffer[Recording]
+```
+
+The four places checked, and how each is reported:
+
+| Place | Message |
+| --- | --- |
+| an argument, owned or borrowed | `argument 1 to "Encoder.wait" expects Encoder.Buffer[Committed], got Encoder.Buffer[Recording]` |
+| a declaration's value | `variable "completed" expects Encoder.Buffer[Completed], got Encoder.Buffer[Recording]` |
+| a value stored with `<-` | `cannot assign Encoder.Buffer[Recording] to Encoder.Buffer[Completed]` |
+| a returned value | `return type expects Encoder.Buffer[Completed], got Encoder.Buffer[Recording]` |
+
+A borrow is spelled with `&` after the type, `mutable` before it when it can
+write, and `stack` before that when it borrows a local:
+`got stack mutable Encoder.Buffer[Recording]&`. After a wrong value is stored
+into a local, later uses of the local are checked against the state it really
+holds. In Stage1 the check lives in `src/semantic/protocol_states`.
+
+### A read-only borrow keeps the state
+
+Lending a value with `&value` to a function that takes `T&` cannot change its
+state, so the value keeps it afterwards. This holds when the borrowed
+parameter is passed on to another function, and when it is passed again on
+every turn of a `for` loop. A writable borrow, `mutable T&`, may still leave
+the value in a different state.
 
 ### Statements before a transition
 

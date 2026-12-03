@@ -1,0 +1,321 @@
+"""
+Checks that a value of a protocol family is in the state wanted wherever it
+goes: an argument against its parameter, owned or borrowed, a declaration's
+value against the declared type, an assigned value against its target, and a
+returned value against the function's result. A value's state is the one its
+type names: a parameter's or a local's declared type, or the result of the
+function a call reaches. A binding keeps one state its whole life, since a
+transition consumes its source and gives a new value; only a value of the
+wrong state stored into it changes it, so that a later use is checked against
+the state the binding really holds, as Stage0 checks it. A value whose state
+the walk cannot tell is left alone, so the check never guesses.
+"""
+extend Semantic:
+    private:
+        struct ProtocolLocal:
+            name: sview
+            held: ProtocolHeld
+
+        # The function being checked: its module, the state its result names, its locals in frame, innermost last, and the mismatches found so far in any function.
+        struct ProtocolScope:
+            module_name: mutable sview = ""
+            returned: mutable ProtocolHeld
+            locals: mutable darray[ProtocolLocal] = []
+            mismatches: mutable darray[ProtocolMismatch] = []
+
+        # The state the nearest local named `name` holds, or none where no local has the name.
+        def protocol_local_held(frame: ProtocolScope&, name: sview) -> ProtocolHeld:
+            can Abort.Panic:
+                position: mutable usize = frame.locals.count
+                while position > 0 |position, frame, name|:
+                    position <- position - 1
+                    return frame.locals[position].held if frame.locals[position].name == name
+                return protocol_held_unknown()
+
+        # How `held` is held, naming the state `identity` names instead.
+        def protocol_held_in(held: ProtocolHeld, identity: BindingStateIdentity) -> ProtocolHeld:
+            ProtocolHeld{identity: identity, borrowed: held.borrowed, writable: held.writable, on_stack: held.on_stack}
+
+        # Gives the nearest local named `name` the state `identity` names.
+        def relabel_protocol_local(frame: mutable ProtocolScope&, name: sview, identity: BindingStateIdentity) -> void:
+            can Abort.Panic:
+                position: mutable usize = frame.locals.count
+                while position > 0 |position, frame, name, identity|:
+                    position <- position - 1
+                    if frame.locals[position].name == name:
+                        frame.locals[position] <- ProtocolLocal{name: name, held: protocol_held_in(frame.locals[position].held, identity)}
+                        return
+
+        # Brings `name` into frame with a state the walk cannot tell, hiding any outer local of the name.
+        def push_protocol_unknown_local(frame: mutable ProtocolScope&, name: sview) -> void:
+            can Memory.Allocate, Abort.Panic:
+                frame.locals.push(ProtocolLocal{name: name, held: protocol_held_unknown()}) if name != ""
+
+        # The state the value of `node` has, as far as the walk can tell.
+        def protocol_expression_held(node: Ast::Expr, frame: ProtocolScope&, signatures: ProtocolSignatures&) -> ProtocolHeld:
+            can Abort.Panic:
+                match node:
+                    Expr.Ident(name, _):
+                        return protocol_local_held(frame, name)
+                    Expr.Move(inner, _) | Expr.Paren(inner, _):
+                        return protocol_expression_held(inner, frame, signatures)
+                    Expr.Unary(operator, operand, _):
+                        return protocol_held_unknown() if operator != TokenKind.Ampersand
+                        target: ProtocolHeld = protocol_expression_held(operand, frame, signatures)
+                        return ProtocolHeld{identity: target.identity, borrowed: true, writable: target.writable, on_stack: not target.borrowed}
+                    Expr.Call(callee, _, _, _):
+                        row: i64 = protocol_callee_row(callee, frame.module_name, signatures)
+                        return signatures.rows[row.usize()].returned if row >= 0
+                        return protocol_held_unknown()
+                    Expr.Block(_, value, _, _):
+                        return protocol_expression_held(value, frame, signatures) if value is Expr.Call(_, _, _, _)
+                        return protocol_held_unknown()
+                    _:
+                        return protocol_held_unknown()
+
+        # Where among the parameter rows the argument at `position` lands: by its label, else by its place. -1 where it lands on none.
+        def protocol_parameter_index(row: ProtocolSignature, signatures: ProtocolSignatures&, position: usize, argument_names: darray[sview]&) -> i64:
+            can Abort.Panic:
+                label: sview = argument_names[position] if position < argument_names.count else ""
+                if label == "":
+                    return (row.first_parameter + position).i64() if position < row.parameter_count
+                    return -1
+                for index in row.first_parameter..<row.first_parameter + row.parameter_count |signatures, label|:
+                    return index.i64() if signatures.parameters[index].name == label
+                return -1
+
+        def check_protocol_arguments(callee: Ast::Expr, arguments: darray[Ast::Expr]&, argument_names: darray[sview]&, frame: mutable ProtocolScope&, signatures: ProtocolSignatures&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                row_index: i64 = protocol_callee_row(callee, frame.module_name, signatures)
+                return if row_index < 0
+                row: ProtocolSignature = signatures.rows[row_index.usize()]
+                for position in 0..<arguments.count |table, row, row_index, arguments, argument_names, frame, signatures|:
+                    parameter_index: i64 = protocol_parameter_index(row, signatures, position, argument_names)
+                    continue if parameter_index < 0
+                    expected: ProtocolHeld = signatures.parameters[parameter_index.usize()].held
+                    actual: ProtocolHeld = protocol_expression_held(arguments[position], frame, signatures)
+                    continue if not protocol_states_differ(expected, actual)
+                    # A legacy runtime transition's subject is checked against its flow state instead.
+                    continue if parameter_index.usize() == row.first_parameter and tsf_is_transition(table.protocol_annotations, row.function_name)
+                    frame.mismatches.push(ProtocolMismatch{site: ProtocolSite::ARGUMENT, name: "", callee_row: row_index.usize(), ordinal: (position + 1).u32(), position: Ast::expr_pos(arguments[position]), expected: expected, actual: actual})
+
+        # Brings the names `pattern` binds into frame, each with a state the walk cannot tell.
+        def push_protocol_pattern_locals(pattern: Ast::Pattern, frame: mutable ProtocolScope&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match pattern:
+                    Pattern.Binding(name) | Pattern.Rest(name):
+                        push_protocol_unknown_local(frame, name)
+                    Pattern.TypeBind(_, binder):
+                        push_protocol_unknown_local(frame, binder)
+                    Pattern.As(name, inner):
+                        push_protocol_unknown_local(frame, name)
+                        for subpattern in inner |frame|:
+                            push_protocol_pattern_locals(subpattern, frame)
+                    Pattern.Variant(_, fields) | Pattern.Struct(_, fields) | Pattern.Field(_, fields):
+                        for subpattern in fields |frame|:
+                            push_protocol_pattern_locals(subpattern, frame)
+                    Pattern.Tuple(elements) | Pattern.Or(elements):
+                        for subpattern in elements |frame|:
+                            push_protocol_pattern_locals(subpattern, frame)
+                    Pattern.Other(_):
+                        # Syntax that may bind names the walk cannot list hides every outer local.
+                        outer_count: usize = frame.locals.count
+                        for index in 0..<outer_count |frame|:
+                            push_protocol_unknown_local(frame, frame.locals[index].name)
+                    _:
+                        pass
+
+        def walk_protocol_arms(arms: darray[Ast::MatchArm]&, frame: mutable ProtocolScope&, signatures: ProtocolSignatures&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for arm in arms |frame, signatures, table|:
+                    mark: usize = frame.locals.count
+                    push_protocol_pattern_locals(arm.pattern, frame)
+                    table <- walk_protocol_expression(arm.guard, frame, signatures, table)
+                    table <- walk_protocol_statements(arm.body, frame, signatures, table)
+                    frame.locals.truncate(mark)
+
+        def walk_protocol_expressions(nodes: darray[Ast::Expr]&, frame: mutable ProtocolScope&, signatures: ProtocolSignatures&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for node in nodes |frame, signatures, table|:
+                    table <- walk_protocol_expression(node, frame, signatures, table)
+
+        def walk_protocol_expression(node: Ast::Expr, frame: mutable ProtocolScope&, signatures: ProtocolSignatures&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match node:
+                    Expr.Call(callee, arguments, argument_names, _):
+                        table <- walk_protocol_expression(callee, frame, signatures, table)
+                        table <- walk_protocol_expressions(arguments, frame, signatures, table)
+                        check_protocol_arguments(callee, arguments, argument_names, frame, signatures, table)
+                    Expr.StaticEffectCall(_, _, _, arguments, _, _) | Expr.Array(arguments, _) | Expr.Tuple(arguments, _) | Expr.SetLit(arguments, _):
+                        table <- walk_protocol_expressions(arguments, frame, signatures, table)
+                    Expr.Binary(left, _, right, _) | Expr.Index(left, right, _) | Expr.Refinement(left, right, _):
+                        table <- walk_protocol_expression(left, frame, signatures, table)
+                        table <- walk_protocol_expression(right, frame, signatures, table)
+                    Expr.Unary(_, operand, _) | Expr.Paren(operand, _) | Expr.Move(operand, _) | Expr.RegionNew(operand, _, _) | Expr.Field(operand, _, _):
+                        table <- walk_protocol_expression(operand, frame, signatures, table)
+                    Expr.IndexN(object, indices, _):
+                        table <- walk_protocol_expression(object, frame, signatures, table)
+                        table <- walk_protocol_expressions(indices, frame, signatures, table)
+                    Expr.Slice(object, low, high, _) | Expr.If(object, low, high, _):
+                        table <- walk_protocol_expression(object, frame, signatures, table)
+                        table <- walk_protocol_expression(low, frame, signatures, table)
+                        table <- walk_protocol_expression(high, frame, signatures, table)
+                    Expr.DictLit(entries, _):
+                        for entry in entries |frame, signatures, table|:
+                            table <- walk_protocol_expression(entry.key, frame, signatures, table)
+                            table <- walk_protocol_expression(entry.value, frame, signatures, table)
+                    Expr.Construct(_, fields, _):
+                        for field in fields |frame, signatures, table|:
+                            table <- walk_protocol_expression(field.value, frame, signatures, table)
+                    Expr.RecordUpdate(base, fields, _):
+                        table <- walk_protocol_expression(base, frame, signatures, table)
+                        for field in fields |frame, signatures, table|:
+                            table <- walk_protocol_expression(field.value, frame, signatures, table)
+                    Expr.Match(scrutinee, arms, _) | Expr.Catch(scrutinee, arms, _):
+                        table <- walk_protocol_expression(scrutinee, frame, signatures, table)
+                        table <- walk_protocol_arms(arms, frame, signatures, table)
+                    Expr.Comprehension(variable, iterable, condition, body, _, _):
+                        table <- walk_protocol_expression(iterable, frame, signatures, table)
+                        mark: usize = frame.locals.count
+                        push_protocol_unknown_local(frame, variable)
+                        table <- walk_protocol_expression(condition, frame, signatures, table)
+                        table <- walk_protocol_expression(body, frame, signatures, table)
+                        frame.locals.truncate(mark)
+                    Expr.Lambda(parameters, body, _):
+                        # A lambda's returns give the lambda's result, not the function's.
+                        mark: usize = frame.locals.count
+                        function_returned: ProtocolHeld = frame.returned
+                        frame.returned <- protocol_held_unknown()
+                        for parameter in parameters |frame|:
+                            push_protocol_unknown_local(frame, parameter)
+                        table <- walk_protocol_statements(body, frame, signatures, table)
+                        frame.returned <- function_returned
+                        frame.locals.truncate(mark)
+                    Expr.Block(statements, value, _, _):
+                        mark: usize = frame.locals.count
+                        table <- walk_protocol_statements(statements, frame, signatures, table)
+                        table <- walk_protocol_expression(value, frame, signatures, table)
+                        frame.locals.truncate(mark)
+                    Expr.GetElse(guarded, recovery, _):
+                        table <- walk_protocol_expression(guarded, frame, signatures, table)
+                        mark: usize = frame.locals.count
+                        table <- walk_protocol_statements(recovery, frame, signatures, table)
+                        frame.locals.truncate(mark)
+                    _:
+                        pass
+
+        # Checks a declaration's value against its declared type, and brings the local into frame with the state its value has.
+        def walk_protocol_declaration(name: sview @source, type_expression: Ast::Expr, value: Ast::Expr, position: Ast::Pos, frame: mutable ProtocolScope&, signatures: ProtocolSignatures&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table <- walk_protocol_expression(value, frame, signatures, table)
+                actual: ProtocolHeld = protocol_expression_held(value, frame, signatures)
+                declared: mutable ProtocolHeld = actual
+                if not (type_expression is Expr.Absent) and not (type_expression is Expr.Invalid):
+                    rebind declared, table = protocol_held_of_type(type_expression, frame.module_name, table)
+                    if protocol_states_differ(declared, actual):
+                        frame.mismatches.push(ProtocolMismatch{site: ProtocolSite::VARIABLE, name: name, callee_row: 0, ordinal: 0, position: position, expected: declared, actual: actual})
+                        declared <- protocol_held_in(declared, actual.identity)
+                frame.locals.push(ProtocolLocal{name: name, held: declared})
+
+        # Checks a value the function returns against the state its result names.
+        def check_protocol_returned(value: Ast::Expr, position: Ast::Pos, frame: mutable ProtocolScope&, signatures: ProtocolSignatures&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                actual: ProtocolHeld = protocol_expression_held(value, frame, signatures)
+                frame.mismatches.push(ProtocolMismatch{site: ProtocolSite::RETURN, name: "return", callee_row: 0, ordinal: 0, position: position, expected: frame.returned, actual: actual}) if protocol_states_differ(frame.returned, actual)
+
+        def walk_protocol_statements(statements: darray[Ast::Stmt], frame: mutable ProtocolScope&, signatures: ProtocolSignatures&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |frame, signatures, table|:
+                    table <- walk_protocol_statement(statement, frame, signatures, table)
+
+        # Walks the statements of one nested frame, whose locals end with it.
+        def walk_protocol_nested(statements: darray[Ast::Stmt], frame: mutable ProtocolScope&, signatures: ProtocolSignatures&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                mark: usize = frame.locals.count
+                table <- walk_protocol_statements(statements, frame, signatures, table)
+                frame.locals.truncate(mark)
+
+        def walk_protocol_statement(statement: Ast::Stmt, frame: mutable ProtocolScope&, signatures: ProtocolSignatures&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match statement:
+                    Stmt.Expr(value, _) | Stmt.Contract(_, value, _):
+                        table <- walk_protocol_expression(value, frame, signatures, table)
+                    Stmt.VarDecl(name, type_expression, value, position):
+                        table <- walk_protocol_declaration(name, type_expression, value, position, frame, signatures, table)
+                    Stmt.Assign(target, operator, value, _):
+                        table <- walk_protocol_expression(value, frame, signatures, table)
+                        table <- walk_protocol_expression(target, frame, signatures, table)
+                        if operator == TokenKind.LArrow and target is Expr.Ident(target_name, target_pos):
+                            expected: ProtocolHeld = protocol_local_held(frame, target_name)
+                            actual: ProtocolHeld = protocol_expression_held(value, frame, signatures)
+                            if protocol_states_differ(expected, actual):
+                                frame.mismatches.push(ProtocolMismatch{site: ProtocolSite::ASSIGNMENT, name: target_name, callee_row: 0, ordinal: 0, position: target_pos, expected: expected, actual: actual})
+                                relabel_protocol_local(frame, target_name, actual.identity)
+                    Stmt.Return(value, position):
+                        if value is returned:
+                            table <- walk_protocol_expression(returned, frame, signatures, table)
+                            check_protocol_returned(returned, position, frame, signatures)
+                    Stmt.If(condition, then_body, else_body, _):
+                        table <- walk_protocol_expression(condition, frame, signatures, table)
+                        table <- walk_protocol_nested(then_body, frame, signatures, table)
+                        table <- walk_protocol_nested(else_body, frame, signatures, table)
+                    Stmt.While(condition, body, _):
+                        table <- walk_protocol_expression(condition, frame, signatures, table)
+                        table <- walk_protocol_nested(body, frame, signatures, table)
+                    Stmt.For(_, variables, iterable, body, _):
+                        table <- walk_protocol_expression(iterable, frame, signatures, table)
+                        mark: usize = frame.locals.count
+                        for variable in variables |frame|:
+                            push_protocol_unknown_local(frame, variable)
+                        table <- walk_protocol_statements(body, frame, signatures, table)
+                        frame.locals.truncate(mark)
+                    Stmt.Block(_, _, binding, body, _):
+                        mark: usize = frame.locals.count
+                        push_protocol_unknown_local(frame, binding)
+                        table <- walk_protocol_statements(body, frame, signatures, table)
+                        frame.locals.truncate(mark)
+                    Stmt.Match(scrutinee, arms, _):
+                        table <- walk_protocol_expression(scrutinee, frame, signatures, table)
+                        table <- walk_protocol_arms(arms, frame, signatures, table)
+                    _:
+                        pass
+
+        def walk_protocol_function(parameters: darray[Ast::ParamDecl]&, return_type: Ast::Expr?, body: darray[Ast::Stmt], module_name: sview, frame: mutable ProtocolScope&, signatures: ProtocolSignatures&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                frame.module_name <- module_name
+                frame.returned <- protocol_held_unknown()
+                frame.locals.truncate(0)
+                if return_type is declared_return:
+                    rebind returned: ProtocolHeld, table = protocol_held_of_type(declared_return, module_name, table)
+                    frame.returned <- returned
+                for parameter in parameters |frame, table|:
+                    rebind held: ProtocolHeld, table = protocol_held_of_type(parameter.type_expression, module_name, table)
+                    frame.locals.push(ProtocolLocal{name: parameter.name, held: held})
+                table <- walk_protocol_statements(body, frame, signatures, table)
+                # A function's last expression is its result, where the parser keeps it as an expression.
+                if body.count > 0 and body[body.count - 1] is Stmt.Expr(last_value, last_pos):
+                    check_protocol_returned(last_value, last_pos, frame, signatures)
+
+        def walk_protocol_declarations(declarations: darray[Ast::Decl], module_name: sview, frame: mutable ProtocolScope&, signatures: ProtocolSignatures&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |frame, signatures, table|:
+                    match declaration:
+                        Decl.Func(_, parameters, return_type, body, _, _, _):
+                            table <- walk_protocol_function(parameters, return_type, body, module_name, frame, signatures, table)
+                        Decl.Module(child_module, body, _):
+                            table <- walk_protocol_declarations(body, child_module, frame, signatures, table)
+                        Decl.Scoped(body, _):
+                            table <- walk_protocol_declarations(body, module_name, frame, signatures, table)
+                        _:
+                            pass
+
+    public:
+        # Checks every boundary a value of a protocol family crosses against the state wanted there.
+        def check_protocol_state_boundaries(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if table.resolved_state_families.count == 0
+                signatures: mutable ProtocolSignatures = ProtocolSignatures{rows: [], parameters: []}
+                table <- collect_protocol_signatures(file.top_decls, "", table, signatures)
+                frame: mutable ProtocolScope = ProtocolScope{module_name: "", returned: protocol_held_unknown(), locals: [], mismatches: []}
+                table <- walk_protocol_declarations(file.top_decls, "", frame, signatures, table)
+                table <- report_protocol_mismatches(frame.mismatches, signatures, table) can Global{Read,Write}
