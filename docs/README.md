@@ -15,5 +15,5 @@ Start with the [quickstart](../README.md#run-your-first-program) and
 - [Contributor guide](development/) covers verification, runtime synchronization, and generated files.
 - [Compiler internals](compiler/) covers the self-hosted implementation and incremental compilation.
 - [Qualification](qualification/) contains diagnostic and proof qualification material.
-- [Roadmap](development/roadmap.md) records planned work and measurements.
+- [Roadmap](development/roadmap/README.md) records planned work and measurements.
 - [Historical notes](history/) and [measurements](measurements/) record past experiments. The [porting gaps](PORTING_GAPS.md), [backend port notes](backend_port_notes.md), and [Stage1 performance notes](stage1_performance.md) also describe specific historical revisions.

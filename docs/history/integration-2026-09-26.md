@@ -1,6 +1,6 @@
 # Compiler branch integration — 2026-09-26
 
-This checkpoint integrates the available Elisa compiler histories into `main`. It does not declare the complete language or runtime memory safe. The remaining work packages in the [roadmap](../development/roadmap.md) stay open.
+This checkpoint integrates the available Elisa compiler histories into `main`. It does not declare the complete language or runtime memory safe. The remaining work packages in the [roadmap](../development/roadmap/README.md) stay open.
 
 ## Source accounting
 
