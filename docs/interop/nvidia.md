@@ -132,6 +132,9 @@ The memory starts with no defined contents and lasts until the block ends.
 Its size counts toward the block's shared-memory limit. On any other target a
 `BlockShared` global is an ordinary global.
 
+The array's length can be a constant rather than a literal, such as
+`array[f32, VALUES]` with `const VALUES: u32 = 256` declared beside it.
+
 ## Half precision
 
 A kernel may read and write buffers of `f16`, a 16-bit float

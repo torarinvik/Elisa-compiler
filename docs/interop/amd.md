@@ -117,6 +117,9 @@ global mutable partial_sums: BlockShared[array[f32, 256]]
 The memory starts with no defined contents and lasts until the block ends.
 Its size counts toward the block's limit.
 
+The array's length can be a constant rather than a literal, such as
+`array[f32, VALUES]` with `const VALUES: u32 = 256` declared beside it.
+
 ## Half precision
 
 A kernel may read and write buffers of `f16`, a 16-bit float

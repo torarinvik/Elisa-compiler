@@ -5,7 +5,8 @@
 # device-scoped atomic instructions. Constants are reached through a path three
 # modules deep and through a path written from inside the enclosing module. Two
 # kernels whose struct parameters share a short name each take their own
-# module's struct. A short loop that indexes fixed-size local arrays with its counter is unrolled, so
+# module's struct, and block-shared scratch takes its length from a named
+# constant. A short loop that indexes fixed-size local arrays with its counter is unrolled, so
 # the arrays stay in registers and the kernel keeps no local memory. Code that
 # needs the runtime must be refused.
 set -euo pipefail
@@ -66,6 +67,18 @@ for level in -O0 -O2; do
 done
 grep -q 'ld\.param\.b32[[:space:]]*%r[0-9]*, \[second_param_1+8\];' "$WORK/$fixture-O2.ptx" || fail "second did not read its third field"
 echo "  structs of the same short name kept apart"
+
+# `BlockShared[array[f32, VALUES]]` with VALUES 64 is 256 bytes of the block's memory.
+fixture=block_shared_named_length
+for level in -O0 -O2; do
+    kernel="$WORK/$fixture$level.ptx"
+    "$STAGE1" "$level" -mcpu=sm_75 -emit ptx -o "$kernel" "$ROOT/test/parity/fixtures/gpu/$fixture.elisa" >"$WORK/$fixture.log" 2>&1 || {
+        cat "$WORK/$fixture.log" >&2
+        fail "$fixture did not compile at $level"
+    }
+    grep -Eq '\.shared \.align [0-9]+ \.b8 BlockScratch_\$_scratch\[256\];' "$kernel" || fail "$fixture did not give its scratch the length VALUES names at $level"
+done
+echo "  a named constant gives block-shared scratch its length"
 
 # The loop's counter indexes two arrays bound from calls that return them, past a call and
 # a guarded store, which LLVM's own threshold leaves rolled; the arrays then sit in local memory.
