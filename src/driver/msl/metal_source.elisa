@@ -1,0 +1,180 @@
+"""
+`-emit msl`: GPU kernels as Metal Shading Language source, which a Metal
+device compiles when the host program loads it.
+
+Every `export fn` whose target is marked `@callconv(gpu_kernel)` becomes a
+kernel, and every function a kernel reaches is written with it. A kernel's
+parameter number `n` is bound at buffer index `n`: a reference is the
+buffer itself, and a struct or a scalar is read from the buffer's start.
+The threads of a threadgroup are the threads of a block, and the program's
+`BlockShared` globals are the fields of one struct in the threadgroup's
+memory, which every written function takes after the launch.
+"""
+include "./metal_program.elisa"
+include "./metal_names.elisa"
+include "./metal_writer.elisa"
+include "./metal_expressions.elisa"
+include "./metal_calls.elisa"
+include "./metal_statements.elisa"
+
+module MetalSource:
+    public:
+        # Writes the kernels of `file` as Metal source to the output. Returns the process status.
+        def emit(file: Ast::File&) -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
+            writer: mutable MetalWriter::Writer = MetalWriter::Writer{index: MetalProgram::Index{functions: [], records: [], constants: [], foreigns: [], shares_memory: false}, records: [], constants: [], prototypes: [], bodies: [], kernels: [], shared: [], problems: []}
+            MetalProgram::collect(writer.index, file, file.top_decls, "")
+            MetalWriter::write_shared_fields(&writer)
+            kernel_count: usize = for annotation in file.enum_annotations |count: usize = 0, writer| -> count:
+                if annotation.name == "__export_fn":
+                    count <- count + kernel(&writer, annotation.owner, export_target(file, annotation))
+            if kernel_count == 0:
+                MetalWriter::problem(&writer, "a program that exports no function marked @callconv(gpu_kernel)", "")
+            write_wanted_functions(&writer)
+            if writer.problems.count > 0:
+                write_stderr(writer.problems)
+                return 1
+            source: darray[u8] = joined(&writer)
+            emit_tokens_flush(source)
+
+    private:
+        const PRELUDE: sview = "#include <metal_stdlib>\nusing namespace metal;\n\n// Where a thread sits in its launch: a block is a threadgroup.\nstruct ElisaLaunch {\n    uint thread_in_block, threads_per_block, block_in_grid, blocks_in_grid;\n};\n\n"
+        const LAUNCH_PARAMETERS: sview = "uint elisa_thread_in_block [[thread_position_in_threadgroup]], uint elisa_threads_per_block [[threads_per_threadgroup]], uint elisa_block_in_grid [[threadgroup_position_in_grid]], uint elisa_blocks_in_grid [[threadgroups_per_grid]]) {\n    ElisaLaunch elisa_launch = {elisa_thread_in_block, elisa_threads_per_block, elisa_block_in_grid, elisa_blocks_in_grid};\n    "
+        # What a kernel adds where the program has globals in a block's shared memory: their struct, its pass to the kernel's function, and the parameter every function takes for it.
+        const SHARED_DECLARATION: sview = "threadgroup ElisaShared elisa_shared;\n    "
+        const SHARED_ARGUMENT: sview = ", elisa_shared"
+        const SHARED_PARAMETER: sview = ", threadgroup ElisaShared &elisa_shared"
+
+        # The function an `export fn` names after its `=`.
+        def export_target(file: Ast::File&, exported: Ast::EnumAnnotation) -> sview can[Abort.Panic]:
+            for annotation in file.enum_annotations |exported|:
+                if annotation.owner == exported.owner and annotation.line == exported.line and annotation.offset == exported.offset and not is_marker(annotation.name):
+                    return annotation.name
+            ""
+
+        # Whether a row of the side table is one of the parser's own markers rather than the target's name.
+        def is_marker(name: sview) -> bool:
+            name.len >= 2 and name[0] == 95 and name[1] == 95
+
+        def is_kernel(decorators: darray[Ast::Annotation]&) -> bool can[Abort.Panic]:
+            for decorator in decorators:
+                return true if decorator.name == "callconv"
+            false
+
+        # Writes the kernel `name` that enters the program at `target`. Returns one, or zero where `target` is no kernel.
+        def kernel(writer: mutable MetalWriter::Writer&, name: sview, target: sview) -> usize can[Abort.Panic, Memory.Allocate]:
+            position: i64 = MetalProgram::function_at(writer.index, "", MetalProgram::path_of(target))
+            return 0 if position < 0
+            entry: MetalProgram::Function = writer.index.functions[position.usize()]
+            if entry.declaration is Decl.Func(function_name, parameters, return_type, body, effects, decorators, function_pos):
+                return 0 if not is_kernel(decorators)
+                writer.index.functions[position.usize()].wanted <- true
+                entered: mutable darray[u8] = []
+                entered.extend("kernel void ")
+                entered.extend(name)
+                entered.push(40)
+                for parameter_position in 0..<parameters.count |entered, writer, parameters, entry|:
+                    bound_parameter(&entered, writer, entry.module_name, parameters[parameter_position], parameter_position)
+                entered.extend(LAUNCH_PARAMETERS)
+                entered.extend(SHARED_DECLARATION) if writer.index.shares_memory
+                MetalNames::declared(&entered, entry.module_name, entry.name)
+                entered.push(40)
+                for parameter in parameters |entered|:
+                    MetalNames::local(&entered, parameter.name)
+                    entered.extend(", ")
+                entered.extend(MetalNames::LAUNCH)
+                entered.extend(SHARED_ARGUMENT) if writer.index.shares_memory
+                entered.extend(");\n}\n\n")
+                MetalWriter::append(writer.kernels, &entered)
+                return 1
+            0
+
+        # A kernel's parameter with the buffer it is bound at: the buffer itself for a reference, else the value at its start.
+        def bound_parameter(text: mutable darray[u8]&, writer: mutable MetalWriter::Writer&, module_name: sview, parameter: Ast::ParamDecl, position: usize) -> void can[Abort.Panic, Memory.Allocate]:
+            if MetalWriter::is_reference(parameter.type_expression):
+                parameter_type(text, writer, module_name, parameter)
+                MetalNames::local(text, parameter.name)
+            else:
+                text.extend("constant ")
+                MetalWriter::value_type(text, writer, module_name, parameter.type_expression)
+                text.extend(" &")
+                MetalNames::local(text, parameter.name)
+            text.extend(" [[buffer(")
+            text.push((48 + position / 10).u8()) if position >= 10
+            text.push((48 + position % 10).u8())
+            text.extend(")]], ")
+
+        # A parameter's type, followed by a space. A parameter marked mutable that is a reference is written through.
+        def parameter_type(text: mutable darray[u8]&, writer: mutable MetalWriter::Writer&, module_name: sview, parameter: Ast::ParamDecl) -> void can[Abort.Panic, Memory.Allocate]:
+            if parameter.is_mutable and MetalWriter::is_reference(parameter.type_expression):
+                if parameter.type_expression is Expr.Unary(reference_operator, pointee, reference_pos):
+                    if reference_operator == Lexer::TokenKind.Ampersand:
+                        MetalWriter::pointer_type(text, writer, module_name, pointee, true)
+                        text.push(32)
+                        return
+            MetalWriter::value_type(text, writer, module_name, parameter.type_expression)
+            text.push(32)
+
+        # Writes every wanted function. Writing one may want more, so this repeats until none is left.
+        def write_wanted_functions(writer: mutable MetalWriter::Writer&) -> void can[Abort.Panic, Memory.Allocate]:
+            while pending |pending: bool = true, writer|:
+                pending <- false
+                for position in 0..<writer.index.functions.count |pending, writer|:
+                    if writer.index.functions[position].wanted and not writer.index.functions[position].written:
+                        writer.index.functions[position].written <- true
+                        function(writer, writer.index.functions[position])
+                        pending <- true
+
+        def function(writer: mutable MetalWriter::Writer&, entry: MetalProgram::Function) -> void can[Abort.Panic, Memory.Allocate]:
+            if entry.declaration is Decl.Func(function_name, parameters, return_type, body, effects, decorators, function_pos):
+                head: mutable darray[u8] = []
+                returns_value: bool = signature(&head, writer, entry, parameters, return_type)
+                MetalWriter::append(writer.prototypes, &head)
+                writer.prototypes.extend(";\n")
+                head.extend(" {\n")
+                MetalWriter::statements(&head, writer, entry.module_name, body, returns_value)
+                head.extend("}\n\n")
+                MetalWriter::append(writer.bodies, &head)
+
+        # Writes a function's head. Returns whether the function returns a value.
+        def signature(text: mutable darray[u8]&, writer: mutable MetalWriter::Writer&, entry: MetalProgram::Function, parameters: darray[Ast::ParamDecl]&, return_type: Ast::Expr?) -> bool can[Abort.Panic, Memory.Allocate]:
+            text.extend("static ")
+            returns_value: bool = returned_type(text, writer, entry.module_name, return_type)
+            text.push(32)
+            MetalNames::declared(text, entry.module_name, entry.name)
+            text.push(40)
+            for parameter in parameters |text, writer, entry|:
+                parameter_type(text, writer, entry.module_name, parameter)
+                MetalNames::local(text, parameter.name)
+                text.extend(", ")
+            text.extend("ElisaLaunch ")
+            text.extend(MetalNames::LAUNCH)
+            text.extend(SHARED_PARAMETER) if writer.index.shares_memory
+            text.push(41)
+            returns_value
+
+        def returned_type(text: mutable darray[u8]&, writer: mutable MetalWriter::Writer&, module_name: sview, return_type: Ast::Expr?) -> bool can[Abort.Panic, Memory.Allocate]:
+            if return_type is declared_type:
+                if declared_type is Expr.Ident(type_name, type_pos):
+                    if type_name == "void":
+                        text.extend("void")
+                        return false
+                MetalWriter::value_type(text, writer, module_name, declared_type)
+                return true
+            text.extend("void")
+            false
+
+        def joined(writer: mutable MetalWriter::Writer&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            source: mutable darray[u8] = []
+            source.extend(PRELUDE)
+            MetalWriter::append(&source, writer.records)
+            if writer.index.shares_memory:
+                source.extend("// The memory each threadgroup's threads share.\nstruct ElisaShared {\n")
+                MetalWriter::append(&source, writer.shared)
+                source.extend("};\n\n")
+            MetalWriter::append(&source, writer.constants)
+            source.push(10)
+            MetalWriter::append(&source, writer.prototypes)
+            source.push(10)
+            MetalWriter::append(&source, writer.bodies)
+            MetalWriter::append(&source, writer.kernels)
+            source
