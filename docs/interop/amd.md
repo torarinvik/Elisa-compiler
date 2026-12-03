@@ -127,6 +127,14 @@ instruction that rounds to the nearest `f16`, ties to even:
 store of an `f16` writes 16 bits. A struct parameter with `f16` fields is
 laid out as a C struct with `_Float16` fields.
 
+## Arrays a thread holds
+
+As on [NVIDIA GPUs](nvidia.md#arrays-a-thread-holds), a counted loop with
+constant bounds that runs at most 32 times and indexes a fixed-size array
+with its counter is unrolled in full. Every index into the array is then a
+constant, so the array stays in the thread's registers instead of its much
+slower scratch memory.
+
 ## Loading a kernel
 
 Load the code object with `hipModuleLoad` or `hipModuleLoadData`, find the

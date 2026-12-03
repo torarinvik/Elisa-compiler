@@ -148,6 +148,24 @@ def narrow(source: f32&, destination: mutable f16&, index: u32, scale: f32) -> v
     destination[index] <- (source[index] * scale).f16()
 ```
 
+## Arrays a thread holds
+
+A fixed-size array, such as a local `f32[8]`, stays in the thread's
+registers only where every index into it is a constant. An index the program
+computes puts the array in the thread's local memory, which is much slower.
+So a counted loop is unrolled in full when its bounds are constants, it runs
+at most 32 times, and its counter indexes such an array:
+
+```elisa
+rates: f32[LOADS] = loaded(tape, line)
+sum: f32 = for ahead in 0..<LOADS |total: f32 = 0.0| -> total:
+    total <- total + rates[ahead]
+```
+
+Unrolled, `rates[ahead]` becomes `rates[0]`, `rates[1]` and so on. A loop
+that runs more often, whose bounds are known only when it runs, or that
+indexes only memory outside the thread stays a loop.
+
 ## Loading a kernel
 
 Pass the PTX text to `cuModuleLoadData`, find the kernel with
