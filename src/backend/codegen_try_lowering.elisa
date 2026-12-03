@@ -167,10 +167,10 @@ extend Backend:
             # `try f(args)` in statement position — call the error fn with a fresh out-slot; on a
             # nonzero status code PROPAGATE it: unwind live regions and return that code from the
             # (error-returning) caller. On success, fall through. The success value is discarded.
-        def emit_propagating_try[@scope_region, @loops_region, @regions_region, @fns_region, @structs_region, @generics_region](name: sview, arguments: darray[Expr], recovery: darray[Stmt], return_type: ValueType, local_scope: mutable Scope& @scope_region, loops: mutable LoopStack& @loops_region, regions: mutable RegionStack& @regions_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, owner_hint: sview = "") -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            propagate_value_type: ValueType = error_callee_value_type(name, arguments, local_scope, fns, structs, generics, owner_hint)
+        def emit_propagating_try[@scope_region, @loops_region, @regions_region, @fns_region, @structs_region, @generics_region](name: sview, arguments: darray[Expr], recovery: darray[Stmt], return_type: ValueType, local_scope: mutable Scope& @scope_region, loops: mutable LoopStack& @loops_region, regions: mutable RegionStack& @regions_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, owner_hint: sview = "", type_arguments: darray[ValueType] = []) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            propagate_value_type: ValueType = error_callee_value_type(name, arguments, local_scope, fns, structs, generics, owner_hint, type_arguments)
             return EmitStatus.Declined if propagate_value_type.kind == TypeKind.Unmodeled
-            if error_callee_target(name, arguments, local_scope, fns, structs, generics, m, ctx, owner_hint) is propagate_target:
+            if error_callee_target(name, arguments, local_scope, fns, structs, generics, m, ctx, owner_hint, type_arguments) is propagate_target:
                 # The out-slot holds the success value; a VOID-success fn writes nothing there
                 # (its `raise` still stores an i64 0, so an i64 dummy is the safe minimum).
                 propagate_out_llvm: LLVMTypeRef = LLVMInt64TypeInContext(ctx) if propagate_value_type.kind == TypeKind.Void else llvm_type_of(propagate_value_type, structs, ctx)
@@ -178,8 +178,8 @@ extend Backend:
                 propagate_args: mutable darray[LLVMValueRef] = [propagate_out_slot]
                 propagate_declined: mutable bool = false
                 propagate_index: mutable usize = 0
-                for propagate_arg in arguments |propagate_args, propagate_declined, propagate_index, name, arguments, local_scope, fns, structs, generics, runtime, m, ctx, builder|:
-                    propagate_wanted: ValueType = error_callee_param_type(name, arguments, propagate_index, local_scope, fns, structs, generics, owner_hint)
+                for propagate_arg in arguments |propagate_args, propagate_declined, propagate_index, name, arguments, type_arguments, local_scope, fns, structs, generics, runtime, m, ctx, builder|:
+                    propagate_wanted: ValueType = error_callee_param_type(name, arguments, propagate_index, local_scope, fns, structs, generics, owner_hint, type_arguments)
                     if (emit_expression(propagate_arg, propagate_wanted, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is propagate_arg_value:
                         propagate_args.push(propagate_arg_value)
                     else:
@@ -188,15 +188,9 @@ extend Backend:
                 return EmitStatus.Declined if:
                     propagate_declined
                     not (emit_error_call_defaults(name, owner_hint, arguments.count, propagate_args, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
-                propagate_arena_count: usize = error_callee_arena_count(name, arguments, local_scope, fns, structs, generics, owner_hint)
-                for _ in 0..<propagate_arena_count |propagate_args, arguments, local_scope, runtime, structs|:
-                    propagate_args.push(call_site_arena(arguments, local_scope, runtime, structs))
+                    not push_error_callee_hidden_arguments(propagate_args, name, arguments, local_scope, fns, structs, generics, runtime, owner_hint, type_arguments)
                 propagate_fn_index: i64 = function_index_of(fns, error_callee_owner(fns, structs, name, owner_hint), name)
-                mutable propagate_family: sview @source = resolved_error_family(line_error_set_name(structs.errors.error_fn_lines, structs.errors.error_fn_offsets, structs.errors.error_fn_set_names, fns.lines[propagate_fn_index.usize()], fns.offsets[propagate_fn_index.usize()]), structs) if propagate_fn_index >= 0 else ""
-                if propagate_fn_index < 0:
-                    propagate_generic_index: i64 = error_callee_generic_index(generics, name, owner_hint)
-                    if propagate_generic_index >= 0:
-                        propagate_family <- resolved_error_family(infer_generic_error_family(propagate_generic_index.usize(), arguments, local_scope, fns, structs, generics), structs)
+                propagate_family: sview @source = error_callee_family(name, arguments, local_scope, fns, structs, generics, owner_hint)
                 propagate_return_family: sview @source = current_error_return_family(runtime, structs)
                 return EmitStatus.Declined if recovery.count == 0 and not error_status_remap_supported(propagate_family, propagate_return_family, structs)
                 propagate_extern: bool = propagate_fn_index >= 0 and fns.is_extern[propagate_fn_index.usize()]
@@ -344,25 +338,26 @@ extend Backend:
         # Emit an error-returning call as a first-class `T error[E]` descriptor rather than
         # consuming it with `try`. Concrete calls pass through the selected FnTable row so
         # payload, parameter labels/defaults, arena/store slots, extern ABI and family agree.
-        def emit_error_union_call_value[@scope_region, @fns_region, @structs_region, @generics_region](name: sview, arguments: darray[Expr], argument_names: darray[sview @source]&, expected: ValueType, local_scope: mutable Scope& @scope_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, owner_hint: sview = "") -> (selected: bool, value: LLVMValueRef?) can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            monomorphic_owner: (selected: bool, owner_row: i64) = error_union_monomorphic_call_owner(name, arguments, argument_names, local_scope, fns, structs, generics, owner_hint)
+        # Explicit type arguments (`f[T](...)`) name the generic template, never a row.
+        def emit_error_union_call_value[@scope_region, @fns_region, @structs_region, @generics_region](name: sview, arguments: darray[Expr], argument_names: darray[sview @source]&, expected: ValueType, local_scope: mutable Scope& @scope_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, owner_hint: sview = "", type_arguments: darray[ValueType] = []) -> (selected: bool, value: LLVMValueRef?) can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            monomorphic_owner: (selected: bool, owner_row: i64) = error_union_monomorphic_call_owner(name, arguments, argument_names, local_scope, fns, structs, generics, owner_hint) if type_arguments.count == 0 else (false, -1)
             if monomorphic_owner.selected:
                 return (true, null) if monomorphic_owner.owner_row < 0 or monomorphic_owner.owner_row.usize() >= fns.owners.count
                 selected_owner: sview = fns.owners[monomorphic_owner.owner_row.usize()]
                 selected_value: LLVMValueRef? = emit_direct_call_as_error_union(selected_owner, name, arguments, argument_names, expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                 return (true, selected_value)
             return (false, null) if expected.kind != TypeKind.ErrorUnion or not error_callee_is(fns, structs, generics, name, owner_hint)
-            payload_type: ValueType = error_callee_value_type(name, arguments, local_scope, fns, structs, generics, owner_hint)
+            payload_type: ValueType = error_callee_value_type(name, arguments, local_scope, fns, structs, generics, owner_hint, type_arguments)
             expected_payload: ValueType = error_union_payload_of(expected, structs)
             return (false, null) if payload_type.kind != expected_payload.kind or payload_type.bits != expected_payload.bits
-            if error_callee_target(name, arguments, local_scope, fns, structs, generics, m, ctx, owner_hint) is target:
+            if error_callee_target(name, arguments, local_scope, fns, structs, generics, m, ctx, owner_hint, type_arguments) is target:
                 payload_llvm: LLVMTypeRef = llvm_type_of(payload_type, structs, ctx)
                 out_slot: LLVMValueRef = build_entry_alloca(builder, payload_llvm, "error.union.out")
                 call_args: mutable darray[LLVMValueRef] = [out_slot]
                 declined: mutable bool = false
                 argument_index: mutable usize = 0
-                for argument in arguments |call_args, declined, argument_index, name, arguments, local_scope, fns, structs, generics, runtime, m, ctx, builder|:
-                    wanted: ValueType = error_callee_param_type(name, arguments, argument_index, local_scope, fns, structs, generics, owner_hint)
+                for argument in arguments |call_args, declined, argument_index, name, arguments, type_arguments, local_scope, fns, structs, generics, runtime, m, ctx, builder|:
+                    wanted: ValueType = error_callee_param_type(name, arguments, argument_index, local_scope, fns, structs, generics, owner_hint, type_arguments)
                     if (emit_expression(argument, wanted, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is argument_value:
                         call_args.push(argument_value)
                     else:
@@ -371,9 +366,7 @@ extend Backend:
                 return (false, null) if:
                     declined
                     not (emit_error_call_defaults(name, owner_hint, arguments.count, call_args, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
-                call_arena_count: usize = error_callee_arena_count(name, arguments, local_scope, fns, structs, generics, owner_hint)
-                for _ in 0..<call_arena_count |call_args, arguments, local_scope, runtime, structs|:
-                    call_args.push(call_site_arena(arguments, local_scope, runtime, structs))
+                    not push_error_callee_hidden_arguments(call_args, name, arguments, local_scope, fns, structs, generics, runtime, owner_hint, type_arguments)
                 error_union_family: sview = error_union_family_of(expected, structs)
                 error_union_fn_index: i64 = function_index_of(fns, error_callee_owner(fns, structs, name, owner_hint), name)
                 error_union_extern: bool = error_union_fn_index >= 0 and fns.is_extern[error_union_fn_index.usize()]
@@ -392,7 +385,7 @@ extend Backend:
         def emit_error_union_call_value_from_callee[@scope_region, @fns_region, @structs_region, @generics_region, @runtime_region](callee: Expr, arguments: darray[Expr], argument_names: darray[sview @source]&, expected: ValueType, local_scope: mutable Scope& @scope_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime& @runtime_region, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> (selected: bool, value: LLVMValueRef?) can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             match try_callee_as_ident_with_generics(callee, fns, structs, generics):
                 Expr.Ident(name, _):
-                    return emit_error_union_call_value(name, arguments, argument_names, expected, local_scope, fns, structs, generics, runtime, m, ctx, builder, try_callee_owner_with_generics(callee, fns, structs, generics)) can Global{Read,Write}
+                    return emit_error_union_call_value(name, arguments, argument_names, expected, local_scope, fns, structs, generics, runtime, m, ctx, builder, try_callee_owner_with_generics(callee, fns, structs, generics), try_callee_type_arguments(callee, fns, structs, generics)) can Global{Read,Write}
                 _:
                     return (false, null)
 

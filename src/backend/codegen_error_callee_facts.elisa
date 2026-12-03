@@ -101,11 +101,18 @@ extend Backend:
                         return callee
 
 
+        # As try_callee_as_ident, and an explicit instantiation of a fallible generic
+        # (`f[T]`, `M::f[K, V]`) is presented by its template's name. Its type arguments
+        # are read by try_callee_type_arguments and passed beside that name, so every
+        # try/catch lowering instantiates what the source wrote instead of re-inferring it.
         def try_callee_as_ident_with_generics(callee: Expr, fns: FnTable&, structs: StructTable&, generics: GenericTable&) -> Expr can[Abort.Panic, Memory.Allocate]:
             can Abort.Panic, Memory.Allocate:
                 match callee:
                     Expr.Scope(scope_base, scope_name, scope_pos):
                         return (Expr.Ident(scope_name, scope_pos)) if try_callee_owner_with_generics(callee, fns, structs, generics) != ""
+                        return callee
+                    Expr.Index(index_head, _, _) | Expr.IndexN(index_head, _, _):
+                        return try_callee_as_ident_with_generics(index_head, fns, structs, generics) if explicit_error_generic_head(index_head, fns, structs, generics)
                         return callee
                     _:
                         return callee
@@ -176,6 +183,9 @@ extend Backend:
                                         return ""
                             _:
                                 return ""
+                    Expr.Index(index_head, _, _) | Expr.IndexN(index_head, _, _):
+                        return try_callee_owner_with_generics(index_head, fns, structs, generics) if explicit_error_generic_head(index_head, fns, structs, generics)
+                        return ""
                     _:
                         return ""
                 return ""
@@ -201,73 +211,30 @@ extend Backend:
 
         # Arguments are a read-only AST descriptor. Pass the descriptor by value so the
         # AST's backing region stays independent from the mutable compiler tables below.
-        def error_callee_value_type[@scope_region, @fns_region, @structs_region, @generics_region](name: sview, arguments: darray[Expr], local_scope: mutable Scope& @scope_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, owner_hint: sview = "") -> ValueType can[Abort.Panic, Memory.Allocate]:
+        # `type_arguments` holds the explicit `f[T]` arguments of the call (see
+        # try_callee_type_arguments); empty, a generic callee's are inferred.
+        def error_callee_value_type[@scope_region, @fns_region, @structs_region, @generics_region](name: sview, arguments: darray[Expr], local_scope: mutable Scope& @scope_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, owner_hint: sview = "", type_arguments: darray[ValueType] = []) -> ValueType can[Abort.Panic, Memory.Allocate]:
             return lookup_return_type(fns, error_callee_owner(fns, structs, name, owner_hint), name) if function_is_error(fns, error_callee_owner(fns, structs, name, owner_hint), name)
             generic_index: i64 = error_callee_generic_index(generics, name, owner_hint)
             return unmodeled_type() if generic_index < 0
-            # The inferred type-arg darray is scratch: hold it in an explicit region (the
-            # helper is otherwise too small for auto-region inference to place it). The
-            # result is a POD ValueType, so it escapes the region cleanly.
-            # infer_generic_args is region-polymorphic, so stage0 REQUIRES the explicit
-            # region -- but the resolver called with the result must run OUTSIDE it: it
-            # pushes into the persistent structs/generics tables, and growth threaded to a
-            # block-scoped region is freed with the block (the use-after-free that crashed
-            # every propagating `try` to a generic). The copy-out is deliberately SCALAR
-            # STORES into pre-declared slots -- plain memory writes, no container growth --
-            # so it stays correct even under a compiler that mis-threads in-block growth
-            # (the bootstrap seed this fix must survive being compiled by).
-            inferred_count: mutable usize = 0
-            inferred_slot0: mutable ValueType = unmodeled_type()
-            inferred_slot1: mutable ValueType = unmodeled_type()
-            inferred_slot2: mutable ValueType = unmodeled_type()
-            inferred_slot3: mutable ValueType = unmodeled_type()
-            region scratch(4096):
-                inferred: darray[ValueType] = infer_generic_args(generic_index.usize(), arguments, local_scope, fns, structs, generics)
-                inferred_count <- inferred.count
-                inferred_slot0 <- copied_type(inferred[0]) if inferred.count > 0.usize()
-                inferred_slot1 <- copied_type(inferred[1]) if inferred.count > 1.usize()
-                inferred_slot2 <- copied_type(inferred[2]) if inferred.count > 2.usize()
-                inferred_slot3 <- copied_type(inferred[3]) if inferred.count > 3.usize()
-            return unmodeled_type() if inferred_count > 4.usize() or inferred_count != generics.param_count[generic_index.usize()]
-            inferred_args: mutable darray[ValueType] = []
-            inferred_args.push(inferred_slot0) if inferred_count > 0.usize()
-            inferred_args.push(inferred_slot1) if inferred_count > 1.usize()
-            inferred_args.push(inferred_slot2) if inferred_count > 2.usize()
-            inferred_args.push(inferred_slot3) if inferred_count > 3.usize()
-            inferred_error_family: sview = infer_generic_error_family(generic_index.usize(), arguments, local_scope, fns, structs, generics)
-            return unmodeled_type() if generic_error_param_at(generics, generic_index.usize()) != "" and inferred_error_family == ""
-            return generic_return_type_at(generic_index.usize(), inferred_args, generics, structs)
+            resolved: mutable bool = false
+            instance_arguments: darray[ValueType] = error_callee_generic_arguments(generic_index.usize(), arguments, type_arguments, &resolved, local_scope, fns, structs, generics)
+            return unmodeled_type() if not resolved
+            return generic_return_type_at(generic_index.usize(), instance_arguments, generics, structs)
 
 
 
 
-        def error_callee_target(name: sview, arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, m: LLVMModuleRef, ctx: LLVMContextRef, owner_hint: sview = "") -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def error_callee_target(name: sview, arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, m: LLVMModuleRef, ctx: LLVMContextRef, owner_hint: sview = "", type_arguments: darray[ValueType] = []) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             if function_is_error(fns, error_callee_owner(fns, structs, name, owner_hint), name):
                 return lookup_function(fns, error_callee_owner(fns, structs, name, owner_hint), name)
             generic_index: i64 = error_callee_generic_index(generics, name, owner_hint)
             return null if generic_index < 0
-            # Same scalar copy-out as error_callee_value_type (see the comment there).
-            inferred_count: mutable usize = 0
-            inferred_slot0: mutable ValueType = unmodeled_type()
-            inferred_slot1: mutable ValueType = unmodeled_type()
-            inferred_slot2: mutable ValueType = unmodeled_type()
-            inferred_slot3: mutable ValueType = unmodeled_type()
-            region scratch(4096):
-                inferred: darray[ValueType] = infer_generic_args(generic_index.usize(), arguments, local_scope, fns, structs, generics)
-                inferred_count <- inferred.count
-                inferred_slot0 <- copied_type(inferred[0]) if inferred.count > 0.usize()
-                inferred_slot1 <- copied_type(inferred[1]) if inferred.count > 1.usize()
-                inferred_slot2 <- copied_type(inferred[2]) if inferred.count > 2.usize()
-                inferred_slot3 <- copied_type(inferred[3]) if inferred.count > 3.usize()
-            return null if inferred_count > 4.usize() or inferred_count != generics.param_count[generic_index.usize()]
-            inferred_args: mutable darray[ValueType] = []
-            inferred_args.push(inferred_slot0) if inferred_count > 0.usize()
-            inferred_args.push(inferred_slot1) if inferred_count > 1.usize()
-            inferred_args.push(inferred_slot2) if inferred_count > 2.usize()
-            inferred_args.push(inferred_slot3) if inferred_count > 3.usize()
-            inferred_error_family: sview = infer_generic_error_family(generic_index.usize(), arguments, local_scope, fns, structs, generics)
-            return null if generic_error_param_at(generics, generic_index.usize()) != "" and inferred_error_family == ""
-            return instantiate_generic_at_with_error_family(generic_index.usize(), inferred_args, inferred_error_family, generics, structs, m, ctx)
+            resolved: mutable bool = false
+            instance_arguments: darray[ValueType] = error_callee_generic_arguments(generic_index.usize(), arguments, type_arguments, &resolved, local_scope, fns, structs, generics)
+            return null if not resolved
+            error_family: sview = infer_generic_error_family(generic_index.usize(), arguments, local_scope, fns, structs, generics)
+            return instantiate_generic_at_with_error_family(generic_index.usize(), instance_arguments, error_family, generics, structs, m, ctx)
 
 
 
@@ -282,7 +249,7 @@ extend Backend:
         # bucket array), and every call site has to pass one or the callee reads its arena out of
         # a register that was never set. The `catch f(a, …)` / `try f(a, …)` paths build their own
         # argument list around the out-param slot, so they cannot inherit emit_generic_call's push.
-        def error_callee_arena_count(name: sview, arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, owner_hint: sview = "") -> usize can[Abort.Panic, Memory.Allocate]:
+        def error_callee_arena_count(name: sview, arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, owner_hint: sview = "", type_arguments: darray[ValueType] = []) -> usize can[Abort.Panic, Memory.Allocate]:
             # A non-generic error fn's count is already recorded in the FnTable.
             if function_is_error(fns, error_callee_owner(fns, structs, name, owner_hint), name):
                 arena_fn_index: i64 = function_index_of(fns, error_callee_owner(fns, structs, name, owner_hint), name)
@@ -290,29 +257,11 @@ extend Backend:
                 return fns.arena_counts[arena_fn_index.usize()]
             generic_index: i64 = error_callee_generic_index(generics, name, owner_hint)
             return 0.usize() if generic_index < 0
-            # Same scalar copy-out as error_callee_value_type (see the comment there).
-            inferred_count: mutable usize = 0
-            inferred_slot0: mutable ValueType = unmodeled_type()
-            inferred_slot1: mutable ValueType = unmodeled_type()
-            inferred_slot2: mutable ValueType = unmodeled_type()
-            inferred_slot3: mutable ValueType = unmodeled_type()
-            region scratch(4096):
-                inferred: darray[ValueType] = infer_generic_args(generic_index.usize(), arguments, local_scope, fns, structs, generics)
-                inferred_count <- inferred.count
-                inferred_slot0 <- copied_type(inferred[0]) if inferred.count > 0.usize()
-                inferred_slot1 <- copied_type(inferred[1]) if inferred.count > 1.usize()
-                inferred_slot2 <- copied_type(inferred[2]) if inferred.count > 2.usize()
-                inferred_slot3 <- copied_type(inferred[3]) if inferred.count > 3.usize()
-            return 0.usize() if inferred_count > 4.usize() or inferred_count != generics.param_count[generic_index.usize()]
-            inferred_args: mutable darray[ValueType] = []
-            inferred_args.push(inferred_slot0) if inferred_count > 0.usize()
-            inferred_args.push(inferred_slot1) if inferred_count > 1.usize()
-            inferred_args.push(inferred_slot2) if inferred_count > 2.usize()
-            inferred_args.push(inferred_slot3) if inferred_count > 3.usize()
-            inferred_error_family: sview = infer_generic_error_family(generic_index.usize(), arguments, local_scope, fns, structs, generics)
-            return 0.usize() if generic_error_param_at(generics, generic_index.usize()) != "" and inferred_error_family == ""
+            resolved: mutable bool = false
+            instance_arguments: darray[ValueType] = error_callee_generic_arguments(generic_index.usize(), arguments, type_arguments, &resolved, local_scope, fns, structs, generics)
+            return 0.usize() if not resolved
             # The RECORDED layout: a generic that grows reference parameters has one slot each.
-            return instantiation_arena_count_at(generic_index.usize(), inferred_args, generics, structs)
+            return instantiation_arena_count_at(generic_index.usize(), instance_arguments, generics, structs)
 
 
 
@@ -325,29 +274,13 @@ extend Backend:
 
 
 
-        def error_callee_param_type(name: sview, arguments: darray[Expr]&, position: usize, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, owner_hint: sview = "") -> ValueType can[Abort.Panic, Memory.Allocate]:
+        def error_callee_param_type(name: sview, arguments: darray[Expr]&, position: usize, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, owner_hint: sview = "", type_arguments: darray[ValueType] = []) -> ValueType can[Abort.Panic, Memory.Allocate]:
             return param_type_of(fns, error_callee_owner(fns, structs, name, owner_hint), name, position) if function_is_error(fns, error_callee_owner(fns, structs, name, owner_hint), name)
             generic_index: i64 = error_callee_generic_index(generics, name, owner_hint)
             return unmodeled_type() if generic_index < 0
-            # Same scalar copy-out as error_callee_value_type (see the comment there).
-            inferred_count: mutable usize = 0
-            inferred_slot0: mutable ValueType = unmodeled_type()
-            inferred_slot1: mutable ValueType = unmodeled_type()
-            inferred_slot2: mutable ValueType = unmodeled_type()
-            inferred_slot3: mutable ValueType = unmodeled_type()
-            region scratch(4096):
-                inferred: darray[ValueType] = infer_generic_args(generic_index.usize(), arguments, local_scope, fns, structs, generics)
-                inferred_count <- inferred.count
-                inferred_slot0 <- copied_type(inferred[0]) if inferred.count > 0.usize()
-                inferred_slot1 <- copied_type(inferred[1]) if inferred.count > 1.usize()
-                inferred_slot2 <- copied_type(inferred[2]) if inferred.count > 2.usize()
-                inferred_slot3 <- copied_type(inferred[3]) if inferred.count > 3.usize()
-            return unmodeled_type() if inferred_count > 4.usize() or inferred_count != generics.param_count[generic_index.usize()]
-            inferred_args: mutable darray[ValueType] = []
-            inferred_args.push(inferred_slot0) if inferred_count > 0.usize()
-            inferred_args.push(inferred_slot1) if inferred_count > 1.usize()
-            inferred_args.push(inferred_slot2) if inferred_count > 2.usize()
-            inferred_args.push(inferred_slot3) if inferred_count > 3.usize()
-            inferred_error_family: sview = infer_generic_error_family(generic_index.usize(), arguments, local_scope, fns, structs, generics)
-            return unmodeled_type() if generic_error_param_at(generics, generic_index.usize()) != "" and inferred_error_family == ""
-            return instantiation_param_type_at(generic_index.usize(), inferred_args, position, generics, structs)
+            resolved: mutable bool = false
+            instance_arguments: darray[ValueType] = error_callee_generic_arguments(generic_index.usize(), arguments, type_arguments, &resolved, local_scope, fns, structs, generics)
+            return unmodeled_type() if not resolved
+            return instantiation_param_type_at(generic_index.usize(), instance_arguments, position, generics, structs)
+
+include "./codegen_error_callee_generics.elisa"
