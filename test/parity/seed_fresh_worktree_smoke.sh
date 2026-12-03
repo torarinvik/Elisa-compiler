@@ -32,6 +32,8 @@ for part in \
   assert_stage0_fresh.sh \
   assert_stage1_fresh.sh \
   elisac_stage1_seed.sh \
+  elisac_stage1_seed_link.sh \
+  wait_for_files.py \
   write_profiler_hook_fallbacks.sh \
   profiler_hook_fallbacks.h \
   build_runtime_object.sh \
