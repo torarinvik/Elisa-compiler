@@ -1,0 +1,76 @@
+# Calling Elisa from C
+
+An `export fn` gives an Elisa function a C name. The function after `=` is
+the implementation; the exported signature must match it:
+
+```elisa
+def total(values: view[f32]) -> f32:
+    for value in values |sum: f32 = 0.0| -> sum:
+        sum <- sum + value
+
+def scale(values: mutable view[f32], factor: f32) -> void:
+    for index in 0..<values.len:
+        values[index] <- values[index] * factor
+
+export fn sum_values(values: view[f32]) -> f32 = total
+export fn scale_values(values: mutable view[f32], factor: f32) -> void = scale
+```
+
+Compile the object and its header, then link the object with the runtime:
+
+```sh
+scripts/elisac_stage1.sh -emit obj -o views.o views.elisa
+scripts/elisac_stage1.sh -emit header -o views.h views.elisa
+clang caller.c views.o build/runtime/elisacore_runtime.o -o caller
+```
+
+## Parameters
+
+Scalars and references are passed as in C: an `f32` is a `float`, an `i64`
+an `int64_t`, a `T&` a pointer. A struct declared `layout(c)` and exported
+with `export type` is passed by value, exactly as the target's C compiler
+passes it.
+
+A `view[T]` or `mutable view[T]` parameter is two C parameters in its place:
+a pointer to the first element, then the number of elements as a `size_t`.
+A read-only view is a `const` pointer. The header above declares:
+
+```c
+float sum_values(const float *arg0, size_t arg0_len);
+void scale_values(float *arg0, size_t arg0_len, float arg1);
+```
+
+The pointer and the length are separate parameters, so they take registers
+and stack slots exactly as a C pointer and a `size_t` do, however many
+parameters come before them. The caller keeps the memory; the view borrows
+it for the call only.
+
+A view cannot be an export's result, since C has no view type. Fill a
+`mutable view[T]` parameter the caller passes instead. The compiler says so:
+
+```text
+export func "first_value" cannot return a view: C has no view type; fill a mutable view parameter the caller passes instead
+```
+
+## From Python with ctypes
+
+Compile the object as position-independent code and link it into a shared
+library, then declare each view as a pointer and a `c_size_t`:
+
+```sh
+ELISA_STAGE1_PIC=1 scripts/elisac_stage1.sh -emit obj -o views.o views.elisa
+clang -shared views.o build/runtime/elisacore_runtime.o -o libviews.so
+```
+
+```python
+import ctypes
+
+library = ctypes.CDLL("./libviews.so")
+library.sum_values.argtypes = [ctypes.POINTER(ctypes.c_float), ctypes.c_size_t]
+library.sum_values.restype = ctypes.c_float
+values = (ctypes.c_float * 3)(1.5, 2.0, 4.0)
+print(library.sum_values(values, 3))  # 7.5
+```
+
+For a module Python imports directly, with NumPy arrays as views, see
+[Python extensions](python.md).
