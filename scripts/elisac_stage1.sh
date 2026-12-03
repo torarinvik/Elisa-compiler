@@ -218,15 +218,12 @@ source "$ROOT/scripts/elisac_stage1_seed.sh"
 
 if [[ "${1:-}" == "--seed" ]]; then
   export ELISA_STAGE1_SEED_BOOTSTRAP_BIN="$BOOTSTRAP_BIN"
-  if [[ -z "${ELISA_STAGE1_SEED_BOOTSTRAP_KIND:-}" ]]; then
-    ELISA_STAGE1_SEED_BOOTSTRAP_KIND="$(elisa_stage1_provenance bootstrap-kind "$BOOTSTRAP_BIN")"
-  fi
-  case "$ELISA_STAGE1_SEED_BOOTSTRAP_KIND" in
-    stage0|stage1) ;;
-    *) echo "seed: ELISA_STAGE1_SEED_BOOTSTRAP_KIND must be stage0 or stage1" >&2; exit 2 ;;
-  esac
-  export ELISA_STAGE1_SEED_BOOTSTRAP_KIND
   export ELISA_STAGE1_SEED_CLANG="$ELISA_CLANG_TOOL"
+  # Identifying the bootstrap compiler reads only its provenance, so it runs beside the
+  # write snapshot below.
+  if [[ -z "${ELISA_STAGE1_SEED_BOOTSTRAP_KIND:-}" ]]; then
+    exec 3< <(elisa_stage1_provenance bootstrap-kind "$BOOTSTRAP_BIN")
+  fi
   # The freshness proof hashes Stage0's sources and binary (~0.4 s). It runs beside
   # the build; seed_build joins it before linking, so a stale Stage0 still never
   # publishes a product.
@@ -237,6 +234,15 @@ if [[ "${1:-}" == "--seed" ]]; then
   # build. seed_build joins it and requires both it and the tree after the build to
   # match the anchor, so a write at any point of the build still refuses publication.
   ELISA_STAGE1_SEED_WRITES="$(elisa_stage1_provenance write-fingerprint "$ROOT")"
+  if [[ -z "${ELISA_STAGE1_SEED_BOOTSTRAP_KIND:-}" ]]; then
+    read -r ELISA_STAGE1_SEED_BOOTSTRAP_KIND <&3 || true
+    exec 3<&-
+  fi
+  case "${ELISA_STAGE1_SEED_BOOTSTRAP_KIND:-}" in
+    stage0|stage1) ;;
+    *) echo "seed: ELISA_STAGE1_SEED_BOOTSTRAP_KIND must be stage0 or stage1" >&2; exit 2 ;;
+  esac
+  export ELISA_STAGE1_SEED_BOOTSTRAP_KIND
   seed_build
   exit 0
 fi
