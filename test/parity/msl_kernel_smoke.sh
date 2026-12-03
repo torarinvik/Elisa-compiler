@@ -3,15 +3,18 @@
 # `@callconv(gpu_kernel)` function is a kernel, each parameter is bound at the
 # buffer of its position, a struct parameter is read from its buffer, the block
 # barrier is a threadgroup barrier, a `BlockShared` global lives in the
-# threadgroup's memory, a value assigned to `_` is evaluated and dropped, and a
-# condition is written in one pair of parentheses. What Metal cannot express must be refused. Where the
-# machine has a Metal GPU and a Swift compiler, the GPU's own compiler must
-# accept the source, and the kernel's threads must share the memory when it runs.
+# threadgroup's memory, a value assigned to `_` is evaluated and dropped, a
+# condition is written in one pair of parentheses, and a constant is reached
+# through a path two modules deep. What Metal cannot express must be refused.
+# Where the machine has a Metal GPU and a Swift compiler, the GPU's own compiler
+# must accept the sources, and the kernel's threads must share the memory when
+# it runs.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
 SOURCE="$ROOT/test/repro/msl_kernel.elisa"
+NESTED_SOURCE="$ROOT/test/parity/fixtures/msl/nested_const_module.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/msl-kernel.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
@@ -36,6 +39,17 @@ grep -q 'mem_flags::mem_threadgroup' "$kernel" || fail "the block barrier does n
 grep -q '^(void)(Relaxation__kept(' "$kernel" || fail "the value dropped with _ is not evaluated as a statement"
 grep -q '^while (index < plan.count) {' "$kernel" || fail "the loop's condition is not written in one pair of parentheses, as Metal wants it"
 echo "  Metal kernel emitted"
+
+# `Layout::Slots::FIRST` names a constant of the const module `Slots` declared inside `Layout`.
+nested="$WORK/nested.metal"
+"$STAGE1" -Wnever-leak=strict -emit msl -o "$nested" "$NESTED_SOURCE" >"$WORK/nested.log" 2>&1 || {
+    cat "$WORK/nested.log" >&2
+    fail "a constant two modules deep could not be reached"
+}
+grep -q '^constant uint Layout__Slots__FIRST = 4;' "$nested" || fail "the nested module's constant was not written under both modules' names"
+grep -q '^constant float Layout__Slots__SCALE = 2048.0f;' "$nested" || fail "the nested module's float constant was not written"
+grep -q '^values\[Layout__Slots__FIRST\] = Layout__Slots__SCALE;' "$nested" || fail "the path two modules deep was not written as the constant's name"
+echo "  constants two modules deep reached"
 
 # Metal has no double precision, so a kernel that uses it is refused by name.
 printf 'include "std:gpu.elisa"\n\n@callconv(gpu_kernel)\ndef widen_entry(values: mutable f32&, totals: mutable f64&) -> void:\n    totals[0] <- values[0].f64()\n\nexport fn widen(values: mutable f32&, totals: mutable f64&) -> void = widen_entry\n' >"$WORK/double.elisa"
@@ -63,7 +77,9 @@ if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT
         [[ "$status" == 0 ]] || { cat "$WORK/device.log" >&2; fail "the GPU's compiler refused the source"; }
         grep -qx 'relax' "$WORK/device.log" || fail "the GPU's compiler found no kernel named relax"
         grep -qx "every thread saw the block's sum" "$WORK/device.log" || { cat "$WORK/device.log" >&2; fail "the threads did not share the block's memory"; }
-        echo "  the GPU's compiler accepts the source, and the threads share the block's memory"
+        "$WORK/device_check" "$nested" >"$WORK/nested_device.log" 2>&1 || { cat "$WORK/nested_device.log" >&2; fail "the GPU's compiler refused the constants two modules deep"; }
+        grep -qx 'fill_values' "$WORK/nested_device.log" || fail "the GPU's compiler found no kernel named fill_values"
+        echo "  the GPU's compiler accepts both sources, and the threads share the block's memory"
     fi
 else
     echo "  no Swift compiler with Metal: device compile skipped"
