@@ -2,7 +2,9 @@
 # `-emit ptx` must write NVIDIA PTX in which an exported `@callconv(ptx_kernel)`
 # function is a kernel entry point, a fixed-signature intrinsic keeps its name, a
 # struct parameter is passed by value, and standard library atomics become
-# device-scoped atomic instructions. Code that needs the runtime must be refused.
+# device-scoped atomic instructions. Constants are reached through a path three
+# modules deep and through a path written from inside the enclosing module. Code
+# that needs the runtime must be refused.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -27,6 +29,24 @@ for level in -O0 -O2; do
     grep -q '\.param \.align 4 \.b8 relax_param_2\[12\]' "$kernel" || fail "$level did not pass the struct by value"
     grep -Eq 'atom\.acq_rel\.gpu\.(global\.)?add' "$kernel" || fail "$level did not emit a device-scoped atomic add"
     echo "  $level: PTX kernel entry emitted"
+done
+
+# Each fixture stores one constant at a slot another constant names, so the store the
+# optimized kernel keeps shows that both resolved. Each entry lists the fixture, then
+# the store's byte offset and the stored float's bits.
+for entry in "const_three_modules_deep:8 1048576000" "const_path_from_enclosing_module:12 1061158912"; do
+    fixture="${entry%%:*}"
+    expected="${entry#*:}"
+    for level in -O0 -O2; do
+        kernel="$WORK/$fixture$level.ptx"
+        "$STAGE1" "$level" -mcpu=sm_80 -emit ptx -o "$kernel" "$ROOT/test/parity/fixtures/gpu/$fixture.elisa" >"$WORK/$fixture.log" 2>&1 || {
+            cat "$WORK/$fixture.log" >&2
+            fail "$fixture did not compile at $level"
+        }
+        grep -q '^\.visible \.entry fill_values(' "$kernel" || fail "$fixture did not emit its kernel entry at $level"
+    done
+    grep -q "st\.global\.b32[[:space:]]*\[%rd[0-9]*+${expected% *}\], ${expected#* };" "$WORK/$fixture-O2.ptx" || fail "$fixture did not store its constant at its slot"
+    echo "  $fixture: constants reached"
 done
 
 # A kernel that needs the runtime is refused at compile time, naming what it called.
