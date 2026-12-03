@@ -1,7 +1,72 @@
-# First consuming-transition slice: one by-value owned parameter, one return,
-# one moved binding, one same-module graph edge. Everything else stays closed.
+# First consuming-transition slice: one by-value owned parameter, one moved
+# binding, one same-module graph edge, returned by the function's last statement.
+# The statements before it run straight through, with no branch, loop or early
+# exit, and only read the parameter's fields or borrow it, so the parameter is
+# whole and owned when the transition takes it. Everything else stays closed.
 extend Semantic:
     private:
+        # Whether `statement`, which runs before the transition, leaves `parameter` whole: it neither branches nor exits early, and reads or borrows the parameter only.
+        def protocol_transition_prefix_allowed(statement: Ast::Stmt, parameter: sview) -> bool:
+            can Abort.Panic:
+                match statement:
+                    Stmt.Expr(value, _):
+                        return protocol_transition_prefix_expression_allowed(value, parameter)
+                    Stmt.VarDecl(name, _, value, _):
+                        return name != parameter and protocol_transition_prefix_expression_allowed(value, parameter)
+                    Stmt.Assign(target, _, value, _):
+                        return not expr_mentions_name(target, parameter) and protocol_transition_prefix_expression_allowed(value, parameter)
+                    Stmt.Contract(_, _, _):
+                        return true
+                    _:
+                        return false
+
+        # Whether `expression` neither branches out of the function nor uses `parameter` other than by reading one of its fields or borrowing it.
+        def protocol_transition_prefix_expression_allowed(expression: Ast::Expr, parameter: sview) -> bool:
+            can Abort.Panic:
+                match expression:
+                    Expr.Ident(name, _):
+                        return name != parameter
+                    Expr.Field(Expr.Ident(owner, _), _, _):
+                        return true
+                    Expr.Field(owner, _, _):
+                        return protocol_transition_prefix_expression_allowed(owner, parameter)
+                    Expr.Unary(operator, operand, _):
+                        return true if operator == TokenKind.Ampersand and ident_name_of(operand) == parameter
+                        return protocol_transition_prefix_expression_allowed(operand, parameter)
+                    Expr.Paren(inner, _):
+                        return protocol_transition_prefix_expression_allowed(inner, parameter)
+                    Expr.Binary(left, _, right, _):
+                        return protocol_transition_prefix_expression_allowed(left, parameter) and protocol_transition_prefix_expression_allowed(right, parameter)
+                    Expr.Index(object, index, _):
+                        return protocol_transition_prefix_expression_allowed(object, parameter) and protocol_transition_prefix_expression_allowed(index, parameter)
+                    Expr.If(condition, when_true, when_false, _):
+                        return protocol_transition_prefix_expression_allowed(condition, parameter) and protocol_transition_prefix_expression_allowed(when_true, parameter) and protocol_transition_prefix_expression_allowed(when_false, parameter)
+                    Expr.Call(callee, arguments, _, _):
+                        return protocol_transition_prefix_expression_allowed(callee, parameter) and all argument in arguments where protocol_transition_prefix_expression_allowed(argument, parameter)
+                    Expr.Construct(_, fields, _):
+                        return all field in fields where protocol_transition_prefix_expression_allowed(field.value, parameter)
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _):
+                        return all element in elements where protocol_transition_prefix_expression_allowed(element, parameter)
+                    Expr.Move(operand, _):
+                        return not expr_mentions_name(operand, parameter)
+                    Expr.Scope(_, _, _) | Expr.IntLit(_, _) | Expr.FloatLit(_, _) | Expr.StringLit(_, _) | Expr.CharLit(_, _) | Expr.BoolLit(_, _) | Expr.Absent:
+                        return true
+                    _:
+                        return false
+
+        # The transition the function's last statement returns, or Absent where it returns no value.
+        def protocol_transition_returned(statement: Ast::Stmt) -> Ast::Expr:
+            can Abort.Panic:
+                match statement:
+                    Stmt.Return(value, _):
+                        if value is returned:
+                            return returned
+                        return Expr.Absent
+                    Stmt.Expr(value, _):
+                        return value
+                    _:
+                        return Expr.Absent
+
         def protocol_transition_call_parts(expression: Ast::Expr, target_state: mutable sview&, moved_name: mutable sview&, moved_pos: mutable Ast::Pos&, move_pos: mutable Ast::Pos&) -> bool:
             match expression:
                 Expr.Call(callee, arguments, argument_names, call_pos):
@@ -37,56 +102,54 @@ extend Semantic:
 
         def protocol_transition_try_admit(table: lmut SymbolTable, function_name: sview, module_name: sview, parameters: darray[Ast::ParamDecl]&, return_type: Ast::Expr?, body: darray[Ast::Stmt], function_pos: Ast::Pos) -> void:
             can Memory.Allocate, Abort.Panic:
-                return if body.count != 1 or parameters.count != 1
-                match body[0]:
-                    Stmt.Return(value, _):
-                        target_state: mutable sview = ""
-                        moved_name: mutable sview = ""
-                        moved_ident_pos: mutable Ast::Pos = Ast::pos_at_line(0)
-                        move_pos: mutable Ast::Pos = Ast::pos_at_line(0)
-                        if value is returned_expression:
-                            return if:
-                                not protocol_transition_call_parts(returned_expression, target_state, moved_name, moved_ident_pos, move_pos)
-                                moved_name != parameters[0].name
-                            owner_result: (known: bool, id: DeclId) = protocol_transition_function_id(table, function_name, module_name, function_pos)
-                            return if not owner_result.known
-                            binding_known: mutable bool = false
-                            binding_id: mutable BindingId = BindingId{owner: DeclId{value: INVALID_DECL_ID_VALUE}, serial: FIRST_BINDING_SERIAL}
-                            lookup_result: OwnershipBindingLookupResult = ownership_binding_at_position(table, owner_result.id, moved_ident_pos)
-                            binding_known <- lookup_result.known
-                            binding_id <- lookup_result.binding_id
-                            return if:
-                                not binding_known or binding_id.owner.value != owner_result.id.value
-                                not protocol_binding_owned_type(table, binding_id)
-                            source_identity: mutable BindingStateIdentity = BindingStateIdentity{known: false, family_id: DeclId{value: 4294967295}, state_index: 4294967295, protocol: false}
-                            declaration_matches: mutable usize = 0
-                            for declaration in table.binding_declared_types |source_identity, declaration_matches|:
-                                if ownership_binding_ids_equal(declaration.binding_id, binding_id):
-                                    declaration_matches <- declaration_matches + 1
-                                    source_identity <- declaration.state_identity
-                            return if declaration_matches != 1 or not source_identity.known or not source_identity.protocol
-                            if return_type is expected_return:
-                                visited_source: mutable darray[u32] = []
-                                rebind return_identity: BindingStateIdentity, table = resolve_binding_state_identity(expected_return, module_name, visited_source, table)
-                                return if not return_identity.known or not return_identity.protocol or return_identity.family_id.value != source_identity.family_id.value
-                                family_index: u32 = protocol_family_source_index(table, source_identity.family_id)
-                                return if family_index == SYMBOL_INDEX_ROW_NONE
-                                family: Ast::StateFamily = table.state_family_declarations[family_index.usize()]
-                                return if:
-                                    source_identity.state_index.usize() >= family.states.count or return_identity.state_index.usize() >= family.states.count
-                                    target_state != family.states[return_identity.state_index.usize()]
-                                    not protocol_function_has_authority(table, source_identity.family_id, owner_result.id)
-                                    not protocol_state_edge_allowed(table, source_identity.family_id, source_identity.state_index, return_identity.state_index)
-                                moves_for_source: mutable usize = 0
-                                exact_move: mutable bool = false
-                                for occurrence in table.binding_moves |moves_for_source, exact_move, move_pos, binding_id|:
-                                    if occurrence.resolved and ownership_binding_ids_equal(occurrence.binding_id, binding_id):
-                                        moves_for_source <- moves_for_source + 1
-                                        exact_move <- occurrence.pos.offset == move_pos.offset and occurrence.pos.end_offset == move_pos.end_offset
-                                return if moves_for_source != 1 or not exact_move
-                                table.protocol_transition_admitted <- table.protocol_transition_admitted.push(Ast::expr_pos(returned_expression))
-                    _:
-                        pass
+                return if body.count == 0 or parameters.count != 1
+                for position in 0..<body.count - 1 |body, parameters|:
+                    return if not protocol_transition_prefix_allowed(body[position], parameters[0].name)
+                returned_expression: Ast::Expr = protocol_transition_returned(body[body.count - 1])
+                target_state: mutable sview = ""
+                moved_name: mutable sview = ""
+                moved_ident_pos: mutable Ast::Pos = Ast::pos_at_line(0)
+                move_pos: mutable Ast::Pos = Ast::pos_at_line(0)
+                return if:
+                    not protocol_transition_call_parts(returned_expression, target_state, moved_name, moved_ident_pos, move_pos)
+                    moved_name != parameters[0].name
+                owner_result: (known: bool, id: DeclId) = protocol_transition_function_id(table, function_name, module_name, function_pos)
+                return if not owner_result.known
+                binding_known: mutable bool = false
+                binding_id: mutable BindingId = BindingId{owner: DeclId{value: INVALID_DECL_ID_VALUE}, serial: FIRST_BINDING_SERIAL}
+                lookup_result: OwnershipBindingLookupResult = ownership_binding_at_position(table, owner_result.id, moved_ident_pos)
+                binding_known <- lookup_result.known
+                binding_id <- lookup_result.binding_id
+                return if:
+                    not binding_known or binding_id.owner.value != owner_result.id.value
+                    not protocol_binding_owned_type(table, binding_id)
+                source_identity: mutable BindingStateIdentity = BindingStateIdentity{known: false, family_id: DeclId{value: 4294967295}, state_index: 4294967295, protocol: false}
+                declaration_matches: mutable usize = 0
+                for declaration in table.binding_declared_types |source_identity, declaration_matches|:
+                    if ownership_binding_ids_equal(declaration.binding_id, binding_id):
+                        declaration_matches <- declaration_matches + 1
+                        source_identity <- declaration.state_identity
+                return if declaration_matches != 1 or not source_identity.known or not source_identity.protocol
+                if return_type is expected_return:
+                    visited_source: mutable darray[u32] = []
+                    rebind return_identity: BindingStateIdentity, table = resolve_binding_state_identity(expected_return, module_name, visited_source, table)
+                    return if not return_identity.known or not return_identity.protocol or return_identity.family_id.value != source_identity.family_id.value
+                    family_index: u32 = protocol_family_source_index(table, source_identity.family_id)
+                    return if family_index == SYMBOL_INDEX_ROW_NONE
+                    family: Ast::StateFamily = table.state_family_declarations[family_index.usize()]
+                    return if:
+                        source_identity.state_index.usize() >= family.states.count or return_identity.state_index.usize() >= family.states.count
+                        target_state != family.states[return_identity.state_index.usize()]
+                        not protocol_function_has_authority(table, source_identity.family_id, owner_result.id)
+                        not protocol_state_edge_allowed(table, source_identity.family_id, source_identity.state_index, return_identity.state_index)
+                    moves_for_source: mutable usize = 0
+                    exact_move: mutable bool = false
+                    for occurrence in table.binding_moves |moves_for_source, exact_move, move_pos, binding_id|:
+                        if occurrence.resolved and ownership_binding_ids_equal(occurrence.binding_id, binding_id):
+                            moves_for_source <- moves_for_source + 1
+                            exact_move <- occurrence.pos.offset == move_pos.offset and occurrence.pos.end_offset == move_pos.end_offset
+                    return if moves_for_source != 1 or not exact_move
+                    table.protocol_transition_admitted <- table.protocol_transition_admitted.push(Ast::expr_pos(returned_expression))
 
         def check_protocol_transition_declarations(declarations: darray[Ast::Decl], module_name: sview, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:

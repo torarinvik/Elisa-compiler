@@ -846,3 +846,28 @@ to arbitrary owners and serials. Its 21/21 obligations independently replay with
 no trusted assumptions, and two opposite alias claims reject. The identity proof
 gate hashes these inputs and checks repeated reports. These are canonical-ID
 laws, not a proof of the legacy spelling-based nominal checker.
+
+# Protocol values at every boundary
+
+A protocol family such as a command buffer's
+`Recording -> Committed -> Completed` is checked the same way by both
+compilers. The rules below are what a library can rely on.
+
+### Statements before a transition
+
+`transition[S](move p)` may follow other statements in its function, as
+long as they run straight through and leave `p` whole:
+
+```elisa
+def commit(buffer: Buffer[Recording]) -> Buffer[Committed]:
+    _ = Objc::call(buffer.encoder, "endEncoding")
+    _ = Objc::call(buffer.commands, "commit")
+    transition[Committed](move buffer)
+```
+
+Each earlier statement is an expression, a local declaration, an assignment
+or a contract. It may read a field of `p` or borrow `p` with `&p`, but it may
+not use `p` any other way, move it or any part of it, or contain an `if`,
+`match`, loop, block or early exit. Stage1 still refuses anything else around
+a transition; Stage0 accepts some of it, such as an `if` that leaves `p`
+alone.
