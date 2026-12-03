@@ -7,11 +7,12 @@
 # condition is written in one pair of parentheses, and constants are reached
 # through paths two and three modules deep and through a path written from inside
 # the enclosing module. A path resolves innermost module first, so a module's own
-# nested module hides a top-level module of the same name. What Metal cannot
-# express must be refused.
+# nested module hides a top-level module of the same name. A fixed-size array
+# `T[N]` is Metal's `array<T, N>`, as a local, a parameter or a result, and its
+# literal is a brace initialiser. What Metal cannot express must be refused.
 # Where the machine has a Metal GPU and a Swift compiler, the GPU's own compiler
-# must accept the sources, and the kernel's threads must share the memory when
-# it runs.
+# must accept the sources, the kernel's threads must share the memory when it
+# runs, and the kernels that keep fixed-size arrays must scan their lines.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -74,6 +75,18 @@ hidden="$WORK/path_hidden_by_inner_module.metal"
 grep -q '^values\[Outer__Inner__SLOT\] = (Outer__Inner__GAIN \* Outer__Scale__factor(' "$hidden" || fail "a path inside Outer did not resolve to Outer's own module first"
 echo "  paths resolve innermost module first"
 
+# `f32[8]` as a local written with a literal, and `f32[LOADS]` as a function's result bound by its caller.
+for fixture in fixed_array_local fixed_array_returned; do
+    "$STAGE1" -Wnever-leak=strict -emit msl -o "$WORK/$fixture.metal" "$GPU_FIXTURES/$fixture.elisa" >"$WORK/$fixture.log" 2>&1 || {
+        cat "$WORK/$fixture.log" >&2
+        fail "$fixture could not be written"
+    }
+done
+grep -q '^array<float, 8> inputs = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};' "$WORK/fixed_array_local.metal" || fail "the fixed array local was not a Metal array with a brace initialiser"
+grep -q '^static array<float, 8> Ahead__loaded(' "$WORK/fixed_array_returned.metal" || fail "the function does not return a Metal array whose length is the constant's value"
+grep -q '^array<float, 8> inputs = Ahead__loaded(' "$WORK/fixed_array_returned.metal" || fail "the caller does not bind the array the function returns"
+echo "  fixed-size arrays written"
+
 # Metal has no double precision, so a kernel that uses it is refused by name.
 printf 'include "std:gpu.elisa"\n\n@callconv(gpu_kernel)\ndef widen_entry(values: mutable f32&, totals: mutable f64&) -> void:\n    totals[0] <- values[0].f64()\n\nexport fn widen(values: mutable f32&, totals: mutable f64&) -> void = widen_entry\n' >"$WORK/double.elisa"
 if "$STAGE1" -emit msl -o "$WORK/double.metal" "$WORK/double.elisa" >"$WORK/double.log" 2>&1; then
@@ -106,7 +119,12 @@ if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT
             "$WORK/device_check" "$WORK/$fixture.metal" >"$WORK/$fixture.device.log" 2>&1 || { cat "$WORK/$fixture.device.log" >&2; fail "the GPU's compiler refused $fixture"; }
             grep -qx 'fill_values' "$WORK/$fixture.device.log" || fail "the GPU's compiler found no kernel named fill_values in $fixture"
         done
-        echo "  the GPU's compiler accepts every source, and the threads share the block's memory"
+        for entry in "fixed_array_local:ahead_chunks" "fixed_array_returned:ahead_steps"; do
+            fixture="${entry%%:*}"
+            "$WORK/device_check" "$WORK/$fixture.metal" "${entry#*:}" >"$WORK/$fixture.device.log" 2>&1 || { cat "$WORK/$fixture.device.log" >&2; fail "$fixture did not compile or did not scan its lines on the GPU"; }
+            grep -qx 'every line was scanned' "$WORK/$fixture.device.log" || fail "$fixture did not run on the GPU"
+        done
+        echo "  the GPU's compiler accepts every source, the threads share the block's memory, and the fixed-size arrays scan their lines"
     fi
 else
     echo "  no Swift compiler with Metal: device compile skipped"

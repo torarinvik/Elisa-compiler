@@ -105,6 +105,16 @@ gives a threadgroup at most 32 KB of such memory, and every `BlockShared`
 global of the program counts toward it in every kernel. `T` may be a
 scalar, a struct or a fixed array, `array[T, N]`.
 
+## Fixed-size arrays
+
+A fixed-size array, written `f32[8]` or `array[f32, 8]`, is Metal's
+`array<float, 8>`. It lives in the thread's own memory and is copied when
+it is passed or returned, so it can be a local, a parameter or a function's
+result. Its length is an integer literal or a constant that holds one, as
+in `f32[LOADS]`. An array literal such as `[0.0, 0.0]` is written as a
+brace initialiser, `{0.0f, 0.0f}`, and each element takes the array's
+element type.
+
 ## Half precision
 
 An `f16` ([half precision](../language/half-precision.md)) is Metal's
