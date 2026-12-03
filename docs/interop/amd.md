@@ -85,6 +85,14 @@ global mutable partial_sums: BlockShared[array[f32, 256]]
 The memory starts with no defined contents and lasts until the block ends.
 Its size counts toward the block's limit.
 
+## Arrays a thread holds
+
+As on [NVIDIA GPUs](nvidia.md#arrays-a-thread-holds), a counted loop with
+constant bounds that runs at most 32 times and indexes a fixed-size array
+with its counter is unrolled in full. Every index into the array is then a
+constant, so the array stays in the thread's registers instead of its much
+slower scratch memory.
+
 ## Loading a kernel
 
 Load the code object with `hipModuleLoad` or `hipModuleLoadData`, find the
