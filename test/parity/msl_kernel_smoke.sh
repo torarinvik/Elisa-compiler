@@ -3,7 +3,8 @@
 # `@callconv(gpu_kernel)` function is a kernel, each parameter is bound at the
 # buffer of its position, a struct parameter is read from its buffer, the block
 # barrier is a threadgroup barrier, a `BlockShared` global lives in the
-# threadgroup's memory, and a value assigned to `_` is evaluated and dropped. What Metal cannot express must be refused. Where the
+# threadgroup's memory, a value assigned to `_` is evaluated and dropped, and a
+# condition is written in one pair of parentheses. What Metal cannot express must be refused. Where the
 # machine has a Metal GPU and a Swift compiler, the GPU's own compiler must
 # accept the source, and the kernel's threads must share the memory when it runs.
 set -euo pipefail
@@ -33,6 +34,7 @@ grep -q 'threadgroup ElisaShared elisa_shared;' "$kernel" || fail "the kernel do
 grep -q 'elisa_shared.block_sums\[' "$kernel" || fail "the shared global is not reached through the shared struct"
 grep -q 'mem_flags::mem_threadgroup' "$kernel" || fail "the block barrier does not order shared memory"
 grep -q '^(void)(Relaxation__kept(' "$kernel" || fail "the value dropped with _ is not evaluated as a statement"
+grep -q '^while (index < plan.count) {' "$kernel" || fail "the loop's condition is not written in one pair of parentheses, as Metal wants it"
 echo "  Metal kernel emitted"
 
 # Metal has no double precision, so a kernel that uses it is refused by name.
