@@ -2,8 +2,9 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # A protocol family's state is part of a value's type. Every fixture under
 # fixtures/protocol_states/accepted must build with both compilers and return 0
-# at O0 and O2. Every fixture under fixtures/protocol_states/rejected must be
-# refused by both, with the message its header names:
+# at O0 and O2. Every fixture under fixtures/protocol_states/rejected, grouped
+# in one folder per rule, must be refused by both, with the message its header
+# names:
 #   `# rejects: TEXT`         both compilers report TEXT at the same line and column;
 #   `# stage0 rejects: TEXT`  Stage0 reports TEXT;
 #   `# stage1 rejects: TEXT`  Stage1 reports TEXT.
@@ -58,8 +59,8 @@ for fixture in "$FIXTURES"/accepted/*.elisa; do
     done
 done
 
-for fixture in "$FIXTURES"/rejected/*.elisa; do
-    name="$(basename "$fixture" .elisa)"
+for fixture in "$FIXTURES"/rejected/*/*.elisa; do
+    name="$(basename "$(dirname "$fixture")")-$(basename "$fixture" .elisa)"
     shared="$(header_text "$fixture" rejects)"
     stage=0
     for compiler in "$STAGE0" "$STAGE1"; do
