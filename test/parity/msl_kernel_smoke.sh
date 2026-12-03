@@ -8,7 +8,8 @@
 # through paths two and three modules deep and through a path written from inside
 # the enclosing module. A path resolves innermost module first, so a module's own
 # nested module hides a top-level module of the same name. A fixed-size array
-# `T[N]` is Metal's `array<T, N>`, as a local, a parameter or a result, and its
+# `T[N]` is Metal's `array<T, N>`, as a local, a parameter or a result, its
+# length arithmetic on constants is written as the number it folds to, and its
 # literal is a brace initialiser. `zeroed` is `{}` for an array or a struct and
 # `0` for a scalar. Only a short loop with constant bounds whose counter indexes
 # an array the thread holds is marked `#pragma unroll`. What Metal cannot express
@@ -24,6 +25,7 @@ STAGE1="$ROOT/scripts/elisac_stage1.sh"
 SOURCE="$ROOT/test/repro/msl_kernel.elisa"
 NESTED_SOURCE="$ROOT/test/parity/fixtures/msl/nested_const_module.elisa"
 PASS_SOURCE="$ROOT/test/parity/fixtures/msl/pass_statement.elisa"
+FOLDED_SOURCE="$ROOT/test/parity/fixtures/msl/folded_lengths.elisa"
 GPU_FIXTURES="$ROOT/test/parity/fixtures/gpu"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/msl-kernel.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -91,6 +93,16 @@ grep -q '^array<float, 8> inputs = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.
 grep -q '^static array<float, 8> Ahead__loaded(' "$WORK/fixed_array_returned.metal" || fail "the function does not return a Metal array whose length is the constant's value"
 grep -q '^array<float, 8> inputs = Ahead__loaded(' "$WORK/fixed_array_returned.metal" || fail "the caller does not bind the array the function returns"
 echo "  fixed-size arrays written"
+
+# `f32[LOADS * 2]`, `f32[WIDE]` for `WIDE = LOADS << 1`, and `f32[Sizes::BASE + 1]` are written with the lengths they fold to.
+folded="$WORK/folded_lengths.metal"
+"$STAGE1" -Wnever-leak=strict -emit msl -o "$folded" "$FOLDED_SOURCE" >"$WORK/folded.log" 2>&1 || {
+    cat "$WORK/folded.log" >&2
+    fail "arrays whose lengths are arithmetic on constants could not be written"
+}
+[[ "$(grep -c '^array<float, 8> \(doubled\|shifted\) = {};$' "$folded")" == 2 ]] || fail "a length of LOADS * 2 or LOADS << 1 was not written as 8"
+grep -q '^array<float, 4> spare = {};$' "$folded" || fail "a length of Sizes::BASE + 1 was not written as 4"
+echo "  lengths folded from arithmetic on constants"
 
 # `zeroed` for an array, a struct and scalars, declared and assigned.
 zeroed="$WORK/zeroed_values.metal"
@@ -168,6 +180,8 @@ if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT
             "$WORK/device_check" "$WORK/$fixture.metal" >"$WORK/$fixture.device.log" 2>&1 || { cat "$WORK/$fixture.device.log" >&2; fail "the GPU's compiler refused $fixture"; }
             grep -qx 'fill_values' "$WORK/$fixture.device.log" || fail "the GPU's compiler found no kernel named fill_values in $fixture"
         done
+        "$WORK/device_check" "$folded" >"$WORK/folded.device.log" 2>&1 || { cat "$WORK/folded.device.log" >&2; fail "the GPU's compiler refused the folded lengths"; }
+        grep -qx 'folded' "$WORK/folded.device.log" || fail "the GPU's compiler found no kernel named folded"
         "$WORK/device_check" "$passed" >"$WORK/pass.device.log" 2>&1 || { cat "$WORK/pass.device.log" >&2; fail "the GPU's compiler refused the kernel with pass"; }
         grep -qx 'clear_positive' "$WORK/pass.device.log" || fail "the GPU's compiler found no kernel named clear_positive"
         "$WORK/device_check" "$unrolled" >"$WORK/unrolled.device.log" 2>&1 || { cat "$WORK/unrolled.device.log" >&2; fail "the GPU's compiler refused the unrolled loops"; }

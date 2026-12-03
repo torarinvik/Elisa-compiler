@@ -110,8 +110,10 @@ scalar, a struct or a fixed array, `array[T, N]`.
 A fixed-size array, written `f32[8]` or `array[f32, 8]`, is Metal's
 `array<float, 8>`. It lives in the thread's own memory and is copied when
 it is passed or returned, so it can be a local, a parameter or a function's
-result. Its length is an integer literal or a constant that holds one, as
-in `f32[LOADS]`. An array literal such as `[0.0, 0.0]` is written as a
+result. Its length is a whole number the writer works out from integer
+literals and constants, with `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `&`, `|`
+and `^` between them, as in `f32[LOADS]` or `f32[LOADS * 2]`, and is
+written as that number. An array literal such as `[0.0, 0.0]` is written as a
 brace initialiser, `{0.0f, 0.0f}`, and each element takes the array's
 element type.
 
