@@ -44,6 +44,38 @@ stays an ordinary function, so other GPU code can call it. A kernel returns
 target that is not a GPU the markers do nothing, and the module's functions
 describe a launch of a single thread.
 
+## Enums and `match`
+
+A kernel's choices can be enums, taken apart with `match`:
+
+```elisa
+const enum Scaling of u32:
+    Damped = 0
+    Kept = 1
+
+enum Step:
+    Whole
+    Scaled(rate: f32)
+
+def rate_of(scaling: Scaling, rate: f32) -> f32:
+    match scaling:
+        Scaling.Damped: rate * 0.5
+        _: rate
+
+def taken(value: f32, step: Step) -> f32:
+    match step:
+        Step.Whole: value
+        Step.Scaled(rate): value * rate
+```
+
+A `const enum` is the integer type it names after `of` on every GPU, so it
+is the kind to put in a struct the host program fills. A plain `enum`, and
+one whose variants carry values, belong inside the kernel: their layout is
+the compiler's own. A `match` is a statement or a value. Its arms may name a
+variant and the values it carries, a literal, a range such as `3..<8`,
+alternatives joined with `or`, or `_`, and may carry a guard. It compiles to
+comparisons and branches and calls nothing.
+
 ## Reaching GPU features
 
 The GPU module offers the same functions on both kinds of GPU:

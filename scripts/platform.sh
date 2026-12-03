@@ -220,3 +220,13 @@ elisa_archive_objects() {
 elisa_sha256() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }
+
+# Copies file $1 to $2 as a private snapshot that later writes to $1 cannot change,
+# sharing its storage where the filesystem can.
+elisa_snapshot_file() {
+    case "$ELISA_HOST_OS" in
+        Darwin) cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2" ;;
+        Linux) cp --reflink=auto "$1" "$2" ;;
+        *) cp "$1" "$2" ;;
+    esac
+}
