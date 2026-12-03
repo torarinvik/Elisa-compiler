@@ -123,6 +123,36 @@ compiler unrolls it in full. Every index into the array is then a constant,
 which lets the array stay in the thread's registers, as on [NVIDIA
 GPUs](nvidia.md#arrays-a-thread-holds).
 
+## Generic structs and functions
+
+A generic struct is a Metal template, and each type that uses it names its
+type arguments, so `Pair[f32]` is `Pair<float>`:
+
+```elisa
+struct Pair[T]:
+    first: T
+    second: T
+
+def larger[T](pair: Pair[T]) -> T:
+    pair.first if pair.first > pair.second else pair.second
+```
+
+```metal
+template <typename T>
+struct Pair {
+    T first;
+    T second;
+};
+```
+
+A generic function is a template too. A call that names its type
+arguments, `larger[u32](whole)`, is written with them, `larger<uint>(...)`.
+A call that names none leaves them to Metal's compiler, which works each
+one out from the arguments, so a type parameter that no parameter's type
+names, such as `Tag` of `def tagged[Tag](value: f32) -> f32`, must be named
+in the call. A parameter that is a value, such as `N` of `[N: usize]`, is
+refused.
+
 ## Half precision
 
 An `f16` ([half precision](../language/half-precision.md)) is Metal's

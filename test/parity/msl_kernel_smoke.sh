@@ -12,10 +12,12 @@
 # length arithmetic on constants is written as the number it folds to, and its
 # literal is a brace initialiser. `zeroed` is `{}` for an array or a struct and
 # `0` for a scalar. Only a short loop with constant bounds whose counter indexes
-# an array the thread holds is marked `#pragma unroll`. What Metal cannot express
-# must be refused, at the file and line of the construct, an included file's
-# own name and line for a construct written there: among it atomic cells and a
-# call that passes one.
+# an array the thread holds is marked `#pragma unroll`. A generic struct or
+# function is a template, and a call writes the type arguments it names. What
+# Metal cannot express must be refused, at the file and line of the construct,
+# an included file's own name and line for a construct written there: among it
+# atomic cells and a call that passes one, a call that leaves a type argument
+# no parameter names, and a generic value parameter.
 # Where the machine has a Metal GPU and a Swift compiler, the GPU's own compiler
 # must accept the sources, the kernel's threads must share the memory when it
 # runs, and the kernels that keep fixed-size arrays must scan their lines.
@@ -28,6 +30,8 @@ NESTED_SOURCE="$ROOT/test/parity/fixtures/msl/nested_const_module.elisa"
 PASS_SOURCE="$ROOT/test/parity/fixtures/msl/pass_statement.elisa"
 FOLDED_SOURCE="$ROOT/test/parity/fixtures/msl/folded_lengths.elisa"
 ATOMIC_REFUSED="$ROOT/test/parity/fixtures/msl/atomic_cell_refused.elisa"
+GENERIC_SOURCE="$ROOT/test/parity/fixtures/msl/generic_pair.elisa"
+GENERIC_REFUSED="$ROOT/test/parity/fixtures/msl/generic_call_refused.elisa"
 GPU_FIXTURES="$ROOT/test/parity/fixtures/gpu"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/msl-kernel.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -139,6 +143,27 @@ passed="$WORK/pass_statement.metal"
 grep -A1 '^if (' "$passed" | grep -q '^} else {$' || fail "the branch holding pass is not empty"
 echo "  pass written as nothing"
 
+# `Pair[T]` and the functions over it are templates; `Pair[f32]` is `Pair<float>`, and `larger[u32](whole)` names its type argument.
+generic="$WORK/generic_pair.metal"
+"$STAGE1" -Wnever-leak=strict -emit msl -o "$generic" "$GENERIC_SOURCE" >"$WORK/generic.log" 2>&1 || {
+    cat "$WORK/generic.log" >&2
+    fail "the generic struct and functions could not be written"
+}
+grep -A1 '^template <typename T>$' "$generic" | grep -q '^struct Pairs__Pair {$' || fail "the generic struct is not a template"
+grep -A1 '^template <typename T>$' "$generic" | grep -q '^static T Pairs__larger(Pairs__Pair<T> pair, ' || fail "the generic function is not a template over the generic struct"
+grep -q '^Pairs__Pair<float> floats = Pairs__paired(values\[index\], ' "$generic" || fail "the struct's instance is not written with its type argument"
+grep -q '^Pairs__larger(floats, elisa_launch);$' "$generic" || fail "a call that names no type arguments does not leave them to Metal's compiler"
+grep -q '^Pairs__larger<uint>(whole, elisa_launch);$' "$generic" || fail "a call that names its type argument does not write it"
+echo "  generic structs and functions written as templates"
+
+# A call that leaves a type argument no parameter names, and a generic value parameter, are refused at their lines.
+if "$STAGE1" -emit msl -o "$WORK/generic_refused.metal" "$GENERIC_REFUSED" >"$WORK/generic_refused.log" 2>&1; then
+    fail "a call without the type argument no parameter names was accepted"
+fi
+grep -q "/generic_call_refused\\.elisa:16: error: -emit msl cannot express a call without type arguments to the generic function \`tagged\`$" "$WORK/generic_refused.log" || { cat "$WORK/generic_refused.log" >&2; fail "the call without its type argument was not refused at its line"; }
+grep -q "/generic_call_refused\\.elisa:11: error: -emit msl cannot express a generic value parameter of \`summed\`$" "$WORK/generic_refused.log" || fail "the generic value parameter was not refused at its function's line"
+echo "  calls without their type arguments and generic values refused"
+
 # Atomic cells, and a call that passes one, are refused at their lines, and the standard library's atomic operations are never written.
 if "$STAGE1" -emit msl -o "$WORK/atomic.metal" "$ATOMIC_REFUSED" >"$WORK/atomic.log" 2>&1; then
     fail "a kernel with an atomic cell was accepted"
@@ -191,6 +216,8 @@ if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT
             "$WORK/device_check" "$WORK/$fixture.metal" >"$WORK/$fixture.device.log" 2>&1 || { cat "$WORK/$fixture.device.log" >&2; fail "the GPU's compiler refused $fixture"; }
             grep -qx 'fill_values' "$WORK/$fixture.device.log" || fail "the GPU's compiler found no kernel named fill_values in $fixture"
         done
+        "$WORK/device_check" "$generic" >"$WORK/generic.device.log" 2>&1 || { cat "$WORK/generic.device.log" >&2; fail "the GPU's compiler refused the templates"; }
+        grep -qx 'larger_of' "$WORK/generic.device.log" || fail "the GPU's compiler found no kernel named larger_of"
         "$WORK/device_check" "$folded" >"$WORK/folded.device.log" 2>&1 || { cat "$WORK/folded.device.log" >&2; fail "the GPU's compiler refused the folded lengths"; }
         grep -qx 'folded' "$WORK/folded.device.log" || fail "the GPU's compiler found no kernel named folded"
         "$WORK/device_check" "$passed" >"$WORK/pass.device.log" 2>&1 || { cat "$WORK/pass.device.log" >&2; fail "the GPU's compiler refused the kernel with pass"; }

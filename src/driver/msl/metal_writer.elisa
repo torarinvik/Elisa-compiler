@@ -5,9 +5,10 @@ pointer into device memory; a fixed array `T[N]` is Metal's `array<T, N>`,
 whose length N is written as the whole number it folds to; a struct
 is written the first time a type names it, after the structs its own fields
 name; an enum is written as the integer type that backs it, or as its struct
-where a variant carries values. The standard library's atomic types are
-refused: their operations would be plain reads and writes that race in
-Metal source.
+where a variant carries values. A generic struct `Pair[T]` is a template,
+`template <typename T> struct Pair`, and `Pair[f32]` is `Pair<float>`. The
+standard library's atomic types are refused: their operations would be
+plain reads and writes that race in Metal source.
 """
 module MetalWriter:
     public:
@@ -34,6 +35,8 @@ module MetalWriter:
         struct Place:
             # The source line of the statement or declaration being written, or 0 before the first.
             line: mutable u32
+            # Where in the index the struct being written sits, whose type parameters are in scope instead of any function's, or -1 outside one.
+            record: mutable i64
 
         struct Writer:
             index: mutable MetalProgram::Index
@@ -103,14 +106,11 @@ module MetalWriter:
                     else:
                         problem(writer, "a type built with this operator", "")
                 Expr.Index(element_type, length, sized_pos):
-                    if names_atomic(element_type):
-                        problem(writer, "the atomic type", MetalProgram::type_path(writer.index, element_type).name)
-                    else:
+                    single: darray[Ast::Expr] = [length]
+                    if not generic_instance(text, writer, module_name, element_type, &single):
                         array_type(text, writer, module_name, element_type, length)
                 Expr.IndexN(generic, arguments, generic_pos):
-                    if names_atomic(generic):
-                        problem(writer, "the atomic type", MetalProgram::type_path(writer.index, generic).name)
-                    else:
+                    if not generic_instance(text, writer, module_name, generic, &arguments):
                         fixed_array_type(text, writer, module_name, generic, arguments)
                 Expr.Absent:
                     text.extend("auto")
@@ -147,7 +147,10 @@ module MetalWriter:
             entry: MetalProgram::Named = writer.index.records[position]
             if entry.declaration is Decl.Struct(record_name, record_members, record_affinity, record_states, record_derive, record_invariants, record_pos):
                 before: u32 = moved_to(writer, record_pos.line)
+                enclosing_record: i64 = writer.place.record
+                writer.place.record <- position.i64()
                 definition: mutable darray[u8] = []
+                template_head(&definition, writer, entry.generics, record_name)
                 definition.extend("struct ")
                 MetalNames::declared(&definition, entry.module_name, record_name)
                 definition.extend(" {\n")
@@ -159,7 +162,19 @@ module MetalWriter:
                     definition.extend(";\n")
                 definition.extend("};\n\n")
                 append(writer.records, &definition)
+                writer.place.record <- enclosing_record
                 writer.place.line <- before
+
+        # Writes `template <typename T, ...>` before a generic struct or function `name`, and nothing before any other. A parameter that is a value rather than a type is refused.
+        def template_head(text: mutable darray[u8]&, writer: mutable Writer&, generics: MetalProgram::Generics, name: sview) -> void can[Abort.Panic, Memory.Allocate]:
+            return if generics.count == 0
+            problem(writer, "a generic value parameter of", name) if generics.values > 0
+            text.extend("template <")
+            for number in 0..<generics.count |text, writer, generics|:
+                text.extend(", ") if number > 0
+                text.extend("typename ")
+                MetalNames::local(text, MetalProgram::generic_name(writer.index, generics, number))
+            text.extend(">\n")
 
         # Whether `type_expression` names `name` anywhere inside it, as `Pair[T]&` names `T`.
         def type_names(type_expression: Ast::Expr, name: sview) -> bool can[Abort.Panic]:
@@ -233,10 +248,45 @@ module MetalWriter:
             if scalar.len > 0:
                 text.extend(scalar)
                 return
+            if not path.qualified and is_type_parameter(writer, path.name):
+                MetalNames::local(text, path.name)
+                return
             return if enumeration_type(text, writer, module_name, path)
             position: i64 = MetalProgram::record_at(writer.index, module_name, path)
             if position < 0:
                 problem(writer, "the type", path.name)
                 return
+            if writer.index.records[position.usize()].generics.count > 0:
+                problem(writer, "a generic struct named without its type arguments,", path.name)
+                return
             want_record(writer, position.usize())
             MetalNames::declared(text, writer.index.records[position.usize()].module_name, path.name)
+
+        # Whether `name` is a type parameter of the struct being written, or, outside a struct, of the function being written.
+        def is_type_parameter(writer: Writer&, name: sview) -> bool can[Abort.Panic]:
+            if writer.place.record >= 0:
+                return MetalProgram::is_generic_parameter(writer.index, writer.index.records[writer.place.record.usize()].generics, name)
+            return false if writer.typing.function < 0
+            MetalProgram::is_generic_parameter(writer.index, writer.index.functions[writer.typing.function.usize()].generics, name)
+
+        """
+        Writes `head[arguments]` as Metal's `Head<arguments>` where `head`
+        names a generic struct of the program, and refuses it where `head`
+        names one of the standard library's atomic types. Returns whether
+        `head` names either; any other `head[...]` is a fixed array.
+        """
+        def generic_instance(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, head: Ast::Expr, arguments: darray[Ast::Expr]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            if names_atomic(head):
+                problem(writer, "the atomic type", MetalProgram::type_path(writer.index, head).name)
+                return true
+            path: MetalProgram::Path = MetalProgram::type_path(writer.index, head)
+            position: i64 = MetalProgram::record_at(writer.index, module_name, path)
+            return false if position < 0 or writer.index.records[position.usize()].generics.count == 0
+            want_record(writer, position.usize())
+            MetalNames::declared(text, writer.index.records[position.usize()].module_name, path.name)
+            text.push(60)
+            for argument_position in 0..<arguments.count |text, writer, arguments|:
+                text.extend(", ") if argument_position > 0
+                value_type(text, writer, module_name, arguments[argument_position])
+            text.push(62)
+            true
