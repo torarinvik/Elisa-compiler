@@ -606,8 +606,8 @@ protocol-state proof alone does not prove filesystem durability or OS behavior.
   identities and rejection of runtime storage of phantom state tokens.
 - `test/parity/protocol_state_boundaries_smoke.sh`: protocol states checked at
   every argument, declaration, assignment and return, read-only borrows that keep
-  the state, values given away without `move`, and transitions after reads,
-  with Stage0's messages on both compilers.
+  the state, values given away without `move`, linear values that must be used
+  up, and transitions after reads, with Stage0's messages on both compilers.
 
 The broader `diagnostics_diff.sh` gate is **not green**: the final 2026-10-03 run
 reported 104 missing/changed Stage0 messages. The constructor-mismatch wording
@@ -910,6 +910,25 @@ Stage0 allows leaving out `move` only where the called function consumes
 the parameter on every path, as `commit` does with its transition, and asks
 for `move` otherwise. Stage1 does not ask yet, so write `move` wherever the
 called function might keep the value alive.
+
+### A linear value must be used up
+
+A family declared `linear struct` must reach a function that consumes it
+before its scope ends, on every path: a local, and a parameter the function
+was given by value, alike. Leaving one alive is refused:
+
+```elisa
+committed: Encoder::Buffer[Committed] = Encoder::commit(move recording)
+0
+# linear value "committed" must be consumed before scope exit
+```
+
+The type may be written with its module path, `Encoder::Buffer[Committed]`,
+or without it inside the family's module. A borrow, `Buffer[Completed]&`,
+does not own the value and need not use it up. Both compilers report the
+local at its name and the parameter at its function. Stage1 tells a linear
+type by its name alone, so where only one of two families is linear, give
+them different names even when they live in different modules.
 
 ### Statements before a transition
 

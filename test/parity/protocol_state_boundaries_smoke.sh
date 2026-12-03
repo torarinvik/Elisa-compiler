@@ -4,7 +4,7 @@
 # fixtures/protocol_states/accepted must build with both compilers and return 0
 # at O0 and O2. Every fixture under fixtures/protocol_states/rejected must be
 # refused by both, with the message its header names:
-#   `# rejects: TEXT`         both compilers report TEXT, on the same line and column;
+#   `# rejects: TEXT`         both compilers report TEXT at the same line and column;
 #   `# stage0 rejects: TEXT`  Stage0 reports TEXT;
 #   `# stage1 rejects: TEXT`  Stage1 reports TEXT.
 set -euo pipefail
@@ -82,9 +82,12 @@ for fixture in "$FIXTURES"/rejected/*.elisa; do
         stage=$((stage + 1))
     done
     if [[ -n "$shared" ]]; then
+        # The file, line and column before the message; a compiler may say more after it.
         stage0_line="$(grep -F -m 1 -- "$shared" "$WORK/$name-0.log" || true)"
         stage1_line="$(grep -F -m 1 -- "$shared" "$WORK/$name-1.log" || true)"
-        [[ -z "$stage0_line" || -z "$stage1_line" || "$stage0_line" == "$stage1_line" ]] || fail "$name: the compilers report it at different places: '$stage0_line' and '$stage1_line'"
+        stage0_place="${stage0_line%%"$shared"*}"
+        stage1_place="${stage1_line%%"$shared"*}"
+        [[ -z "$stage0_line" || -z "$stage1_line" || "$stage0_place" == "$stage1_place" ]] || fail "$name: the compilers report it at different places: '$stage0_place' and '$stage1_place'"
     fi
 done
 
