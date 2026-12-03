@@ -3,8 +3,9 @@
 # function is a kernel entry point, a fixed-signature intrinsic keeps its name, a
 # struct parameter is passed by value, and standard library atomics become
 # device-scoped atomic instructions. Constants are reached through a path three
-# modules deep and through a path written from inside the enclosing module. A
-# short loop that indexes fixed-size local arrays with its counter is unrolled, so
+# modules deep and through a path written from inside the enclosing module. Two
+# kernels whose struct parameters share a short name each take their own
+# module's struct. A short loop that indexes fixed-size local arrays with its counter is unrolled, so
 # the arrays stay in registers and the kernel keeps no local memory. Code that
 # needs the runtime must be refused.
 set -euo pipefail
@@ -50,6 +51,21 @@ for entry in "const_three_modules_deep:8 1048576000" "const_path_from_enclosing_
     grep -q "st\.global\.b32[[:space:]]*\[%rd[0-9]*+${expected% *}\], ${expected#* };" "$WORK/$fixture-O2.ptx" || fail "$fixture did not store its constant at its slot"
     echo "  $fixture: constants reached"
 done
+
+# `First::Call` is 8 bytes and `Second::Call` 12, so each kernel's parameter takes the size
+# of the struct its own module declares, and `second` reads the third field 8 bytes in.
+fixture=same_short_struct_names
+for level in -O0 -O2; do
+    kernel="$WORK/$fixture$level.ptx"
+    "$STAGE1" "$level" -mcpu=sm_75 -emit ptx -o "$kernel" "$ROOT/test/parity/fixtures/gpu/$fixture.elisa" >"$WORK/$fixture.log" 2>&1 || {
+        cat "$WORK/$fixture.log" >&2
+        fail "$fixture did not compile at $level"
+    }
+    grep -q '\.param \.align 4 \.b8 first_param_1\[8\]' "$kernel" || fail "first did not take First::Call at $level"
+    grep -q '\.param \.align 4 \.b8 second_param_1\[12\]' "$kernel" || fail "second did not take Second::Call at $level"
+done
+grep -q 'ld\.param\.b32[[:space:]]*%r[0-9]*, \[second_param_1+8\];' "$WORK/$fixture-O2.ptx" || fail "second did not read its third field"
+echo "  structs of the same short name kept apart"
 
 # The loop's counter indexes two arrays bound from calls that return them, past a call and
 # a guarded store, which LLVM's own threshold leaves rolled; the arrays then sit in local memory.
