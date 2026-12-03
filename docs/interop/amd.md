@@ -131,9 +131,11 @@ laid out as a C struct with `_Float16` fields.
 
 Load the code object with `hipModuleLoad` or `hipModuleLoadData`, find the
 kernel with `hipModuleGetFunction`, and start it with
-`hipModuleLaunchKernel`. Scalars and pointers are passed as in C. A struct
-parameter is passed by value: the host passes a C struct with the same
-fields in the same order.
+`hipModuleLaunchKernel`. Scalars and pointers are passed as in C. A `view[T]`
+parameter is two parameters, a pointer to its first element and the number
+of elements as a 64-bit unsigned integer, as for an [exported C
+function](c.md). A struct parameter is passed by value: the host passes a C
+struct with the same fields in the same order.
 
 ## Sharing memory between threads
 

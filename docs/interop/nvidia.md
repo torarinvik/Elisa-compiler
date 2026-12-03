@@ -152,8 +152,11 @@ def narrow(source: f32&, destination: mutable f16&, index: u32, scale: f32) -> v
 
 Pass the PTX text to `cuModuleLoadData`, find the kernel with
 `cuModuleGetFunction`, and start it with `cuLaunchKernel`. Scalars and
-pointers are passed as in C. A struct parameter is passed by value: the host
-passes a C struct with the same fields in the same order.
+pointers are passed as in C. A `view[T]` parameter is two parameters, a
+pointer to its first element and the number of elements as a 64-bit
+unsigned integer, as for an [exported C function](c.md). A struct parameter
+is passed by value: the host passes a C struct with the same fields in the
+same order.
 
 ## Sharing memory between threads
 
