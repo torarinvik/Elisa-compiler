@@ -52,3 +52,21 @@ predicates yet, so the compiler's own sources cannot use them.
 The older names `PLATFORM_APPLE`, `PLATFORM_DARWIN`, `PLATFORM_LINUX`,
 `PLATFORM_WINDOWS`, `PLATFORM_FREEBSD`, `PLATFORM_WASM`, `ARCH_X86_64`, `ARCH_ARM64` and
 `ARCH_WASM32` mean the same as the matching `ELISA_TARGET_` predicates.
+
+## Stopping the build for an unsupported target
+
+`static error("message")` inside a taken branch stops the build with that message,
+pointing at the `static error` line. In a branch the target does not take it does
+nothing. It may stand wherever a declaration or a statement may: at top level, in a
+module's `public:` or `private:` section, or in a function body.
+
+```elisa
+module Wire:
+    public:
+        static if ELISA_TARGET_BIG_ENDIAN:
+            static error("the wire format needs a little-endian target")
+```
+
+Building this for `aarch64_be-unknown-linux-gnu` reports
+`FILE:4:13-19: static error: the wire format needs a little-endian target`; building it
+for any little-endian target succeeds.

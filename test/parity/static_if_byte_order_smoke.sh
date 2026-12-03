@@ -96,5 +96,17 @@ x86_64-unknown-linux-gnu little
 aarch64_be-unknown-linux-gnu big
 TRIPLES
 
+# A `static error` guarded by ELISA_TARGET_BIG_ENDIAN stops only a big-endian build.
+GUARD="$ROOT/test/repro/static_if_byte_order_guard.elisa"
+for triple in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+    "$STAGE1" -emit llvm -target-triple "$triple" -o "$WORK/guard.ll" "$GUARD" >"$WORK/guard.out" 2>&1 \
+        || fail "the guard stopped the little-endian $triple build: $(cat "$WORK/guard.out")"
+done
+if "$STAGE1" -emit llvm -target-triple aarch64_be-unknown-linux-gnu -o "$WORK/guard.ll" "$GUARD" >"$WORK/guard.out" 2>&1; then
+    fail "the guard let the big-endian aarch64_be-unknown-linux-gnu build through"
+fi
+grep -Fq "static_if_byte_order_guard.elisa:7:13-19: static error: the wire format needs a little-endian target" "$WORK/guard.out" \
+    || fail "the big-endian build did not report the guard: $(cat "$WORK/guard.out")"
+
 [ -z "$skipped" ] || echo "static if byte order smoke: skipped (not in the linked LLVM):$skipped"
 echo 'static if byte order smoke OK'
