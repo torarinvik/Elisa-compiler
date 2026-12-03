@@ -48,17 +48,18 @@ grep -q '^error: .*stacksave' "$WORK/unsupported.log" || fail "the code generato
 [[ ! -e "$WORK/unsupported.ptx" ]] || fail "a failed code generation still wrote PTX"
 echo "  code generator error fails the compile"
 
-# The compiler turns only its own standard library's atomic operations into atomic
-# instructions. Run from a place with no standard library beside it, it must refuse
-# them rather than compile their plain bodies, which race.
+# A standard library outside the compiler's installation is the atomic API as much as
+# the installed one. Run from a place with no standard library beside it, the compiler
+# must still turn the library's atomic operations into device-scoped atomic
+# instructions rather than compile their plain bodies, which race.
 mkdir -p "$WORK/elsewhere"
 cp "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" "$WORK/elsewhere/elisac-stage1"
-if ELISA_ALLOW_STALE_STAGE1=1 ELISA_STAGE1_BIN="$WORK/elsewhere/elisac-stage1" "$STAGE1" -O2 -mcpu=sm_80 -emit ptx -o "$WORK/elsewhere.ptx" "$SOURCE" >"$WORK/elsewhere.log" 2>&1; then
-    fail "atomics from an unrecognised standard library were accepted"
-fi
-grep -q 'error: atomic operation `fetch_add`' "$WORK/elsewhere.log" || fail "the refusal did not name the atomic operation"
-[[ ! -e "$WORK/elsewhere.ptx" ]] || fail "refused atomics still wrote PTX"
-echo "  atomics from an unrecognised standard library refused"
+ELISA_ALLOW_STALE_STAGE1=1 ELISA_STAGE1_BIN="$WORK/elsewhere/elisac-stage1" "$STAGE1" -O2 -mcpu=sm_80 -emit ptx -o "$WORK/elsewhere.ptx" "$SOURCE" >"$WORK/elsewhere.log" 2>&1 || {
+    cat "$WORK/elsewhere.log" >&2
+    fail "atomics from a standard library outside the installation were refused"
+}
+grep -Eq 'atom\.acq_rel\.gpu\.(global\.)?add' "$WORK/elsewhere.ptx" || fail "atomics from a standard library outside the installation compiled as plain reads and writes"
+echo "  atomics from a standard library outside the installation stay atomic"
 
 # The marker is a no-op off the GPU, so kernel sources stay checkable on the host.
 printf '@callconv(ptx_kernel)\ndef twice(value: i32) -> i32:\n    return value + value\n\nexport fn twice_exported(value: i32) -> i32 = twice\n' >"$WORK/host.elisa"
