@@ -42,7 +42,9 @@ with tempfile.TemporaryDirectory(prefix="elisa-install-control-") as directory:
     assert (prefix / "elisacore_runtime.o").read_bytes() == runtime.read_bytes()
     assert (prefix / "elisacore_runtime.o.inputs.sha256").read_bytes() == stamp.read_bytes()
     assert (prefix / "stage1/build/runtime/elisacore_runtime.o.inputs.sha256").read_bytes() == stamp.read_bytes()
-    installed = json.loads((prefix / "stage1/bin/elisac-stage1.provenance.json").read_text())["seed_configuration"]
+    installed_receipt = json.loads((prefix / "stage1/bin/elisac-stage1.provenance.json").read_text())
+    assert installed_receipt["installed_snapshot"] is True
+    installed = installed_receipt["seed_configuration"]
     assert Path(installed["bootstrap_compiler"]["path"]).read_bytes() == bootstrap.read_bytes()
     assert Path(installed["bootstrap_runtime_object"]["path"]).read_bytes() == bootstrap_runtime.read_bytes()
     assert not list(prefix.glob(".stage1.incoming.*"))
