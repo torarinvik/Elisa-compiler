@@ -100,6 +100,22 @@ The memory starts with no defined contents and lasts until the block ends.
 Its size counts toward the block's shared-memory limit. On any other target a
 `BlockShared` global is an ordinary global.
 
+## Half precision
+
+A kernel may read and write buffers of `f16`, a 16-bit float
+([half precision](../language/half-precision.md)). `.f16()` becomes one
+`cvt.rn.f16.f32` instruction, which rounds to the nearest `f16`, ties to
+even; `.f32()` becomes `cvt.f32.f16`, and a store of an `f16` writes 16
+bits. From `-mcpu=sm_53` on, arithmetic on two `f16` values is `f16`
+arithmetic such as `mul.rn.f16`; before it, each operation is computed in
+`f32` and rounded back, which gives the same results. A struct parameter
+with `f16` fields is laid out as a C struct with `_Float16` fields.
+
+```elisa
+def narrow(source: f32&, destination: mutable f16&, index: u32, scale: f32) -> void:
+    destination[index] <- (source[index] * scale).f16()
+```
+
 ## Loading a kernel
 
 Pass the PTX text to `cuModuleLoadData`, find the kernel with
