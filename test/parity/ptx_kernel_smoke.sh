@@ -3,8 +3,10 @@
 # function is a kernel entry point, a fixed-signature intrinsic keeps its name, a
 # struct parameter is passed by value, and standard library atomics become
 # device-scoped atomic instructions. Constants are reached through a path three
-# modules deep and through a path written from inside the enclosing module. Code
-# that needs the runtime must be refused.
+# modules deep and through a path written from inside the enclosing module. A
+# short loop that indexes fixed-size local arrays with its counter is unrolled, so
+# the arrays stay in registers and the kernel keeps no local memory. Code that
+# needs the runtime must be refused.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -48,6 +50,17 @@ for entry in "const_three_modules_deep:8 1048576000" "const_path_from_enclosing_
     grep -q "st\.global\.b32[[:space:]]*\[%rd[0-9]*+${expected% *}\], ${expected#* };" "$WORK/$fixture-O2.ptx" || fail "$fixture did not store its constant at its slot"
     echo "  $fixture: constants reached"
 done
+
+# The loop's counter indexes two arrays bound from calls that return them, past a call and
+# a guarded store, which LLVM's own threshold leaves rolled; the arrays then sit in local memory.
+loop_kernel="$WORK/array_indexing_loop.ptx"
+"$STAGE1" -O2 -foverflow=wrap -mcpu=sm_75 -emit ptx -o "$loop_kernel" "$ROOT/test/parity/fixtures/gpu/array_indexing_loop.elisa" >"$WORK/array_loop.log" 2>&1 || {
+    cat "$WORK/array_loop.log" >&2
+    fail "the array-indexing loop did not compile"
+}
+grep -q '^\.visible \.entry reverse_scan(' "$loop_kernel" || fail "the array-indexing loop's kernel entry is missing"
+! grep -q '\.local' "$loop_kernel" || fail "an array-indexing loop left its arrays in a local depot"
+echo "  array-indexing loops unrolled, their arrays in registers"
 
 # A kernel that needs the runtime is refused at compile time, naming what it called.
 printf '@callconv(ptx_kernel)\ndef scaled_entry(values: mutable f32&, count: u32) -> void:\n    region scratch:\n        doubled: darray[f32] = [values[index] * 2.0 for index in 0..<count]\n        values[0] <- doubled[0]\n\nexport fn scaled(values: mutable f32&, count: u32) -> void = scaled_entry\n' >"$WORK/runtime.elisa"
