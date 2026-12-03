@@ -17,10 +17,10 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "integer_literal_window.elisa"
 NEGATIVE = HERE / "integer_literal_window_rejected.elisa"
-HELPER = ROOT / "src/semantic/integer_literal_window.elisa"
-CHECKER = ROOT / "src/semantic/check_literal_type_overflow.elisa"
-CONST_ENUM_CHECKER = ROOT / "src/semantic/check_const_enum_value_fits.elisa"
-CAST_CHECKER = ROOT / "src/semantic/check_cast_constant_truncated.elisa"
+HELPER = ROOT / "src/semantic/type_checks/integer_ranges/integer_literal_window.elisa"
+CHECKER = ROOT / "src/semantic/type_checks/integer_ranges/check_literal_type_overflow.elisa"
+CONST_ENUM_CHECKER = ROOT / "src/semantic/type_checks/integer_ranges/check_const_enum_value_fits.elisa"
+CAST_CHECKER = ROOT / "src/semantic/type_checks/integer_ranges/check_cast_constant_truncated.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 PARALLEL_PASSES = ROOT / "src/semantic/semantic_parallel_passes.elisa"
 COMPILER_PIN = PROVER / "ELISA_COMPILER_REV"
@@ -64,9 +64,9 @@ def known_value_decision_matches(text: str) -> bool:
 
 helper_text = HELPER.read_text()
 checker_text = CHECKER.read_text()
-if 'include "../../src/semantic/integer_literal_window.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/semantic/type_checks/integer_ranges/integer_literal_window.elisa"' not in POSITIVE.read_text():
     raise AssertionError("positive proof no longer includes the production helper")
-if 'include "../../src/semantic/integer_literal_window.elisa"' not in NEGATIVE.read_text():
+if 'include "../../src/semantic/type_checks/integer_ranges/integer_literal_window.elisa"' not in NEGATIVE.read_text():
     raise AssertionError("negative proof no longer includes the production helper")
 if not inclusive_window_contract_matches(helper_text):
     raise AssertionError("inclusive-window helper must return and specify the exact inclusive predicate")
@@ -89,7 +89,7 @@ if 'include "./integer_literal_window.elisa"' not in checker_text:
 literal_decision = "SemanticIntegerLiteral::value_is_outside_window_if_known(window.found, value_literal.found, value_literal.value, window.low, window.high)"
 if checker_text.count(literal_decision) != 1:
     raise AssertionError("typed-literal overflow decision no longer uses the proved known-window predicate")
-if 'include "./check_literal_type_overflow.elisa"' not in SEMANTIC.read_text():
+if 'include "./type_checks/integer_ranges/check_literal_type_overflow.elisa"' not in SEMANTIC.read_text():
     raise AssertionError("semantic pass no longer includes the overflow checker")
 const_enum_text = CONST_ENUM_CHECKER.read_text()
 if 'include "./integer_literal_window.elisa"' not in const_enum_text:
@@ -126,7 +126,7 @@ for recursion in (
 ):
     if recursion not in const_enum_compact:
         raise AssertionError("const-enum overflow checker no longer visits nested declarations")
-if 'include "./check_const_enum_value_fits.elisa"' not in SEMANTIC.read_text():
+if 'include "./type_checks/integer_ranges/check_const_enum_value_fits.elisa"' not in SEMANTIC.read_text():
     raise AssertionError("semantic pass no longer includes the const-enum overflow checker")
 if "check_const_enum_value_fits(loop_view.top_decls, table)" not in PARALLEL_PASSES.read_text():
     raise AssertionError("const-enum overflow checker is no longer scheduled in the semantic pass")
@@ -159,7 +159,7 @@ if mutated_cast == cast_text or ordered_fragments(mutated_cast, cast_path):
     raise AssertionError("source checker failed to catch a constant-cast range-check bypass")
 if "DiagnosticKind.CastConstantTruncated" not in cast_compact or "ifoverflow.found" not in cast_compact:
     raise AssertionError("proved constant-cast overflow result no longer controls its truncation diagnostic")
-if 'include "./check_cast_constant_truncated.elisa"' not in SEMANTIC.read_text():
+if 'include "./type_checks/integer_ranges/check_cast_constant_truncated.elisa"' not in SEMANTIC.read_text():
     raise AssertionError("semantic pass no longer includes the constant-cast overflow checker")
 if "check_cast_constant_truncated(loop_view, table)" not in PARALLEL_PASSES.read_text():
     raise AssertionError("constant-cast overflow checker is no longer scheduled in the semantic pass")

@@ -18,9 +18,9 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=not args.source_only)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
-ATTRS = ROOT / "src/backend/codegen_attrs.elisa"
-WRAPPERS = ROOT / "src/backend/codegen_export_wrappers.elisa"
-MODULE = ROOT / "src/backend/codegen_module.elisa"
+ATTRS = ROOT / "src/backend/declarations/codegen_attrs.elisa"
+WRAPPERS = ROOT / "src/backend/foreign_interface/codegen_export_wrappers.elisa"
+MODULE = ROOT / "src/backend/module_emission/codegen_module.elisa"
 LLVM_C = ROOT / "src/backend/llvm_c.elisa"
 POSITIVE = HERE / "backend_noalias_abi_boundary.elisa"
 NEGATIVE = HERE / "backend_noalias_abi_boundary_rejected.elisa"

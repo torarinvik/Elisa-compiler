@@ -64,7 +64,7 @@ Expr.Call(callee, arguments, _, _):
     if 'rebind try_annotations: darray[Ast::EnumAnnotation], table = try_static_binding_filtered_annotations(file, table)' not in compact_inline(main_try_check):
         raise SystemExit("check_try_fallible must derive its callable imports from the static-branch-filtered annotation set")
 
-    if semantic_text.count('include "./check_try_fallible.elisa"') != 1:
+    if semantic_text.count('include "./error_handling/raise_and_try/check_try_fallible.elisa"') != 1:
         raise SystemExit("semantic module no longer includes the try-fallibility checker exactly once")
     pipeline_function = function_section(pipeline_text, "check_full_into_pipeline")
     pipeline_steps = [

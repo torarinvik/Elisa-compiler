@@ -17,8 +17,8 @@ MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "progress_direction.elisa"
 NEGATIVE = HERE / "progress_direction_rejected.elisa"
 PROJECTION = HERE / "parser_token_kind_projection.elisa"
-CLASSIFIER = ROOT / "src/driver/progress_direction.elisa"
-PROGRESS = ROOT / "src/driver/elisac_emit_progress.elisa"
+CLASSIFIER = ROOT / "src/driver/tests_and_reports/progress_direction.elisa"
+PROGRESS = ROOT / "src/driver/tests_and_reports/elisac_emit_progress.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 
 if not __debug__:
@@ -77,9 +77,9 @@ def progress_step_direction(expression: Ast::Expr) -> ProgressDirection::Directi
 """)
 if top_level_function(progress_source, "progress_step_direction") != expected_step_direction:
     raise SystemExit("progress emitter step classifier is no longer closed to bare positive integer literals")
-if 'include"./elisac_emit_progress.elisa"' not in driver or "emit_progress_report(" not in driver:
+if 'include"./tests_and_reports/elisac_emit_progress.elisa"' not in driver or "emit_progress_report(" not in driver:
     raise SystemExit("compiler driver no longer connects the proved progress rule to reporting")
-if 'include"../../src/driver/progress_direction.elisa"' not in positive:
+if 'include"../../src/driver/tests_and_reports/progress_direction.elisa"' not in positive:
     raise SystemExit("positive proof no longer imports the production direction classifier")
 if 'include"./progress_direction.elisa"' not in negative:
     raise SystemExit("negative claims no longer depend on the source-linked classifier proof")

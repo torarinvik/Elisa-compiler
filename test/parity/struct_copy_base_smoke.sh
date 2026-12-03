@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copy-update struct literal `T{..base, field: value}` (docs/119 §copy-update). The parser
-# expands it into an ordinary full literal (src/parser/parser_struct_copy_base.elisa);
-# semantic checks the base's type (src/semantic/check_struct_copy_base.elisa).
+# expands it into an ordinary full literal (src/parser/expressions/parser_struct_copy_base.elisa);
+# semantic checks the base's type (src/semantic/type_checks/fields_and_indexing/check_struct_copy_base.elisa).
 #   1. runtime fixtures compile, link, and exit 42 (values, base unchanged, darray/sview
 #      fields, `T{..b}`, field-path base, forward-declared struct, module-qualified and
 #      generic structs, reference-parameter base);

@@ -246,7 +246,7 @@ run_case darray_resize_shrink 'def main() -> i64:\n    xs: mutable darray[i64] =
 # neither, and DECLINED — taking every other function in the unit down with it (see the
 # emitted_count guard in elisac.elisa) with no diagnostic at all. stage0 compiles the form,
 # and `lmut` container code is written this way throughout, so the gap was reachable: one
-# such line in src/driver/project.elisa silently killed the whole driver.
+# such line in src/driver/project/project.elisa silently killed the whole driver.
 #
 # Each case pairs with its bare-statement twin above and must agree with it.
 run_case darray_resize_assign_grow 'def main() -> i64:\n    xs: mutable darray[i64] = [7, 8, 9]\n    xs <- xs.resize(5.usize())\n    return xs.count.i64() + xs[3] + xs[4] + 37\n' 42

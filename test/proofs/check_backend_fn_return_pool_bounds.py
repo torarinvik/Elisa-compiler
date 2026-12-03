@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-SOURCE = ROOT / "src/backend/codegen_fn_types.elisa"
+SOURCE = ROOT / "src/backend/types/codegen_fn_types.elisa"
 POSITIVE = HERE / "backend_fn_return_pool_bounds.elisa"
 NEGATIVE = HERE / "backend_fn_return_pool_bounds_rejected.elisa"
 

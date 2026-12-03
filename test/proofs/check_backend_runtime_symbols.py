@@ -17,8 +17,8 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "backend_runtime_symbols.elisa"
 NEGATIVE = HERE / "backend_runtime_symbols_rejected.elisa"
-SOURCE = ROOT / "src/backend/codegen_runtime_symbols.elisa"
-CALL_SITES = ROOT / "src/backend/codegen_declines.elisa"
+SOURCE = ROOT / "src/backend/module_emission/codegen_runtime_symbols.elisa"
+CALL_SITES = ROOT / "src/backend/module_emission/codegen_declines.elisa"
 COMPILER_PIN = PROVER / "ELISA_COMPILER_REV"
 
 if not __debug__:
@@ -137,7 +137,7 @@ for required in (
 ):
     if required not in call_site_text:
         raise AssertionError(f"backend call site no longer delegates to the proved policy: {required}")
-if 'include "../../src/backend/codegen_runtime_symbols.elisa"' not in positive_text:
+if 'include "../../src/backend/module_emission/codegen_runtime_symbols.elisa"' not in positive_text:
     raise AssertionError("positive proof no longer includes the production classifier")
 if 'include "./backend_runtime_symbols.elisa"' not in negative_text:
     raise AssertionError("negative controls no longer include the source-linked proof")

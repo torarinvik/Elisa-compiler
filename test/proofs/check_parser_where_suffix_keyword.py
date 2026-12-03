@@ -15,9 +15,9 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-KEYWORD = ROOT / "src/parser/parser_where_suffix_keyword.elisa"
-SUFFIX = ROOT / "src/parser/parser_expr_suffixes.elisa"
-EXPR_LITERALS = ROOT / "src/parser/parser_expr_literals.elisa"
+KEYWORD = ROOT / "src/parser/expressions/comprehensions_and_queries/parser_where_suffix_keyword.elisa"
+SUFFIX = ROOT / "src/parser/expressions/comprehensions_and_queries/parser_expr_suffixes.elisa"
+EXPR_LITERALS = ROOT / "src/parser/expressions/parser_expr_literals.elisa"
 PARSER = ROOT / "src/parser/parser.elisa"
 POSITIVE = HERE / "parser_where_suffix_keyword.elisa"
 NEGATIVE = HERE / "parser_where_suffix_keyword_rejected.elisa"
@@ -91,9 +91,9 @@ require_classifier(
 
 if 'include "./parser_where_suffix_keyword.elisa"' not in SUFFIX.read_text():
     raise SystemExit("parser suffix module no longer imports the proved keyword classifier")
-if 'include "./parser_expr_literals.elisa"' not in PARSER.read_text():
+if 'include "./expressions/parser_expr_literals.elisa"' not in PARSER.read_text():
     raise SystemExit("parser root no longer imports the expression suffix consumer")
-if 'include "./parser_expr_suffixes.elisa"' not in EXPR_LITERALS.read_text():
+if 'include "./comprehensions_and_queries/parser_expr_suffixes.elisa"' not in EXPR_LITERALS.read_text():
     raise SystemExit("expression parser no longer imports the suffix consumer")
 
 signature = "def where_view_suffix(parser: lmut Parser, source: Ast::Expr) -> Ast::Expr:"
@@ -156,9 +156,9 @@ negative_names = {
     "capitalized_where_is_recognized",
     "a_keyword_prefix_is_recognized",
 }
-if 'include "../../src/parser/parser_where_suffix_keyword.elisa"' not in positive_text:
+if 'include "../../src/parser/expressions/comprehensions_and_queries/parser_where_suffix_keyword.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer imports the production classifier")
-if 'include "../../src/parser/parser_where_suffix_keyword.elisa"' not in negative_text:
+if 'include "../../src/parser/expressions/comprehensions_and_queries/parser_where_suffix_keyword.elisa"' not in negative_text:
     raise SystemExit("false-claim proof no longer imports the production classifier")
 for name in positive_names:
     if not re.search(rf"\bdef\s+{re.escape(name)}\s*\(", positive_text):

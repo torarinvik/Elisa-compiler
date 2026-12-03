@@ -13,7 +13,7 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/check_array_literal_arity.elisa"
+SOURCE = ROOT / "src/semantic/type_checks/collections/check_array_literal_arity.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 SEMANTIC_API = ROOT / "src/semantic/semantic_api.elisa"
 POSITIVE = HERE / "array_literal_arity.elisa"
@@ -211,7 +211,7 @@ def source_shape_matches(candidate: str) -> bool:
 
 if not source_shape_matches(source_text):
     raise SystemExit("array-arity source no longer matches its arity, context, and match-arm proof model")
-if 'include "./check_array_literal_arity.elisa"' not in SEMANTIC.read_text():
+if 'include "./type_checks/collections/check_array_literal_arity.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("semantic root no longer includes the fixed-array arity pass")
 if "table<-check_array_literal_arity(loop_view.top_decls,table)" not in compact(SEMANTIC_API.read_text()):
     raise SystemExit("semantic pipeline no longer invokes the fixed-array arity pass")

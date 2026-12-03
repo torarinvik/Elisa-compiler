@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
-SOURCE = ROOT / "src/backend/codegen_fn_types.elisa"
+SOURCE = ROOT / "src/backend/types/codegen_fn_types.elisa"
 POSITIVE = HERE / "backend_error_family_conflict.elisa"
 NEGATIVE = HERE / "backend_error_family_conflict_rejected.elisa"
 

@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-ENDPOINTS = ROOT / "src/semantic/bit_int_endpoints.elisa"
-PARSER = ROOT / "src/semantic/check_const_enum_value_fits.elisa"
+ENDPOINTS = ROOT / "src/semantic/type_checks/integer_ranges/bit_int_endpoints.elisa"
+PARSER = ROOT / "src/semantic/type_checks/integer_ranges/check_const_enum_value_fits.elisa"
 POSITIVE = HERE / "bit_int_width_endpoints.elisa"
 NEGATIVE = HERE / "bit_int_width_endpoints_rejected.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
@@ -158,7 +158,7 @@ for label, endpoint_mutation, parser_mutation in mutations:
     if parser_mutation != PARSER_TEXT and not require_parser_routes(parser_mutation):
         raise SystemExit(f"source checker failed to catch mutation of {label}")
 
-if 'include "../../src/semantic/bit_int_endpoints.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/semantic/type_checks/integer_ranges/bit_int_endpoints.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive endpoint proof no longer imports the production helpers")
 if 'include "./bit_int_width_endpoints.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("endpoint false controls no longer import the positive proof suite")

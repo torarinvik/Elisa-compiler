@@ -14,12 +14,12 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-HEADER = ROOT / "src/backend/c_header.elisa"
-MODEL = ROOT / "src/backend/c_header_parameter_pointer.elisa"
-PROTOTYPE_MARKER = ROOT / "src/backend/c_header_prototype_marker.elisa"
-RETURN_POINTER = ROOT / "src/backend/c_header_return_pointer.elisa"
-TYPES = ROOT / "src/backend/c_header_types.elisa"
-CODEGEN_ENV = ROOT / "src/backend/codegen_env.elisa"
+HEADER = ROOT / "src/backend/foreign_interface/c_header.elisa"
+MODEL = ROOT / "src/backend/foreign_interface/c_header_parameter_pointer.elisa"
+PROTOTYPE_MARKER = ROOT / "src/backend/foreign_interface/c_header_prototype_marker.elisa"
+RETURN_POINTER = ROOT / "src/backend/foreign_interface/c_header_return_pointer.elisa"
+TYPES = ROOT / "src/backend/foreign_interface/c_header_types.elisa"
+CODEGEN_ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
 POSITIVE = HERE / "c_header_parameter_pointer.elisa"
 NEGATIVE = HERE / "c_header_parameter_pointer_rejected.elisa"
 
@@ -131,7 +131,7 @@ expected_emitter = compact("""def header_exported_functions(file: Ast::File&, st
                 return true""")
 if compact(function_section(HEADER.read_text(), "header_exported_functions")) != expected_emitter:
     raise SystemExit("exported function prototypes no longer emit the proved number of parameter stars")
-if 'include "c_header.elisa"' not in CODEGEN_ENV.read_text():
+if 'include "../foreign_interface/c_header.elisa"' not in CODEGEN_ENV.read_text():
     raise SystemExit("production backend assembly no longer includes the C header emitter")
 
 positive_shapes = {
@@ -160,11 +160,11 @@ negative_shapes = {
 for path, shapes in ((POSITIVE, positive_shapes), (NEGATIVE, negative_shapes)):
     if declarations(path) != set(shapes):
         raise SystemExit(f"{path.name} theorem inventory changed")
-    if 'include "../../src/backend/c_header_parameter_pointer.elisa"' not in path.read_text():
+    if 'include "../../src/backend/foreign_interface/c_header_parameter_pointer.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer imports the production parameter-star function")
-    if 'include "../../src/backend/c_header_prototype_marker.elisa"' not in path.read_text():
+    if 'include "../../src/backend/foreign_interface/c_header_prototype_marker.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer imports the production zero-arity marker function")
-    if 'include "../../src/backend/c_header_return_pointer.elisa"' not in path.read_text():
+    if 'include "../../src/backend/foreign_interface/c_header_return_pointer.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer imports the production return-pointer marker function")
     for name, shape in shapes.items():
         if compact(function_section(path.read_text(), name)) != compact(shape):

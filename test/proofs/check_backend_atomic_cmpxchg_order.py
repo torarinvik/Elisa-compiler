@@ -17,7 +17,7 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-BACKEND = ROOT / "src/backend/codegen_atomic.elisa"
+BACKEND = ROOT / "src/backend/calls/codegen_atomic.elisa"
 RUNTIME = ROOT / "elisacore_std/collections.elisai"
 VALID = HERE / "backend_atomic_cmpxchg_order.elisa"
 REJECTED = HERE / "backend_atomic_cmpxchg_order_rejected.elisa"

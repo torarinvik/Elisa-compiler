@@ -10,7 +10,7 @@
 # pushed value's state; a comprehension over a local container, or a call result that received
 # one, takes that container's local region whatever its elements; a ternary merges branches.
 # stage1 accepted all of these (fp1n/psn/psn2/sfn/su5/su5n); it now mirrors the rule in
-# src/semantic/check_handler_capture_escape.elisa.
+# src/semantic/regions/views/check_handler_capture_escape.elisa.
 #
 #   1. every test/repro/param_store_escape/rejected/*.elisa is rejected by BOTH compilers with
 #      no object written, and stage1's error lines (path stripped) equal stage0's exactly;

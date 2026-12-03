@@ -14,10 +14,10 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 POSITIVE = HERE / "region_escape_nested_value_transfer.elisa"
 NEGATIVE = HERE / "region_escape_nested_value_transfer_rejected.elisa"
-IMPLEMENTATION = ROOT / "src/semantic/region_escape_stores_handles.elisa"
-STORE_CHECK = ROOT / "src/semantic/region_escape_stores.elisa"
-INTEGRATION = ROOT / "src/semantic/check_region_escape/element_taints.elisa"
-ENTRY = ROOT / "src/semantic/check_region_escape.elisa"
+IMPLEMENTATION = ROOT / "src/semantic/regions/escape/region_escape_stores_handles.elisa"
+STORE_CHECK = ROOT / "src/semantic/regions/escape/region_escape_stores.elisa"
+INTEGRATION = ROOT / "src/semantic/regions/escape/check_region_escape/element_taints.elisa"
+ENTRY = ROOT / "src/semantic/regions/escape/check_region_escape.elisa"
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--source-only", action="store_true", help="check source bindings without replaying proof artifacts")

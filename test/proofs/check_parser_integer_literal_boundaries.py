@@ -16,8 +16,8 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "parser_integer_literal_boundaries.elisa"
 NEGATIVE = HERE / "parser_integer_literal_boundaries_rejected.elisa"
-IMPLEMENTATION = ROOT / "src/parser/parser_integer_literal.elisa"
-PARSER = ROOT / "src/parser/parser_expr.elisa"
+IMPLEMENTATION = ROOT / "src/parser/expressions/parser_integer_literal.elisa"
+PARSER = ROOT / "src/parser/expressions/parser_expr.elisa"
 COMPILER_PIN = PROVER / "ELISA_COMPILER_REV"
 
 if not __debug__:
@@ -66,9 +66,9 @@ for fragment in (
 ):
     if fragment not in decoder:
         raise AssertionError(f"production integer parser lost its source-level refinement: {fragment}")
-if 'include "../../src/parser/parser_integer_literal.elisa"' not in positive_text:
+if 'include "../../src/parser/expressions/parser_integer_literal.elisa"' not in positive_text:
     raise AssertionError("positive proof no longer includes the production decoder")
-if 'include "../../src/parser/parser_integer_literal.elisa"' not in negative_text:
+if 'include "../../src/parser/expressions/parser_integer_literal.elisa"' not in negative_text:
     raise AssertionError("negative proof no longer includes the production decoder")
 if "return parse_int_literal_value(text)" not in positive_text + negative_text:
     raise AssertionError("proof projection no longer delegates to the production decoder")

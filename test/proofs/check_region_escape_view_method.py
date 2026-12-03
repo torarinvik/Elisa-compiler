@@ -15,9 +15,9 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 POSITIVE = HERE / "region_escape_view_method.elisa"
 NEGATIVE = HERE / "region_escape_view_method_rejected.elisa"
-HELPER = ROOT / "src/semantic/region_escape_view_method.elisa"
-PROVENANCE = ROOT / "src/semantic/region_escape_provenance.elisa"
-INTEGRATION = ROOT / "src/semantic/check_region_escape.elisa"
+HELPER = ROOT / "src/semantic/regions/escape/region_escape_view_method.elisa"
+PROVENANCE = ROOT / "src/semantic/regions/escape/region_escape_provenance.elisa"
+INTEGRATION = ROOT / "src/semantic/regions/escape/check_region_escape.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 

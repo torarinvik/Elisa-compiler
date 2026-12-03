@@ -17,10 +17,10 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "frontend_ir_while_statement_encoding.elisa"
 NEGATIVE = HERE / "frontend_ir_while_statement_encoding_rejected.elisa"
-ENCODING = ROOT / "src/driver/frontend_ir_while_statement_encoding.elisa"
-WRITER = ROOT / "src/driver/frontend_ir_write.elisa"
-STMT_WRITER = ROOT / "src/driver/frontend_ir_stmt.elisa"
-TYPE_TABLE = ROOT / "src/driver/frontend_ir_type_table_statements.elisa"
+ENCODING = ROOT / "src/driver/frontend_ir/schema/frontend_ir_while_statement_encoding.elisa"
+WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_write.elisa"
+STMT_WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_stmt.elisa"
+TYPE_TABLE = ROOT / "src/driver/frontend_ir/schema/frontend_ir_type_table_statements.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -120,7 +120,7 @@ for kind, (_, constant_name, _, _, _) in FIELDS.items():
 if "returnWHILE_STMT_NODE_TYPE_ID" not in compact(function_chunk(encoding_text, "node_type_id")):
     raise SystemExit("WhileStmt node_type_id mapping changed")
 
-if writer_text.count('include "./frontend_ir_while_statement_encoding.elisa"') != 1:
+if writer_text.count('include "./schema/frontend_ir_while_statement_encoding.elisa"') != 1:
     raise SystemExit("frontend IR writer must include the WhileStmt encoding module exactly once")
 if 'include "./frontend_ir_stmt.elisa"' not in writer_text:
     raise SystemExit("frontend IR writer no longer imports statement writing")
@@ -157,7 +157,7 @@ def declarations(text: str) -> set[str]:
 
 if declarations(positive_text) != expected_positive or declarations(negative_text) != expected_negative:
     raise SystemExit("WhileStmt proof theorem inventory changed")
-include = 'include "../../src/driver/frontend_ir_while_statement_encoding.elisa"'
+include = 'include "../../src/driver/frontend_ir/schema/frontend_ir_while_statement_encoding.elisa"'
 if include not in positive_text or include not in negative_text:
     raise SystemExit("WhileStmt proofs must include the production encoding module")
 if "FrontendIrWhileStatementEncoding::node_type_id()" not in positive_text or "FrontendIrWhileStatementEncoding::field_id(field)" not in positive_text:

@@ -26,21 +26,21 @@ manifest = binary.with_name(binary.name + ".manifest.json")
 manifest_checksum = manifest.with_name(manifest.name + ".sha256")
 inputs = [binary, manifest, manifest_checksum, prover / "ELISA_COMPILER_REV",
           here / "proof_product_gate.py", Path(__file__),
-          root / "src/parser/parser_integer_literal.elisa",
+          root / "src/parser/expressions/parser_integer_literal.elisa",
           here / "parser_integer_literal.elisa",
           here / "parser_integer_literal_rejected.elisa"]
 inputs.extend(source_include_closure([here / "parser_integer_literal.elisa",
                                      here / "parser_integer_literal_rejected.elisa"]))
 hashes = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}
-source_text = (root / "src/parser/parser_integer_literal.elisa").read_text()
+source_text = (root / "src/parser/expressions/parser_integer_literal.elisa").read_text()
 step_text = source_text.split("def parse_int_literal_step(", 1)[1].split("def parse_int_literal_value(", 1)[0]
 value_text = source_text.split("def parse_int_literal_value(", 1)[1]
 loop_text = value_text.split("for index in start_index..<n |", 1)[1].split("assert n == text.len", 1)[0]
 proof_text = (here / "parser_integer_literal.elisa").read_text()
 rejected_text = (here / "parser_integer_literal_rejected.elisa").read_text()
 assert "def parse_int_literal_value(text: sview) -> i64:" in source_text
-assert 'include "../../src/parser/parser_integer_literal.elisa"' in proof_text
-assert 'include "../../src/parser/parser_integer_literal.elisa"' in rejected_text
+assert 'include "../../src/parser/expressions/parser_integer_literal.elisa"' in proof_text
+assert 'include "../../src/parser/expressions/parser_integer_literal.elisa"' in rejected_text
 assert "return parse_int_literal_value(text)" in proof_text
 assert "return parse_int_literal_value(text)" in rejected_text
 assert "value * base + digit.u64()" in step_text and "maximum if value > (maximum - digit.u64()) / base" in step_text

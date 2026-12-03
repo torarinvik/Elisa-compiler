@@ -14,8 +14,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/driver/project_json_parse.elisa"
-PROJECT = ROOT / "src/driver/project.elisa"
+SOURCE = ROOT / "src/driver/project/project_json_parse.elisa"
+PROJECT = ROOT / "src/driver/project/project.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 POSITIVE = HERE / "project_json_cursor_bounds.elisa"
 NEGATIVE = HERE / "project_json_cursor_bounds_rejected.elisa"
@@ -61,7 +61,7 @@ if escape_guard < 0 or escape_step < 0 or escape_guard > escape_step:
     raise SystemExit("JSON string escape cursor step no longer uses its two-byte remaining-length guard")
 
 if 'include "./project_json_parse.elisa"' not in PROJECT.read_text() or \
-        'include "./project.elisa"' not in DRIVER.read_text():
+        'include "./project/project.elisa"' not in DRIVER.read_text():
     raise SystemExit("JSON cursor scans are no longer included by the production compiler driver")
 
 positive_names = {"json_cursor_step_is_within_data"}

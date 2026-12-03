@@ -19,8 +19,8 @@ here = Path(__file__).resolve().parent
 manifest = binary.with_name(binary.name + ".manifest.json")
 manifest_checksum = manifest.with_name(manifest.name + ".sha256")
 inputs = [binary, manifest, manifest_checksum, prover / "ELISA_COMPILER_REV",
-          here / "proof_product_gate.py", Path(__file__), root / "src/semantic/binding_identity_types.elisa",
-          root / "src/semantic/ownership_binding_flow.elisa", root / "src/semantic/ownership_flow_domain.elisa",
+          here / "proof_product_gate.py", Path(__file__), root / "src/semantic/symbol_table/binding_identity_types.elisa",
+          root / "src/semantic/ownership/binding_flow/ownership_binding_flow.elisa", root / "src/semantic/ownership/binding_flow/ownership_flow_domain.elisa",
           here / "ownership_binding_identity.elisa", here / "ownership_binding_identity_rejected.elisa",
           here / "ownership_identity_replay_probe.elisa", here / "ownership_binding_separation.elisa",
           here / "ownership_binding_scope_isolation.elisa", here / "ownership_binding_scope_isolation_rejected.elisa"]

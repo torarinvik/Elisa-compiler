@@ -14,7 +14,7 @@ In `src/semantic/semantic_api.elisa`, `collect_effect_sources` runs before `chec
 
 The compiler has content-addressed caches for a complete unchanged stage1 object build in `scripts/elisac_stage1.sh`, plus build/runtime object provenance helpers. Those caches do not help when one function changes because the object key covers the complete compile invocation. The semantic sidecar is an opt-in prototype; it currently saves narrowly eligible body walks in the Global-authority, effect-source, panic-coverage, and Global-permission passes. It does not cache codegen, pass-level indexes, closure construction, or diagnostics.
 
-The backend has a useful body boundary: `src/backend/codegen_module.elisa` declares module entities before `emit_module_bodies`, and `src/backend/codegen_declare.elisa` contains `emit_function_body`. It currently emits into one shared LLVM module. `src/backend/llvm_c.elisa` binds bitcode writing, but not bitcode parsing or module linking. Reusing a body therefore needs an explicit fragment restore path; skipping `emit_function_body` alone would leave the new module without that body.
+The backend has a useful body boundary: `src/backend/module_emission/codegen_module.elisa` declares module entities before `emit_module_bodies`, and `src/backend/declarations/codegen_declare.elisa` contains `emit_function_body`. It currently emits into one shared LLVM module. `src/backend/llvm_c.elisa` binds bitcode writing, but not bitcode parsing or module linking. Reusing a body therefore needs an explicit fragment restore path; skipping `emit_function_body` alone would leave the new module without that body.
 
 ## First semantic artifact
 

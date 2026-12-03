@@ -121,22 +121,22 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=not args.source_only)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
-SUMMARY = ROOT / "src/semantic/store_through_summary.elisa"
-SUMMARY_PARTS = [SUMMARY, ROOT / "src/semantic/store_through_classes.elisa", ROOT / "src/semantic/store_through_summary_functions.elisa"]
-HOLDER_SOURCE = ROOT / "src/semantic/check_call_holder_view_store.elisa"
+SUMMARY = ROOT / "src/semantic/regions/function_summaries/store_through_summary.elisa"
+SUMMARY_PARTS = [SUMMARY, ROOT / "src/semantic/regions/function_summaries/store_through_classes.elisa", ROOT / "src/semantic/regions/function_summaries/store_through_summary_functions.elisa"]
+HOLDER_SOURCE = ROOT / "src/semantic/regions/views/check_call_holder_view_store.elisa"
 HOLDER_PARTS = [
     HOLDER_SOURCE,
-    ROOT / "src/semantic/check_call_holder_view_store/local_scans.elisa",
-    ROOT / "src/semantic/check_call_holder_view_store/type_references.elisa",
-    ROOT / "src/semantic/check_call_holder_view_store/alias_expressions.elisa",
-    ROOT / "src/semantic/check_call_holder_view_store/alias_calls.elisa",
-    ROOT / "src/semantic/check_call_holder_view_store/flow_binders.elisa",
-    ROOT / "src/semantic/check_call_holder_view_store/walk.elisa",
+    ROOT / "src/semantic/regions/views/check_call_holder_view_store/local_scans.elisa",
+    ROOT / "src/semantic/regions/views/check_call_holder_view_store/type_references.elisa",
+    ROOT / "src/semantic/regions/views/check_call_holder_view_store/alias_expressions.elisa",
+    ROOT / "src/semantic/regions/views/check_call_holder_view_store/alias_calls.elisa",
+    ROOT / "src/semantic/regions/views/check_call_holder_view_store/flow_binders.elisa",
+    ROOT / "src/semantic/regions/views/check_call_holder_view_store/walk.elisa",
 ]
 SEMANTIC_ROOT = ROOT / "src/semantic/semantic.elisa"
-AST_NODES = ROOT / "src/parser/ast_nodes.elisa"
-AST_SIDE_TABLES = ROOT / "src/parser/ast_side_tables.elisa"
-EFFECT_SHAPE = ROOT / "src/parser/effect_type_shape.elisa"
+AST_NODES = ROOT / "src/parser/ast/ast_nodes.elisa"
+AST_SIDE_TABLES = ROOT / "src/parser/ast/ast_side_tables.elisa"
+EFFECT_SHAPE = ROOT / "src/parser/effects/effect_type_shape.elisa"
 POSITIVE = HERE / "store_through_ast_walk.elisa"
 NEGATIVE = HERE / "store_through_ast_walk_rejected.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")

@@ -17,13 +17,13 @@ args = argument_parser.parse_args()
 ROOT = Path(__file__).resolve().parents[2]
 PROVER = ROOT.parent / "elisa-proof"
 HERE = Path(__file__).resolve().parent
-SORTED = ROOT / "src/semantic/view_return_origins_sorted.elisa"
-CONSTANTS = ROOT / "src/semantic/view_return_origin_constants.elisa"
-ORIGIN_BUILDER = ROOT / "src/semantic/view_return_origins.elisa"
+SORTED = ROOT / "src/semantic/regions/function_summaries/view_return_origins_sorted.elisa"
+CONSTANTS = ROOT / "src/semantic/regions/function_summaries/view_return_origin_constants.elisa"
+ORIGIN_BUILDER = ROOT / "src/semantic/regions/function_summaries/view_return_origins.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 PIPELINE = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
-CONSUMER = ROOT / "src/semantic/check_local_view_return_escape.elisa"
-SORTED_CONSUMER = ROOT / "src/semantic/check_local_view_return_escape_lambdas.elisa"
+CONSUMER = ROOT / "src/semantic/regions/views/check_local_view_return_escape.elisa"
+SORTED_CONSUMER = ROOT / "src/semantic/regions/views/check_local_view_return_escape_lambdas.elisa"
 POSITIVE = HERE / "view_return_origin_order.elisa"
 NEGATIVE = HERE / "view_return_origin_order_rejected.elisa"
 PROOF_PROCESS_TIMEOUT_SECONDS = 120
@@ -39,24 +39,24 @@ consumer = CONSUMER.read_text()
 sorted_consumer = SORTED_CONSUMER.read_text()
 positive = POSITIVE.read_text()
 negative = NEGATIVE.read_text()
-if 'include "../../src/semantic/view_return_origins_sorted.elisa"' not in positive:
+if 'include "../../src/semantic/regions/function_summaries/view_return_origins_sorted.elisa"' not in positive:
     raise SystemExit("positive proof no longer includes the production comparator")
-if 'include "../../src/semantic/binding_identity_types.elisa"' not in positive:
+if 'include "../../src/semantic/symbol_table/binding_identity_types.elisa"' not in positive:
     raise SystemExit("positive proof no longer opens the production Semantic module")
-if 'include "../../src/semantic/view_return_origin_constants.elisa"' not in positive:
+if 'include "../../src/semantic/regions/function_summaries/view_return_origin_constants.elisa"' not in positive:
     raise SystemExit("positive proof no longer imports the production comparator and row constants")
 if 'include "./view_return_origin_order.elisa"' not in negative:
     raise SystemExit("negative controls no longer include the source-linked proof")
-if 'include "./view_return_origins_sorted.elisa"' not in semantic:
+if 'include "./regions/function_summaries/view_return_origins_sorted.elisa"' not in semantic:
     raise SystemExit("production semantic pipeline no longer includes the proved comparator")
-if 'include "./view_return_origin_constants.elisa"' not in semantic:
+if 'include "./regions/function_summaries/view_return_origin_constants.elisa"' not in semantic:
     raise SystemExit("production semantic pipeline no longer includes the shared layout constants")
-constant_include = semantic.find('include "./view_return_origin_constants.elisa"')
-builder_include = semantic.find('include "./view_return_origins.elisa"')
-sort_include = semantic.find('include "./view_return_origins_sorted.elisa"')
+constant_include = semantic.find('include "./regions/function_summaries/view_return_origin_constants.elisa"')
+builder_include = semantic.find('include "./regions/function_summaries/view_return_origins.elisa"')
+sort_include = semantic.find('include "./regions/function_summaries/view_return_origins_sorted.elisa"')
 if not 0 <= constant_include < builder_include < sort_include:
     raise SystemExit("view-return-origin constants must load before the builder and sorted consumers")
-if semantic.count('include "./check_local_view_return_escape_lambdas.elisa"') != 1:
+if semantic.count('include "./regions/views/check_local_view_return_escape_lambdas.elisa"') != 1:
     raise SystemExit("semantic module must include the sorted view-return consumer exactly once")
 consumer_matches = list(re.finditer(
     r"(?m)^([ \t]*)def check_local_view_return_escape\(", sorted_consumer))

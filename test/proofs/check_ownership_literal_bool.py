@@ -34,8 +34,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 POSITIVE = HERE / "ownership_literal_bool.elisa"
 NEGATIVE = HERE / "ownership_literal_bool_rejected.elisa"
-FLOW = ROOT / "src/semantic/ownership_control_flow.elisa"
-DERIVED = ROOT / "src/semantic/check_derived_source_frontier.elisa"
+FLOW = ROOT / "src/semantic/ownership/binding_flow/ownership_control_flow.elisa"
+DERIVED = ROOT / "src/semantic/ownership/typestate/check_derived_source_frontier.elisa"
 SEMANTIC_ROOT = ROOT / "src/semantic/semantic.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
@@ -519,8 +519,8 @@ else:
     raise SystemExit("ownership literal-bool source gate accepted the nested-guard bypass mutation")
 
 semantic_root = SEMANTIC_ROOT.read_text()
-for include in ('include "./ownership_control_flow.elisa"',
-                'include "./check_derived_source_frontier.elisa"'):
+for include in ('include "../ownership/binding_flow/ownership_control_flow.elisa"',
+                'include "../ownership/typestate/check_derived_source_frontier.elisa"'):
     if include not in semantic_root:
         raise SystemExit(f"semantic root no longer includes the literal-boolean consumer: {include}")
 

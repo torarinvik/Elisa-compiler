@@ -4,7 +4,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_pointer_erasure_cast.elisa"
+SOURCE = ROOT / "src/semantic/effects/unsafe_operations/check_pointer_erasure_cast.elisa"
 SMOKE = ROOT / "test/parity/generic_cast_smoke.py"
 
 

@@ -20,7 +20,7 @@ NEGATIVE = HERE / "token_kind_spelling_rejected.elisa"
 MODEL = HERE / "lexer_token_proof_model.elisa"
 TOKEN_SOURCE = ROOT / "src/lexer/tokens.elisa"
 SPAN_SOURCE = ROOT / "src/lexer/lexer_token_span.elisa"
-SPELLING_SOURCE = ROOT / "src/parser/token_kind_spelling.elisa"
+SPELLING_SOURCE = ROOT / "src/parser/core/token_kind_spelling.elisa"
 FIXTURE = ROOT / "test/fixtures/lexer/token_model_cases.elisa"
 COMPILER_PIN = PROVER / "ELISA_COMPILER_REV"
 
@@ -56,7 +56,7 @@ if enum_shape(TOKEN_SOURCE) != enum_shape(MODEL):
 proof_text = POSITIVE.read_text()
 if 'include "./lexer_token_proof_model.elisa"' not in proof_text:
     raise AssertionError("proof no longer includes its TokenKind projection")
-if 'include "../../src/parser/token_kind_spelling.elisa"' not in proof_text:
+if 'include "../../src/parser/core/token_kind_spelling.elisa"' not in proof_text:
     raise AssertionError("proof no longer includes the production spelling implementation")
 if 'include "../../src/lexer/lexer_token_span.elisa"' not in MODEL.read_text():
     raise AssertionError("proof projection no longer includes the production span module")

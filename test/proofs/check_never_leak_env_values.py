@@ -17,8 +17,8 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "never_leak_env_values.elisa"
 NEGATIVE = HERE / "never_leak_env_values_rejected.elisa"
-CLASSIFIER = ROOT / "src/driver/never_leak_env_values.elisa"
-HANDLER = ROOT / "src/driver/elisac_never_leak.elisa"
+CLASSIFIER = ROOT / "src/driver/never_leak_lint/never_leak_env_values.elisa"
+HANDLER = ROOT / "src/driver/never_leak_lint/elisac_never_leak.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 
 if not __debug__:
@@ -80,9 +80,9 @@ exact_when("mode", [
 ])
 exact_when("is_strict", [( '"strict"', "true"), ("_", "false")])
 
-if DRIVER_TEXT.count('include "./never_leak_env_values.elisa"') != 1:
+if DRIVER_TEXT.count('include "./never_leak_lint/never_leak_env_values.elisa"') != 1:
     raise SystemExit("compiler driver must include the environment classifier exactly once")
-if DRIVER_TEXT.index('include "./never_leak_env_values.elisa"') > DRIVER_TEXT.index('include "./elisac_never_leak.elisa"'):
+if DRIVER_TEXT.index('include "./never_leak_lint/never_leak_env_values.elisa"') > DRIVER_TEXT.index('include "./never_leak_lint/elisac_never_leak.elisa"'):
     raise SystemExit("environment classifier must precede the never-leak handler")
 
 mode = compact(function_chunk(HANDLER_TEXT, "never_leak_mode"))

@@ -20,21 +20,21 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
-SIZES = ROOT / "src/backend/codegen_type_sizes.elisa"
-VALUE_TYPE = ROOT / "src/backend/codegen_value_type.elisa"
-POLICY = ROOT / "src/backend/codegen_element_stride_policy.elisa"
+SIZES = ROOT / "src/backend/types/codegen_type_sizes.elisa"
+VALUE_TYPE = ROOT / "src/backend/types/codegen_value_type.elisa"
+POLICY = ROOT / "src/backend/types/codegen_element_stride_policy.elisa"
 CODEGEN = ROOT / "src/backend/codegen.elisa"
-CODEGEN_ENV = ROOT / "src/backend/codegen_env.elisa"
-BITFIELDS = ROOT / "src/backend/codegen_bitfields.elisa"
-PACKED_REG = ROOT / "src/backend/codegen_packed_reg.elisa"
-PAYLOAD_ENUM_REG = ROOT / "src/backend/codegen_payload_enum_reg.elisa"
-PAYLOAD_ENUM_METADATA = ROOT / "src/backend/codegen_payload_enum_reg_metadata.elisa"
-ANNOTATION_SCOPE = ROOT / "src/backend/codegen_annotation_scope.elisa"
-CONTAINER_OPS = ROOT / "src/backend/codegen_container_ops.elisa"
-CONTAINER_GROWTH = ROOT / "src/backend/codegen_container_ops_darray_growth.elisa"
-COMPREHENSION = ROOT / "src/backend/codegen_comprehension_emit.elisa"
-CLONE = ROOT / "src/backend/codegen_clone.elisa"
-EXPR_LITERALS = ROOT / "src/backend/codegen_expr_literals.elisa"
+CODEGEN_ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+BITFIELDS = ROOT / "src/backend/enums/codegen_bitfields.elisa"
+PACKED_REG = ROOT / "src/backend/enums/packed/codegen_packed_reg.elisa"
+PAYLOAD_ENUM_REG = ROOT / "src/backend/enums/codegen_payload_enum_reg.elisa"
+PAYLOAD_ENUM_METADATA = ROOT / "src/backend/enums/codegen_payload_enum_reg_metadata.elisa"
+ANNOTATION_SCOPE = ROOT / "src/backend/types/codegen_annotation_scope.elisa"
+CONTAINER_OPS = ROOT / "src/backend/containers/codegen_container_ops.elisa"
+CONTAINER_GROWTH = ROOT / "src/backend/containers/codegen_container_ops_darray_growth.elisa"
+COMPREHENSION = ROOT / "src/backend/containers/codegen_comprehension_emit.elisa"
+CLONE = ROOT / "src/backend/memory_management/codegen_clone.elisa"
+EXPR_LITERALS = ROOT / "src/backend/expressions/codegen_expr_literals.elisa"
 POSITIVE = HERE / "backend_element_stride.elisa"
 NEGATIVE = HERE / "backend_element_stride_rejected.elisa"
 
@@ -131,8 +131,8 @@ for name, expected in policy_shapes.items():
         raise SystemExit(f"production stride policy {name} lost its always-inline annotation")
 
 codegen_text = compact(CODEGEN.read_text())
-policy_include = compact('include "./codegen_element_stride_policy.elisa"')
-backend_include = compact('include "./codegen_env.elisa"')
+policy_include = compact('include "./types/codegen_element_stride_policy.elisa"')
+backend_include = compact('include "./module_emission/codegen_env.elisa"')
 if (codegen_text.find(policy_include) < 0 or codegen_text.find(backend_include) < 0 or
         codegen_text.find(policy_include) >= codegen_text.find(backend_include)):
     raise SystemExit("the backend no longer includes the proof-bound stride policy before its codegen modules")
@@ -402,7 +402,7 @@ for path, shapes in ((POSITIVE, proof_shapes), (NEGATIVE, negative_shapes)):
             raise SystemExit(f"{name} no longer proves the source-bound element-stride formula")
 if 'include "./backend_element_stride.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative controls no longer include the positive element-stride proofs")
-if 'include "../../src/backend/codegen_element_stride_policy.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/types/codegen_element_stride_policy.elisa"' not in POSITIVE.read_text():
     raise SystemExit("proofs no longer include the production element-stride policy directly")
 
 source_closure = source_include_closure([POSITIVE, NEGATIVE])

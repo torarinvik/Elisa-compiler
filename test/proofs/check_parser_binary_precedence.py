@@ -14,10 +14,10 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-MODEL = ROOT / "src/parser/parser_binary_precedence.elisa"
-PARSER = ROOT / "src/parser/parser_expr_binary.elisa"
+MODEL = ROOT / "src/parser/expressions/parser_binary_precedence.elisa"
+PARSER = ROOT / "src/parser/expressions/parser_expr_binary.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
-EXPRESSION_ENTRY = ROOT / "src/parser/parser_expr_literals.elisa"
+EXPRESSION_ENTRY = ROOT / "src/parser/expressions/parser_expr_literals.elisa"
 POSITIVE = HERE / "parser_binary_precedence.elisa"
 NEGATIVE = HERE / "parser_binary_precedence_rejected.elisa"
 

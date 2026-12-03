@@ -16,7 +16,7 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "parser_binary_chain_budget.elisa"
 NEGATIVE = HERE / "parser_binary_chain_budget_rejected.elisa"
-SOURCE = ROOT / "src/parser/parser_expr_binary.elisa"
+SOURCE = ROOT / "src/parser/expressions/parser_expr_binary.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

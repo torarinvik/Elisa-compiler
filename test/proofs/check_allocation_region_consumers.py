@@ -3,11 +3,11 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-LOCAL = (ROOT / "src/semantic/check_local_region_annotation.elisa").read_text() + (ROOT / "src/semantic/check_local_region_allocations.elisa").read_text() + (ROOT / "src/semantic/check_local_region_dependencies.elisa").read_text()
-LOCAL_ENTRY = (ROOT / "src/semantic/check_local_region_annotation_entry.elisa").read_text()
-TRANSFER = (ROOT / "src/semantic/check_thread_transfer_provenance.elisa").read_text()
-PACKED = (ROOT / "src/semantic/check_packed_move_store.elisa").read_text()
-DESTROYED = (ROOT / "src/semantic/check_destroyed_region/lambda_dependencies.elisa").read_text()
+LOCAL = (ROOT / "src/semantic/regions/explicit_regions/check_local_region_annotation.elisa").read_text() + (ROOT / "src/semantic/regions/explicit_regions/check_local_region_allocations.elisa").read_text() + (ROOT / "src/semantic/regions/explicit_regions/check_local_region_dependencies.elisa").read_text()
+LOCAL_ENTRY = (ROOT / "src/semantic/regions/explicit_regions/check_local_region_annotation_entry.elisa").read_text()
+TRANSFER = (ROOT / "src/semantic/effects/execution_contexts/check_thread_transfer_provenance.elisa").read_text()
+PACKED = (ROOT / "src/semantic/declarations/data_layouts/check_packed_move_store.elisa").read_text()
+DESTROYED = (ROOT / "src/semantic/regions/explicit_regions/check_destroyed_region/lambda_dependencies.elisa").read_text()
 SMOKE = (ROOT / "test/parity/allocation_region_offset_smoke.sh").read_text()
 FIXTURE = (ROOT / "test/repro/allocation_region_offset_line0.elisa").read_text()
 STRUCT_FIELD_FIXTURE = (ROOT / "test/repro/region_new_struct_field_auto_read.elisa").read_text()

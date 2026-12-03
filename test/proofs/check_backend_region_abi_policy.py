@@ -15,11 +15,11 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-REGIONS = ROOT / "src/backend/codegen_abi_regions.elisa"
-VARIANT_PATHS = ROOT / "src/backend/codegen_variant_paths.elisa"
-REGION_FORWARDING = ROOT / "src/backend/codegen_region_forwarding.elisa"
-DECLARE_SIGNATURE = ROOT / "src/backend/codegen_declare_signature.elisa"
-PACKED_META = ROOT / "src/backend/codegen_packed_meta.elisa"
+REGIONS = ROOT / "src/backend/memory_management/codegen_abi_regions.elisa"
+VARIANT_PATHS = ROOT / "src/backend/enums/codegen_variant_paths.elisa"
+REGION_FORWARDING = ROOT / "src/backend/memory_management/codegen_region_forwarding.elisa"
+DECLARE_SIGNATURE = ROOT / "src/backend/declarations/codegen_declare_signature.elisa"
+PACKED_META = ROOT / "src/backend/enums/packed/codegen_packed_meta.elisa"
 RUNTIME_STRINGS = ROOT / "elisacore_std/elisacore_runtime_strings.elisa"
 POSITIVE = HERE / "backend_region_abi_policy.elisa"
 NEGATIVE = HERE / "backend_region_abi_policy_rejected.elisa"

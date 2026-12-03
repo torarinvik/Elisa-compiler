@@ -14,8 +14,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/driver/project_json_parse.elisa"
-PROJECT = ROOT / "src/driver/project.elisa"
+SOURCE = ROOT / "src/driver/project/project_json_parse.elisa"
+PROJECT = ROOT / "src/driver/project/project.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 POSITIVE = HERE / "project_json_escape_cursor.elisa"
 NEGATIVE = HERE / "project_json_escape_cursor_rejected.elisa"
@@ -51,7 +51,7 @@ if min(while_pos, escape_pos, guard_pos, advance_pos) < 0 or \
     raise SystemExit("JSON string skipping no longer checks two remaining bytes before advancing an escape")
 
 if 'include "./project_json_parse.elisa"' not in PROJECT.read_text() or \
-        'include "./project.elisa"' not in DRIVER.read_text():
+        'include "./project/project.elisa"' not in DRIVER.read_text():
     raise SystemExit("JSON string skipper is no longer included by the production compiler driver")
 
 positive_names = {"json_escape_advance_is_within_data"}

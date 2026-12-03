@@ -21,8 +21,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/nobounds_index_policy.elisa"
-CHECKER = ROOT / "src/semantic/check_nobounds_index.elisa"
+POLICY = ROOT / "src/semantic/contracts/performance/nobounds_index_policy.elisa"
+CHECKER = ROOT / "src/semantic/contracts/performance/check_nobounds_index.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "nobounds_index_policy.elisa"
 NEGATIVE = HERE / "nobounds_index_policy_rejected.elisa"
@@ -87,9 +87,9 @@ for name, expected in expected_policy.items():
     if compact(function_section(policy_text, name)) != compact(expected):
         raise SystemExit(f"production NoBoundsChecks policy changed: {name}")
 
-if semantic_text.count('include "./nobounds_index_policy.elisa"') != 1 or \
-        semantic_text.count('include "./check_nobounds_index.elisa"') != 1 or \
-        semantic_text.index('include "./nobounds_index_policy.elisa"') > semantic_text.index('include "./check_nobounds_index.elisa"'):
+if semantic_text.count('include "./contracts/performance/nobounds_index_policy.elisa"') != 1 or \
+        semantic_text.count('include "./contracts/performance/check_nobounds_index.elisa"') != 1 or \
+        semantic_text.index('include "./contracts/performance/nobounds_index_policy.elisa"') > semantic_text.index('include "./contracts/performance/check_nobounds_index.elisa"'):
     raise SystemExit("semantic root must load the proved policy exactly once before its consumer")
 
 if "in_loop" in checker_text:
@@ -152,8 +152,8 @@ for variant in (
 if expr_section.count("Expr.GetElse(") != 1 or "Expr.Refinement(base,condition,refinement_line)|Expr.GetElse(" in expr_section:
     raise SystemExit("NoBoundsChecks must traverse GetElse recovery statements with their AST statement type")
 
-if 'include "../../src/semantic/nobounds_index_policy.elisa"' not in positive_text or \
-        'include "../../src/semantic/nobounds_index_policy.elisa"' not in negative_text:
+if 'include "../../src/semantic/contracts/performance/nobounds_index_policy.elisa"' not in positive_text or \
+        'include "../../src/semantic/contracts/performance/nobounds_index_policy.elisa"' not in negative_text:
     raise SystemExit("both proof fixtures must import the exact production policy")
 
 positive_bodies = {

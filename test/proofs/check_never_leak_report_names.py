@@ -15,21 +15,21 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 POSITIVE = HERE / "never_leak_report_names.elisa"
 NEGATIVE = HERE / "never_leak_report_names_rejected.elisa"
-CODES = ROOT / "src/semantic/never_leak_codes.elisa"
+CODES = ROOT / "src/semantic/lints/never_leak/never_leak_codes.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-ANALYZER = ROOT / "src/semantic/check_never_leak.elisa"
-HELPER = ROOT / "src/driver/never_leak_report_names.elisa"
+ANALYZER = ROOT / "src/semantic/lints/never_leak/check_never_leak.elisa"
+HELPER = ROOT / "src/driver/never_leak_lint/never_leak_report_names.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
-CATEGORY_WRAPPER = ROOT / "src/driver/elisac_never_leak.elisa"
+CATEGORY_WRAPPER = ROOT / "src/driver/never_leak_lint/elisac_never_leak.elisa"
 ACC_WRAPPER = CATEGORY_WRAPPER
-VT_WRAPPER = ROOT / "src/driver/elisac_never_leak_threading.elisa"
-PHRASE_WRAPPER = ROOT / "src/driver/elisac_never_leak_report.elisa"
+VT_WRAPPER = ROOT / "src/driver/never_leak_lint/elisac_never_leak_threading.elisa"
+PHRASE_WRAPPER = ROOT / "src/driver/never_leak_lint/elisac_never_leak_report.elisa"
 STAT_REPORTER = CATEGORY_WRAPPER
 MODE_REPORTERS = (
     PHRASE_WRAPPER,
-    ROOT / "src/driver/elisac_never_leak_accumulator.elisa",
+    ROOT / "src/driver/never_leak_lint/elisac_never_leak_accumulator.elisa",
     VT_WRAPPER,
-    ROOT / "src/driver/elisac_never_leak_push_loop.elisa",
+    ROOT / "src/driver/never_leak_lint/elisac_never_leak_push_loop.elisa",
 )
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
@@ -146,15 +146,15 @@ require_proof_spec(
 
 semantic_text = SEMANTIC.read_text()
 if not (
-    semantic_text.index('include "./never_leak_codes.elisa"')
-    < semantic_text.index('include "./check_never_leak_types.elisa"')
+    semantic_text.index('include "../lints/never_leak/never_leak_codes.elisa"')
+    < semantic_text.index('include "../lints/never_leak/check_never_leak_types.elisa"')
 ):
     raise SystemExit("semantic code constants must be included before never-leak analyzers")
 driver_text = DRIVER.read_text()
 if not (
     driver_text.index('include "../semantic/semantic.elisa"')
-    < driver_text.index('include "./never_leak_report_names.elisa"')
-    < driver_text.index('include "./elisac_never_leak.elisa"')
+    < driver_text.index('include "./never_leak_lint/never_leak_report_names.elisa"')
+    < driver_text.index('include "./never_leak_lint/elisac_never_leak.elisa"')
 ):
     raise SystemExit("driver must include the production label table after Semantic and before wrappers")
 
@@ -182,9 +182,9 @@ if not all(call in STAT_REPORTER.read_text() for call in (
 for proof in (POSITIVE, NEGATIVE):
     proof_text = proof.read_text()
     for include in (
-        '../../src/semantic/binding_identity_types.elisa',
-        '../../src/semantic/never_leak_codes.elisa',
-        '../../src/driver/never_leak_report_names.elisa',
+        '../../src/semantic/symbol_table/binding_identity_types.elisa',
+        '../../src/semantic/lints/never_leak/never_leak_codes.elisa',
+        '../../src/driver/never_leak_lint/never_leak_report_names.elisa',
     ):
         if f'include "{include}"' not in proof_text:
             raise SystemExit(f"{proof.name} must include production source {include}")

@@ -7,7 +7,7 @@ parser=argparse.ArgumentParser(); parser.add_argument('--source-only',action='st
 ROOT=Path(__file__).resolve().parents[2]; HERE=Path(__file__).resolve().parent
 PROVER=Path(os.environ.get('ELISA_PROOF_ROOT',ROOT.parent/'elisa-proof')).resolve(strict=not args.source_only)
 BIN=Path(os.environ.get('ELISA_PROOF_BIN',PROVER/'build/elisa-proof')).resolve(strict=not args.source_only)
-SOURCE=ROOT/'src/backend/easm_verify_memory.elisa'; PROOF=HERE/'easm_checked_add_sub.elisa'; NEGATIVE=HERE/'easm_checked_add_sub_rejected.elisa'
+SOURCE=ROOT/'src/backend/easm/verification/easm_verify_memory.elisa'; PROOF=HERE/'easm_checked_add_sub.elisa'; NEGATIVE=HERE/'easm_checked_add_sub_rejected.elisa'
 NEGATIVE_NAMES={'false_positive_add_overflow_is_accepted','false_negative_add_overflow_is_accepted','false_positive_sub_overflow_is_accepted','false_negative_sub_overflow_is_accepted'}
 NEGATIVE_HASHES={'false_positive_add_overflow_is_accepted':'776d5839c9362ff012af93228c19d16e928250f5f01aa6c9ed478ebacfa227f9','false_negative_add_overflow_is_accepted':'bfbc4c1b111d28ed51eab88cc9df5a0fea189e7bad674a1433019d8d678ed06d','false_positive_sub_overflow_is_accepted':'ab487514b2680f6c8ee8a2cba00a77a5eb8fdc69d58130b5c79416e4f6344f76','false_negative_sub_overflow_is_accepted':'f5ca5708d8fa94ef71cf77d6ada63ed9347db6bec070347296ef106387d0e35c'}
 HASHES={'safe_positive_add':'9b54bc85308b68c7fad1788c987e8dc810ed8e5ec4b1faa01ccf77d8cf8dac93','safe_negative_add':'7384ac0d848e112c85a5a78f5a356d99302a03e4e0a00bc441d69a39a519c905','safe_positive_sub':'253653eb49128ba6ea938618889a7d0cccfbb8df5f97ac0fbdb835c28220aff0','safe_negative_sub':'9fb907dccb57a275f96566e1e9c09c4d88bcb3b157a30df7274d13beb7f22415'}

@@ -4,7 +4,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-RESOLVE = ROOT / "src/semantic/resolve.elisa"
+RESOLVE = ROOT / "src/semantic/resolution/names/resolve.elisa"
 
 
 def function_source(source: str, name: str) -> str:

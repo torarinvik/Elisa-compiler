@@ -9,7 +9,7 @@
 #
 # An optional `# message: TEXT` line requires TEXT in the rejection (the rewrite hint every
 # new exclusivity diagnostic carries). The rules live in
-# src/semantic/check_call_argument_exclusivity*.elisa; expected.tsv records the history.
+# src/semantic/ownership/aliasing/check_call_argument_exclusivity*.elisa; expected.tsv records the history.
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 set -uo pipefail
 

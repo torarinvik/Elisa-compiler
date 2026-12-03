@@ -5,8 +5,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PARSER = (ROOT / "src/parser/parser_expr_binary.elisa").read_text()
-CONSUMER = (ROOT / "src/semantic/check_try_fallible/block_sources.elisa").read_text()
+PARSER = (ROOT / "src/parser/expressions/parser_expr_binary.elisa").read_text()
+CONSUMER = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/block_sources.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/try_variant_alias_owner_line_zero.elisa").read_text()
 SMOKE = read_parity_smoke_source(ROOT / "test/parity/try_fallible_smoke.sh")
 

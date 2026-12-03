@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-AST_NODES = ROOT / "src/parser/ast_nodes.elisa"
+AST_NODES = ROOT / "src/parser/ast/ast_nodes.elisa"
 PARSER_TOKENS = ROOT / "src/parser/parser_tokens.elisa"
 POSITIVE = HERE / "ast_expr_position.elisa"
 NEGATIVE = HERE / "ast_expr_position_rejected.elisa"
@@ -101,7 +101,7 @@ if compact(implementation_match).count(zero_return) != 1:
 positive_text = POSITIVE.read_text()
 negative_text = NEGATIVE.read_text()
 if 'include "../../src/parser/parser_tokens.elisa"' not in positive_text or \
-        'include "../../src/parser/ast_nodes.elisa"' not in positive_text:
+        'include "../../src/parser/ast/ast_nodes.elisa"' not in positive_text:
     raise SystemExit("positive position proof must import the production AST definitions")
 if 'include "./ast_expr_position.elisa"' not in negative_text:
     raise SystemExit("negative control must reuse the same source-linked position model")

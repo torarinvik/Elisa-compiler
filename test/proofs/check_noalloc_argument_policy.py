@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-POLICY = ROOT / "src/semantic/noalloc_argument_policy.elisa"
-CHECK = ROOT / "src/semantic/check_noalloc_arguments.elisa"
+POLICY = ROOT / "src/semantic/contracts/performance/noalloc_argument_policy.elisa"
+CHECK = ROOT / "src/semantic/contracts/performance/check_noalloc_arguments.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "noalloc_argument_policy.elisa"
 NEGATIVE = HERE / "noalloc_argument_policy_rejected.elisa"
@@ -62,13 +62,13 @@ if check_text.count("NoallocArgumentPolicy::rejects_decorator(decorator.name, de
     raise SystemExit("semantic check no longer routes the diagnostic condition through the policy")
 if 'decorator.name == "noalloc"' in check_text:
     raise SystemExit("semantic diagnostic still carries a separate inline name comparison")
-if 'include "./check_noalloc_arguments.elisa"' not in SEMANTIC.read_text():
+if 'include "./contracts/performance/check_noalloc_arguments.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("noalloc argument check is no longer included in the semantic pipeline")
 
 proof_text = POSITIVE.read_text()
 if not has_exact_match_table(proof_text, 1, qualified_constant=True):
     raise SystemExit("positive proof must state the same closed pattern table")
-if 'include "../../src/semantic/noalloc_argument_policy.elisa"' not in proof_text:
+if 'include "../../src/semantic/contracts/performance/noalloc_argument_policy.elisa"' not in proof_text:
     raise SystemExit("positive proof no longer imports the production policy")
 if 'include "./noalloc_argument_policy.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative controls no longer challenge the positive source-linked proof")

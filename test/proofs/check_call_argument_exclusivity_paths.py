@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-HELPER = ROOT / "src/semantic/check_call_argument_exclusivity_paths.elisa"
-CONSUMER = ROOT / "src/semantic/check_call_argument_exclusivity.elisa"
+HELPER = ROOT / "src/semantic/ownership/aliasing/check_call_argument_exclusivity_paths.elisa"
+CONSUMER = ROOT / "src/semantic/ownership/aliasing/check_call_argument_exclusivity.elisa"
 FACADE = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "call_argument_exclusivity_paths.elisa"
 NEGATIVE = HERE / "call_argument_exclusivity_paths_rejected.elisa"
@@ -144,10 +144,10 @@ for path_construction in (
 if 'exclusivity_paths_overlap(kinds, names, values, step_starts[earlier]' not in consumer_text:
     raise SystemExit("same-call argument-pair checking no longer uses the proved overlap helper")
 facade_text = FACADE.read_text()
-if facade_text.count('include "./check_call_argument_exclusivity.elisa"') != 1:
+if facade_text.count('include "./ownership/aliasing/check_call_argument_exclusivity.elisa"') != 1:
     raise SystemExit("semantic facade must include the source-bound exclusivity consumer once")
 
-if 'include "../../src/semantic/check_call_argument_exclusivity_paths.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/semantic/ownership/aliasing/check_call_argument_exclusivity_paths.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive path proof no longer imports the production helper")
 if 'include "./call_argument_exclusivity_paths.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("false claims no longer extend the source-bound path proof")

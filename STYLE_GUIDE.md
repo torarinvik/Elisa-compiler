@@ -303,7 +303,7 @@ identical machine code at `-O0` and `-O2` (`test/parity/value_threading_codegen_
 holds a darray push and pop, a small and a 72-byte struct, an owned struct's field, and a
 collection threaded through a loop, both as a capture and as a loop value). The compiler
 rewrites the value form into the `&` form before code generation
-(`src/backend/codegen_value_threading*.elisa`).
+(`src/backend/declarations/codegen_value_threading*.elisa`).
 
 **The signature.** A parameter is threaded ("owned in, owned out") when it is a by-value
 parameter of an owning type (a `darray`/`dict`/`set`, a struct; never a scalar or a view),
@@ -432,7 +432,7 @@ last two candidate columns are reported):
 
 ## 7. Borrow exclusivity
 
-The compiler now enforces (`src/semantic/check_call_argument_exclusivity*.elisa`) that no two
+The compiler now enforces (`src/semantic/ownership/aliasing/check_call_argument_exclusivity*.elisa`) that no two
 borrows overlap across one call, whether they come from direct `&place` arguments, ref locals,
 call results returning `T&`, conditional refs (`&x if c else &y`), borrows stored in
 structs/arrays/dicts, or fn values. `Unsafe.*` code is opaque to the check. Fixtures:

@@ -23,17 +23,17 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_register_masks.elisa"
 NEGATIVE = HERE / "easm_register_masks_rejected.elisa"
-MASKS = ROOT / "src/backend/easm_register_masks.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-MODEL = ROOT / "src/backend/easm_model.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-MEMORY_EFFECTS = ROOT / "src/backend/easm_verify_memory_effects.elisa"
+MASKS = ROOT / "src/backend/easm/easm_register_masks.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+MODEL = ROOT / "src/backend/easm/easm_model.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+MEMORY_EFFECTS = ROOT / "src/backend/easm/verification/easm_verify_memory_effects.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
-if 'include "easm_register_masks.elisa"' not in ENV.read_text():
+if 'include "../easm/easm_register_masks.elisa"' not in ENV.read_text():
     raise SystemExit("backend environment no longer imports the canonical EASM register masks")
-if 'include "../../src/backend/easm_register_masks.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/easm/easm_register_masks.elisa"' not in POSITIVE.read_text():
     raise SystemExit("proof no longer imports the production register masks")
 
 mask_source = MASKS.read_text()

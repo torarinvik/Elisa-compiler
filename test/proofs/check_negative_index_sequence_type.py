@@ -14,8 +14,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-HELPER = ROOT / "src/semantic/negative_index_sequence_type.elisa"
-CONSUMER = ROOT / "src/semantic/check_negative_index.elisa"
+HELPER = ROOT / "src/semantic/type_checks/integer_ranges/negative_index_sequence_type.elisa"
+CONSUMER = ROOT / "src/semantic/type_checks/integer_ranges/check_negative_index.elisa"
 POSITIVE = HERE / "negative_index_sequence_type.elisa"
 NEGATIVE = HERE / "negative_index_sequence_type_rejected.elisa"
 
@@ -102,7 +102,7 @@ def declarations(path: Path) -> set[str]:
 if declarations(POSITIVE) != expected_positive or declarations(NEGATIVE) != expected_negative:
     raise SystemExit("negative-index type proof declaration inventory changed")
 for path in (POSITIVE, NEGATIVE):
-    if 'include "../../src/semantic/negative_index_sequence_type.elisa"' not in path.read_text():
+    if 'include "../../src/semantic/type_checks/integer_ranges/negative_index_sequence_type.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer includes the production classifier")
 
 try:

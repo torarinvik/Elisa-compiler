@@ -17,8 +17,8 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "lexer_character_access.elisa"
 NEGATIVE = HERE / "lexer_character_access_rejected.elisa"
-HELPER = ROOT / "src/lexer/lexer_character_access.elisa"
-STRINGS = ROOT / "src/lexer/lexer_strings.elisa"
+HELPER = ROOT / "src/lexer/scanners/lexer_character_access.elisa"
+STRINGS = ROOT / "src/lexer/scanners/lexer_strings.elisa"
 FACADE = ROOT / "src/lexer/lexer.elisa"
 FALSE_CLAIM_TACTIC = HERE / "lexer_character_access_false_claim.json"
 
@@ -29,13 +29,13 @@ if not __debug__:
 helper_text = HELPER.read_text()
 strings_text = STRINGS.read_text()
 facade_text = FACADE.read_text()
-if 'include "../../src/lexer/lexer_character_access.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/lexer/scanners/lexer_character_access.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer includes the production byte selectors")
 if 'include "./lexer_character_access.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative control no longer includes the positive source-linked proofs")
-if 'include "./lexer_character_access.elisa"' not in facade_text:
+if 'include "./scanners/lexer_character_access.elisa"' not in facade_text:
     raise SystemExit("lexer facade no longer includes the proved byte selectors")
-if 'include "./lexer_strings.elisa"' not in facade_text:
+if 'include "./scanners/lexer_strings.elisa"' not in facade_text:
     raise SystemExit("lexer facade no longer includes the checked character accessor")
 
 char_at_body = strings_text.split(

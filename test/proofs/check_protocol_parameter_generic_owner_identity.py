@@ -4,8 +4,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-FUNCTIONS = ROOT / "src/parser/parser_types_function.elisa"
-PROTOCOL = ROOT / "src/parser/parser_protocol_parameters.elisa"
+FUNCTIONS = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
+PROTOCOL = ROOT / "src/parser/declarations/parser_protocol_parameters.elisa"
 UNIT_TEST = ROOT / "test/parity/parser_ast_extern.elisa"
 SMOKE = ROOT / "test/parity/protocol_parameters_smoke.sh"
 

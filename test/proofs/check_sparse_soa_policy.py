@@ -15,8 +15,8 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-POLICY = ROOT / "src/semantic/sparse_soa_policy.elisa"
-CHECKER = ROOT / "src/semantic/check_sparse_requires_soa.elisa"
+POLICY = ROOT / "src/semantic/declarations/data_layouts/sparse_soa_policy.elisa"
+CHECKER = ROOT / "src/semantic/declarations/data_layouts/check_sparse_requires_soa.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "sparse_soa_policy.elisa"
 NEGATIVE = HERE / "sparse_soa_policy_rejected.elisa"
@@ -68,11 +68,11 @@ for name, expected in policy_shapes.items():
         raise SystemExit(f"production sparse-SoA policy {name} changed without updating its proof binding")
 
 semantic_text = SEMANTIC.read_text()
-if semantic_text.count('include "./sparse_soa_policy.elisa"') != 1:
+if semantic_text.count('include "./declarations/data_layouts/sparse_soa_policy.elisa"') != 1:
     raise SystemExit("semantic facade must include the sparse-SoA policy exactly once")
-if semantic_text.count('include "./check_sparse_requires_soa.elisa"') != 1:
+if semantic_text.count('include "./declarations/data_layouts/check_sparse_requires_soa.elisa"') != 1:
     raise SystemExit("semantic facade must include the sparse layout checker exactly once")
-if semantic_text.index('include "./sparse_soa_policy.elisa"') > semantic_text.index('include "./check_sparse_requires_soa.elisa"'):
+if semantic_text.index('include "./declarations/data_layouts/sparse_soa_policy.elisa"') > semantic_text.index('include "./declarations/data_layouts/check_sparse_requires_soa.elisa"'):
     raise SystemExit("sparse-SoA policy must be included before its semantic consumer")
 
 checker_text = CHECKER.read_text()
@@ -128,7 +128,7 @@ for path, expected_names, shapes in (
     source = path.read_text()
     if declarations(path) != expected_names:
         raise SystemExit(f"{path.name} proof inventory changed")
-    if 'include "../../src/semantic/sparse_soa_policy.elisa"' not in source:
+    if 'include "../../src/semantic/declarations/data_layouts/sparse_soa_policy.elisa"' not in source:
         raise SystemExit(f"{path.name} no longer imports the production sparse-SoA policy")
     for name, shape in shapes.items():
         if compact(shape) not in compact(function_section(source, name)):

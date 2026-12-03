@@ -3,18 +3,20 @@
 #
 # Adding a new semantic diagnostic to the stage1 self-hosted compiler requires six
 # coordinated edits (see docs / MEMORY for the "six wiring points"):
-#   1. A variant in `DiagnosticKind` (src/semantic/semantic_types.elisa)
+#   1. A variant in `DiagnosticKind` (src/semantic/symbol_table/semantic_types.elisa)
 #   2. A render case in `diagnostic_message` (src/semantic/semantic_api.elisa)
 #   3. A severity case in `diagnostic_severity` (src/semantic/semantic_api.elisa)
-#   4. An `include "./check_<name>.elisa"` line (src/semantic/semantic.elisa)
+#   4. An `include "./<folder>/check_<name>.elisa"` line (src/semantic/semantic.elisa)
 #   5. A `table <- check_<name>(...)` call in `def check` (src/semantic/semantic_api.elisa)
 #   6. A code mapping in `code_of_diag_kind` (test/parity/resolve_smoke.elisa)
 #
 # This script performs all six, idempotently, plus stamps out a compiling skeleton
-# `src/semantic/check_<name>.elisa` that fires nothing until you fill in the logic.
+# `src/semantic/<folder>/check_<name>.elisa` that fires nothing until you fill in the logic.
+# <folder> is the subfolder of src/semantic whose responsibility the check shares, such as
+# ownership/borrows or contracts/postconditions; docs/compiler/source_layout.md says what each holds.
 #
 # Usage:
-#   tools/new_diagnostic.sh <snake_case_name> [--severity error|warning] [--message "..."]
+#   tools/new_diagnostic.sh <snake_case_name> --folder <folder> [--severity error|warning] [--message "..."]
 #
 # The FILE name and the public entry point are both derived from <snake_case_name>
 # (check_<name>.elisa / check_<name>(...)) so they can never drift apart — the
@@ -24,7 +26,7 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 <snake_case_name> [--severity error|warning] [--message \"...\"]" >&2
+    echo "usage: $0 <snake_case_name> --folder <subfolder of src/semantic> [--severity error|warning] [--message \"...\"]" >&2
     exit 1
 }
 
@@ -33,6 +35,7 @@ usage() {
 # ---------------------------------------------------------------------------
 
 NAME=""
+FOLDER=""
 SEVERITY="error"
 MESSAGE=""
 
@@ -55,6 +58,11 @@ while [ "$#" -gt 0 ]; do
             MESSAGE="$2"
             shift 2
             ;;
+        --folder)
+            [ "$#" -ge 2 ] || usage
+            FOLDER="${2%/}"
+            shift 2
+            ;;
         *)
             echo "error: unknown argument '$1'" >&2
             usage
@@ -64,6 +72,11 @@ done
 
 if ! [[ "$NAME" =~ ^[a-z][a-z0-9_]*$ ]]; then
     echo "error: name must be snake_case, matching ^[a-z][a-z0-9_]*\$ (got '$NAME')" >&2
+    exit 1
+fi
+
+if [ -z "$FOLDER" ] || [ ! -d "$(dirname "$0")/../src/semantic/$FOLDER" ]; then
+    echo "error: --folder must name a subfolder of src/semantic, such as ownership/borrows (got '$FOLDER')" >&2
     exit 1
 fi
 
@@ -98,11 +111,11 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-TYPES_FILE="$REPO_ROOT/src/semantic/semantic_types.elisa"
+TYPES_FILE="$REPO_ROOT/src/semantic/symbol_table/semantic_types.elisa"
 API_FILE="$REPO_ROOT/src/semantic/semantic_api.elisa"
 FACADE_FILE="$REPO_ROOT/src/semantic/semantic.elisa"
 SMOKE_FILE="$REPO_ROOT/test/parity/resolve_smoke.elisa"
-CHECK_FILE="$REPO_ROOT/src/semantic/check_${NAME}.elisa"
+CHECK_FILE="$REPO_ROOT/src/semantic/${FOLDER}/check_${NAME}.elisa"
 
 for f in "$TYPES_FILE" "$API_FILE" "$FACADE_FILE" "$SMOKE_FILE"; do
     if [ ! -f "$f" ]; then
@@ -265,17 +278,17 @@ insert_before_line "$API_FILE" "$check_return_line" "$check_call"
 # ---------------------------------------------------------------------------
 # Site 4 — include line in semantic.elisa
 #
-# Anchor: the (unique) include of semantic_api.elisa itself — the new include
-# must land immediately before it (semantic_api.elisa references every check_*
-# entry point, so it must be included last).
+# Anchor: the (unique) include of infrastructure/semantic_late_checks.elisa, which
+# includes semantic_api.elisa — the new include must land immediately before it
+# (semantic_api.elisa references every check_* entry point, so it must be included last).
 # ---------------------------------------------------------------------------
 
-api_include_line=$(grep -n '^include "\./semantic_api\.elisa"$' "$FACADE_FILE" | head -1 | cut -d: -f1)
+api_include_line=$(grep -n '^include "\./infrastructure/semantic_late_checks\.elisa"$' "$FACADE_FILE" | head -1 | cut -d: -f1)
 if [ -z "$api_include_line" ]; then
-    echo "error: could not find the semantic_api.elisa include anchor in $FACADE_FILE" >&2
+    echo "error: could not find the semantic_late_checks.elisa include anchor in $FACADE_FILE" >&2
     exit 1
 fi
-include_line="include \"./check_${NAME}.elisa\""
+include_line="include \"./${FOLDER}/check_${NAME}.elisa\""
 insert_before_line "$FACADE_FILE" "$api_include_line" "$include_line"
 
 # ---------------------------------------------------------------------------

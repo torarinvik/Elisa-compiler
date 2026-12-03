@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
-SOURCE = ROOT / "src/backend/codegen_error_union_reg.elisa"
+SOURCE = ROOT / "src/backend/error_handling/codegen_error_union_reg.elisa"
 PROOF = HERE / "backend_error_variant_allow.elisa"
 ANNOTATION_PROOF = HERE / "backend_error_variant_annotation_match.elisa"
 

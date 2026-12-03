@@ -15,8 +15,8 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-CLASSIFIER = ROOT / "src/lexer/lexer_number_classification.elisa"
-NUMBERS = ROOT / "src/lexer/lexer_numbers.elisa"
+CLASSIFIER = ROOT / "src/lexer/scanners/lexer_number_classification.elisa"
+NUMBERS = ROOT / "src/lexer/scanners/lexer_numbers.elisa"
 LEXER = ROOT / "src/lexer/lexer.elisa"
 POSITIVE = HERE / "lexer_number_classification.elisa"
 NEGATIVE = HERE / "lexer_number_classification_rejected.elisa"
@@ -107,7 +107,7 @@ underscore_steps = (
 underscore_positions = [underscore_source.find(compact(step)) for step in underscore_steps]
 if any(position < 0 for position in underscore_positions) or underscore_positions != sorted(underscore_positions):
     raise SystemExit("contextual underscore classification no longer preserves its guarded decimal-first order")
-if 'include "./lexer_numbers.elisa"' not in LEXER.read_text():
+if 'include "./scanners/lexer_numbers.elisa"' not in LEXER.read_text():
     raise SystemExit("production lexer no longer imports the numeric scanner")
 read_number = compact(function_section(numbers_text, "read_number"))
 for variant in ("Digit", "ExpMarkValid", "ExpMarkOther", "HexAlpha", "FractionDot",
@@ -143,7 +143,7 @@ for path, expected in ((POSITIVE, positive_names), (NEGATIVE, negative_names)):
         raise SystemExit(f"{path.name} proof declaration inventory changed")
     if 'include "./lexer_number_separator_model.elisa"' not in proof_text:
         raise SystemExit(f"{path.name} no longer includes the adjacent-character separator model")
-if 'include "../../src/lexer/lexer_number_classification.elisa"' not in SEPARATOR_MODEL.read_text():
+if 'include "../../src/lexer/scanners/lexer_number_classification.elisa"' not in SEPARATOR_MODEL.read_text():
     raise SystemExit("underscore model no longer uses the production character predicates")
 separator_model = compact(function_section(SEPARATOR_MODEL.read_text(), "numeric_separator_model"))
 separator_condition = "LexerNumberClassification::is_decimal_digit(previous) and LexerNumberClassification::is_decimal_digit(following)"

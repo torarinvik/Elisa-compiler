@@ -17,12 +17,12 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-POLICY = ROOT / "src/driver/frontend_ir_decl_policy.elisa"
-DECL_WRITER = ROOT / "src/driver/frontend_ir_decl.elisa"
+POLICY = ROOT / "src/driver/frontend_ir/frontend_ir_decl_policy.elisa"
+DECL_WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_decl.elisa"
 POSITIVE = HERE / "frontend_ir_decl_refusal.elisa"
 NEGATIVE = HERE / "frontend_ir_decl_refusal_rejected.elisa"
 TIMEOUT_SECONDS = 60
-AST_DECL = ROOT / "src/parser/ast_nodes.elisa"
+AST_DECL = ROOT / "src/parser/ast/ast_nodes.elisa"
 
 
 def compact(text: str) -> str:
@@ -185,7 +185,7 @@ if declarations(POSITIVE) != positive_names:
     raise SystemExit("positive declaration-refusal proof inventory changed")
 if declarations(NEGATIVE) != negative_names:
     raise SystemExit("rejected declaration-refusal proof inventory changed")
-if 'include "../../src/driver/frontend_ir_decl_policy.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/driver/frontend_ir/frontend_ir_decl_policy.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer includes the production refusal policy")
 if 'include "./frontend_ir_decl_refusal.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative proof no longer reuses the positive source-linked lemmas")

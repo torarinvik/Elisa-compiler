@@ -17,8 +17,8 @@ POSITIVE = HERE / "frontend_ir_decode_bounds.elisa"
 NEGATIVE = HERE / "frontend_ir_decode_bounds_rejected.elisa"
 BUDGET_POSITIVE = HERE / "frontend_ir_schema_budget.elisa"
 BUDGET_NEGATIVE = HERE / "frontend_ir_schema_budget_rejected.elisa"
-READER = ROOT / "src/driver/frontend_ir.elisa"
-BOUNDS = ROOT / "src/driver/frontend_ir_bounds.elisa"
+READER = ROOT / "src/driver/frontend_ir/frontend_ir.elisa"
+BOUNDS = ROOT / "src/driver/frontend_ir/frontend_ir_bounds.elisa"
 PROBE = ROOT / "test/parity/ir_reader_probe.elisa"
 
 if not __debug__:
@@ -176,9 +176,9 @@ if not (list_branch < list_child < map_branch < map_first_child < map_second_chi
     raise SystemExit("schema list/map children or inline-struct span no longer use checked recursive cursor updates")
 if schema.count(recursive_call) != 3:
     raise SystemExit("schema skipper no longer has exactly one list child and two map child decodes")
-if 'include "../../src/driver/frontend_ir.elisa"' not in PROBE.read_text():
+if 'include "../../src/driver/frontend_ir/frontend_ir.elisa"' not in PROBE.read_text():
     raise SystemExit("the interoperability probe no longer exercises the production IR reader")
-if 'include "../../src/driver/frontend_ir_bounds.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/driver/frontend_ir/frontend_ir_bounds.elisa"' not in POSITIVE.read_text():
     raise SystemExit("the proof file no longer verifies the production bound helpers")
 expected_positive = {
     "bounded_sum_fits_data",

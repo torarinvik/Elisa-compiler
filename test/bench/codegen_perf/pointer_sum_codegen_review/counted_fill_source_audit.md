@@ -76,7 +76,7 @@ used source-capture map SHA-256
 matching before/after inputs, and pinned Stage0 SHA-256
 `191fc072361b79932e26397354e641270e45cb939aaa74fc64242d030b44343b`. It
 exited 1 after 286 seconds with 73 diagnostics and no object or product. The
-captured-source diff against R2-EASM is limited to `src/backend/easm_model.elisa`,
+captured-source diff against R2-EASM is limited to `src/backend/easm/easm_model.elisa`,
 so this isolates that EASM label/proof change; the semantic table/context
 lifetime reports and ownership-flow/lookup proof failures remain. The full log
 and diagnostics are in that snapshot's `seed.log` and `diagnostics.json`.
@@ -177,7 +177,7 @@ Rust loops process 8 values per trip. The probe has no runtime measurements and
 uses extracted Stage0 IR, so it does not establish a current-Stage1 speedup.
 
 The setting `LLVMPassBuilderOptionsSetLoopInterleaving(options, 1)` at
-`src/backend/codegen_target_machine.elisa:580` enables loop interleaving; it
+`src/backend/target_machine/codegen_target_machine.elisa:580` enables loop interleaving; it
 does not select factor 1. The current Stage1 source has `by interleave(8)` and
 `by interleave(16)` metadata paths, but the Go Stage0 bootstrap rejects this
 syntax, and no current Stage1 product has emitted the fixture. The factor-8

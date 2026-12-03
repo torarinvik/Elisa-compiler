@@ -13,7 +13,7 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/driver/project_json_parse.elisa"
+SOURCE = ROOT / "src/driver/project/project_json_parse.elisa"
 UNICODE_PROOF = HERE / "project_json_unicode_bounds.elisa"
 POSITIVE = HERE / "project_json_utf8_byte_ranges.elisa"
 NEGATIVE = HERE / "project_json_utf8_byte_ranges_rejected.elisa"

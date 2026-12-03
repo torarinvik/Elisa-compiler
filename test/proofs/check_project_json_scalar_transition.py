@@ -14,8 +14,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/driver/project_json_parse.elisa"
-PROJECT = ROOT / "src/driver/project.elisa"
+SOURCE = ROOT / "src/driver/project/project_json_parse.elisa"
+PROJECT = ROOT / "src/driver/project/project.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 POSITIVE = HERE / "project_json_scalar_transition.elisa"
 NEGATIVE = HERE / "project_json_scalar_transition_rejected.elisa"
@@ -140,7 +140,7 @@ if "list.data<-list.data.push((192+" in list_encoder or "list.data<-list.data.pu
 
 project_source = PROJECT.read_text()
 if 'include "./project_json_parse.elisa"' not in project_source or \
-        'include "./project.elisa"' not in DRIVER.read_text():
+        'include "./project/project.elisa"' not in DRIVER.read_text():
     raise SystemExit("proved JSON scalar decoder is no longer included by the compiler driver")
 
 positive_names = {

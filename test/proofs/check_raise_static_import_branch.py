@@ -6,10 +6,10 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_raise_without_error_set.elisa"
-LAMBDA_SOURCE = ROOT / "src/semantic/check_lambda_raise_conformance.elisa"
-PARSER_SOURCE = ROOT / "src/parser/parser_types_function.elisa"
-IMPORT_PARSER_SOURCE = ROOT / "src/parser/parser_decl_module.elisa"
+SOURCE = ROOT / "src/semantic/error_handling/raise_and_try/check_raise_without_error_set.elisa"
+LAMBDA_SOURCE = ROOT / "src/semantic/error_handling/raise_and_try/check_lambda_raise_conformance.elisa"
+PARSER_SOURCE = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
+IMPORT_PARSER_SOURCE = ROOT / "src/parser/declarations/parser_decl_module.elisa"
 FIXTURE = ROOT / "test/repro/raise_static_import_branch.elisa"
 SMOKE = ROOT / "test/parity/raise_static_import_branch_smoke.sh"
 OFFSET_FIXTURE = ROOT / "test/repro/raise_declaration_offset_identity.elisa"
@@ -83,7 +83,7 @@ if 'name: "__error_return", line: token.line, offset: token.start' not in parser
         'parser.error_set_func_lines <- parser.error_set_func_lines.push(token.line) if parser.signature_has_error_set' not in parser_source or \
         'parser.error_set_func_offsets <- parser.error_set_func_offsets.push(token.start + 1) if parser.signature_has_error_set' not in parser_source or \
         'parser.error_set_func_names <- parser.error_set_func_names.push(parser.signature_error_set_name) if parser.signature_has_error_set' not in parser_source or \
-        'error_set_func_offsets: parser.error_set_func_offsets' not in (ROOT / "src/parser/parser_types_entry.elisa").read_text():
+        'error_set_func_offsets: parser.error_set_func_offsets' not in (ROOT / "src/parser/core/parser_types_entry.elisa").read_text():
     raise SystemExit("raise declaration and both error-set metadata paths must retain the parser token offset")
 if "raise_function_declares_error_set(file, return_markers, name, line)" not in declarations:
     raise SystemExit("raise declaration walk must pass the file sidecar used by its exact-offset compatibility path")

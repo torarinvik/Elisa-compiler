@@ -25,13 +25,13 @@ POSITIVE = HERE / "easm_checked_decimal.elisa"
 NEGATIVE = HERE / "easm_checked_decimal_rejected.elisa"
 ARITH_POSITIVE = HERE / "easm_checked_decimal_arithmetic.elisa"
 ARITH_NEGATIVE = HERE / "easm_checked_decimal_arithmetic_rejected.elisa"
-HELPER = ROOT / "src/backend/easm_checked_decimal.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-PARSER = ROOT / "src/backend/easm_verify_function.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-MEMORY_EFFECTS = ROOT / "src/backend/easm_verify_memory_effects.elisa"
-MEMSTATE = ROOT / "src/backend/easm_memstate_domain.elisa"
-LAYOUT_PARSER = ROOT / "src/backend/easm_parse.elisa"
+HELPER = ROOT / "src/backend/easm/easm_checked_decimal.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+PARSER = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+MEMORY_EFFECTS = ROOT / "src/backend/easm/verification/easm_verify_memory_effects.elisa"
+MEMSTATE = ROOT / "src/backend/easm/verification/easm_memstate_domain.elisa"
+LAYOUT_PARSER = ROOT / "src/backend/easm/easm_parse.elisa"
 INTEGRATION = ROOT / "test/breadth/easm_checked_decimal_parse_smoke.elisa"
 STDIN_DRIVER = ROOT / "test/breadth/easm_verify_stdin.elisa"
 ENFORCEMENT_TEST = ROOT / "scripts/easm_enforcement_fuzz.py"
@@ -86,17 +86,17 @@ env_text = ENV.read_text()
 parser_text = PARSER.read_text()
 memory_text = MEMORY.read_text()
 memory_effects_text = MEMORY_EFFECTS.read_text()
-if 'include "../../src/backend/easm_checked_decimal.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/easm/easm_checked_decimal.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer includes the production checked-digit helpers")
-if 'include "../../src/backend/easm_memstate_domain.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/easm/verification/easm_memstate_domain.elisa"' not in POSITIVE.read_text():
     raise SystemExit("invalid-size-fact proof no longer includes the production memory-bound domain")
 if 'include "./easm_checked_decimal.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative controls no longer include the production checked-digit helpers")
 if 'include "./easm_checked_decimal_arithmetic.elisa"' not in ARITH_NEGATIVE.read_text():
     raise SystemExit("arithmetic false claims no longer include the positive arithmetic proofs")
-if 'include "easm_checked_decimal.elisa"' not in env_text:
+if 'include "../easm/easm_checked_decimal.elisa"' not in env_text:
     raise SystemExit("backend environment no longer imports the checked-digit helpers")
-if env_text.index('include "easm_checked_decimal.elisa"') > env_text.index('include "easm_verify_function.elisa"'):
+if env_text.index('include "../easm/easm_checked_decimal.elisa"') > env_text.index('include "../easm/verification/easm_verify_function.elisa"'):
     raise SystemExit("checked-digit helpers are imported after the parser that uses them")
 
 for contract in (

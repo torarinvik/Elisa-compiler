@@ -22,9 +22,9 @@ ARGS = parser.parse_args()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
 POSITIVE = HERE / "easm_flow_width_transfer.elisa"
 NEGATIVE = HERE / "easm_flow_width_transfer_rejected.elisa"
-MODEL = ROOT / "src/backend/easm_model.elisa"
-MASKS = ROOT / "src/backend/easm_register_masks.elisa"
-WIDTH_POLICY = ROOT / "src/backend/easm_address_width_policy.elisa"
+MODEL = ROOT / "src/backend/easm/easm_model.elisa"
+MASKS = ROOT / "src/backend/easm/easm_register_masks.elisa"
+WIDTH_POLICY = ROOT / "src/backend/easm/verification/easm_address_width_policy.elisa"
 
 POSITIVE_NAMES = {
     "make_width_instruction",

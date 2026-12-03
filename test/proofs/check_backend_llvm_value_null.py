@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
-SOURCE = ROOT / "src/backend/codegen_abi_facts.elisa"
+SOURCE = ROOT / "src/backend/declarations/codegen_abi_facts.elisa"
 POSITIVE = HERE / "backend_llvm_value_null.elisa"
 EXPECTED = {
     "absent_handle_is_null": "cc7e7bf42809ea5dd5c7d29ef3e7b9d721e0f6dc68dfa1148ec02df2ea528120",

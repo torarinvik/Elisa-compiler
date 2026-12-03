@@ -3,7 +3,7 @@
 # loop, a by-value element read `xs[i]` of a local container followed by an element-adding
 # site (`xs <- v`, `xs.push(v)`) that widens the container's element state is rejected at the
 # adding site: a later iteration's read was checked only against the elements added before it.
-# Ported into src/semantic/check_handler_capture_escape.elisa (LoopElementReadWidened).
+# Ported into src/semantic/regions/views/check_handler_capture_escape.elisa (LoopElementReadWidened).
 #
 #   1. rejected/*.elisa: both reject, no object, identical path-stripped errors;
 #   2. accepted/*.elisa: both accept with a non-empty object.

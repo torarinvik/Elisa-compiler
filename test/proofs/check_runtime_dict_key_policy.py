@@ -17,11 +17,11 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/runtime_dict_key_policy.elisa"
-CONSUMER = ROOT / "src/semantic/check_runtime_dict_key.elisa"
-RESOLVER = ROOT / "src/semantic/resolve_types_infer.elisa"
-RESOLVER_OPERATORS = ROOT / "src/semantic/resolve_types_operators.elisa"
-RESOLVER_INITIALIZERS = ROOT / "src/semantic/resolve_types_initializers_check.elisa"
+POLICY = ROOT / "src/semantic/resolution/types/runtime_dict_key_policy.elisa"
+CONSUMER = ROOT / "src/semantic/type_checks/collections/check_runtime_dict_key.elisa"
+RESOLVER = ROOT / "src/semantic/resolution/types/resolve_types_infer.elisa"
+RESOLVER_OPERATORS = ROOT / "src/semantic/resolution/types/resolve_types_operators.elisa"
+RESOLVER_INITIALIZERS = ROOT / "src/semantic/resolution/types/resolve_types_initializers_check.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 SEMANTIC_PASSES = ROOT / "src/semantic/semantic_parallel_passes.elisa"
 POSITIVE = HERE / "runtime_dict_key_policy.elisa"
@@ -106,10 +106,10 @@ if resolver_text.count('include "./runtime_dict_key_policy.elisa"') != 1:
     raise SystemExit("semantic type resolver must include the proved dictionary-key policy exactly once")
 if 'include "./runtime_dict_key_policy.elisa"' in consumer_text:
     raise SystemExit("dictionary-key policy must be imported once through the semantic type resolver")
-if semantic_text.count('include "./check_runtime_dict_key.elisa"') != 1:
+if semantic_text.count('include "./type_checks/collections/check_runtime_dict_key.elisa"') != 1:
     raise SystemExit("semantic root must include the dictionary-key checker exactly once")
-if semantic_text.count('include "./resolve_types_infer.elisa"') != 1 or \
-        semantic_text.index('include "./resolve_types_infer.elisa"') > semantic_text.index('include "./check_runtime_dict_key.elisa"'):
+if semantic_text.count('include "./resolution/types/resolve_types_infer.elisa"') != 1 or \
+        semantic_text.index('include "./resolution/types/resolve_types_infer.elisa"') > semantic_text.index('include "./type_checks/collections/check_runtime_dict_key.elisa"'):
     raise SystemExit("dictionary-key policy must be loaded before both semantic consumers")
 pass_dispatch = compact(function_section(semantic_passes_text, "par_pass_call"))
 if "ifpass_id==95:table<-check_runtime_dict_key(loop_view.top_decls,table)" not in pass_dispatch:
@@ -212,7 +212,7 @@ checker_entry = compact(function_section(consumer_text, "check_runtime_dict_key"
 if "table<-check_runtime_dict_key_decls(declarations,table)" not in checker_entry:
     raise SystemExit("semantic dictionary-key entry point no longer invokes its traversal")
 
-if 'include "../../src/semantic/runtime_dict_key_policy.elisa"' not in positive_text or \
+if 'include "../../src/semantic/resolution/types/runtime_dict_key_policy.elisa"' not in positive_text or \
         'include "./runtime_dict_key_policy.elisa"' not in negative_text:
     raise SystemExit("dictionary-key proof fixtures must import the production policy")
 positive_names = {

@@ -4,8 +4,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PARSER = (ROOT / "src/parser/parser_stmt_contextual.elisa").read_text()
-CHECKER = (ROOT / "src/semantic/check_region_backing.elisa").read_text()
+PARSER = (ROOT / "src/parser/statements/parser_stmt_contextual.elisa").read_text()
+CHECKER = (ROOT / "src/semantic/regions/explicit_regions/check_region_backing.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/region_strategy_owner_line_zero.elisa").read_text()
 SMOKE = (ROOT / "test/parity/region_scope_smoke.sh").read_text()
 

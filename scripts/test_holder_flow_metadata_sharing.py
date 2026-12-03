@@ -3,7 +3,7 @@
 import os, re, subprocess, tempfile
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-text=(root/'src/semantic/check_call_holder_view_store.elisa').read_text()
+text=(root/'src/semantic/regions/views/check_call_holder_view_store.elisa').read_text()
 def section(name):
     start=text.index('        def '+name+'(')
     end=re.search(r'\n        (?:def |#)',text[start+1:])

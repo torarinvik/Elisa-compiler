@@ -4,18 +4,18 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-IDENTITY = ROOT / "src/semantic/semantic_signature_contract_identity.elisa"
+IDENTITY = ROOT / "src/semantic/symbol_table/semantic_signature_contract_identity.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-PARSER = ROOT / "src/parser/parser_types_function.elisa"
-PRECONDITION = ROOT / "src/semantic/check_precondition_violated.elisa"
-MULTIPARAM = ROOT / "src/semantic/check_precondition_multiparam.elisa"
-CALL_PRECONDITION = ROOT / "src/semantic/check_call_precondition_unproven.elisa"
-ENSURES_STRUCTURAL = ROOT / "src/semantic/check_ensures_structural.elisa"
-REFINEMENT_IS_LAW = ROOT / "src/semantic/check_refinement_is_law.elisa"
+PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
+PRECONDITION = ROOT / "src/semantic/contracts/preconditions/check_precondition_violated.elisa"
+MULTIPARAM = ROOT / "src/semantic/contracts/preconditions/check_precondition_multiparam.elisa"
+CALL_PRECONDITION = ROOT / "src/semantic/contracts/preconditions/check_call_precondition_unproven.elisa"
+ENSURES_STRUCTURAL = ROOT / "src/semantic/contracts/postconditions/check_ensures_structural.elisa"
+REFINEMENT_IS_LAW = ROOT / "src/semantic/contracts/well_formedness/check_refinement_is_law.elisa"
 GATE = ROOT / "test/parity/diagnostics_smoke.sh"
-ENSURES_ASSIGN = ROOT / "src/semantic/check_ensures_assign_violated.elisa"
-REFINEMENT_FACT = ROOT / "src/semantic/check_refinement_fact_invalidated.elisa"
-RECURSIVE_ENSURE = ROOT / "src/semantic/check_recursive_affine_ensure.elisa"
+ENSURES_ASSIGN = ROOT / "src/semantic/contracts/postconditions/check_ensures_assign_violated.elisa"
+REFINEMENT_FACT = ROOT / "src/semantic/contracts/call_and_return_refinements/check_refinement_fact_invalidated.elisa"
+RECURSIVE_ENSURE = ROOT / "src/semantic/contracts/postconditions/check_recursive_affine_ensure.elisa"
 
 
 def function_source(source: str, name: str) -> str:
@@ -40,7 +40,7 @@ gate = GATE.read_text()
 ensures_assign = ENSURES_ASSIGN.read_text()
 refinement_fact = REFINEMENT_FACT.read_text()
 recursive_ensure = RECURSIVE_ENSURE.read_text()
-if 'include "./semantic_signature_contract_identity.elisa"' not in semantic:
+if 'include "./symbol_table/semantic_signature_contract_identity.elisa"' not in semantic:
     raise SystemExit("semantic module must include the signature-contract identity helper")
 
 lookup = function_source(identity, "signature_contract_owner_offset_at")

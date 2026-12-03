@@ -10,7 +10,7 @@
 # elisacore_std/elisacore_runtime_strings.elisa) resolves fine. This script instead
 # exercises the stage1 frontend's OWN self-hosted resolver (Semantic::unresolved_table
 # in src/semantic/), which only knows names from a small hardcoded builtin whitelist
-# (seed_builtins, src/semantic/symbols.elisa) plus whatever is declared inside
+# (seed_builtins, src/semantic/symbol_table/symbols.elisa) plus whatever is declared inside
 # the source closure of src/semantic/semantic.elisa (see the expansion
 # below — deliberately NOT including elisacore_std). A check file that calls a
 # runtime/stdlib-only helper without redeclaring it inside that glob passes

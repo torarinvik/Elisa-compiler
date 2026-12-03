@@ -2,13 +2,13 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PARSER = (ROOT / "src/parser/parser_expr_query.elisa").read_text()
-TABLE = (ROOT / "src/backend/codegen_struct_table.elisa").read_text() + (ROOT / "src/backend/codegen_enum_tables.elisa").read_text()
-ENV = (ROOT / "src/backend/codegen_env.elisa").read_text()
-QUERIES = (ROOT / "src/backend/codegen_env_source_queries.elisa").read_text()
-VARDECL = (ROOT / "src/backend/codegen_stmt_vardecl_emit.elisa").read_text()
-ASSIGN = (ROOT / "src/backend/codegen_stmt_assign_place.elisa").read_text()
-TRY_LOWERING = (ROOT / "src/backend/codegen_try_lowering.elisa").read_text() + (ROOT / "src/backend/codegen_try_fallback.elisa").read_text()
+PARSER = (ROOT / "src/parser/expressions/comprehensions_and_queries/parser_expr_query.elisa").read_text()
+TABLE = (ROOT / "src/backend/types/registry/codegen_struct_table.elisa").read_text() + (ROOT / "src/backend/types/registry/codegen_enum_tables.elisa").read_text()
+ENV = (ROOT / "src/backend/module_emission/codegen_env.elisa").read_text()
+QUERIES = (ROOT / "src/backend/module_emission/codegen_env_source_queries.elisa").read_text()
+VARDECL = (ROOT / "src/backend/statements/assignments_and_locals/codegen_stmt_vardecl_emit.elisa").read_text()
+ASSIGN = (ROOT / "src/backend/statements/assignments_and_locals/codegen_stmt_assign_place.elisa").read_text()
+TRY_LOWERING = (ROOT / "src/backend/error_handling/codegen_try_lowering.elisa").read_text() + (ROOT / "src/backend/error_handling/codegen_try_fallback.elisa").read_text()
 FIXTURE = (ROOT / "test/fixtures/effects/helper_inferred_try_binding.elisa").read_text()
 CAPTURE_FIXTURE = (ROOT / "test/fixtures/effects/helper_error_union_capture.elisa").read_text()
 SMOKE = (ROOT / "test/parity/effect_handler_stage1_smoke.sh").read_text()

@@ -3,7 +3,7 @@
 # non-scalar T (struct, sview, darray, ...), `H{xs: r}` where field `xs` is declared `T` copies
 # the pointee and stage0 refuses it: struct literal field "xs" expects T, got [mutable ]T&.
 # Scalar pointees auto-dereference and are accepted. Ported into
-# src/semantic/check_ref_value_copy.elisa (RefValueCopy form 4).
+# src/semantic/ownership/references/check_ref_value_copy.elisa (RefValueCopy form 4).
 #
 #   1. rejected/*.elisa: both reject, no object, identical path-stripped errors;
 #   2. accepted/*.elisa: both accept with a non-empty object.

@@ -16,12 +16,12 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_register_effect_policy.elisa"
 NEGATIVE = HERE / "easm_register_effect_policy_rejected.elisa"
-MEMORY_POLICY = ROOT / "src/backend/easm_memory_effect_policy.elisa"
-REGISTER_POLICY = ROOT / "src/backend/easm_register_effect_policy.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
-FUNCTION = ROOT / "src/backend/easm_verify_function.elisa"
+MEMORY_POLICY = ROOT / "src/backend/easm/verification/easm_memory_effect_policy.elisa"
+REGISTER_POLICY = ROOT / "src/backend/easm/verification/easm_register_effect_policy.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
+FUNCTION = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -141,19 +141,19 @@ if code_compact(function_body(register_policy, "reads_register_destination")) !=
     raise SystemExit("register-destination liveness policy no longer matches its contract")
 
 environment = ENV.read_text()
-memory_include = 'include "easm_memory_effect_policy.elisa"'
-register_include = 'include "easm_register_effect_policy.elisa"'
-model_include = 'include "easm_model.elisa"'
+memory_include = 'include "../easm/verification/easm_memory_effect_policy.elisa"'
+register_include = 'include "../easm/verification/easm_register_effect_policy.elisa"'
+model_include = 'include "../easm/easm_model.elisa"'
 if any(item not in environment for item in (memory_include, register_include, model_include)):
     raise SystemExit("backend environment is missing a proved EASM instruction policy")
 if not environment.index(memory_include) < environment.index(register_include) < environment.index(model_include):
     raise SystemExit("register effects must import their read/modify/write dependency before consumers")
 positive_source = POSITIVE.read_text()
-if 'include "../../src/backend/easm_memory_effect_policy.elisa"' not in positive_source or \
-        'include "../../src/backend/easm_register_effect_policy.elisa"' not in positive_source:
+if 'include "../../src/backend/easm/verification/easm_memory_effect_policy.elisa"' not in positive_source or \
+        'include "../../src/backend/easm/verification/easm_register_effect_policy.elisa"' not in positive_source:
     raise SystemExit("positive proof must import the production memory and register policies")
-if positive_source.index('include "../../src/backend/easm_memory_effect_policy.elisa"') > positive_source.index(
-    'include "../../src/backend/easm_register_effect_policy.elisa"'
+if positive_source.index('include "../../src/backend/easm/verification/easm_memory_effect_policy.elisa"') > positive_source.index(
+    'include "../../src/backend/easm/verification/easm_register_effect_policy.elisa"'
 ):
     raise SystemExit("proof imports register policy before its production dependency")
 

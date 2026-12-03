@@ -17,9 +17,9 @@ MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 HERE = Path(__file__).resolve().parent
 POSITIVE = HERE / "dense_node_key_root.elisa"
 NEGATIVE = HERE / "dense_node_key_root_rejected.elisa"
-SOURCE = ROOT / "src/semantic/check_dense_node_key_root.elisa"
-CONTAINER_OPS = ROOT / "src/backend/codegen_container_ops.elisa"
-CODEGEN_CALLS = ROOT / "src/backend/codegen_stmt_expr_calls.elisa"
+SOURCE = ROOT / "src/semantic/declarations/data_layouts/check_dense_node_key_root.elisa"
+CONTAINER_OPS = ROOT / "src/backend/containers/codegen_container_ops.elisa"
+CODEGEN_CALLS = ROOT / "src/backend/statements/codegen_stmt_expr_calls.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

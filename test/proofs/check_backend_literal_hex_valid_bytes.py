@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-SOURCE = ROOT / "src/backend/codegen_literals_decode.elisa"
+SOURCE = ROOT / "src/backend/expressions/codegen_literals_decode.elisa"
 POSITIVE = HERE / "backend_literal_hex_valid_bytes.elisa"
 NEGATIVE = HERE / "backend_literal_hex_valid_bytes_rejected.elisa"
 

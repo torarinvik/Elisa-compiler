@@ -16,10 +16,10 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_access_width.elisa"
 NEGATIVE = HERE / "easm_access_width_rejected.elisa"
-HELPER = ROOT / "src/backend/easm_access_width.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-FUNCTIONS = ROOT / "src/backend/easm_verify_function.elisa"
+HELPER = ROOT / "src/backend/easm/verification/easm_access_width.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+FUNCTIONS = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -87,11 +87,11 @@ if compact(proof_dispatch) not in proof_text:
     raise SystemExit("universal width proof no longer matches every production opcode partition case")
 
 environment = ENV.read_text()
-if 'include "easm_access_width.elisa"' not in environment:
+if 'include "../easm/verification/easm_access_width.elisa"' not in environment:
     raise SystemExit("backend environment no longer imports the proved EASM access-width module")
-if environment.index('include "easm_access_width.elisa"') > environment.index('include "easm_model.elisa"'):
+if environment.index('include "../easm/verification/easm_access_width.elisa"') > environment.index('include "../easm/easm_model.elisa"'):
     raise SystemExit("EASM access-width module is imported after consumers that use its string helpers")
-if 'include "../../src/backend/easm_access_width.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/easm/verification/easm_access_width.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer imports the production access-width module")
 
 

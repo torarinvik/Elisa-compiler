@@ -16,9 +16,9 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 PROJECTION = HERE / "parser_token_kind_projection.elisa"
-MODEL = ROOT / "src/parser/parser_binary_precedence.elisa"
-PARSER = ROOT / "src/parser/parser_expr_binary.elisa"
-PARSER_OPS = ROOT / "src/parser/parser_expr_ops.elisa"
+MODEL = ROOT / "src/parser/expressions/parser_binary_precedence.elisa"
+PARSER = ROOT / "src/parser/expressions/parser_expr_binary.elisa"
+PARSER_OPS = ROOT / "src/parser/expressions/parser_expr_ops.elisa"
 PARSER_FACADE = ROOT / "src/parser/parser.elisa"
 POSITIVE = HERE / "parser_binary_precedence_function.elisa"
 NEGATIVE = HERE / "parser_binary_precedence_function_rejected.elisa"
@@ -106,11 +106,11 @@ if "ParserBinaryPrecedence::precedence(kind)" not in PARSER.read_text():
     raise SystemExit("precedence-climbing loop no longer uses the proved token classifier")
 if 'include "./parser_expr_binary.elisa"' not in PARSER_OPS.read_text():
     raise SystemExit("expression parser aggregator no longer imports the precedence-climbing loop")
-if 'include "./parser_expr_ops.elisa"' not in PARSER_FACADE.read_text():
+if 'include "./expressions/parser_expr_ops.elisa"' not in PARSER_FACADE.read_text():
     raise SystemExit("parser facade no longer imports the expression parser aggregation")
 if 'include "./parser_token_kind_projection.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer imports the verified TokenKind projection")
-if 'include "../../src/parser/parser_binary_precedence.elisa"' not in positive_text:
+if 'include "../../src/parser/expressions/parser_binary_precedence.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer imports the production precedence function")
 if 'include "./parser_binary_precedence_function.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative controls no longer import the positive source-linked proof")

@@ -15,9 +15,9 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 POSITIVE = HERE / "frontend_ir_builtin_type_name.elisa"
 NEGATIVE = HERE / "frontend_ir_builtin_type_name_rejected.elisa"
-HELPER = ROOT / "src/driver/frontend_ir_builtin_type_name.elisa"
-WRITER = ROOT / "src/driver/frontend_ir_write.elisa"
-TYPE_WRITER = ROOT / "src/driver/frontend_ir_types.elisa"
+HELPER = ROOT / "src/driver/frontend_ir/frontend_ir_builtin_type_name.elisa"
+WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_write.elisa"
+TYPE_WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_types.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 

@@ -15,10 +15,10 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-INSTANTIATE_SOURCE = ROOT / "src/backend/codegen_instantiate.elisa"
-DEBUG_SOURCE = ROOT / "src/backend/codegen_debug.elisa"
-REGISTRATION_SOURCE = ROOT / "src/backend/codegen_packed_meta.elisa"
-INFERENCE_SOURCE = ROOT / "src/backend/codegen_generic_inference.elisa"
+INSTANTIATE_SOURCE = ROOT / "src/backend/generics/codegen_instantiate.elisa"
+DEBUG_SOURCE = ROOT / "src/backend/module_emission/codegen_debug.elisa"
+REGISTRATION_SOURCE = ROOT / "src/backend/enums/packed/codegen_packed_meta.elisa"
+INFERENCE_SOURCE = ROOT / "src/backend/generics/codegen_generic_inference.elisa"
 POSITIVE = HERE / "backend_generic_pending_worklist_bounds.elisa"
 NEGATIVE = HERE / "backend_generic_pending_worklist_bounds_rejected.elisa"
 POSITIVE_NAMES = {

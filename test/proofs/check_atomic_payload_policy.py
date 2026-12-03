@@ -18,10 +18,10 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/atomic_payload_policy.elisa"
-CONSUMER = ROOT / "src/semantic/check_atomic_payload.elisa"
+SOURCE = ROOT / "src/semantic/effects/unsafe_operations/atomic_payload_policy.elisa"
+CONSUMER = ROOT / "src/semantic/effects/unsafe_operations/check_atomic_payload.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-SEMANTIC_LATE_CHECKS = ROOT / "src/semantic/semantic_late_checks.elisa"
+SEMANTIC_LATE_CHECKS = ROOT / "src/semantic/infrastructure/semantic_late_checks.elisa"
 POSITIVE = HERE / "atomic_payload_policy.elisa"
 NEGATIVE = HERE / "atomic_payload_policy_rejected.elisa"
 
@@ -92,11 +92,11 @@ diagnostic_gate = 'table.diagnostics<-table.diagnostics.push(Diagnostic{kind:Dia
 if any(fragment not in consumer for fragment in (head_gate, struct_fact, policy_call, diagnostic_gate)) or \
         not consumer.index(head_gate) < consumer.index(struct_fact) < consumer.index(policy_call) < consumer.index(diagnostic_gate):
     raise SystemExit("atomic checker no longer supplies the resolved-struct fact to the proved shape policy")
-if semantic_text.count('include "./semantic_late_checks.elisa"') != 1 or \
-        semantic_late_checks_text.count('include "./check_atomic_payload.elisa"') != 1:
+if semantic_text.count('include "./infrastructure/semantic_late_checks.elisa"') != 1 or \
+        semantic_late_checks_text.count('include "../effects/unsafe_operations/check_atomic_payload.elisa"') != 1:
     raise SystemExit("semantic root must load the atomic payload checker through late checks exactly once")
 if 'include "../../src/parser/parser_tokens.elisa"' not in positive_text or \
-        'include "../../src/semantic/atomic_payload_policy.elisa"' not in positive_text or \
+        'include "../../src/semantic/effects/unsafe_operations/atomic_payload_policy.elisa"' not in positive_text or \
         'include "./atomic_payload_policy.elisa"' not in negative_text:
     raise SystemExit("atomic payload proofs must import the production policy through their fixtures")
 

@@ -10,12 +10,12 @@ def read(path: str) -> str:
     return read_semantic_declaration_source(ROOT / path)
 
 
-parser = read("src/parser/parser_expr_binary.elisa")
-types = read("src/semantic/semantic_types_symbol_table.elisa")
+parser = read("src/parser/expressions/parser_expr_binary.elisa")
+types = read("src/semantic/symbol_table/semantic_types_symbol_table.elisa")
 collector = read("src/semantic/semantic_api/table_setup.elisa")
-resolver = read("src/semantic/resolve_scope/pattern_binders.elisa")
-flow = read("src/semantic/resolve_flow.elisa")
-authority = read("src/semantic/check_global_authority/gather_targets.elisa")
+resolver = read("src/semantic/resolution/names/resolve_scope/pattern_binders.elisa")
+flow = read("src/semantic/resolution/control_flow/resolve_flow.elisa")
+authority = read("src/semantic/effects/global_authority/check_global_authority/gather_targets.elisa")
 fixture = read("test/repro/variant_alias_owner_line_zero.elisa")
 smoke = read("test/parity/variant_alias_owner_line_zero_smoke.sh")
 

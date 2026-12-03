@@ -16,8 +16,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/backend/codegen_const_capacity_digits.elisa"
-CAPACITY = ROOT / "src/backend/codegen_const_capacity.elisa"
+POLICY = ROOT / "src/backend/compile_time_evaluation/codegen_const_capacity_digits.elisa"
+CAPACITY = ROOT / "src/backend/compile_time_evaluation/codegen_const_capacity.elisa"
 POSITIVE = HERE / "backend_capacity_digits.elisa"
 NEGATIVE = HERE / "backend_capacity_digits_rejected.elisa"
 
@@ -97,7 +97,7 @@ if compact("return false if cursor != text.len") not in fold:
 
 if declarations(POSITIVE) != POSITIVE_NAMES or declarations(NEGATIVE) != NEGATIVE_NAMES:
     raise SystemExit("capacity digit proof inventory changed")
-if 'include "../../src/backend/codegen_const_capacity_digits.elisa"' not in POSITIVE.read_text() or \
+if 'include "../../src/backend/compile_time_evaluation/codegen_const_capacity_digits.elisa"' not in POSITIVE.read_text() or \
         'include "./backend_capacity_digits.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("capacity digit proofs must include the production policy and positive proof")
 

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
-SOURCE = ROOT / "src/backend/easm_checked_decimal.elisa"
+SOURCE = ROOT / "src/backend/easm/easm_checked_decimal.elisa"
 POSITIVE = HERE / "easm_ascii_digit_roundtrip.elisa"
 NEGATIVE = HERE / "easm_ascii_digit_roundtrip_rejected.elisa"
 

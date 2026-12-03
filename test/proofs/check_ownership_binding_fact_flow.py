@@ -23,11 +23,11 @@ rejected = HERE / "ownership_binding_fact_flow_rejected.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 FACADE = ROOT / "src/semantic/semantic.elisa"
-LATE_CHECKS = ROOT / "src/semantic/semantic_late_checks.elisa"
-CONTROL_FLOW = ROOT / "src/semantic/ownership_control_flow.elisa"
-semantic_sources = [ROOT / "src/semantic/binding_identity_types.elisa",
-                    ROOT / "src/semantic/ownership_flow_domain.elisa",
-                    ROOT / "src/semantic/ownership_binding_flow.elisa",
+LATE_CHECKS = ROOT / "src/semantic/infrastructure/semantic_late_checks.elisa"
+CONTROL_FLOW = ROOT / "src/semantic/ownership/binding_flow/ownership_control_flow.elisa"
+semantic_sources = [ROOT / "src/semantic/symbol_table/binding_identity_types.elisa",
+                    ROOT / "src/semantic/ownership/binding_flow/ownership_flow_domain.elisa",
+                    ROOT / "src/semantic/ownership/binding_flow/ownership_binding_flow.elisa",
                     LATE_CHECKS,
                     CONTROL_FLOW,
                     FACADE]
@@ -99,12 +99,12 @@ if unknown_flow_contract not in unknown_flow_source:
     raise SystemExit("ownership flow fallback no longer establishes its whole-array unknown invariant")
 facade_source = FACADE.read_text()
 late_checks_source = LATE_CHECKS.read_text()
-if 'include "./semantic_late_checks.elisa"' not in facade_source or \
-        'include "./ownership_binding_flow.elisa"' not in late_checks_source or \
-        'include "./ownership_control_flow.elisa"' not in late_checks_source or \
-        late_checks_source.index('include "./ownership_binding_flow.elisa"') > late_checks_source.index('include "./ownership_control_flow.elisa"'):
+if 'include "./infrastructure/semantic_late_checks.elisa"' not in facade_source or \
+        'include "../ownership/binding_flow/ownership_binding_flow.elisa"' not in late_checks_source or \
+        'include "../ownership/binding_flow/ownership_control_flow.elisa"' not in late_checks_source or \
+        late_checks_source.index('include "../ownership/binding_flow/ownership_binding_flow.elisa"') > late_checks_source.index('include "../ownership/binding_flow/ownership_control_flow.elisa"'):
     raise SystemExit("the source-bound unknown-fact contract must load before its control-flow consumer")
-if 'include "../../src/semantic/ownership_binding_flow.elisa"' not in proof.read_text():
+if 'include "../../src/semantic/ownership/binding_flow/ownership_binding_flow.elisa"' not in proof.read_text():
     raise SystemExit("positive ownership proof no longer includes the production fact-flow laws")
 if 'include "./ownership_binding_fact_flow.elisa"' not in rejected.read_text():
     raise SystemExit("negative controls no longer extend the source-linked positive proof")

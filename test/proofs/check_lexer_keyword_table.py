@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-SOURCE = ROOT / "src/lexer/lexer_identifiers.elisa"
+SOURCE = ROOT / "src/lexer/scanners/lexer_identifiers.elisa"
 LEXER_ROOT = ROOT / "src/lexer/lexer.elisa"
 CORE = ROOT / "src/lexer/lexer_core.elisa"
 TOKEN_SOURCE = ROOT / "src/lexer/tokens.elisa"
@@ -101,7 +101,7 @@ def admit_source_and_proof(source_text: str, proof_text: str) -> None:
 
 
 def admit_production_wiring(lexer_text: str, core_text: str) -> None:
-    if 'include "./lexer_identifiers.elisa"' not in lexer_text:
+    if 'include "./scanners/lexer_identifiers.elisa"' not in lexer_text:
         raise ValueError("lexer root no longer includes the source-linked keyword classifier")
     reader = function_section(core_text, "read_identifier")
     expected = (
@@ -121,7 +121,7 @@ positive_text = POSITIVE.read_text()
 negative_text = NEGATIVE.read_text()
 if 'include "./parser_token_kind_projection.elisa"' not in positive_text:
     raise SystemExit("positive keyword proof lost its TokenKind projection")
-if 'include "../../src/lexer/lexer_identifiers.elisa"' not in positive_text:
+if 'include "../../src/lexer/scanners/lexer_identifiers.elisa"' not in positive_text:
     raise SystemExit("positive keyword proof no longer includes the production classifier")
 if 'include "./lexer_keyword_table.elisa"' not in negative_text:
     raise SystemExit("rejected controls no longer use the source-linked production proof")

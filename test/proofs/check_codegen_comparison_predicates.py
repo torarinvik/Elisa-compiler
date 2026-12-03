@@ -19,7 +19,7 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "codegen_comparison_predicates.elisa"
 NEGATIVE = HERE / "codegen_comparison_predicates_rejected.elisa"
-SOURCE = ROOT / "src/backend/codegen_binary_ops.elisa"
+SOURCE = ROOT / "src/backend/expressions/operators/codegen_binary_ops.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 LLVM_CONFIG = shutil.which(os.environ.get("LLVM_CONFIG", "llvm-config"))
 

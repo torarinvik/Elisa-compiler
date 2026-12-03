@@ -4,11 +4,11 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PARSER = ROOT / "src/parser/parser_expr_postfix.elisa"
-HANDLER_REWRITE = ROOT / "src/parser/parser_effect_handler_rewrite.elisa"
-HEADS = ROOT / "src/semantic/check_effect_operation_heads.elisa"
-SEMANTIC = ROOT / "src/semantic/check_abstract_effects.elisa"
-SIGNATURES = ROOT / "src/semantic/check_effect_signatures.elisa"
+PARSER = ROOT / "src/parser/expressions/parser_expr_postfix.elisa"
+HANDLER_REWRITE = ROOT / "src/parser/effects/parser_effect_handler_rewrite.elisa"
+HEADS = ROOT / "src/semantic/effects/abstract_effects/check_effect_operation_heads.elisa"
+SEMANTIC = ROOT / "src/semantic/effects/abstract_effects/check_abstract_effects.elisa"
+SIGNATURES = ROOT / "src/semantic/effects/abstract_effects/check_effect_signatures.elisa"
 SIGNATURE_FIXTURE = ROOT / "test/fixtures/effects/operation_identity_same_leaf_signature.elisa"
 MISSING_CALL = ROOT / "test/fixtures/effects/operation_identity_same_leaf_missing_call.neg.elisa"
 MISSING_VALUE = ROOT / "test/fixtures/effects/operation_identity_same_leaf_missing_value.neg.elisa"

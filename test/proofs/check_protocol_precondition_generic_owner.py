@@ -4,8 +4,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_protocol_precondition_unproven.elisa"
-PARSER = ROOT / "src/parser/parser_types_function.elisa"
+SOURCE = ROOT / "src/semantic/contracts/preconditions/check_protocol_precondition_unproven.elisa"
+PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 FIXTURE = ROOT / "test/repro/protocol_precondition_generic_owner.elisa"
 SMOKE = ROOT / "test/parity/protocol_precondition_generic_owner_smoke.sh"
 

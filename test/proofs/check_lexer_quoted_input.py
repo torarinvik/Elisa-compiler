@@ -17,8 +17,8 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-POLICY = ROOT / "src/lexer/lexer_quoted_input_policy.elisa"
-SCANNER = ROOT / "src/lexer/lexer_strings.elisa"
+POLICY = ROOT / "src/lexer/scanners/lexer_quoted_input_policy.elisa"
+SCANNER = ROOT / "src/lexer/scanners/lexer_strings.elisa"
 POSITIVE = HERE / "lexer_quoted_input.elisa"
 NEGATIVE = HERE / "lexer_quoted_input_rejected.elisa"
 TIMEOUT_SECONDS = 60
@@ -145,7 +145,7 @@ negative_names = {
 }
 if declarations(POSITIVE) != positive_names or declarations(NEGATIVE) != negative_names:
     raise SystemExit("quoted-input positive or rejected proof declaration inventory changed")
-if 'include "../../src/lexer/lexer_quoted_input_policy.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/lexer/scanners/lexer_quoted_input_policy.elisa"' not in POSITIVE.read_text():
     raise SystemExit("proof no longer includes the production quoted-input policy")
 if 'include "./lexer_quoted_input.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative proof no longer reuses the source-linked positive laws")

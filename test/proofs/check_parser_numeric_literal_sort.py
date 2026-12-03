@@ -14,10 +14,10 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-MODEL = ROOT / "src/parser/parser_numeric_literal_sort_model.elisa"
-SORT = ROOT / "src/parser/parser_numeric_literal_sort.elisa"
-SUFFIX = ROOT / "src/parser/parser_numeric_suffix.elisa"
-EXPR = ROOT / "src/parser/parser_expr.elisa"
+MODEL = ROOT / "src/parser/expressions/parser_numeric_literal_sort_model.elisa"
+SORT = ROOT / "src/parser/expressions/parser_numeric_literal_sort.elisa"
+SUFFIX = ROOT / "src/parser/expressions/parser_numeric_suffix.elisa"
+EXPR = ROOT / "src/parser/expressions/parser_expr.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 SOURCE_VIEW = ROOT / "src/lexer/source_view.elisa"
 POSITIVE = HERE / "parser_numeric_literal_sort.elisa"
@@ -156,7 +156,7 @@ negative_shapes = {
 for path, shapes in ((POSITIVE, positive_shapes), (NEGATIVE, negative_shapes)):
     if declarations(path) != set(shapes):
         raise SystemExit(f"{path.name} proof declaration inventory changed")
-    if 'include "../../src/parser/parser_numeric_literal_sort_model.elisa"' not in path.read_text():
+    if 'include "../../src/parser/expressions/parser_numeric_literal_sort_model.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer includes the production numeric-sort predicates")
     for name, expected in shapes.items():
         if compact(function_section(path.read_text(), name)) != compact(expected):

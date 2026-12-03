@@ -15,11 +15,11 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 FACADE = ROOT / "src/backend/codegen.elisa"
-STRING_VIEWS = ROOT / "src/backend/codegen_string_views.elisa"
-CONTAINER_OPS = ROOT / "src/backend/codegen_container_ops.elisa"
-GUARDS = ROOT / "src/backend/codegen_guards.elisa"
-VALUE_TYPE = ROOT / "src/backend/codegen_value_type.elisa"
-POLICY = ROOT / "src/backend/codegen_cstr_terminator_policy.elisa"
+STRING_VIEWS = ROOT / "src/backend/containers/codegen_string_views.elisa"
+CONTAINER_OPS = ROOT / "src/backend/containers/codegen_container_ops.elisa"
+GUARDS = ROOT / "src/backend/statements/codegen_guards.elisa"
+VALUE_TYPE = ROOT / "src/backend/types/codegen_value_type.elisa"
+POLICY = ROOT / "src/backend/containers/codegen_cstr_terminator_policy.elisa"
 POSITIVE = HERE / "backend_cstr_terminator.elisa"
 NEGATIVE = HERE / "backend_cstr_terminator_rejected.elisa"
 
@@ -95,9 +95,9 @@ for name, expected in policy_shapes.items():
         raise SystemExit(f"production C-string terminator policy {name} changed")
 
 facade_text = compact(FACADE.read_text())
-policy_include = compact('include "./codegen_cstr_terminator_policy.elisa"')
-env_include = compact('include "./codegen_env.elisa"')
-string_views_include = compact('include "./codegen_string_views.elisa"')
+policy_include = compact('include "./containers/codegen_cstr_terminator_policy.elisa"')
+env_include = compact('include "./module_emission/codegen_env.elisa"')
+string_views_include = compact('include "./containers/codegen_string_views.elisa"')
 if (facade_text.find(policy_include) < 0 or facade_text.find(env_include) < 0 or
         facade_text.find(policy_include) >= facade_text.find(env_include) or
         facade_text.find(string_views_include) < 0):
@@ -191,7 +191,7 @@ if "count_pointer" in reserve or reserve.count("capacity_pointer") < 4:
 if "geometric:bool=false" not in reserve or "emit_darray_reserve(ac_slot,ac_type,ac_needed,structs,ac_growth_runtime,m,ctx,builder)" not in cstr:
     raise SystemExit("as_cstr must use exact reserve growth to at least count+1 without changing logical count")
 
-if 'include "../../src/backend/codegen_cstr_terminator_policy.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/containers/codegen_cstr_terminator_policy.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive C-string proof no longer imports the production arithmetic policy")
 if 'include "./backend_cstr_terminator.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative controls no longer import the positive C-string proofs")

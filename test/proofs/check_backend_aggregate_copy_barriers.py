@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
-SOURCE = ROOT / "src/backend/codegen_aggregate_copies.elisa"
+SOURCE = ROOT / "src/backend/target_machine/codegen_aggregate_copies.elisa"
 POSITIVE = HERE / "backend_aggregate_copy_barriers.elisa"
 SIZE_PROOF = HERE / "backend_aggregate_size_threshold.elisa"
 SIZE_NEGATIVE = HERE / "backend_aggregate_size_threshold_rejected.elisa"
@@ -325,7 +325,7 @@ for name, value in {"STRUCT_TYPE_KIND": "10", "ARRAY_TYPE_KIND": "11"}.items():
         raise SystemExit(f"proof type kind {name} no longer matches LLVM's production discriminator")
 if not re.search(r"(?m)^const LARGE_AGGREGATE_BYTES: u64 = 64$", size_proof):
     raise SystemExit("proof threshold no longer matches the production aggregate rewrite")
-if 'include "../../src/backend/codegen_aggregate_copies.elisa"' in proof:
+if 'include "../../src/backend/target_machine/codegen_aggregate_copies.elisa"' in proof:
     raise SystemExit("proof must use the pure numeric model and bind its opcodes in this checker")
 
 if args.source_only:

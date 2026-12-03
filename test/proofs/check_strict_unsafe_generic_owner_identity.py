@@ -5,7 +5,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_strict_unsafe_ops_requires.elisa"
+SOURCE = ROOT / "src/semantic/effects/unsafe_operations/check_strict_unsafe_ops_requires.elisa"
 SMOKE = ROOT / "test/parity/unsafe_grant_scope_smoke.sh"
 
 

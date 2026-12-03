@@ -1,0 +1,141 @@
+# Stage1 backend — export wrappers and generic instantiation bodies.
+# Part of `module Backend` (see codegen.elisa); split out to keep each file short.
+
+extend Backend:
+    private:
+
+        # Emit the body of one queued instantiation, with its type parameter BOUND for the
+        # whole emission — so every `T` inside resolves to the concrete type.
+        def emit_instantiation_body(index: usize, generics: mutable GenericTable&, fns: FnTable&, structs: mutable StructTable&, runtime: mutable Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, force_program: bool, annotation_args: darray[sview]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return false if:
+                index >= generics.pending_bases.count
+                index >= generics.pending_handles.count
+                index >= generics.pending_slots.count
+                index >= generics.pending_arg_start.count
+                index >= generics.pending_arg_count.count
+                index >= generics.pending_inst_rows.count
+                index >= generics.pending_error_families.count
+            base: sview = generics.pending_bases[index]
+            handle: LLVMValueRef = generics.pending_handles[index]
+            # Use the RECORDED slot, not generic_index_of(base): for an overloaded name the latter
+            # returns the first overload, whose body would be wrong for this instantiation.
+            slot: usize = generics.pending_slots[index]
+            return false if:
+                slot >= generics.names.count
+                slot >= generics.decls.count
+                slot >= generics.param_start.count
+                slot >= generics.param_count.count
+                slot >= generics.is_error.count
+
+            if generics.decls[slot] is Decl.Func(_, _, _, _, _, decorators, _):
+                for decorator in decorators:
+                    attribute: sview = function_inline_attribute(decorator, annotation_args)
+                    add_function_attribute(handle, attribute, ctx) if attribute != ""
+
+            # Rebuild this instantiation's type-argument tuple from the pending pool and bind
+            # every K/T for the body emission.
+            arg_start: usize = generics.pending_arg_start[index]
+            arg_count: usize = generics.pending_arg_count[index]
+            return false if:
+                arg_start > generics.pending_args.count
+                arg_count > generics.pending_args.count - arg_start
+            slot_param_start: usize = generics.param_start[slot]
+            slot_param_count: usize = generics.param_count[slot]
+            return false if:
+                slot_param_start > generics.params.count
+                slot_param_count > generics.params.count - slot_param_start
+            type_args: mutable darray[ValueType] = []
+            for offset in 0..<arg_count |type_args, generics, arg_start|:
+                type_args.push(copied_type(generics.pending_args[arg_start + offset]))
+            bound: usize = push_type_bindings(generics, structs, slot, type_args)
+            pending_error_family: sview = generics.pending_error_families[index]
+            error_bound: usize = push_error_family_binding(generics, structs, slot, pending_error_family)
+            # An error-returning template (`arena_dict_put[K,T] … error[E]`) must emit its body
+            # under the error ABI. emit_function_body keys that off `error_lines` by the decl's
+            # line, so hand it a one-line list containing the template's line when it is error-
+            # returning; empty otherwise.
+            template_error_lines: mutable darray[u32] = []
+            template_error_lines.push(function_line_of(generics.decls[slot])) if generics.is_error[slot]
+            # A generic INSTANTIATION is emitted here, AFTER emit_debug_info ran, so it has no
+            # DISubprogram. Attaching a DWARF local/parameter to a subprogram-less function builds
+            # metadata with a NULL scope, which segfaults the O2 pipeline. Emit the monomorph's
+            # body with debug OFF (no DWARF locals for the instantiation — sound; a crash is not),
+            # then restore so ordinary functions keep their debug info.
+            saved_debug_active: bool = runtime.debug_active
+            runtime.debug_active <- false
+            # EMIT UNDER THE TEMPLATE'S OWN MODULE. This body is emitted from the pending
+            # queue, long after the module walk that declared it, so the emission context
+            # says nothing about where the template was written. Passing "" here made a bare
+            # sibling call inside `module M:` resolve against TOP-LEVEL functions: with a
+            # same-named function in scope at the instantiation site, the instantiation
+            # silently called the wrong one and the program ran with wrong values rather than
+            # failing to build.
+            template_owner: sview = generics.owners[slot] if slot < generics.owners.count else ""
+            emitted: bool = emit_function_body(generics.decls[slot], template_owner, handle, template_error_lines, fns, structs, generics, runtime, m, ctx, builder, generics.pending_inst_rows[index].i64()) can Global{Read,Write}
+            runtime.debug_active <- saved_debug_active
+            pop_error_family_bindings(structs, error_bound)
+            pop_type_bindings(structs, bound)
+            # Report the MANGLED name: one template has many instantiations, and the base
+            # name alone does not say which type arguments failed.
+            record_declined_instantiation(handle, generics.pending_bases[index], structs, m, ctx) can Global{Read,Write} if not emitted
+            # Match ordinary function linkage: O1/O2/O3 internalize non-exported
+            # instantiations, while O0 leaves them externally linked.
+            instantiation_test_visible: bool = force_program and declaration_is_test(generics.decls[slot])
+            set_defined_function_linkage(generics.pending_bases[index], handle, function_index_of(fns, "", "main") >= 0, instantiation_test_visible, structs) if emitted
+            return emitted
+
+
+    public:
+        # `-emit interpret`: make the module PRINT `main`'s return value.
+        #
+        # stage0 interprets the program and reports `[ result   ] <value>`. stage1 runs the
+        # compiled program instead, which is observably the same — except the value cannot
+        # come back through the process exit status (0-255, and stage0 prints 100000 exactly).
+        # So `main` is renamed and a new entry point calls it, printfs the result and returns 0.
+        # Renaming happens at the MODULE level because `main` is the entry point and cannot be
+        # wrapped in source without rewriting the user's text.
+        #
+        # Answers false when the unit declares no `main`, which the driver reports the way
+        # stage0 does.
+        def wrap_main_for_interpret(returns_void: bool, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            can Abort.Panic, Memory.Allocate, Unsafe.PointerCast:
+                # The binding must be introduced by a POSITIVE `is`; it does not escape a
+                # negated guard.
+                if LLVMGetNamedFunction(m, "main") is user_main:
+                    return wrap_main_body(user_main, returns_void, m, ctx, builder)
+                return false
+
+
+
+
+        def wrap_main_body(user_main: LLVMValueRef, returns_void: bool, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            can Abort.Panic, Memory.Allocate, Unsafe.PointerCast:
+                user_type: LLVMTypeRef = LLVMGlobalGetValueType(user_main)
+                LLVMSetValueName2(user_main, "elisa_interpret_user_main", 25)
+
+                int_type: LLVMTypeRef = LLVMInt32TypeInContext(ctx)
+                entry_type: LLVMTypeRef = LLVMFunctionType(int_type, zeroed, 0, 0)
+                entry_fn: LLVMValueRef = LLVMAddFunction(m, "main", entry_type)
+                entry_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, entry_fn, "entry")
+                LLVMPositionBuilderAtEnd(builder, entry_block)
+                call_result: LLVMValueRef = LLVMBuildCall2(builder, user_type, user_main, zeroed, 0, "" if returns_void else "interpret.result")
+                # A void `main` prints NOTHING — measured against stage0, which emits no
+                # result line at all for one.
+                if not returns_void:
+                    printf_params: mutable darray[LLVMTypeRef] = [LLVMPointerTypeInContext(ctx, 0)]
+                    printf_params_pointer: void& = (&printf_params[0]).cast[void&] can Unsafe.PointerCast
+                    printf_type: LLVMTypeRef = LLVMFunctionType(int_type, printf_params_pointer, 1, 1)
+                    printf_fn: mutable LLVMValueRef = zeroed
+                    if LLVMGetNamedFunction(m, "printf") is existing_printf:
+                        printf_fn <- existing_printf
+                    else:
+                        printf_fn <- LLVMAddFunction(m, "printf", printf_type)
+                    format_string: LLVMValueRef = LLVMBuildGlobalStringPtr(builder, "[ result   ] %lld\n", "interpret.fmt")
+                    printf_args: mutable darray[LLVMValueRef] = [format_string, call_result]
+                    printf_args_pointer: void& = (&printf_args[0]).cast[void&] can Unsafe.PointerCast
+                    _ = LLVMBuildCall2(builder, printf_type, printf_fn, printf_args_pointer, 2, "")
+                _ = LLVMBuildRet(builder, LLVMConstInt(int_type, 0, 0))
+                return true
+
+include "../foreign_interface/codegen_pymodule_boundary.elisa"
+include "../foreign_interface/codegen_export_wrappers.elisa"

@@ -13,9 +13,9 @@ parser.parse_args()
 
 ROOT = Path(__file__).resolve().parents[2]
 EWR = ROOT / "src/semantic/check_errorset_wrapper_return.elisa"
-TRY = ROOT / "src/semantic/check_try_fallible.elisa"
-PARSER = ROOT / "src/parser/parser_decl_module.elisa"
-FORMATTER = ROOT / "src/driver/emit_fmt_decl.elisa"
+TRY = ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible.elisa"
+PARSER = ROOT / "src/parser/declarations/parser_decl_module.elisa"
+FORMATTER = ROOT / "src/driver/formatter/emit_fmt_decl.elisa"
 VISIBILITY_ATOM = ROOT / "test/atoms/errorset_wrapper_return_visibility.elisa"
 
 
@@ -215,7 +215,7 @@ if not all(fragment in concrete_expression for fragment in (
         'ewr_callable_concrete_family(file, callable.name, callable.qualifier, true, arguments.count')):
     raise SystemExit("EWR must distinguish function-value name lookup from a direct call before applying arity-ranked privacy barriers")
 
-wildcard_ambiguity = function_source(ROOT / "src/semantic/check_callable_wildcard_ambiguity.elisa", "callable_wildcard_ambiguous")
+wildcard_ambiguity = function_source(ROOT / "src/semantic/resolution/modules_and_visibility/check_callable_wildcard_ambiguity.elisa", "callable_wildcard_ambiguous")
 if not all(fragment in wildcard_ambiguity for fragment in (
         "ewr_module_is_lexical_ancestor(symbol.module_owner, caller_module)",
         'binding.name != "__binding_wildcard_import"',

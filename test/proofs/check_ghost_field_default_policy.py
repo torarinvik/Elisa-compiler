@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-POLICY = ROOT / "src/semantic/ghost_field_default_policy.elisa"
-CHECK = ROOT / "src/semantic/check_ghost_field_default.elisa"
+POLICY = ROOT / "src/semantic/contracts/well_formedness/ghost_field_default_policy.elisa"
+CHECK = ROOT / "src/semantic/contracts/well_formedness/check_ghost_field_default.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "ghost_field_default_policy.elisa"
 NEGATIVE = HERE / "ghost_field_default_policy_rejected.elisa"
@@ -61,11 +61,11 @@ if "GhostFieldDefaultPolicy::should_report(member.is_ghost, member.has_default)"
     raise SystemExit("semantic checker no longer uses the proved ghost/default predicate")
 if "GhostFieldDefaultPolicy::diagnostic_line(line.line, Ast::expr_pos(member.type_expression).line)" not in check_text:
     raise SystemExit("semantic checker no longer uses the proved field-location rule")
-if 'include "./check_ghost_field_default.elisa"' not in SEMANTIC.read_text():
+if 'include "./contracts/well_formedness/check_ghost_field_default.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("ghost-field diagnostic is no longer part of the semantic pipeline")
 
 proof_text = POSITIVE.read_text()
-if 'include "../../src/semantic/ghost_field_default_policy.elisa"' not in proof_text:
+if 'include "../../src/semantic/contracts/well_formedness/ghost_field_default_policy.elisa"' not in proof_text:
     raise SystemExit("positive proof no longer imports the production policy")
 positive_names = {
     "source_predicate_matches_the_boolean_cases",

@@ -4,8 +4,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CHECK = ROOT / "src/semantic/check_extern_segment.elisa"
-PARSER = ROOT / "src/parser/parser_export_surface.elisa"
+CHECK = ROOT / "src/semantic/declarations/externs_and_exports/check_extern_segment.elisa"
+PARSER = ROOT / "src/parser/declarations/externs_and_exports/parser_export_surface.elisa"
 
 
 def function_text(text: str, name: str) -> str:

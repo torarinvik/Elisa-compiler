@@ -17,8 +17,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/set_membership_element_policy.elisa"
-CONSUMER = ROOT / "src/semantic/check_set_membership_element.elisa"
+POLICY = ROOT / "src/semantic/type_checks/collections/set_membership_element_policy.elisa"
+CONSUMER = ROOT / "src/semantic/type_checks/collections/check_set_membership_element.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 SEMANTIC_PASSES = ROOT / "src/semantic/semantic_parallel_passes.elisa"
 POSITIVE = HERE / "set_membership_element_policy.elisa"
@@ -82,7 +82,7 @@ if compact(function_section(policy_text, "diagnostic_spelling")) != compact(expe
     raise SystemExit("diagnostic spelling conversion changed without updating its proof")
 if consumer_text.count('include "./set_membership_element_policy.elisa"') != 1:
     raise SystemExit("set membership checker must include the proved policy exactly once")
-if semantic_text.count('include "./check_set_membership_element.elisa"') != 1:
+if semantic_text.count('include "./type_checks/collections/check_set_membership_element.elisa"') != 1:
     raise SystemExit("semantic root must include the set membership checker exactly once")
 pass_dispatch = compact(function_section(semantic_passes_text, "par_pass_call"))
 pass_chunk = compact(function_section(semantic_passes_text, "par_pass_call_chunk_3"))
@@ -167,7 +167,7 @@ checker_entry = compact(function_section(consumer_text, "check_set_membership_el
 if "table<-check_set_membership_element_decls(declarations,table)" not in checker_entry:
     raise SystemExit("semantic set-element entry point no longer invokes its proved traversal")
 
-if 'include "../../src/semantic/set_membership_element_policy.elisa"' not in positive_text or \
+if 'include "../../src/semantic/type_checks/collections/set_membership_element_policy.elisa"' not in positive_text or \
         'include "./set_membership_element_policy.elisa"' not in negative_text:
     raise SystemExit("set-element proof fixtures must import the production policy")
 positive_names = {

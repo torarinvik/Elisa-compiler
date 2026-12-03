@@ -23,11 +23,11 @@ from proof_product_gate import require_current_product, source_include_closure
 
 POSITIVE = HERE / "ownership_binding_lookup.elisa"
 NEGATIVE = HERE / "ownership_binding_lookup_rejected.elisa"
-TABLE_SOURCE = ROOT / "src/semantic/semantic_types_symbol_table.elisa"
+TABLE_SOURCE = ROOT / "src/semantic/symbol_table/semantic_types_symbol_table.elisa"
 POS_SOURCE = ROOT / "src/parser/parser_tokens.elisa"
-LOOKUP_SOURCE = ROOT / "src/semantic/ownership_binding_lookup.elisa"
-IDENTITY_SOURCE = ROOT / "src/semantic/binding_identity_types.elisa"
-SENTINEL_SOURCE = ROOT / "src/semantic/symbols_hash_index.elisa"
+LOOKUP_SOURCE = ROOT / "src/semantic/ownership/binding_flow/ownership_binding_lookup.elisa"
+IDENTITY_SOURCE = ROOT / "src/semantic/symbol_table/binding_identity_types.elisa"
+SENTINEL_SOURCE = ROOT / "src/semantic/symbol_table/symbols_hash_index.elisa"
 REPRO = ROOT / "test/repro/typestate_binding_identity_probe.elisa"
 
 if not __debug__:
@@ -101,10 +101,10 @@ lookup_text = LOOKUP_SOURCE.read_text()
 proof_text = POSITIVE.read_text()
 repro_text = REPRO.read_text()
 for required in (
-    'include "../../src/semantic/ownership_binding_lookup.elisa"',
-    'include "../../src/semantic/binding_identity_types.elisa"',
-    'include "../../src/semantic/ownership_binding_flow.elisa"',
-    'include "../../src/semantic/ownership_flow_domain.elisa"',
+    'include "../../src/semantic/ownership/binding_flow/ownership_binding_lookup.elisa"',
+    'include "../../src/semantic/symbol_table/binding_identity_types.elisa"',
+    'include "../../src/semantic/ownership/binding_flow/ownership_binding_flow.elisa"',
+    'include "../../src/semantic/ownership/binding_flow/ownership_flow_domain.elisa"',
 ):
     if required not in proof_text:
         raise AssertionError(f"proof no longer includes production source: {required}")
@@ -237,8 +237,8 @@ if ARGS.source_only:
 
 SOURCES = [Path(__file__), HERE / "proof_product_gate.py", POSITIVE, NEGATIVE, TABLE_SOURCE, POS_SOURCE,
            LOOKUP_SOURCE, IDENTITY_SOURCE, SENTINEL_SOURCE, REPRO,
-           ROOT / "src/semantic/ownership_flow_domain.elisa",
-           ROOT / "src/semantic/ownership_binding_flow.elisa"]
+           ROOT / "src/semantic/ownership/binding_flow/ownership_flow_domain.elisa",
+           ROOT / "src/semantic/ownership/binding_flow/ownership_binding_flow.elisa"]
 compiler_product = Path(manifest["compiler"]["product"]["path"]).resolve(strict=True)
 stage1_provenance = Path(str(compiler_product) + ".provenance.json")
 INPUTS = [*source_include_closure([POSITIVE, NEGATIVE, TABLE_SOURCE]), BIN, MANIFEST, MANIFEST_CHECKSUM, (PROVER / "ELISA_COMPILER_REV").resolve(strict=True),

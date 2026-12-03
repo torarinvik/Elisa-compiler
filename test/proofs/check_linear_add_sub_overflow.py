@@ -13,7 +13,7 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/check_ensure_strict.elisa"
+SOURCE = ROOT / "src/semantic/contracts/postconditions/check_ensure_strict.elisa"
 INDEX_FOLD = ROOT / "src/semantic/check_index_out_of_bounds.elisa"
 POSITIVE = HERE / "linear_add_sub_overflow.elisa"
 NEGATIVE = HERE / "linear_add_sub_overflow_rejected.elisa"

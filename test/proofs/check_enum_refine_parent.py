@@ -14,9 +14,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
-PARSER = ROOT / "src/parser/parser_types_aggregate.elisa"
+PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_aggregate.elisa"
 PARSER_ROOT = ROOT / "src/parser/parser.elisa"
-PASS = ROOT / "src/semantic/check_enum_refine_parent.elisa"
+PASS = ROOT / "src/semantic/declarations/enums_and_flags/check_enum_refine_parent.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 DISPATCH = ROOT / "src/semantic/semantic_parallel_passes.elisa"
 PIPELINE = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
@@ -145,9 +145,9 @@ for parser_mutation, pass_mutation in mutations:
     if (parser_mutation, pass_mutation) == (parser_text, pass_text) or source_matches(parser_mutation, pass_mutation):
         raise SystemExit("enum-refinement source checker accepted a marker, guard, type-kind, or payload mutation")
 
-if 'include "./parser_types_aggregate.elisa"' not in PARSER_ROOT.read_text():
+if 'include "./declarations/functions_and_types/parser_types_aggregate.elisa"' not in PARSER_ROOT.read_text():
     raise SystemExit("parser root no longer includes the enum-parent annotation producer")
-if 'include "./check_enum_refine_parent.elisa"' not in SEMANTIC.read_text():
+if 'include "./declarations/enums_and_flags/check_enum_refine_parent.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("semantic root no longer includes the enum-refinement check")
 dispatch_text = DISPATCH.read_text()
 if not direct_child(dispatch_text, f"if pass_id == {PASS_ID}:", "table <- check_enum_refine_parent(loop_view, table)"):

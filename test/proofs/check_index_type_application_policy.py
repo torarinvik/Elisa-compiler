@@ -17,9 +17,9 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/index_type_application_policy.elisa"
-RESOLVER = ROOT / "src/semantic/resolve_expr_walk.elisa"
-RESOLVER_CONTEXT = ROOT / "src/semantic/resolve_expr_walk_context.elisa"
+POLICY = ROOT / "src/semantic/resolution/names/index_type_application_policy.elisa"
+RESOLVER = ROOT / "src/semantic/resolution/names/resolve_expr_walk.elisa"
+RESOLVER_CONTEXT = ROOT / "src/semantic/resolution/names/resolve_expr_walk_context.elisa"
 POSITIVE = HERE / "index_type_application_policy.elisa"
 NEGATIVE = HERE / "index_type_application_policy_rejected.elisa"
 
@@ -151,7 +151,7 @@ negative_names = {
     "constant_declaration_can_supply_type_arguments",
     "differently_named_function_can_supply_type_arguments",
 }
-if 'include "../../src/semantic/index_type_application_policy.elisa"' not in positive_text or \
+if 'include "../../src/semantic/resolution/names/index_type_application_policy.elisa"' not in positive_text or \
         'include "./index_type_application_policy.elisa"' not in negative_text:
     raise SystemExit("type-application proofs must include the production classifier")
 if declarations(positive_text) != positive_names or declarations(negative_text) != negative_names:

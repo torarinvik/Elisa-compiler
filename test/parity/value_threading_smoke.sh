@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
-# Value-threading call sites (STYLE_GUIDE.md section 6; src/semantic/check_value_threading*.elisa).
+# Value-threading call sites (STYLE_GUIDE.md section 6; src/semantic/ownership/value_threading/check_value_threading*.elisa).
 #
 #   - legal.elisa (every accepted form: `x <- f(x)`, the method spelling, a two-element result
 #     `a, last <- pop_one(a)`, a field of an owned struct, a loop threading a collection, a

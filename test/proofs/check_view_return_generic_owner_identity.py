@@ -5,9 +5,9 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-COLLECT = ROOT / "src/semantic/view_return_origins_collect.elisa"
-API = ROOT / "src/semantic/view_return_origins_api.elisa"
-PARSER_FUNCTIONS = ROOT / "src/parser/parser_types_function.elisa"
+COLLECT = ROOT / "src/semantic/regions/function_summaries/view_return_origins_collect.elisa"
+API = ROOT / "src/semantic/regions/function_summaries/view_return_origins_api.elisa"
+PARSER_FUNCTIONS = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 SMOKE = ROOT / "test/parity/owned_overload_storage_smoke.sh"
 ATOM = ROOT / "test/atoms/compiler_semantic.elisa"
 ATOM_SMOKE = ROOT / "test/parity/compiler_atoms_smoke.sh"

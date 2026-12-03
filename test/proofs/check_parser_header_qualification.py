@@ -14,12 +14,12 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-MODEL = ROOT / "src/parser/parser_header_qualification_model.elisa"
-HELPER = ROOT / "src/parser/parser_header_qualification.elisa"
-IMPORTER = ROOT / "src/parser/parser_types_extern.elisa"
-SIGNATURES = ROOT / "src/parser/parser_types_signature.elisa"
-PROBES = ROOT / "src/parser/parser_extern_header_probes.elisa"
-CURSOR = ROOT / "src/parser/parser_core_cursor.elisa"
+MODEL = ROOT / "src/parser/declarations/externs_and_exports/parser_header_qualification_model.elisa"
+HELPER = ROOT / "src/parser/declarations/externs_and_exports/parser_header_qualification.elisa"
+IMPORTER = ROOT / "src/parser/declarations/externs_and_exports/parser_types_extern.elisa"
+SIGNATURES = ROOT / "src/parser/declarations/functions_and_types/parser_types_signature.elisa"
+PROBES = ROOT / "src/parser/declarations/externs_and_exports/parser_extern_header_probes.elisa"
+CURSOR = ROOT / "src/parser/core/parser_core_cursor.elisa"
 POSITIVE = HERE / "parser_header_qualification.elisa"
 NEGATIVE = HERE / "parser_header_qualification_rejected.elisa"
 
@@ -152,7 +152,7 @@ negative_names = {
 for path, expected in ((POSITIVE, positive_names), (NEGATIVE, negative_names)):
     if declarations(path) != expected:
         raise SystemExit(f"{path.name} proof declaration inventory changed")
-    if 'include "../../src/parser/parser_header_qualification_model.elisa"' not in path.read_text():
+    if 'include "../../src/parser/declarations/externs_and_exports/parser_header_qualification_model.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer proves the production parser model")
 
 positive_shapes = {

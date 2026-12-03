@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/driver/pymodule/defaults/alias_targets.elisa"
+SOURCE = ROOT / "src/driver/pymodule/default_arguments/defaults/alias_targets.elisa"
 FIXTURE = ROOT / "test/repro/pymodule_qualified_private_enum_default.elisa"
 SMOKE = ROOT / "test/parity/pymodule_qualified_private_enum_default_smoke.sh"
 

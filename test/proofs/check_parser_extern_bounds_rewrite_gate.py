@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-SOURCE = ROOT / "src/parser/parser_extern_bounds.elisa"
+SOURCE = ROOT / "src/parser/declarations/externs_and_exports/parser_extern_bounds.elisa"
 POSITIVE = HERE / "parser_extern_bounds_rewrite_gate.elisa"
 NEGATIVE = HERE / "parser_extern_bounds_rewrite_gate_rejected.elisa"
 

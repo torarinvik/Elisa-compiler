@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-SOURCE = ROOT / "src/lexer/lexer_unicode_ranges.elisa"
+SOURCE = ROOT / "src/lexer/unicode/lexer_unicode_ranges.elisa"
 FACADE = ROOT / "src/lexer/lexer.elisa"
 CORE = ROOT / "src/lexer/lexer_core.elisa"
 GENERATOR = ROOT / "test/parity/generate_lexer_unicode_ranges.go"
@@ -169,7 +169,7 @@ def check_source_binding(table: dict) -> None:
         raise SystemExit("generated Unicode classifier differs from the checked-in Go Unicode tables")
 
     facade_text = FACADE.read_text()
-    if 'include "./lexer_unicode_ranges.elisa"' not in facade_text:
+    if 'include "./unicode/lexer_unicode_ranges.elisa"' not in facade_text:
         raise SystemExit("lexer facade no longer includes the generated Unicode classifier")
     core_text = CORE.read_text()
     try:

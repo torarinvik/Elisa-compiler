@@ -18,10 +18,10 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-ENV = ROOT / "src/backend/codegen_env.elisa"
-MODEL = ROOT / "src/backend/easm_model.elisa"
-POLICY = ROOT / "src/backend/easm_parse_state_policy.elisa"
-PARSER_SOURCE = ROOT / "src/backend/easm_parse.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+MODEL = ROOT / "src/backend/easm/easm_model.elisa"
+POLICY = ROOT / "src/backend/easm/easm_parse_state_policy.elisa"
+PARSER_SOURCE = ROOT / "src/backend/easm/easm_parse.elisa"
 RUNTIME_STRINGS = ROOT / "elisacore_std/elisacore_runtime_strings.elisa"
 POSITIVE = HERE / "easm_parse_state_policy.elisa"
 NEGATIVE = HERE / "easm_parse_state_policy_rejected.elisa"
@@ -62,11 +62,11 @@ runtime_strings_text = read_runtime_split_source(RUNTIME_STRINGS)
 positive_text = POSITIVE.read_text()
 negative_text = NEGATIVE.read_text()
 
-include_line = 'include "easm_parse_state_policy.elisa"'
+include_line = 'include "../easm/easm_parse_state_policy.elisa"'
 if env_text.count(include_line) != 1:
     raise SystemExit("backend must import the parser-state policy exactly once")
-if not (env_text.index('include "easm_model.elisa"') < env_text.index(include_line)
-        < env_text.index('include "easm_parse.elisa"')):
+if not (env_text.index('include "../easm/easm_model.elisa"') < env_text.index(include_line)
+        < env_text.index('include "../easm/easm_parse.elisa"')):
     raise SystemExit("parser-state tags and policy must load after the EASM model and before parsing")
 if "const enum EasmBodyMode" not in policy_text or "const enum EasmDeclarationKind" not in policy_text:
     raise SystemExit("parser-state enums are missing from their shared policy module")
@@ -272,8 +272,8 @@ for source_text, names, label in (
 ):
     if declarations(source_text) != names:
         raise SystemExit(f"{label} parser-index theorem inventory changed")
-    if 'include "../../src/backend/easm_model.elisa"' not in source_text \
-            or 'include "../../src/backend/easm_parse_state_policy.elisa"' not in source_text:
+    if 'include "../../src/backend/easm/easm_model.elisa"' not in source_text \
+            or 'include "../../src/backend/easm/easm_parse_state_policy.elisa"' not in source_text:
         raise SystemExit(f"{label} parser-index proofs no longer include the production policy")
 for name in positive_names:
     if compact("ensure result == true") not in compact(function_section(positive_text, name)):

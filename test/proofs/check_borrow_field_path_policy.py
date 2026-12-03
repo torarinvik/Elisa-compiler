@@ -16,9 +16,9 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "borrow_field_path_policy.elisa"
 NEGATIVE = HERE / "borrow_field_path_policy_rejected.elisa"
-POLICY = ROOT / "src/semantic/borrow_field_path_policy.elisa"
+POLICY = ROOT / "src/semantic/ownership/borrows/borrow_field_path_policy.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-BORROW_CHECK = ROOT / "src/semantic/check_borrow_after_move.elisa"
+BORROW_CHECK = ROOT / "src/semantic/ownership/borrows/check_borrow_after_move.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -90,8 +90,8 @@ for declaration in (
         raise SystemExit(f"borrow field wildcard byte policy changed: {declaration}")
 
 semantic_text = SEMANTIC.read_text()
-policy_include = 'include "./borrow_field_path_policy.elisa"'
-borrow_include = 'include "./check_borrow_after_move.elisa"'
+policy_include = 'include "./ownership/borrows/borrow_field_path_policy.elisa"'
+borrow_include = 'include "./ownership/borrows/check_borrow_after_move.elisa"'
 if policy_include not in semantic_text or borrow_include not in semantic_text or \
         semantic_text.index(policy_include) > semantic_text.index(borrow_include):
     raise SystemExit("production semantic module must load the proved wildcard policy before the borrow pass")
@@ -143,7 +143,7 @@ for path, source, expected, label in (
     actual = set(re.findall(r"(?m)^def ([A-Za-z_][A-Za-z0-9_]*)\(", source))
     if actual != expected:
         raise SystemExit(f"{label} borrow-field proof declaration inventory changed")
-    if '../../src/semantic/borrow_field_path_policy.elisa' not in source and path == POSITIVE:
+    if '../../src/semantic/ownership/borrows/borrow_field_path_policy.elisa' not in source and path == POSITIVE:
         raise SystemExit("positive proof no longer imports the production wildcard matcher")
     for name in expected:
         if function_section(source, name).count("can Abort.Panic:") != 1:

@@ -5,8 +5,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PARSER = (ROOT / "src/parser/parser_types_struct.elisa").read_text()
-CHECKER = (ROOT / "src/semantic/check_field_default_type.elisa").read_text()
+PARSER = (ROOT / "src/parser/declarations/functions_and_types/parser_types_struct.elisa").read_text()
+CHECKER = (ROOT / "src/semantic/type_checks/fields_and_indexing/check_field_default_type.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/field_default_type_owner_line_zero.elisa").read_text()
 SMOKE = read_parity_smoke_source(ROOT / "test/parity/diagnostics_smoke.sh")
 TYPE_HEAD_FIXTURE = (ROOT / "test/repro/field_default_type_mutable_parens.elisa").read_text()

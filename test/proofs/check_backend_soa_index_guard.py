@@ -19,11 +19,11 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "backend_soa_index_guard.elisa"
 NEGATIVE = HERE / "backend_soa_index_guard_rejected.elisa"
-GUARDS = ROOT / "src/backend/codegen_guards.elisa"
-CALL_RECEIVER = ROOT / "src/backend/codegen_call_receiver.elisa"
-PLACE = ROOT / "src/backend/codegen_place.elisa"
+GUARDS = ROOT / "src/backend/statements/codegen_guards.elisa"
+CALL_RECEIVER = ROOT / "src/backend/calls/codegen_call_receiver.elisa"
+PLACE = ROOT / "src/backend/expressions/indexing_and_fields/codegen_place.elisa"
 LOOPS = ROOT / "src/backend/codegen_stmt_loops.elisa"
-STRUCT_CHAIN = ROOT / "src/backend/codegen_struct_chain_type.elisa"
+STRUCT_CHAIN = ROOT / "src/backend/expressions/indexing_and_fields/codegen_struct_chain_type.elisa"
 LLVM_BINDINGS = ROOT / "src/backend/llvm_c.elisa"
 LLVM_CONFIG = shutil.which(os.environ.get("LLVM_CONFIG", "llvm-config"))
 

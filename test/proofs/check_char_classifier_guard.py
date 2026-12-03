@@ -15,7 +15,7 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 POSITIVE = HERE / "char_classifier_guard.elisa"
 NEGATIVE = HERE / "char_classifier_guard_rejected.elisa"
-CHECKER = ROOT / "src/semantic/check_char_classifier_guard.elisa"
+CHECKER = ROOT / "src/semantic/lints/flow_shapes/check_char_classifier_guard.elisa"
 SEMANTIC_ROOT = ROOT / "src/semantic/semantic.elisa"
 PASS_CALLER = ROOT / "src/semantic/semantic_parallel_passes.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
@@ -66,7 +66,7 @@ return_type = compact_function(source, "classifier_return_type_name")
 if "ifreturn_typeispresent:returnbare_type_name(present)" not in return_type:
     raise SystemExit("classifier return type projection changed without updating its proof")
 
-if 'include "./check_char_classifier_guard.elisa"' not in SEMANTIC_ROOT.read_text():
+if 'include "./lints/flow_shapes/check_char_classifier_guard.elisa"' not in SEMANTIC_ROOT.read_text():
     raise SystemExit("semantic root no longer includes the proved char-classifier pass")
 if "check_char_classifier_guard(loop_view.top_decls, table)" not in PASS_CALLER.read_text():
     raise SystemExit("semantic pass runner no longer executes the proved char-classifier check")

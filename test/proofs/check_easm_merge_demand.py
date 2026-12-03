@@ -16,13 +16,13 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_merge_demand.elisa"
 NEGATIVE = HERE / "easm_merge_demand_rejected.elisa"
-MODEL = ROOT / "src/backend/easm_model.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-REGISTER_MASKS = ROOT / "src/backend/easm_register_masks.elisa"
-VERIFY_FUNCTION = ROOT / "src/backend/easm_verify_function.elisa"
-PARSER = ROOT / "src/backend/easm_parse.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
+MODEL = ROOT / "src/backend/easm/easm_model.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+REGISTER_MASKS = ROOT / "src/backend/easm/easm_register_masks.elisa"
+VERIFY_FUNCTION = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
+PARSER = ROOT / "src/backend/easm/easm_parse.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
 
 POSITIVE_NAMES = {
     "demanded_read_before_prior_write",
@@ -295,12 +295,12 @@ for source, fragment, message in (
 
 env_text = ENV.read_text()
 for include in (
-    'include "easm_register_masks.elisa"',
-    'include "easm_model.elisa"',
-    'include "easm_verify_provenance.elisa"',
-    'include "easm_verify_memory.elisa"',
-    'include "easm_verify_function.elisa"',
-    'include "easm_parse.elisa"',
+    'include "../easm/easm_register_masks.elisa"',
+    'include "../easm/easm_model.elisa"',
+    'include "../easm/verification/easm_verify_provenance.elisa"',
+    'include "../easm/verification/easm_verify_memory.elisa"',
+    'include "../easm/verification/easm_verify_function.elisa"',
+    'include "../easm/easm_parse.elisa"',
 ):
     if include not in env_text:
         raise SystemExit(f"backend environment no longer imports required EASM source: {include}")

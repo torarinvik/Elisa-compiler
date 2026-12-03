@@ -4,9 +4,9 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PARSER = (ROOT / "src/parser/parser_export_surface.elisa").read_text()
-PAIRING = (ROOT / "src/backend/codegen_payload_enum_reg.elisa").read_text()
-LOOKUP = (ROOT / "src/backend/codegen_abi_facts.elisa").read_text()
+PARSER = (ROOT / "src/parser/declarations/externs_and_exports/parser_export_surface.elisa").read_text()
+PAIRING = (ROOT / "src/backend/enums/codegen_payload_enum_reg.elisa").read_text()
+LOOKUP = (ROOT / "src/backend/declarations/codegen_abi_facts.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/generic_extern_owner_line_zero.elisa").read_text()
 SMOKE = (ROOT / "test/parity/generic_extern_owner_line_zero_smoke.sh").read_text()
 

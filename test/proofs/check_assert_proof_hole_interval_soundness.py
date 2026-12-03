@@ -19,8 +19,8 @@ PROOF = HERE / "assert_proof_hole_interval_soundness.elisa"
 NEGATIVE = HERE / "assert_proof_hole_interval_bad_thresholds.elisa"
 UNKNOWN = HERE / "assert_proof_hole_interval_fail_closed.elisa"
 BOUND_UPDATES = HERE / "assert_proof_hole_interval_bound_updates.elisa"
-SOURCE = ROOT / "src/semantic/check_assert_proof_hole.elisa"
-ARITH_SOURCE = ROOT / "src/semantic/check_ensure_strict.elisa"
+SOURCE = ROOT / "src/semantic/contracts/frames_invariants_and_assertions/check_assert_proof_hole.elisa"
+ARITH_SOURCE = ROOT / "src/semantic/contracts/postconditions/check_ensure_strict.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-HELPER = ROOT / "src/semantic/permission_reserved_names.elisa"
-CALLER = ROOT / "src/semantic/check_permission_reserved.elisa"
+HELPER = ROOT / "src/semantic/effects/grants_and_permissions/permission_reserved_names.elisa"
+CALLER = ROOT / "src/semantic/effects/grants_and_permissions/check_permission_reserved.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "permission_reserved_names.elisa"
 NEGATIVE = HERE / "permission_reserved_names_rejected.elisa"
@@ -88,14 +88,14 @@ if "PermissionReservedNames::is_reserved_top_permission_declaration(annotation.o
     raise SystemExit("reserved permission check no longer uses the proved marker classifier")
 semantic_text = SEMANTIC.read_text()
 if not (
-    semantic_text.index('include "./permission_reserved_names.elisa"')
-    < semantic_text.index('include "./check_permission_reserved.elisa"')
+    semantic_text.index('include "./effects/grants_and_permissions/permission_reserved_names.elisa"')
+    < semantic_text.index('include "./effects/grants_and_permissions/check_permission_reserved.elisa"')
 ):
     raise SystemExit("semantic facade must include the policy before its callers")
 
 for path in (POSITIVE, NEGATIVE):
     proof_text = path.read_text()
-    if 'include "../../src/semantic/permission_reserved_names.elisa"' not in proof_text:
+    if 'include "../../src/semantic/effects/grants_and_permissions/permission_reserved_names.elisa"' not in proof_text:
         raise SystemExit(f"{path.name} no longer includes the production policy")
 if declarations(POSITIVE) != POSITIVE_NAMES or declarations(NEGATIVE) != NEGATIVE_NAMES:
     raise SystemExit("permission-name proof inventory changed")

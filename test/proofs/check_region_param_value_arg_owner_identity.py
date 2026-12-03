@@ -5,7 +5,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CHECKER = ROOT / "src/semantic/check_region_param_value_arg.elisa"
+CHECKER = ROOT / "src/semantic/regions/escape/check_region_param_value_arg.elisa"
 SMOKE = ROOT / "test/parity/diagnostics_smoke.sh"
 POS = ROOT / "test/repro/region_param_value_arg_owner_line_zero.pos.elisa"
 NEG = ROOT / "test/repro/region_param_value_arg_owner_line_zero.neg.elisa"

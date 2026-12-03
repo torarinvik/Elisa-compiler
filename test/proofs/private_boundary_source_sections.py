@@ -78,7 +78,7 @@ def within_module(current_module: sview, owner: sview) -> bool can[Abort.Panic]:
         raise SystemExit("module-boundary predicate changed without updating its source-bound proof")
     if consumer_text.count('include "./private_module_boundary.elisa"') != 1:
         raise SystemExit("private-member checker must include the proved module-boundary helper exactly once")
-    if semantic_text.count('include "./check_private_member_access.elisa"') != 1:
+    if semantic_text.count('include "./resolution/modules_and_visibility/check_private_member_access.elisa"') != 1:
         raise SystemExit("semantic root must include the private-member checker exactly once")
     if "pma_prefix_matches" in consumer_text:
         raise SystemExit("duplicate private path-prefix logic must remain removed from the semantic checker")

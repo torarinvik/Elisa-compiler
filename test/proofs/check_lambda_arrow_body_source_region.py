@@ -3,8 +3,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CURSOR = ROOT / "src/parser/parser_core_cursor.elisa"
-EXPR = ROOT / "src/parser/parser_expr_query.elisa"
+CURSOR = ROOT / "src/parser/core/parser_core_cursor.elisa"
+EXPR = ROOT / "src/parser/expressions/comprehensions_and_queries/parser_expr_query.elisa"
 SMOKE = ROOT / "test/parity/backend_smoke_behavior.sh"
 CLI_SMOKE = ROOT / "test/parity/lambda_body_source_region_smoke.sh"
 GATE = ROOT / "test/parity/run_all.sh"

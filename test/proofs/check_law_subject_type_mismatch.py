@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-PARSER = ROOT / "src/parser/parser_decl_law.elisa"
-SOURCE = ROOT / "src/semantic/check_law_subject_type.elisa"
+PARSER = ROOT / "src/parser/declarations/parser_decl_law.elisa"
+SOURCE = ROOT / "src/semantic/contracts/well_formedness/check_law_subject_type.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 PARALLEL_PASSES = ROOT / "src/semantic/semantic_parallel_passes.elisa"
 SEMANTIC_API = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
@@ -130,7 +130,7 @@ if compact(function_section(source_text, "check_law_subject_type")).count("row.l
 parser_law = compact(function_section(parser_source, "law_declaration"))
 if parser_law.count("line:LAW_SUBJECT_TYPE_MARKER_ROW") != 1:
     raise SystemExit("parser no longer emits exactly one named subject-type marker")
-if 'include "./check_law_subject_type.elisa"' not in SEMANTIC.read_text():
+if 'include "./contracts/well_formedness/check_law_subject_type.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("semantic root no longer includes the subject-type pass")
 parallel = compact(PARALLEL_PASSES.read_text())
 if f"pass_id=={PASS_ID}:table<-check_law_subject_type(loop_view,table)" not in parallel:

@@ -18,11 +18,11 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 POSITIVE = HERE / "wasm_abi_type_classification.elisa"
 NEGATIVE = HERE / "wasm_abi_type_classification_rejected.elisa"
-SCALAR = ROOT / "src/driver/wasm_scalar_wasm_type.elisa"
-CLASSIFIER = ROOT / "src/driver/wasm_abi_type_classification.elisa"
-BINDINGS = ROOT / "src/driver/emit_wasm_bindings.elisa"
-EXPORTS = ROOT / "src/driver/emit_wasm_exports.elisa"
-EMITTER = ROOT / "src/driver/emit_wasm.elisa"
+SCALAR = ROOT / "src/driver/wasm/wasm_scalar_wasm_type.elisa"
+CLASSIFIER = ROOT / "src/driver/wasm/wasm_abi_type_classification.elisa"
+BINDINGS = ROOT / "src/driver/wasm/emit_wasm_bindings.elisa"
+EXPORTS = ROOT / "src/driver/wasm/emit_wasm_exports.elisa"
+EMITTER = ROOT / "src/driver/wasm/emit_wasm.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 
 if not __debug__:
@@ -77,11 +77,11 @@ if "wasm_abi_binding(" not in exports_text:
     raise SystemExit("WASM export generation no longer consults the ABI binding")
 if 'include"./emit_wasm_bindings.elisa"' not in emitter_text or 'include"./emit_wasm_exports.elisa"' not in emitter_text:
     raise SystemExit("WASM emitter no longer connects binding classification to exports")
-if 'include"./emit_wasm.elisa"' not in driver_text:
+if 'include"./wasm/emit_wasm.elisa"' not in driver_text:
     raise SystemExit("compiler driver no longer imports the WASM export path")
 positive_text = compact(POSITIVE.read_text())
 negative_text = compact(NEGATIVE.read_text())
-if 'include"../../src/driver/wasm_scalar_wasm_type.elisa"' not in positive_text or 'include"../../src/driver/wasm_abi_type_classification.elisa"' not in positive_text:
+if 'include"../../src/driver/wasm/wasm_scalar_wasm_type.elisa"' not in positive_text or 'include"../../src/driver/wasm/wasm_abi_type_classification.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer imports the production scalar and ABI classifiers")
 if 'include"./wasm_abi_type_classification.elisa"' not in negative_text:
     raise SystemExit("negative claims no longer import the source-linked classifier proof")

@@ -32,7 +32,7 @@ A borrow is spelled with `&` after the type, `mutable` before it when it can
 write, and `stack` before that when it borrows a local:
 `got stack mutable Encoder.Buffer[Recording]&`. After a wrong value is stored
 into a local, later uses of the local are checked against the state it really
-holds. In Stage1 the check lives in `src/semantic/protocol_states`.
+holds. In Stage1 the check lives in `src/semantic/ownership/typestate/protocol_states`.
 
 A family declared with the older `typestate` keyword is not checked this
 way: its value changes state in place, through its transitions and the

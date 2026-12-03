@@ -20,10 +20,10 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
-LOWERING = ROOT / "src/backend/codegen_stmt_for_shapes.elisa"
-ITERABLE_LOWERING = ROOT / "src/backend/codegen_stmt_for_shapes_iterable.elisa"
-TYPE_SIZES = ROOT / "src/backend/codegen_type_sizes.elisa"
-ABI_FACTS = ROOT / "src/backend/codegen_abi_facts.elisa"
+LOWERING = ROOT / "src/backend/statements/control_flow/codegen_stmt_for_shapes.elisa"
+ITERABLE_LOWERING = ROOT / "src/backend/statements/control_flow/codegen_stmt_for_shapes_iterable.elisa"
+TYPE_SIZES = ROOT / "src/backend/types/codegen_type_sizes.elisa"
+ABI_FACTS = ROOT / "src/backend/declarations/codegen_abi_facts.elisa"
 BENCHMARK = ROOT / "test/bench/codegen_perf/darray_sum.elisa"
 POSITIVE = HERE / "backend_darray_pointer_walk.elisa"
 NEGATIVE = HERE / "backend_darray_pointer_walk_rejected.elisa"

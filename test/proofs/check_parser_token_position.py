@@ -21,7 +21,7 @@ NEGATIVE = HERE / "parser_token_position_rejected.elisa"
 MODEL = HERE / "parser_token_position_proof_model.elisa"
 PARSER_FACADE = ROOT / "src/parser/parser.elisa"
 AST_SOURCE = ROOT / "src/parser/parser_tokens.elisa"
-POSITION_SOURCE = ROOT / "src/parser/parser_token_position.elisa"
+POSITION_SOURCE = ROOT / "src/parser/ast/parser_token_position.elisa"
 TOKEN_SOURCE = ROOT / "src/lexer/tokens.elisa"
 
 if not __debug__:
@@ -75,13 +75,13 @@ facade = PARSER_FACADE.read_text()
 ast_source = AST_SOURCE.read_text()
 proof_text = POSITIVE.read_text()
 model_text = MODEL.read_text()
-if 'include "./parser_token_position.elisa"' not in facade:
+if 'include "./ast/parser_token_position.elisa"' not in facade:
     raise AssertionError("parser facade no longer includes the verified position implementation")
-if facade.index('include "./parser_tokens.elisa"') > facade.index('include "./parser_token_position.elisa"'):
+if facade.index('include "./parser_tokens.elisa"') > facade.index('include "./ast/parser_token_position.elisa"'):
     raise AssertionError("Ast::Pos must be declared before pos_of_token is included")
 if any(f"def {name}(" in ast_source for name in ("pos_at_line", "pos_of_token", "pos_of_quoted_token", "pos_span")):
     raise AssertionError("remove uncontracted position helpers from parser_tokens.elisa")
-if 'include "../../src/parser/parser_token_position.elisa"' not in model_text:
+if 'include "../../src/parser/ast/parser_token_position.elisa"' not in model_text:
     raise AssertionError("proof no longer includes the production pos_of_token implementation")
 if 'include "./parser_token_position_proof_model.elisa"' not in proof_text:
     raise AssertionError("positive proof no longer loads its checked projection")

@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-HELPER = ROOT / "src/semantic/scalar_value_kind.elisa"
-CONSUMER = ROOT / "src/semantic/resolve_types_initializers.elisa"
+HELPER = ROOT / "src/semantic/resolution/types/scalar_value_kind.elisa"
+CONSUMER = ROOT / "src/semantic/resolution/types/resolve_types_initializers.elisa"
 POSITIVE = HERE / "scalar_value_kind.elisa"
 NEGATIVE = HERE / "scalar_value_kind_rejected.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
@@ -83,7 +83,7 @@ negative_names = {
 for name in negative_names:
     if not re.search(rf"(?m)^def {re.escape(name)}\(", negative_text):
         raise SystemExit(f"negative proof is missing {name}")
-if 'include "../../src/semantic/scalar_value_kind.elisa"' not in proof_text:
+if 'include "../../src/semantic/resolution/types/scalar_value_kind.elisa"' not in proof_text:
     raise SystemExit("positive proof no longer imports the production classifier")
 if 'include "./scalar_value_kind.elisa"' not in negative_text:
     raise SystemExit("negative claims no longer challenge the source-linked proof")

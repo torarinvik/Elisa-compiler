@@ -14,8 +14,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/driver/project_json_parse.elisa"
-SPACE_SOURCE = ROOT / "src/driver/project.elisa"
+SOURCE = ROOT / "src/driver/project/project_json_parse.elisa"
+SPACE_SOURCE = ROOT / "src/driver/project/project.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 POSITIVE = HERE / "project_json_cursor_step.elisa"
 NEGATIVE = HERE / "project_json_cursor_step_rejected.elisa"
@@ -51,7 +51,7 @@ if any(position < 0 for position in positions) or positions != sorted(positions)
 
 project_source = SPACE_SOURCE.read_text()
 if 'include "./project_json_parse.elisa"' not in project_source or \
-        'include "./project.elisa"' not in DRIVER.read_text():
+        'include "./project/project.elisa"' not in DRIVER.read_text():
     raise SystemExit("JSON cursor-step source is no longer included by the production compiler driver")
 space = compact(function_section(project_source, "bytes_is_space"))
 space_values = (

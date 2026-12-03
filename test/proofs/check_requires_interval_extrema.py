@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-ANALYZER = ROOT / "src/semantic/check_requires_contradictory.elisa"
+ANALYZER = ROOT / "src/semantic/contracts/preconditions/check_requires_contradictory.elisa"
 POSITIVE = HERE / "requires_interval_extrema.elisa"
 NEGATIVE = HERE / "requires_interval_extrema_rejected.elisa"
 

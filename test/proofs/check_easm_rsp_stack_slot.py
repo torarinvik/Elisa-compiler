@@ -7,7 +7,7 @@ parser=argparse.ArgumentParser(); parser.add_argument('--source-only',action='st
 ROOT=Path(__file__).resolve().parents[2]; HERE=Path(__file__).resolve().parent
 PROVER=Path(os.environ.get('ELISA_PROOF_ROOT',ROOT.parent/'elisa-proof')).resolve(strict=not args.source_only)
 BIN=Path(os.environ.get('ELISA_PROOF_BIN',PROVER/'build/elisa-proof')).resolve(strict=not args.source_only)
-SOURCE=ROOT/'src/backend/easm_verify_memory.elisa'; PROOF=HERE/'easm_rsp_stack_slot.elisa'; NEGATIVE=HERE/'easm_rsp_stack_slot_rejected.elisa'
+SOURCE=ROOT/'src/backend/easm/verification/easm_verify_memory.elisa'; PROOF=HERE/'easm_rsp_stack_slot.elisa'; NEGATIVE=HERE/'easm_rsp_stack_slot_rejected.elisa'
 NAME='rsp_stack_slot_result'; HASH='66016fb0228dbfde7fa86af1e88610cf94eaa8871bba2be3d4f17b4ec95dcc68'
 NEGATIVE_HASHES={'false_unknown_stack_state_is_accepted':'0246ce80784e1e28008ba1ccae3fce6533046aec45690f56e684f1e48c1da071','false_nonmemory_operand_is_accepted':'4c5b4b615af6aac325cc69a23b130bfdcd3ebc6093a5f4ebb7d6480405c1a609','false_non_rsp_base_is_accepted':'fd6e536c1a6b2aebfd451bb68e9e67010e857d5bae42be2579eaddd501c97245','false_indexed_operand_is_accepted':'fb3023065a4fb56513845360a76ab2bda15ecd11e190a5b3eb53c9e1be0a82c4','false_invalid_displacement_is_accepted':'30f39f2fc544ca28236e03864acc2b09dc192a9669088b80e4e792ee3c80f8fe','false_overflowed_stack_offset_is_accepted':'2b8e7bd73e7244b690fd4d3ee373aab7b6eb0b9f45314877f9666178186e734f'}
 def compact(s:str)->str:return ''.join(''.join(line.split('#',1)[0].split()) for line in s.splitlines())

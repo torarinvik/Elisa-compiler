@@ -21,20 +21,20 @@ def function_text(text: str, name: str) -> str:
     return match.group(0)
 
 
-parser = source("src/parser/parser_export_surface.elisa")
-parser_probes = source("src/parser/parser_extern_header_probes.elisa")
-parser_modules = source("src/parser/parser_decl_module.elisa")
-checker = (source("src/semantic/check_ungranted_panic.elisa") + "\n"
-           + source("src/semantic/effect_source_collection.elisa") + "\n"
-           + source("src/semantic/extern_effect_index.elisa"))
-symbols = source("src/semantic/symbols.elisa")
-abstract_effects = source("src/semantic/check_abstract_effects.elisa") + source("src/semantic/check_abstract_effect_resolution.elisa")
-effect_refs = source("src/semantic/resolve_types_effect_refs.elisa")
-resolve_types = source("src/semantic/resolve_types.elisa")
-grant_checker = source("src/semantic/check_ungranted_panic_grants.elisa")
-coverage_checker = source("src/semantic/check_ungranted_panic_coverage.elisa")
-types = source("src/semantic/semantic_types_symbol_table.elisa")
-global_effect_sources = source("src/semantic/check_global_permissions/axis_projection.elisa")
+parser = source("src/parser/declarations/externs_and_exports/parser_export_surface.elisa")
+parser_probes = source("src/parser/declarations/externs_and_exports/parser_extern_header_probes.elisa")
+parser_modules = source("src/parser/declarations/parser_decl_module.elisa")
+checker = (source("src/semantic/effects/grants_and_permissions/check_ungranted_panic.elisa") + "\n"
+           + source("src/semantic/effects/grants_and_permissions/effect_source_collection.elisa") + "\n"
+           + source("src/semantic/effects/grants_and_permissions/extern_effect_index.elisa"))
+symbols = source("src/semantic/symbol_table/symbols.elisa")
+abstract_effects = source("src/semantic/effects/abstract_effects/check_abstract_effects.elisa") + source("src/semantic/effects/abstract_effects/check_abstract_effect_resolution.elisa")
+effect_refs = source("src/semantic/resolution/types/resolve_types_effect_refs.elisa")
+resolve_types = source("src/semantic/resolution/types/resolve_types.elisa")
+grant_checker = source("src/semantic/effects/grants_and_permissions/check_ungranted_panic_grants.elisa")
+coverage_checker = source("src/semantic/effects/grants_and_permissions/check_ungranted_panic_coverage.elisa")
+types = source("src/semantic/symbol_table/semantic_types_symbol_table.elisa")
+global_effect_sources = source("src/semantic/effects/global_authority/check_global_permissions/axis_projection.elisa")
 fixture = source("test/repro/extern_cross_module_effect_leaf_collision.elisa")
 
 nested_name = function_text(parser_modules, "qualify_nested_module_name")
@@ -347,7 +347,7 @@ if "table.function_effect_module <- table.function_effect_module.push(table.curr
     raise SystemExit("signature effect rows must preserve the declaring function's module")
 if "function_effect_module: mutable darray[sview @source] = []" not in types:
     raise SystemExit("declared effect module identity must be stored in a parallel symbol-table array")
-if "function_effect_module: [], extern_effect_modules:" not in source("src/semantic/semantic_types.elisa"):
+if "function_effect_module: [], extern_effect_modules:" not in source("src/semantic/symbol_table/semantic_types.elisa"):
     raise SystemExit("empty SymbolTable values must initialize the declared effect module side table")
 install_effects = function_text(abstract_effects, "ae_collect_install_declarations")
 add_install_effect = function_text(abstract_effects, "ae_add_function_effect")

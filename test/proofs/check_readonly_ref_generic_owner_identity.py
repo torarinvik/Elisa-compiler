@@ -4,8 +4,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-VALUES = ROOT / "src/semantic/check_ref_binding_modes_values.elisa"
-CHECK = ROOT / "src/semantic/check_readonly_ref.elisa"
+VALUES = ROOT / "src/semantic/ownership/references/check_ref_binding_modes_values.elisa"
+CHECK = ROOT / "src/semantic/ownership/references/check_readonly_ref.elisa"
 
 
 def function_source(source: str, name: str) -> str:

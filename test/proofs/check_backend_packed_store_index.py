@@ -17,15 +17,15 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "backend_packed_store_index.elisa"
 NEGATIVE = HERE / "backend_packed_store_index_rejected.elisa"
-INDEX_FIELDS = ROOT / "src/backend/codegen_expr_index_fields.elisa"
-DISPATCH = ROOT / "src/backend/codegen_dispatch.elisa"
+INDEX_FIELDS = ROOT / "src/backend/expressions/indexing_and_fields/codegen_expr_index_fields.elisa"
+DISPATCH = ROOT / "src/backend/module_emission/codegen_dispatch.elisa"
 TYPE_PLACE = ROOT / "src/backend/codegen_expression_type_place.elisa"
-ANNOTATION_INDEX = ROOT / "src/backend/codegen_annotation_index.elisa"
-LLVM_TYPES = ROOT / "src/backend/codegen_llvm_types.elisa"
-VALUE_CALL = ROOT / "src/backend/codegen_call.elisa"
+ANNOTATION_INDEX = ROOT / "src/backend/types/codegen_annotation_index.elisa"
+LLVM_TYPES = ROOT / "src/backend/types/codegen_llvm_types.elisa"
+VALUE_CALL = ROOT / "src/backend/calls/codegen_call.elisa"
 RUNTIME = ROOT / "elisacore_std/stores_core.elisa"
-CONTAINER_OPS = ROOT / "src/backend/codegen_container_ops.elisa"
-CODEGEN_CALLS = ROOT / "src/backend/codegen_stmt_expr_calls.elisa"
+CONTAINER_OPS = ROOT / "src/backend/containers/codegen_container_ops.elisa"
+CODEGEN_CALLS = ROOT / "src/backend/statements/codegen_stmt_expr_calls.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

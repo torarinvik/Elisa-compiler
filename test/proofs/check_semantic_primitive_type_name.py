@@ -21,10 +21,10 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/primitive_type_name_policy.elisa"
+POLICY = ROOT / "src/semantic/infrastructure/primitive_type_name_policy.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-RESOLVE = ROOT / "src/semantic/resolve_struct_layout.elisa"
-SHADOW_CHECK = ROOT / "src/semantic/check_def_shadows_builtin.elisa"
+RESOLVE = ROOT / "src/semantic/resolution/names/resolve_struct_layout.elisa"
+SHADOW_CHECK = ROOT / "src/semantic/type_checks/calls/check_def_shadows_builtin.elisa"
 POSITIVE = HERE / "semantic_primitive_type_name.elisa"
 NEGATIVE = HERE / "semantic_primitive_type_name_rejected.elisa"
 
@@ -132,9 +132,9 @@ if compact("ensure when name: " + " | ".join(f'"{name}"' for name in builtin_sca
     raise SystemExit("builtin scalar postcondition differs from its closed match policy")
 
 semantic = SEMANTIC.read_text()
-module_include = 'include "./primitive_type_name_policy.elisa"'
-resolve_include = 'include "./resolve_struct_layout.elisa"'
-shadow_include = 'include "./check_def_shadows_builtin.elisa"'
+module_include = 'include "./infrastructure/primitive_type_name_policy.elisa"'
+resolve_include = 'include "./resolution/names/resolve_struct_layout.elisa"'
+shadow_include = 'include "./type_checks/calls/check_def_shadows_builtin.elisa"'
 if module_include not in semantic or resolve_include not in semantic or shadow_include not in semantic or \
         semantic.index(module_include) > semantic.index(resolve_include) or \
         semantic.index(module_include) > semantic.index(shadow_include):
@@ -174,7 +174,7 @@ negative_names = {
 for path, expected, label in ((POSITIVE, positive_names, "positive"), (NEGATIVE, negative_names, "negative")):
     if declaration_names(path) != expected:
         raise SystemExit(f"{label} proof inventory changed")
-if 'include "../../src/semantic/primitive_type_name_policy.elisa"' not in POSITIVE.read_text() or \
+if 'include "../../src/semantic/infrastructure/primitive_type_name_policy.elisa"' not in POSITIVE.read_text() or \
         'include "./semantic_primitive_type_name.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("positive and negative proofs must include the production policy and each other")
 

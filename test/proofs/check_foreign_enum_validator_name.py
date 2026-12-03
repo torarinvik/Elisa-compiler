@@ -19,8 +19,8 @@ PROVER = ROOT.parent / "elisa-proof"
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-HELPER = ROOT / "src/semantic/foreign_enum_validator_name.elisa"
-CHECK = ROOT / "src/semantic/check_extern_enum.elisa"
+HELPER = ROOT / "src/semantic/declarations/externs_and_exports/foreign_enum_validator_name.elisa"
+CHECK = ROOT / "src/semantic/declarations/externs_and_exports/check_extern_enum.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "foreign_enum_validator_name.elisa"
 NEGATIVE = HERE / "foreign_enum_validator_name_rejected.elisa"
@@ -50,13 +50,13 @@ helper_text = HELPER.read_text()
 check_text = CHECK.read_text()
 positive_text = POSITIVE.read_text()
 negative_text = NEGATIVE.read_text()
-if 'include "../../src/semantic/foreign_enum_validator_name.elisa"' not in positive_text:
+if 'include "../../src/semantic/declarations/externs_and_exports/foreign_enum_validator_name.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer imports the production validator-name predicate")
 if 'include "./foreign_enum_validator_name.elisa"' not in negative_text:
     raise SystemExit("negative controls no longer import the positive source-linked proof")
 if 'include "./foreign_enum_validator_name.elisa"' not in check_text:
     raise SystemExit("foreign-enum check no longer imports the isolated production predicate")
-if 'include "./check_extern_enum.elisa"' not in SEMANTIC.read_text():
+if 'include "./declarations/externs_and_exports/check_extern_enum.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("foreign-enum check is no longer included by the production semantic layer")
 if "ForeignEnumName::is_validator_of(function_name, name)" not in check_text:
     raise SystemExit("foreign-enum check no longer uses the proved validator-name predicate")

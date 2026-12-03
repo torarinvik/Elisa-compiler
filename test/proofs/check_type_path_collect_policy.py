@@ -18,10 +18,10 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/type_path_collect_policy.elisa"
-CONSUMER = ROOT / "src/semantic/check_type_path_separator.elisa"
+POLICY = ROOT / "src/semantic/resolution/modules_and_visibility/type_path_collect_policy.elisa"
+CONSUMER = ROOT / "src/semantic/resolution/modules_and_visibility/check_type_path_separator.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-RESOLVER = ROOT / "src/semantic/resolve_expr_walk.elisa"
+RESOLVER = ROOT / "src/semantic/resolution/names/resolve_expr_walk.elisa"
 POSITIVE = HERE / "type_path_collect_policy.elisa"
 NEGATIVE = HERE / "type_path_collect_policy_rejected.elisa"
 
@@ -93,7 +93,7 @@ def type_path_collect(expression: Ast::Expr, names: mutable darray[sview]&, dott
 '''
 if compact(function_section(consumer_text, "type_path_collect")) != compact(expected_wrapper):
     raise SystemExit("semantic type-path helper no longer delegates to the proved collector")
-if semantic_text.count('include "./check_type_path_separator.elisa"') != 1:
+if semantic_text.count('include "./resolution/modules_and_visibility/check_type_path_separator.elisa"') != 1:
     raise SystemExit("semantic root must include the type-path consumer exactly once")
 
 semantic_classifier = compact(function_section(resolver_text, "index_receiver_is_semantic_type_application"))
@@ -120,11 +120,11 @@ negative_names = {
     "field_separator_is_a_namespace_separator",
     "scope_separator_is_a_value_separator",
 }
-if 'include "../../src/semantic/type_path_collect_policy.elisa"' not in positive_text or \
+if 'include "../../src/semantic/resolution/modules_and_visibility/type_path_collect_policy.elisa"' not in positive_text or \
         'include "./type_path_collect_policy.elisa"' not in negative_text:
     raise SystemExit("type-path proof fixtures must import the production collector")
 if 'include "../../src/parser/parser_tokens.elisa"' not in positive_text or \
-        'include "../../src/parser/ast_nodes.elisa"' not in positive_text:
+        'include "../../src/parser/ast/ast_nodes.elisa"' not in positive_text:
     raise SystemExit("AST path proofs must import the production AST node definitions")
 if declarations(positive_text) != positive_names or declarations(negative_text) != negative_names:
     raise SystemExit("type-path proof declaration inventory changed")

@@ -3,10 +3,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_handler_capture_escape.elisa"
-WALK = ROOT / "src/semantic/check_handler_capture_escape_walk.elisa"
-PARSER_STMT = ROOT / "src/parser/parser_stmt_control.elisa"
-PARSER_FUNC = ROOT / "src/parser/parser_types_function.elisa"
+SOURCE = ROOT / "src/semantic/regions/views/check_handler_capture_escape.elisa"
+WALK = ROOT / "src/semantic/regions/views/check_handler_capture_escape_walk.elisa"
+PARSER_STMT = ROOT / "src/parser/statements/parser_stmt_control.elisa"
+PARSER_FUNC = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 FIXTURE = ROOT / "test/repro/handler_capture_escape/rejected/line_zero_annotation_owner_identity.elisa"
 SMOKE = ROOT / "test/parity/handler_capture_escape_smoke.sh"
 

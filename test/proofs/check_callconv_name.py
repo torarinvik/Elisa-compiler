@@ -14,11 +14,11 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-HELPER = ROOT / "src/semantic/callconv_name.elisa"
-CHECK = ROOT / "src/semantic/check_callconv.elisa"
-BOUNDS = ROOT / "src/semantic/check_extern_bounds.elisa"
+HELPER = ROOT / "src/semantic/declarations/externs_and_exports/callconv_name.elisa"
+CHECK = ROOT / "src/semantic/declarations/externs_and_exports/check_callconv.elisa"
+BOUNDS = ROOT / "src/semantic/declarations/externs_and_exports/check_extern_bounds.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-PARSER = ROOT / "src/parser/parser_decl.elisa"
+PARSER = ROOT / "src/parser/declarations/parser_decl.elisa"
 STAGE0 = ROOT.parent / "compiler/src/semantic/analyzer_annotations.go"
 POSITIVE = HERE / "callconv_name.elisa"
 NEGATIVE = HERE / "callconv_name_rejected.elisa"
@@ -146,7 +146,7 @@ check_text = CHECK.read_text()
 bounds_text = BOUNDS.read_text()
 semantic_text = SEMANTIC.read_text()
 parser_text = PARSER.read_text()
-if 'include "./callconv_name.elisa"' not in semantic_text:
+if 'include "./declarations/externs_and_exports/callconv_name.elisa"' not in semantic_text:
     raise SystemExit("semantic root no longer includes the source-linked calling-convention helper")
 if "CallConvName::is_supported(conv)" not in check_text:
     raise SystemExit("call-convention diagnostic no longer delegates to the proved classifier")
@@ -158,13 +158,13 @@ if "CallConvName::is_c_abi(convention)" not in bounds_text:
     raise SystemExit("extern-bounds validation no longer delegates to the proved C-ABI classifier")
 if "decorator.arg_count != CallConvName::SINGLE_ARGUMENT_COUNT" not in bounds_text:
     raise SystemExit("extern-bounds validation accepts malformed multi-argument callconv annotations")
-if 'include "./check_callconv.elisa"' not in semantic_text or 'include "./check_extern_bounds.elisa"' not in semantic_text:
+if 'include "./declarations/externs_and_exports/check_callconv.elisa"' not in semantic_text or 'include "./declarations/externs_and_exports/check_extern_bounds.elisa"' not in semantic_text:
     raise SystemExit("calling-convention consumers are no longer part of the semantic layer")
 capture = function_section(parser_text, "parse_decorator_arguments")
 if "token.start.usize()" not in capture or "token.start.usize() + token.length.usize()" not in capture:
     raise SystemExit("decorator arguments no longer preserve their exact token spans")
 for path in (POSITIVE, NEGATIVE):
-    if 'include "../../src/semantic/callconv_name.elisa"' not in path.read_text():
+    if 'include "../../src/semantic/declarations/externs_and_exports/callconv_name.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer imports the production helper")
 
 expected_positive = {

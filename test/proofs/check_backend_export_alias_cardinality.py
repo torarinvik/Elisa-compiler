@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
-SOURCE = ROOT / "src/backend/codegen_export_aliases.elisa"
+SOURCE = ROOT / "src/backend/foreign_interface/codegen_export_aliases.elisa"
 POSITIVE = HERE / "backend_export_alias_cardinality.elisa"
 EXPECTED = {
     "one_ready_instance_is_resolved": "68621e265a7316e94732c833253bfab8db89955cc7db17ac45f3f9ec2a961869",

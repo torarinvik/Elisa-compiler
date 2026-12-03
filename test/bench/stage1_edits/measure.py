@@ -18,7 +18,7 @@ EDIT_VALUES = (102, 203, 104, 205, 106)
 EDITS = {
     "body": ("src/driver/emit_edir/core_ir_artifacts.elisa",
              "CONSTANT_OPCODE, program.left, program.left_position", 2),
-    "binding": ("src/driver/pymodule/struct_py_to_c.elisa", "expects a writable, aligned,", 1),
+    "binding": ("src/driver/pymodule/value_conversion/struct_py_to_c.elisa", "expects a writable, aligned,", 1),
     "declaration": ("src/driver/emit_edir.elisa", "const PROGRAM_VERSION: u32 = 8", 1),
 }
 

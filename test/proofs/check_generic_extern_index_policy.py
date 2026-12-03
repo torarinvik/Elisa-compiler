@@ -18,8 +18,8 @@ SEMANTIC_DIR = ROOT / "src/semantic"
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/generic_extern_index_policy.elisa"
-RESOLVER = ROOT / "src/semantic/resolve_expr_walk.elisa"
+POLICY = ROOT / "src/semantic/resolution/names/generic_extern_index_policy.elisa"
+RESOLVER = ROOT / "src/semantic/resolution/names/resolve_expr_walk.elisa"
 SEMANTIC_API_FULL_PIPELINE = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
 SEMANTIC_API_TABLE_SETUP = ROOT / "src/semantic/semantic_api/table_setup.elisa"
 SEMANTIC_API_DIAGNOSTICS = ROOT / "src/semantic/semantic_api/diagnostic_output.elisa"
@@ -147,7 +147,7 @@ negative_names = {
     "false_claim_present_generic_extern_is_absent",
     "false_claim_absent_name_is_registered",
 }
-if 'include "../../src/semantic/generic_extern_index_policy.elisa"' not in positive_text or \
+if 'include "../../src/semantic/resolution/names/generic_extern_index_policy.elisa"' not in positive_text or \
         'include "./generic_extern_index_policy.elisa"' not in negative_text:
     raise SystemExit("generic-extern proof fixtures must import the production scan")
 if declarations(positive_text) != positive_names or declarations(negative_text) != negative_names:

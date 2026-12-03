@@ -5,7 +5,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_generic_operator_no_bound.elisa"
+SOURCE = ROOT / "src/semantic/declarations/generics_and_interfaces/check_generic_operator_no_bound.elisa"
 SMOKE = ROOT / "test/parity/diagnostics_smoke.sh"
 
 

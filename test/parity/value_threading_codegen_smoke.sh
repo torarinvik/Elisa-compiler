@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Value-threading, "owned in, owned out" (STYLE_GUIDE.md section 6;
-# src/parser/ast_value_threading*.elisa, src/backend/codegen_value_threading*.elisa).
+# src/parser/ast/ast_value_threading*.elisa, src/backend/declarations/codegen_value_threading*.elisa).
 #
 # test/fixtures/value_threading_pairs/NAME_value.elisa threads an owned value through a call
 # (`arr <- push_one(arr, 4)` with `def push_one(arr: darray[i64], x: i64) -> darray[i64]`);

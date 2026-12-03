@@ -1,0 +1,546 @@
+# Stage1 backend — declaring a function's LLVM signature and emitting its body.
+# Part of `module Backend` (see codegen.elisa); split out to keep each file short.
+
+extend Backend:
+    private:
+
+
+        # Emit the body of an already-declared function. False = declined.
+        # Binds `Self` for an impl member's body (see push_self_binding), then emits it.
+        def emit_function_body[@error_lines_region, @fns_region, @structs_region, @generics_region, @runtime_region](declaration: Decl, owner: sview @source, fn: LLVMValueRef, error_lines: darray[u32]& @error_lines_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime& @runtime_region, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, instantiation_row_hint: i64 = -1) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            structs.visibility.current_owner <- owner
+            generics.current_owner <- owner
+            self_bound: usize = push_self_binding(structs, function_line_of(declaration), function_offset_of(declaration))
+            emitted: bool = emit_function_body_bound(declaration, owner, fn, error_lines, fns, structs, generics, runtime, m, ctx, builder, instantiation_row_hint) can Global{Read,Write}
+            pop_type_bindings(structs, self_bound)
+            return emitted
+
+
+
+
+        def emit_function_body_bound[@error_lines_region, @fns_region, @structs_region, @generics_region, @runtime_region](declaration: Decl, owner: sview @source, fn: LLVMValueRef, error_lines: darray[u32]& @error_lines_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime& @runtime_region, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, instantiation_row_hint: i64 = -1) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if declaration is Decl.Func(function_name, params, return_type_opt, body, effects, decorators, line):
+                CompilerFault::generating(function_name) can Global.Write
+                structs.diagnostics.decline_line <- 0
+                structs.diagnostics.decline_kind <- ""
+                reset_region_uninferable(structs)
+                # Record the owning module for the whole of this body's emission, so a bare
+                # sibling call inside `module M:` can resolve to M's own member. Set on every
+                # function, "" included, so it never carries a stale owner from the previous
+                # one. See the bare-call resolver in codegen_call.elisa.
+                structs.visibility.current_owner <- owner
+                generics.current_owner <- owner
+                # From the ANNOTATION, not from `fns`: a generic TEMPLATE has no fns entry
+                # (only its instantiations do), and with bindings active the annotation
+                # already resolves `T` to this instantiation's concrete type.
+                # A MISSING return annotation means `void` — `def zero_buckets[K,T](…):` with
+                # no `-> T` is a void procedure (the std dict's zero-fill / place / clear
+                # helpers are all written this way). Only a PRESENT but unmodeled annotation
+                # declines.
+                return_value_type: mutable ValueType = ValueType{kind: TypeKind.Void, bits: 0}
+                if return_type_opt is declared_return:
+                    return_value_type <- annotation_value_type(declared_return, structs)
+                return false if return_value_type.kind == TypeKind.Unmodeled
+                old_snapshot_calls: mutable darray[Expr] @source = []
+                old_snapshot_arguments: mutable darray[Expr] @source = []
+                if not codegen_collect_old_postconditions(body, &old_snapshot_calls, &old_snapshot_arguments):
+                    structs.diagnostics.decline_line <- line.line if structs.diagnostics.decline_line == 0
+                    structs.diagnostics.decline_kind <- "old-value postcondition snapshot"
+                    return false
+                if arena_managed_growth_outside_in(params, body, structs):
+                    structs.diagnostics.decline_line <- line.line if structs.diagnostics.decline_line == 0
+                    structs.diagnostics.decline_kind <- "reference parameter grown outside `in <arena>:` in a function that takes an Arena"
+                    return false
+                # EDIR and native code consume the same preflighted scalar program. Keep
+                # debug and trace builds on the existing body path until CoreIR carries
+                # equivalent statement locations and trace instrumentation.
+                if not runtime.debug_active and not runtime.trace_enabled and old_snapshot_calls.count == 0:
+                    if ElisaCoreIR::lower_function(declaration, owner) is core_program:
+                        if ElisaCoreIR::scalar_expression_is_defined(core_program):
+                            while structs.contracts.pending_ensures.count > 0 |structs|:
+                                _ = structs.contracts.pending_ensures.pop()
+                            clear_narrowings(structs)
+                            emit_core_i64_program(core_program, fn, ctx, builder)
+                            return true
+                # `ensure` clauses and narrowing proofs are per-FUNCTION: drop the previous
+                # function's, or they would apply to a body that never asserted them.
+                while structs.contracts.pending_ensures.count > 0 |structs|:
+                    _ = structs.contracts.pending_ensures.pop()
+                clear_narrowings(structs)
+                entry: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, fn, "entry")
+                LLVMPositionBuilderAtEnd(builder, entry)
+                # A shared builder may carry the previous function's source location.
+                # Give generated prologue/cleanup calls this function's own fallback
+                # location; calls to debuggable functions require a location too.
+                LLVMSetCurrentDebugLocation2(builder, null)
+                entry_subprogram: LLVMMetadataRef = LLVMGetSubprogram(fn)
+                if entry_subprogram != zeroed:
+                    entry_location: LLVMMetadataRef = LLVMDIBuilderCreateDebugLocation(ctx, (Lexer::source_original_line(line.line) can Global{Read,Write}), line.column, entry_subprogram, null)
+                    LLVMSetCurrentDebugLocation2(builder, entry_location)
+
+                # This function's AUTO REGION.  The bootstrap path keeps the established
+                # zeroed per-function carrier while the stage1 region-inference pass is still
+                # being brought to parity with stage0; removing it here makes the self-hosted
+                # compiler lose the ambient arena used by container-building helpers.
+                local_runtime: mutable Runtime = copied_runtime(runtime)
+                local_runtime.caller_region_parameter_start <- -1
+                local_runtime.old_snapshot_calls <- old_snapshot_calls
+                local_runtime.old_snapshot_arguments <- old_snapshot_arguments
+                local_runtime.old_snapshot_slots <- []
+                local_runtime.old_snapshot_types <- []
+                local_runtime.trace_enabled <- false if owner == "" and name_is_trace_callback(function_name)
+                local_runtime.function_line <- line.line
+                local_runtime.function_offset <- function_offset_of(declaration)
+                local_runtime.trace_function_id <- trace_identity_id_for_function(owner, function_name, params.count, line.line, fn)
+                local_runtime.disjoint_function_name <- function_name
+                local_runtime.disjoint_function_mask <- disjoint_function_mask(function_name, structs)
+                local_runtime.fast_math <- runtime.global_fast_math
+                for decorator in decorators |local_runtime|:
+                    local_runtime.fast_math <- true if decorator.name == "fast_math"
+                if local_runtime.trace_enabled:
+                    trace_name_storage: mutable darray[u8] = []
+                    local_runtime.trace_name <- LLVMBuildGlobalStringPtr(builder, sview_to_cstr(function_name, trace_name_storage), "trace.function")
+                    _ = LLVMBuildCall2(builder, local_runtime.trace_fault_install_type, local_runtime.trace_fault_install, null, 0, "")
+                    entry_trace: LLVMValueRef = declare_or_get_named(m, "elisa_trace_function_entry_id", local_runtime.trace_record_id_type)
+                    entry_arguments: mutable darray[LLVMValueRef] = [local_runtime.trace_name, LLVMConstInt(LLVMInt32TypeInContext(ctx), line.line.u64(), 0), LLVMConstInt(LLVMInt64TypeInContext(ctx), local_runtime.trace_function_id, 0)]
+                    entry_arguments_pointer: void& = (&entry_arguments[0]).cast[void&] can Unsafe.PointerCast
+                    _ = LLVMBuildCall2(builder, local_runtime.trace_record_id_type, entry_trace, entry_arguments_pointer, 3, "")
+                # A function taking a growable container by reference grows the CALLER's
+                # region, handed over as the implicit trailing parameter, rather than its
+                # own: the container's backing outlives this call, so allocating it from a
+                # region freed at return would hand the caller freed memory.
+                # An error fn's out-param is LLVM param 0; declared params (and the arena)
+                # shift past it by one. Large aggregate returns use the same leading slot
+                # shape, but their slot is the sret destination and the function returns void.
+                fn_is_error: bool = line_is_error_returning(structs.errors.error_fn_lines, structs.errors.error_fn_offsets, function_line_of(declaration), function_offset_of(declaration))
+                error_param_offset: u32 = 1 if fn_is_error else 0
+                sret_return: bool = not fn_is_error and value_type_uses_sret(return_value_type, structs, ctx)
+                leading_param_offset: u32 = 1 if fn_is_error or sret_return else 0
+                if fn_is_error:
+                    local_runtime.error_out <- LLVMGetParam(fn, 0)
+                    local_runtime.in_error_fn <- true
+                    local_runtime.error_fn_line <- function_line_of(declaration)
+                    local_runtime.error_fn_offset <- function_offset_of(declaration)
+                    local_runtime.error_fn_family <- resolved_error_family(line_error_set_name(structs.errors.error_fn_lines, structs.errors.error_fn_offsets, structs.errors.error_fn_set_names, function_line_of(declaration), function_offset_of(declaration)), structs)
+                # The body's declared return type, so an expression emitter that must emit a
+                # `return` from inside an expression (a terminating `catch` arm) has a type to
+                # emit the returned value at.
+                local_runtime.fn_return_type <- copied_type(return_value_type)
+                local_runtime.main_returns_status <- owner == "" and function_name == "main" and return_value_type.kind == TypeKind.Void and not fn_is_error and not sret_return
+                # The hidden-parameter ABI is whatever the DECLARATION built the LLVM function
+                # type with — read it back rather than recomputing it.
+                #
+                # Recomputing was wrong twice over: the body asked
+                # `function_needs_store_for_declaration` where the declaration asked
+                # `function_needs_ast_store or force_ast_store or params_include_packed_ast`,
+                # and `signature_needs_arena` is order-dependent (a `dict[K, T]&` parameter only
+                # counts as growable once DynDict[K, T] is registered, and declaration and body
+                # run in different registration states). Either disagreement shifts every
+                # trailing parameter: the body then reads its arena or its AoS store out of a
+                # register the caller never set, and the first packed-AST access dereferences
+                # garbage. That is what crashed the stage1-built analyzer in
+                # Semantic.check_expression_mutating_call.
+                #
+                # A missing row can only mean this body has no declaration, which cannot happen
+                # (declare_module_functions runs first) — recompute there so the fallback is
+                # still defined rather than silently ABI-less.
+                declared_arena_count: i64 = function_arena_count_for_declaration(declaration, fns)
+                # ...except a generic INSTANTIATION, which has no row (templates are never
+                # declared into fns). Its signature was built by instantiate_generic with
+                # this same predicate over the same bindings, so recomputing here agrees.
+                ast_store_needed: bool = function_needs_store_for_declaration(declaration, fns) if declared_arena_count >= 0 else declaration_signature_needs_store(params, return_value_type, structs)
+                signature_arena_slots: mutable usize = signature_arena_count(function_name, owner, params, return_value_type, body, function_line_of(declaration), function_offset_of(declaration), structs)
+                arena_count: mutable usize = frontend_arena_count(owner, function_name, signature_arena_slots, ast_store_needed)
+                arena_count <- declared_arena_count.usize() if declared_arena_count >= 0
+                # A generic instantiation's hidden-arena layout was RECORDED when its signature
+                # was declared (instantiation_arena_layout); read it back rather than trusting a
+                # recomputation to agree with the handle's parameter list.
+                instantiation_row: mutable i64 = -1
+                if declared_arena_count < 0:
+                    instantiation_row <- instantiation_row_hint
+                    instantiation_row <- instantiation_index_of_handle(generics, fn) if instantiation_row < 0
+                if instantiation_row >= 0 and instantiation_row.usize() < generics.inst_arena_counts.count:
+                    arena_count <- generics.inst_arena_counts[instantiation_row.usize()]
+                threads_arena: bool = arena_count > 0
+                function_region_row: i64 = function_index_of_line_offset(fns, function_dispatch_owner(structs, owner, line.line, function_offset_of(declaration)), function_name, function_line_of(declaration), function_offset_of(declaration))
+                if instantiation_row >= 0 and instantiation_row.usize() < generics.inst_arena_region_parameter_starts.count:
+                    local_runtime.caller_region_parameter_start <- generics.inst_arena_region_parameter_starts[instantiation_row.usize()]
+                elif declared_arena_count >= 0 and not generic_helper_uses_explicit_allocator(function_name):
+                    local_runtime.caller_region_parameter_start <- function_parameter_region_count(fns, function_region_row).i64()
+                    local_runtime.caller_region_parameter_start <- local_runtime.caller_region_parameter_start + 1 if signature_returns_caller_region(return_value_type, function_offset_of(declaration), structs) and not params_manage_arena(params, structs)
+                # A hidden arena parameter is an ABI fact. For functions without one,
+                # allocate the lazy per-function carrier only when the body can actually
+                # construct or grow region-backed data. Scalar-only bodies must not acquire
+                # an `arena_free` dependency just because the old bootstrap emitter wrapped
+                # every function uniformly.
+                needs_auto_region: mutable bool = auto_region_function_body_needs_arena(body, return_value_type, fns, structs, generics)
+                local_packed_store_root: i64 = -1 if statements_borrow_packed_ast(body, structs) else auto_region_statements_packed_store_root(body, fns, structs)
+                # A by-value owning argument can carry caller-region storage into a
+                # mutable global even when this body allocates nothing. The store needs
+                # a scratch carrier so the global can be re-homed before the caller's
+                # region ends (for example, publishing a `Clip?` built by a caller).
+                structs.bindings.global_store_shadows <- []
+                stores_global: mutable bool = false
+                global_store_scan_needed: mutable bool = needs_auto_region
+                # A body that needs no carrier can still forward a caller-owned aggregate
+                # into a global. Scan those bodies only when a by-value parameter can carry
+                # region storage; scalar-only functions keep the existing cheap path.
+                if not global_store_scan_needed:
+                    for region_parameter in params |global_store_scan_needed, structs|:
+                        region_parameter_type: ValueType = parameter_decl_value_type(region_parameter, params, structs)
+                        global_store_scan_needed <- true if value_type_owns_region_storage(region_parameter_type, structs, 0)
+                if global_store_scan_needed:
+                    for shadow_parameter in params |structs|:
+                        structs.bindings.global_store_shadows.push(shadow_parameter.name)
+                    stores_global <- function_name != "arena_free" and auto_region_statements_store_global(body, structs)
+                    structs.bindings.global_store_shadows <- []
+                needs_auto_region <- true if stores_global
+                # Creating an implicit packed store allocates its state even when
+                # the ordinary body scan finds no direct allocation. A received
+                # hidden store already owns its arena and needs no new carrier.
+                needs_auto_region <- true if not ast_store_needed and local_packed_store_root >= 0
+                # A hidden AST store normally arrives with its own arena in the store
+                # value. Store-aware helpers therefore do not acquire a carrier merely
+                # because their ABI carries a store; actual packed constructors and the
+                # synthetic compiler-main root are handled by the body scan below.
+                # The hidden store precedes the region slots in the stage0 ABI. Region slots are
+                # caller-owned, but the body may still need a separate function-local scratch
+                # arena for temporaries such as the `digits` array in append_decimal.
+                caller_arena_parameter_index: u32 = params.count.u32() + leading_param_offset + (1 if ast_store_needed else 0)
+                if threads_arena:
+                    local_runtime.caller_arenas <- []
+                    for arena_index in 0..<arena_count |local_runtime, fn, caller_arena_parameter_index|:
+                        local_runtime.caller_arenas <- local_runtime.caller_arenas.push(LLVMGetParam(fn, caller_arena_parameter_index + arena_index.u32()))
+                    local_runtime.caller_arena <- local_runtime.caller_arenas[0]
+                # `arena_free` must NOT own an auto region. The epilogue releases the region by
+                # CALLING arena_free, so arena_free would call itself unconditionally on every
+                # exit path — an infinite recursion that exhausts the stack and then faults in
+                # the PROLOGUE, which is why the crash reads as `arena_free + 8` storing to
+                # `[sp, #0x10]` rather than as a bad pointer.
+                #
+                # Invisible in a program: the Elisa body is dead there because calls bind to
+                # elisacore_runtime.o's C copy. It is exactly what made the stage1-built runtime
+                # object segfault (exit 139) once that body became the live one.
+                #
+                # arena_free is the unique self-referential case — every other function's
+                # epilogue calls a DIFFERENT function, so it terminates — and it allocates
+                # nothing, so it has no use for a region. Clearing `owns_arena` suppresses both
+                # the regions-stack unwind and emit_region_free, which are separate paths.
+                # A threaded region is an ownership fact, not only a growth hint. Aggregate
+                # temporaries may be adopted into caller-owned tables after construction, so
+                # allocating them in a callee scratch arena creates latent use-after-free even
+                # when the final push itself selects the right parameter arena. Use scratch
+                # storage only when the signature has no caller-owned region at all.
+                # A `static T&` result asserts PROGRAM lifetime: a function that builds local
+                # containers to return a pointer into them (`out: dstr = []`, push, `return
+                # (&out[0]).cast[static u8&]`) allocates them in the permanent arena, never in a
+                # per-call region freed at return (stage0 analyzer_region_polymorphism: bind the
+                # ambient region to perm when not region-polymorphic and no Arena parameter).
+                binds_perm: mutable bool = false
+                if needs_auto_region and not stores_global and not threads_arena and return_value_type.kind == TypeKind.Ref and return_type_opt is static_return:
+                    binds_perm <- annotation_is_static_qualified(static_return)
+                stable_base_prepare(body, return_type_opt, &local_runtime, structs, ctx, builder) if function_name != "arena_free"
+                if binds_perm:
+                    local_runtime.arena <- perm_arena_global(structs, m, ctx)
+                    local_runtime.owns_arena <- false
+                elif needs_auto_region and not threads_arena:
+                    arena_type: LLVMTypeRef = arena_llvm_type(ctx, structs.target.target_pointer_bits)
+                    local_runtime.rehome_fns <- []
+                    global_rehome_set_scratch(local_runtime, null)
+                    # The body may leave module globals pointing at what it allocates. Keep
+                    # the ordinary scratch region and re-home each touched global into its
+                    # own generational region before the scratch is freed
+                    # (codegen_global_rehome.elisa). Only when some touched global's type
+                    # cannot be deep-cloned does the body fall back to the never-freed
+                    # static region.
+                    rehome_helpers: mutable darray[LLVMValueRef] = []
+                    rehome_supported: mutable bool = stores_global
+                    if stores_global:
+                        structs.bindings.global_store_shadows <- []
+                        for shadow_parameter in params |structs|:
+                            structs.bindings.global_store_shadows.push(shadow_parameter.name)
+                        rehome_indices: mutable darray[i64] = []
+                        global_rehome_collect_statements(body, structs, rehome_indices)
+                        for rehome_index in rehome_indices |rehome_helpers, rehome_supported, structs, local_runtime, m, ctx|:
+                            if (global_rehome_helper(rehome_index, structs, &local_runtime, m, ctx) can Global{Read,Write}) is rehome_helper:
+                                rehome_helpers.push(rehome_helper)
+                            else:
+                                rehome_supported <- false
+                        structs.bindings.global_store_shadows <- []
+                    if stores_global and not rehome_supported:
+                        local_runtime.arena <- auto_region_static_region(arena_type, m)
+                        local_runtime.owns_arena <- false
+                    else:
+                        arena_slot: LLVMValueRef = build_auto_region(builder, ctx, structs.target.target_pointer_bits)
+                        local_runtime.arena <- arena_slot
+                        local_runtime.owns_arena <- true
+                        stack_block_prepare(body, params, &local_runtime, structs, ctx, builder) if not stores_global and function_name != "arena_free"
+                        if stores_global:
+                            local_runtime.rehome_fns <- rehome_helpers
+                            global_rehome_set_scratch(local_runtime, arena_slot)
+                            local_runtime.rehome_fn_type <- global_rehome_fn_type(ctx)
+                    # Keep arena_free from taking ownership of its own carrier.
+                    local_runtime.owns_arena <- false if function_name == "arena_free" and owner == ""
+                elif threads_arena:
+                    # There is no local allocation to reclaim. Container growth through a
+                    # by-reference parameter still uses the caller-owned region.
+                    local_runtime.arena <- local_runtime.caller_arena
+                    local_runtime.owns_arena <- false
+                    # A local that provably stays here does not belong in the caller's arena.
+                    # An ambient byte view borrows the local record's backing array.
+                    returns_ambient_view: bool = signature_returns_ambient_view(return_value_type, function_offset_of(declaration), structs)
+                    all_scratch_names: darray[sview] = [] if returns_ambient_view else local_scratch_names_of(body, params, fns, structs, generics)
+                    local_scratch_names: darray[sview] = stable_base_without(all_scratch_names, local_runtime.stack_block_names)
+                    if local_scratch_names.count > 0:
+                        local_scratch_type: LLVMTypeRef = arena_llvm_type(ctx, structs.target.target_pointer_bits)
+                        local_scratch_slot: LLVMValueRef = build_entry_alloca(builder, local_scratch_type, "local.scratch.region")
+                        _ = LLVMBuildStore(builder, LLVMConstNull(local_scratch_type), local_scratch_slot)
+                        local_scratch_strategy: LLVMValueRef = LLVMBuildStructGEP2(builder, local_scratch_type, local_scratch_slot, 3, "local.scratch.strategy")
+                        _ = LLVMBuildStore(builder, LLVMConstInt(runtime_size_llvm_type(ctx, structs.target.target_pointer_bits), 0, 0), local_scratch_strategy)
+                        local_runtime.local_scratch <- local_scratch_slot
+                        local_runtime.local_scratch_names <- local_scratch_names
+                    if stores_global:
+                        # The body's ordinary allocations remain in its caller-owned
+                        # carriers, but a value copied into a global still needs an
+                        # independently owned scratch region for generational re-homing.
+                        # Reusing the caller's arena here would retain old generations
+                        # until the caller ends, so keep this scratch in the function's
+                        # own cleanup stack.
+                        arena_type: LLVMTypeRef = arena_llvm_type(ctx, structs.target.target_pointer_bits)
+                        rehome_slot: LLVMValueRef = build_entry_alloca(builder, arena_type, "global.rehome.region")
+                        _ = LLVMBuildStore(builder, LLVMConstNull(arena_type), rehome_slot)
+                        strategy_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, arena_type, rehome_slot, 3, "global.rehome.strategy")
+                        _ = LLVMBuildStore(builder, LLVMConstInt(runtime_size_llvm_type(ctx, structs.target.target_pointer_bits), 0, 0), strategy_pointer)
+                        rehome_helpers: mutable darray[LLVMValueRef] = []
+                        rehome_supported: mutable bool = stores_global
+                        structs.bindings.global_store_shadows <- []
+                        for shadow_parameter in params |structs|:
+                            structs.bindings.global_store_shadows.push(shadow_parameter.name)
+                        rehome_indices: mutable darray[i64] = []
+                        global_rehome_collect_statements(body, structs, rehome_indices)
+                        for rehome_index in rehome_indices |rehome_helpers, rehome_supported, structs, local_runtime, m, ctx|:
+                            if (global_rehome_helper(rehome_index, structs, &local_runtime, m, ctx) can Global{Read,Write}) is rehome_helper:
+                                rehome_helpers.push(rehome_helper)
+                            else:
+                                rehome_supported <- false
+                        structs.bindings.global_store_shadows <- []
+                        return false if not rehome_supported
+                        local_runtime.rehome_fns <- rehome_helpers
+                        global_rehome_set_scratch(local_runtime, rehome_slot)
+                        local_runtime.rehome_fn_type <- global_rehome_fn_type(ctx)
+                else:
+                    # No body operation should consume this placeholder. It is a correctly
+                    # typed null pointer so a declined/unmodeled path cannot accidentally
+                    # turn a zeroed LLVM handle into an arbitrary pointer.
+                    local_runtime.arena <- LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
+                    local_runtime.owns_arena <- false
+                if ast_store_needed:
+                    store_parameter_index: u32 = params.count.u32() + leading_param_offset
+                    local_runtime.active_store <- LLVMGetParam(fn, store_parameter_index)
+                    # The AST hierarchy is a single compiler-internal store rooted at
+                    # `Node`. Use the actual registered root index so constructors and
+                    # matches in Parser/Backend bodies can validate the hidden store ABI.
+                    # The store belongs to the hierarchy this signature actually mentions,
+                    # not to a hierarchy named "Node". For the compiler's own AST the two
+                    # are the same; for a user hierarchy (a widget tree) the root is its own
+                    # declaration, and hardcoding Node handed the body the wrong store index
+                    # so every match over the value declined.
+                    local_runtime.active_store_enum <- body_store_root_index(declaration, fns, structs)
+                    local_runtime <- packed_runtime_for_mode(local_runtime, packed_mode_at_slot(structs, local_runtime.active_store_enum), m, ctx, structs.target.target_pointer_bits) if local_runtime.active_store_enum >= 0
+                    local_runtime.active_store_is_block <- true
+                elif local_packed_store_root >= 0:
+                    local_runtime <- packed_runtime_for_mode(local_runtime, packed_mode_at_slot(structs, local_packed_store_root), m, ctx, structs.target.target_pointer_bits)
+                    # User packed/recursive enums use an implicit store owned by the
+                    # function's inferred region. Only the compiler's sealed AST hierarchy
+                    # receives the hidden store parameter above; treating every packed enum
+                    # as AST would force helper callers to carry a store ABI that stage0 does
+                    # not have. The store is created once at function entry and reused by all
+                    # bare `new Enum.V(...)` constructions and matches in this region.
+                    local_packed_row_bytes: i64 = packed_store_runtime_row_bytes(structs, local_packed_store_root, local_runtime.packed_mode)
+                    # Size the side columns from the concrete storage policy. Unannotated
+                    # commons are side-tabled in every dense packed ABI; inline declarations
+                    # must not create phantom columns.
+                    local_packed_commons: u32 = packed_aos_common_count(structs, local_packed_store_root)
+                    local_packed_side_words: u32 = packed_store_side_words(structs, local_packed_store_root, local_runtime.packed_mode) if local_packed_commons == 0 else packed_side_common_word_count_at_slot(structs, local_packed_store_root, local_packed_commons)
+                    local_packed_state: LLVMValueRef = packed_state_for_slot(structs, local_packed_store_root, local_runtime, local_runtime.arena, local_packed_row_bytes, local_packed_side_words, m, ctx, builder)
+                    local_packed_store_type: ValueType = ValueType{kind: TypeKind.PackedStore, bits: local_packed_store_root.u32()}
+                    local_packed_store_llvm: LLVMTypeRef = llvm_type_of(local_packed_store_type, structs, ctx)
+                    local_packed_with_arena: LLVMValueRef = LLVMBuildInsertValue(builder, LLVMGetUndef(local_packed_store_llvm), local_runtime.arena, 0, "local.packed.store.arena")
+                    local_packed_with_row: LLVMValueRef = LLVMBuildInsertValue(builder, local_packed_with_arena, LLVMConstInt(LLVMInt64TypeInContext(ctx), local_packed_row_bytes.u64(), 0), 1, "local.packed.store.row_bytes")
+                    local_runtime.active_store <- LLVMBuildInsertValue(builder, local_packed_with_row, local_packed_state, 2, "local.packed.store")
+                    local_runtime.active_store_enum <- local_packed_store_root
+                    local_runtime.active_store_is_block <- true
+                # Stage0's executable entry point is deliberately store-free in its public
+                # signature, but it creates the compiler AST store before calling the
+                # frontend.  The frontend wrappers receive that value as their hidden store
+                # context.  Without this entry initialization, stage1 passes a null store
+                # into `frontend_parser_parse_file`; parsing can appear to work until the
+                # first nested AST handle is resolved, at which point the AoS index is
+                # interpreted against an uninitialized store and eventually goes out of
+                # range.
+                # ...only when `Node` is the compiler's own AST ROOT (the reserved,
+                # variant-less header). A program that declares its own `packed enum Node:`
+                # got a free active store here, so its constructor emitted where stage0
+                # rejects it ("requires an active in Node.Store: scope").
+                # ...for the program's sealed hierarchy root, whichever it is. Keyed on the
+                # reserved variant-less root ROW rather than the name "Node" so a user
+                # hierarchy's `main` creates the one store its whole tree shares.
+                entry_root_index: i64 = program_hierarchy_root_index(structs)
+                if owner == "" and function_name == "main" and needs_auto_region and packed_is_ast_root_row(structs, entry_root_index):
+                    root_index: i64 = entry_root_index
+                    return false if root_index < 0
+                    local_runtime <- packed_runtime_for_mode(local_runtime, packed_mode_at_slot(structs, root_index), m, ctx, structs.target.target_pointer_bits)
+                    row_bytes: i64 = packed_store_runtime_row_bytes(structs, root_index, local_runtime.packed_mode)
+                    side_words: u32 = packed_store_side_words(structs, root_index, local_runtime.packed_mode)
+                    state: LLVMValueRef = packed_state_for_slot(structs, root_index, local_runtime, local_runtime.arena, row_bytes, side_words, m, ctx, builder)
+                    store_type: ValueType = ValueType{kind: TypeKind.PackedStore, bits: root_index.u32()}
+                    store_llvm: LLVMTypeRef = llvm_type_of(store_type, structs, ctx)
+                    with_arena: LLVMValueRef = LLVMBuildInsertValue(builder, LLVMGetUndef(store_llvm), local_runtime.arena, 0, "main.packed.store.arena")
+                    with_row: LLVMValueRef = LLVMBuildInsertValue(builder, with_arena, LLVMConstInt(LLVMInt64TypeInContext(ctx), row_bytes.u64(), 0), 1, "main.packed.store.row_bytes")
+                    local_runtime.active_store <- LLVMBuildInsertValue(builder, with_row, state, 2, "main.packed.store")
+                    local_runtime.active_store_enum <- root_index
+
+                # Each parameter gets a slot too, so a parameter reads and assigns exactly
+                # like a local and emit_expression's Ident path needs no param special
+                # case. mem2reg removes the copy.
+                # Cache-capable emitters may retain metadata in either table.
+                # Program-owned backing outlives both independent caller regions.
+                in source:
+                    local_scope: mutable Scope = Scope{names: [], slots: [], types: [], pool_names: [], group_names: [], deferred: []}
+                    scope_load_aliases(body, structs, &local_scope)
+                    loops: mutable LoopStack = LoopStack{exits: [], continues: [], defer_marks: []}
+                    # The function's auto region is the outermost OWNED region — unless the arena
+                    # is threaded in, in which case it is the CALLER's and nothing here frees it,
+                    # so the stack stays empty.
+                    regions: mutable RegionStack = RegionStack{arenas: []}
+                    regions.arenas.push(local_runtime.arena) if local_runtime.owns_arena
+                    for stack_block_arena in local_runtime.stack_block_arenas |regions|:
+                        regions.arenas.push(stack_block_arena)
+                    if local_runtime.rehome_scratch is function_rehome_scratch:
+                        regions.arenas.push(function_rehome_scratch) if function_rehome_scratch != local_runtime.arena
+                    if local_runtime.local_scratch is function_local_scratch:
+                        regions.arenas.push(function_local_scratch)
+                    parameter_index: mutable u32 = leading_param_offset
+                    parameter_arena_index: mutable i64 = 0
+                    # An Arena-taking function has no hidden caller slots (params_manage_arena), so a
+                    # reference parameter is marked ARENA_MANAGED_PARAMETER instead: inside `in a:`
+                    # it grows into the active arena, as stage0 does. Falling through to the scratch
+                    # arena grew the caller's darray into memory freed at return.
+                    parameters_arena_managed: bool = params_manage_arena(params, structs)
+                    for parameter in params |local_scope, parameter_index, fn, ctx, builder|:
+                        parameter_type: ValueType = parameter_decl_value_type(parameter, params, structs)
+                        if parameter.name == "incoming":
+                            dbg_event_type("EVENT_PARAMETER", structs.visibility.current_owner, parameter_type, structs)
+                        source_parameter_index: u32 = parameter_index - leading_param_offset
+                        name_storage: mutable darray[u8] = []
+                        parameter_value: mutable LLVMValueRef = LLVMGetParam(fn, parameter_index)
+                        parameter_llvm_type: LLVMTypeRef = llvm_type_of(parameter_type, structs, ctx)
+                        slot: LLVMValueRef = build_entry_alloca(builder, parameter_llvm_type, sview_to_cstr(parameter.name, name_storage))
+                        if value_type_uses_indirect_aggregate(parameter_type, structs, ctx):
+                            parameter_alignment: mutable u32 = LLVMABIAlignmentOfType(structs.target.target_data, parameter_llvm_type)
+                            parameter_alignment <- 1 if parameter_alignment == 0
+                            LLVMSetAlignment(slot, parameter_alignment)
+                            _ = LLVMBuildMemCpy(builder, slot, parameter_alignment, parameter_value, parameter_alignment, LLVMConstInt(LLVMInt64TypeInContext(ctx), LLVMABISizeOfType(structs.target.target_data, parameter_llvm_type), 0))
+                        else:
+                            _ = LLVMBuildStore(builder, parameter_value, slot)
+                        declare_local(&local_scope, parameter.name, slot, parameter_type)
+                        # A BY-VALUE parameter carries the obligation its caller handed over:
+                        # `consume(move t)` suppresses the caller's drop, so the callee owes the
+                        # one release. Registering only locals leaked every moved-in value.
+                        # register_drop_cleanup is a no-op for anything but a struct with a
+                        # `__drop__` hook, so references and scalars are unaffected. The
+                        # parameter already has its own alloca above, so the drop zeroes this
+                        # frame's slot and never reaches back into the caller's.
+                        #
+                        # EXCEPT inside a destructor: `__drop__` IS its receiver's death, so
+                        # arming a cleanup for `self` there recurses until the stack dies
+                        # (stage0's isOwnDropReceiver guard). A destructor takes only its
+                        # receiver, so skipping the whole body is the same rule.
+                        register_drop_cleanup(parameter.name, parameter_type, slot, line.line, &local_scope, structs, ctx, builder) if function_name != "__drop__"
+                        has_parameter_region: bool = function_region_row >= 0 and fns.param_start[function_region_row.usize()] + source_parameter_index.usize() < fns.param_region_slots.count and fns.param_region_slots[fns.param_start[function_region_row.usize()] + source_parameter_index.usize()]
+                        if has_parameter_region:
+                            mark_last_local_parameter_arena(local_scope, parameter_arena_index)
+                            parameter_arena_index <- parameter_arena_index + 1
+                        elif instantiation_row >= 0 and instantiation_row.usize() < generics.inst_arena_param_counts.count and source_parameter_index.usize() < generics.inst_arena_param_counts[instantiation_row.usize()]:
+                            # An instantiation has no fns row; its per-parameter slots were recorded.
+                            instantiation_parameter_slot: i64 = generics.inst_arena_param_slots[generics.inst_arena_param_start[instantiation_row.usize()] + source_parameter_index.usize()]
+                            mark_last_local_parameter_arena(local_scope, instantiation_parameter_slot) if instantiation_parameter_slot >= 0
+                        elif parameters_arena_managed and parameter_type.kind == TypeKind.Ref:
+                            mark_last_local_parameter_arena(local_scope, ARENA_MANAGED_PARAMETER)
+                        if local_runtime.disjoint_function_mask != 0 and source_parameter_index < DISJOINT_SCOPE_COUNT and disjoint_numeric_darray_ref(parameter.type_expression, structs):
+                            bit: mutable u64 = 1
+                            for _ in 0..<source_parameter_index |bit|:
+                                bit <- bit * 2
+                            if (local_runtime.disjoint_function_mask / bit) % 2 == 1:
+                                local_runtime.disjoint_param_slots <- local_runtime.disjoint_param_slots.push(slot)
+                                local_runtime.disjoint_param_indices <- local_runtime.disjoint_param_indices.push(source_parameter_index)
+                        # DWARF argument numbers start at 1, and count DECLARED parameters --
+                        # the error out-param and the threaded arena are ABI additions the
+                        # source never named, so they are not numbered here.
+                        declare_debug_variable(parameter.name, slot, parameter_type, parameter_index + 1 - leading_param_offset, line.line, fn, local_runtime, structs, ctx, builder) can Global{Read,Write}
+                        parameter_index <- parameter_index + 1
+
+                    local_scope.source_parameter_count <- local_scope.names.count
+                    can Abort.Panic, Memory.Allocate, Unsafe.PointerCast:
+                        local_runtime.disjoint_scope_refs <- build_disjoint_scopes(m, local_runtime.disjoint_param_indices, ctx, builder)
+
+                    old_snapshot_slots: mutable darray[LLVMValueRef] = []
+                    old_snapshot_types: mutable darray[ValueType] = []
+                    if not (emit_contract_old_snapshots(&local_scope, local_runtime.old_snapshot_calls, local_runtime.old_snapshot_arguments, fns, structs, generics, &old_snapshot_slots, &old_snapshot_types, &local_runtime, m, ctx, builder) can Global{Read,Write}):
+                        structs.diagnostics.decline_line <- line.line if structs.diagnostics.decline_line == 0
+                        structs.diagnostics.decline_kind <- "old-value postcondition snapshot expression"
+                        return false
+                    local_runtime.old_snapshot_slots <- old_snapshot_slots
+                    local_runtime.old_snapshot_types <- old_snapshot_types
+
+                    body_status: mutable EmitStatus = EmitStatus.Open
+                    body_status <- emit_statements(body, return_value_type, &local_scope, &loops, &regions, fns, structs, generics, &local_runtime, m, ctx, builder) can Global{Read,Write}
+                    return false if body_status == EmitStatus.Declined
+                    if local_scope.alias_growth_ambiguous:
+                        structs.diagnostics.decline_line <- line.line if structs.diagnostics.decline_line == 0
+                        structs.diagnostics.decline_kind <- "growth through a reference that may alias storage in different caller regions"
+                        return false
+                    # A `-> void` function may legitimately run off the end: close it with
+                    # `ret void` (and free the region first, like any other return path). A
+                    # value-returning function that falls through is NOT modeled — rather than
+                    # invent a return value, decline; LLVM would reject the open block anyway.
+                    if body_status == EmitStatus.Open:
+                        return false if:
+                            return_value_type.kind != TypeKind.Void
+                            not (emit_void_ensure_checks(&local_scope, fns, structs, generics, &local_runtime, m, ctx, builder) can Global{Read,Write})
+                        # `defer` runs on EVERY exit, and falling off the end of a `-> void`
+                        # function is one. Only the explicit-`return` paths unwound them, so a
+                        # void function with no trailing `return` silently dropped every deferred
+                        # block: `defer block: note(1)` … `note(3)` answered 3 where stage0
+                        # answers 31. Found by adversarial differential testing; nothing in the
+                        # compiler's own sources hits it, because they all return explicitly.
+                        return false if not (emit_deferred_actions(&local_scope, false, fns, structs, generics, &local_runtime, m, ctx, builder) can Global{Read,Write})
+                        if local_runtime.rehome_scratch is fallthrough_rehome_scratch and fallthrough_rehome_scratch != local_runtime.arena:
+                            emit_global_rehomes(fallthrough_rehome_scratch, local_runtime, builder)
+                            rehome_free_arguments: mutable darray[LLVMValueRef] = [fallthrough_rehome_scratch]
+                            rehome_free_pointer: void& = (&rehome_free_arguments[0]).cast[void&] can Unsafe.PointerCast
+                            _ = LLVMBuildCall2(builder, local_runtime.arena_free_type, (local_runtime.arena_free can Global{Read,Write}), rehome_free_pointer, 1, "")
+                        if local_runtime.local_scratch is fallthrough_local_scratch:
+                            local_scratch_free_arguments: mutable darray[LLVMValueRef] = [fallthrough_local_scratch]
+                            local_scratch_free_pointer: void& = (&local_scratch_free_arguments[0]).cast[void&] can Unsafe.PointerCast
+                            _ = LLVMBuildCall2(builder, local_runtime.arena_free_type, (local_runtime.arena_free can Global{Read,Write}), local_scratch_free_pointer, 1, "")
+                        (emit_region_free(local_runtime, builder) can Global{Read,Write})
+                        # A `void error[E]` fn that runs off the end succeeds — return the 0 code.
+                        if fn_is_error:
+                            _ = LLVMBuildRet(builder, error_success_return_value(structs, local_runtime, ctx))
+                        elif local_runtime.main_returns_status:
+                            _ = LLVMBuildRet(builder, LLVMConstInt(LLVMInt32TypeInContext(ctx), 0, 0))
+                        else:
+                            _ = LLVMBuildRetVoid(builder)
+                        instrument_trace_function_exits(fn, function_name, function_line_of(declaration), local_runtime, m, ctx, builder)
+                        return true
+                    instrument_trace_function_exits(fn, function_name, function_line_of(declaration), local_runtime, m, ctx, builder)
+                    return true
+            return false
+
+include "./codegen_declare_decorators.elisa"
+include "./codegen_declare_signature.elisa"
+include "./codegen_declare_extern.elisa"
+include "./codegen_declare_extern_body.elisa"
+include "../foreign_interface/codegen_c_abi.elisa"
+include "../foreign_interface/codegen_export_aliases.elisa"

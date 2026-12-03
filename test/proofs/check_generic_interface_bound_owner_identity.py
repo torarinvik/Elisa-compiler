@@ -5,15 +5,15 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SEMANTIC = ROOT / "src/semantic/check_generic_interface_bounds.elisa"
-SYMBOL_TABLE = ROOT / "src/semantic/semantic_types_symbol_table.elisa"
-TABLE_CONSTRUCTOR = ROOT / "src/semantic/semantic_types.elisa"
+SEMANTIC = ROOT / "src/semantic/declarations/generics_and_interfaces/check_generic_interface_bounds.elisa"
+SYMBOL_TABLE = ROOT / "src/semantic/symbol_table/semantic_types_symbol_table.elisa"
+TABLE_CONSTRUCTOR = ROOT / "src/semantic/symbol_table/semantic_types.elisa"
 TABLE_SETUP = ROOT / "src/semantic/semantic_api/table_setup.elisa"
 DIAGNOSTIC_OUTPUT = ROOT / "src/semantic/semantic_api/diagnostic_output.elisa"
-PARSER_FUNCTIONS = ROOT / "src/parser/parser_types_function.elisa"
-PARSER_IMPL = ROOT / "src/parser/parser_decl_impl.elisa"
-PARSER_PROTOCOL = ROOT / "src/parser/parser_protocol_parameters.elisa"
-FIRM_ARGUMENT_CHECK = ROOT / "src/semantic/check_firm_arg_type_mismatch.elisa"
+PARSER_FUNCTIONS = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
+PARSER_IMPL = ROOT / "src/parser/declarations/parser_decl_impl.elisa"
+PARSER_PROTOCOL = ROOT / "src/parser/declarations/parser_protocol_parameters.elisa"
+FIRM_ARGUMENT_CHECK = ROOT / "src/semantic/type_checks/calls/check_firm_arg_type_mismatch.elisa"
 FIXTURE = ROOT / "test/repro/generic_interface_bound_owner_line0.elisa"
 SMOKE = ROOT / "test/parity/generic_interface_bound_owner_line0_smoke.sh"
 

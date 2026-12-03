@@ -37,11 +37,11 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-HELPER = ROOT / "src/semantic/literal_comparison_range.elisa"
-CONSUMER = ROOT / "src/semantic/check_literal_comparison_impossible.elisa"
-AST_NODES = ROOT / "src/parser/ast_nodes.elisa"
-AST_SIDE_TABLES = ROOT / "src/parser/ast_side_tables.elisa"
-EFFECT_TYPE_SHAPE = ROOT / "src/parser/effect_type_shape.elisa"
+HELPER = ROOT / "src/semantic/type_checks/integer_ranges/literal_comparison_range.elisa"
+CONSUMER = ROOT / "src/semantic/type_checks/integer_ranges/check_literal_comparison_impossible.elisa"
+AST_NODES = ROOT / "src/parser/ast/ast_nodes.elisa"
+AST_SIDE_TABLES = ROOT / "src/parser/ast/ast_side_tables.elisa"
+EFFECT_TYPE_SHAPE = ROOT / "src/parser/effects/effect_type_shape.elisa"
 POSITIVE = HERE / "literal_comparison_range.elisa"
 NEGATIVE = HERE / "literal_comparison_range_rejected.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
@@ -234,11 +234,11 @@ for mutated in consumer_mutations:
 
 positive_text = POSITIVE.read_text()
 negative_text = NEGATIVE.read_text()
-if 'include "../../src/semantic/literal_comparison_range.elisa"' not in positive_text:
+if 'include "../../src/semantic/type_checks/integer_ranges/literal_comparison_range.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer imports the production range policy")
 if 'include "./parser_token_kind_projection.elisa"' not in positive_text:
     raise SystemExit("comparison outcome proofs no longer import the token-kind projection")
-if 'include "../../src/semantic/comparison_operator_policy.elisa"' not in positive_text:
+if 'include "../../src/semantic/type_checks/integer_ranges/comparison_operator_policy.elisa"' not in positive_text:
     raise SystemExit("comparison outcome proofs no longer import the production operator set")
 if 'include "./literal_comparison_range.elisa"' not in negative_text:
     raise SystemExit("negative claims no longer challenge the source-linked proof")

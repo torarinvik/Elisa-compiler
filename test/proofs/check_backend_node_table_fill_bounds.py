@@ -15,13 +15,13 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-CALL = ROOT / "src/backend/codegen_call.elisa"
-CONTAINER_OPS = ROOT / "src/backend/codegen_container_ops.elisa"
-INTERNED_TYPES = ROOT / "src/backend/codegen_interned_types.elisa"
-RUNTIME_DECL = ROOT / "src/backend/codegen_runtime_decl.elisa"
-VALUE_TYPE = ROOT / "src/backend/codegen_value_type.elisa"
+CALL = ROOT / "src/backend/calls/codegen_call.elisa"
+CONTAINER_OPS = ROOT / "src/backend/containers/codegen_container_ops.elisa"
+INTERNED_TYPES = ROOT / "src/backend/types/registry/codegen_interned_types.elisa"
+RUNTIME_DECL = ROOT / "src/backend/types/registry/codegen_runtime_decl.elisa"
+VALUE_TYPE = ROOT / "src/backend/types/codegen_value_type.elisa"
 LLVM_C = ROOT / "src/backend/llvm_c.elisa"
-POLICY = ROOT / "src/backend/codegen_cstr_terminator_policy.elisa"
+POLICY = ROOT / "src/backend/containers/codegen_cstr_terminator_policy.elisa"
 POSITIVE = HERE / "backend_node_table_fill_bounds.elisa"
 NEGATIVE = HERE / "backend_node_table_fill_bounds_rejected.elisa"
 POSITIVE_NAMES = {
@@ -195,7 +195,7 @@ def target_pointer_bits() -> u32:
     raise SystemExit("node_table_fill target-size model must match the compiler's wasm32 and 64-bit targets")
 if declarations(POSITIVE) != POSITIVE_NAMES or declarations(NEGATIVE) != NEGATIVE_NAMES:
     raise SystemExit("node_table_fill proof inventory changed")
-if 'include "../../src/backend/codegen_cstr_terminator_policy.elisa"' not in POSITIVE.read_text() or \
+if 'include "../../src/backend/containers/codegen_cstr_terminator_policy.elisa"' not in POSITIVE.read_text() or \
         'include "./backend_node_table_fill_bounds.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("node_table_fill proofs must reuse the production target-size policy and positive model")
 

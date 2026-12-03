@@ -1,0 +1,447 @@
+# Stage1 backend — type resolution/conversion, index addressing, and the list comprehension emitter.
+# Part of `module Backend` (see codegen.elisa); split out to keep each file short.
+
+extend Backend:
+    private:
+        struct IndexValuePair:
+            source_value: LLVMValueRef
+            target_value: LLVMValueRef
+            is_signed: bool
+
+        # The type a value will actually have: its own if known, else the context's.
+        # An integer literal has no intrinsic type, so `expected` is what makes
+        # `a: u8 = 200` a u8 rather than an i64 that is then truncated behind your back.
+        def resolve_type(expression: Expr, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic]:
+            can Abort.Panic, Memory.Allocate, Unsafe.PointerCast:
+                own: ValueType = expression_type(expression, local_scope, fns, structs, generics)
+                return own if own.kind != TypeKind.Unmodeled
+                return expected
+
+
+
+
+            # Convert `value` from `from_type` to `to_type`. Widening sign-extends a signed
+            # source and zero-extends an unsigned one (that IS the difference between
+            # `u8 200 -> i64 200` and `i8 200 -> i64 -56`); narrowing truncates. Same width is
+            # a no-op — a signed/unsigned reinterpretation costs no instruction.
+        def emit_conversion(value: LLVMValueRef, from_type: ValueType, to_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic]:
+            can Abort.Panic, Memory.Allocate, Unsafe.PointerCast:
+                return null if from_type.kind == TypeKind.Unmodeled or to_type.kind == TypeKind.Unmodeled
+                target: LLVMTypeRef = llvm_type_of(to_type, structs, ctx)
+                # C permits boolean/integer conversions. The translator uses a boolean
+                # result from APIs such as SDL_GetJoystickButton and then emits an explicit
+                # `.i32()` cast, while C truth tests can also place an integer in a bool field.
+                # Keep Elisa's ordinary source-level bool rules strict; this is the backend's
+                # ABI conversion for generated C expressions.
+                if from_type.kind == TypeKind.Bool and is_integer_type(to_type):
+                    return LLVMBuildZExt(builder, value, target, "bool.to.int")
+                if to_type.kind == TypeKind.Bool and is_integer_type(from_type):
+                    return LLVMBuildICmp(builder, 33, value, LLVMConstInt(llvm_type_of(from_type, structs, ctx), 0, 0), "int.to.bool")
+                if from_type.kind == TypeKind.Bool or to_type.kind == TypeKind.Bool:
+                    return value if from_type.kind == to_type.kind
+                    return null
+
+                # float -> int TRUNCATES toward zero (`7.5.i64()` is 7, and `(-7.5).i64()` is
+                # -7), which is what FPToSI does — verified against stage0.
+                if from_type.kind == TypeKind.Float and to_type.kind != TypeKind.Float:
+                    return LLVMBuildFPToSI(builder, value, target, "fptosi") if to_type.kind == TypeKind.Signed else LLVMBuildFPToUI(builder, value, target, "fptoui")
+                # int -> float follows the SOURCE's signedness: u8 200 becomes 200.0, i8 -56
+                # becomes -56.0.
+                if to_type.kind == TypeKind.Float and from_type.kind != TypeKind.Float:
+                    return LLVMBuildSIToFP(builder, value, target, "sitofp") if from_type.kind == TypeKind.Signed else LLVMBuildUIToFP(builder, value, target, "uitofp")
+                if from_type.kind == TypeKind.Float and to_type.kind == TypeKind.Float:
+                    return value if from_type.bits == to_type.bits
+                    return LLVMBuildFPTrunc(builder, value, target, "fptrunc") if to_type.bits < from_type.bits else LLVMBuildFPExt(builder, value, target, "fpext")
+
+                # POINTER <-> INTEGER is a distinct cast, not a width change: `zext ptr .. to i64`
+                # is invalid IR llc rejects. The std takes a pointer DIFFERENCE this way --
+                # arena_tail_offset_slots is `(ptr.cast[heap u8&].usize() - base.usize()) / stride`
+                # -- so every dict program went through here.
+                # A FUNCTION pointer and a NICHE optional are pointer-shaped too, and both were
+                # missing: the std's fault-handler install is
+                # `elisa_trace_fault_handler.cast[void&?].uintptr()`, whose source is an optional
+                # ref (niche form: a bare ptr). That fell through to the width branch and emitted
+                # `zext ptr @elisa_trace_fault_handler to i64` — an invalid cast opcode, in every
+                # program that includes the std. stage0 emits `ptrtoint`.
+                from_is_pointer: bool = from_type.kind == TypeKind.Ref or from_type.kind == TypeKind.CStr or from_type.kind == TypeKind.PyObject or from_type.kind == TypeKind.Fn or optional_is_niche(from_type, structs)
+                to_is_pointer: bool = to_type.kind == TypeKind.Ref or to_type.kind == TypeKind.CStr or to_type.kind == TypeKind.PyObject or to_type.kind == TypeKind.Fn or optional_is_niche(to_type, structs)
+                if from_is_pointer or to_is_pointer:
+                    return LLVMBuildPtrToInt(builder, value, target, "ptrtoint") if from_is_pointer and is_integer_type(to_type)
+                    return LLVMBuildIntToPtr(builder, value, target, "inttoptr") if to_is_pointer and is_integer_type(from_type)
+                    # FLOAT <-> POINTER needs the integer step spelled out: there is no direct
+                    # opcode, and `inttoptr double` is invalid IR. stage0 goes through i64 in
+                    # both directions (`fptoui` then `inttoptr`, and `ptrtoint` then `uitofp`
+                    # -- read from its -emit llvm); without these the cast fell through to the
+                    # width branch below and declined.
+                    if to_is_pointer and from_type.kind == TypeKind.Float:
+                        float_to_pointer_bits: LLVMValueRef = LLVMBuildFPToUI(builder, value, LLVMInt64TypeInContext(ctx), "fptoui")
+                        return LLVMBuildIntToPtr(builder, float_to_pointer_bits, target, "inttoptr")
+                    if from_is_pointer and to_type.kind == TypeKind.Float:
+                        pointer_to_float_bits: LLVMValueRef = LLVMBuildPtrToInt(builder, value, LLVMInt64TypeInContext(ctx), "ptrtoint")
+                        return LLVMBuildUIToFP(builder, pointer_to_float_bits, target, "uitofp")
+                    # ptr -> ptr is a no-op under opaque pointers; anything else is unmodeled.
+                    return value if from_is_pointer and to_is_pointer
+                    return null
+
+                return value if from_type.bits == to_type.bits
+                return LLVMBuildTrunc(builder, value, target, "trunc") if to_type.bits < from_type.bits
+                return LLVMBuildSExt(builder, value, target, "sext") if from_type.kind == TypeKind.Signed else LLVMBuildZExt(builder, value, target, "zext")
+
+
+
+
+        # Named tuple labels are projection names, not part of positional compatibility.
+        # Stage0 permits `(known: bool, value: i64)` where `(found: bool, value: i64)` is
+        # expected when every element type agrees. LLVM gives those separately registered
+        # tuple declarations distinct named-struct identities, so rebuild the destination
+        # aggregate field-by-field instead of emitting an invalid cross-struct return/store.
+        def emit_tuple_structural_conversion(value: LLVMValueRef, from_type: ValueType, to_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if from_type.kind != TypeKind.Struct or to_type.kind != TypeKind.Struct
+            from_slot: usize = from_type.bits.usize()
+            to_slot: usize = to_type.bits.usize()
+            return null if:
+                from_slot >= structs.records.names.count or to_slot >= structs.records.names.count
+                structs.records.names[from_slot] != "" or structs.records.names[to_slot] != ""
+            count: usize = structs.records.field_count[from_slot]
+            return null if count == 0 or count != structs.records.field_count[to_slot]
+            from_start: usize = structs.records.field_start[from_slot]
+            to_start: usize = structs.records.field_start[to_slot]
+            for index in 0..<count:
+                from_field: ValueType = structs.records.field_types[from_start + index]
+                to_field: ValueType = structs.records.field_types[to_start + index]
+                return null if from_field.kind != to_field.kind or from_field.bits != to_field.bits
+            target: LLVMTypeRef = llvm_type_of(to_type, structs, ctx)
+            temporary: LLVMValueRef = build_entry_alloca(builder, target, "tuple.coerce")
+            for index in 0..<count |value, temporary, target, builder|:
+                field: LLVMValueRef = LLVMBuildExtractValue(builder, value, index.u32(), "tuple.coerce.field")
+                pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, target, temporary, index.u32(), "tuple.coerce.ptr")
+                _ = LLVMBuildStore(builder, field, pointer)
+            return LLVMBuildLoad2(builder, target, temporary, "tuple.coerce.value")
+
+
+
+
+        # Emit an expression for a concrete destination, with one final, uniform
+        # coercion step for scalar values. Most expression branches already honor
+        # `expected`, but C translation reaches the same store through many routes:
+        # a field, an indexed element, a local, a call, or a nested chain. Keeping
+        # this policy here prevents those routes from disagreeing about ordinary C
+        # conversions such as `double -> int` and `unsigned char -> size_t`.
+        #
+        # An unknown expression type is deliberately emitted with the expected type:
+        # integer/float literals and context-typed value-if expressions need that
+        # context in order to exist at all. Known numeric expressions are emitted at
+        # their natural type first, then converted explicitly so a branch that does
+        # not propagate `expected` cannot create a width-mismatched LLVM store.
+        def emit_expression_coerced[@scope_region, @fns_region, @structs_region, @generics_region, @runtime_region](expression: Expr, expected: ValueType, local_scope: mutable Scope& @scope_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime& @runtime_region, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            actual: mutable ValueType = expression_type(expression, local_scope, fns, structs, generics)
+            if actual.kind == TypeKind.Optional and expected.kind != TypeKind.Optional and path_is_narrowed(expression, structs):
+                payload_type: ValueType = optional_payload_of(actual, structs)
+                if payload_type.kind == expected.kind and payload_type.bits == expected.bits and payload_type.enum_id == expected.enum_id and llvm_type_of(payload_type, structs, ctx) == llvm_type_of(expected, structs, ctx):
+                    if (emit_expression(expression, actual, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is optional_value:
+                        return optional_payload_value_of(optional_value, actual, structs, ctx, builder)
+                    return null
+            # A by-value optional is not a reference to its payload. In particular, a
+            # non-niche `T?` is an LLVM aggregate, while a `T&` parameter is a pointer;
+            # forwarding a mutable optional global here used to hand the whole aggregate
+            # to the callee and emit invalid LLVM. Reference optionals are different:
+            # their niche representation is already a pointer, and existing flow/type
+            # checking owns the non-null proof for those conversions. For an optional
+            # value payload, bind it with `if value is payload` and pass that binding so
+            # the borrow addresses the payload storage rather than the optional container.
+            if expected.kind == TypeKind.Ref and actual.kind == TypeKind.Optional:
+                expected_ref_target: ValueType = ref_target_of(expected, structs)
+                # `T?&` borrows the optional CONTAINER itself. That is a normal place
+                # borrow (for example, a mutable global optional passed to an in-place
+                # updater), not an attempt to pass `T?` as `T&`.
+                if expected_ref_target.kind == actual.kind and expected_ref_target.bits == actual.bits:
+                    pass
+                else:
+                    optional_ref_payload: ValueType = optional_payload_of(actual, structs)
+                    return null if optional_ref_payload.kind != TypeKind.Ref
+            # Context-typed blocks (notably state-machine expressions returning enums)
+            # may be Unmodeled until their result slot receives `expected`. Preserve the
+            # enum identity barrier for known values without rejecting those valid blocks.
+            # A bare numeric literal is Unmodeled too, but it is never context-typed into an
+            # enum: stage0 rejects `return 0` from `-> Right::Message` ("return type expects
+            # Outer.Right.Message, got int"), so it keeps the barrier.
+            return null if is_const_enum_type(expected) and (actual.kind != TypeKind.Unmodeled or expression_is_bare_numeric_literal(expression)) and actual.enum_id != expected.enum_id
+            if actual.kind == TypeKind.Unmodeled or expected.kind == TypeKind.Unmodeled:
+                return emit_expression(expression, expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            # An owned dynamic array has data/count/capacity; a borrowed view
+            # carries only data/count. Never forward the owned header to a view ABI.
+            if actual.kind == TypeKind.DArray and expected.kind == TypeKind.View:
+                if (emit_expression(expression, actual, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is owned_array:
+                    view_value: LLVMValueRef = LLVMGetUndef(llvm_type_of(expected, structs, ctx))
+                    view_data: LLVMValueRef = LLVMBuildExtractValue(builder, owned_array, 0, "array.view.data")
+                    view_count: LLVMValueRef = LLVMBuildExtractValue(builder, owned_array, 1, "array.view.count")
+                    with_data: LLVMValueRef = LLVMBuildInsertValue(builder, view_value, view_data, 0, "array.view.ins0")
+                    return LLVMBuildInsertValue(builder, with_data, view_count, 1, "array.view.ins1")
+                return null
+            if actual.kind == expected.kind and actual.bits == expected.bits:
+                return emit_expression(expression, expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            if is_numeric_type(actual) and is_numeric_type(expected):
+                if (emit_expression(expression, actual, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is natural_value:
+                    return emit_conversion(natural_value, actual, expected, structs, ctx, builder)
+                return null
+            if actual.kind == TypeKind.Struct and expected.kind == TypeKind.Struct:
+                if (emit_expression(expression, actual, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is tuple_value:
+                    return emit_tuple_structural_conversion(tuple_value, actual, expected, structs, ctx, builder)
+                return null
+            # Reference-valued calls and locals have their own auto-dereference rules
+            # in the expression emitter. Let that path see the destination type rather
+            # than treating a pointer-shaped value as a scalar here.
+            return emit_expression(expression, expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+
+
+
+
+        # `7`, `2.5`, `-7`: literals whose Unmodeled type means "any number", not "typed by
+        # context". The enum-identity guards exempt Unmodeled blocks, never these.
+        def expression_is_bare_numeric_literal(expression: Expr) -> bool:
+            match expression:
+                Expr.IntLit(_, _): return true
+                Expr.FloatLit(_, _): return true
+                Expr.Unary(_, negated_operand, _): return expression_is_bare_numeric_literal(negated_operand)
+                Expr.Paren(parenthesized_literal, _): return expression_is_bare_numeric_literal(parenthesized_literal)
+                _: return false
+
+
+
+
+        def expression_is_bare_integer_literal(expression: Expr) -> bool:
+            match expression:
+                Expr.IntLit(_, _): return true
+                Expr.Unary(operator, inner, _): return expression_is_bare_integer_literal(inner) if operator == TokenKind.Plus or operator == TokenKind.Minus else false
+                Expr.Paren(inner, _): return expression_is_bare_integer_literal(inner)
+                _: return false
+
+        # Preserve the source-width index for the bounds check while also producing
+        # the target-width value consumed by GEP. Checking only the converted value
+        # can lose a negative sign on narrowing, or wrap a wide positive index into
+        # an in-range target-width value.
+        def emit_index_value_pair(expression: Expr, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> IndexValuePair? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            actual: mutable ValueType = expression_type(expression, local_scope, fns, structs, generics)
+            if actual.kind == TypeKind.Unmodeled:
+                # Keep untyped signed integer literals at their parser i64 width. The
+                # target_value below still adopts `expected`, while bounds guards retain
+                # source_value and can detect a positive literal that truncates to usize.
+                actual <- ValueType{kind: TypeKind.Signed, bits: 64} if expression_is_bare_integer_literal(expression) else expected
+            # An index held by reference (a `dict.get` binder) indexes by its pointee.
+            if actual.kind == TypeKind.Ref and is_integer_type(ref_target_of(actual, structs)) and is_integer_type(expected):
+                index_pointee: ValueType = ref_target_of(actual, structs)
+                if (emit_expression(expression, actual, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is index_pointer:
+                    index_loaded: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(index_pointee, structs, ctx), index_pointer, "index.deref")
+                    if emit_conversion(index_loaded, index_pointee, expected, structs, ctx, builder) is index_converted:
+                        return IndexValuePair{source_value: index_loaded, target_value: index_converted, is_signed: index_pointee.kind == TypeKind.Signed}
+                return null
+            return null if not is_integer_type(actual) or not is_integer_type(expected)
+            if (emit_expression(expression, actual, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is source_value:
+                target_value: mutable LLVMValueRef = source_value
+                if actual.kind != expected.kind or actual.bits != expected.bits:
+                    if emit_conversion(source_value, actual, expected, structs, ctx, builder) is converted:
+                        target_value <- converted
+                    else:
+                        return null
+                return IndexValuePair{source_value: source_value, target_value: target_value, is_signed: actual.kind == TypeKind.Signed}
+            return null
+
+
+
+
+            # The ADDRESS of `xs[i]` for a DARRAY.
+            #
+            # ONE index, not two: `items` is already a `T*`, so there is no leading 0 to step
+            # over the way a fixed array's pointer-to-array needs.
+        def emit_darray_index_address(array_slot: LLVMValueRef, array_type: ValueType, index_expression: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if array_type.kind != TypeKind.DArray
+            element_type: ValueType = darray_element_of(array_type, structs)
+            return null if element_type.kind == TypeKind.Unmodeled
+            index_type: ValueType = ValueType{kind: TypeKind.Unsigned, bits: structs.target.target_pointer_bits}
+            darray_index_pair: mutable IndexValuePair? = null
+            can Global{Read,Write}:
+                darray_index_pair <- emit_index_value_pair(index_expression, index_type, local_scope, fns, structs, generics, runtime, m, ctx, builder)
+            if darray_index_pair is index_values:
+                emit_index_bounds_guard(array_slot, array_type, index_values.source_value, index_values.is_signed, runtime, structs, m, ctx, builder)
+                items_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, darray_llvm_type(structs, ctx), array_slot, 0, "darray.items.ptr")
+                items: LLVMValueRef = LLVMBuildLoad2(builder, LLVMPointerTypeInContext(ctx, 0), items_pointer, "darray.items")
+                indices: mutable darray[LLVMValueRef] = [index_values.target_value]
+                indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+                element_pointer: LLVMValueRef = LLVMBuildGEP2(builder, llvm_type_of(element_type, structs, ctx), items, indices_pointer, 1, "darray.elem.ptr")
+                return element_pointer
+            return null
+
+
+
+
+        # The ADDRESS of `xs[i]` for a VIEW.
+        #
+        # A view is a value `{data, len}`, not a pointer to an array object.  The
+        # value may live in a local slot or in a field slot, so callers pass the
+        # address of that aggregate and this helper loads the header before taking
+        # the element address.  Keep the bounds guard here with the read path: an
+        # address-taking read must have exactly the same failure behavior as `xs[i]`.
+        def emit_view_index_address(view_slot: LLVMValueRef, view_type: ValueType, index_expression: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if view_type.kind != TypeKind.View
+            view_struct: ValueType = view_struct_type(view_type, structs)
+            return null if view_struct.kind == TypeKind.Unmodeled
+            element_type: ValueType = view_element_of(view_type, structs)
+            return null if element_type.kind == TypeKind.Unmodeled
+            view_value: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(view_struct, structs, ctx), view_slot, "view.agg")
+            view_data: LLVMValueRef = LLVMBuildExtractValue(builder, view_value, 0, "view.data")
+            view_len: LLVMValueRef = LLVMBuildExtractValue(builder, view_value, 1, "view.len")
+            index_type: ValueType = ValueType{kind: TypeKind.Signed, bits: 64}
+            view_index_pair: mutable IndexValuePair? = null
+            can Global{Read,Write}:
+                view_index_pair <- emit_index_value_pair(index_expression, index_type, local_scope, fns, structs, generics, runtime, m, ctx, builder)
+            if view_index_pair is index_values:
+                emit_count_bounds_guard(index_values.source_value, view_len, index_values.is_signed, runtime, m, ctx, builder)
+                indices: mutable darray[LLVMValueRef] = [index_values.target_value]
+                indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+                return LLVMBuildGEP2(builder, llvm_type_of(element_type, structs, ctx), view_data, indices_pointer, 1, "view.elem.ptr")
+            return null
+
+
+
+
+        # The ADDRESS of `xs[i]`.
+        #
+        # A two-index GEP: the first index (always 0) steps over the array POINTER itself,
+        # the second selects the element — the classic C-array shape. StructGEP cannot be
+        # used because the index is dynamic.
+        #
+        # BOUNDS-CHECKED by emit_index_bounds_guard at every optimization level; a
+        # constant index inside the extent is the only elision. See codegen_guards.
+        def emit_index_address(array_slot: LLVMValueRef, array_type: ValueType, index_expression: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if array_type.kind != TypeKind.Array
+            index_type: ValueType = ValueType{kind: TypeKind.Signed, bits: 64}
+            fixed_index_pair: mutable IndexValuePair? = null
+            can Global{Read,Write}:
+                fixed_index_pair <- emit_index_value_pair(index_expression, index_type, local_scope, fns, structs, generics, runtime, m, ctx, builder)
+            if fixed_index_pair is index_values:
+                emit_index_bounds_guard(array_slot, array_type, index_values.source_value, index_values.is_signed, runtime, structs, m, ctx, builder)
+                indices: mutable darray[LLVMValueRef] = [LLVMConstInt(LLVMInt64TypeInContext(ctx), 0, 0), index_values.target_value]
+                indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+                return LLVMBuildGEP2(builder, llvm_type_of(array_type, structs, ctx), array_slot, indices_pointer, 2, "elem.ptr")
+            return null
+
+
+
+
+        # Copy a Runtime out of a reference (same borrow rule as copied_type).
+        def copied_runtime[@r](runtime: Runtime& @r, arena_override: LLVMValueRef? = null) -> Runtime @r:
+            return Runtime{
+                noalias_mutable_refs: runtime.noalias_mutable_refs,
+                owns_arena: runtime.owns_arena,
+                fast_math: runtime.fast_math,
+                global_fast_math: runtime.global_fast_math,
+                strict_fp: runtime.strict_fp,
+                force_bounds_check: runtime.force_bounds_check,
+                overflow_wrap: runtime.overflow_wrap,
+                active_store: runtime.active_store,
+                active_store_enum: runtime.active_store_enum,
+                error_out: runtime.error_out,
+                in_error_fn: runtime.in_error_fn,
+                error_fn_line: runtime.error_fn_line,
+                error_fn_offset: runtime.error_fn_offset,
+                error_fn_family: runtime.error_fn_family,
+                fn_return_type: copied_type(runtime.fn_return_type),
+                main_returns_status: runtime.main_returns_status,
+                streq: runtime.streq,
+                streq_type: runtime.streq_type,
+                sview_eq: runtime.sview_eq,
+                sview_eq_type: runtime.sview_eq_type,
+                sview_index: runtime.sview_index,
+                sview_index_type: runtime.sview_index_type,
+                debug_builder: runtime.debug_builder,
+                debug_file: runtime.debug_file,
+                debug_active: runtime.debug_active,
+                trace_record: runtime.trace_record,
+                trace_record_type: runtime.trace_record_type,
+                trace_record_id: runtime.trace_record_id,
+                trace_record_id_type: runtime.trace_record_id_type,
+                trace_record_value: runtime.trace_record_value,
+                trace_record_value_type: runtime.trace_record_value_type,
+                trace_record_value_id: runtime.trace_record_value_id,
+                trace_record_value_id_type: runtime.trace_record_value_id_type,
+                trace_name: runtime.trace_name,
+                trace_function_id: runtime.trace_function_id,
+                trace_enabled: runtime.trace_enabled,
+                trace_functions_only: runtime.trace_functions_only,
+                trace_fault_install: runtime.trace_fault_install,
+                trace_fault_install_type: runtime.trace_fault_install_type,
+                disjoint_function_name: runtime.disjoint_function_name,
+                disjoint_function_mask: runtime.disjoint_function_mask,
+                disjoint_param_slots: runtime.disjoint_param_slots,
+                disjoint_param_indices: runtime.disjoint_param_indices,
+                disjoint_scope_refs: runtime.disjoint_scope_refs,
+                old_snapshot_calls: runtime.old_snapshot_calls,
+                old_snapshot_arguments: runtime.old_snapshot_arguments,
+                old_snapshot_slots: runtime.old_snapshot_slots,
+                old_snapshot_types: runtime.old_snapshot_types,
+                rehome_fns: runtime.rehome_fns,
+                rehome_scratch: runtime.rehome_scratch,
+                local_scratch: runtime.local_scratch,
+                local_scratch_names: runtime.local_scratch_names,
+                stack_block_names: runtime.stack_block_names,
+                stack_block_arenas: runtime.stack_block_arenas,
+                stack_block_blocks: runtime.stack_block_blocks,
+                stack_block_payloads: runtime.stack_block_payloads,
+                stack_block_limits: runtime.stack_block_limits,
+                rehome_fn_type: runtime.rehome_fn_type,
+                clone_copies_views: runtime.clone_copies_views,
+                index_recovery_active: runtime.index_recovery_active,
+                index_recovery_block: runtime.index_recovery_block,
+                packed_state_new: runtime.packed_state_new,
+                packed_state_new_type: runtime.packed_state_new_type,
+                packed_state_new_side: runtime.packed_state_new_side,
+                packed_state_new_side_type: runtime.packed_state_new_side_type,
+                packed_alloc: runtime.packed_alloc,
+                packed_alloc_type: runtime.packed_alloc_type,
+                packed_alloc_result_type: runtime.packed_alloc_result_type,
+                packed_read_tag: runtime.packed_read_tag,
+                packed_read_tag_type: runtime.packed_read_tag_type,
+                packed_read_word: runtime.packed_read_word,
+                packed_read_word_type: runtime.packed_read_word_type,
+                packed_record_prefix: runtime.packed_record_prefix,
+                packed_record_prefix_type: runtime.packed_record_prefix_type,
+                packed_record_side_words: runtime.packed_record_side_words,
+                packed_record_side_words_type: runtime.packed_record_side_words_type,
+                packed_read_side_word: runtime.packed_read_side_word,
+                packed_read_side_word_type: runtime.packed_read_side_word_type,
+                active_store_is_block: runtime.active_store_is_block, packed_mode: runtime.packed_mode,
+                new_region_backend: runtime.new_region_backend,
+                new_region_backend_type: runtime.new_region_backend_type,
+                arena_alloc: runtime.arena_alloc,
+                arena_realloc: runtime.arena_realloc,
+                arena_free: runtime.arena_free,
+                arena_alloc_type: runtime.arena_alloc_type,
+                arena_realloc_type: runtime.arena_realloc_type,
+                arena_free_type: runtime.arena_free_type,
+                arena: arena_override if arena_override is selected_arena else runtime.arena,
+                caller_arena: runtime.caller_arena,
+                caller_arenas: runtime.caller_arenas,
+                caller_region_parameter_start: runtime.caller_region_parameter_start,
+                function_line: runtime.function_line,
+                function_offset: runtime.function_offset
+            }
+
+
+
+
+        # `arena_free(region)` — release the function's auto region. Idempotent in the
+        # runtime and a no-op for a region that never allocated (strategy 2 is lazy), so
+        # emitting it unconditionally on every return path is correct and cheap.
+        def emit_region_free(runtime: Runtime&, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            # A BORROWED region (the caller's, threaded in) is not ours to free.
+            return if not runtime.owns_arena
+            if runtime.rehome_scratch is free_rehome_scratch:
+                emit_global_rehomes(runtime.arena, runtime, builder) if free_rehome_scratch == runtime.arena
+            arguments: mutable darray[LLVMValueRef] = [runtime.arena]
+            arguments_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
+            _ = LLVMBuildCall2(builder, runtime.arena_free_type, (runtime.arena_free can Global{Read,Write}), arguments_pointer, 1, "")
+
+include "../containers/codegen_quantifiers.elisa"
+include "../containers/codegen_comprehension.elisa"
+include "../containers/codegen_comprehension_emit.elisa"
+include "../containers/codegen_comprehension_nested.elisa"

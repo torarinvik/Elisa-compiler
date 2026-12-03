@@ -17,11 +17,11 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "frontend_ir_extern_type_encoding.elisa"
 NEGATIVE = HERE / "frontend_ir_extern_type_encoding_rejected.elisa"
-ENCODING = ROOT / "src/driver/frontend_ir_extern_type_encoding.elisa"
-WRITER = ROOT / "src/driver/frontend_ir_write.elisa"
-EXTERN_WRITER = ROOT / "src/driver/frontend_ir_extern.elisa"
-NAMED_TYPE_TABLE = ROOT / "src/driver/frontend_ir_type_table.elisa"
-REF_TYPE_TABLE = ROOT / "src/driver/frontend_ir_type_table_statements.elisa"
+ENCODING = ROOT / "src/driver/frontend_ir/schema/frontend_ir_extern_type_encoding.elisa"
+WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_write.elisa"
+EXTERN_WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_extern.elisa"
+NAMED_TYPE_TABLE = ROOT / "src/driver/frontend_ir/schema/frontend_ir_type_table.elisa"
+REF_TYPE_TABLE = ROOT / "src/driver/frontend_ir/schema/frontend_ir_type_table_statements.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -135,7 +135,7 @@ for name, field in (("node_type_id", "node_type_id"),
         if compact(f"ExternTypeShape.{enum_name}:{constant_name}") not in body:
             raise SystemExit(f"source {name} mapping changed for {shape}")
 
-if writer_text.count('include "./frontend_ir_extern_type_encoding.elisa"') != 1:
+if writer_text.count('include "./schema/frontend_ir_extern_type_encoding.elisa"') != 1:
     raise SystemExit("frontend IR writer must include the extern type encoding module exactly once")
 if 'include "./frontend_ir_extern.elisa"' not in writer_text:
     raise SystemExit("frontend IR writer no longer imports the extern writer")
@@ -178,7 +178,7 @@ def declarations(text: str) -> set[str]:
 
 if declarations(positive_text) != expected_positive or declarations(negative_text) != expected_negative:
     raise SystemExit("extern type encoding proof theorem inventory changed")
-if 'include "../../src/driver/frontend_ir_extern_type_encoding.elisa"' not in positive_text or 'include "../../src/driver/frontend_ir_extern_type_encoding.elisa"' not in negative_text:
+if 'include "../../src/driver/frontend_ir/schema/frontend_ir_extern_type_encoding.elisa"' not in positive_text or 'include "../../src/driver/frontend_ir/schema/frontend_ir_extern_type_encoding.elisa"' not in negative_text:
     raise SystemExit("extern type proofs must include the production encoding module")
 if any(f"FrontendIrExternTypeEncoding::{name}(shape)" not in positive_text for name in ("node_type_id", "primary_field_id", "position_field_id")):
     raise SystemExit("universal proofs must call all production extern type mappings")

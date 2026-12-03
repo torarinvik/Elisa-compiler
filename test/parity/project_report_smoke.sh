@@ -6,7 +6,7 @@
 # Nothing about that is checked by compiling a program, so the only way to know stage1 agrees
 # is to run both compilers over the same scaffold and diff.
 #
-# The probe (project_report_probe.elisa) is stage1's src/driver/project.elisa driven through a
+# The probe (project_report_probe.elisa) is stage1's src/driver/project/project.elisa driven through a
 # CLI shaped like stage0's. The work is done in Elisa — deliberately not in
 # scripts/elisac_stage1.sh, where `-emit deps` lives: that wrapper's Python is justified for
 # include EXPANSION, but resolving a project through it would make this smoke measure Python
@@ -165,7 +165,7 @@ JSON
 
 # Both stage1 front ends are checked against stage0:
 #
-#   PROBE  the module compiled fresh from src/driver/project.elisa on every run, so a source
+#   PROBE  the module compiled fresh from src/driver/project/project.elisa on every run, so a source
 #          regression is caught here without waiting for a seed rebuild;
 #   CLI    bin/elisac-stage1's own `project` subcommand — what a user actually types, and the
 #          only one that proves the report survived the self-host build.
@@ -176,7 +176,7 @@ CLI="$ROOT/bin/elisac-stage1"
 CLI_FRESH=0
 if [[ -x "$CLI" ]]; then
     CLI_FRESH=1
-    for source in "$ROOT/src/driver/project.elisa" "$ROOT/src/driver/elisac.elisa"; do
+    for source in "$ROOT/src/driver/project/project.elisa" "$ROOT/src/driver/elisac.elisa"; do
         [[ "$source" -nt "$CLI" ]] && CLI_FRESH=0
     done
 fi

@@ -15,10 +15,10 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-MARKER = ROOT / "src/parser/parser_machine_marker.elisa"
-PARSER_MACHINE = ROOT / "src/parser/parser_stmt_machine.elisa"
-LOWERING = ROOT / "src/parser/parser_machine_arm_lowering.elisa"
-LAWS = ROOT / "src/parser/parser_machine_laws.elisa"
+MARKER = ROOT / "src/parser/state_machines/parser_machine_marker.elisa"
+PARSER_MACHINE = ROOT / "src/parser/state_machines/parser_stmt_machine.elisa"
+LOWERING = ROOT / "src/parser/state_machines/parser_machine_arm_lowering.elisa"
+LAWS = ROOT / "src/parser/state_machines/parser_machine_laws.elisa"
 PARSER = ROOT / "src/parser/parser.elisa"
 POSITIVE = HERE / "parser_machine_marker_prefix.elisa"
 NEGATIVE = HERE / "parser_machine_marker_prefix_rejected.elisa"
@@ -140,7 +140,7 @@ for path, expected, shapes in (
     proof_text = path.read_text()
     if declarations(path) != expected:
         raise SystemExit(f"{path.name} proof declaration inventory changed")
-    if 'include "../../src/parser/parser_machine_marker.elisa"' not in proof_text:
+    if 'include "../../src/parser/state_machines/parser_machine_marker.elisa"' not in proof_text:
         raise SystemExit(f"{path.name} no longer includes the production marker policy")
     for name, shape in shapes.items():
         if compact(shape) not in compact(function_section(proof_text, name)):

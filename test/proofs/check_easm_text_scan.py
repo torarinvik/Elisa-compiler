@@ -19,11 +19,11 @@ argument_parser.add_argument("--source-only", action="store_true",
 ARGS = argument_parser.parse_args()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/backend/easm_text_scan.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-PARSER = ROOT / "src/backend/easm_verify_function.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
-EASM_PARSE = ROOT / "src/backend/easm_parse.elisa"
+SOURCE = ROOT / "src/backend/easm/easm_text_scan.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+PARSER = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
+EASM_PARSE = ROOT / "src/backend/easm/easm_parse.elisa"
 POSITIVE = HERE / "easm_text_scan.elisa"
 NEGATIVE = HERE / "easm_text_scan_rejected.elisa"
 
@@ -132,9 +132,9 @@ if not all(fragment in find_byte_spec for fragment in (
     "returnfind_byte_from_spec(text,needle,0.usize())",
 )):
     raise SystemExit("byte-search specification no longer exposes the first matching byte")
-if 'include "easm_text_scan.elisa"' not in environment_text:
+if 'include "../easm/easm_text_scan.elisa"' not in environment_text:
     raise SystemExit("backend environment does not import the verified EASM text scanner")
-if environment_text.index('include "easm_text_scan.elisa"') > environment_text.index('include "easm_verify_provenance.elisa"'):
+if environment_text.index('include "../easm/easm_text_scan.elisa"') > environment_text.index('include "../easm/verification/easm_verify_provenance.elisa"'):
     raise SystemExit("backend environment imports the EASM trim wrapper before its verified scanner")
 if "returnEasmTextScan::first_space(text).usize()" not in compact(function_section(PARSER.read_text(), "easm_first_space")):
     raise SystemExit("production EASM whitespace helper no longer delegates to the verified scanner")
@@ -258,7 +258,7 @@ def easm_equal(a: sview, b: sview) -> bool:
 """
 if compact(function_section(PROVENANCE.read_text(), "easm_equal")) != compact(expected_easm_equal):
     raise SystemExit("production EASM equality helper no longer delegates to the source-linked scanner")
-if 'include "../../src/backend/easm_text_scan.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/easm/easm_text_scan.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer includes the production EASM scanner")
 if "returnEasmTextScan::find(text,needle)" not in compact(function_section(PARSER.read_text(), "easm_find")):
     raise SystemExit("production EASM substring search wrapper no longer uses the verified scanner")

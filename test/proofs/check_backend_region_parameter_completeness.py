@@ -14,10 +14,10 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SCAN = ROOT / "src/backend/codegen_region_parameter_scan.elisa"
+SCAN = ROOT / "src/backend/memory_management/codegen_region_parameter_scan.elisa"
 SCAN_SPEC = HERE / "backend_region_parameter_scan_spec.elisa"
-REGIONS = ROOT / "src/backend/codegen_abi_regions.elisa"
-ABI_FACTS = ROOT / "src/backend/codegen_abi_facts.elisa"
+REGIONS = ROOT / "src/backend/memory_management/codegen_abi_regions.elisa"
+ABI_FACTS = ROOT / "src/backend/declarations/codegen_abi_facts.elisa"
 POSITIVE = HERE / "backend_region_parameter_completeness.elisa"
 NEGATIVE = HERE / "backend_region_parameter_completeness_rejected.elisa"
 POSITIVE_NAMES = {
@@ -120,7 +120,7 @@ if strip_elisa_line_comment(r'return "a\"#b" # comment') != r'return "a\"#b" ':
     raise SystemExit("comment stripper loses an escaped quote inside a literal")
 if compact_code("if test:\n    return 1\nreturn 2") == compact_code("if test:\nreturn 1\nreturn 2"):
     raise SystemExit("source normalizer discards indentation-sensitive structure")
-if include_targets('# include "./codegen_region_parameter_scan.elisa"\ninclude "./codegen_abi_regions.elisa" # actual') != ["./codegen_abi_regions.elisa"]:
+if include_targets('# include "../memory_management/codegen_region_parameter_scan.elisa"\ninclude "../memory_management/codegen_abi_regions.elisa" # actual') != ["./codegen_abi_regions.elisa"]:
     raise SystemExit("include parser accepts a comment as an active directive")
 
 

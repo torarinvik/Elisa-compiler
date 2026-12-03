@@ -7,16 +7,16 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_unknown_type_name.elisa"
+SOURCE = ROOT / "src/semantic/resolution/names/check_unknown_type_name.elisa"
 PIPELINE = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
 FIXTURE = ROOT / "test/repro/unknown_type_in_inactive_static_scopes.elisa"
 SMOKE = ROOT / "test/parity/unknown_type_in_inactive_static_scopes_smoke.sh"
-PARSER_DISPATCH = ROOT / "src/parser/parser_decl_dispatch.elisa"
-PARSER_LAW = ROOT / "src/parser/parser_decl_law.elisa"
-PARSER_TYPES = ROOT / "src/parser/parser_types.elisa"
-PARSER_AGGREGATE = ROOT / "src/parser/parser_types_aggregate.elisa"
-PARSER_EXPORT_SURFACE = ROOT / "src/parser/parser_export_surface.elisa"
-PARSER_TYPESTATE = ROOT / "src/parser/parser_decl_typestate.elisa"
+PARSER_DISPATCH = ROOT / "src/parser/declarations/parser_decl_dispatch.elisa"
+PARSER_LAW = ROOT / "src/parser/declarations/parser_decl_law.elisa"
+PARSER_TYPES = ROOT / "src/parser/declarations/functions_and_types/parser_types.elisa"
+PARSER_AGGREGATE = ROOT / "src/parser/declarations/functions_and_types/parser_types_aggregate.elisa"
+PARSER_EXPORT_SURFACE = ROOT / "src/parser/declarations/externs_and_exports/parser_export_surface.elisa"
+PARSER_TYPESTATE = ROOT / "src/parser/declarations/parser_decl_typestate.elisa"
 
 
 def function_source(source: str, name: str) -> str:

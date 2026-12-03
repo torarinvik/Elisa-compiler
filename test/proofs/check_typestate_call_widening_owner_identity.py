@@ -3,12 +3,12 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = (ROOT / "src/semantic/check_typestate_call_widening.elisa").read_text()
+SOURCE = (ROOT / "src/semantic/ownership/typestate/check_typestate_call_widening.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/typestate_call_widening_owner_line_zero.elisa").read_text()
 SMOKE = (ROOT / "test/parity/typestate_call_widening_owner_line_zero_smoke.sh").read_text()
 RUN_ALL = (ROOT / "test/parity/run_all.sh").read_text()
-CALLABLE_ROWS = "".join((ROOT / "src/semantic/check_try_fallible" / name).read_text() for name in ("callable_rows.elisa", "callable_arguments.elisa", "callable_overloads.elisa", "callable_noncall_expressions.elisa"))
-EXTERN_PARSER = (ROOT / "src/parser/parser_export_surface.elisa").read_text()
+CALLABLE_ROWS = "".join((ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible" / name).read_text() for name in ("callable_rows.elisa", "callable_arguments.elisa", "callable_overloads.elisa", "callable_noncall_expressions.elisa"))
+EXTERN_PARSER = (ROOT / "src/parser/declarations/externs_and_exports/parser_export_surface.elisa").read_text()
 
 
 def compact(text: str) -> str:

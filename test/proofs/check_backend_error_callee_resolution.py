@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof"))
-SOURCE = ROOT / "src/backend/codegen_error_callee_facts.elisa"
+SOURCE = ROOT / "src/backend/error_handling/codegen_error_callee_facts.elisa"
 POSITIVE = HERE / "backend_error_callee_resolution.elisa"
 NEGATIVE = HERE / "backend_error_callee_resolution_rejected.elisa"
 

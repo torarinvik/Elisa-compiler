@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-HELPER = ROOT / "src/semantic/bit_int_width.elisa"
-PARSER = ROOT / "src/semantic/check_const_enum_value_fits.elisa"
+HELPER = ROOT / "src/semantic/type_checks/integer_ranges/bit_int_width.elisa"
+PARSER = ROOT / "src/semantic/type_checks/integer_ranges/check_const_enum_value_fits.elisa"
 POSITIVE = HERE / "bit_int_width_fold.elisa"
 NEGATIVE = HERE / "bit_int_width_fold_rejected.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
@@ -72,7 +72,7 @@ def require_parser_fold(source: str) -> list[str]:
 
 HELPER_TEXT = HELPER.read_text()
 PARSER_TEXT = PARSER.read_text()
-if 'include "../../src/semantic/bit_int_width.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/semantic/type_checks/integer_ranges/bit_int_width.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive sequence proof no longer imports the production width helper")
 if 'include "./bit_int_width_fold.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("sequence false controls no longer share the positive proof")

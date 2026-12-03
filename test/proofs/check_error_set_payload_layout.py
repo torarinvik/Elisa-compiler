@@ -16,7 +16,7 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 PROOF = HERE / "error_set_payload_layout.elisa"
 REJECTED = HERE / "error_set_payload_layout_rejected.elisa"
-SOURCE = ROOT / "src/backend/codegen_abi_error_sets.elisa"
+SOURCE = ROOT / "src/backend/error_handling/codegen_abi_error_sets.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

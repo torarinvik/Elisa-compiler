@@ -16,9 +16,9 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/enum_tag_declaration_index.elisa"
-LOOKUP_SOURCE = ROOT / "src/semantic/enum_tag_lookup_index.elisa"
-CHECK = ROOT / "src/semantic/check_enum_tag_index.elisa"
+SOURCE = ROOT / "src/semantic/declarations/enums_and_flags/enum_tag_declaration_index.elisa"
+LOOKUP_SOURCE = ROOT / "src/semantic/declarations/enums_and_flags/enum_tag_lookup_index.elisa"
+CHECK = ROOT / "src/semantic/declarations/enums_and_flags/check_enum_tag_index.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 PARITY = ROOT / "test/parity/enum_tag_declaration_index_smoke.elisa"
 POSITIVE = HERE / "enum_tag_declaration_index.elisa"
@@ -174,8 +174,8 @@ positions = [
 ]
 if not (positions[0] < positions[1] < positions[2]):
     raise SystemExit("enum-tag arrays must be initialized, collected, and then passed to the walker in order")
-lookup_include = 'include "./enum_tag_lookup_index.elisa"'
-collector_include = 'include "./enum_tag_declaration_index.elisa"'
+lookup_include = 'include "./declarations/enums_and_flags/enum_tag_lookup_index.elisa"'
+collector_include = 'include "./declarations/enums_and_flags/enum_tag_declaration_index.elisa"'
 if semantic_text.count(lookup_include) != 1 or semantic_text.count(collector_include) != 1:
     raise SystemExit("semantic root must include the production enum-tag lookup and collector exactly once")
 if semantic_text.index(lookup_include) > semantic_text.index(collector_include):
@@ -219,7 +219,7 @@ if declarations(positive_text) != POSITIVE_NAMES or declarations(negative_text) 
         f"enum-tag declaration proof inventory changed: "
         f"positive={sorted(declarations(positive_text))}, negative={sorted(declarations(negative_text))}"
     )
-lookup_import = 'include "../../src/semantic/enum_tag_lookup_index.elisa"'
+lookup_import = 'include "../../src/semantic/declarations/enums_and_flags/enum_tag_lookup_index.elisa"'
 if lookup_import not in positive_text or lookup_import not in negative_text:
     raise SystemExit("proofs must import the production enum-tag lookup module")
 

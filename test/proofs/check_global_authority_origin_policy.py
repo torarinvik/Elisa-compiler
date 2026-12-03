@@ -19,16 +19,16 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/global_authority_origin_policy.elisa"
+POLICY = ROOT / "src/semantic/effects/global_authority/global_authority_origin_policy.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-AUTHORITY = ROOT / "src/semantic/check_global_authority.elisa"
-AUTHORITY_COVERAGE = ROOT / "src/semantic/check_global_authority_coverage.elisa"
-AUTHORITY_ROWS = ROOT / "src/semantic/check_global_authority_rows.elisa"
+AUTHORITY = ROOT / "src/semantic/effects/global_authority/check_global_authority.elisa"
+AUTHORITY_COVERAGE = ROOT / "src/semantic/effects/global_authority/check_global_authority_coverage.elisa"
+AUTHORITY_ROWS = ROOT / "src/semantic/effects/global_authority/check_global_authority_rows.elisa"
 AUTHORITY_SOURCES = [AUTHORITY, AUTHORITY_COVERAGE, AUTHORITY_ROWS, *sorted((AUTHORITY.parent / "check_global_authority").rglob("*.elisa"))]
-AUTHORITY_TYPES = ROOT / "src/semantic/check_global_authority_types.elisa"
+AUTHORITY_TYPES = ROOT / "src/semantic/effects/global_authority/check_global_authority_types.elisa"
 AUTHORITY_TYPE_SOURCES = [AUTHORITY_TYPES, AUTHORITY_TYPES.with_name("check_global_authority_types_references.elisa")]
-FN_VALUE_SIGNATURES = ROOT / "src/semantic/check_fn_value_effect_row_signatures.elisa"
-IMPL_CONFORMANCE = ROOT / "src/semantic/check_impl_conformance.elisa"
+FN_VALUE_SIGNATURES = ROOT / "src/semantic/effects/grants_and_permissions/check_fn_value_effect_row_signatures.elisa"
+IMPL_CONFORMANCE = ROOT / "src/semantic/declarations/generics_and_interfaces/check_impl_conformance.elisa"
 POSITIVE = HERE / "global_authority_origin_policy.elisa"
 NEGATIVE = HERE / "global_authority_origin_policy_rejected.elisa"
 SMOKE = ROOT / "test/parity/mutable_global_grants_smoke.py"
@@ -39,9 +39,9 @@ NESTED_ALIAS_SCOPE_FIXTURE = ROOT / "test/fixtures/effects/global_authority_nest
 STATIC_BRANCH_ALIAS_FIXTURE = ROOT / "test/fixtures/effects/global_authority_static_branch_alias_conflict.elisa"
 ACTIVE_STATIC_ALIAS_FIXTURE = ROOT / "test/fixtures/effects/global_authority_active_static_alias.elisa"
 SAME_TARGET_ALIAS_FIXTURE = ROOT / "test/fixtures/effects/global_authority_same_target_aliases.elisa"
-ALIAS_CONFLICT_CHECKER = ROOT / "src/semantic/check_import_conflict.elisa"
-ALIAS_CONFLICT_DIAGNOSTICS = ROOT / "src/semantic/diagnostic_messages/proofs.elisa"
-DIAGNOSTIC_KINDS = ROOT / "src/semantic/semantic_types_diagnostic_kind.elisa"
+ALIAS_CONFLICT_CHECKER = ROOT / "src/semantic/resolution/modules_and_visibility/check_import_conflict.elisa"
+ALIAS_CONFLICT_DIAGNOSTICS = ROOT / "src/semantic/semantic_api/diagnostic_messages/proofs.elisa"
+DIAGNOSTIC_KINDS = ROOT / "src/semantic/symbol_table/semantic_types_diagnostic_kind.elisa"
 ALIAS_SMOKE = ROOT / "test/parity/effect_handler_stage1_smoke.sh"
 
 parser = argparse.ArgumentParser()
@@ -109,7 +109,7 @@ if not all(fragment in alias_registration for fragment in (
         "returnleft_offset<right_offsetor(left_offset==right_offsetandleft_index<right_index)")):
     raise SystemExit("direct aliases must keep Core's registration priority over static-branch aliases")
 alias_static_branch = compact(function_section(authority_text, "ga_module_alias_is_static_branch"))
-parser_decl_module = (ROOT / "src/parser/parser_decl_module.elisa").read_text() + (ROOT / "src/parser/parser_decl_imports.elisa").read_text()
+parser_decl_module = (ROOT / "src/parser/declarations/parser_decl_module.elisa").read_text() + (ROOT / "src/parser/declarations/parser_decl_imports.elisa").read_text()
 alias_static_branch_parser = compact(function_section(parser_decl_module, "record_static_if_branch_rows"))
 static_branch_marker_parser = compact(function_section(parser_decl_module, "record_static_if_branch_markers"))
 using_alias_parser = compact(function_section(parser_decl_module, "using_alias"))
@@ -117,9 +117,9 @@ import_member_parser = compact(function_section(parser_decl_module, "record_from
 wildcard_import_parser = compact(function_section(parser_decl_module, "consume_using_target"))
 private_member_parser = compact(function_section(parser_decl_module, "record_private_member_if"))
 bare_const_member_parser = compact(function_section(parser_decl_module, "bare_const_member"))
-const_declaration_parser = compact(function_section((ROOT / "src/parser/parser_types_aggregate.elisa").read_text(), "const_declaration"))
-declaration_static_if_parser = compact(function_section((ROOT / "src/parser/parser_decl_impl.elisa").read_text(), "static_if_declaration"))
-statement_static_if_parser = compact(function_section((ROOT / "src/parser/parser_stmt.elisa").read_text(), "statement_inner"))
+const_declaration_parser = compact(function_section((ROOT / "src/parser/declarations/functions_and_types/parser_types_aggregate.elisa").read_text(), "const_declaration"))
+declaration_static_if_parser = compact(function_section((ROOT / "src/parser/declarations/parser_decl_impl.elisa").read_text(), "static_if_declaration"))
+statement_static_if_parser = compact(function_section((ROOT / "src/parser/statements/parser_stmt.elisa").read_text(), "statement_inner"))
 if 'ga_static_branch_marker_exists("__using_alias_static_branch",alias.owner,alias.module,alias.line,alias.offset,state)' not in alias_static_branch or \
         "parser.static_if_branch_rows.count.u32()!=parser.static_if_depth" not in static_branch_marker_parser or \
         "forbranch_identityinparser.static_if_branch_rows" not in static_branch_marker_parser or \
@@ -143,7 +143,7 @@ static_row_selection = compact(function_section(authority_text, "ga_static_if_ro
 static_condition_fold = compact(function_section(authority_text, "ga_static_if_condition_value"))
 static_target_fold = compact(function_section(authority_text, "ga_static_if_target_constant"))
 static_target_predicate = compact(function_section(authority_text, "ga_static_if_target_predicate"))
-explicit_target_fold = compact(function_section((ROOT / "src/semantic/static_target_predicates.elisa").read_text(), "semantic_explicit_target_constant"))
+explicit_target_fold = compact(function_section((ROOT / "src/semantic/infrastructure/static_target_predicates.elisa").read_text(), "semantic_explicit_target_constant"))
 alias_branch_selection = compact(function_section(authority_text, "ga_module_alias_branch_selection"))
 if not all(fragment in static_condition_fold for fragment in (
         "Expr.Unary(operator,operand,_)",
@@ -178,7 +178,7 @@ if not all(fragment in static_row_selection for fragment in (
         "return(false,false)ifmarkers.unknown")):
     raise SystemExit("GlobalAuthority must follow known static-if selection and fail closed on unknown branch ancestry")
 import_branch_selection = compact(function_section(authority_text, "ga_import_annotation_branch_selection"))
-import_index = compact(function_section((ROOT / "src/semantic/check_global_authority/annotation_index.elisa").read_text(), "ga_index_import_annotations"))
+import_index = compact(function_section((ROOT / "src/semantic/effects/global_authority/check_global_authority/annotation_index.elisa").read_text(), "ga_index_import_annotations"))
 if not all(fragment in import_branch_selection for fragment in (
         'marker_name:sview="__from_member_static_branch"ifimport_row.owner=="__from_member"else"__binding_wildcard_import_static_branch"',
         "ga_static_branch_marker_selection(marker_name,marker_detail,import_row.module,import_row.line,import_row.offset,import_row.module,state)",
@@ -189,13 +189,13 @@ if not all(fragment in import_branch_selection for fragment in (
         "continueifnotbranch.active" not in import_index:
     raise SystemExit("GlobalAuthority import indexing must exclude inactive imports and preserve uncertainty for possible imports")
 for relative_path, state_name in (
-        ("src/semantic/check_global_authority/incremental.elisa", "state"),
-        ("src/semantic/check_fn_value_effect_row_signatures.elisa", "context"),
-        ("src/semantic/check_global_permissions/axis_projection.elisa", "authority"),
-        ("src/semantic/check_strict_unsafe_ops_views.elisa", "authority")):
+        ("src/semantic/effects/global_authority/check_global_authority/incremental.elisa", "state"),
+        ("src/semantic/effects/grants_and_permissions/check_fn_value_effect_row_signatures.elisa", "context"),
+        ("src/semantic/effects/global_authority/check_global_permissions/axis_projection.elisa", "authority"),
+        ("src/semantic/effects/unsafe_operations/check_strict_unsafe_ops_views.elisa", "authority")):
     if f"ga_index_import_annotations(&{state_name})" not in (ROOT / relative_path).read_text():
         raise SystemExit(f"production GlobalAuthority constructor bypasses shared alias-index preparation: {relative_path}")
-import_uncertainty = compact((ROOT / "src/semantic/check_global_authority/incremental.elisa").read_text())
+import_uncertainty = compact((ROOT / "src/semantic/effects/global_authority/check_global_authority/incremental.elisa").read_text())
 if "ga_mark_all_possible_global_effects(&state)ifstate.static_import_uncertain" not in import_uncertainty:
     raise SystemExit("uncertain static imports must conservatively retain possible global effects")
 if "static_if_modules:file.static_if_modules" not in import_uncertainty:
@@ -270,7 +270,7 @@ if not all(fragment in alias_choice_consider for fragment in (
     raise SystemExit("alias choice must skip proven-inactive branches and preserve unknown branch precedence conservatively")
 marker_selection = compact(function_section(authority_text, "ga_static_branch_marker_selection"))
 marker_exists = compact(function_section(authority_text, "ga_static_branch_marker_exists"))
-annotation_index_text = (ROOT / "src/semantic/check_global_authority/annotation_index.elisa").read_text()
+annotation_index_text = (ROOT / "src/semantic/effects/global_authority/check_global_authority/annotation_index.elisa").read_text()
 alias_index_builder = compact(function_section(annotation_index_text, "ga_index_module_alias_annotations"))
 import_index_builder = compact(function_section(annotation_index_text, "ga_index_import_annotations"))
 if not all(fragment in alias_index_builder for fragment in (
@@ -425,7 +425,7 @@ negative_names = {
 }
 if declarations(positive_text) != positive_names or declarations(negative_text) != negative_names:
     raise SystemExit("global-authority origin proof declaration inventory changed")
-if 'include "../../src/semantic/global_authority_origin_policy.elisa"' not in positive_text:
+if 'include "../../src/semantic/effects/global_authority/global_authority_origin_policy.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer imports the production origin policy")
 if 'include "./global_authority_origin_policy.elisa"' not in negative_text:
     raise SystemExit("false controls no longer inherit the production-linked positive proof")

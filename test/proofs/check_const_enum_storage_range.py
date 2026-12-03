@@ -13,7 +13,7 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/check_const_enum_member_value.elisa"
+SOURCE = ROOT / "src/semantic/declarations/enums_and_flags/check_const_enum_member_value.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

@@ -18,14 +18,14 @@ MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 MODEL = HERE / "effect_type_shape_proof_model.elisa"
 POSITIVE = HERE / "effect_type_shape.elisa"
 NEGATIVE = HERE / "effect_type_shape_rejected.elisa"
-HELPER = ROOT / "src/parser/effect_type_shape.elisa"
-AST_NODES = ROOT / "src/parser/ast_nodes.elisa"
-AST_TABLES = ROOT / "src/parser/ast_side_tables.elisa"
+HELPER = ROOT / "src/parser/effects/effect_type_shape.elisa"
+AST_NODES = ROOT / "src/parser/ast/ast_nodes.elisa"
+AST_TABLES = ROOT / "src/parser/ast/ast_side_tables.elisa"
 PARSER_TYPES = ROOT / "src/parser/parser_tokens.elisa"
 PARSER = ROOT / "src/parser/parser.elisa"
-DEFERRED = ROOT / "src/parser/parser_effect_deferred.elisa"
+DEFERRED = ROOT / "src/parser/effects/parser_effect_deferred.elisa"
 BACKEND = ROOT / "src/backend/codegen.elisa"
-BACKEND_STATIC_EFFECTS = ROOT / "src/backend/codegen_static_effects.elisa"
+BACKEND_STATIC_EFFECTS = ROOT / "src/backend/generics/codegen_static_effects.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -71,7 +71,7 @@ deferred_text = compact(DEFERRED.read_text())
 backend_text = compact(BACKEND.read_text())
 backend_effects_text = compact(BACKEND_STATIC_EFFECTS.read_text())
 
-if 'include"../../src/parser/effect_type_shape.elisa"' not in model_text:
+if 'include"../../src/parser/effects/effect_type_shape.elisa"' not in model_text:
     raise SystemExit("proof model no longer imports the production effect-shape helper")
 if 'include"./effect_type_shape_proof_model.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer imports the checked AST projection")
@@ -124,7 +124,7 @@ for body, fragments, name in (
 
 if 'include"./effect_type_shape.elisa"' not in parser_text:
     raise SystemExit("production parser no longer imports the proved effect-shape helper")
-if 'include"./codegen_static_effects.elisa"' not in backend_text:
+if 'include"./generics/codegen_static_effects.elisa"' not in backend_text:
     raise SystemExit("production backend no longer imports static-effect lowering")
 if "Ast::effect_path_equal(Ast::effect_application_head(requested),Ast::effect_application_head(candidate))" not in deferred_text:
     raise SystemExit("deferred effect resolution no longer selects candidates through the proved path helpers")

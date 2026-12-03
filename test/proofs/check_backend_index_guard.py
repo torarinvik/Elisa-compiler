@@ -18,22 +18,22 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-GUARDS = ROOT / "src/backend/codegen_guards.elisa"
-CONVERT = ROOT / "src/backend/codegen_convert.elisa"
-INDEX_READ = ROOT / "src/backend/codegen_expr_index_read.elisa"
-ASSIGN = ROOT / "src/backend/codegen_stmt_assign_place.elisa"
-STRUCT_REG = ROOT / "src/backend/codegen_struct_reg.elisa"
-CALL_NAMED = ROOT / "src/backend/codegen_call_named.elisa"
-PLACE = ROOT / "src/backend/codegen_place.elisa"
-STRUCT_CHAIN = ROOT / "src/backend/codegen_struct_chain_type.elisa"
+GUARDS = ROOT / "src/backend/statements/codegen_guards.elisa"
+CONVERT = ROOT / "src/backend/expressions/codegen_convert.elisa"
+INDEX_READ = ROOT / "src/backend/expressions/indexing_and_fields/codegen_expr_index_read.elisa"
+ASSIGN = ROOT / "src/backend/statements/assignments_and_locals/codegen_stmt_assign_place.elisa"
+STRUCT_REG = ROOT / "src/backend/types/registry/codegen_struct_reg.elisa"
+CALL_NAMED = ROOT / "src/backend/calls/codegen_call_named.elisa"
+PLACE = ROOT / "src/backend/expressions/indexing_and_fields/codegen_place.elisa"
+STRUCT_CHAIN = ROOT / "src/backend/expressions/indexing_and_fields/codegen_struct_chain_type.elisa"
 LOOPS = ROOT / "src/backend/codegen_stmt_loops.elisa"
-CALL_RECEIVER = ROOT / "src/backend/codegen_call_receiver.elisa"
-INTERNED_TYPES = ROOT / "src/backend/codegen_interned_types.elisa"
-RUNTIME_DECL = ROOT / "src/backend/codegen_runtime_decl.elisa"
-LLVM_TYPES = ROOT / "src/backend/codegen_llvm_types.elisa"
+CALL_RECEIVER = ROOT / "src/backend/calls/codegen_call_receiver.elisa"
+INTERNED_TYPES = ROOT / "src/backend/types/registry/codegen_interned_types.elisa"
+RUNTIME_DECL = ROOT / "src/backend/types/registry/codegen_runtime_decl.elisa"
+LLVM_TYPES = ROOT / "src/backend/types/codegen_llvm_types.elisa"
 COLLECTIONS = ROOT / "elisacore_std/collections.elisa"
-LITERALS = ROOT / "src/backend/codegen_expr_literals.elisa"
-UNARY = ROOT / "src/backend/codegen_expr_unary.elisa"
+LITERALS = ROOT / "src/backend/expressions/codegen_expr_literals.elisa"
+UNARY = ROOT / "src/backend/expressions/operators/codegen_expr_unary.elisa"
 POSITIVE = HERE / "backend_index_guard.elisa"
 NEGATIVE = HERE / "backend_index_guard_rejected.elisa"
 CHUNKS_POSITIVE = HERE / "backend_chunks_exact_validation.elisa"
@@ -436,9 +436,9 @@ require_ordered(soa_valid_body, (
 
 soa_binder_callers = (
     PLACE,
-    ROOT / "src/backend/codegen_stmt_assign_place.elisa",
-    ROOT / "src/backend/codegen_expr_calls.elisa",
-    ROOT / "src/backend/codegen_stmt_binding_blocks.elisa",
+    ROOT / "src/backend/statements/assignments_and_locals/codegen_stmt_assign_place.elisa",
+    ROOT / "src/backend/calls/codegen_expr_calls.elisa",
+    ROOT / "src/backend/statements/codegen_stmt_binding_blocks.elisa",
 )
 soa_binder_call_lines = [
     line for path in soa_binder_callers for line in path.read_text().splitlines()

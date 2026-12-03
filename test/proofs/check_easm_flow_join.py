@@ -73,12 +73,12 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_flow_join.elisa"
 NEGATIVE = HERE / "easm_flow_join_rejected.elisa"
-MASKS = ROOT / "src/backend/easm_register_masks.elisa"
-MODEL = ROOT / "src/backend/easm_model.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-WIDTH_POLICY = ROOT / "src/backend/easm_address_width_policy.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
-VERIFY_FUNCTION = ROOT / "src/backend/easm_verify_function.elisa"
+MASKS = ROOT / "src/backend/easm/easm_register_masks.elisa"
+MODEL = ROOT / "src/backend/easm/easm_model.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+WIDTH_POLICY = ROOT / "src/backend/easm/verification/easm_address_width_policy.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
+VERIFY_FUNCTION = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
 REGISTER_NAMES = ("RAX", "RCX", "RDX", "RBX", "RSI", "RDI", "RBP", "RSP", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15")
 EXPECTED_MASKS = {name: 1 << bit for bit, name in enumerate(REGISTER_NAMES)}
 
@@ -344,7 +344,7 @@ if compact(proof_body(negative_text, "production_partial_move_can_copy_a_pointer
     raise SystemExit("partial move false control must challenge pointer copying from a 32-bit alias")
 if compact(proof_body(negative_text, "production_partial_exchange_can_preserve_old_carriers")) != compact(expected_partial_exchange_control):
     raise SystemExit("partial exchange false control must challenge invalidation of both 32-bit aliases")
-if 'include "../../src/backend/easm_model.elisa"' not in positive_text or \
+if 'include "../../src/backend/easm/easm_model.elisa"' not in positive_text or \
         'include "./easm_flow_join.elisa"' not in negative_text:
     raise SystemExit("flow-equality theorems must include the production model and its bound control fixture")
 

@@ -14,12 +14,12 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-MODEL = ROOT / "src/backend/codegen_const_capacity_precedence.elisa"
-CAPACITY = ROOT / "src/backend/codegen_const_capacity.elisa"
-PARSER = ROOT / "src/parser/parser_expr_binary.elisa"
-PARSER_PRECEDENCE = ROOT / "src/parser/parser_binary_precedence.elisa"
-STRUCT_REG = ROOT / "src/backend/codegen_struct_reg.elisa"
-BLOCK_EMITTER = ROOT / "src/backend/codegen_stmt_binding_blocks.elisa"
+MODEL = ROOT / "src/backend/compile_time_evaluation/codegen_const_capacity_precedence.elisa"
+CAPACITY = ROOT / "src/backend/compile_time_evaluation/codegen_const_capacity.elisa"
+PARSER = ROOT / "src/parser/expressions/parser_expr_binary.elisa"
+PARSER_PRECEDENCE = ROOT / "src/parser/expressions/parser_binary_precedence.elisa"
+STRUCT_REG = ROOT / "src/backend/types/registry/codegen_struct_reg.elisa"
+BLOCK_EMITTER = ROOT / "src/backend/statements/codegen_stmt_binding_blocks.elisa"
 POSITIVE = HERE / "capacity_span_precedence.elisa"
 NEGATIVE = HERE / "capacity_span_precedence_rejected.elisa"
 
@@ -70,7 +70,7 @@ for name, value in expected_constants.items():
 
 if 'include "./codegen_const_capacity_precedence.elisa"' not in CAPACITY.read_text():
     raise SystemExit("production capacity parser no longer uses its proved precedence constants")
-if 'include "./codegen_const_capacity.elisa"' not in STRUCT_REG.read_text():
+if 'include "../../compile_time_evaluation/codegen_const_capacity.elisa"' not in STRUCT_REG.read_text():
     raise SystemExit("backend no longer includes the source-span capacity parser")
 block_emitter = compact(BLOCK_EMITTER.read_text())
 for call_site in (
@@ -166,7 +166,7 @@ positive_names |= {
 for path, expected in ((POSITIVE, positive_names), (NEGATIVE, negative_names)):
     if declarations(path) != expected:
         raise SystemExit(f"{path.name} proof declaration inventory changed")
-    if 'include "../../src/backend/codegen_const_capacity_precedence.elisa"' not in path.read_text():
+    if 'include "../../src/backend/compile_time_evaluation/codegen_const_capacity_precedence.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer proves the production precedence model")
 
 positive_shapes = {

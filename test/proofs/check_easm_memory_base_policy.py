@@ -14,12 +14,12 @@ PROVER = ROOT.parent / "elisa-proof"
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/backend/easm_memory_base_policy.elisa"
-SCAN = ROOT / "src/backend/easm_text_scan.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
-FUNCTION = ROOT / "src/backend/easm_verify_function.elisa"
+POLICY = ROOT / "src/backend/easm/verification/easm_memory_base_policy.elisa"
+SCAN = ROOT / "src/backend/easm/easm_text_scan.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
+FUNCTION = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
 POSITIVE = HERE / "easm_memory_base_policy.elisa"
 NEGATIVE = HERE / "easm_memory_base_policy_rejected.elisa"
 
@@ -163,8 +163,8 @@ if '"uintptr"' not in function_section(policy, "raw_address_type"):
     raise SystemExit("pointer-sized integer is no longer explicitly included in the raw address class")
 
 environment = ENV.read_text()
-include = 'include "easm_memory_base_policy.elisa"'
-if include not in environment or environment.index(include) > environment.index('include "easm_verify_memory.elisa"'):
+include = 'include "../easm/verification/easm_memory_base_policy.elisa"'
+if include not in environment or environment.index(include) > environment.index('include "../easm/verification/easm_verify_memory.elisa"'):
     raise SystemExit("backend environment must import the policy before its memory verifier")
 
 memory = MEMORY.read_text()
@@ -275,9 +275,9 @@ for source, call in (
     if call not in source:
         raise SystemExit(f"proved memory-role diagnostic path is not connected through the module verifier: {call}")
 
-if 'include "../../src/backend/easm_memory_base_policy.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/easm/verification/easm_memory_base_policy.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer includes the production policy")
-if 'include "../../src/backend/easm_text_scan.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/easm/easm_text_scan.elisa"' not in POSITIVE.read_text():
     raise SystemExit("bracket-address theorem no longer includes the production delimiter scanner")
 if 'include "./easm_memory_base_policy.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative controls no longer include the positive production proof")

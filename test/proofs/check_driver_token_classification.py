@@ -19,9 +19,9 @@ POSITIVE = HERE / "driver_token_classification.elisa"
 NEGATIVE = HERE / "driver_token_classification_rejected.elisa"
 PROJECTION = HERE / "parser_token_kind_projection.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
-CLASSIFIER = ROOT / "src/driver/driver_token_classification.elisa"
-AST = ROOT / "src/driver/elisac_emit_ast.elisa"
-DOC = ROOT / "src/driver/elisac_emit_doc.elisa"
+CLASSIFIER = ROOT / "src/driver/ast_summary/driver_token_classification.elisa"
+AST = ROOT / "src/driver/ast_summary/elisac_emit_ast.elisa"
+DOC = ROOT / "src/driver/tests_and_reports/elisac_emit_doc.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 
 if not __debug__:
@@ -87,11 +87,11 @@ if enum_variants(TOKENS.read_text()) != enum_variants(PROJECTION.read_text()):
     raise SystemExit("proof TokenKind projection differs from the production enum order")
 if 'include"./parser_token_kind_projection.elisa"' not in positive:
     raise SystemExit("positive proof no longer imports the complete token projection")
-if 'include"../../src/driver/driver_token_classification.elisa"' not in positive:
+if 'include"../../src/driver/ast_summary/driver_token_classification.elisa"' not in positive:
     raise SystemExit("positive proof no longer imports production token classifiers")
 if 'include"./parser_token_kind_projection.elisa"' not in negative:
     raise SystemExit("negative proof no longer imports the complete token projection")
-if 'include"../../src/driver/driver_token_classification.elisa"' not in negative:
+if 'include"../../src/driver/ast_summary/driver_token_classification.elisa"' not in negative:
     raise SystemExit("false claims no longer import the source-linked proof classifiers")
 
 for declaration in (
@@ -109,11 +109,11 @@ if "DriverTokenClassification::needs_ast_token_space(kind)" not in ast:
     raise SystemExit("AST renderer no longer delegates to its proved token classifier")
 if "DriverTokenClassification::is_doc_binary_operator(kind)" not in doc:
     raise SystemExit("doc renderer no longer delegates to its proved token classifier")
-if 'include "./driver_token_classification.elisa"' not in driver_source:
+if 'include "./ast_summary/driver_token_classification.elisa"' not in driver_source:
     raise SystemExit("compiler driver no longer includes the proved classifiers")
-if driver_source.index('include "./driver_token_classification.elisa"') > driver_source.index('include "./elisac_emit_ast.elisa"'):
+if driver_source.index('include "./ast_summary/driver_token_classification.elisa"') > driver_source.index('include "./ast_summary/elisac_emit_ast.elisa"'):
     raise SystemExit("compiler driver includes token classifiers after the AST consumer")
-if driver_source.index('include "./driver_token_classification.elisa"') > driver_source.index('include "./elisac_emit_doc.elisa"'):
+if driver_source.index('include "./ast_summary/driver_token_classification.elisa"') > driver_source.index('include "./tests_and_reports/elisac_emit_doc.elisa"'):
     raise SystemExit("compiler driver includes token classifiers after the doc consumer")
 
 try:

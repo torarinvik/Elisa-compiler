@@ -14,9 +14,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
-SOURCE = ROOT / "src/semantic/check_removed_packed_annotation.elisa"
+SOURCE = ROOT / "src/semantic/declarations/annotations/check_removed_packed_annotation.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-SEMANTIC_LATE_CHECKS = ROOT / "src/semantic/semantic_late_checks.elisa"
+SEMANTIC_LATE_CHECKS = ROOT / "src/semantic/infrastructure/semantic_late_checks.elisa"
 PARALLEL_PASSES = ROOT / "src/semantic/semantic_parallel_passes.elisa"
 SEMANTIC_API = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
 POSITIVE = HERE / "removed_packed_annotation.elisa"
@@ -126,9 +126,9 @@ for annotation_name, diagnostic_name in annotation_pairs:
         raise SystemExit(f"production pass no longer emits {diagnostic_name} exactly once")
 if compact(source_text).count("name:annotation.owner,line:annotation.line") != len(annotation_pairs):
     raise SystemExit("removed packed-annotation diagnostics no longer identify the source annotation owner and line")
-if 'include "./semantic_late_checks.elisa"' not in SEMANTIC.read_text():
+if 'include "./infrastructure/semantic_late_checks.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("semantic root no longer includes the late semantic checks")
-if 'include "./check_removed_packed_annotation.elisa"' not in SEMANTIC_LATE_CHECKS.read_text():
+if 'include "../declarations/annotations/check_removed_packed_annotation.elisa"' not in SEMANTIC_LATE_CHECKS.read_text():
     raise SystemExit("late semantic checks no longer include the removed packed-annotation pass")
 parallel = compact(PARALLEL_PASSES.read_text())
 if f"ifpass_id=={REMOVED_PACKED_PASS_ID}:table<-check_removed_packed_annotation(loop_view,table)" not in parallel:

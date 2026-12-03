@@ -15,15 +15,15 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-HELPER = ROOT / "src/driver/never_leak_report_names.elisa"
-REPORT = ROOT / "src/driver/elisac_never_leak_report.elisa"
-ACCUMULATOR = ROOT / "src/driver/elisac_never_leak_accumulator.elisa"
-VALUE_THREAD = ROOT / "src/driver/elisac_never_leak_threading.elisa"
-PUSH_LOOP = ROOT / "src/driver/elisac_never_leak_push_loop.elisa"
+HELPER = ROOT / "src/driver/never_leak_lint/never_leak_report_names.elisa"
+REPORT = ROOT / "src/driver/never_leak_lint/elisac_never_leak_report.elisa"
+ACCUMULATOR = ROOT / "src/driver/never_leak_lint/elisac_never_leak_accumulator.elisa"
+VALUE_THREAD = ROOT / "src/driver/never_leak_lint/elisac_never_leak_threading.elisa"
+PUSH_LOOP = ROOT / "src/driver/never_leak_lint/elisac_never_leak_push_loop.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-CODES = ROOT / "src/semantic/never_leak_codes.elisa"
-ENV_VALUES = ROOT / "src/driver/never_leak_env_values.elisa"
+CODES = ROOT / "src/semantic/lints/never_leak/never_leak_codes.elisa"
+ENV_VALUES = ROOT / "src/driver/never_leak_lint/never_leak_env_values.elisa"
 POSITIVE = HERE / "never_leak_report_labels.elisa"
 NEGATIVE = HERE / "never_leak_report_labels_rejected.elisa"
 ERROR_MODE = "NeverLeakEnvValues::NL_ENV_MODE_ERROR"
@@ -74,7 +74,7 @@ if not re.search(r"(?m)^        const NL_ENV_MODE_WARN: u8 = 1\s*$", env_text):
     raise SystemExit("named warning mode must remain code 1")
 if not re.search(r"(?m)^        const NL_ENV_MODE_ERROR: u8 = 2\s*$", env_text):
     raise SystemExit("named error mode must remain code 2")
-if 'include "./never_leak_codes.elisa"' not in SEMANTIC.read_text():
+if 'include "../lints/never_leak/never_leak_codes.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("Semantic no longer includes the shared never-leak category codes")
 
 helper_text = HELPER.read_text()
@@ -93,12 +93,12 @@ if compact('return ": error: " if mode == NeverLeakEnvValues::NL_ENV_MODE_ERROR 
 driver_text = DRIVER.read_text()
 if not (
     driver_text.index('include "../semantic/semantic.elisa"')
-    < driver_text.index('include "./never_leak_env_values.elisa"')
-    < driver_text.index('include "./never_leak_report_names.elisa"')
-    < driver_text.index('include "./elisac_never_leak_report.elisa"')
+    < driver_text.index('include "./never_leak_lint/never_leak_env_values.elisa"')
+    < driver_text.index('include "./never_leak_lint/never_leak_report_names.elisa"')
+    < driver_text.index('include "./never_leak_lint/elisac_never_leak_report.elisa"')
 ):
     raise SystemExit("driver include order no longer places category codes and helpers before report wrappers")
-if 'include "./never_leak_env_values.elisa"' not in driver_text:
+if 'include "./never_leak_lint/never_leak_env_values.elisa"' not in driver_text:
     raise SystemExit("driver no longer includes the named environment mode")
 
 report_text = REPORT.read_text()
@@ -167,10 +167,10 @@ for path, expected, shapes in (
         raise SystemExit(f"{path.name} proof declaration inventory changed")
     if path == POSITIVE:
         for include in (
-            '../../src/semantic/binding_identity_types.elisa',
-            '../../src/semantic/never_leak_codes.elisa',
-            '../../src/driver/never_leak_env_values.elisa',
-            '../../src/driver/never_leak_report_names.elisa',
+            '../../src/semantic/symbol_table/binding_identity_types.elisa',
+            '../../src/semantic/lints/never_leak/never_leak_codes.elisa',
+            '../../src/driver/never_leak_lint/never_leak_env_values.elisa',
+            '../../src/driver/never_leak_lint/never_leak_report_names.elisa',
         ):
             if f'include "{include}"' not in proof_text:
                 raise SystemExit(f"{path.name} no longer imports production source {include}")

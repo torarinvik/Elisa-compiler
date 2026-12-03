@@ -15,8 +15,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 POSITIVE = HERE / "region_escape_forwarded_ref_guards.elisa"
 NEGATIVE = HERE / "region_escape_forwarded_ref_guards_rejected.elisa"
-IMPLEMENTATION = ROOT / "src/semantic/region_escape_assignments.elisa"
-INTEGRATION = ROOT / "src/semantic/check_region_escape.elisa"
+IMPLEMENTATION = ROOT / "src/semantic/regions/escape/region_escape_assignments.elisa"
+INTEGRATION = ROOT / "src/semantic/regions/escape/check_region_escape.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 

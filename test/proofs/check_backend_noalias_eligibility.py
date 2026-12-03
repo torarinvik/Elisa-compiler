@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=not args.source_only)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
-ATTRS = ROOT / "src/backend/codegen_attrs.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
+ATTRS = ROOT / "src/backend/declarations/codegen_attrs.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
 POSITIVE = HERE / "backend_noalias_eligibility.elisa"
 NEGATIVE = HERE / "backend_noalias_eligibility_rejected.elisa"
 POSITIVE_NAMES = {"noalias_pointee_is_eligible", "mutable_scalar_parameter_receives_noalias", "noalias_is_disabled_without_explicit_opt_in"}

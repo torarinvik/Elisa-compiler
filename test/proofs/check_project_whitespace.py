@@ -23,9 +23,9 @@ MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "project_whitespace.elisa"
 NEGATIVE = HERE / "project_whitespace_rejected.elisa"
 CONTROL_BYTES = HERE / "project_whitespace_control_bytes.elisa"
-PROJECT = ROOT / "src/driver/project.elisa"
+PROJECT = ROOT / "src/driver/project/project.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
-JSON_PARSER = ROOT / "src/driver/project_json_parse.elisa"
+JSON_PARSER = ROOT / "src/driver/project/project_json_parse.elisa"
 
 EXPECTED_VALUES = {
     "ASCII_SPACE": 32,
@@ -228,9 +228,9 @@ for fragment in (
 for name, value in EXPECTED_VALUES.items():
     if not re.search(rf"\b{name}: u8 = {value}\b", project_text):
         raise SystemExit(f"missing or changed named byte constant: {name} = {value}")
-if 'include "../../src/driver/project.elisa"' not in positive_text:
+if 'include "../../src/driver/project/project.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer includes the production project system")
-if 'include "./project.elisa"' not in DRIVER.read_text():
+if 'include "./project/project.elisa"' not in DRIVER.read_text():
     raise SystemExit("compiler driver no longer imports the proved project system")
 if not re.search(r"bytes_is_space\(data\[cursor\.position\]\)", JSON_PARSER.read_text()):
     raise SystemExit("project JSON parser no longer uses the proved whitespace predicate")

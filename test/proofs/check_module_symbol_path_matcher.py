@@ -18,12 +18,12 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/module_symbol_path_matcher.elisa"
-CONSUMER = ROOT / "src/semantic/check_type_path_separator.elisa"
-IMPORT_VISIBILITY = ROOT / "src/semantic/semantic_import_visibility.elisa"
+POLICY = ROOT / "src/semantic/resolution/modules_and_visibility/module_symbol_path_matcher.elisa"
+CONSUMER = ROOT / "src/semantic/resolution/modules_and_visibility/check_type_path_separator.elisa"
+IMPORT_VISIBILITY = ROOT / "src/semantic/resolution/modules_and_visibility/semantic_import_visibility.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-RESOLVER = ROOT / "src/semantic/resolve_expr_walk.elisa"
-BINDING_RESOLVER = ROOT / "src/semantic/resolve_binding_capabilities.elisa"
+RESOLVER = ROOT / "src/semantic/resolution/names/resolve_expr_walk.elisa"
+BINDING_RESOLVER = ROOT / "src/semantic/ownership/binding_flow/resolve_binding_capabilities.elisa"
 POSITIVE = HERE / "module_symbol_path_matcher.elisa"
 NEGATIVE = HERE / "module_symbol_path_matcher_rejected.elisa"
 ALIAS_BRANCH_FIXTURE = ROOT / "test/repro/type_path_alias_static_branch.elisa"
@@ -165,7 +165,7 @@ def module_symbol_matches_relative(candidate: sview, enclosing: sview, names: da
 }.items():
     if compact(function_section(consumer_text, wrapper)) != compact(expected):
         raise SystemExit(f"semantic {wrapper} no longer delegates to its proved matcher")
-if semantic_text.count('include "./check_type_path_separator.elisa"') != 1:
+if semantic_text.count('include "./resolution/modules_and_visibility/check_type_path_separator.elisa"') != 1:
     raise SystemExit("semantic root must include the matcher wrappers exactly once")
 alias_visibility = compact(function_section(consumer_text, "type_path_prefix_is_module"))
 alias_canonicalization = compact(function_section(consumer_text, "type_path_canonical_alias_target"))
@@ -368,7 +368,7 @@ negative_names = {
     "one_byte_enclosing_suffix_is_a_scope_boundary",
     "empty_relative_path_matches_a_module",
 }
-if 'include "../../src/semantic/module_symbol_path_matcher.elisa"' not in positive_text or \
+if 'include "../../src/semantic/resolution/modules_and_visibility/module_symbol_path_matcher.elisa"' not in positive_text or \
         'include "./module_symbol_path_matcher.elisa"' not in negative_text:
     raise SystemExit("module matcher proof fixtures must import the production policy")
 if declarations(positive_text) != positive_names or declarations(negative_text) != negative_names:

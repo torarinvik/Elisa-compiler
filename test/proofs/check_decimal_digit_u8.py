@@ -13,7 +13,7 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/driver/emit_fmt_expr.elisa"
+SOURCE = ROOT / "src/driver/formatter/emit_fmt_expr.elisa"
 POSITIVE = HERE / "decimal_digit_u8.elisa"
 NEGATIVE = HERE / "decimal_digit_u8_rejected.elisa"
 

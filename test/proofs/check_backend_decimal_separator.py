@@ -14,15 +14,15 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-OPS = ROOT / "src/backend/codegen_binary_ops.elisa"
-PATTERNS = ROOT / "src/backend/codegen_const_capacity.elisa"
-STRUCTS = ROOT / "src/backend/codegen_struct_reg.elisa"
+OPS = ROOT / "src/backend/expressions/operators/codegen_binary_ops.elisa"
+PATTERNS = ROOT / "src/backend/compile_time_evaluation/codegen_const_capacity.elisa"
+STRUCTS = ROOT / "src/backend/types/registry/codegen_struct_reg.elisa"
 BACKEND = ROOT / "src/backend/codegen.elisa"
-LEXER = ROOT / "src/lexer/lexer_numbers.elisa"
-PATTERN_FACTS = ROOT / "src/backend/codegen_match_arm_facts.elisa"
-PACKED_META = ROOT / "src/backend/codegen_packed_meta.elisa"
-BLOCKS = ROOT / "src/backend/codegen_stmt_blocks_exprs.elisa"
-BLOCK_BINDING = ROOT / "src/backend/codegen_stmt_binding_blocks.elisa"
+LEXER = ROOT / "src/lexer/scanners/lexer_numbers.elisa"
+PATTERN_FACTS = ROOT / "src/backend/pattern_matching/codegen_match_arm_facts.elisa"
+PACKED_META = ROOT / "src/backend/enums/packed/codegen_packed_meta.elisa"
+BLOCKS = ROOT / "src/backend/statements/codegen_stmt_blocks_exprs.elisa"
+BLOCK_BINDING = ROOT / "src/backend/statements/codegen_stmt_binding_blocks.elisa"
 POSITIVE = HERE / "backend_decimal_separator.elisa"
 NEGATIVE = HERE / "backend_decimal_separator_rejected.elisa"
 INTEGRATION_CASE = ROOT / "test/differential/cases/backend_decimal_separator_pattern_capacity.elisa"
@@ -85,9 +85,9 @@ if separator_scan not in capacity:
     raise SystemExit("capacity literal scan no longer admits only in-span, between-digit separators")
 if "falsereturnifcursor!=text.len" not in compact(function_section(pattern_text, "fold_const_capacity_text")):
     raise SystemExit("capacity parser no longer rejects unconsumed malformed literal text")
-if 'include "./codegen_const_capacity.elisa"' not in struct_text or 'include "./codegen_struct_reg.elisa"' not in backend_text:
+if 'include "../../compile_time_evaluation/codegen_const_capacity.elisa"' not in struct_text or 'include "./types/registry/codegen_struct_reg.elisa"' not in backend_text:
     raise SystemExit("backend facade no longer includes constant-capacity span parsing")
-if 'include "./codegen_match_arm_facts.elisa"' not in packed_meta_text:
+if 'include "../../pattern_matching/codegen_match_arm_facts.elisa"' not in packed_meta_text:
     raise SystemExit("backend match lowering no longer includes the scalar-pattern parser")
 if "return true if parse_int_literal(text, out_value)" not in pattern_facts_text:
     raise SystemExit("match scalar parsing no longer routes integer pattern text through parse_int_literal")
@@ -100,7 +100,7 @@ if ("fold_const_capacity_text(with_word, structs, with_probe)" not in block_bind
         "fold_const_capacity_text(block_clause[1], structs, region_capacity)" not in block_binding_text or
         "parse_int_literal(literal, value)" not in pattern_text):
     raise SystemExit("underscored literal integration paths changed for with, region, or pool capacities")
-if 'include "./codegen_stmt_blocks_exprs.elisa"' not in backend_text:
+if 'include "./statements/codegen_stmt_blocks_exprs.elisa"' not in backend_text:
     raise SystemExit("backend facade no longer includes pool block lowering")
 integration_text = INTEGRATION_CASE.read_text()
 if "region scratch(1_000):" not in integration_text or "match 1_000:" not in integration_text or "1_000: 42" not in integration_text:

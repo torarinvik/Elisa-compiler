@@ -15,8 +15,8 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_decimal_fold.elisa"
 NEGATIVE = HERE / "easm_decimal_fold_rejected.elisa"
-HELPER = ROOT / "src/backend/easm_checked_decimal.elisa"
-PARSER = ROOT / "src/backend/easm_verify_function.elisa"
+HELPER = ROOT / "src/backend/easm/easm_checked_decimal.elisa"
+PARSER = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -34,7 +34,7 @@ parser_body = parser_text.split(parser_signature, 1)[1].split(
 if "return EasmCheckedDecimal::parse_signed(text)" not in parser_body:
     raise SystemExit("production checked decimal wrapper no longer delegates to the verified parser")
 parser_impl = helper_text.split("def parse_signed(text: sview)", 1)[1]
-if 'include "../../src/backend/easm_checked_decimal.elisa"' not in positive_text:
+if 'include "../../src/backend/easm/easm_checked_decimal.elisa"' not in positive_text:
     raise SystemExit("sequence proof no longer includes the production checked-digit helper")
 for helper in ("append_positive_digit", "append_negative_digit"):
     if f"def {helper}(" not in helper_text or f"EasmCheckedDecimal::{helper}(value, digit)" not in positive_text:

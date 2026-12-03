@@ -6,8 +6,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_impl_conformance.elisa"
-PARSER = ROOT / "src/parser/parser_types_function.elisa"
+SOURCE = ROOT / "src/semantic/declarations/generics_and_interfaces/check_impl_conformance.elisa"
+PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 FIXTURE = ROOT / "test/repro/impl_error_set_offset_identity.elisa"
 SMOKE = ROOT / "test/parity/qualified_error_set_smoke.sh"
 

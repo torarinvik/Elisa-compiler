@@ -4,7 +4,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CONSUMER = ROOT / "src/semantic/check_assoc_index_bounds.elisa"
+CONSUMER = ROOT / "src/semantic/declarations/generics_and_interfaces/check_assoc_index_bounds.elisa"
 FIXTURE = ROOT / "test/repro/assoc_index_generic_owner_line0.elisa"
 SMOKE = ROOT / "test/parity/assoc_index_generic_owner_line0_smoke.sh"
 

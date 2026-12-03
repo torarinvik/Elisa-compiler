@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROOF = Path(__file__).resolve().with_name("backend_declared_parameter_abi.elisa")
 NEGATIVE = Path(__file__).resolve().with_name("backend_declared_parameter_abi_rejected.elisa")
-SOURCE = ROOT / "src/backend/codegen_declare_signature.elisa"
+SOURCE = ROOT / "src/backend/declarations/codegen_declare_signature.elisa"
 EXPECTED = {
     "declared_parameter_count": "27108f4e97250a3980a7346416ce22d9f780d79b8e929d582ac135120d140d0d",
     "source_parameter_start": "00f28ff3abf97da3a24d8ec82a6d0c4353ffbfc2e32e2dc0f932c7250772a8a7",

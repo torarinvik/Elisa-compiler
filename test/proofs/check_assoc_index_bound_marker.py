@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-SOURCE = ROOT / "src/semantic/assoc_index_bound_marker.elisa"
-CONSUMER = ROOT / "src/semantic/check_assoc_index_bounds.elisa"
+SOURCE = ROOT / "src/semantic/declarations/generics_and_interfaces/assoc_index_bound_marker.elisa"
+CONSUMER = ROOT / "src/semantic/declarations/generics_and_interfaces/check_assoc_index_bounds.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "assoc_index_bound_marker.elisa"
 NEGATIVE = HERE / "assoc_index_bound_marker_rejected.elisa"
@@ -104,9 +104,9 @@ if compact(function_section(consumer_text, "aib_function_has_bound")) != compact
     raise SystemExit("semantic bound detection must refine the proved encoded-line marker by exact owner offset")
 if consumer_text.count("aib_function_has_bound(file, line.line, line.offset)") != 1:
     raise SystemExit("declaration analysis must activate from exactly one bound-marker lookup")
-if semantic_text.count('include "./check_assoc_index_bounds.elisa"') != 1:
+if semantic_text.count('include "./declarations/generics_and_interfaces/check_assoc_index_bounds.elisa"') != 1:
     raise SystemExit("semantic root must include the associated-index checker exactly once")
-if 'include "../../src/semantic/assoc_index_bound_marker.elisa"' not in positive_text or \
+if 'include "../../src/semantic/declarations/generics_and_interfaces/assoc_index_bound_marker.elisa"' not in positive_text or \
         'include "./assoc_index_bound_marker.elisa"' not in negative_text:
     raise SystemExit("proof candidates must import the production bound-marker implementation")
 if declarations(positive_text) != POSITIVE_NAMES or declarations(negative_text) != NEGATIVE_NAMES:

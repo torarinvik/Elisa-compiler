@@ -4,11 +4,11 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CORE = ROOT / "src/parser/parser_core.elisa"
-CORE_INIT = ROOT / "src/parser/parser_core_member_tables.elisa"
-DEFERRED = ROOT / "src/parser/parser_effect_deferred.elisa"
-REWRITE = ROOT / "src/parser/parser_effect_handler_rewrite.elisa"
-SPECIALIZATION = ROOT / "src/parser/parser_effect_specialization.elisa"
+CORE = ROOT / "src/parser/core/parser_core.elisa"
+CORE_INIT = ROOT / "src/parser/core/parser_core_member_tables.elisa"
+DEFERRED = ROOT / "src/parser/effects/parser_effect_deferred.elisa"
+REWRITE = ROOT / "src/parser/effects/parser_effect_handler_rewrite.elisa"
+SPECIALIZATION = ROOT / "src/parser/effects/parser_effect_specialization.elisa"
 FIXTURE = ROOT / "test/fixtures/effects/helper_generic_effect_line_zero.elisa"
 SMOKE = ROOT / "test/parity/effect_handler_stage1_smoke.sh"
 
@@ -111,8 +111,8 @@ for source, fragments, label in (
         if fragment not in source:
             raise SystemExit(f"{label} must preserve exact source declaration offsets: {fragment}")
 backend = (ROOT / "src/backend/codegen_template_registry.elisa").read_text()
-semantic_handlers = (ROOT / "src/semantic/check_effect_handlers.elisa").read_text()
-semantic_effects = (ROOT / "src/semantic/check_abstract_effects.elisa").read_text() + (ROOT / "src/semantic/check_abstract_effect_resolution.elisa").read_text()
+semantic_handlers = (ROOT / "src/semantic/effects/abstract_effects/check_effect_handlers.elisa").read_text()
+semantic_effects = (ROOT / "src/semantic/effects/abstract_effects/check_abstract_effects.elisa").read_text() + (ROOT / "src/semantic/effects/abstract_effects/check_abstract_effect_resolution.elisa").read_text()
 backend_template = function_source(backend, "declaration_is_effect_template")
 semantic_template = function_source(semantic_handlers, "ae_effect_template_declared")
 if not all(fragment in backend_template for fragment in (

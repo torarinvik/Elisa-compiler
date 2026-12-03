@@ -4,8 +4,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SEMANTIC = ROOT / "src/semantic/check_abstract_effects.elisa"
-OPERATION_HEADS = ROOT / "src/semantic/check_effect_operation_heads.elisa"
+SEMANTIC = ROOT / "src/semantic/effects/abstract_effects/check_abstract_effects.elisa"
+OPERATION_HEADS = ROOT / "src/semantic/effects/abstract_effects/check_effect_operation_heads.elisa"
 SMOKE = ROOT / "test/parity/effect_handler_stage1_smoke.sh"
 
 

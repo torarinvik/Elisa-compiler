@@ -19,9 +19,9 @@ POSITIVE = HERE / "wasm_storage_keyword.elisa"
 NEGATIVE = HERE / "wasm_storage_keyword_rejected.elisa"
 PROJECTION = HERE / "parser_token_kind_projection.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
-HELPER = ROOT / "src/driver/wasm_storage_keyword.elisa"
-BINDINGS = ROOT / "src/driver/emit_wasm_bindings.elisa"
-EMITTER = ROOT / "src/driver/emit_wasm.elisa"
+HELPER = ROOT / "src/driver/wasm/wasm_storage_keyword.elisa"
+BINDINGS = ROOT / "src/driver/wasm/emit_wasm_bindings.elisa"
+EMITTER = ROOT / "src/driver/wasm/emit_wasm.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 
 if not __debug__:
@@ -82,11 +82,11 @@ if "WasmStorageKeyword::is_storage_keyword(kind)" not in bindings:
     raise SystemExit("WASM type normalization no longer delegates to the proved classifier")
 if 'include "./emit_wasm_bindings.elisa"' not in EMITTER.read_text():
     raise SystemExit("WASM emitter no longer connects the classifier to binding generation")
-if 'include "./emit_wasm.elisa"' not in DRIVER.read_text():
+if 'include "./wasm/emit_wasm.elisa"' not in DRIVER.read_text():
     raise SystemExit("compiler driver no longer imports the WASM emitter")
 if 'include "./parser_token_kind_projection.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer imports the complete token-kind projection")
-if 'include "../../src/driver/wasm_storage_keyword.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/driver/wasm/wasm_storage_keyword.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer imports the production classifier")
 if 'include "./wasm_storage_keyword.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative controls no longer import the source-linked proof")

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
-# Loop values bound to a local (docs/119 §3; src/backend/codegen_loop_value_binding.elisa).
+# Loop values bound to a local (docs/119 §3; src/backend/statements/control_flow/codegen_loop_value_binding.elisa).
 #
 # test/fixtures/loop_value_pairs/NAME_scoped.elisa writes an accumulator loop as a value
 # (`sum: usize =` NEWLINE `for … |sum: usize = 0| -> sum:`); NAME_mutable.elisa is the same

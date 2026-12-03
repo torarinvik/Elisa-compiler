@@ -14,9 +14,9 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-BACKEND = ROOT / "src/backend/codegen_expr_unary.elisa"
-PARSER = ROOT / "src/parser/parser_expr_binary.elisa"
-IDENTIFIERS = ROOT / "src/lexer/lexer_identifiers.elisa"
+BACKEND = ROOT / "src/backend/expressions/operators/codegen_expr_unary.elisa"
+PARSER = ROOT / "src/parser/expressions/parser_expr_binary.elisa"
+IDENTIFIERS = ROOT / "src/lexer/scanners/lexer_identifiers.elisa"
 LEXER = ROOT / "src/lexer/lexer_tokens.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 POSITIVE = HERE / "codegen_unary_boolean.elisa"

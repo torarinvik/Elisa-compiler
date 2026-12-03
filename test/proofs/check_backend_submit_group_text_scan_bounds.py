@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-SOURCE = ROOT / "src/backend/codegen_submit_store_capture.elisa"
+SOURCE = ROOT / "src/backend/calls/codegen_submit_store_capture.elisa"
 POSITIVE = HERE / "backend_submit_group_text_scan_bounds.elisa"
 NEGATIVE = HERE / "backend_submit_group_text_scan_bounds_rejected.elisa"
 POSITIVE_NAMES = {

@@ -15,9 +15,9 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 POSITIVE = HERE / "easm_contract_membership.elisa"
 NEGATIVE = HERE / "easm_contract_membership_rejected.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-FUNCTION = ROOT / "src/backend/easm_verify_function.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+FUNCTION = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

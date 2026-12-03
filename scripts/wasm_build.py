@@ -3,7 +3,7 @@
 
 NO LONGER ON STAGE1'S PATH (§4.4, 2026-09-07).  ``bin/elisac-stage1`` does all of this
 itself now — runtime object, ``wasm-ld`` link, manifest, facade — in
-``src/driver/emit_wasm.elisa``; ``scripts/elisac_stage1.sh -emit wasm`` no longer spawns
+``src/driver/wasm/emit_wasm.elisa``; ``scripts/elisac_stage1.sh -emit wasm`` no longer spawns
 Python at all.
 
 This script stays because it is the only WASM packager STAGE0 has: the Go oracle's CLI has

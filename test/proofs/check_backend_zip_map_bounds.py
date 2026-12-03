@@ -19,11 +19,11 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=not args.source_only)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
-SOURCE = ROOT / "src/backend/codegen_call_named.elisa"
-GUARDS = ROOT / "src/backend/codegen_guards.elisa"
-INTERNED_TYPES = ROOT / "src/backend/codegen_interned_types.elisa"
-LLVM_TYPES = ROOT / "src/backend/codegen_llvm_types.elisa"
-RUNTIME_DECL = ROOT / "src/backend/codegen_runtime_decl.elisa"
+SOURCE = ROOT / "src/backend/calls/codegen_call_named.elisa"
+GUARDS = ROOT / "src/backend/statements/codegen_guards.elisa"
+INTERNED_TYPES = ROOT / "src/backend/types/registry/codegen_interned_types.elisa"
+LLVM_TYPES = ROOT / "src/backend/types/codegen_llvm_types.elisa"
+RUNTIME_DECL = ROOT / "src/backend/types/registry/codegen_runtime_decl.elisa"
 LLVM_C = ROOT / "src/backend/llvm_c.elisa"
 COLLECTIONS = ROOT / "elisacore_std/collections.elisa"
 POSITIVE = HERE / "backend_zip_map_bounds.elisa"

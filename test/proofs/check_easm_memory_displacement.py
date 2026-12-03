@@ -7,7 +7,7 @@ parser=argparse.ArgumentParser(); parser.add_argument('--source-only',action='st
 ROOT=Path(__file__).resolve().parents[2]; HERE=Path(__file__).resolve().parent
 PROVER=Path(os.environ.get('ELISA_PROOF_ROOT',ROOT.parent/'elisa-proof')).resolve(strict=not args.source_only)
 BIN=Path(os.environ.get('ELISA_PROOF_BIN',PROVER/'build/elisa-proof')).resolve(strict=not args.source_only)
-MEMORY=ROOT/'src/backend/easm_verify_memory.elisa'; PARSER=ROOT/'src/backend/easm_verify_function.elisa'; PROOF=HERE/'easm_memory_displacement.elisa'
+MEMORY=ROOT/'src/backend/easm/verification/easm_verify_memory.elisa'; PARSER=ROOT/'src/backend/easm/verification/easm_verify_function.elisa'; PROOF=HERE/'easm_memory_displacement.elisa'
 HASHES={'memory_displacement_result':'c99cc50dacfd2bb8757316436a5ac9d1997b93746c9bf56280ca5637dd97c614','invalid_displacement_compatibility_value_is_zero':'3cd82cb837ce6d7dae07f2d6864ec26434ab2a04d124d04c88b2a74ddd29f5ab'}
 def compact(s:str)->str:return ''.join(''.join(line.split('#',1)[0].split()) for line in s.splitlines())
 def section(s:str,name:str)->str:

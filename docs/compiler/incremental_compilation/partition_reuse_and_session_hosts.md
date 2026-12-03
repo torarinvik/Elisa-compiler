@@ -81,7 +81,7 @@ still helps object-heavy requests, as its source-to-object measurements above sh
 but it does not skip frontend analysis or current-module construction.
 
 The older ownership-binding lookup in
-[ownership_binding_lookup.elisa](<../../../src/semantic/ownership_binding_lookup.elisa#L33>)
+[ownership_binding_lookup.elisa](<../../../src/semantic/ownership/binding_flow/ownership_binding_lookup.elisa#L33>)
 had a possible hot-path cost: its successful postcondition contained an
 existential over all `ref_pos` rows, even when the implementation had selected
 a row from the owner bucket. A reduced-shape probe has compiler and source
@@ -145,7 +145,7 @@ line map, tokens, and AST, and returns `0` for accepted, `1` for rejected, or
 stderr. The current server opens `request_scratch` around source processing in
 `src/driver/elisac_incremental_server.elisa:73-125`, but the parser API and AST
 payloads still declare source-backed data in global `@source`
-(`src/parser/parser.elisa:93` and `src/parser/ast_nodes.elisa`). Parser names
+(`src/parser/parser.elisa:93` and `src/parser/ast/ast_nodes.elisa`). Parser names
 also use the append-only `@source` `NameStore`. The request wrapper is therefore
 an intended lifetime change, not proof that each request’s source, AST, or names
 are reclaimed. The exact-source Stage1 seed currently fails its lifetime checks,

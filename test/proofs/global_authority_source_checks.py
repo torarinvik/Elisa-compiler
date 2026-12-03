@@ -240,8 +240,8 @@ def check_global_authority_source(
             "ActiveTarget::needs_read()")) or 'run_positive "global_authority_active_static_alias.elisa"' not in alias_smoke:
         raise SystemExit("active-static alias control must prove inactive arms do not shadow the selected permission target")
 
-    row_edges = compact(function_section((ROOT / "src/semantic/check_global_authority_rows.elisa").read_text(), "ga_edge_rows"))
-    row_filter_check = compact(function_section((ROOT / "src/semantic/check_global_authority_rows.elisa").read_text(), "ga_edge_ref_suppressed"))
+    row_edges = compact(function_section((ROOT / "src/semantic/effects/global_authority/check_global_authority_rows.elisa").read_text(), "ga_edge_rows"))
+    row_filter_check = compact(function_section((ROOT / "src/semantic/effects/global_authority/check_global_authority_rows.elisa").read_text(), "ga_edge_ref_suppressed"))
     if "row_edge_filter_offsets.push(state.firewall_offsets[index])" not in row_edges or \
             "state.row_edge_filter_offsets[filter]" not in row_filter_check:
         raise SystemExit("call-graph firewall snapshots drop their source offsets")
@@ -312,8 +312,8 @@ def requires_unknown_alias_permission(origin: usize) -> bool:
     if conservative_origin_body != expected_conservative_origin:
         raise SystemExit("missing and unknown origins must use the exact fail-closed access classification")
 
-    policy_include = 'include "./global_authority_origin_policy.elisa"'
-    authority_include = 'include "./check_global_authority.elisa"'
+    policy_include = 'include "./effects/global_authority/global_authority_origin_policy.elisa"'
+    authority_include = 'include "./effects/global_authority/check_global_authority.elisa"'
     if policy_include not in semantic_text or authority_include not in semantic_text or \
             semantic_text.index(policy_include) > semantic_text.index(authority_include):
         raise SystemExit("semantic facade must load the proved origin policy before global authority")

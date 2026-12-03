@@ -17,10 +17,10 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/backend/codegen_range_membership_policy.elisa"
-EMITTER = ROOT / "src/backend/codegen_expr_membership.elisa"
-COMPARISONS = ROOT / "src/backend/codegen_binary_ops.elisa"
-VALUE_TYPES = ROOT / "src/backend/codegen_value_type.elisa"
+POLICY = ROOT / "src/backend/expressions/operators/codegen_range_membership_policy.elisa"
+EMITTER = ROOT / "src/backend/expressions/operators/codegen_expr_membership.elisa"
+COMPARISONS = ROOT / "src/backend/expressions/operators/codegen_binary_ops.elisa"
+VALUE_TYPES = ROOT / "src/backend/types/codegen_value_type.elisa"
 POSITIVE = HERE / "codegen_range_membership.elisa"
 NEGATIVE = HERE / "codegen_range_membership_rejected.elisa"
 COMPARISON_PROOF_GATE = HERE / "check_codegen_comparison_predicates.py"
@@ -160,7 +160,7 @@ if not COMPARISON_PROOF_GATE.exists() or '"EqEq": 32' not in comparison_gate_tex
     raise SystemExit("typed comparison routing must remain covered by the comparison-predicate proof gate")
 
 if 'include "../../src/parser/parser_tokens.elisa"' not in positive_text or \
-        'include "../../src/backend/codegen_range_membership_policy.elisa"' not in positive_text or \
+        'include "../../src/backend/expressions/operators/codegen_range_membership_policy.elisa"' not in positive_text or \
         'include "./codegen_range_membership.elisa"' not in negative_text:
     raise SystemExit("range membership proof fixtures must import the source policy")
 positive_names = {

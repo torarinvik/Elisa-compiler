@@ -3,9 +3,9 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BARE_RETURN = (ROOT / "src/semantic/check_region_param_bare_return.elisa").read_text()
-TIED_RETURN = (ROOT / "src/semantic/check_region_tied_return_walk.elisa").read_text()
-LOCAL_VIEW_RETURN = (ROOT / "src/semantic/check_local_view_return_escape_lambdas.elisa").read_text()
+BARE_RETURN = (ROOT / "src/semantic/regions/escape/check_region_param_bare_return.elisa").read_text()
+TIED_RETURN = (ROOT / "src/semantic/regions/escape/check_region_tied_return_walk.elisa").read_text()
+LOCAL_VIEW_RETURN = (ROOT / "src/semantic/regions/views/check_local_view_return_escape_lambdas.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/region_return_owner_offset.elisa").read_text()
 LOCAL_VIEW_FIXTURE = (ROOT / "test/repro/local_view_return_region_owner_offset.elisa").read_text()
 SMOKE = (ROOT / "test/parity/region_scope_smoke.sh").read_text()

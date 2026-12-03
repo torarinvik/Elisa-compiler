@@ -21,8 +21,8 @@ argument_parser.add_argument("--source-only", action="store_true",
 ARGS = argument_parser.parse_args()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/deprecated_message_lookup.elisa"
-CONSUMER = ROOT / "src/semantic/check_deprecated_call.elisa"
+SOURCE = ROOT / "src/semantic/declarations/annotations/deprecated_message_lookup.elisa"
+CONSUMER = ROOT / "src/semantic/declarations/annotations/check_deprecated_call.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "deprecated_message_lookup.elisa"
 NEGATIVE = HERE / "deprecated_message_lookup_rejected.elisa"
@@ -96,7 +96,7 @@ if "messages:darray[sview@source]&" not in compact(function_section(consumer_tex
     raise SystemExit("deprecated message views no longer retain their source region through diagnostic creation")
 if consumer_text.count('include "./deprecated_message_lookup.elisa"') != 1:
     raise SystemExit("deprecated-call consumer must include the isolated lookup exactly once")
-if semantic_text.count('include "./check_deprecated_call.elisa"') != 1:
+if semantic_text.count('include "./declarations/annotations/check_deprecated_call.elisa"') != 1:
     raise SystemExit("semantic root must include the deprecated-call consumer exactly once")
 collector = compact(function_section(consumer_text, "collect_deprecated_functions"))
 if "requiresnames.count==messages.count" not in collector or \

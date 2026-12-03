@@ -18,9 +18,9 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_call_liveness.elisa"
 NEGATIVE = HERE / "easm_call_liveness_rejected.elisa"
-MASKS = ROOT / "src/backend/easm_register_masks.elisa"
-MODEL = ROOT / "src/backend/easm_model.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
+MASKS = ROOT / "src/backend/easm/easm_register_masks.elisa"
+MODEL = ROOT / "src/backend/easm/easm_model.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--source-only", action="store_true",

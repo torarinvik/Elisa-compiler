@@ -13,11 +13,11 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-HELPER = ROOT / "src/semantic/bit_int_width.elisa"
-ENDPOINTS = ROOT / "src/semantic/bit_int_endpoints.elisa"
-PARSER = ROOT / "src/semantic/check_const_enum_value_fits.elisa"
-LITERAL_CHECK = ROOT / "src/semantic/check_literal_type_overflow.elisa"
-CAST_CHECK = ROOT / "src/semantic/check_cast_constant_truncated.elisa"
+HELPER = ROOT / "src/semantic/type_checks/integer_ranges/bit_int_width.elisa"
+ENDPOINTS = ROOT / "src/semantic/type_checks/integer_ranges/bit_int_endpoints.elisa"
+PARSER = ROOT / "src/semantic/type_checks/integer_ranges/check_const_enum_value_fits.elisa"
+LITERAL_CHECK = ROOT / "src/semantic/type_checks/integer_ranges/check_literal_type_overflow.elisa"
+CAST_CHECK = ROOT / "src/semantic/type_checks/integer_ranges/check_cast_constant_truncated.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "bit_int_width_step.elisa"
 NEGATIVE = HERE / "bit_int_width_step_rejected.elisa"
@@ -227,7 +227,7 @@ parser_text = PARSER.read_text()
 source_errors = require_source_contract(helper_text, parser_text, endpoints_text)
 if source_errors:
     raise SystemExit("\n".join(source_errors))
-if 'include "./check_const_enum_value_fits.elisa"' not in SEMANTIC.read_text():
+if 'include "./type_checks/integer_ranges/check_const_enum_value_fits.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("semantic pass no longer includes the shared bit-int window parser")
 if "bit_int_window(type_name)" not in compact(LITERAL_CHECK.read_text()):
     raise SystemExit("typed integer-literal overflow check no longer uses the shared width parser")
@@ -284,7 +284,7 @@ if weakened_unsigned_span_guard == parser_text or not require_source_contract(he
 
 positive_text = POSITIVE.read_text()
 negative_text = NEGATIVE.read_text()
-if 'include "../../src/semantic/bit_int_width.elisa"' not in positive_text:
+if 'include "../../src/semantic/type_checks/integer_ranges/bit_int_width.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer imports the production width helper")
 if 'include "./bit_int_width_step.elisa"' not in negative_text:
     raise SystemExit("negative controls no longer share the positive proof source")

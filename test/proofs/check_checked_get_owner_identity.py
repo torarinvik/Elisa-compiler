@@ -4,12 +4,12 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PARSER = (ROOT / "src/parser/parser_expr_query.elisa").read_text()
-CHECKER = (ROOT / "src/semantic/check_index_else_fallback.elisa").read_text()
-TUPLE_CHECKER = (ROOT / "src/semantic/check_tuple_var_scalar_mismatch.elisa").read_text()
+PARSER = (ROOT / "src/parser/expressions/comprehensions_and_queries/parser_expr_query.elisa").read_text()
+CHECKER = (ROOT / "src/semantic/error_handling/raise_and_try/check_index_else_fallback.elisa").read_text()
+TUPLE_CHECKER = (ROOT / "src/semantic/type_checks/bindings_and_patterns/check_tuple_var_scalar_mismatch.elisa").read_text()
 OOB_CHECKER = (ROOT / "src/semantic/check_index_out_of_bounds.elisa").read_text()
-STRICT_WALK = (ROOT / "src/semantic/check_strict_unsafe_ops_walk.elisa").read_text()
-STRICT_VIEWS = (ROOT / "src/semantic/check_strict_unsafe_ops_views.elisa").read_text()
+STRICT_WALK = (ROOT / "src/semantic/effects/unsafe_operations/check_strict_unsafe_ops_walk.elisa").read_text()
+STRICT_VIEWS = (ROOT / "src/semantic/effects/unsafe_operations/check_strict_unsafe_ops_views.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/checked_get_owner_line_zero.elisa").read_text()
 CONSUMER_FIXTURE = (ROOT / "test/repro/checked_get_owner_consumers_line_zero.elisa").read_text()
 SMOKE = (ROOT / "test/parity/index_else_fallback_owner_smoke.sh").read_text()

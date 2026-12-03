@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=not ARGS.source_only)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
-BACKEND = ROOT / "src/backend/codegen_literals_decode.elisa"
+BACKEND = ROOT / "src/backend/expressions/codegen_literals_decode.elisa"
 FIXTURE = ROOT / "test/fixtures/lexer/token_model_escapes.elisa"
 POSITIVE = HERE / "backend_literal_surrogate_semantics.elisa"
 NEGATIVE = HERE / "backend_literal_surrogate_semantics_rejected.elisa"

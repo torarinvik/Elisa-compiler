@@ -6,7 +6,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_errorset_shadow.elisa"
+SOURCE = ROOT / "src/semantic/error_handling/error_sets_and_catch/check_errorset_shadow.elisa"
 FIXTURE = ROOT / "test/repro/errorset_shadow_static_import_branch.elisa"
 UNKNOWN_FIXTURE = ROOT / "test/repro/errorset_shadow_unknown_static_import.elisa"
 SMOKE = ROOT / "test/parity/errorset_shadow_static_import_branch_smoke.sh"

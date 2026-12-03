@@ -17,9 +17,9 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/scalar_match_literal_policy.elisa"
-CONSUMER = ROOT / "src/semantic/resolve_types_match.elisa"
-PARSER = ROOT / "src/parser/parser_stmt_pattern_arms.elisa"
+SOURCE = ROOT / "src/semantic/resolution/types/scalar_match_literal_policy.elisa"
+CONSUMER = ROOT / "src/semantic/resolution/types/resolve_types_match.elisa"
+PARSER = ROOT / "src/parser/statements/parser_stmt_pattern_arms.elisa"
 PARSER_ROOT = ROOT / "src/parser/parser.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "scalar_match_literal_policy.elisa"
@@ -113,9 +113,9 @@ if "literal_valid:bool=scalar_match_pattern_valid(arm.pattern,scalar_family)" no
         "kind:DiagnosticKind.InvalidTopLevelScalarMatchArm" not in scalar_match_checker or \
         "ifnotliteral_validandnotconstant_valid" not in scalar_match_checker:
     raise SystemExit("scalar match arm diagnostics no longer consume the proved pattern policy")
-if semantic_text.count('include "./resolve_types_match.elisa"') != 1:
+if semantic_text.count('include "./resolution/types/resolve_types_match.elisa"') != 1:
     raise SystemExit("semantic root must include the scalar match resolver exactly once")
-if PARSER_ROOT.read_text().count('include "./parser_stmt_pattern_arms.elisa"') != 1:
+if PARSER_ROOT.read_text().count('include "./statements/parser_stmt_pattern_arms.elisa"') != 1:
     raise SystemExit("parser root must include the literal-pattern parser exactly once")
 pattern_parser = compact(function_section(parser_text, "parse_pattern_primary"))
 shared_literal_group = "TokenKind.IntLit|TokenKind.HexLit|TokenKind.FloatLit|TokenKind.StringLit|TokenKind.CharLit|TokenKind.True|TokenKind.False|TokenKind.Null:"
@@ -131,7 +131,7 @@ if "Lexer::text_or_empty(token,parser.source,parser.source_length)" not in liter
     raise SystemExit("shared literal arm no longer stores token text in Pattern.Literal")
 if "ifkind==TokenKind.CharLit" not in literal_arm or "ifkind==TokenKind.StringLit" in literal_arm:
     raise SystemExit("parser no longer has the documented char-only quoting distinction")
-if 'include "../../src/semantic/scalar_match_literal_policy.elisa"' not in positive_text or \
+if 'include "../../src/semantic/resolution/types/scalar_match_literal_policy.elisa"' not in positive_text or \
         'include "./scalar_match_literal_policy.elisa"' not in negative_text:
     raise SystemExit("scalar literal proofs must import the production classifier")
 

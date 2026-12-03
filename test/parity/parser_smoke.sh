@@ -126,9 +126,9 @@ echo "parser smoke OK: decls=$got_decls errors=$got_errors" >&2
 # parser) with zero parse errors. This is the dogfooding regression guard — any
 # grammar regression that breaks a real frontend file fails here.
 FRONTEND_FILES=()
-for f in "$REPO_ROOT"/src/lexer/*.elisa "$REPO_ROOT"/src/parser/*.elisa; do
-	[[ -f "$f" ]] && FRONTEND_FILES+=("$f")
-done
+while IFS= read -r f; do
+	FRONTEND_FILES+=("$f")
+done < <(find "$REPO_ROOT/src/lexer" "$REPO_ROOT/src/parser" -name '*.elisa' -type f | sort)
 if [[ ${#FRONTEND_FILES[@]} -gt 0 ]]; then
 	read -r self_errors self_files < <("$WORK/run" "${FRONTEND_FILES[@]}")
 	if [[ "$self_errors" != "0" ]]; then

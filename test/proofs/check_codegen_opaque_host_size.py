@@ -16,10 +16,10 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 COMPILER_PIN = PROVER / "ELISA_COMPILER_REV"
-MODEL_SOURCE = ROOT / "src/backend/codegen_opaque_host_size.elisa"
-TYPE_SOURCE = ROOT / "src/backend/codegen_opaque_type_size.elisa"
+MODEL_SOURCE = ROOT / "src/backend/types/codegen_opaque_host_size.elisa"
+TYPE_SOURCE = ROOT / "src/backend/types/codegen_opaque_type_size.elisa"
 ASSEMBLY = ROOT / "src/backend/codegen.elisa"
-EXTERN_SOURCE = ROOT / "src/backend/codegen_declare_extern.elisa"
+EXTERN_SOURCE = ROOT / "src/backend/declarations/codegen_declare_extern.elisa"
 POSITIVE = HERE / "codegen_opaque_host_size.elisa"
 NEGATIVE = HERE / "codegen_opaque_host_size_rejected.elisa"
 
@@ -108,8 +108,8 @@ def c_opaque_host_size(decorators: darray[Ast::Annotation]&, annotation_args: da
 if compact(function_chunk(extern_text, "c_opaque_host_size")) != expected_wrapper:
     raise SystemExit("extern annotation selection no longer delegates exactly to the type adapter")
 for include in (
-    'include "./codegen_opaque_host_size.elisa"',
-    'include "./codegen_opaque_type_size.elisa"',
+    'include "./types/codegen_opaque_host_size.elisa"',
+    'include "./types/codegen_opaque_type_size.elisa"',
 ):
     if assembly_text.count(include) != 1:
         raise SystemExit(f"backend assembly must include exactly one model adapter: {include}")
@@ -163,11 +163,11 @@ negative_names = {
 declarations = lambda text: set(re.findall(r"(?m)^def ([A-Za-z_][A-Za-z0-9_]*)\(", text))
 if declarations(positive_text) != positive_names or declarations(negative_text) != negative_names:
     raise SystemExit("opaque host-size theorem inventory changed")
-source_include = 'include "../../src/backend/codegen_opaque_host_size.elisa"'
-type_source_include = 'include "../../src/backend/codegen_opaque_type_size.elisa"'
+source_include = 'include "../../src/backend/types/codegen_opaque_host_size.elisa"'
+type_source_include = 'include "../../src/backend/types/codegen_opaque_type_size.elisa"'
 if any(source_include not in text or type_source_include not in text for text in (positive_text, negative_text)):
     raise SystemExit("positive and rejected proofs must each include the model and source type adapter directly")
-if 'include "./codegen_opaque_host_size.elisa"' in negative_text:
+if 'include "./types/codegen_opaque_host_size.elisa"' in negative_text:
     raise SystemExit("rejected proof must not import the positive theorem module")
 if "BackendOpaqueHostSize::c_opaque_host_size_from_flags" not in positive_text:
     raise SystemExit("proof no longer invokes the production boolean size model")

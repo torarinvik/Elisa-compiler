@@ -6,11 +6,11 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = (ROOT / "src/semantic/check_progress_safety/catch_totality.elisa").read_text()
-PROGRESS_SOURCE = (ROOT / "src/semantic/check_progress_safety.elisa").read_text()
-TERMINATION_SOURCE = (ROOT / "src/semantic/resolve_flow_termination.elisa").read_text()
-PARSER_EXPR = (ROOT / "src/parser/parser_expr.elisa").read_text() + (ROOT / "src/parser/parser_expr_keywords.elisa").read_text()
-PARSER_STMT = (ROOT / "src/parser/parser_stmt_pattern_arms.elisa").read_text()
+SOURCE = (ROOT / "src/semantic/contracts/termination/check_progress_safety/catch_totality.elisa").read_text()
+PROGRESS_SOURCE = (ROOT / "src/semantic/contracts/termination/check_progress_safety.elisa").read_text()
+TERMINATION_SOURCE = (ROOT / "src/semantic/resolution/control_flow/resolve_flow_termination.elisa").read_text()
+PARSER_EXPR = (ROOT / "src/parser/expressions/parser_expr.elisa").read_text() + (ROOT / "src/parser/expressions/parser_expr_keywords.elisa").read_text()
+PARSER_STMT = (ROOT / "src/parser/statements/parser_stmt_pattern_arms.elisa").read_text()
 ATOM = (ROOT / "test/atoms/catch_totality_offset_identity.elisa").read_text()
 match = re.search(
     r"(?ms)^        def progress_catch_error_arms_total_at_offset\(.*?(?=^        def |^    public:|\Z)",

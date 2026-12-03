@@ -14,8 +14,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-HELPER = ROOT / "src/lexer/lexer_directive_digit.elisa"
-LEXER = ROOT / "src/lexer/lexer_comments.elisa"
+HELPER = ROOT / "src/lexer/scanners/lexer_directive_digit.elisa"
+LEXER = ROOT / "src/lexer/scanners/lexer_comments.elisa"
 POSITIVE = HERE / "lexer_directive_digit.elisa"
 NEGATIVE = HERE / "lexer_directive_digit_rejected.elisa"
 
@@ -99,7 +99,7 @@ def declarations(path: Path) -> set[str]:
 for path, expected in ((POSITIVE, positive_names), (NEGATIVE, negative_names)):
     if declarations(path) != expected:
         raise SystemExit(f"{path.name} proof declaration inventory changed")
-    if 'include "../../src/lexer/lexer_directive_digit.elisa"' not in path.read_text():
+    if 'include "../../src/lexer/scanners/lexer_directive_digit.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer proves the production digit helper")
 
 positive_shapes = {

@@ -1,7 +1,7 @@
 # Elisa prototype from this study
 
 The study's initial worktree had a private query graph in
-`src/semantic/incremental_function_facts.elisa`: session-scoped 32-bit query and
+`src/semantic/incremental/incremental_function_facts.elisa`: session-scoped 32-bit query and
 edge handles, exact owned keys and values, contiguous query/edge arrays, a free
 list, forward plus reverse adjacency, and reusable invalidation scratch. Opaque
 handles carry session and graph/request/context generations. Query evaluation
@@ -126,7 +126,7 @@ contract expressions, and scopes match/comprehension binders. The visitors
 currently traverse every `Stmt.Contract` without filtering proof/frame-only
 kinds; exclude `decreases`, `decreases*`, `invariant`, `changes`, and
 `preserves` to match the backend's runtime lowering in
-[`codegen_stmt_expr.elisa`](<../../../src/backend/codegen_stmt_expr.elisa#L22>).
+[`codegen_stmt_expr.elisa`](<../../../src/backend/statements/codegen_stmt_expr.elisa#L22>).
 Its direct-call graph now
 resolves qualified names with module scope, rejects same-scope overload sets it
 cannot disambiguate, and uses a conservative unknown-call edge for unresolved
@@ -141,10 +141,10 @@ rows downstream even when closure used distinct declaration slots. Preserve a
 scoped declaration key through publication and lookup, or keep ambiguous uses
 conservative until that path is migrated. The `Left::touch`/`Right::touch`
 fixture should verify that a pure right-hand function stays pure. See
-[`gp_push_source_row`](<../../../src/semantic/check_global_permissions.elisa#L1236>),
-[`function_effect_refs`](<../../../src/semantic/resolve_types.elisa#L620>),
+[`gp_push_source_row`](<../../../src/semantic/effects/global_authority/check_global_permissions.elisa#L1236>),
+[`function_effect_refs`](<../../../src/semantic/resolution/types/resolve_types.elisa#L620>),
 and
-[`called_function_name`](<../../../src/semantic/check_ungranted_panic.elisa#L21>).
+[`called_function_name`](<../../../src/semantic/effects/grants_and_permissions/check_ungranted_panic.elisa#L21>).
 
 The snapshot DirectCall fact remains narrower than that AST path: the collector
 admits only zero-argument direct calls to a bare identifier. Qualified calls,
@@ -173,11 +173,11 @@ prove binding ownership inside the current request and project it to stable
 module/name or declaration keys plus the relevant mutability/type/eligibility
 facts. `DeclId` is explicitly table-lifetime only, so never serialize its raw
 ordinal as a cross-request query key; keep unsupported projections cold. See
-[`check_global_permissions.elisa`](<../../../src/semantic/check_global_permissions.elisa#L537>)
+[`check_global_permissions.elisa`](<../../../src/semantic/effects/global_authority/check_global_permissions.elisa#L537>)
 and
-[`check_fn_value_effect_row.elisa`](<../../../src/semantic/check_fn_value_effect_row.elisa#L903>).
+[`check_fn_value_effect_row.elisa`](<../../../src/semantic/effects/grants_and_permissions/check_fn_value_effect_row.elisa#L903>).
 The binding-ID lifetime is documented in
-[`binding_identity_types.elisa`](<../../../src/semantic/binding_identity_types.elisa#L4>).
+[`binding_identity_types.elisa`](<../../../src/semantic/symbol_table/binding_identity_types.elisa#L4>).
 
 The AST now carries a `query_scope_id` on comprehension nodes and collection
 comprehensions preserve their original opener `Pos`. The parser derives this
@@ -196,10 +196,10 @@ lookups also scan full side tables, so it needs the same sparse scope-range trea
 Qualify the identity by parse unit if annotation tables combine files. IFC currently
 declines comprehension bodies, so this remains a cold semantic scope issue rather
 than a demonstrated warm-cache undercount. See
-[`parser_expr_query.elisa`](<../../../src/parser/parser_expr_query.elisa#L125>),
-[`resolve_expr_walk.elisa`](<../../../src/semantic/resolve_expr_walk.elisa#L633>),
+[`parser_expr_query.elisa`](<../../../src/parser/expressions/comprehensions_and_queries/parser_expr_query.elisa#L125>),
+[`resolve_expr_walk.elisa`](<../../../src/semantic/resolution/names/resolve_expr_walk.elisa#L633>),
 and
-[`check_global_permissions.elisa`](<../../../src/semantic/check_global_permissions.elisa#L106>).
+[`check_global_permissions.elisa`](<../../../src/semantic/effects/global_authority/check_global_permissions.elisa#L106>).
 
 The zero-fact shortcut in `gp_axis_facts` is guarded by
 `incremental_current_body_record_index`, which rejects non-cacheable records
@@ -207,9 +207,9 @@ and malformed fact spans. An unsupported body therefore falls back to the cold
 visitor rather than being treated as a complete empty manifest. Keep that
 cacheability/span guard in place if the projection is refactored; this boundary
 was confirmed by source review, not a dedicated runtime control. See
-[`incremental_current_body_record_index`](<../../../src/semantic/check_ungranted_panic.elisa#L305>)
+[`incremental_current_body_record_index`](<../../../src/semantic/effects/grants_and_permissions/check_ungranted_panic.elisa#L305>)
 and
-[`gp_axis_facts`](<../../../src/semantic/check_global_permissions.elisa#L1143>).
+[`gp_axis_facts`](<../../../src/semantic/effects/global_authority/check_global_permissions.elisa#L1143>).
 
 That guard does not prove that every admitted zero-fact record is complete. The
 collector previously accepted plain `=` to a bare identifier with a literal RHS
@@ -223,11 +223,11 @@ semantics. Re-admit this shape only after a Stage0 oracle and binding-aware
 source-order classification establish parity. Add cold-path parity for mutable
 global, module/import, and local-shadowing cases before widening the assignment
 lane. See
-[`ifc_walk_body`](<../../../src/semantic/incremental_function_facts.elisa#L980>)
+[`ifc_walk_body`](<../../../src/semantic/incremental/incremental_function_facts.elisa#L980>)
 and
-[`gp_body_writes`](<../../../src/semantic/check_global_permissions.elisa#L537>),
-[`check_global_authority.elisa`](<../../../src/semantic/check_global_authority.elisa#L2607>),
-[`all_globals` collection](<../../../src/semantic/incremental_function_facts.elisa#L1359>).
+[`gp_body_writes`](<../../../src/semantic/effects/global_authority/check_global_permissions.elisa#L537>),
+[`check_global_authority.elisa`](<../../../src/semantic/effects/global_authority/check_global_authority.elisa#L2607>),
+[`all_globals` collection](<../../../src/semantic/incremental/incremental_function_facts.elisa#L1359>).
 
 The resolver context is explicitly reacquired for each semantic request because
 query handles are session/request/context-generation bound; handles stay out of

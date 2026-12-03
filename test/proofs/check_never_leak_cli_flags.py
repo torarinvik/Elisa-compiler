@@ -17,8 +17,8 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "never_leak_cli_flags.elisa"
 NEGATIVE = HERE / "never_leak_cli_flags_rejected.elisa"
-CLASSIFIER = ROOT / "src/driver/never_leak_cli_flags.elisa"
-HANDLER = ROOT / "src/driver/elisac_never_leak.elisa"
+CLASSIFIER = ROOT / "src/driver/never_leak_lint/never_leak_cli_flags.elisa"
+HANDLER = ROOT / "src/driver/never_leak_lint/elisac_never_leak.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 
 if not __debug__:
@@ -95,9 +95,9 @@ implementation_marker = "return when flag:"
 if parse_when(classify, implementation_marker, "NeverLeakCliFlags::Action") != expected_arms:
     raise SystemExit("classifier no longer implements the exact flag-to-action map")
 
-if DRIVER_TEXT.count('include "./never_leak_cli_flags.elisa"') != 1:
+if DRIVER_TEXT.count('include "./never_leak_lint/never_leak_cli_flags.elisa"') != 1:
     raise SystemExit("driver must include the CLI classifier exactly once")
-if DRIVER_TEXT.index('include "./never_leak_cli_flags.elisa"') > DRIVER_TEXT.index('include "./elisac_never_leak.elisa"'):
+if DRIVER_TEXT.index('include "./never_leak_lint/never_leak_cli_flags.elisa"') > DRIVER_TEXT.index('include "./never_leak_lint/elisac_never_leak.elisa"'):
     raise SystemExit("CLI classifier must be included before its handler")
 
 handler = function_chunk(HANDLER_TEXT, "never_leak_cli_flag")

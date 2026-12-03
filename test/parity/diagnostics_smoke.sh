@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Regression harness for the ~78 stage1 semantic diagnostics (src/semantic/check_*.elisa).
+# Regression harness for the ~78 stage1 semantic diagnostics (the check_*.elisa files under src/semantic).
 #
 # Convention (test/fixtures/diagnostics/): for a diagnostic named <name>,
 #   <name>.pos.elisa - minimal standalone snippet that MUST produce the diagnostic

@@ -21,9 +21,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
-MODULE = ROOT / "src/semantic/iterator_alias_resolution.elisa"
-POLICY = ROOT / "src/semantic/iterator_mutation_policy.elisa"
-CHECKER = ROOT / "src/semantic/check_mutate_while_iterating.elisa"
+MODULE = ROOT / "src/semantic/regions/storage_stability/iterator_alias_resolution.elisa"
+POLICY = ROOT / "src/semantic/regions/storage_stability/iterator_mutation_policy.elisa"
+CHECKER = ROOT / "src/semantic/regions/storage_stability/check_mutate_while_iterating.elisa"
 CALL_LOWERING = ROOT / "src/backend/codegen_stmt_call_expression.elisa"
 SEMANTIC_ROOT = ROOT / "src/semantic/semantic.elisa"
 SEMANTIC_API = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
@@ -158,9 +158,9 @@ for path, shapes in ((POSITIVE, POSITIVE_SHAPES), (NEGATIVE, NEGATIVE_SHAPES)):
         if compact(function_section(source, name)) != compact(expected):
             raise SystemExit(f"iterator-alias theorem changed its exact claim: {name}")
 
-if 'include "../../src/semantic/iterator_alias_resolution.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/semantic/regions/storage_stability/iterator_alias_resolution.elisa"' not in POSITIVE.read_text():
     raise SystemExit("iterator-alias proof no longer imports the production resolver")
-if 'include "../../src/semantic/iterator_mutation_policy.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/semantic/regions/storage_stability/iterator_mutation_policy.elisa"' not in POSITIVE.read_text():
     raise SystemExit("iterator-alias proof no longer imports the production mutation policy")
 if 'include "./semantic_iterator_alias_invalidation.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("iterator-alias false control no longer inherits the positive claims")
@@ -350,7 +350,7 @@ if "Stmt.Assign(target,operator,value,line):alias_name:sview=ident_name_of(stora
 alias_binding = compact(function_section(checker_text, "iter_alias_value_target"))
 if compact("Expr.Ident(_, _):ident_name_of(stripped)") not in alias_binding:
     raise SystemExit("bare reference-value copies are no longer included in the conservative alias set")
-if 'include "./check_mutate_while_iterating.elisa"' not in SEMANTIC_ROOT.read_text():
+if 'include "./regions/storage_stability/check_mutate_while_iterating.elisa"' not in SEMANTIC_ROOT.read_text():
     raise SystemExit("semantic root no longer includes the iterator invalidation pass")
 if compact(read_semantic_declaration_source(SEMANTIC_API)).count("table<-check_mutate_while_iterating(loop_view,table)") != 1:
     raise SystemExit("semantic pipeline must execute iterator invalidation exactly once")

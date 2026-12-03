@@ -14,8 +14,8 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-PROJECT = ROOT / "src/driver/project.elisa"
-RESOLVE = ROOT / "src/driver/project_resolve.elisa"
+PROJECT = ROOT / "src/driver/project/project.elisa"
+RESOLVE = ROOT / "src/driver/project/project_resolve.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 POSITIVE = HERE / "project_suffix.elisa"
 NEGATIVE = HERE / "project_suffix_rejected.elisa"
@@ -42,9 +42,9 @@ for fragment in (
 ):
     if fragment not in matcher_body:
         raise SystemExit(f"production suffix matcher lost a bounds or byte check: {fragment}")
-if 'include "../../src/driver/project.elisa"' not in positive_text or 'include "../../src/driver/project.elisa"' not in negative_text:
+if 'include "../../src/driver/project/project.elisa"' not in positive_text or 'include "../../src/driver/project/project.elisa"' not in negative_text:
     raise SystemExit("suffix proofs no longer include the production project system")
-if 'include "./project.elisa"' not in DRIVER.read_text():
+if 'include "./project/project.elisa"' not in DRIVER.read_text():
     raise SystemExit("compiler driver no longer imports the production project system")
 resolve_text = RESOLVE.read_text()
 for fragment in (

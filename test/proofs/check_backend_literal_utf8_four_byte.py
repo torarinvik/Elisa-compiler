@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get('ELISA_PROOF_ROOT', ROOT.parent / 'elisa-proof')).resolve(strict=not args.source_only)
 BIN = Path(os.environ.get('ELISA_PROOF_BIN', PROVER / 'build/elisa-proof')).resolve(strict=not args.source_only)
-SOURCE = ROOT / 'src/backend/codegen_literals_decode.elisa'
+SOURCE = ROOT / 'src/backend/expressions/codegen_literals_decode.elisa'
 PROOF = HERE / 'backend_literal_utf8_four_byte.elisa'
 NEGATIVE = HERE / 'backend_literal_utf8_four_byte_rejected.elisa'
 NEGATIVE_NAMES = {'false_supplementary_lead_byte_accepts_bmp', 'false_utf8_lead_byte_accepts_above_unicode_max'}

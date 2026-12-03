@@ -23,11 +23,11 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 BACKEND = ROOT / "src/backend/codegen.elisa"
-ERROR_UNIONS = ROOT / "src/backend/codegen_error_union_reg.elisa"
-PARSER_FAMILIES = ROOT / "src/parser/parser_extern_header_probes.elisa"
-PARSER_PROTOCOLS = ROOT / "src/parser/parser_decl_named_block.elisa"
-AST_SIDE_TABLES = ROOT / "src/parser/ast_side_tables.elisa"
-BACKEND_VARIANT_KEYS = ROOT / "src/backend/codegen_variant_paths_error_sets.elisa"
+ERROR_UNIONS = ROOT / "src/backend/error_handling/codegen_error_union_reg.elisa"
+PARSER_FAMILIES = ROOT / "src/parser/declarations/externs_and_exports/parser_extern_header_probes.elisa"
+PARSER_PROTOCOLS = ROOT / "src/parser/declarations/parser_decl_named_block.elisa"
+AST_SIDE_TABLES = ROOT / "src/parser/ast/ast_side_tables.elisa"
+BACKEND_VARIANT_KEYS = ROOT / "src/backend/enums/codegen_variant_paths_error_sets.elisa"
 POSITIVE = HERE / "backend_error_family_order.elisa"
 NEGATIVE = HERE / "backend_error_family_order_rejected.elisa"
 BYTE_ORDER = HERE / "backend_error_family_byte_order.elisa"
@@ -183,7 +183,7 @@ expected_transitive_theorem = "ghost def error_family_order_is_transitive(left: 
 if compact(function_section(proof_text, "error_family_order_is_transitive")) != compact(expected_transitive_theorem):
     raise SystemExit("the universal error-family transitivity theorem changed without updating its proof")
 
-if 'include "../../src/backend/codegen_error_union_reg.elisa"' in proof_text:
+if 'include "../../src/backend/error_handling/codegen_error_union_reg.elisa"' in proof_text:
     raise SystemExit("proof model must stay isolated from the full LLVM backend module")
 if 'include "./backend_error_family_order.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative controls no longer reuse the positive ordering model")
@@ -277,7 +277,7 @@ if not all(fragment in occurrence for fragment in (
     raise SystemExit("bare-variant family resolution no longer preserves its canonical owner and selected tag")
 if compact(function_section(production_text, "register_error_union_row")).find("whilecursor>0anderror_union_family_occurrence_precedes(") < 0:
     raise SystemExit("error-union ABI registration no longer orders family occurrences with the proved comparator")
-if 'include "./codegen_error_union_reg.elisa"' not in BACKEND.read_text():
+if 'include "./error_handling/codegen_error_union_reg.elisa"' not in BACKEND.read_text():
     raise SystemExit("the backend facade no longer includes error-union registration")
 if declarations(POSITIVE) != (POSITIVE_NAMES - {
     "error_family_order_is_asymmetric",

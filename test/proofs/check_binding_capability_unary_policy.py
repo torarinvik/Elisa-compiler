@@ -15,8 +15,8 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-POLICY = ROOT / "src/semantic/binding_capability_unary_policy.elisa"
-RESOLVER = ROOT / "src/semantic/resolve_binding_capabilities.elisa"
+POLICY = ROOT / "src/semantic/ownership/binding_flow/binding_capability_unary_policy.elisa"
+RESOLVER = ROOT / "src/semantic/ownership/binding_flow/resolve_binding_capabilities.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "binding_capability_unary_policy.elisa"
 NEGATIVE = HERE / "binding_capability_unary_policy_rejected.elisa"
@@ -62,7 +62,7 @@ if expected_policy not in derive:
 resolver_text = RESOLVER.read_text()
 if 'include "./binding_capability_unary_policy.elisa"' not in resolver_text:
     raise SystemExit("binding-capability resolver no longer imports the proved policy")
-if 'include "./resolve_binding_capabilities.elisa"' not in SEMANTIC.read_text():
+if 'include "../ownership/binding_flow/resolve_binding_capabilities.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("semantic compilation no longer imports the resolver")
 require_resolver = compact(function_section(resolver_text, "resolve_binding_capabilities"))
 for fragment in (
@@ -97,7 +97,7 @@ negative_names = {
 for path, expected in ((POSITIVE, positive_names), (NEGATIVE, negative_names)):
     if declarations(path) != expected:
         raise SystemExit(f"{path.name} proof declaration inventory changed")
-    if 'include "../../src/semantic/binding_capability_unary_policy.elisa"' not in path.read_text():
+    if 'include "../../src/semantic/ownership/binding_flow/binding_capability_unary_policy.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer includes the production policy")
 
 positive_shapes = {

@@ -36,7 +36,7 @@ owns query keys, nodes, edges, and canonical values, while the sidecar codec
 serializes `IncrementalSemanticSnapshot` facts and omits those graph structures.
 A process restart can restore portable fact snapshots but must rebuild the query
 graph; report same-process warm reuse separately from process-restart warm
-reuse. See [`IncrementalSemanticSession`](<../../../src/semantic/incremental_function_facts.elisa#L284>) and the [snapshot codec](<../../../src/semantic/incremental_snapshot_codec.elisa#L1>).
+reuse. See [`IncrementalSemanticSession`](<../../../src/semantic/incremental/incremental_function_facts.elisa#L284>) and the [snapshot codec](<../../../src/semantic/incremental/incremental_snapshot_codec.elisa#L1>).
 
 Two Zig ideas should remain hypotheses until profiled. First, a hot-state
 structure-of-arrays split for query invalidation could reduce cache traffic
@@ -139,8 +139,8 @@ lexer's reusable process-owned buffer. The sidecar snapshot and incremental
 query graph have separate longer lifetimes and must own or copy any retained
 bytes. See
 [`elisac_incremental_server.elisa`](<../../../src/driver/elisac_incremental_server.elisa#L66>),
-[`ast_nodes.elisa`](<../../../src/parser/ast_nodes.elisa#L4>),
-[`name_store.elisa`](<../../../src/parser/name_store.elisa#L7>), and
+[`ast_nodes.elisa`](<../../../src/parser/ast/ast_nodes.elisa#L4>),
+[`name_store.elisa`](<../../../src/parser/core/name_store.elisa#L7>), and
 [`lexer_line_map_cache.elisa`](<../../../src/lexer/lexer_line_map_cache.elisa#L18>).
 
 Packing the six boolean facts into a flags byte historically reduced the
@@ -242,7 +242,7 @@ only classifies names, while `FunctionBodyFacts` still depends on broad
 `SourceInput` and does not bypass the checker.
 
 The backend also exposes an owned configured-target descriptor in
-`src/backend/codegen_target_machine.elisa`. It captures machine and module
+`src/backend/target_machine/codegen_target_machine.elisa`. It captures machine and module
 triples, machine and module data layouts, CPU, and feature strings, and reports
 unsupported when the module and machine disagree. Native artifact discovery in
 `src/driver/elisac_artifact_identity.elisa` can locate the executable and the

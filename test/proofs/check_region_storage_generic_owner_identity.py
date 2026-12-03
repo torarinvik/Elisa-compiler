@@ -4,8 +4,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-STORAGE = ROOT / "src/semantic/check_region_storage_owned_types.elisa"
-REGION = ROOT / "src/semantic/check_local_region_annotation.elisa"
+STORAGE = ROOT / "src/semantic/regions/storage_stability/check_region_storage_owned_types.elisa"
+REGION = ROOT / "src/semantic/regions/explicit_regions/check_local_region_annotation.elisa"
 FIXTURE = ROOT / "test/fixtures/diagnostics/storage_dependency_generic_owner_line_zero.neg.elisa"
 SMOKE = ROOT / "test/parity/owned_overload_storage_smoke.sh"
 

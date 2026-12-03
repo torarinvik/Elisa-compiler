@@ -17,11 +17,11 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/match_scrutinee_policy.elisa"
-CONSUMER = ROOT / "src/semantic/check_void_match_scrutinee.elisa"
+POLICY = ROOT / "src/semantic/type_checks/void_and_zeroed_values/match_scrutinee_policy.elisa"
+CONSUMER = ROOT / "src/semantic/type_checks/void_and_zeroed_values/check_void_match_scrutinee.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 SEMANTIC_API = ROOT / "src/semantic/semantic_api.elisa"
-SEMANTIC_LATE_CHECKS = ROOT / "src/semantic/semantic_late_checks.elisa"
+SEMANTIC_LATE_CHECKS = ROOT / "src/semantic/infrastructure/semantic_late_checks.elisa"
 SEMANTIC_PIPELINE = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
 SEMANTIC_DIAGNOSTICS = ROOT / "src/semantic/semantic_api/diagnostic_output.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
@@ -94,19 +94,19 @@ if compact(function_section(policy_text, "kind_is_unmatchable")) != compact(expe
 
 if consumer_text.count('include "./match_scrutinee_policy.elisa"') != 1:
     raise SystemExit("match-scrutinee checker must include its proved policy exactly once")
-if semantic_text.count('include "./semantic_types.elisa"') != 1 or \
-        semantic_text.count('include "./check_void_match_scrutinee.elisa"') != 1 or \
-        semantic_text.count('include "./semantic_late_checks.elisa"') != 1:
+if semantic_text.count('include "./symbol_table/semantic_types.elisa"') != 1 or \
+        semantic_text.count('include "./type_checks/void_and_zeroed_values/check_void_match_scrutinee.elisa"') != 1 or \
+        semantic_text.count('include "./infrastructure/semantic_late_checks.elisa"') != 1:
     raise SystemExit("semantic types, match checker, and late pipeline must each be included exactly once")
-if semantic_late_checks_text.count('include "./semantic_api.elisa"') != 1 or \
-        semantic_late_checks_text.count('include "./semantic_api/full_pipeline.elisa"') != 1 or \
-        semantic_late_checks_text.count('include "./semantic_api/diagnostic_output.elisa"') != 1:
+if semantic_late_checks_text.count('include "../semantic_api.elisa"') != 1 or \
+        semantic_late_checks_text.count('include "../semantic_api/full_pipeline.elisa"') != 1 or \
+        semantic_late_checks_text.count('include "../semantic_api/diagnostic_output.elisa"') != 1:
     raise SystemExit("semantic API, full pipeline, and diagnostic output must each be included exactly once")
-if not (semantic_text.index('include "./semantic_types.elisa"') <
-        semantic_text.index('include "./check_void_match_scrutinee.elisa"') <
-        semantic_text.index('include "./semantic_late_checks.elisa"')) or \
-        not (semantic_late_checks_text.index('include "./semantic_api.elisa"') <
-             semantic_late_checks_text.index('include "./semantic_api/full_pipeline.elisa"')):
+if not (semantic_text.index('include "./symbol_table/semantic_types.elisa"') <
+        semantic_text.index('include "./type_checks/void_and_zeroed_values/check_void_match_scrutinee.elisa"') <
+        semantic_text.index('include "./infrastructure/semantic_late_checks.elisa"')) or \
+        not (semantic_late_checks_text.index('include "../semantic_api.elisa"') <
+             semantic_late_checks_text.index('include "../semantic_api/full_pipeline.elisa"')):
     raise SystemExit("match policy must follow semantic types and precede its public pipeline")
 
 if compact(function_section(consumer_text, "match_scrutinee_is_unmatchable")) != compact('''
@@ -218,8 +218,8 @@ for fragment in driver_order:
 if driver_positions != sorted(driver_positions):
     raise SystemExit("backend emission moved before the error-rejecting semantic gate")
 
-if 'include "../../src/semantic/semantic_types.elisa"' not in positive_text or \
-        'include "../../src/semantic/match_scrutinee_policy.elisa"' not in positive_text or \
+if 'include "../../src/semantic/symbol_table/semantic_types.elisa"' not in positive_text or \
+        'include "../../src/semantic/type_checks/void_and_zeroed_values/match_scrutinee_policy.elisa"' not in positive_text or \
         'include "./match_scrutinee_policy.elisa"' not in negative_text:
     raise SystemExit("match-scrutinee fixtures must import the production type and policy")
 positive_names = {

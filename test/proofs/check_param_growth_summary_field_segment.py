@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-HELPER = ROOT / "src/semantic/param_growth_summary.elisa"
+HELPER = ROOT / "src/semantic/regions/function_summaries/param_growth_summary.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "param_growth_summary_field_segment.elisa"
 NEGATIVE = HERE / "param_growth_summary_field_segment_rejected.elisa"
@@ -72,7 +72,7 @@ def require_same_scope_after(body: str, guard: str, action: str, label: str) -> 
 
 helper_text = HELPER.read_text()
 semantic_text = SEMANTIC.read_text()
-if 'include "./param_growth_summary.elisa"' not in semantic_text:
+if 'include "./regions/function_summaries/param_growth_summary.elisa"' not in semantic_text:
     raise SystemExit("semantic pass no longer includes ParamGrowthSummary")
 
 push_source = function_section(helper_text, "pgs_push_lookup_field")

@@ -14,10 +14,10 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-HELPER = ROOT / "src/semantic/legacy_error_syntax_name.elisa"
-CHECK = ROOT / "src/semantic/check_legacy_error_syntax.elisa"
+HELPER = ROOT / "src/semantic/error_handling/raise_and_try/legacy_error_syntax_name.elisa"
+CHECK = ROOT / "src/semantic/error_handling/raise_and_try/check_legacy_error_syntax.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-PARSER = ROOT / "src/parser/parser_types_entry.elisa"
+PARSER = ROOT / "src/parser/core/parser_types_entry.elisa"
 POSITIVE = HERE / "legacy_error_syntax_name.elisa"
 NEGATIVE = HERE / "legacy_error_syntax_name_rejected.elisa"
 
@@ -60,9 +60,9 @@ if compact("return " + marker_map) not in compact(function_section(helper_text, 
 semantic_text = SEMANTIC.read_text()
 check_text = CHECK.read_text()
 parser_text = PARSER.read_text() + PARSER.with_name("parser_token_scans.elisa").read_text()
-if 'include "./legacy_error_syntax_name.elisa"' not in semantic_text:
+if 'include "./error_handling/raise_and_try/legacy_error_syntax_name.elisa"' not in semantic_text:
     raise SystemExit("semantic root no longer imports the proved marker-name helper")
-if 'include "./check_legacy_error_syntax.elisa"' not in semantic_text:
+if 'include "./error_handling/raise_and_try/check_legacy_error_syntax.elisa"' not in semantic_text:
     raise SystemExit("legacy error-pattern check is no longer part of semantic analysis")
 if "LegacyErrorSyntaxName::diagnostic_name(annotation.name)" not in check_text:
     raise SystemExit("legacy error-pattern check no longer uses the proved marker-name helper")
@@ -75,7 +75,7 @@ for marker in ("__legacy_error_wildcard", "__legacy_error_pipe", "__legacy_error
     if marker not in parser_text:
         raise SystemExit(f"parser no longer emits marker {marker}")
 for path in (POSITIVE, NEGATIVE):
-    if 'include "../../src/semantic/legacy_error_syntax_name.elisa"' not in path.read_text():
+    if 'include "../../src/semantic/error_handling/raise_and_try/legacy_error_syntax_name.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer imports the production marker mapper")
 
 expected_positive = {

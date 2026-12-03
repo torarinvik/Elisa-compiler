@@ -15,10 +15,10 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-CALL_NAMED = ROOT / "src/backend/codegen_call_named.elisa"
-INTERNED_TYPES = ROOT / "src/backend/codegen_interned_types.elisa"
-RUNTIME_DECL = ROOT / "src/backend/codegen_runtime_decl.elisa"
-LLVM_TYPES = ROOT / "src/backend/codegen_llvm_types.elisa"
+CALL_NAMED = ROOT / "src/backend/calls/codegen_call_named.elisa"
+INTERNED_TYPES = ROOT / "src/backend/types/registry/codegen_interned_types.elisa"
+RUNTIME_DECL = ROOT / "src/backend/types/registry/codegen_runtime_decl.elisa"
+LLVM_TYPES = ROOT / "src/backend/types/codegen_llvm_types.elisa"
 LLVM_C = ROOT / "src/backend/llvm_c.elisa"
 COLLECTIONS = ROOT / "elisacore_std/collections.elisa"
 POSITIVE = HERE / "backend_reduce_sum_bounds.elisa"

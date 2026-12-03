@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# -Wnever-leak (stage1 only, opt-in): src/semantic/check_never_leak*.elisa and
-# src/driver/elisac_never_leak*.elisa.
+# -Wnever-leak (stage1 only, opt-in): src/semantic/lints/never_leak/check_never_leak*.elisa and
+# src/driver/never_leak_lint/elisac_never_leak*.elisa.
 #
 #   - OFF by default: illegal.elisa draws no finding without the flag (every gate unaffected).
 #   - legal.elisa draws none in either mode. fixed.elisa (illegal.elisa with each STRICT rewrite

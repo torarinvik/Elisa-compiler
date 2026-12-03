@@ -20,11 +20,11 @@ def function_text(text: str, name: str) -> str:
     return match.group(0)
 
 
-params = source("src/parser/parser_func_params.elisa")
-function_parser = source("src/parser/parser_types_function.elisa")
-permission_scan = source("src/parser/parser_types_entry.elisa") + source("src/parser/parser_token_scans.elisa")
-grants = source("src/semantic/check_ungranted_panic_grants.elisa")
-coverage = source("src/semantic/check_ungranted_panic_coverage.elisa")
+params = source("src/parser/declarations/functions_and_types/parser_func_params.elisa")
+function_parser = source("src/parser/declarations/functions_and_types/parser_types_function.elisa")
+permission_scan = source("src/parser/core/parser_types_entry.elisa") + source("src/parser/core/parser_token_scans.elisa")
+grants = source("src/semantic/effects/grants_and_permissions/check_ungranted_panic_grants.elisa")
+coverage = source("src/semantic/effects/grants_and_permissions/check_ungranted_panic_coverage.elisa")
 fixture = source("test/repro/effect_wrapper_same_line_zero_identity.elisa")
 
 if not all(fragment in params for fragment in (

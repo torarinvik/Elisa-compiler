@@ -11,10 +11,10 @@ parser.add_argument("--source-only", action="store_true")
 parser.parse_args()
 
 ROOT = Path(__file__).resolve().parents[2]
-ESH = ROOT / "src/semantic/check_errorset_shadow.elisa"
-TRY = ROOT / "src/semantic/check_try_fallible.elisa"
-ERRORSET_PARAM = ROOT / "src/semantic/check_errorset_param_inference.elisa"
-PARSER_IMPORTS = ROOT / "src/parser/parser_decl_module.elisa"
+ESH = ROOT / "src/semantic/error_handling/error_sets_and_catch/check_errorset_shadow.elisa"
+TRY = ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible.elisa"
+ERRORSET_PARAM = ROOT / "src/semantic/error_handling/error_sets_and_catch/check_errorset_param_inference.elisa"
+PARSER_IMPORTS = ROOT / "src/parser/declarations/parser_decl_module.elisa"
 NESTED_EXPR_FIXTURE = ROOT / "test/repro/errorset_param_nested_expression.elisa"
 NESTED_EXPR_SMOKE = ROOT / "test/parity/errorset_param_nested_expression_smoke.sh"
 
@@ -192,7 +192,7 @@ param_module_path = function_source("errorset_module_path", ERRORSET_PARAM)
 param_module_symbol = function_source("errorset_module_symbol_exists", ERRORSET_PARAM)
 param_alias_target = function_source("errorset_qualified_alias_target", ERRORSET_PARAM)
 param_qualified_module = function_source("errorset_qualified_module_for_call", ERRORSET_PARAM)
-type_path_alias_selection = function_source("type_path_alias_selection", ROOT / "src/semantic/check_type_path_separator.elisa")
+type_path_alias_selection = function_source("type_path_alias_selection", ROOT / "src/semantic/resolution/modules_and_visibility/check_type_path_separator.elisa")
 nested_expression_fixture = NESTED_EXPR_FIXTURE.read_text()
 nested_expression_smoke = NESTED_EXPR_SMOKE.read_text()
 if not all(fragment in param_expression_walk for fragment in (

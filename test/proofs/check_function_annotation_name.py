@@ -14,8 +14,8 @@ STAGE0 = ROOT.parent / "compiler"
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-HELPER = ROOT / "src/semantic/function_annotation_name.elisa"
-CHECK = ROOT / "src/semantic/check_unknown_function_annotation.elisa"
+HELPER = ROOT / "src/semantic/declarations/annotations/function_annotation_name.elisa"
+CHECK = ROOT / "src/semantic/declarations/annotations/check_unknown_function_annotation.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 STAGE0_FUNCTIONS = STAGE0 / "src/semantic/analyzer_decl_analysis.go"
 STAGE0_EXTERNS = STAGE0 / "src/semantic/analyzer_annotations.go"
@@ -108,9 +108,9 @@ if "FunctionAnnotationName::is_function_annotation(name)" not in check_text:
     raise SystemExit("ordinary annotation checker no longer uses the proved classifier")
 if "FunctionAnnotationName::is_extern_function_annotation(name)" not in check_text:
     raise SystemExit("extern annotation checker no longer uses the proved classifier")
-if 'include "./check_unknown_function_annotation.elisa"' not in SEMANTIC.read_text():
+if 'include "../declarations/annotations/check_unknown_function_annotation.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("function annotation checker is no longer in the semantic pipeline")
-if f'include "../../src/semantic/function_annotation_name.elisa"' not in proof_text:
+if f'include "../../src/semantic/declarations/annotations/function_annotation_name.elisa"' not in proof_text:
     raise SystemExit("positive proof no longer imports the production classifiers")
 if 'include "./function_annotation_name.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative controls no longer import the positive source-linked proof")

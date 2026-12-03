@@ -6,7 +6,7 @@
 # stage0 rejects every such call ("aliases another argument of the same call") at the later
 # argument's span. stage1 checked only direct calls, without a column, and never treated a
 # method receiver as an argument (hc1p). Direct calls now carry the span (resolve_expr.elisa);
-# method calls are checked by src/semantic/check_lmut_method_aliasing.elisa.
+# method calls are checked by src/semantic/ownership/aliasing/check_lmut_method_aliasing.elisa.
 #
 #   1. rejected/*.elisa: both reject, no object, identical path-stripped errors;
 #   2. accepted/*.elisa: both accept with a non-empty object.

@@ -17,8 +17,8 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "project_path_clean.elisa"
 NEGATIVE = HERE / "project_path_clean_rejected.elisa"
-PROJECT = ROOT / "src/driver/project.elisa"
-PATHS = ROOT / "src/driver/project_paths.elisa"
+PROJECT = ROOT / "src/driver/project/project.elisa"
+PATHS = ROOT / "src/driver/project/project_paths.elisa"
 
 POSITIVE_NAMES = {
     "cleaning_an_absolute_path_preserves_its_root_separator",
@@ -130,7 +130,7 @@ for fragment in (
 
 positive = POSITIVE.read_text()
 negative = NEGATIVE.read_text()
-if 'include "../../src/driver/project.elisa"' not in positive or 'include "../../src/driver/project.elisa"' not in negative:
+if 'include "../../src/driver/project/project.elisa"' not in positive or 'include "../../src/driver/project/project.elisa"' not in negative:
     raise SystemExit("root-preservation proofs no longer include the production project system")
 for name, fragments in (
     ("cleaning_an_absolute_path_preserves_its_root_separator", (
@@ -165,7 +165,7 @@ if any(compact(fragment) not in root_positive for fragment in (
     raise SystemExit("root-only positive proof no longer checks exact slash normalization")
 if declarations(POSITIVE) != POSITIVE_NAMES:
     raise SystemExit("project path clean positive proof inventory changed")
-if declarations(NEGATIVE) != NEGATIVE_NAMES or 'include "../../src/driver/project.elisa"' not in negative:
+if declarations(NEGATIVE) != NEGATIVE_NAMES or 'include "../../src/driver/project/project.elisa"' not in negative:
     raise SystemExit("project path clean false-claim inventory changed")
 negative_body = compact(function_section(negative, "a_cleaned_absolute_path_can_lose_its_root"))
 if "ensureresult==true" not in negative_body or "cleaned.count==0.usize()orcleaned[0.usize()]!=ProjectSystemPathByte::ASCII_FORWARD_SLASH" not in negative_body:

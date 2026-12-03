@@ -6,8 +6,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_ambiguous_error_variant.elisa"
-PARSER = ROOT / "src/parser/parser_types_function.elisa"
+SOURCE = ROOT / "src/semantic/error_handling/error_sets_and_catch/check_ambiguous_error_variant.elisa"
+PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 
 
 def function_source(path: Path, name: str) -> str:

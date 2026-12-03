@@ -20,13 +20,13 @@ def function_source(path: Path, name: str) -> str:
     return match.group(0)
 
 
-types = read_semantic_declaration_source(ROOT / "src/semantic/semantic_types_symbol_table.elisa")
+types = read_semantic_declaration_source(ROOT / "src/semantic/symbol_table/semantic_types_symbol_table.elisa")
 if "struct RegionEscapeCatchContext:" not in types:
     raise SystemExit("RegionEscape catch context type is missing")
 if "markers: darray[Ast::EnumAnnotation]" not in types or "lexical_module: sview @source" not in types:
     raise SystemExit("RegionEscape catch context dropped parser marker rows or lexical module")
 
-catchable = ROOT / "src/semantic/region_escape_provenance/catchable_raises.elisa"
+catchable = ROOT / "src/semantic/regions/escape/region_escape_provenance/catchable_raises.elisa"
 marker_match = function_source(catchable, "region_escape_catch_marker_matches")
 for identity in (
     'marker.owner == "__catch_match"',
@@ -65,7 +65,7 @@ if "reachable <- false if is_catch_match and scrutinee_aborts and arm_index == 0
     raise SystemExit("loop break search counts the success arm of an aborting statement Catch")
 
 body_flow = function_source(
-    ROOT / "src/semantic/region_escape_provenance/element_flow.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_provenance/element_flow.elisa",
     "region_escape_body_apply_statements_with_elements_flow",
 )
 if "region_escape_catch_marker_matches(match_line, catch_context)" not in body_flow:
@@ -74,7 +74,7 @@ if "region_escape_provenance_expression_terminates_with_metadata(scrutinee, catc
     raise SystemExit("element body-flow termination drops nested catch metadata")
 
 summary = function_source(
-    ROOT / "src/semantic/region_escape_statement_summary.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_statement_summary.elisa",
     "region_escape_provenance_catchable_raise_statement_summary",
 )
 if "region_escape_catch_marker_matches(match_line, catch_context)" not in summary:
@@ -82,7 +82,7 @@ if "region_escape_catch_marker_matches(match_line, catch_context)" not in summar
 if "region_escape_provenance_statement_terminates_with_metadata(statement, catch_context)" not in summary:
     raise SystemExit("catchable-raise summary dropped context-aware statement termination")
 
-provenance = ROOT / "src/semantic/region_escape_provenance.elisa"
+provenance = ROOT / "src/semantic/regions/escape/region_escape_provenance.elisa"
 stored_value = function_source(provenance, "stored_value_region")
 if "region_escape_provenance_statements_terminate_with_metadata(block_statements, catch_context)" not in stored_value:
     raise SystemExit("stored-value blocks drop RegionEscape catch context")
@@ -98,32 +98,32 @@ if effective_value.count("region_escape_value_arms_region_with_elements(") < 2:
     raise SystemExit("effective value-region Match/Catch fallback omits arm reachability or taint flow")
 
 value_arms_flow = function_source(
-    ROOT / "src/semantic/region_escape_provenance/element_flow.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_provenance/element_flow.elisa",
     "region_escape_value_arms_region_with_elements",
 )
 if not re.search(r"region_escape_record_collection_element_mutation\(arm\.guard,[^\n]*, line, catch_context\)", value_arms_flow):
     raise SystemExit("effective value-arm guard mutation scan drops RegionEscape catch context")
 
 stored_region = function_source(
-    ROOT / "src/semantic/region_escape_provenance/stored_regions.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_provenance/stored_regions.elisa",
     "region_escape_stored_or_call_region",
 )
 if "effective_value_region(value, annotations, view_fns, nesting, taint_names, taint_regions, line, catch_context)" not in stored_region:
     raise SystemExit("stored-call fallback drops RegionEscape catch context")
 
 region_escape_sources = [
-    ROOT / "src/semantic/check_region_escape.elisa",
-    ROOT / "src/semantic/check_region_escape/element_taints.elisa",
-    ROOT / "src/semantic/check_region_escape/walk_recovery.elisa",
-    ROOT / "src/semantic/region_escape_assignments.elisa",
-    ROOT / "src/semantic/region_escape_provenance.elisa",
-    ROOT / "src/semantic/region_escape_statement_summary.elisa",
-    ROOT / "src/semantic/region_escape_provenance/body_flow.elisa",
-    ROOT / "src/semantic/region_escape_provenance/element_flow.elisa",
-    ROOT / "src/semantic/region_escape_provenance/catchable_raises.elisa",
-    ROOT / "src/semantic/region_escape_provenance/loop_control.elisa",
-    ROOT / "src/semantic/region_escape_provenance/stored_regions.elisa",
-    ROOT / "src/semantic/region_escape_stores.elisa",
+    ROOT / "src/semantic/regions/escape/check_region_escape.elisa",
+    ROOT / "src/semantic/regions/escape/check_region_escape/element_taints.elisa",
+    ROOT / "src/semantic/regions/escape/check_region_escape/walk_recovery.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_assignments.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_provenance.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_statement_summary.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_provenance/body_flow.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_provenance/element_flow.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_provenance/catchable_raises.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_provenance/loop_control.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_provenance/stored_regions.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_stores.elisa",
 ]
 for path in region_escape_sources:
     source = path.read_text()
@@ -133,7 +133,7 @@ for path in region_escape_sources:
         raise SystemExit(f"line-only Catch classification remains in {path.relative_to(ROOT)}")
 
 store_check = function_source(
-    ROOT / "src/semantic/region_escape_stores.elisa",
+    ROOT / "src/semantic/regions/escape/region_escape_stores.elisa",
     "region_escape_check_store",
 )
 if "region_escape_catch_context(table)" not in store_check:
@@ -177,7 +177,7 @@ loop_atom = (ROOT / "test/atoms/region_loop_tail.elisa").read_text()
 if "return 21 if aborting_match_value.found" not in loop_atom:
     raise SystemExit("loop tail atom is missing the aborting-Match break reachability control")
 
-body_flow_path = ROOT / "src/semantic/region_escape_provenance/element_flow.elisa"
+body_flow_path = ROOT / "src/semantic/regions/escape/region_escape_provenance/element_flow.elisa"
 body_flow = function_source(body_flow_path, "region_escape_body_apply_statements_with_elements_flow")
 if not re.search(r"region_escape_comprehension_element_region\(value,[^\n]*statement_line\.line, catch_context\)", body_flow):
     raise SystemExit("RegionEscape variable-declaration element lookup drops catch context")
@@ -185,7 +185,7 @@ if not re.search(r"region_escape_comprehension_element_region\(iterable,[^\n]*li
     raise SystemExit("RegionEscape loop element lookup drops catch context")
 if not re.search(r"region_escape_record_collection_element_mutation\(arm\.guard,[^\n]*match_line\.line, catch_context\)", body_flow):
     raise SystemExit("statement-Match arm guard mutation drops its RegionEscape catch context")
-element_taints = function_source(ROOT / "src/semantic/check_region_escape/element_taints.elisa", "region_escape_comprehension_element_region")
+element_taints = function_source(ROOT / "src/semantic/regions/escape/check_region_escape/element_taints.elisa", "region_escape_comprehension_element_region")
 if len(re.findall(r"region_escape_stored_or_call_region_with_elements\(element,[^\n]*element_taint_regions, line, catch_context\)", element_taints)) != 2:
     raise SystemExit("RegionEscape array/tuple/set element lookup drops catch context")
 

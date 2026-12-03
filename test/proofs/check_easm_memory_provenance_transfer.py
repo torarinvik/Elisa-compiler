@@ -23,9 +23,9 @@ ARGS = parser.parse_args()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
 POSITIVE = HERE / "easm_memory_provenance_transfer.elisa"
 NEGATIVE = HERE / "easm_memory_provenance_transfer_rejected.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-MEMORY_EFFECTS = ROOT / "src/backend/easm_verify_memory_effects.elisa"
-ADDRESS_POLICY = ROOT / "src/backend/easm_address_width_policy.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+MEMORY_EFFECTS = ROOT / "src/backend/easm/verification/easm_verify_memory_effects.elisa"
+ADDRESS_POLICY = ROOT / "src/backend/easm/verification/easm_address_width_policy.elisa"
 MODEL = HERE / "easm_memory_provenance_transfer.elisa"
 
 POSITIVE_NAMES = {

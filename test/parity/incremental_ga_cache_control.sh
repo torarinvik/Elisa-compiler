@@ -141,7 +141,7 @@ assert_authority_skip_counters options-confirm-warm
 
 cache_file="$(find "$CACHE" -type f -name '*.elisa-semantic' -print -quit)"
 [[ -n "$cache_file" ]]
-python3 - "$cache_file" "$ROOT/src/semantic/incremental_semantic_options.elisa" <<'PY'
+python3 - "$cache_file" "$ROOT/src/semantic/incremental/incremental_semantic_options.elisa" <<'PY'
 from pathlib import Path
 import re
 import struct
@@ -194,7 +194,7 @@ run_check enabled "$WORK/check.elisa" forged-warm permissive
 compare_without_cache_report forged-cold forged-warm
 grep -Eq 'incremental-ga-cache: input=ordinary prior=valid matched=2 eligible_bodies=2 matched_eligible_bodies=2 .*ga_walks_skipped=2 published=yes' "$WORK/forged-warm.err"
 assert_authority_skip_counters forged-warm
-python3 - "$cache_file" "$ROOT/src/semantic/incremental_semantic_options.elisa" <<'PY'
+python3 - "$cache_file" "$ROOT/src/semantic/incremental/incremental_semantic_options.elisa" <<'PY'
 from pathlib import Path
 import re
 import struct

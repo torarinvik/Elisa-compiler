@@ -17,9 +17,9 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POLICY = ROOT / "src/semantic/internal_runtime_carrier_policy.elisa"
-CHECK = ROOT / "src/semantic/check_internal_runtime_carrier.elisa"
-SEVERITY = ROOT / "src/semantic/semantic_api_severity.elisa"
-MESSAGE = ROOT / "src/semantic/diagnostic_messages/resolution.elisa"
+CHECK = ROOT / "src/semantic/declarations/annotations/check_internal_runtime_carrier.elisa"
+SEVERITY = ROOT / "src/semantic/semantic_api/semantic_api_severity.elisa"
+MESSAGE = ROOT / "src/semantic/semantic_api/diagnostic_messages/resolution.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "internal_runtime_carrier_policy.elisa"
 NEGATIVE = HERE / "internal_runtime_carrier_policy_rejected.elisa"
@@ -148,7 +148,7 @@ if "internal_runtime_carrier_is_warning" in severity_text + message_text:
 
 semantic_text = SEMANTIC.read_text()
 policy_include = 'include "./internal_runtime_carrier_policy.elisa"'
-checker_include = 'include "./check_internal_runtime_carrier.elisa"'
+checker_include = 'include "./declarations/annotations/check_internal_runtime_carrier.elisa"'
 if semantic_text.count(policy_include) != 1 or semantic_text.count(checker_include) != 1:
     raise SystemExit("semantic pipeline must include the policy and carrier checker exactly once")
 if semantic_text.index(policy_include) > semantic_text.index(checker_include):

@@ -17,8 +17,8 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 POSITIVE = HERE / "semantic_static_string_spelling.elisa"
 NEGATIVE = HERE / "semantic_static_string_spelling_rejected.elisa"
-SOURCE = ROOT / "src/semantic/static_string_spelling.elisa"
-USES = ROOT / "src/semantic/check_static_string_binding.elisa"
+SOURCE = ROOT / "src/semantic/type_checks/bindings_and_patterns/static_string_spelling.elisa"
+USES = ROOT / "src/semantic/type_checks/bindings_and_patterns/check_static_string_binding.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 

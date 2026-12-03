@@ -40,7 +40,7 @@ darray, and the stale-view check applies as usual.
 The arena is freed when the function returns. Exhausting the reservation is a
 run-time panic; the array is never relocated.
 
-The rule lives in `src/parser/ast_stable_base_darrays.elisa` and
-`src/parser/ast_stable_base_escape.elisa`. The storage-view check and the
-backend (`src/backend/codegen_stable_base.elisa`) both call it, so a view is
+The rule lives in `src/parser/ast/ast_stable_base_darrays.elisa` and
+`src/parser/ast/ast_stable_base_escape.elisa`. The storage-view check and the
+backend (`src/backend/memory_management/codegen_stable_base.elisa`) both call it, so a view is
 accepted exactly where the array is given that arena.

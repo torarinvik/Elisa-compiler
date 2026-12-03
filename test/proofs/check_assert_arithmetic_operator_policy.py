@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-HELPER = ROOT / "src/semantic/assert_arithmetic_operator_policy.elisa"
-CONSUMER = ROOT / "src/semantic/check_assert_nonbool.elisa"
+HELPER = ROOT / "src/semantic/contracts/frames_invariants_and_assertions/assert_arithmetic_operator_policy.elisa"
+CONSUMER = ROOT / "src/semantic/contracts/frames_invariants_and_assertions/check_assert_nonbool.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 TOKEN_PROJECTION = HERE / "parser_token_kind_projection.elisa"
 POSITIVE = HERE / "assert_arithmetic_operator_policy.elisa"
@@ -98,7 +98,7 @@ positive_text = POSITIVE.read_text()
 negative_text = NEGATIVE.read_text()
 if 'include "./parser_token_kind_projection.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer includes the complete TokenKind projection")
-if 'include "../../src/semantic/assert_arithmetic_operator_policy.elisa"' not in positive_text:
+if 'include "../../src/semantic/contracts/frames_invariants_and_assertions/assert_arithmetic_operator_policy.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer imports the production policy")
 if 'include "./assert_arithmetic_operator_policy.elisa"' not in negative_text:
     raise SystemExit("negative claims no longer challenge the source-linked proof")

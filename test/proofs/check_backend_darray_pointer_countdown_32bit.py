@@ -13,9 +13,9 @@ args = parser.parse_args()
 ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=not args.source_only)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
-SIZES = ROOT / "src/backend/codegen_interned_types.elisa"
-RUNTIME_DECL = ROOT / "src/backend/codegen_runtime_decl.elisa"
-LOOPS = ROOT / "src/backend/codegen_stmt_for_shapes_iterable.elisa"
+SIZES = ROOT / "src/backend/types/registry/codegen_interned_types.elisa"
+RUNTIME_DECL = ROOT / "src/backend/types/registry/codegen_runtime_decl.elisa"
+LOOPS = ROOT / "src/backend/statements/control_flow/codegen_stmt_for_shapes_iterable.elisa"
 PROOF = ROOT / "test/proofs/backend_darray_pointer_countdown_32bit.elisa"
 REJECTED = ROOT / "test/proofs/backend_darray_pointer_countdown_32bit_rejected.elisa"
 compact_sizes = "".join(SIZES.read_text().split())

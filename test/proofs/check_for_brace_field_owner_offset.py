@@ -9,11 +9,11 @@ def read(path: str) -> str:
     return (ROOT / path).read_text()
 
 
-parser = read("src/parser/parser_stmt_for.elisa")
-side_tables = read("src/backend/codegen_struct_table_side_tables.elisa")
-collector = read("src/backend/codegen_module.elisa") + read("src/backend/codegen_module_emit.elisa")
-lookup_source = read("src/backend/codegen_env.elisa")
-consumer = read("src/backend/codegen_stmt_for_shapes_iterable.elisa")
+parser = read("src/parser/statements/parser_stmt_for.elisa")
+side_tables = read("src/backend/types/registry/codegen_struct_table_side_tables.elisa")
+collector = read("src/backend/module_emission/codegen_module.elisa") + read("src/backend/module_emission/codegen_module_emit.elisa")
+lookup_source = read("src/backend/module_emission/codegen_env.elisa")
+consumer = read("src/backend/statements/control_flow/codegen_stmt_for_shapes_iterable.elisa")
 fixture = read("test/repro/for_brace_field_owner_offset.elisa")
 smoke = read("test/parity/for_brace_field_owner_offset_smoke.sh")
 

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-CONSUMER = ROOT / 'src/semantic/check_private_member_access.elisa'
+CONSUMER = ROOT / 'src/semantic/resolution/modules_and_visibility/check_private_member_access.elisa'
 GATE = ROOT / 'test/proofs/check_private_module_boundary.py'
 
 

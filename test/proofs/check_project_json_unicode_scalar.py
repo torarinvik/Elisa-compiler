@@ -17,8 +17,8 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "project_json_unicode_scalar.elisa"
 NEGATIVE = HERE / "project_json_unicode_scalar_rejected.elisa"
-PROJECT = ROOT / "src/driver/project.elisa"
-SOURCE = ROOT / "src/driver/project_json_parse.elisa"
+PROJECT = ROOT / "src/driver/project/project.elisa"
+SOURCE = ROOT / "src/driver/project/project_json_parse.elisa"
 
 POSITIVE_NAMES = {
     "production_hex4_result_is_invalid_or_within_u16",
@@ -131,7 +131,7 @@ if "list.data<-list.data.push((192+" in list_string or "list.data<-list.data.pus
 
 positive = POSITIVE.read_text()
 negative = NEGATIVE.read_text()
-if 'include "../../src/driver/project.elisa"' not in positive:
+if 'include "../../src/driver/project/project.elisa"' not in positive:
     raise SystemExit("positive Unicode-scalar proofs no longer include the production project system")
 if 'include "./project_json_unicode_scalar.elisa"' not in negative:
     raise SystemExit("Unicode-scalar false control no longer includes the source-linked positive proof")

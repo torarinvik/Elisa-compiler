@@ -17,7 +17,7 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-MODEL = ROOT / "src/backend/easm_model.elisa"
+MODEL = ROOT / "src/backend/easm/easm_model.elisa"
 POSITIVE = HERE / "easm_label_lookup.elisa"
 NEGATIVE = HERE / "easm_label_lookup_rejected.elisa"
 
@@ -191,7 +191,7 @@ for source_text, names, label in (
 ):
     if declarations(source_text) != names:
         raise SystemExit(f"{label} EASM label-lookup theorem inventory changed")
-    if 'include "../../src/backend/easm_model.elisa"' not in source_text:
+    if 'include "../../src/backend/easm/easm_model.elisa"' not in source_text:
         raise SystemExit(f"{label} EASM label-lookup proofs no longer include the production model")
 for source_text, claims, requirements, label in (
     (positive_text, positive_claims, positive_preconditions, "positive"),

@@ -18,11 +18,11 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/lexical_module_owner_policy.elisa"
-CONSUMER = ROOT / "src/semantic/check_named_type_mismatch.elisa"
+POLICY = ROOT / "src/semantic/type_checks/bindings_and_patterns/lexical_module_owner_policy.elisa"
+CONSUMER = ROOT / "src/semantic/type_checks/bindings_and_patterns/check_named_type_mismatch.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-BINDING_RESOLVER = ROOT / "src/semantic/resolve_binding_capabilities.elisa"
-STATIC_STRING = ROOT / "src/semantic/check_static_string_binding.elisa"
+BINDING_RESOLVER = ROOT / "src/semantic/ownership/binding_flow/resolve_binding_capabilities.elisa"
+STATIC_STRING = ROOT / "src/semantic/type_checks/bindings_and_patterns/check_static_string_binding.elisa"
 STATIC_ALIAS_POSITIVE = ROOT / "test/fixtures/diagnostics/static_string_binding_inactive_alias.pos.elisa"
 STATIC_ALIAS_NEGATIVE = ROOT / "test/fixtures/diagnostics/static_string_binding_inactive_alias.neg.elisa"
 POSITIVE = HERE / "lexical_module_owner_policy.elisa"
@@ -105,7 +105,7 @@ def named_type_owner_is_lexical(owner: sview, current: sview) -> bool:
 '''
 if compact(function_section(consumer_text, "named_type_owner_is_lexical")) != compact(expected_wrapper):
     raise SystemExit("semantic owner predicate no longer delegates to its proved policy")
-if semantic_text.count('include "./check_named_type_mismatch.elisa"') != 1:
+if semantic_text.count('include "./type_checks/bindings_and_patterns/check_named_type_mismatch.elisa"') != 1:
     raise SystemExit("semantic root must include the lexical visibility consumer exactly once")
 
 for function_name, source in (
@@ -159,7 +159,7 @@ negative_names = {
     "one_colon_is_a_module_boundary",
     "empty_owner_is_not_lexically_visible",
 }
-if 'include "../../src/semantic/lexical_module_owner_policy.elisa"' not in positive_text or \
+if 'include "../../src/semantic/type_checks/bindings_and_patterns/lexical_module_owner_policy.elisa"' not in positive_text or \
         'include "./lexical_module_owner_policy.elisa"' not in negative_text:
     raise SystemExit("lexical owner proof fixtures must import the production policy")
 if declarations(positive_text) != positive_names or declarations(negative_text) != negative_names:

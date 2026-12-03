@@ -17,11 +17,11 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "frontend_ir_for_statement_encoding.elisa"
 NEGATIVE = HERE / "frontend_ir_for_statement_encoding_rejected.elisa"
-ENCODING = ROOT / "src/driver/frontend_ir_for_statement_encoding.elisa"
-WRITER = ROOT / "src/driver/frontend_ir_write.elisa"
-STMT_WRITER = ROOT / "src/driver/frontend_ir_stmt.elisa"
-TYPE_TABLE = ROOT / "src/driver/frontend_ir_type_table_statements.elisa"
-PARSER = ROOT / "src/parser/parser_stmt_for.elisa"
+ENCODING = ROOT / "src/driver/frontend_ir/schema/frontend_ir_for_statement_encoding.elisa"
+WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_write.elisa"
+STMT_WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_stmt.elisa"
+TYPE_TABLE = ROOT / "src/driver/frontend_ir/schema/frontend_ir_type_table_statements.elisa"
+PARSER = ROOT / "src/parser/statements/parser_stmt_for.elisa"
 STAGE0_ROOT = Path(os.environ.get(
     "ELISA_STAGE0_COMPILER_ROOT",
     ROOT.parent / "elisa-transpiler-worktrees/stage0-latest/compiler",
@@ -208,7 +208,7 @@ if "T202ParallelForStmt" not in compact(STAGE0_SCHEMA_TEXT):
 if compact('bind: mutable sview = "parallel" if parallel else ("mutable" if accepted_mutable else "")') not in compact(PARSER_TEXT):
     raise SystemExit("stage1 for parser's binding-mode cases changed")
 
-if WRITER_TEXT.count('include "./frontend_ir_for_statement_encoding.elisa"') != 1:
+if WRITER_TEXT.count('include "./schema/frontend_ir_for_statement_encoding.elisa"') != 1:
     raise SystemExit("frontend IR writer must include the ForStmt encoding module exactly once")
 if 'include "./frontend_ir_stmt.elisa"' not in WRITER_TEXT:
     raise SystemExit("frontend IR writer no longer imports statement writing")

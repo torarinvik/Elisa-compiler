@@ -17,9 +17,9 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "semantic_api_growth_default_family.elisa"
 NEGATIVE = HERE / "semantic_api_growth_default_family_rejected.elisa"
-SOURCE = ROOT / "src/semantic/semantic_api_growth_default_family.elisa"
-CALLER = ROOT / "src/semantic/diagnostic_messages/views_and_regions.elisa"
-CALLER_ARMS = ROOT / "src/semantic/diagnostic_messages/proofs.elisa"
+SOURCE = ROOT / "src/semantic/semantic_api/semantic_api_growth_default_family.elisa"
+CALLER = ROOT / "src/semantic/semantic_api/diagnostic_messages/views_and_regions.elisa"
+CALLER_ARMS = ROOT / "src/semantic/semantic_api/diagnostic_messages/proofs.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -60,7 +60,7 @@ if "returnSemanticApiGrowthDefaultFamily::growth_default_family(method)" not in 
 if 'growth_default_family(diagnostic.name)' not in caller_text:
     raise SystemExit("container-growth diagnostic no longer uses the proved method mapping")
 for proof in (POSITIVE, NEGATIVE):
-    if 'include"../../src/semantic/semantic_api_growth_default_family.elisa"' not in compact(proof.read_text()):
+    if 'include"../../src/semantic/semantic_api/semantic_api_growth_default_family.elisa"' not in compact(proof.read_text()):
         raise SystemExit(f"{proof.name} no longer includes the production helper")
 
 try:

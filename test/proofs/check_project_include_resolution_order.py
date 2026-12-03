@@ -17,7 +17,7 @@ MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 HERE = Path(__file__).resolve().parent
 POSITIVE = HERE / "project_include_resolution_order.elisa"
 NEGATIVE = HERE / "project_include_resolution_order_rejected.elisa"
-SOURCE = ROOT / "src/driver/project_sources.elisa"
+SOURCE = ROOT / "src/driver/project/project_sources.elisa"
 POSITIVE_NAMES = {
     "first_configured_include_hit",
     "choose_include_candidate",

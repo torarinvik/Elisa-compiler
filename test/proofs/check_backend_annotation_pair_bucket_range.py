@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-SOURCE = ROOT / "src/backend/codegen_annotation_pair_hash.elisa"
+SOURCE = ROOT / "src/backend/name_resolution/codegen_annotation_pair_hash.elisa"
 POSITIVE = HERE / "backend_annotation_pair_bucket_range.elisa"
 NEGATIVE = HERE / "backend_annotation_pair_bucket_range_rejected.elisa"
 

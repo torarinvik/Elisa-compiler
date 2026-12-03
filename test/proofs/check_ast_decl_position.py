@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-AST_NODES = ROOT / "src/parser/ast_nodes.elisa"
-AST_SIDE_TABLES = ROOT / "src/parser/ast_side_tables.elisa"
-TOKEN_POSITION = ROOT / "src/parser/parser_token_position.elisa"
+AST_NODES = ROOT / "src/parser/ast/ast_nodes.elisa"
+AST_SIDE_TABLES = ROOT / "src/parser/ast/ast_side_tables.elisa"
+TOKEN_POSITION = ROOT / "src/parser/ast/parser_token_position.elisa"
 POSITIVE = HERE / "ast_decl_position.elisa"
 NEGATIVE = HERE / "ast_decl_position_rejected.elisa"
 

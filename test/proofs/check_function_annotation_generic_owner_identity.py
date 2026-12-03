@@ -4,7 +4,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_unknown_function_annotation.elisa"
+SOURCE = ROOT / "src/semantic/declarations/annotations/check_unknown_function_annotation.elisa"
 SMOKE = ROOT / "test/parity/function_annotation_smoke.sh"
 
 

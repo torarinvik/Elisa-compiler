@@ -3,7 +3,7 @@
 import os,subprocess,tempfile
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-s=(root/'src/semantic/check_destroyed_region.elisa').read_text()
+s=(root/'src/semantic/regions/explicit_regions/check_destroyed_region.elisa').read_text()
 a=s.index('        struct DestroyedRegionNameIndex:');b=s.index('        # Legacy spelling query',a)
 helpers=s[a:b]
 c=s.index('        def region_binding_id_at(');d=s.index('\n\n        # Arena handles',c)

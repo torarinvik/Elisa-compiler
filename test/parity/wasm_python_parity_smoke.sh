@@ -2,7 +2,7 @@
 # `-emit wasm` in the DRIVER vs scripts/wasm_build.py, byte for byte (§4.4).
 #
 # The Python is no longer on stage1's path — the driver builds the runtime object, runs
-# wasm-ld, and writes the manifest and the JS/TS facade itself (src/driver/emit_wasm.elisa).
+# wasm-ld, and writes the manifest and the JS/TS facade itself (src/driver/wasm/emit_wasm.elisa).
 # The Python stays because it is also the only WASM packager stage0 has (see
 # wasm_component_runtime_smoke.sh, which drives it with --compiler "$ELISACORE_BIN"), so it
 # doubles as the oracle for the port: both paths are asked for the same module and every

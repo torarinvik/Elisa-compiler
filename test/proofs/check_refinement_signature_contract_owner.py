@@ -4,9 +4,9 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-LAWS = ROOT / "src/semantic/check_refinement_arg_laws.elisa"
-BOUNDS = ROOT / "src/semantic/check_refinement_arg_bounds.elisa"
-IDENTITY = ROOT / "src/semantic/semantic_signature_contract_identity.elisa"
+LAWS = ROOT / "src/semantic/contracts/call_and_return_refinements/check_refinement_arg_laws.elisa"
+BOUNDS = ROOT / "src/semantic/contracts/call_and_return_refinements/check_refinement_arg_bounds.elisa"
+IDENTITY = ROOT / "src/semantic/symbol_table/semantic_signature_contract_identity.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 
 
@@ -26,7 +26,7 @@ identity = IDENTITY.read_text()
 semantic = SEMANTIC.read_text()
 
 helper = function_source(identity, "signature_contract_owner_offset_at")
-if 'include "./semantic_signature_contract_identity.elisa"' not in semantic:
+if 'include "./symbol_table/semantic_signature_contract_identity.elisa"' not in semantic:
     raise SystemExit("semantic module must include the signature-contract identity helper")
 if not all(fragment in helper for fragment in (
     "lines.count != kinds.count",

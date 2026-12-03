@@ -71,7 +71,7 @@ structural validation alone as a substitute for session provenance.
 
 `IncrementalSemanticSession` now contains a typed query graph with private key
 lookup, exact-byte evaluate/commit, dependency replacement, and invalidation
-operations in `src/semantic/incremental_function_facts.elisa`. Handles carry a
+operations in `src/semantic/incremental/incremental_function_facts.elisa`. Handles carry a
 session cookie plus graph, request, and committed-context generations, so a handle
 cannot be reused across a reset, graph clear, graph-using request, session, or
 committed-context change. The exact-source collector fast path currently returns

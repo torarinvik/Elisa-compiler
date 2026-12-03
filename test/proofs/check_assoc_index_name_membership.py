@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-SOURCE = ROOT / "src/semantic/assoc_index_name_membership.elisa"
-CONSUMER = ROOT / "src/semantic/check_assoc_index_bounds.elisa"
+SOURCE = ROOT / "src/semantic/declarations/generics_and_interfaces/assoc_index_name_membership.elisa"
+CONSUMER = ROOT / "src/semantic/declarations/generics_and_interfaces/check_assoc_index_bounds.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "assoc_index_name_membership.elisa"
 NEGATIVE = HERE / "assoc_index_name_membership_rejected.elisa"
@@ -92,9 +92,9 @@ if array_call not in function_section(consumer_text, "aib_walk_expr"):
     raise SystemExit("array-root recognition must use the proved membership scan")
 if generic_call not in function_section(consumer_text, "aib_index_is_unproven_assoc"):
     raise SystemExit("generic-receiver recognition must use the proved membership scan")
-if semantic_text.count('include "./check_assoc_index_bounds.elisa"') != 1:
+if semantic_text.count('include "./declarations/generics_and_interfaces/check_assoc_index_bounds.elisa"') != 1:
     raise SystemExit("semantic root must include the associated-index checker exactly once")
-if 'include "../../src/semantic/assoc_index_name_membership.elisa"' not in positive_text or \
+if 'include "../../src/semantic/declarations/generics_and_interfaces/assoc_index_name_membership.elisa"' not in positive_text or \
         'include "./assoc_index_name_membership.elisa"' not in negative_text:
     raise SystemExit("proof candidates must import the production exact-name scan")
 if declarations(positive_text) != POSITIVE_NAMES or declarations(negative_text) != NEGATIVE_NAMES:

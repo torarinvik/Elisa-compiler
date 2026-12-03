@@ -14,8 +14,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-OPS = ROOT / "src/backend/codegen_binary_ops.elisa"
-SCOPE = ROOT / "src/backend/codegen_scope.elisa"
+OPS = ROOT / "src/backend/expressions/operators/codegen_binary_ops.elisa"
+SCOPE = ROOT / "src/backend/name_resolution/codegen_scope.elisa"
 POSITIVE = HERE / "backend_negative_literal.elisa"
 NEGATIVE = HERE / "backend_negative_literal_rejected.elisa"
 

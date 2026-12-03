@@ -16,8 +16,8 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 PROJECTION = ROOT / "src/driver/stage1_semantic_option_projection.elisa"
-OPTIONS = ROOT / "src/semantic/incremental_semantic_options.elisa"
-OPTIONS_TYPES = ROOT / "src/semantic/incremental_semantic_options_types.elisa"
+OPTIONS = ROOT / "src/semantic/incremental/incremental_semantic_options.elisa"
+OPTIONS_TYPES = ROOT / "src/semantic/incremental/incremental_semantic_options_types.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 SOURCE_VIEW = ROOT / "src/lexer/source_view.elisa"
 SOURCE_PROBES = ROOT / "src/driver/elisac_source_probes.elisa"
@@ -129,7 +129,7 @@ expected_arguments = (
 )
 projection_body = function_region(projection_text, "stage1_semantic_options_from_observations")
 compact_projection = compact(projection_body)
-if 'include"../semantic/incremental_semantic_options.elisa"' not in compact(projection_text):
+if 'include"../semantic/incremental/incremental_semantic_options.elisa"' not in compact(projection_text):
     raise SystemExit("policy projection no longer imports the production semantic options type and constructor")
 if not re.search(r"\bconst STAGE1_REGION_STACK_CAP: i64 = 64\b", projection_text):
     raise SystemExit("Stage1 region stack cap must be defined once by its named policy constant")

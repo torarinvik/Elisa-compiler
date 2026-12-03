@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-HELPER = ROOT / "src/semantic/name_set.elisa"
+HELPER = ROOT / "src/semantic/infrastructure/name_set.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "name_set_growth_capacity.elisa"
 NEGATIVE = HERE / "name_set_growth_capacity_rejected.elisa"
@@ -57,7 +57,7 @@ def compact(text: str) -> str:
 
 helper_text = HELPER.read_text()
 semantic_text = SEMANTIC.read_text()
-if 'include "./name_set.elisa"' not in semantic_text:
+if 'include "./infrastructure/name_set.elisa"' not in semantic_text:
     raise SystemExit("semantic pass no longer includes the NameSet implementation")
 
 grow = compact(function_section(helper_text, "name_set_grow"))

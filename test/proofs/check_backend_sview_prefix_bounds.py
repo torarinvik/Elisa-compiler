@@ -14,8 +14,8 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-PREFIX_SOURCE = ROOT / "src/backend/codegen_variant_paths.elisa"
-PACKED_META = ROOT / "src/backend/codegen_packed_meta.elisa"
+PREFIX_SOURCE = ROOT / "src/backend/enums/codegen_variant_paths.elisa"
+PACKED_META = ROOT / "src/backend/enums/packed/codegen_packed_meta.elisa"
 CODEGEN = ROOT / "src/backend/codegen.elisa"
 RUNTIME_STRINGS = ROOT / "elisacore_std/elisacore_runtime_strings.elisa"
 SPEC = HERE / "backend_sview_prefix_bounds_spec.elisa"
@@ -121,7 +121,7 @@ if compact_code("return index") == compact_code("returnindex"):
     raise SystemExit("source normalizer collapses a token boundary")
 if compact_code("if test:\n    return 1\nreturn 2") == compact_code("if test:\nreturn 1\nreturn 2"):
     raise SystemExit("source normalizer discards indentation-sensitive structure")
-if include_targets('# include "./codegen_variant_paths.elisa"\ninclude "./actual.elisa" # comment') != ["./actual.elisa"]:
+if include_targets('# include "../codegen_variant_paths.elisa"\ninclude "./actual.elisa" # comment') != ["./actual.elisa"]:
     raise SystemExit("include parser accepts a comment as an active directive")
 
 

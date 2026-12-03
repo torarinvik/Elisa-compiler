@@ -14,8 +14,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-HEADER = ROOT / "src/backend/c_header.elisa"
-MODEL = ROOT / "src/backend/c_header_export_alias.elisa"
+HEADER = ROOT / "src/backend/foreign_interface/c_header.elisa"
+MODEL = ROOT / "src/backend/foreign_interface/c_header_export_alias.elisa"
 POSITIVE = HERE / "c_header_export_alias.elisa"
 NEGATIVE = HERE / "c_header_export_alias_rejected.elisa"
 
@@ -102,7 +102,7 @@ negative_shapes = {
 for path, shapes in ((POSITIVE, positive_shapes), (NEGATIVE, negative_shapes)):
     if declarations(path) != set(shapes):
         raise SystemExit(f"{path.name} theorem inventory changed")
-    if 'include "../../src/backend/c_header_export_alias.elisa"' not in path.read_text():
+    if 'include "../../src/backend/foreign_interface/c_header_export_alias.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer imports the production alias function")
     for name, shape in shapes.items():
         if compact(function_section(path.read_text(), name)) != compact(shape):

@@ -16,9 +16,9 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_operand_arity.elisa"
 NEGATIVE = HERE / "easm_operand_arity_rejected.elisa"
-POLICY = ROOT / "src/backend/easm_operand_scan.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
-FUNCTION = ROOT / "src/backend/easm_verify_function.elisa"
+POLICY = ROOT / "src/backend/easm/easm_operand_scan.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
+FUNCTION = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -168,7 +168,7 @@ for path, source, names, label in (
     actual = set(re.findall(r"(?m)^def ([A-Za-z_][A-Za-z0-9_]*)\(", source))
     if actual != names:
         raise SystemExit(f"{label} arity proof declarations changed")
-    if '../../src/backend/easm_operand_scan.elisa' not in source:
+    if '../../src/backend/easm/easm_operand_scan.elisa' not in source:
         raise SystemExit(f"{label} arity proof no longer imports the production classifier")
 
 class_expr = {

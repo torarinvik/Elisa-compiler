@@ -21,9 +21,9 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/linear_exit_leak_policy.elisa"
+POLICY = ROOT / "src/semantic/ownership/affine/linear_exit_leak_policy.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-AFFINE = ROOT / "src/semantic/check_affine_use_linear.elisa"
+AFFINE = ROOT / "src/semantic/ownership/affine/check_affine_use_linear.elisa"
 POSITIVE = HERE / "linear_exit_leak_policy.elisa"
 NEGATIVE = HERE / "linear_exit_leak_policy_rejected.elisa"
 
@@ -130,8 +130,8 @@ for name, expected in expected_policy.items():
         raise SystemExit(f"production linear exit policy changed: {name}")
 
 semantic_text = SEMANTIC.read_text()
-policy_include = 'include "./linear_exit_leak_policy.elisa"'
-affine_include = 'include "./check_affine_use_linear.elisa"'
+policy_include = 'include "./ownership/affine/linear_exit_leak_policy.elisa"'
+affine_include = 'include "./ownership/affine/check_affine_use_linear.elisa"'
 if policy_include not in semantic_text or affine_include not in semantic_text or \
         semantic_text.index(policy_include) > semantic_text.index(affine_include):
     raise SystemExit("semantic module must load the exit policy before the affine checker")
@@ -302,7 +302,7 @@ def check_claims(path: Path, expected: dict[str, str], label: str) -> None:
     actual = set(re.findall(r"(?m)^def ([A-Za-z_][A-Za-z0-9_]*)\(", source))
     if actual != set(expected):
         raise SystemExit(f"{label} theorem inventory changed")
-    if '../../src/semantic/linear_exit_leak_policy.elisa' not in source:
+    if '../../src/semantic/ownership/affine/linear_exit_leak_policy.elisa' not in source:
         raise SystemExit(f"{label} proof must import the production policy")
     for name in expected:
         section = function_section(source, name)

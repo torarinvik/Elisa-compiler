@@ -61,10 +61,10 @@ SEQUENCE_TRUNCATED = HERE / "lexer_utf8_sequence_truncated.elisa"
 NEGATIVE = HERE / "lexer_utf8_codepoint_rejected.elisa"
 FACADE = ROOT / "src/lexer/lexer.elisa"
 CORE = ROOT / "src/lexer/lexer_core.elisa"
-HELPER = ROOT / "src/lexer/lexer_utf8_codepoint.elisa"
-CONSTANTS = ROOT / "src/lexer/lexer_utf8_codepoint_constants.elisa"
-TWO_BYTE_HELPER = ROOT / "src/lexer/lexer_utf8_codepoint_two.elisa"
-WIDE_HELPER = ROOT / "src/lexer/lexer_utf8_codepoint_wide.elisa"
+HELPER = ROOT / "src/lexer/unicode/lexer_utf8_codepoint.elisa"
+CONSTANTS = ROOT / "src/lexer/unicode/lexer_utf8_codepoint_constants.elisa"
+TWO_BYTE_HELPER = ROOT / "src/lexer/unicode/lexer_utf8_codepoint_two.elisa"
+WIDE_HELPER = ROOT / "src/lexer/unicode/lexer_utf8_codepoint_wide.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -101,7 +101,7 @@ for name, fragments in helper_contracts.items():
     if not all(fragment in body for fragment in fragments):
         raise SystemExit(f"{name} no longer has the proof-checked UTF-8 contract")
 
-helper_include = 'include "./lexer_utf8_codepoint.elisa"'
+helper_include = 'include "./unicode/lexer_utf8_codepoint.elisa"'
 core_include = 'include "./lexer_core.elisa"'
 if helper_include not in facade_text or core_include not in facade_text:
     raise SystemExit("lexer facade no longer includes the UTF-8 contracts and decoder core")
@@ -110,26 +110,26 @@ if facade_text.index(helper_include) > facade_text.index(core_include):
 aggregator_text = HELPER.read_text()
 if not all(item in aggregator_text for item in aggregator_includes) or [aggregator_text.index(item) for item in aggregator_includes] != sorted(aggregator_text.index(item) for item in aggregator_includes):
     raise SystemExit("production UTF-8 aggregator must include shared constants and both proof units in order")
-if 'include "../../src/lexer/lexer_utf8_codepoint_constants.elisa"' not in positive_text or 'include "../../src/lexer/lexer_utf8_codepoint_two.elisa"' not in positive_text:
+if 'include "../../src/lexer/unicode/lexer_utf8_codepoint_constants.elisa"' not in positive_text or 'include "../../src/lexer/unicode/lexer_utf8_codepoint_two.elisa"' not in positive_text:
     raise SystemExit("two-byte proof no longer imports its production constants and helper")
-if 'include "../../src/lexer/lexer_utf8_codepoint_constants.elisa"' not in two_byte_ranges_text:
+if 'include "../../src/lexer/unicode/lexer_utf8_codepoint_constants.elisa"' not in two_byte_ranges_text:
     raise SystemExit("two-byte range lemmas no longer use the production decoder constants")
-if 'include "../../src/lexer/lexer_utf8_codepoint_two.elisa"' in two_byte_ranges_text:
+if 'include "../../src/lexer/unicode/lexer_utf8_codepoint_two.elisa"' in two_byte_ranges_text:
     raise SystemExit("two-byte range lemmas must prove the source formula independently of helper summaries")
 wide_positive_text = WIDE_POSITIVE.read_text()
-if 'include "../../src/lexer/lexer_utf8_codepoint_constants.elisa"' not in wide_positive_text or 'include "../../src/lexer/lexer_utf8_codepoint_wide.elisa"' not in wide_positive_text:
+if 'include "../../src/lexer/unicode/lexer_utf8_codepoint_constants.elisa"' not in wide_positive_text or 'include "../../src/lexer/unicode/lexer_utf8_codepoint_wide.elisa"' not in wide_positive_text:
     raise SystemExit("wide proof no longer imports its production constants and helper")
-if "include \"../../src/lexer/lexer_utf8_codepoint_wide.elisa\"" in payload_bounds_text:
+if "include \"../../src/lexer/unicode/lexer_utf8_codepoint_wide.elisa\"" in payload_bounds_text:
     raise SystemExit("payload arithmetic lemmas must remain independent of the helper contracts they justify")
 guards_positive_text = GUARDS_POSITIVE.read_text()
-if 'include "../../src/lexer/lexer_utf8_codepoint_constants.elisa"' not in guards_positive_text:
+if 'include "../../src/lexer/unicode/lexer_utf8_codepoint_constants.elisa"' not in guards_positive_text:
     raise SystemExit("decoder guard proof no longer imports the production UTF-8 constants")
 sequence_guards_text = SEQUENCE_GUARDS_POSITIVE.read_text()
 sequence_f4_guard_text = SEQUENCE_F4_GUARD_POSITIVE.read_text()
 sequence_rejected_text = SEQUENCE_REJECTED.read_text()
 sequence_truncated_text = SEQUENCE_TRUNCATED.read_text()
 for proof_text in (sequence_guards_text, sequence_f4_guard_text, sequence_rejected_text, sequence_truncated_text):
-    if 'include "../../src/lexer/lexer_utf8_codepoint_constants.elisa"' not in proof_text:
+    if 'include "../../src/lexer/unicode/lexer_utf8_codepoint_constants.elisa"' not in proof_text:
         raise SystemExit("sequence guard proof no longer imports the production UTF-8 constants")
 if 'def is_latin1_letter_codepoint(value: int) -> bool:' not in core_text:
     raise SystemExit("Latin-1 identifier classification must receive the decoded scalar value")
@@ -414,20 +414,20 @@ if f"ensure result == ({three_guard_return.removeprefix('return ')})" not in thr
 if f"ensure result == ({four_guard_return.removeprefix('return ')})" not in four_guard_model:
     raise SystemExit("four-byte guard theorem no longer specifies the exact accepted byte predicate")
 
-if 'include "../../src/lexer/lexer_utf8_codepoint_constants.elisa"' not in negative_text or 'include "../../src/lexer/lexer_utf8_codepoint_wide.elisa"' not in negative_text:
+if 'include "../../src/lexer/unicode/lexer_utf8_codepoint_constants.elisa"' not in negative_text or 'include "../../src/lexer/unicode/lexer_utf8_codepoint_wide.elisa"' not in negative_text:
     raise SystemExit("negative control no longer imports the production decoder contracts")
 
-if 'include "../../src/lexer/lexer_utf8_codepoint_constants.elisa"' not in four_byte_scalar_bounds_text or \
-        'include "../../src/lexer/lexer_utf8_codepoint_wide.elisa"' not in four_byte_scalar_bounds_text:
+if 'include "../../src/lexer/unicode/lexer_utf8_codepoint_constants.elisa"' not in four_byte_scalar_bounds_text or \
+        'include "../../src/lexer/unicode/lexer_utf8_codepoint_wide.elisa"' not in four_byte_scalar_bounds_text:
     raise SystemExit("four-byte scalar proof no longer imports the production decoder contracts")
-if 'include "../../src/lexer/lexer_utf8_codepoint_constants.elisa"' not in four_byte_scalar_rejected_text or \
-        'include "../../src/lexer/lexer_utf8_codepoint_wide.elisa"' not in four_byte_scalar_rejected_text:
+if 'include "../../src/lexer/unicode/lexer_utf8_codepoint_constants.elisa"' not in four_byte_scalar_rejected_text or \
+        'include "../../src/lexer/unicode/lexer_utf8_codepoint_wide.elisa"' not in four_byte_scalar_rejected_text:
     raise SystemExit("four-byte scalar rejection control no longer imports the production decoder contracts")
-if 'include "../../src/lexer/lexer_utf8_codepoint_constants.elisa"' not in three_byte_scalar_bounds_text or \
-        'include "../../src/lexer/lexer_utf8_codepoint_wide.elisa"' not in three_byte_scalar_bounds_text:
+if 'include "../../src/lexer/unicode/lexer_utf8_codepoint_constants.elisa"' not in three_byte_scalar_bounds_text or \
+        'include "../../src/lexer/unicode/lexer_utf8_codepoint_wide.elisa"' not in three_byte_scalar_bounds_text:
     raise SystemExit("three-byte scalar proof no longer imports the production decoder contracts")
-if 'include "../../src/lexer/lexer_utf8_codepoint_constants.elisa"' not in three_byte_surrogate_rejected_text or \
-        'include "../../src/lexer/lexer_utf8_codepoint_wide.elisa"' not in three_byte_surrogate_rejected_text:
+if 'include "../../src/lexer/unicode/lexer_utf8_codepoint_constants.elisa"' not in three_byte_surrogate_rejected_text or \
+        'include "../../src/lexer/unicode/lexer_utf8_codepoint_wide.elisa"' not in three_byte_surrogate_rejected_text:
     raise SystemExit("three-byte surrogate control no longer imports the production decoder contracts")
 
 three_byte_scalar_theorem = proof_function_section(

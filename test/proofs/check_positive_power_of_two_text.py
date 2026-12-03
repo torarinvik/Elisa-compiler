@@ -16,8 +16,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/positive_power_of_two_text.elisa"
-CONSUMER = ROOT / "src/semantic/check_unknown_type_annotation.elisa"
+SOURCE = ROOT / "src/semantic/declarations/annotations/positive_power_of_two_text.elisa"
+CONSUMER = ROOT / "src/semantic/declarations/annotations/check_unknown_type_annotation.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "positive_power_of_two_text.elisa"
 NEGATIVE = HERE / "positive_power_of_two_text_rejected.elisa"
@@ -138,9 +138,9 @@ if "moduleSemanticPositivePowerOfTwoText:" not in compact(source_text) or \
 if consumer_text.count('include "./positive_power_of_two_text.elisa"') != 1 or \
         "SemanticPositivePowerOfTwoText::accepts(argument)" not in compact(consumer_text):
     raise SystemExit("alignment annotation validation no longer uses the checked parser")
-if semantic_text.count('include "./check_unknown_type_annotation.elisa"') != 1:
+if semantic_text.count('include "../declarations/annotations/check_unknown_type_annotation.elisa"') != 1:
     raise SystemExit("semantic root must include the alignment-annotation consumer exactly once")
-if 'include "../../src/semantic/positive_power_of_two_text.elisa"' not in positive_text or \
+if 'include "../../src/semantic/declarations/annotations/positive_power_of_two_text.elisa"' not in positive_text or \
         'include "./positive_power_of_two_text.elisa"' not in negative_text:
     raise SystemExit("proof files must import the production checked parser")
 

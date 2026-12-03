@@ -115,13 +115,13 @@ exhaustion is fail-closed and permanently poisons that session's graph rather th
 wrapping a handle generation back to an earlier value.
 
 One graph optimization refreshes stale dependency generations when the
-dependency IDs are unchanged. [`ifq_query_commit`](../../../src/semantic/incremental_function_facts.elisa#L3071)
+dependency IDs are unchanged. [`ifq_query_commit`](../../../src/semantic/incremental/incremental_function_facts.elisa#L3071)
 sets `dependency_replacement_required` only when IDs differ and sets
 `dependency_generation_refresh_required` for equal IDs with stale generations
 and Green dependees. Changed IDs still run the cycle check and use
-[`ifq_apply_dependency_set`](../../../src/semantic/incremental_function_facts.elisa#L2992)
+[`ifq_apply_dependency_set`](../../../src/semantic/incremental/incremental_function_facts.elisa#L2992)
 to replace topology. Equal IDs use
-[`ifq_refresh_dependency_generations`](../../../src/semantic/incremental_function_facts.elisa#L3038),
+[`ifq_refresh_dependency_generations`](../../../src/semantic/incremental/incremental_function_facts.elisa#L3038),
 which validates the entire edge chain before updating each edge's
 `observed_result_generation`; adjacency and incoming-chain generations remain
 unchanged. If any validation fails, the graph fails closed. The earlier

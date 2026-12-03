@@ -19,9 +19,9 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-ARITHMETIC = ROOT / "src/backend/codegen_const_checked_arithmetic.elisa"
-FOLDING = ROOT / "src/backend/codegen_const_folding.elisa"
-FOLDING_EXPRS = ROOT / "src/backend/codegen_const_folding_exprs.elisa"
+ARITHMETIC = ROOT / "src/backend/compile_time_evaluation/codegen_const_checked_arithmetic.elisa"
+FOLDING = ROOT / "src/backend/compile_time_evaluation/codegen_const_folding.elisa"
+FOLDING_EXPRS = ROOT / "src/backend/compile_time_evaluation/codegen_const_folding_exprs.elisa"
 SEMANTIC_ARITHMETIC = ROOT / "src/semantic/linear_checked_arithmetic.elisa"
 SEMANTIC_INDEX_FOLD = ROOT / "src/semantic/check_index_out_of_bounds.elisa"
 POSITIVE = HERE / "codegen_const_checked_arithmetic.elisa"
@@ -142,7 +142,7 @@ guard_specifications = {
     "negation_is_safe": "value != I64_MIN",
     "shift_count_is_safe": "count >= 0 and count < I64_SHIFT_WIDTH",
 }
-if 'include "../../src/backend/codegen_const_checked_arithmetic.elisa"' not in proof_text:
+if 'include "../../src/backend/compile_time_evaluation/codegen_const_checked_arithmetic.elisa"' not in proof_text:
     raise SystemExit("positive arithmetic proofs must include the production guard module")
 for name, specification in guard_specifications.items():
     if ensure_expression(arithmetic_text, name) != compact(specification):

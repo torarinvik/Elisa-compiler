@@ -3,13 +3,13 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PARSER = (ROOT / "src/parser/parser_core.elisa").read_text()
-PARSER_INIT = (ROOT / "src/parser/parser_core_member_tables.elisa").read_text()
+PARSER = (ROOT / "src/parser/core/parser_core.elisa").read_text()
+PARSER_INIT = (ROOT / "src/parser/core/parser_core_member_tables.elisa").read_text()
 AST = (ROOT / "src/parser/parser_tokens.elisa").read_text()
-PARSE_FILE = (ROOT / "src/parser/parser_types_entry.elisa").read_text()
-TOKEN_SCANS = (ROOT / "src/parser/parser_token_scans.elisa").read_text()
-EFFECTS = (ROOT / "src/parser/parser_core_blocks_effects.elisa").read_text()
-LOOP_VIEW = (ROOT / "src/semantic/semantic_loop_view.elisa").read_text()
+PARSE_FILE = (ROOT / "src/parser/core/parser_types_entry.elisa").read_text()
+TOKEN_SCANS = (ROOT / "src/parser/core/parser_token_scans.elisa").read_text()
+EFFECTS = (ROOT / "src/parser/core/parser_core_blocks_effects.elisa").read_text()
+LOOP_VIEW = (ROOT / "src/semantic/infrastructure/semantic_loop_view.elisa").read_text()
 PROBE = (ROOT / "test/repro/cpu_optional_goal_allocation_probe.elisa").read_text()
 
 

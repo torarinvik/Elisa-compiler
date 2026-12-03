@@ -20,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=not ARGS.source_only)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
-SOURCE = ROOT / "src/semantic/assoc_index_membership.elisa"
-CONSUMER = ROOT / "src/semantic/check_assoc_index_bounds.elisa"
+SOURCE = ROOT / "src/semantic/declarations/generics_and_interfaces/assoc_index_membership.elisa"
+CONSUMER = ROOT / "src/semantic/declarations/generics_and_interfaces/check_assoc_index_bounds.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "assoc_index_membership.elisa"
 NEGATIVE = HERE / "assoc_index_membership_rejected.elisa"
@@ -134,9 +134,9 @@ if ("method_names:mutabledarray[sview]=[]" not in entry or
         "aib_collect_impl_methods(file.top_decls,file.enum_annotations,method_names,method_refined)" not in entry or
         entry.count("assertmethod_names.count==method_refined.count") != 2):
     raise SystemExit("top-level impl collection must establish equal empty vectors before recursive scanning")
-if semantic_text.count('include "./check_assoc_index_bounds.elisa"') != 1:
+if semantic_text.count('include "./declarations/generics_and_interfaces/check_assoc_index_bounds.elisa"') != 1:
     raise SystemExit("semantic root must include the associated-index checker exactly once")
-if 'include "../../src/semantic/assoc_index_membership.elisa"' not in positive_text or \
+if 'include "../../src/semantic/declarations/generics_and_interfaces/assoc_index_membership.elisa"' not in positive_text or \
         'include "./assoc_index_membership.elisa"' not in negative_text:
     raise SystemExit("proof candidates must import the production membership implementation")
 if declarations(positive_text) != POSITIVE_NAMES or declarations(negative_text) != NEGATIVE_NAMES:

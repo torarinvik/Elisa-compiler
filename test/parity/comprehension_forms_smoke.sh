@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
-# Comprehension forms (STYLE_GUIDE.md §5; src/backend/codegen_comprehension*.elisa):
+# Comprehension forms (STYLE_GUIDE.md §5; src/backend/containers/codegen_comprehension*.elisa):
 #
 #   test/fixtures/comprehensions/nested.elisa    nested clauses with filters between them
 #   test/fixtures/comprehensions/tuples.elisa    unlabeled tuple elements (`_0`, `_1`)

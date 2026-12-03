@@ -6,15 +6,15 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_catch_exhaustive.elisa"
+SOURCE = ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_exhaustive.elisa"
 PROOF = SOURCE.read_text() + SOURCE.with_name("check_catch_path_resolution.elisa").read_text() + SOURCE.with_name("check_catch_exhaustive_checks.elisa").read_text()
-EXTERN_ENUM_SOURCE = (ROOT / "src/parser/parser_extern_enum.elisa").read_text()
-DECL_NAME_SOURCE = (ROOT / "src/parser/parser_decl.elisa").read_text()
-ENUM_PARSER_SOURCE = (ROOT / "src/parser/parser_types_aggregate.elisa").read_text()
-TRY_SOURCE = (ROOT / "src/semantic/check_try_fallible.elisa").read_text() + (ROOT / "src/semantic/check_try_callable_lookup.elisa").read_text() + (ROOT / "src/semantic/check_try_error_family.elisa").read_text()
-IMPL_SOURCE = (ROOT / "src/semantic/check_impl_conformance.elisa").read_text()
-AMBIGUOUS_VARIANT_SOURCE = (ROOT / "src/semantic/check_ambiguous_error_variant.elisa").read_text()
-PATTERN_SOURCE = ROOT / "src/semantic/check_progress_safety/pattern_reachability.elisa"
+EXTERN_ENUM_SOURCE = (ROOT / "src/parser/declarations/externs_and_exports/parser_extern_enum.elisa").read_text()
+DECL_NAME_SOURCE = (ROOT / "src/parser/declarations/parser_decl.elisa").read_text()
+ENUM_PARSER_SOURCE = (ROOT / "src/parser/declarations/functions_and_types/parser_types_aggregate.elisa").read_text()
+TRY_SOURCE = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_callable_lookup.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_error_family.elisa").read_text()
+IMPL_SOURCE = (ROOT / "src/semantic/declarations/generics_and_interfaces/check_impl_conformance.elisa").read_text()
+AMBIGUOUS_VARIANT_SOURCE = (ROOT / "src/semantic/error_handling/error_sets_and_catch/check_ambiguous_error_variant.elisa").read_text()
+PATTERN_SOURCE = ROOT / "src/semantic/contracts/termination/check_progress_safety/pattern_reachability.elisa"
 PATTERN_PROOF = PATTERN_SOURCE.read_text() + PATTERN_SOURCE.with_name("catch_family_reachability.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/catch_static_alias_branch.elisa").read_text()
 FOREIGN_ENUM_INACTIVE_FIXTURE = (ROOT / "test/repro/catch_foreign_enum_all_inactive.elisa").read_text()
@@ -22,7 +22,7 @@ FOREIGN_ENUM_UNKNOWN_FIXTURE = (ROOT / "test/repro/catch_foreign_enum_unknown_or
 SMOKE = (ROOT / "test/parity/catch_static_alias_branch_smoke.sh").read_text()
 RELATIVE_FIXTURE = (ROOT / "test/repro/catch_relative_alias_target.elisa").read_text()
 RELATIVE_SMOKE = (ROOT / "test/parity/catch_relative_alias_target_smoke.sh").read_text()
-OUT_OF_SET_SOURCE = (ROOT / "src/semantic/check_catch_out_of_set.elisa").read_text()
+OUT_OF_SET_SOURCE = (ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_out_of_set.elisa").read_text()
 
 
 def function_source(name: str) -> str:

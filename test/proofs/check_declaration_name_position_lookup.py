@@ -20,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
-LOOKUP = ROOT / "src/semantic/declaration_name_position_lookup.elisa"
-SYMBOLS = ROOT / "src/semantic/symbols.elisa"
+LOOKUP = ROOT / "src/semantic/symbol_table/declaration_name_position_lookup.elisa"
+SYMBOLS = ROOT / "src/semantic/symbol_table/symbols.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "declaration_name_position_lookup.elisa"
 NEGATIVE = HERE / "declaration_name_position_lookup_rejected.elisa"
@@ -79,14 +79,14 @@ if symbols_text.count(policy_include) != 1 or symbols_text.index(policy_include)
     raise SystemExit("symbol collection must include the contracted lookup before its call sites")
 if "def declaration_name_position(" in symbols_text:
     raise SystemExit("symbol collection must use the isolated, source-bound lookup implementation")
-if semantic_text.count('include "./symbols.elisa"') != 1:
+if semantic_text.count('include "./symbol_table/symbols.elisa"') != 1:
     raise SystemExit("semantic facade must include symbol collection exactly once")
 symbol_call_count = len(re.findall(r"(?<!def )declaration_name_position\(decl_name_annotations,", symbols_text))
 if symbol_call_count != 8:
     raise SystemExit(f"expected eight declaration-position consumers, found {symbol_call_count}")
 
 if 'include "../../src/parser/parser_tokens.elisa"' not in positive_text or \
-        'include "../../src/semantic/declaration_name_position_lookup.elisa"' not in positive_text or \
+        'include "../../src/semantic/symbol_table/declaration_name_position_lookup.elisa"' not in positive_text or \
         'include "./declaration_name_position_lookup.elisa"' not in negative_text:
     raise SystemExit("positive and rejected proofs must import the exact production lookup implementation")
 if declarations(positive_text) != POSITIVE_NAMES or declarations(negative_text) != NEGATIVE_NAMES:

@@ -5,12 +5,12 @@ import re
 
 ROOT = Path(__file__).resolve().parents[2]
 PARSER_TYPES = ROOT / "src/parser/parser_tokens.elisa"
-PARSER_FUNCTIONS = ROOT / "src/parser/parser_types_function.elisa"
-AUTHORITY = ROOT / "src/semantic/check_global_authority.elisa"
-AUTHORITY_TYPES = ROOT / "src/semantic/check_global_authority_types_references.elisa"
-AUTHORITY_ROWS = ROOT / "src/semantic/check_global_authority_rows.elisa"
-AUTHORITY_INCREMENTAL = ROOT / "src/semantic/check_global_authority/incremental.elisa"
-GLOBAL_PERMISSIONS = ROOT / "src/semantic/check_global_permissions/axis_projection.elisa"
+PARSER_FUNCTIONS = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
+AUTHORITY = ROOT / "src/semantic/effects/global_authority/check_global_authority.elisa"
+AUTHORITY_TYPES = ROOT / "src/semantic/effects/global_authority/check_global_authority_types_references.elisa"
+AUTHORITY_ROWS = ROOT / "src/semantic/effects/global_authority/check_global_authority_rows.elisa"
+AUTHORITY_INCREMENTAL = ROOT / "src/semantic/effects/global_authority/check_global_authority/incremental.elisa"
+GLOBAL_PERMISSIONS = ROOT / "src/semantic/effects/global_authority/check_global_permissions/axis_projection.elisa"
 SMOKE = ROOT / "test/parity/global_overload_authority_smoke.py"
 FIXTURE = ROOT / "test/repro/global_authority_generic_receiver_rank_line_zero.elisa"
 

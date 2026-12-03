@@ -3,9 +3,9 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[2]
-METADATA = ROOT / "src/backend/codegen_alias_metadata.elisa"
-CONVERT = ROOT / "src/backend/codegen_convert.elisa"
-MODULE = ROOT / "src/backend/codegen_module.elisa"
+METADATA = ROOT / "src/backend/declarations/codegen_alias_metadata.elisa"
+CONVERT = ROOT / "src/backend/expressions/codegen_convert.elisa"
+MODULE = ROOT / "src/backend/module_emission/codegen_module.elisa"
 
 
 def function_section(source: str, name: str) -> str:

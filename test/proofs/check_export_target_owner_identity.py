@@ -4,17 +4,17 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PARSER = (ROOT / "src/parser/parser_export_surface.elisa").read_text()
-ALIASES = (ROOT / "src/backend/codegen_export_aliases.elisa").read_text()
-EXTERN_BODY = (ROOT / "src/backend/codegen_declare_extern_body.elisa").read_text()
-CODEGEN_DEBUG = (ROOT / "src/backend/codegen_debug.elisa").read_text()
-C_HEADER = (ROOT / "src/backend/c_header.elisa").read_text()
-C_HEADER_REACHABLE = (ROOT / "src/backend/c_header_reachable.elisa").read_text()
-UNSAFE_EXTERNS = (ROOT / "src/driver/elisac_emit_unsafe_externs.elisa").read_text()
-UNSAFE_REPORT = (ROOT / "src/driver/elisac_emit_unsafe_report.elisa").read_text()
-UNSAFE_SEGMENTS = (ROOT / "src/driver/elisac_emit_unsafe_report_segments.elisa").read_text()
-AST_DECL = (ROOT / "src/driver/elisac_emit_ast_decl.elisa").read_text()
-WASM = (ROOT / "src/driver/emit_wasm_exports.elisa").read_text()
+PARSER = (ROOT / "src/parser/declarations/externs_and_exports/parser_export_surface.elisa").read_text()
+ALIASES = (ROOT / "src/backend/foreign_interface/codegen_export_aliases.elisa").read_text()
+EXTERN_BODY = (ROOT / "src/backend/declarations/codegen_declare_extern_body.elisa").read_text()
+CODEGEN_DEBUG = (ROOT / "src/backend/module_emission/codegen_debug.elisa").read_text()
+C_HEADER = (ROOT / "src/backend/foreign_interface/c_header.elisa").read_text()
+C_HEADER_REACHABLE = (ROOT / "src/backend/foreign_interface/c_header_reachable.elisa").read_text()
+UNSAFE_EXTERNS = (ROOT / "src/driver/interface_and_unsafe_reports/elisac_emit_unsafe_externs.elisa").read_text()
+UNSAFE_REPORT = (ROOT / "src/driver/interface_and_unsafe_reports/elisac_emit_unsafe_report.elisa").read_text()
+UNSAFE_SEGMENTS = (ROOT / "src/driver/interface_and_unsafe_reports/elisac_emit_unsafe_report_segments.elisa").read_text()
+AST_DECL = (ROOT / "src/driver/ast_summary/elisac_emit_ast_decl.elisa").read_text()
+WASM = (ROOT / "src/driver/wasm/emit_wasm_exports.elisa").read_text()
 AST_TESTS = (ROOT / "test/parity/parser_ast_decls.elisa").read_text()
 FIXTURE_PATH = ROOT / "test/repro/export_target_owner_line_zero.elisa"
 FIXTURE = FIXTURE_PATH.read_text()

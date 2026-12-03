@@ -26,35 +26,35 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 SOURCE_FILES = [
-    ROOT / "src/semantic/check_try_fallible.elisa",
-    ROOT / "src/semantic/check_try_callable_lookup.elisa",
-    ROOT / "src/semantic/check_try_error_family.elisa",
-    ROOT / "src/semantic/check_try_fallible/using_aliases.elisa",
-    ROOT / "src/semantic/check_try_fallible/callable_errors.elisa",
-    ROOT / "src/semantic/check_try_fallible/callable_rows.elisa",
-    ROOT / "src/semantic/check_try_fallible/callable_arguments.elisa",
-    ROOT / "src/semantic/check_try_fallible/callable_overloads.elisa",
-    ROOT / "src/semantic/check_try_fallible/callable_noncall_expressions.elisa",
-    ROOT / "src/semantic/check_try_fallible/direct_raises.elisa",
-    ROOT / "src/semantic/check_try_fallible/noncall_scan.elisa",
-    ROOT / "src/semantic/check_try_fallible/noncall_checks.elisa",
-    ROOT / "src/semantic/check_try_fallible/block_sources.elisa",
-    ROOT / "src/semantic/check_try_fallible/fallback_casts.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_callable_lookup.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_error_family.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/using_aliases.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_errors.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_rows.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_arguments.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_overloads.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_noncall_expressions.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/direct_raises.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/noncall_scan.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/noncall_checks.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/block_sources.elisa",
+    ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/fallback_casts.elisa",
 ]
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 PIPELINE_FILES = [
     ROOT / "src/semantic/semantic_api.elisa",
     ROOT / "src/semantic/semantic_api/full_pipeline.elisa",
 ]
-PARSER_ARGUMENT_SOURCE = ROOT / "src/parser/parser_expr_query.elisa"
-PARSER_FUNCTION_SOURCE = ROOT / "src/parser/parser_types_function.elisa"
-PARSER_DECLARATION_SOURCE = ROOT / "src/parser/parser_decl.elisa"
-PARSER_VISIBILITY_SOURCE = ROOT / "src/parser/parser_decl_module.elisa"
-PARSER_CATCH_SOURCE = ROOT / "src/parser/parser_stmt_pattern_arms.elisa"
+PARSER_ARGUMENT_SOURCE = ROOT / "src/parser/expressions/comprehensions_and_queries/parser_expr_query.elisa"
+PARSER_FUNCTION_SOURCE = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
+PARSER_DECLARATION_SOURCE = ROOT / "src/parser/declarations/parser_decl.elisa"
+PARSER_VISIBILITY_SOURCE = ROOT / "src/parser/declarations/parser_decl_module.elisa"
+PARSER_CATCH_SOURCE = ROOT / "src/parser/statements/parser_stmt_pattern_arms.elisa"
 PARSER_NOMINAL_SOURCES = [
-    ROOT / "src/parser/parser_types_aggregate.elisa",
-    ROOT / "src/parser/parser_export_surface.elisa",
-    ROOT / "src/parser/parser_types.elisa",
+    ROOT / "src/parser/declarations/functions_and_types/parser_types_aggregate.elisa",
+    ROOT / "src/parser/declarations/externs_and_exports/parser_export_surface.elisa",
+    ROOT / "src/parser/declarations/functions_and_types/parser_types.elisa",
 ]
 POSITIVE = HERE / "try_enclosing_function_index.elisa"
 NEGATIVE = HERE / "try_enclosing_function_index_rejected.elisa"

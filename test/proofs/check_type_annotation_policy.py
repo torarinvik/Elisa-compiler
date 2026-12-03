@@ -16,8 +16,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/type_annotation_policy.elisa"
-CONSUMER = ROOT / "src/semantic/check_unknown_type_annotation.elisa"
+SOURCE = ROOT / "src/semantic/declarations/annotations/type_annotation_policy.elisa"
+CONSUMER = ROOT / "src/semantic/declarations/annotations/check_unknown_type_annotation.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "type_annotation_policy.elisa"
 NEGATIVE = HERE / "type_annotation_policy_rejected.elisa"
@@ -90,9 +90,9 @@ for use in (
 ):
     if use not in consumer:
         raise SystemExit(f"annotation consumer no longer uses {use}")
-if semantic_text.count('include "./check_unknown_type_annotation.elisa"') != 1:
+if semantic_text.count('include "../declarations/annotations/check_unknown_type_annotation.elisa"') != 1:
     raise SystemExit("semantic root must include the type annotation consumer exactly once")
-if 'include "../../src/semantic/type_annotation_policy.elisa"' not in positive_text or \
+if 'include "../../src/semantic/declarations/annotations/type_annotation_policy.elisa"' not in positive_text or \
         'include "./type_annotation_policy.elisa"' not in negative_text:
     raise SystemExit("policy proof files must import the production implementation")
 

@@ -4,11 +4,11 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CALLABLE_ROWS = ((ROOT / "src/semantic/check_try_fallible/callable_rows.elisa").read_text() + (ROOT / "src/semantic/check_try_fallible/callable_arguments.elisa").read_text() + (ROOT / "src/semantic/check_try_fallible/callable_overloads.elisa").read_text() + (ROOT / "src/semantic/check_try_fallible/callable_noncall_expressions.elisa").read_text())
-NONCALL = (ROOT / "src/semantic/check_try_fallible/noncall_scan.elisa").read_text() + (ROOT / "src/semantic/check_try_fallible/noncall_checks.elisa").read_text()
-FALLBACK = (ROOT / "src/semantic/check_try_fallible/fallback_casts.elisa").read_text()
-PARSER_DISPATCH = (ROOT / "src/parser/parser_decl_dispatch.elisa").read_text()
-PARSER_LAW = (ROOT / "src/parser/parser_decl_law.elisa").read_text()
+CALLABLE_ROWS = ((ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_rows.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_arguments.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_overloads.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_noncall_expressions.elisa").read_text())
+NONCALL = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/noncall_scan.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/noncall_checks.elisa").read_text()
+FALLBACK = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/fallback_casts.elisa").read_text()
+PARSER_DISPATCH = (ROOT / "src/parser/declarations/parser_decl_dispatch.elisa").read_text()
+PARSER_LAW = (ROOT / "src/parser/declarations/parser_decl_law.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/try_noncall_static_type_alias_branch.elisa").read_text()
 SMOKE = (ROOT / "test/parity/try_noncall_static_type_alias_branch_smoke.sh").read_text()
 

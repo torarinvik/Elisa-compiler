@@ -16,8 +16,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/type_annotation_argument.elisa"
-CONSUMER = ROOT / "src/semantic/check_unknown_type_annotation.elisa"
+SOURCE = ROOT / "src/semantic/declarations/annotations/type_annotation_argument.elisa"
+CONSUMER = ROOT / "src/semantic/declarations/annotations/check_unknown_type_annotation.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "type_annotation_argument.elisa"
 NEGATIVE = HERE / "type_annotation_argument_rejected.elisa"
@@ -71,9 +71,9 @@ if compact(function_section(source_text, "first_argument")) != compact(expected_
 if consumer_text.count('include "./type_annotation_argument.elisa"') != 1 or \
         "SemanticTypeAnnotationArgument::first_argument(file.annotation_args,annotation.arg_start,annotation.arg_count)" not in compact(consumer_text):
     raise SystemExit("type annotation semantic pass no longer uses the proved guarded accessor")
-if semantic_text.count('include "./check_unknown_type_annotation.elisa"') != 1:
+if semantic_text.count('include "../declarations/annotations/check_unknown_type_annotation.elisa"') != 1:
     raise SystemExit("semantic root must include the type annotation consumer exactly once")
-if 'include "../../src/semantic/type_annotation_argument.elisa"' not in positive_text or \
+if 'include "../../src/semantic/declarations/annotations/type_annotation_argument.elisa"' not in positive_text or \
         'include "./type_annotation_argument.elisa"' not in negative_text:
     raise SystemExit("annotation argument proof files must import the production accessor")
 

@@ -16,8 +16,8 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "frontend_ir_writer_zigzag.elisa"
 NEGATIVE = HERE / "frontend_ir_writer_zigzag_rejected.elisa"
-WRITER = ROOT / "src/driver/frontend_ir_write.elisa"
-READER = ROOT / "src/driver/frontend_ir.elisa"
+WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_write.elisa"
+READER = ROOT / "src/driver/frontend_ir/frontend_ir.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

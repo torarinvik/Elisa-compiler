@@ -10,11 +10,11 @@ def read(path: str) -> str:
     return read_semantic_declaration_source(ROOT / path)
 
 
-parser = read("src/parser/parser_stmt_control_flow.elisa")
-types = read("src/semantic/semantic_types_symbol_table.elisa")
+parser = read("src/parser/statements/parser_stmt_control_flow.elisa")
+types = read("src/semantic/symbol_table/semantic_types_symbol_table.elisa")
 table_setup = read("src/semantic/semantic_api/table_setup.elisa")
 diagnostics = read("src/semantic/semantic_api/diagnostic_output.elisa")
-checker = read("src/semantic/check_flow_shapes_strict.elisa")
+checker = read("src/semantic/lints/flow_shapes/check_flow_shapes_strict.elisa")
 pipeline = read_semantic_declaration_source(ROOT / "src/semantic/semantic_api/full_pipeline.elisa")
 fixture = read("test/repro/flow_strict_block_if_owner_line_zero.elisa")
 smoke = read("test/parity/flow_strict_block_if_owner_line_zero_smoke.sh")

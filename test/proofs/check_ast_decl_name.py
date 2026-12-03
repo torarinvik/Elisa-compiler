@@ -18,10 +18,10 @@ argument_parser.add_argument("--source-only", action="store_true",
 ARGS = argument_parser.parse_args()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
-AST_NODES = ROOT / "src/parser/ast_nodes.elisa"
-AST_SIDE_TABLES = ROOT / "src/parser/ast_side_tables.elisa"
+AST_NODES = ROOT / "src/parser/ast/ast_nodes.elisa"
+AST_SIDE_TABLES = ROOT / "src/parser/ast/ast_side_tables.elisa"
 PARSER_TOKENS = ROOT / "src/parser/parser_tokens.elisa"
-SYMBOLS_SOURCE = ROOT / "src/semantic/symbols.elisa"
+SYMBOLS_SOURCE = ROOT / "src/semantic/symbol_table/symbols.elisa"
 POSITIVE = HERE / "ast_decl_name.elisa"
 NEGATIVE = HERE / "ast_decl_name_rejected.elisa"
 NAMED_VARIANTS = {"Func", "Struct", "Enum", "Alias", "Law", "Extern", "Const", "Module"}

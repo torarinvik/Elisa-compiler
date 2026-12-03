@@ -4,7 +4,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_struct_field_construct_unproven.elisa"
+SOURCE = ROOT / "src/semantic/contracts/local_and_field_refinements/check_struct_field_construct_unproven.elisa"
 FIXTURE = ROOT / "test/repro/struct_field_refinement_zeroed_generic_call_line_zero.elisa"
 SHADOW_FIXTURE = ROOT / "test/repro/struct_field_refinement_zeroed_shadowed_function_value.elisa"
 SMOKE = ROOT / "test/parity/struct_field_refinement_shadow_smoke.sh"

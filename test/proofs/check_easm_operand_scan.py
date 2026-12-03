@@ -33,15 +33,15 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_operand_scan.elisa"
 NEGATIVE = HERE / "easm_operand_scan_rejected.elisa"
-POLICY = ROOT / "src/backend/easm_operand_scan.elisa"
-INSTRUCTION_SCAN = ROOT / "src/backend/easm_operand_scan_instruction.elisa"
-TEXT_SCAN = ROOT / "src/backend/easm_text_scan.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
-FUNCTION = ROOT / "src/backend/easm_verify_function.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-MODEL = ROOT / "src/backend/easm_model.elisa"
-MASKS = ROOT / "src/backend/easm_register_masks.elisa"
+POLICY = ROOT / "src/backend/easm/easm_operand_scan.elisa"
+INSTRUCTION_SCAN = ROOT / "src/backend/easm/easm_operand_scan_instruction.elisa"
+TEXT_SCAN = ROOT / "src/backend/easm/easm_text_scan.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
+FUNCTION = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+MODEL = ROOT / "src/backend/easm/easm_model.elisa"
+MASKS = ROOT / "src/backend/easm/easm_register_masks.elisa"
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--source-only", action="store_true",
@@ -294,8 +294,8 @@ for required in (
         raise SystemExit(f"top-level separator search lost its bounded first-match composition: {required}")
 
 environment = ENV.read_text()
-if environment.index('include "easm_text_scan.elisa"') > environment.index('include "easm_operand_scan.elisa"') or \
-        environment.index('include "easm_operand_scan.elisa"') > environment.index('include "easm_verify_provenance.elisa"'):
+if environment.index('include "../easm/easm_text_scan.elisa"') > environment.index('include "../easm/easm_operand_scan.elisa"') or \
+        environment.index('include "../easm/easm_operand_scan.elisa"') > environment.index('include "../easm/verification/easm_verify_provenance.elisa"'):
     raise SystemExit("operand scanner must be imported before its verifier consumers")
 
 expected_first = """
@@ -432,7 +432,7 @@ for path, expected, label in ((POSITIVE, positive_names, "positive"), (NEGATIVE,
     actual = set(re.findall(r"(?m)^def ([A-Za-z_][A-Za-z0-9_]*)\(", source))
     if actual != expected:
         raise SystemExit(f"{label} proof declarations changed")
-    if 'include "../../src/backend/easm_operand_scan.elisa"' not in source and path == POSITIVE:
+    if 'include "../../src/backend/easm/easm_operand_scan.elisa"' not in source and path == POSITIVE:
         raise SystemExit("positive proof no longer imports the production operand scanner")
 
 positive_text = POSITIVE.read_text()

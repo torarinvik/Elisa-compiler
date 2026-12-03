@@ -15,9 +15,9 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-HASH_SOURCE = ROOT / "src/backend/codegen_annotation_pair_hash.elisa"
-INDEX_SOURCE = ROOT / "src/backend/codegen_annotation_pair_index.elisa"
-MODULE_SOURCE = ROOT / "src/backend/codegen_module.elisa"
+HASH_SOURCE = ROOT / "src/backend/name_resolution/codegen_annotation_pair_hash.elisa"
+INDEX_SOURCE = ROOT / "src/backend/name_resolution/codegen_annotation_pair_index.elisa"
+MODULE_SOURCE = ROOT / "src/backend/module_emission/codegen_module.elisa"
 FACADE = ROOT / "src/backend/codegen.elisa"
 POSITIVE = HERE / "backend_annotation_pair_bucket.elisa"
 NEGATIVE = HERE / "backend_annotation_pair_bucket_rejected.elisa"
@@ -240,12 +240,12 @@ for table in ("annotation_pair_heads", "annotation_pair_tails"):
         raise SystemExit(f"{table} capacity changed from the proved pair bucket count")
 if "global mutable annotation_pair_next: array[u32, 1048576]" not in index_text:
     raise SystemExit("per-row collision chain capacity changed from the bounded row count")
-hash_include = 'include "./codegen_annotation_pair_hash.elisa"'
-index_include = 'include "./codegen_annotation_pair_index.elisa"'
+hash_include = 'include "./name_resolution/codegen_annotation_pair_hash.elisa"'
+index_include = 'include "./name_resolution/codegen_annotation_pair_index.elisa"'
 if facade_text.count(hash_include) != 1 or facade_text.count(index_include) != 1 or \
         facade_text.index(hash_include) > facade_text.index(index_include):
     raise SystemExit("backend facade must include the pair hash before its table consumers")
-if 'include "../../src/backend/codegen_annotation_pair_hash.elisa"' not in positive_text:
+if 'include "../../src/backend/name_resolution/codegen_annotation_pair_hash.elisa"' not in positive_text:
     raise SystemExit("the theorem must import the production bucket implementation directly")
 if not negative_text.startswith('include "./backend_annotation_pair_bucket.elisa"'):
     raise SystemExit("negative controls must include the admitted pair-bucket theorems")

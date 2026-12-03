@@ -15,8 +15,8 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-POLICY = ROOT / "src/semantic/default_param_ref_policy.elisa"
-CHECKER = ROOT / "src/semantic/check_default_param_ref.elisa"
+POLICY = ROOT / "src/semantic/declarations/annotations/default_param_ref_policy.elisa"
+CHECKER = ROOT / "src/semantic/declarations/annotations/check_default_param_ref.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "default_param_ref_policy.elisa"
 NEGATIVE = HERE / "default_param_ref_policy_rejected.elisa"
@@ -55,8 +55,8 @@ if policy_body != expected_policy:
     raise SystemExit("default-parameter report policy changed without updating its proof binding")
 
 semantic_text = SEMANTIC.read_text()
-policy_include = 'include "./default_param_ref_policy.elisa"'
-checker_include = 'include "./check_default_param_ref.elisa"'
+policy_include = 'include "./declarations/annotations/default_param_ref_policy.elisa"'
+checker_include = 'include "./declarations/annotations/check_default_param_ref.elisa"'
 if semantic_text.count(policy_include) != 1 or semantic_text.count(checker_include) != 1:
     raise SystemExit("semantic facade must include the policy and its consumer exactly once")
 if semantic_text.index(policy_include) > semantic_text.index(checker_include):
@@ -103,7 +103,7 @@ for path, expected, shapes in (
     source = path.read_text()
     if declarations(path) != expected:
         raise SystemExit(f"{path.name} theorem inventory changed")
-    if 'include "../../src/semantic/default_param_ref_policy.elisa"' not in source:
+    if 'include "../../src/semantic/declarations/annotations/default_param_ref_policy.elisa"' not in source:
         raise SystemExit(f"{path.name} must import the production report predicate")
     for name, expected_shape in shapes.items():
         if compact(expected_shape) not in compact(function_section(source, name)):

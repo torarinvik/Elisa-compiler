@@ -15,10 +15,10 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-PROJECT = ROOT / "src/driver/project.elisa"
-RESOLVE = ROOT / "src/driver/project_resolve.elisa"
-REPORT = ROOT / "src/driver/project_report_text.elisa"
-ABI_SCAN = ROOT / "src/driver/abi_lint_scan.elisa"
+PROJECT = ROOT / "src/driver/project/project.elisa"
+RESOLVE = ROOT / "src/driver/project/project_resolve.elisa"
+REPORT = ROOT / "src/driver/project/project_report_text.elisa"
+ABI_SCAN = ROOT / "src/driver/project/abi_lint_scan.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 POSITIVE = HERE / "project_byte_order.elisa"
 NEGATIVE = HERE / "project_byte_order_rejected.elisa"
@@ -58,7 +58,7 @@ return left.count < right.count
 """
 if compact(order_body) != compact(expected_comparator):
     raise SystemExit("production project comparator changed without updating its source-linked model")
-if 'include "../../src/driver/project.elisa"' in positive_text or 'include "../../src/driver/project.elisa"' in negative_text:
+if 'include "../../src/driver/project/project.elisa"' in positive_text or 'include "../../src/driver/project/project.elisa"' in negative_text:
     raise SystemExit("proofs must isolate the comparator model from unrelated project-system effects")
 if 'include "./backend_error_family_byte_order.elisa"' not in positive_text:
     raise SystemExit("universal project byte-order proofs lost their primitive byte-order laws")
@@ -101,7 +101,7 @@ byte_order_shapes = {
 for byte_law, expected_law in byte_order_shapes.items():
     if compact(function_section(byte_order_text, byte_law)) != compact(expected_law):
         raise SystemExit(f"the imported primitive byte-order proof changed: {byte_law}")
-if 'include "./project.elisa"' not in DRIVER.read_text():
+if 'include "./project/project.elisa"' not in DRIVER.read_text():
     raise SystemExit("compiler driver no longer imports the production project system")
 if 'break if not bytes_less(right, left)' not in ABI_SCAN.read_text():
     raise SystemExit("ABI scan no longer uses the proved byte comparator")

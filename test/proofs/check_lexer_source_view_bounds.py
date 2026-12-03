@@ -17,12 +17,12 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 SOURCE = ROOT / "src/lexer/source_view.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 LEXER_TOKENS = ROOT / "src/lexer/lexer_tokens.elisa"
-PARSER_CORE = ROOT / "src/parser/parser_core.elisa"
-PARSER_ENTRY = ROOT / "src/parser/parser_types_entry.elisa"
+PARSER_CORE = ROOT / "src/parser/core/parser_core.elisa"
+PARSER_ENTRY = ROOT / "src/parser/core/parser_types_entry.elisa"
 PARSER_API = ROOT / "src/parser/parser.elisa"
-PARSER_FSTRING = ROOT / "src/parser/parser_expr_fstring.elisa"
+PARSER_FSTRING = ROOT / "src/parser/expressions/parser_expr_fstring.elisa"
 COMPILER_DRIVER = ROOT / "src/driver/elisac.elisa"
-INCREMENTAL_FACTS = ROOT / "src/semantic/incremental_function_facts.elisa"
+INCREMENTAL_FACTS = ROOT / "src/semantic/incremental/incremental_function_facts.elisa"
 POSITIVE = HERE / "lexer_source_view_bounds.elisa"
 NEGATIVE = HERE / "lexer_source_view_bounds_rejected.elisa"
 
@@ -247,7 +247,7 @@ for source_path in (ROOT / "src").rglob("*.elisa"):
             raise SystemExit(f"all {marker[:-1]} calls must supply an explicit source length ({source_path})")
 
 raw_slices = []
-for path in (ROOT / "src/lexer").glob("*.elisa"):
+for path in (ROOT / "src/lexer").rglob("*.elisa"):
     for line_number, line in enumerate(path.read_text().splitlines(), start=1):
         code = line.split("#", 1)[0]
         if re.search(r"\bsource\s*\[[^\]\n]*:[^\]\n]*\]", code):

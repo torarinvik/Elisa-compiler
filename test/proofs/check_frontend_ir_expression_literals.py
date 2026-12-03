@@ -17,10 +17,10 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "frontend_ir_expression_literals.elisa"
 NEGATIVE = HERE / "frontend_ir_expression_literals_rejected.elisa"
-ENCODING = ROOT / "src/driver/frontend_ir_expression_literal_encoding.elisa"
-WRITER = ROOT / "src/driver/frontend_ir_write.elisa"
-EXPR_WRITER = ROOT / "src/driver/frontend_ir_expr.elisa"
-TYPE_TABLE = ROOT / "src/driver/frontend_ir_type_table_statements.elisa"
+ENCODING = ROOT / "src/driver/frontend_ir/schema/frontend_ir_expression_literal_encoding.elisa"
+WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_write.elisa"
+EXPR_WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_expr.elisa"
+TYPE_TABLE = ROOT / "src/driver/frontend_ir/schema/frontend_ir_type_table_statements.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -137,7 +137,7 @@ for variant, (_, _, wire_type, _, _) in KINDS.items():
     if proof_declaration is None or proof_declaration.group(1) != wire_type:
         raise SystemExit(f"independent proof wire type constant {proof_wire_name} changed")
 
-if writer_text.count('include "./frontend_ir_expression_literal_encoding.elisa"') != 1:
+if writer_text.count('include "./schema/frontend_ir_expression_literal_encoding.elisa"') != 1:
     raise SystemExit("frontend IR writer must include the literal encoding module exactly once")
 if expr_text.count('include "./frontend_ir_expr.elisa"') != 0:
     # The expression writer is included by frontend_ir_write; the check is intentionally
@@ -195,7 +195,7 @@ def declarations(text: str) -> set[str]:
 if declarations(positive_text) != expected_positive or declarations(negative_text) != expected_negative:
     raise SystemExit("frontend IR literal proof theorem inventory changed")
 for proof_text_current in (positive_text, negative_text):
-    if 'include "../../src/driver/frontend_ir_expression_literal_encoding.elisa"' not in proof_text_current:
+    if 'include "../../src/driver/frontend_ir/schema/frontend_ir_expression_literal_encoding.elisa"' not in proof_text_current:
         raise SystemExit("positive and rejected proofs must include the production literal encoding module")
 if (
     "FrontendIrExpressionLiteralEncoding::node_type_id(kind)" not in positive_text

@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-POLICY = ROOT / "src/semantic/self_assignment_policy.elisa"
-CHECK = ROOT / "src/semantic/check_self_assignment.elisa"
+POLICY = ROOT / "src/semantic/lints/statements/self_assignment_policy.elisa"
+CHECK = ROOT / "src/semantic/lints/statements/check_self_assignment.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 TOKEN_PROJECTION = HERE / "parser_token_kind_projection.elisa"
@@ -61,7 +61,7 @@ validate_policy(policy_text)
 check_text = CHECK.read_text()
 if 'include "./self_assignment_policy.elisa"' not in check_text:
     raise SystemExit("semantic checker no longer imports the proved self-assignment policy")
-if 'include "./check_self_assignment.elisa"' not in SEMANTIC.read_text():
+if 'include "./lints/statements/check_self_assignment.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("self-assignment checker is no longer in the semantic pipeline")
 
 statement_checker = compact(function_section(check_text, "check_self_assignment_statements"))
@@ -93,7 +93,7 @@ if enum_variants(token_text) != enum_variants(projection_text):
     raise SystemExit("proof TokenKind projection differs from the production enum order")
 if 'include "./parser_token_kind_projection.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer imports the complete TokenKind projection")
-if 'include "../../src/semantic/self_assignment_policy.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/semantic/lints/statements/self_assignment_policy.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer imports the production policy")
 if 'include "./self_assignment_policy.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative claims no longer challenge the source-linked proof")

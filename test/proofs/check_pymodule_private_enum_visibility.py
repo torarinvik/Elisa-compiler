@@ -6,14 +6,14 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULTS = ROOT / "src/driver/pymodule/defaults.elisa"
-ALIAS_TARGETS = ROOT / "src/driver/pymodule/defaults/alias_targets.elisa"
-PARSER = ROOT / "src/parser/parser_decl_module.elisa"
-PARSER_TYPES = ROOT / "src/parser/parser_types.elisa"
-PARSER_AGGREGATE = ROOT / "src/parser/parser_types_aggregate.elisa"
-PARSER_DISPATCH = ROOT / "src/parser/parser_decl_dispatch.elisa"
-PARSER_EXTERN = ROOT / "src/parser/parser_extern_enum.elisa"
-ERROR_VISIBILITY = ROOT / "src/semantic/check_errorset_shadow.elisa"
+DEFAULTS = ROOT / "src/driver/pymodule/default_arguments/defaults.elisa"
+ALIAS_TARGETS = ROOT / "src/driver/pymodule/default_arguments/defaults/alias_targets.elisa"
+PARSER = ROOT / "src/parser/declarations/parser_decl_module.elisa"
+PARSER_TYPES = ROOT / "src/parser/declarations/functions_and_types/parser_types.elisa"
+PARSER_AGGREGATE = ROOT / "src/parser/declarations/functions_and_types/parser_types_aggregate.elisa"
+PARSER_DISPATCH = ROOT / "src/parser/declarations/parser_decl_dispatch.elisa"
+PARSER_EXTERN = ROOT / "src/parser/declarations/externs_and_exports/parser_extern_enum.elisa"
+ERROR_VISIBILITY = ROOT / "src/semantic/error_handling/error_sets_and_catch/check_errorset_shadow.elisa"
 FIXTURE = ROOT / "test/repro/pymodule_private_import_enum_root_fallback.elisa"
 SMOKE = ROOT / "test/parity/pymodule_private_import_enum_root_fallback_smoke.sh"
 ERROR_FIXTURE = ROOT / "test/repro/pymodule_private_error_enum_root_fallback.elisa"

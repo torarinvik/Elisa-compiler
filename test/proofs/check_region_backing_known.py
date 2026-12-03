@@ -16,8 +16,8 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 COMPILER_PIN = PROVER / "ELISA_COMPILER_REV"
-SOURCE = ROOT / "src/semantic/region_backing_known.elisa"
-CONSUMER = ROOT / "src/semantic/check_region_backing.elisa"
+SOURCE = ROOT / "src/semantic/regions/explicit_regions/region_backing_known.elisa"
+CONSUMER = ROOT / "src/semantic/regions/explicit_regions/check_region_backing.elisa"
 INTEGRATION = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "region_backing_known.elisa"
 NEGATIVE = HERE / "region_backing_known_rejected.elisa"
@@ -61,9 +61,9 @@ if production != compact(expected_body):
     raise SystemExit("production strategy classifier or its exact-set contract changed")
 if "module RegionBackingKnown:" not in source or "public:" not in source:
     raise SystemExit("region-backing classifier must remain a directly proofable public module")
-if 'include "./region_backing_known.elisa"' not in integration or 'include "./check_region_backing.elisa"' not in integration:
+if 'include "../regions/explicit_regions/region_backing_known.elisa"' not in integration or 'include "../regions/explicit_regions/check_region_backing.elisa"' not in integration:
     raise SystemExit("semantic integration lost the classifier or its consuming checker")
-if integration.index('include "./region_backing_known.elisa"') > integration.index('include "./check_region_backing.elisa"'):
+if integration.index('include "../regions/explicit_regions/region_backing_known.elisa"') > integration.index('include "../regions/explicit_regions/check_region_backing.elisa"'):
     raise SystemExit("region strategy classifier must be integrated before its consumer")
 if compact('not RegionBackingKnown::is_known(annotation.owner)') not in compact(consumer):
     raise SystemExit("region checker no longer rejects strategies through the proved classifier")
@@ -88,8 +88,8 @@ if declarations(positive_text) != positive_names:
     raise SystemExit("positive classifier theorem inventory changed")
 if declarations(negative_text) != negative_names:
     raise SystemExit("false classifier claim inventory changed")
-if 'include "../../src/semantic/region_backing_known.elisa"' not in positive_text or \
-        'include "../../src/semantic/region_backing_known.elisa"' not in negative_text:
+if 'include "../../src/semantic/regions/explicit_regions/region_backing_known.elisa"' not in positive_text or \
+        'include "../../src/semantic/regions/explicit_regions/region_backing_known.elisa"' not in negative_text:
     raise SystemExit("both proof files must include the exact production classifier")
 
 try:

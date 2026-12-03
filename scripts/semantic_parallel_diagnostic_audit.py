@@ -77,7 +77,7 @@ def function_section(source: str, name: str) -> str:
 
 def main() -> None:
     root = Path(__file__).resolve().parents[1]
-    types = (root / "src/semantic/semantic_types.elisa").read_text()
+    types = (root / "src/semantic/symbol_table/semantic_types.elisa").read_text()
     runner = (root / "src/semantic/semantic_parallel.elisa").read_text()
     body = types.split("        struct Diagnostic:\n", 1)[1].split("        # Fresh, empty table.", 1)[0]
     fields = dict(re.findall(r"^            (\w+): (?:mutable )?([^=\n]+)", body, re.M))

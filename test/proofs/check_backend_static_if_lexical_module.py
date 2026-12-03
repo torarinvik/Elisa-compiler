@@ -3,7 +3,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = (ROOT / "src/backend/codegen_static_if.elisa").read_text()
+SOURCE = (ROOT / "src/backend/compile_time_evaluation/codegen_static_if.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/static_if_condition_lexical_module.elisa").read_text()
 BACKEND_FIXTURE = (ROOT / "test/repro/static_if_backend_lexical_module.elisa").read_text()
 SMOKE = (ROOT / "test/parity/static_if_condition_lexical_module_smoke.sh").read_text()

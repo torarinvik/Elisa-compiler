@@ -17,8 +17,8 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "project_path_absolute.elisa"
 NEGATIVE = HERE / "project_path_absolute_rejected.elisa"
-PROJECT = ROOT / "src/driver/project.elisa"
-PATHS = ROOT / "src/driver/project_paths.elisa"
+PROJECT = ROOT / "src/driver/project/project.elisa"
+PATHS = ROOT / "src/driver/project/project_paths.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 
 if not __debug__:
@@ -45,13 +45,13 @@ if f"return {expected}" not in normalized:
     raise SystemExit("production absolute-path implementation no longer matches its contract")
 if 'include "./project_paths.elisa"' not in project_text:
     raise SystemExit("project system no longer imports the proved path predicate")
-if 'include "./project.elisa"' not in driver_text:
+if 'include "./project/project.elisa"' not in driver_text:
     raise SystemExit("compiler driver no longer imports the project system")
 if "return path_clean(path) if path_is_absolute(path)" not in normalized:
     raise SystemExit("absolute-path resolution no longer uses the proved predicate")
-if 'include "../../src/driver/project.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/driver/project/project.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer imports production project code")
-if 'include "../../src/driver/project.elisa"' not in NEGATIVE.read_text():
+if 'include "../../src/driver/project/project.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative proof no longer imports production project code")
 
 

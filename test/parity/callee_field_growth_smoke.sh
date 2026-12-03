@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Per-callee field-growth summaries (src/semantic/param_growth_summary.elisa): a call that
+# Per-callee field-growth summaries (src/semantic/regions/function_summaries/param_growth_summary.elisa): a call that
 # passes a whole struct through `mutable T&` invalidates only views of the fields the callee
 # (transitively) grows, pushes, clears or replaces. .pos: a view of `p.source` survives a
 # callee that grows only `p.names` (directly or through a recursive helper). .neg: the

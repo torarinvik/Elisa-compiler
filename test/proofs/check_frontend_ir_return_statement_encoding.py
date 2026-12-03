@@ -17,11 +17,11 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "frontend_ir_return_statement_encoding.elisa"
 NEGATIVE = HERE / "frontend_ir_return_statement_encoding_rejected.elisa"
-ENCODING = ROOT / "src/driver/frontend_ir_return_statement_encoding.elisa"
-WRITER = ROOT / "src/driver/frontend_ir_write.elisa"
-STMT_WRITER = ROOT / "src/driver/frontend_ir_stmt.elisa"
-TYPE_TABLE = ROOT / "src/driver/frontend_ir_type_table_statements.elisa"
-AST_NODES = ROOT / "src/parser/ast_nodes.elisa"
+ENCODING = ROOT / "src/driver/frontend_ir/schema/frontend_ir_return_statement_encoding.elisa"
+WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_write.elisa"
+STMT_WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_stmt.elisa"
+TYPE_TABLE = ROOT / "src/driver/frontend_ir/schema/frontend_ir_type_table_statements.elisa"
+AST_NODES = ROOT / "src/parser/ast/ast_nodes.elisa"
 STAGE0_ROOT = Path(os.environ.get(
     "ELISA_STAGE0_COMPILER_ROOT",
     ROOT.parent / "elisa-transpiler-worktrees/stage0-latest/compiler",
@@ -123,7 +123,7 @@ if "T228ReturnStmtFReturnStmt1PositionFReturnStmt2Value" not in compact(STAGE0_S
 if "return&ast.ReturnStmt{Position:pos}" not in compact(re.sub(r"//[^\n]*", "", STAGE0_PARSER_TEXT)):
     raise SystemExit("Stage0 bare-return parser no longer constructs a nil Value")
 
-if WRITER_TEXT.count('include "./frontend_ir_return_statement_encoding.elisa"') != 1:
+if WRITER_TEXT.count('include "./schema/frontend_ir_return_statement_encoding.elisa"') != 1:
     raise SystemExit("frontend IR writer must include the ReturnStmt encoding module exactly once")
 if 'include "./frontend_ir_stmt.elisa"' not in WRITER_TEXT:
     raise SystemExit("frontend IR writer no longer imports statement writing")

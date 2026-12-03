@@ -9,10 +9,10 @@ def source(path: str) -> str:
     return (ROOT / path).read_text()
 
 
-structs = source("src/backend/codegen_struct_table.elisa") + source("src/backend/codegen_enum_tables.elisa")
-producer = source("src/backend/codegen_module.elisa") + source("src/backend/codegen_module_emit.elisa")
-lookup = source("src/backend/codegen_env.elisa")
-branching = source("src/backend/codegen_stmt_branching.elisa")
+structs = source("src/backend/types/registry/codegen_struct_table.elisa") + source("src/backend/types/registry/codegen_enum_tables.elisa")
+producer = source("src/backend/module_emission/codegen_module.elisa") + source("src/backend/module_emission/codegen_module_emit.elisa")
+lookup = source("src/backend/module_emission/codegen_env.elisa")
+branching = source("src/backend/statements/control_flow/codegen_stmt_branching.elisa")
 fixture = source("test/repro/try_variant_alias_owner_line_zero.elisa")
 
 if "is_variant_alias_offsets: mutable darray[u32] = []" not in structs:

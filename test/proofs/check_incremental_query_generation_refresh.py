@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-QUERY_SOURCE = ROOT / "src/semantic/incremental_function_facts"
+QUERY_SOURCE = ROOT / "src/semantic/incremental/incremental_function_facts"
 
 
 def compact(text: str) -> str:

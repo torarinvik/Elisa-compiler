@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-SOURCE = ROOT / "src/semantic/assoc_index_impl_scope.elisa"
-CONSUMER = ROOT / "src/semantic/check_assoc_index_bounds.elisa"
+SOURCE = ROOT / "src/semantic/declarations/generics_and_interfaces/assoc_index_impl_scope.elisa"
+CONSUMER = ROOT / "src/semantic/declarations/generics_and_interfaces/check_assoc_index_bounds.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 POSITIVE = HERE / "assoc_index_impl_scope.elisa"
 NEGATIVE = HERE / "assoc_index_impl_scope_rejected.elisa"
@@ -94,9 +94,9 @@ if consumer_text.count(production_call) != 1:
     raise SystemExit("impl method collection must use the source-proved scope marker scan")
 if production_call not in function_section(consumer_text, "aib_collect_impl_methods"):
     raise SystemExit("impl method collection must classify scoped declarations with the proved scan")
-if semantic_text.count('include "./check_assoc_index_bounds.elisa"') != 1:
+if semantic_text.count('include "./declarations/generics_and_interfaces/check_assoc_index_bounds.elisa"') != 1:
     raise SystemExit("semantic root must include the associated-index checker exactly once")
-if 'include "../../src/semantic/assoc_index_impl_scope.elisa"' not in positive_text or \
+if 'include "../../src/semantic/declarations/generics_and_interfaces/assoc_index_impl_scope.elisa"' not in positive_text or \
         'include "./assoc_index_impl_scope.elisa"' not in negative_text:
     raise SystemExit("proof candidates must import the production impl-scope scan")
 if declarations(positive_text) != POSITIVE_NAMES or declarations(negative_text) != NEGATIVE_NAMES:

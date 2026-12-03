@@ -20,12 +20,12 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-PARAM_SOURCE = ROOT / "src/backend/codegen_packed_meta.elisa"
-RETURN_SOURCE = ROOT / "src/backend/codegen_env.elisa"
-INFERENCE_SOURCE = ROOT / "src/backend/codegen_generic_inference.elisa"
+PARAM_SOURCE = ROOT / "src/backend/enums/packed/codegen_packed_meta.elisa"
+RETURN_SOURCE = ROOT / "src/backend/module_emission/codegen_env.elisa"
+INFERENCE_SOURCE = ROOT / "src/backend/generics/codegen_generic_inference.elisa"
 REGISTRY_SOURCE = ROOT / "src/backend/codegen_template_registry.elisa"
-VALUE_INFERENCE_SOURCE = ROOT / "src/backend/codegen_generic_array_inference.elisa"
-GENERIC_CALL_SOURCE = ROOT / "src/backend/codegen_generic_call.elisa"
+VALUE_INFERENCE_SOURCE = ROOT / "src/backend/generics/codegen_generic_array_inference.elisa"
+GENERIC_CALL_SOURCE = ROOT / "src/backend/generics/codegen_generic_call.elisa"
 POSITIVE = HERE / "backend_generic_slot_table_bounds.elisa"
 NEGATIVE = HERE / "backend_generic_slot_table_bounds_rejected.elisa"
 POSITIVE_NAMES = {

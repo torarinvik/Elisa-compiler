@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-SOURCE = ROOT / "src/parser/parser_expr_postfix.elisa"
+SOURCE = ROOT / "src/parser/expressions/parser_expr_postfix.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 POSITIVE = HERE / "parser_subscript_else_classification.elisa"
 NEGATIVE = HERE / "parser_subscript_else_classification_rejected.elisa"

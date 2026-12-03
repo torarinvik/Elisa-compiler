@@ -25,8 +25,8 @@ if compiler_head != product_manifest["compiler"]["source_revision"]:
 here = Path(__file__).resolve().parent
 manifest = binary.with_name(binary.name + ".manifest.json")
 manifest_checksum = manifest.with_name(manifest.name + ".sha256")
-types_source = root / "src/semantic/incremental_semantic_options_types.elisa"
-module_source = root / "src/semantic/incremental_semantic_options.elisa"
+types_source = root / "src/semantic/incremental/incremental_semantic_options_types.elisa"
+module_source = root / "src/semantic/incremental/incremental_semantic_options.elisa"
 source_view_source = root / "src/lexer/source_view.elisa"
 token_model_source = root / "src/lexer/tokens.elisa"
 probe_source = root / "src/driver/elisac_source_probes.elisa"
@@ -125,7 +125,7 @@ def call_arguments(source, callee):
 assert 'include "./incremental_semantic_options_types.elisa"' in module_text
 assert 'include "../../src/lexer/tokens.elisa"' in positive_text
 assert 'include "../../src/lexer/source_view.elisa"' in positive_text
-assert 'include "../../src/semantic/incremental_semantic_options.elisa"' in positive_text
+assert 'include "../../src/semantic/incremental/incremental_semantic_options.elisa"' in positive_text
 assert 'include "incremental_semantic_options.elisa"' in negative_text
 assert "def incremental_semantic_options_from_values(" in types_text
 assert "def incremental_semantic_options_flag(" in types_text

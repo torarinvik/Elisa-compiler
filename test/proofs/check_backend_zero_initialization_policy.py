@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
-SOURCE = ROOT / "src/backend/codegen_abi_facts.elisa"
+SOURCE = ROOT / "src/backend/declarations/codegen_abi_facts.elisa"
 POSITIVE = HERE / "backend_zero_initialization_policy.elisa"
 EXPECTED = {
     "large_bytewise_value_uses_memset": "643e5609ddeb764b57fb14e009ab1e81c0981832670cce8a5a2b78a44dbb4fce",

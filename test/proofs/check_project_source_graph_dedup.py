@@ -17,8 +17,8 @@ MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 HERE = Path(__file__).resolve().parent
 POSITIVE = HERE / "project_source_graph_dedup.elisa"
 NEGATIVE = HERE / "project_source_graph_dedup_rejected.elisa"
-SOURCE = ROOT / "src/driver/project_sources.elisa"
-PROJECT = ROOT / "src/driver/project.elisa"
+SOURCE = ROOT / "src/driver/project/project_sources.elisa"
+PROJECT = ROOT / "src/driver/project/project.elisa"
 POSITIVE_NAMES = {
     "first_matching_source_row",
     "target_registration_after_lookup",

@@ -4,8 +4,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PARSER = (ROOT / "src/parser/parser_export_surface.elisa").read_text()
-CHECKER = (ROOT / "src/semantic/check_extern_resource.elisa").read_text()
+PARSER = (ROOT / "src/parser/declarations/externs_and_exports/parser_export_surface.elisa").read_text()
+CHECKER = (ROOT / "src/semantic/declarations/externs_and_exports/check_extern_resource.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/extern_resource_owner_line_zero.elisa").read_text()
 SMOKE = (ROOT / "test/parity/extern_resource_smoke.sh").read_text()
 

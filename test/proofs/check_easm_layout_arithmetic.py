@@ -15,10 +15,10 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_layout_arithmetic.elisa"
 NEGATIVE = HERE / "easm_layout_arithmetic_rejected.elisa"
-HELPER = ROOT / "src/backend/easm_layout_arithmetic.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
+HELPER = ROOT / "src/backend/easm/verification/easm_layout_arithmetic.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
 INTEGRATION_FIXTURE = ROOT / "test/breadth/easm_layout_extent_overflow_smoke.elisa"
 DECIMAL_FIXTURE = ROOT / "test/breadth/easm_checked_decimal_parse_smoke.elisa"
 STDIN_DRIVER = ROOT / "test/breadth/easm_verify_stdin.elisa"
@@ -26,18 +26,18 @@ INTEGRATION_SMOKE = ROOT / "test/parity/easm_layout_extent_overflow_smoke.sh"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
-if 'include "easm_layout_arithmetic.elisa"' not in ENV.read_text():
+if 'include "../easm/verification/easm_layout_arithmetic.elisa"' not in ENV.read_text():
     raise SystemExit("backend environment no longer imports the proved EASM layout arithmetic")
-if ENV.read_text().index('include "easm_memstate_domain.elisa"') > ENV.read_text().index('include "easm_layout_arithmetic.elisa"'):
+if ENV.read_text().index('include "../easm/verification/easm_memstate_domain.elisa"') > ENV.read_text().index('include "../easm/verification/easm_layout_arithmetic.elisa"'):
     raise SystemExit("EASM layout arithmetic is imported before the shared greatest-bound domain")
-if ENV.read_text().index('include "easm_layout_arithmetic.elisa"') > ENV.read_text().index('include "easm_model.elisa"'):
+if ENV.read_text().index('include "../easm/verification/easm_layout_arithmetic.elisa"') > ENV.read_text().index('include "../easm/easm_model.elisa"'):
     raise SystemExit("EASM layout arithmetic is imported after the model that uses it")
-if 'include "../../src/backend/easm_layout_arithmetic.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/easm/verification/easm_layout_arithmetic.elisa"' not in POSITIVE.read_text():
     raise SystemExit("proof no longer imports the production layout arithmetic")
 for proof_source in (POSITIVE, NEGATIVE):
     proof_text = proof_source.read_text()
-    domain_import = 'include "../../src/backend/easm_memstate_domain.elisa"'
-    layout_import = 'include "../../src/backend/easm_layout_arithmetic.elisa"'
+    domain_import = 'include "../../src/backend/easm/verification/easm_memstate_domain.elisa"'
+    layout_import = 'include "../../src/backend/easm/verification/easm_layout_arithmetic.elisa"'
     if domain_import not in proof_text or layout_import not in proof_text or \
             proof_text.index(domain_import) > proof_text.index(layout_import):
         raise SystemExit(f"{proof_source.name} must import the shared max domain before layout arithmetic")

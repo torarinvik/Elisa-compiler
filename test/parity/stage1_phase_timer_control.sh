@@ -10,7 +10,7 @@ python3 - "$ROOT" "$WORK" <<'PYTHON'
 from pathlib import Path
 import sys
 repo, work = map(Path, sys.argv[1:])
-source = (repo / 'src/semantic/stage1_timings.elisa').read_text()
+source = (repo / 'src/semantic/infrastructure/stage1_timings.elisa').read_text()
 source = source.replace('@link_name("clock_gettime")', '@link_name("elisa_test_clock_gettime")')
 tail = """
 def main() -> i64:

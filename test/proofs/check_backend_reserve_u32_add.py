@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get('ELISA_PROOF_ROOT', ROOT.parent / 'elisa-proof')).resolve(strict=not args.source_only)
 BIN = Path(os.environ.get('ELISA_PROOF_BIN', PROVER / 'build/elisa-proof')).resolve(strict=not args.source_only)
-SOURCE = ROOT / 'src/backend/codegen_container_ops.elisa'
+SOURCE = ROOT / 'src/backend/containers/codegen_container_ops.elisa'
 POSITIVE = HERE / 'backend_reserve_u32_add.elisa'
 NEGATIVE = HERE / 'backend_reserve_u32_add_rejected.elisa'
 POSITIVE_HASHES = {

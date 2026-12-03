@@ -5,7 +5,7 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_field_access_type_param.elisa"
+SOURCE = ROOT / "src/semantic/declarations/generics_and_interfaces/check_field_access_type_param.elisa"
 FIXTURE = ROOT / "test/repro/field_access_generic_owner.elisa"
 SMOKE = ROOT / "test/parity/field_access_generic_owner_smoke.sh"
 GATE = ROOT / "test/parity/diagnostics_smoke.sh"

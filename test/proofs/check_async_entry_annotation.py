@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
-SOURCE = ROOT / "src/semantic/check_async_entry_annotations.elisa"
+SOURCE = ROOT / "src/semantic/effects/execution_contexts/check_async_entry_annotations.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 DISPATCH = ROOT / "src/semantic/semantic_parallel_passes.elisa"
 PIPELINE = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
@@ -144,7 +144,7 @@ for mutation in mutations:
     if mutation == source_text or function_matches(mutation):
         raise SystemExit("async-entry source checker accepted a condition, payload, or traversal mutation")
 
-if 'include "./check_async_entry_annotations.elisa"' not in SEMANTIC.read_text():
+if 'include "./effects/execution_contexts/check_async_entry_annotations.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("semantic root no longer includes async-entry annotation checking")
 dispatch_text = DISPATCH.read_text()
 if not direct_child(dispatch_text, f"if pass_id == {PASS_ID}:",

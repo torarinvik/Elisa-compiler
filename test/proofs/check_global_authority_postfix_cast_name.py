@@ -24,8 +24,8 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 POSITIVE = HERE / "global_authority_postfix_cast_name.elisa"
 NEGATIVE = HERE / "global_authority_postfix_cast_name_rejected.elisa"
-HELPER = ROOT / "src/semantic/global_authority_postfix_cast_name.elisa"
-CONSUMER = ROOT / "src/semantic/check_global_authority_types.elisa"
+HELPER = ROOT / "src/semantic/effects/global_authority/global_authority_postfix_cast_name.elisa"
+CONSUMER = ROOT / "src/semantic/effects/global_authority/check_global_authority_types.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 

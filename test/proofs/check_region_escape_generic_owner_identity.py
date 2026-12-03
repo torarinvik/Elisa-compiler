@@ -4,8 +4,8 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-IMPLEMENTATION = ROOT / "src/semantic/region_escape_stores.elisa"
-PROJECTED_REGIONS = ROOT / "src/semantic/check_region_escape/projected_regions.elisa"
+IMPLEMENTATION = ROOT / "src/semantic/regions/escape/region_escape_stores.elisa"
+PROJECTED_REGIONS = ROOT / "src/semantic/regions/escape/check_region_escape/projected_regions.elisa"
 FIXTURE = ROOT / "test/repro/region_escape_generic_owner_line_collision.elisa"
 SMOKE = ROOT / "test/parity/region_escape_generic_owner_line_collision_smoke.sh"
 

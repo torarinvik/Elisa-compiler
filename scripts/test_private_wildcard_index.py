@@ -3,7 +3,7 @@
 import os, re, subprocess, tempfile
 from pathlib import Path
 root = Path(__file__).resolve().parents[1]
-text = (root / 'src/semantic/check_private_member_access.elisa').read_text()
+text = (root / 'src/semantic/resolution/modules_and_visibility/check_private_member_access.elisa').read_text()
 def helper(name):
     start = text.index('        def ' + name + '(')
     match = re.search(r'\n        (?:def |#|public:|private:)', text[start + 1:])
@@ -11,7 +11,7 @@ def helper(name):
 names = ['pma_build_wildcard_import_index', 'pma_visible_wildcard_import',
          'pma_import_scope_visible', 'pma_within_module', 'pma_import_row_branch_uncertain']
 source = 'include "' + str(root / 'elisacore_std/collections.elisa') + '"\n'
-source += 'include "' + str(root / 'src/semantic/private_module_boundary.elisa') + '"\n'
+source += 'include "' + str(root / 'src/semantic/resolution/modules_and_visibility/private_module_boundary.elisa') + '"\n'
 source += '''module Ast:
     public:
         struct EnumAnnotation:

@@ -17,11 +17,11 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "wasm_typescript_type.elisa"
 NEGATIVE = HERE / "wasm_typescript_type_rejected.elisa"
-TYPES = ROOT / "src/driver/wasm_typescript_type.elisa"
-SCALAR = ROOT / "src/driver/wasm_scalar_wasm_type.elisa"
-BINDINGS = ROOT / "src/driver/emit_wasm_bindings.elisa"
-EXPORTS = ROOT / "src/driver/emit_wasm_exports.elisa"
-EMITTER = ROOT / "src/driver/emit_wasm.elisa"
+TYPES = ROOT / "src/driver/wasm/wasm_typescript_type.elisa"
+SCALAR = ROOT / "src/driver/wasm/wasm_scalar_wasm_type.elisa"
+BINDINGS = ROOT / "src/driver/wasm/emit_wasm_bindings.elisa"
+EXPORTS = ROOT / "src/driver/wasm/emit_wasm_exports.elisa"
+EMITTER = ROOT / "src/driver/wasm/emit_wasm.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 
 if not __debug__:
@@ -98,12 +98,12 @@ if "wasm_ts_type(type_view,true)" not in exports_text or "wasm_ts_type(return_vi
     raise SystemExit("WASM declaration generation no longer uses the proved parameter and return mappings")
 if 'include"./emit_wasm_bindings.elisa"' not in emitter_text or 'include"./emit_wasm_exports.elisa"' not in emitter_text:
     raise SystemExit("WASM emitter no longer connects the proved mapping to export generation")
-if 'include"./emit_wasm.elisa"' not in driver_text:
+if 'include"./wasm/emit_wasm.elisa"' not in driver_text:
     raise SystemExit("compiler driver no longer imports the proved WASM declaration path")
 for proof in (POSITIVE, NEGATIVE):
-    if 'include"../../src/driver/wasm_typescript_type.elisa"' not in compact_source(proof.read_text()):
+    if 'include"../../src/driver/wasm/wasm_typescript_type.elisa"' not in compact_source(proof.read_text()):
         raise SystemExit(f"{proof.name} no longer imports production TypeScript mapping code")
-    if 'include"../../src/driver/wasm_scalar_wasm_type.elisa"' not in compact_source(proof.read_text()):
+    if 'include"../../src/driver/wasm/wasm_scalar_wasm_type.elisa"' not in compact_source(proof.read_text()):
         raise SystemExit(f"{proof.name} no longer imports production WASM ABI scalar mapping code")
 
 try:

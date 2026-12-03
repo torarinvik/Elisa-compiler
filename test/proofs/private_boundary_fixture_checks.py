@@ -428,6 +428,6 @@ def check_private_visibility_fixtures(
             'is private to module')):
         raise SystemExit("root/local overload fixture must bind generic and concrete visible winners against private imported candidates")
 
-    if 'include "../../src/semantic/private_module_boundary.elisa"' not in positive_text or \
+    if 'include "../../src/semantic/resolution/modules_and_visibility/private_module_boundary.elisa"' not in positive_text or \
             'include "./private_module_boundary.elisa"' not in negative_text:
         raise SystemExit("boundary proof fixtures must include the production helper")

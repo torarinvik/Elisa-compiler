@@ -21,9 +21,9 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_address_width_policy.elisa"
 NEGATIVE = HERE / "easm_address_width_policy_rejected.elisa"
-POLICY = ROOT / "src/backend/easm_address_width_policy.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-FUNCTION = ROOT / "src/backend/easm_verify_function.elisa"
+POLICY = ROOT / "src/backend/easm/verification/easm_address_width_policy.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+FUNCTION = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -67,8 +67,8 @@ for declaration in (
         raise SystemExit(f"address-register width constant changed: {declaration}")
 
 env_text = ENV.read_text()
-policy_include = 'include "easm_address_width_policy.elisa"'
-function_include = 'include "easm_verify_function.elisa"'
+policy_include = 'include "../easm/verification/easm_address_width_policy.elisa"'
+function_include = 'include "../easm/verification/easm_verify_function.elisa"'
 if policy_include not in env_text or function_include not in env_text or \
         env_text.index(policy_include) > env_text.index(function_include):
     raise SystemExit("backend must load the proved address-width policy before EASM verification")
@@ -122,7 +122,7 @@ def proof_body(source: str, name: str) -> str:
     return compact(section[colon + 2:])
 
 
-if '../../src/backend/easm_address_width_policy.elisa' not in positive_text:
+if '../../src/backend/easm/verification/easm_address_width_policy.elisa' not in positive_text:
     raise SystemExit("positive proof no longer imports the production address-width policy")
 if './easm_address_width_policy.elisa' not in negative_text:
     raise SystemExit("negative controls no longer include the positive proof and policy")

@@ -16,10 +16,10 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_memory_effect_policy.elisa"
 NEGATIVE = HERE / "easm_memory_effect_policy_rejected.elisa"
-HELPER = ROOT / "src/backend/easm_memory_effect_policy.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
+HELPER = ROOT / "src/backend/easm/verification/easm_memory_effect_policy.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -174,10 +174,10 @@ if writes_contract != expected_writes_contract:
     raise SystemExit("memory-write policy no longer implements its exact operand-shape gate")
 
 environment = ENV.read_text()
-include = 'include "easm_memory_effect_policy.elisa"'
-if include not in environment or environment.index(include) > environment.index('include "easm_model.elisa"'):
+include = 'include "../easm/verification/easm_memory_effect_policy.elisa"'
+if include not in environment or environment.index(include) > environment.index('include "../easm/easm_model.elisa"'):
     raise SystemExit("backend environment must import the policy before EASM verifier consumers")
-if 'include "../../src/backend/easm_memory_effect_policy.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/easm/verification/easm_memory_effect_policy.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer imports the production policy")
 
 memory = MEMORY.read_text()

@@ -2,14 +2,14 @@
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-OVERLOADS = (ROOT / "src/backend/codegen_overloads.elisa").read_text()
+OVERLOADS = (ROOT / "src/backend/name_resolution/codegen_overloads.elisa").read_text()
 RETURN_TYPE = (ROOT / "src/backend/codegen_expression_type_place.elisa").read_text()
-CALL = (ROOT / "src/backend/codegen_call.elisa").read_text()
-CALL_DIRECT = (ROOT / "src/backend/codegen_call_direct.elisa").read_text() + (ROOT / "src/backend/codegen_call_indexed_result.elisa").read_text() + (ROOT / "src/backend/codegen_call_indexed_helpers.elisa").read_text()
-TRY = (ROOT / "src/backend/codegen_try_lowering.elisa").read_text() + (ROOT / "src/backend/codegen_try_fallback.elisa").read_text()
-EXPR_CALL = (ROOT / "src/backend/codegen_expr_direct_call.elisa").read_text()
-VARS = (ROOT / "src/backend/codegen_stmt_vardecl_emit.elisa").read_text()
-ASSIGN = (ROOT / "src/backend/codegen_stmt_assign_place.elisa").read_text()
+CALL = (ROOT / "src/backend/calls/codegen_call.elisa").read_text()
+CALL_DIRECT = (ROOT / "src/backend/calls/codegen_call_direct.elisa").read_text() + (ROOT / "src/backend/calls/codegen_call_indexed_result.elisa").read_text() + (ROOT / "src/backend/calls/codegen_call_indexed_helpers.elisa").read_text()
+TRY = (ROOT / "src/backend/error_handling/codegen_try_lowering.elisa").read_text() + (ROOT / "src/backend/error_handling/codegen_try_fallback.elisa").read_text()
+EXPR_CALL = (ROOT / "src/backend/calls/codegen_expr_direct_call.elisa").read_text()
+VARS = (ROOT / "src/backend/statements/assignments_and_locals/codegen_stmt_vardecl_emit.elisa").read_text()
+ASSIGN = (ROOT / "src/backend/statements/assignments_and_locals/codegen_stmt_assign_place.elisa").read_text()
 FIXTURE = (ROOT / "test/fixtures/effects/helper_error_union_overload_capture.elisa").read_text()
 UNSUPPORTED_INIT = (ROOT / "test/fixtures/backend/extern_unsupported_ensure_initializer.elisa").read_text()
 UNSUPPORTED_ASSIGN = (ROOT / "test/fixtures/backend/extern_unsupported_ensure_assignment.elisa").read_text()

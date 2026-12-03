@@ -17,10 +17,10 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "frontend_ir_expression_statement_encoding.elisa"
 NEGATIVE = HERE / "frontend_ir_expression_statement_encoding_rejected.elisa"
-ENCODING = ROOT / "src/driver/frontend_ir_expression_statement_encoding.elisa"
-WRITER = ROOT / "src/driver/frontend_ir_write.elisa"
-STMT_WRITER = ROOT / "src/driver/frontend_ir_stmt.elisa"
-TYPE_TABLE = ROOT / "src/driver/frontend_ir_type_table_statements.elisa"
+ENCODING = ROOT / "src/driver/frontend_ir/schema/frontend_ir_expression_statement_encoding.elisa"
+WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_write.elisa"
+STMT_WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_stmt.elisa"
+TYPE_TABLE = ROOT / "src/driver/frontend_ir/schema/frontend_ir_type_table_statements.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
@@ -125,7 +125,7 @@ expected_field_mapping = compact("""
 if field_mapping != expected_field_mapping:
     raise SystemExit("ExprStmt field contracts or exhaustive field mapping changed")
 
-if writer_text.count('include "./frontend_ir_expression_statement_encoding.elisa"') != 1:
+if writer_text.count('include "./schema/frontend_ir_expression_statement_encoding.elisa"') != 1:
     raise SystemExit("frontend IR writer must include ExprStmt encoding exactly once")
 if 'include "./frontend_ir_stmt.elisa"' not in writer_text:
     raise SystemExit("frontend IR writer no longer imports statement serialization")
@@ -158,7 +158,7 @@ expected_negative = {
 }
 if declarations(positive_text) != expected_positive or declarations(negative_text) != expected_negative:
     raise SystemExit("ExprStmt proof theorem inventory changed")
-if 'include "../../src/driver/frontend_ir_expression_statement_encoding.elisa"' not in positive_text:
+if 'include "../../src/driver/frontend_ir/schema/frontend_ir_expression_statement_encoding.elisa"' not in positive_text:
     raise SystemExit("positive proof must include the production ExprStmt encoding module")
 if 'include "./frontend_ir_expression_statement_encoding.elisa"' not in negative_text:
     raise SystemExit("rejected proof must include the production ExprStmt encoding module")

@@ -17,11 +17,11 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "wasm_scalar_wasm_type.elisa"
 NEGATIVE = HERE / "wasm_scalar_wasm_type_rejected.elisa"
-SCALAR = ROOT / "src/driver/wasm_scalar_wasm_type.elisa"
-ABI_CLASSIFICATION = ROOT / "src/driver/wasm_abi_type_classification.elisa"
-BINDINGS = ROOT / "src/driver/emit_wasm_bindings.elisa"
-EXPORTS = ROOT / "src/driver/emit_wasm_exports.elisa"
-EMITTER = ROOT / "src/driver/emit_wasm.elisa"
+SCALAR = ROOT / "src/driver/wasm/wasm_scalar_wasm_type.elisa"
+ABI_CLASSIFICATION = ROOT / "src/driver/wasm/wasm_abi_type_classification.elisa"
+BINDINGS = ROOT / "src/driver/wasm/emit_wasm_bindings.elisa"
+EXPORTS = ROOT / "src/driver/wasm/emit_wasm_exports.elisa"
+EMITTER = ROOT / "src/driver/wasm/emit_wasm.elisa"
 DRIVER = ROOT / "src/driver/elisac.elisa"
 
 if not __debug__:
@@ -109,10 +109,10 @@ if 'include"./emit_wasm_bindings.elisa"' not in emitter_text or 'include"./emit_
     raise SystemExit("WASM emitter no longer connects the proved binding helper to exports")
 if "wasm_abi_binding(" not in exports_text:
     raise SystemExit("WASM export generation no longer consults the ABI binding helper")
-if 'include"./emit_wasm.elisa"' not in driver_text:
+if 'include"./wasm/emit_wasm.elisa"' not in driver_text:
     raise SystemExit("compiler driver no longer imports the proved WASM export path")
 for proof in (POSITIVE, NEGATIVE):
-    if 'include"../../src/driver/wasm_scalar_wasm_type.elisa"' not in compact(proof.read_text()):
+    if 'include"../../src/driver/wasm/wasm_scalar_wasm_type.elisa"' not in compact(proof.read_text()):
         raise SystemExit(f"{proof.name} no longer imports production WASM scalar code")
 
 try:

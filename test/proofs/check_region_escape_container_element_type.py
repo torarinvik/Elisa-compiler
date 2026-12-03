@@ -15,9 +15,9 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 POSITIVE = HERE / "region_escape_container_element_type.elisa"
 NEGATIVE = HERE / "region_escape_container_element_type_rejected.elisa"
-STORES = ROOT / "src/semantic/region_escape_stores.elisa"
-AUTO_REGION = ROOT / "src/semantic/check_auto_region_escape.elisa"
-REGION_CHECK = ROOT / "src/semantic/check_region_escape.elisa"
+STORES = ROOT / "src/semantic/regions/escape/region_escape_stores.elisa"
+AUTO_REGION = ROOT / "src/semantic/regions/automatic_regions/check_auto_region_escape.elisa"
+REGION_CHECK = ROOT / "src/semantic/regions/escape/check_region_escape.elisa"
 SEMANTIC_ROOT = ROOT / "src/semantic/semantic.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
@@ -74,9 +74,9 @@ for arm in annotation_arms:
         raise SystemExit(f"container annotation grammar changed without updating its proof: {arm}")
 
 semantic = SEMANTIC_ROOT.read_text()
-if 'include "./check_auto_region_escape.elisa"' not in semantic:
+if 'include "./regions/automatic_regions/check_auto_region_escape.elisa"' not in semantic:
     raise SystemExit("semantic entry no longer includes the proved container annotation predicate")
-if 'include "./check_region_escape.elisa"' not in semantic:
+if 'include "./regions/escape/check_region_escape.elisa"' not in semantic:
     raise SystemExit("semantic entry no longer includes the region growth checker")
 if 'include "./region_escape_stores.elisa"' not in REGION_CHECK.read_text():
     raise SystemExit("region growth checker no longer includes the proved element classifier")

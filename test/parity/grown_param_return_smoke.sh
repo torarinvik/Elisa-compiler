@@ -5,7 +5,7 @@
 # `as_sview()`, or a local alias -- with a region-less return type is rejected at the
 # returned expression. A `view` return of `param[a:b]` with exactly one grown param is
 # auto-stamped and accepted (bufslice). Growth inside `in X:` / `region:` does not count.
-# Ported into src/semantic/check_region_tied_return.elisa (mw1/mw2).
+# Ported into src/semantic/regions/escape/check_region_tied_return.elisa (mw1/mw2).
 #
 #   1. rejected/*.elisa: both reject, no object, identical path-stripped errors;
 #   2. accepted/*.elisa: both accept with a non-empty object.

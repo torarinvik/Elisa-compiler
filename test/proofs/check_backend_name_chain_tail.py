@@ -19,8 +19,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/backend/codegen_name_chain_tail_policy.elisa"
-CHAINS = ROOT / "src/backend/codegen_name_chains.elisa"
+POLICY = ROOT / "src/backend/name_resolution/codegen_name_chain_tail_policy.elisa"
+CHAINS = ROOT / "src/backend/name_resolution/codegen_name_chains.elisa"
 FACADE = ROOT / "src/backend/codegen.elisa"
 POSITIVE = HERE / "backend_name_chain_tail.elisa"
 NEGATIVE = HERE / "backend_name_chain_tail_rejected.elisa"
@@ -107,9 +107,9 @@ if compact(function_section(chain_text, "name_chain_tail")) != compact(expected_
 for caller in ("name_chain_from", "name_chain_first", "name_chain_next"):
     if "name_chain_tail(" not in compact(function_section(chain_text, caller)):
         raise SystemExit(f"{caller} no longer uses the proved linear fallback")
-if 'include "./codegen_name_chains.elisa"' not in FACADE.read_text():
+if 'include "./name_resolution/codegen_name_chains.elisa"' not in FACADE.read_text():
     raise SystemExit("the backend facade no longer imports the production name-chain index")
-if 'include "../../src/backend/codegen_name_chain_tail_policy.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/name_resolution/codegen_name_chain_tail_policy.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proofs no longer include the production first-match policy")
 if 'include "./backend_name_chain_tail.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative controls no longer reuse the production first-match policy")

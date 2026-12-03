@@ -9,25 +9,25 @@ def read(path: str) -> str:
     return (ROOT / path).read_text()
 
 
-ast = read("src/parser/ast_side_tables.elisa")
-parser = read("src/parser/parser_types_function.elisa")
-table = read("src/backend/codegen_struct_table_side_tables.elisa")
-collector = read("src/backend/codegen_module.elisa") + read("src/backend/codegen_module_emit.elisa")
-regions = read("src/backend/codegen_abi_regions.elisa")
-region_facts = read("src/backend/codegen_region_forwarding/dependencies.elisa")
-runtime = read("src/backend/codegen_runtime_types.elisa")
-runtime_copy = read("src/backend/codegen_convert.elisa")
-declaration_facts = read("src/backend/codegen_decl_facts.elisa")
-body = read("src/backend/codegen_declare.elisa")
-generic_inference = read("src/backend/codegen_generic_inference.elisa")
-generic_layout = read("src/backend/codegen_packed_meta.elisa")
-call = read("src/backend/codegen_call.elisa")
-call_direct = read("src/backend/codegen_call_direct.elisa") + read("src/backend/codegen_call_indexed_result.elisa") + read("src/backend/codegen_call_indexed_helpers.elisa")
-new_expr = read("src/backend/codegen_expr_literals.elisa")
-in_block = read("src/backend/codegen_stmt_blocks_exprs.elisa")
-var_decl = read("src/backend/codegen_stmt_vardecl_emit.elisa")
-source_queries = read("src/backend/codegen_env_source_queries.elisa")
-signature = read("src/backend/codegen_declare_signature.elisa")
+ast = read("src/parser/ast/ast_side_tables.elisa")
+parser = read("src/parser/declarations/functions_and_types/parser_types_function.elisa")
+table = read("src/backend/types/registry/codegen_struct_table_side_tables.elisa")
+collector = read("src/backend/module_emission/codegen_module.elisa") + read("src/backend/module_emission/codegen_module_emit.elisa")
+regions = read("src/backend/memory_management/codegen_abi_regions.elisa")
+region_facts = read("src/backend/memory_management/codegen_region_forwarding/dependencies.elisa")
+runtime = read("src/backend/types/registry/codegen_runtime_types.elisa")
+runtime_copy = read("src/backend/expressions/codegen_convert.elisa")
+declaration_facts = read("src/backend/declarations/codegen_decl_facts.elisa")
+body = read("src/backend/declarations/codegen_declare.elisa")
+generic_inference = read("src/backend/generics/codegen_generic_inference.elisa")
+generic_layout = read("src/backend/enums/packed/codegen_packed_meta.elisa")
+call = read("src/backend/calls/codegen_call.elisa")
+call_direct = read("src/backend/calls/codegen_call_direct.elisa") + read("src/backend/calls/codegen_call_indexed_result.elisa") + read("src/backend/calls/codegen_call_indexed_helpers.elisa")
+new_expr = read("src/backend/expressions/codegen_expr_literals.elisa")
+in_block = read("src/backend/statements/codegen_stmt_blocks_exprs.elisa")
+var_decl = read("src/backend/statements/assignments_and_locals/codegen_stmt_vardecl_emit.elisa")
+source_queries = read("src/backend/module_emission/codegen_env_source_queries.elisa")
+signature = read("src/backend/declarations/codegen_declare_signature.elisa")
 fixture = read("test/repro/region_parameter_owner_offset.elisa")
 pin_fixture = read("test/repro/region_local_pin_owner_offset.elisa")
 fact_fixture = read("test/repro/region_fact_owner_offset.elisa")
@@ -72,7 +72,7 @@ if "def region_bind_template_placeholders(name: sview, owner: sview, line: u32, 
     raise SystemExit("generic placeholder binding must use the exact lexical owner and normalized declaration offset at both fact scans")
 if "region_flags_for_function(function_name, lexical_owner, params, body, line, offset" not in signature or \
         "region_flags_for_function(name, owner, params, body, line, owner_offset" not in regions or \
-        "instantiation_arena_layout(function_name, instantiation_arena_owner, params, body, line.line, line.offset + 1," not in read("src/backend/codegen_packed_meta.elisa"):
+        "instantiation_arena_layout(function_name, instantiation_arena_owner, params, body, line.line, line.offset + 1," not in read("src/backend/enums/packed/codegen_packed_meta.elisa"):
     raise SystemExit("ordinary and generic signatures must pass explicit lexical owner and function name into body-fact lookup")
 if "region_fact_row(region_forward_fact_name, owner, region_forward_fact_line.line, region_forward_fact_line.offset + 1, structs)" not in region_facts or \
         "region_fact_owners[row.usize()] == owner" not in regions:

@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-REGIONS = ROOT / "src/backend/codegen_abi_regions.elisa"
+REGIONS = ROOT / "src/backend/memory_management/codegen_abi_regions.elisa"
 POSITIVE = HERE / "backend_caller_region_policy.elisa"
 NEGATIVE = HERE / "backend_caller_region_policy_rejected.elisa"
 

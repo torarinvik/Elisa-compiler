@@ -101,7 +101,7 @@ for required in (
 prepare_with_capture = compact(function(prereserve_source, "prepare_prereserve_unaliased_facts"))
 if "prereserve_self_loop_rebind(statement,local_name,local_scope)" not in prepare_with_capture:
     raise SystemExit("captured-loop freshness proof must use the current local capture types")
-parser_source = (ROOT / "src/parser/parser_core_blocks.elisa").read_text()
+parser_source = (ROOT / "src/parser/core/parser_core_blocks.elisa").read_text()
 header_parser = compact(function(parser_source, "parse_loop_header"))
 for required in (
     "name_captured:bool=anycaptured_nameincaptureswherecaptured_name==name_text",

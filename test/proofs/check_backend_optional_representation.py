@@ -17,13 +17,13 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 FACADE = ROOT / "src/backend/codegen.elisa"
-OPTIONALS = ROOT / "src/backend/codegen_optionals.elisa"
-PLACE = ROOT / "src/backend/codegen_place.elisa"
-TYPE_TABLES = ROOT / "src/backend/codegen_type_tables.elisa"
-LLVM_TYPES = ROOT / "src/backend/codegen_llvm_types.elisa"
+OPTIONALS = ROOT / "src/backend/expressions/codegen_optionals.elisa"
+PLACE = ROOT / "src/backend/expressions/indexing_and_fields/codegen_place.elisa"
+TYPE_TABLES = ROOT / "src/backend/types/registry/codegen_type_tables.elisa"
+LLVM_TYPES = ROOT / "src/backend/types/codegen_llvm_types.elisa"
 LLVM_C = ROOT / "src/backend/llvm_c.elisa"
-VALUE_TYPES = ROOT / "src/backend/codegen_value_type.elisa"
-POLICY = ROOT / "src/backend/codegen_optional_representation_policy.elisa"
+VALUE_TYPES = ROOT / "src/backend/types/codegen_value_type.elisa"
+POLICY = ROOT / "src/backend/types/codegen_optional_representation_policy.elisa"
 POSITIVE = HERE / "backend_optional_representation.elisa"
 NEGATIVE = HERE / "backend_optional_representation_rejected.elisa"
 
@@ -181,8 +181,8 @@ if any(position < 0 for position in llvm_optional_positions) or llvm_optional_po
 
 facade_text = compact(FACADE.read_text())
 place_text = compact(PLACE.read_text())
-if ('include"./codegen_place.elisa"' not in facade_text or
-        'include"./codegen_optionals.elisa"' not in place_text):
+if ('include"./expressions/indexing_and_fields/codegen_place.elisa"' not in facade_text or
+        'include"../codegen_optionals.elisa"' not in place_text):
     raise SystemExit("the proof-bound optional implementation is no longer included by the backend")
 kind_region = VALUE_TYPES.read_text()
 kind_start = kind_region.find("const enum TypeKind of u8:")
@@ -193,7 +193,7 @@ kinds = set(re.findall(r"(?m)^\s+([A-Z][A-Za-z0-9_]*)\s*$", kind_region[kind_sta
 if not {"Optional", "Ref", "CStr", "Fn", "PyObject"}.issubset(kinds):
     raise SystemExit("optional niche proof no longer matches the backend's relevant TypeKind members")
 
-if 'include "../../src/backend/codegen_optional_representation_policy.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/types/codegen_optional_representation_policy.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive optional proofs no longer import the production policy")
 if 'include "./backend_optional_representation.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative optional claims no longer extend the positive proof module")

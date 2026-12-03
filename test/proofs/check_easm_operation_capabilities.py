@@ -16,9 +16,9 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_operation_capabilities.elisa"
 NEGATIVE = HERE / "easm_operation_capabilities_rejected.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
-PROVENANCE = ROOT / "src/backend/easm_verify_provenance.elisa"
-FUNCTION = ROOT / "src/backend/easm_verify_function.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
+PROVENANCE = ROOT / "src/backend/easm/verification/easm_verify_provenance.elisa"
+FUNCTION = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
 
 CAPABILITY_GROUPS = [
     ("x86_64.atomic.rmw", ("xchg", "xchgl", "xchgq")),

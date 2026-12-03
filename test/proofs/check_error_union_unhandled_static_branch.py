@@ -6,9 +6,9 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / "src/semantic/check_error_union_unhandled.elisa"
-CATCH_SOURCE = ROOT / "src/semantic/check_catch_exhaustive.elisa"
-PMA_SOURCE = ROOT / "src/semantic/check_private_member_access.elisa"
+SOURCE = ROOT / "src/semantic/error_handling/raise_and_try/check_error_union_unhandled.elisa"
+CATCH_SOURCE = ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_exhaustive.elisa"
+PMA_SOURCE = ROOT / "src/semantic/resolution/modules_and_visibility/check_private_member_access.elisa"
 FIXTURE = ROOT / "test/repro/error_union_static_import_branches.elisa"
 SMOKE = ROOT / "test/parity/error_union_static_import_branches_smoke.sh"
 OFFSET_FIXTURE = ROOT / "test/repro/error_union_static_import_offset_zero.elisa"
@@ -19,10 +19,10 @@ OVERLOAD_FIXTURE = ROOT / "test/repro/error_union_overload_offset_zero.elisa"
 OVERLOAD_SMOKE = ROOT / "test/parity/error_union_overload_offset_zero_smoke.sh"
 FORWARD_FIXTURE = ROOT / "test/repro/error_union_forwarding_offset_identity.elisa"
 FORWARD_SMOKE = ROOT / "test/parity/error_union_forwarding_offset_identity_smoke.sh"
-ARG_FORWARDING_SOURCE = ROOT / "src/semantic/check_arg_forwarding.elisa"
-EXPR_WALK_SOURCE = ROOT / "src/semantic/resolve_expr_walk_context.elisa"
-POSTFIX_SOURCE = ROOT / "src/parser/parser_expr_postfix.elisa"
-FUNCTION_PARSER_SOURCE = ROOT / "src/parser/parser_types_function.elisa"
+ARG_FORWARDING_SOURCE = ROOT / "src/semantic/type_checks/calls/check_arg_forwarding.elisa"
+EXPR_WALK_SOURCE = ROOT / "src/semantic/resolution/names/resolve_expr_walk_context.elisa"
+POSTFIX_SOURCE = ROOT / "src/parser/expressions/parser_expr_postfix.elisa"
+FUNCTION_PARSER_SOURCE = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 
 
 def function_source(source: str, name: str) -> str:

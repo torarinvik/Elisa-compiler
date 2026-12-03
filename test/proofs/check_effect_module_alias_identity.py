@@ -4,16 +4,16 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PARSER_ID = (ROOT / "src/parser/parser_effect_identity.elisa").read_text(encoding="utf-8")
-PARSER_EXPR = (ROOT / "src/parser/parser_expr_postfix.elisa").read_text(encoding="utf-8")
-PARSER_INSTALL = (ROOT / "src/parser/parser_stmt_control_blocks.elisa").read_text(encoding="utf-8")
-PARSER_HANDLER = (ROOT / "src/parser/parser_decl_handler.elisa").read_text(encoding="utf-8")
-PARSER_CORE = (ROOT / "src/parser/parser_core.elisa").read_text(encoding="utf-8")
-PARSER_CTOR = (ROOT / "src/parser/parser_core_member_tables.elisa").read_text(encoding="utf-8")
-PARSER_ENTRY = (ROOT / "src/parser/parser_types_entry.elisa").read_text(encoding="utf-8")
-PARSER_SPECIALIZATION = (ROOT / "src/parser/parser_effect_specialization.elisa").read_text(encoding="utf-8") + (ROOT / "src/parser/parser_effect_clones.elisa").read_text(encoding="utf-8")
-SEMANTIC_REF = (ROOT / "src/semantic/check_effect_declarations.elisa").read_text(encoding="utf-8")
-SEMANTIC_INDEX = (ROOT / "src/semantic/check_abstract_effects.elisa").read_text(encoding="utf-8") + (ROOT / "src/semantic/check_abstract_effect_resolution.elisa").read_text(encoding="utf-8")
+PARSER_ID = (ROOT / "src/parser/effects/parser_effect_identity.elisa").read_text(encoding="utf-8")
+PARSER_EXPR = (ROOT / "src/parser/expressions/parser_expr_postfix.elisa").read_text(encoding="utf-8")
+PARSER_INSTALL = (ROOT / "src/parser/statements/parser_stmt_control_blocks.elisa").read_text(encoding="utf-8")
+PARSER_HANDLER = (ROOT / "src/parser/declarations/parser_decl_handler.elisa").read_text(encoding="utf-8")
+PARSER_CORE = (ROOT / "src/parser/core/parser_core.elisa").read_text(encoding="utf-8")
+PARSER_CTOR = (ROOT / "src/parser/core/parser_core_member_tables.elisa").read_text(encoding="utf-8")
+PARSER_ENTRY = (ROOT / "src/parser/core/parser_types_entry.elisa").read_text(encoding="utf-8")
+PARSER_SPECIALIZATION = (ROOT / "src/parser/effects/parser_effect_specialization.elisa").read_text(encoding="utf-8") + (ROOT / "src/parser/effects/parser_effect_clones.elisa").read_text(encoding="utf-8")
+SEMANTIC_REF = (ROOT / "src/semantic/effects/abstract_effects/check_effect_declarations.elisa").read_text(encoding="utf-8")
+SEMANTIC_INDEX = (ROOT / "src/semantic/effects/abstract_effects/check_abstract_effects.elisa").read_text(encoding="utf-8") + (ROOT / "src/semantic/effects/abstract_effects/check_abstract_effect_resolution.elisa").read_text(encoding="utf-8")
 SMOKE = (ROOT / "test/parity/effect_handler_stage1_smoke.sh").read_text(encoding="utf-8")
 FIXTURE = (ROOT / "test/fixtures/effects/chained_module_alias_effect_identity.elisa").read_text(encoding="utf-8")
 

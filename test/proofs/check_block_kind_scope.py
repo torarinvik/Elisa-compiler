@@ -14,8 +14,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 POSITIVE = HERE / "block_kind_scope.elisa"
 NEGATIVE = HERE / "block_kind_scope_rejected.elisa"
-HELPER = ROOT / "src/semantic/block_kind_scope.elisa"
-INTEGRATION = ROOT / "src/semantic/resolve_flow.elisa"
+HELPER = ROOT / "src/semantic/resolution/control_flow/block_kind_scope.elisa"
+INTEGRATION = ROOT / "src/semantic/resolution/control_flow/resolve_flow.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 

@@ -28,9 +28,9 @@ manifest_checksum = manifest.with_name(manifest.name + ".sha256")
 token_source = root / "src/lexer/tokens.elisa"
 view_source = root / "src/lexer/source_view.elisa"
 parser_source = root / "src/parser/parser.elisa"
-options_source = root / "src/semantic/incremental_semantic_options.elisa"
-facts_source = root / "src/semantic/incremental_function_facts.elisa"
-codec_source = root / "src/semantic/incremental_snapshot_codec.elisa"
+options_source = root / "src/semantic/incremental/incremental_semantic_options.elisa"
+facts_source = root / "src/semantic/incremental/incremental_function_facts.elisa"
+codec_source = root / "src/semantic/incremental/incremental_snapshot_codec.elisa"
 semantic_source = root / "src/semantic/semantic.elisa"
 driver_source = root / "src/driver/elisac_incremental_cache.elisa"
 source_probes_source = root / "src/driver/elisac_source_probes.elisa"
@@ -88,7 +88,7 @@ assert "146 + snapshot.bytes.count.u64()" in codec_text
 assert "for key_index in 0..<INCREMENTAL_SEMANTIC_OPTIONS_KEY_LENGTH" in codec_text
 assert "key_byte != options_key[key_index]" in codec_text
 assert "146 + byte_count + function_count * 72" in codec_text
-assert 'include "./incremental_semantic_options.elisa"' in semantic_text
+assert 'include "./incremental/incremental_semantic_options.elisa"' in semantic_text
 assert "incremental_semantic_options_encode(options, &options_key)" in driver_text
 assert "incremental_semantic_options_key_fingerprint(options_key)" in driver_text
 assert "if cache_directory.count > 0:\n        options_key_valid <- Semantic::incremental_semantic_options_encode(options, &options_key)" in driver_text
@@ -102,9 +102,9 @@ assert ", 17, 29, changed_options_key, decoded.snapshot, true)" in control_text
 assert "assert not changed_options.surface_compatible" in control_text
 assert "wrong_colliding_options: IncrementalSnapshotDecodeResult = incremental_decode_snapshot(encoded.bytes, 17, 29, changed_options_key)" in control_text
 assert 'include "../../src/parser/parser.elisa"' in positive_text
-assert 'include "../../src/semantic/incremental_semantic_options.elisa"' in positive_text
-assert 'include "../../src/semantic/incremental_function_facts.elisa"' in positive_text
-assert 'include "../../src/semantic/incremental_snapshot_codec.elisa"' in positive_text
+assert 'include "../../src/semantic/incremental/incremental_semantic_options.elisa"' in positive_text
+assert 'include "../../src/semantic/incremental/incremental_function_facts.elisa"' in positive_text
+assert 'include "../../src/semantic/incremental/incremental_snapshot_codec.elisa"' in positive_text
 assert "Semantic::incremental_semantic_options_key_equal(key, key)" in positive_text
 assert "Semantic::incremental_semantic_options_key_equal(original, changed)" in positive_text
 assert "Semantic::incremental_encode_snapshot(snapshot)" in positive_text

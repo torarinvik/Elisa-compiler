@@ -14,10 +14,10 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
-PARSER = ROOT / "src/parser/parser_types_signature_clauses.elisa"
-PARSER_SUPPORT = ROOT / "src/parser/parser_types_signature.elisa"
+PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_signature_clauses.elisa"
+PARSER_SUPPORT = ROOT / "src/parser/declarations/functions_and_types/parser_types_signature.elisa"
 PARSER_ROOT = ROOT / "src/parser/parser.elisa"
-PASS = ROOT / "src/semantic/check_fulfills_whole_function.elisa"
+PASS = ROOT / "src/semantic/contracts/performance/check_fulfills_whole_function.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 DISPATCH = ROOT / "src/semantic/semantic_parallel_passes.elisa"
 PIPELINE = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
@@ -204,11 +204,11 @@ for parser_mutation, pass_mutation in mutations:
     if (parser_mutation, pass_mutation) == (parser_text, pass_text) or source_matches(parser_mutation, pass_mutation):
         raise SystemExit("whole-function fulfills source checker accepted a protocol, shape, marker, payload, or reachability mutation")
 
-if 'include "./check_fulfills_whole_function.elisa"' not in SEMANTIC.read_text():
+if 'include "./contracts/performance/check_fulfills_whole_function.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("semantic root no longer includes the whole-function fulfills check")
 parser_root_text = PARSER_ROOT.read_text()
-if ('include "./parser_types_signature.elisa"' not in parser_root_text or
-        'include "./parser_types_signature_clauses.elisa"' not in parser_root_text):
+if ('include "./declarations/functions_and_types/parser_types_signature.elisa"' not in parser_root_text or
+        'include "./declarations/functions_and_types/parser_types_signature_clauses.elisa"' not in parser_root_text):
     raise SystemExit("parser root no longer includes the whole-function fulfills producer")
 dispatch_text = DISPATCH.read_text()
 if not direct_child(dispatch_text, f"if pass_id == {PASS_ID}:", "table <- check_fulfills_whole_function(loop_view, table)"):

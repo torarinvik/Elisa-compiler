@@ -17,7 +17,7 @@ MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 HERE = Path(__file__).resolve().parent
 POSITIVE = HERE / "project_include_span_bounds.elisa"
 NEGATIVE = HERE / "project_include_span_bounds_rejected.elisa"
-SOURCE = ROOT / "src/driver/project_sources.elisa"
+SOURCE = ROOT / "src/driver/project/project_sources.elisa"
 
 POSITIVE_NAMES = {
     "caller_line_slice_is_inside_file",

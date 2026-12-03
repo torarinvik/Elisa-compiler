@@ -4,9 +4,9 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CHECK = ROOT / "src/semantic/check_ensures_structural.elisa"
-PARSER = ROOT / "src/parser/parser_types_signature.elisa"
-FUNCTION_PARSER = ROOT / "src/parser/parser_types_function.elisa"
+CHECK = ROOT / "src/semantic/contracts/postconditions/check_ensures_structural.elisa"
+PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_signature.elisa"
+FUNCTION_PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 
 
 def function_text(text: str, name: str) -> str:

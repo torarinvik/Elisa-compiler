@@ -44,7 +44,7 @@ caching was enabled for the warm runs and disabled for the comparison runs.
 `ELISACORE_PARALLEL_IR=1` and 96 object partitions were held constant.
 
 The edit changed `emit_ast_annotation_private` in
-`src/driver/elisac_emit_ast_decl.elisa` from `name.len >= 2` to the equivalent
+`src/driver/ast_summary/elisac_emit_ast_decl.elisa` from `name.len >= 2` to the equivalent
 `name.len > 1`. Each process reported one changed declaration and a fast semantic
 update (739–780 ms). The two cached runs took 14.779 s and 14.385 s; the two
 cache-disabled runs took 15.920 s and 15.795 s. Their medians were 14.582 s and
@@ -206,7 +206,7 @@ diagnostic transcript; it does not depend on a retained server.
 
 For a contract-edit miss, I reordered the equivalent conjuncts in the
 `previous_scan_index` precondition in
-`src/semantic/linear_exit_leak_policy.elisa`. The fresh-process compile took
+`src/semantic/ownership/affine/linear_exit_leak_policy.elisa`. The fresh-process compile took
 8.296 s and stored a new whole-object entry; the next fresh-process invocation
 reported a cache hit in 0.258 s. Both emitted 29,468 warnings, zero errors, and
 the warning lines matched byte-for-byte. The original and edited object hashes

@@ -13,9 +13,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-HELPER = ROOT / "src/semantic/comparison_operator_policy.elisa"
-STATIC_ASSERT = ROOT / "src/semantic/check_static_assert.elisa"
-LITERAL_COMPARISON = ROOT / "src/semantic/check_literal_comparison_impossible.elisa"
+HELPER = ROOT / "src/semantic/type_checks/integer_ranges/comparison_operator_policy.elisa"
+STATIC_ASSERT = ROOT / "src/semantic/static_evaluation/check_static_assert.elisa"
+LITERAL_COMPARISON = ROOT / "src/semantic/type_checks/integer_ranges/check_literal_comparison_impossible.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 TOKEN_PROJECTION = HERE / "parser_token_kind_projection.elisa"
 POSITIVE = HERE / "comparison_operator_policy.elisa"
@@ -89,7 +89,8 @@ if enum_variants(TOKENS.read_text()) != enum_variants(TOKEN_PROJECTION.read_text
     raise SystemExit("proof TokenKind projection differs from the production enum order")
 for path in (STATIC_ASSERT, LITERAL_COMPARISON):
     source = path.read_text()
-    if 'include "./comparison_operator_policy.elisa"' not in source:
+    helper_path = os.path.relpath(HELPER, path.parent)
+    if f'include "{helper_path if helper_path.startswith("../") else "./" + helper_path}"' not in source:
         raise SystemExit(f"{path.name} no longer imports the proved comparison classifier")
     if source.count("ComparisonOperatorPolicy::is_comparison(operator)") != 1:
         raise SystemExit(f"{path.name} must use the shared comparison classifier once")
@@ -100,7 +101,7 @@ positive_text = POSITIVE.read_text()
 negative_text = NEGATIVE.read_text()
 if 'include "./parser_token_kind_projection.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer includes the complete TokenKind projection")
-if 'include "../../src/semantic/comparison_operator_policy.elisa"' not in positive_text:
+if 'include "../../src/semantic/type_checks/integer_ranges/comparison_operator_policy.elisa"' not in positive_text:
     raise SystemExit("positive proof no longer imports the production policy")
 if 'include "./comparison_operator_policy.elisa"' not in negative_text:
     raise SystemExit("negative claims no longer challenge the source-linked proof")

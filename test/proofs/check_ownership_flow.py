@@ -19,11 +19,11 @@ except (OSError, ValueError, json.JSONDecodeError, subprocess.CalledProcessError
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 inputs = [BIN, MANIFEST, MANIFEST_CHECKSUM, PROVER / "ELISA_COMPILER_REV",
-          HERE / "proof_product_gate.py", Path(__file__), ROOT / "src/semantic/ownership_flow_domain.elisa",
+          HERE / "proof_product_gate.py", Path(__file__), ROOT / "src/semantic/ownership/binding_flow/ownership_flow_domain.elisa",
           HERE / "ownership_flow_domain.elisa", HERE / "ownership_flow_domain_rejected.elisa",
           HERE / "ownership_reachable_join.elisa", HERE / "ownership_loop_head.elisa",
           HERE / "ownership_loop_head_rejected.elisa", HERE / "ownership_for_head.elisa",
-          HERE / "ownership_for_head_rejected.elisa", ROOT / "src/semantic/protocol_owner_domain.elisa",
+          HERE / "ownership_for_head_rejected.elisa", ROOT / "src/semantic/ownership/typestate/protocol_owner_domain.elisa",
           HERE / "protocol_owner_eligibility.elisa", HERE / "protocol_owner_eligibility_rejected.elisa",
           HERE / "protocol_module_authority.elisa", HERE / "protocol_module_authority_rejected.elisa",
           HERE / "protocol_family_identity.elisa", HERE / "protocol_family_identity_rejected.elisa",

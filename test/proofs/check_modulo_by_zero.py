@@ -14,13 +14,13 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/check_modulo_by_zero.elisa"
+SOURCE = ROOT / "src/semantic/type_checks/operators/check_modulo_by_zero.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 SEMANTIC_API = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
 PARALLEL_PASSES = ROOT / "src/semantic/semantic_parallel_passes.elisa"
-AST_NODES = ROOT / "src/parser/ast_nodes.elisa"
-AST_SIDE_TABLES = ROOT / "src/parser/ast_side_tables.elisa"
-EFFECT_TYPE_SHAPE = ROOT / "src/parser/effect_type_shape.elisa"
+AST_NODES = ROOT / "src/parser/ast/ast_nodes.elisa"
+AST_SIDE_TABLES = ROOT / "src/parser/ast/ast_side_tables.elisa"
+EFFECT_TYPE_SHAPE = ROOT / "src/parser/effects/effect_type_shape.elisa"
 POSITIVE = HERE / "modulo_by_zero.elisa"
 NEGATIVE = HERE / "modulo_by_zero_rejected.elisa"
 DIVISION_CHECKER = HERE / "check_division_by_zero.py"
@@ -84,7 +84,7 @@ if compact(source_text).count(compact("const MODULO_ZERO_LITERAL: i64 = 0")) != 
     raise SystemExit("modulo pass must name its exact zero divisor boundary once")
 if not source_shape_matches(source_text):
     raise SystemExit("modulo-by-zero pass no longer matches the fully checked recursive zero-division walk")
-if 'include "./check_modulo_by_zero.elisa"' not in SEMANTIC.read_text():
+if 'include "./type_checks/operators/check_modulo_by_zero.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("semantic root no longer includes the modulo-by-zero pass")
 parallel = compact(PARALLEL_PASSES.read_text())
 if "ifpass_id==39:table<-check_modulo_by_zero(loop_view.top_decls,table)" not in parallel:

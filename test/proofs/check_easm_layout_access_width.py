@@ -7,7 +7,7 @@ parser=argparse.ArgumentParser(); parser.add_argument('--source-only',action='st
 ROOT=Path(__file__).resolve().parents[2]; HERE=Path(__file__).resolve().parent
 PROVER=Path(os.environ.get('ELISA_PROOF_ROOT',ROOT.parent/'elisa-proof')).resolve(strict=not args.source_only)
 BIN=Path(os.environ.get('ELISA_PROOF_BIN',PROVER/'build/elisa-proof')).resolve(strict=not args.source_only)
-SOURCE=ROOT/'src/backend/easm_verify_provenance.elisa'; PROOF=HERE/'easm_layout_access_width.elisa'; NEGATIVE=HERE/'easm_layout_access_width_rejected.elisa'
+SOURCE=ROOT/'src/backend/easm/verification/easm_verify_provenance.elisa'; PROOF=HERE/'easm_layout_access_width.elisa'; NEGATIVE=HERE/'easm_layout_access_width_rejected.elisa'
 NEGATIVE_NAME='false_mismatched_positive_width_allows_access'
 NEGATIVE_HASH='5f3be169e0dac9c3844a49282ef683e92a30d77bf9df8a1b4cf1623147cf2f62'
 HASHES={'layout_access_width_is_valid':'6ccb43475c2474bb9c1da2bffcd3f9160edd3a7abbd1a0950c3077bbf780f8db','unknown_layout_width_allows_access':'4f5a19de044f20aa51379f1f5aa78bcb627a5efc71028cae64d209795483f5b5','missing_layout_width_rejects_access':'9b5e82ee71050dfe6e466d731a6da436b6551b64c6d9d4fadb1d0b8235bf91a5','matching_layout_width_allows_access':'70b31091556bcdd3cee8a72c9bb972fb05c3269c6b3d99e3e2160a175205cc36','four_byte_field_rejects_eight_byte_access':'3192d9399562266008884f1e426f70aa7c1d19b2688208f8e477355555c7f21f','eight_byte_field_rejects_four_byte_access':'264054c1a9f40e369ee65d1853cfc94ffe848f3ea0a7dc1ae81d29f89861e470'}

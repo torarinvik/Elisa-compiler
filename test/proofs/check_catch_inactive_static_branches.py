@@ -6,17 +6,17 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT_OF_SET = (ROOT / "src/semantic/check_catch_out_of_set.elisa").read_text()
-PARAM_BINDER = (ROOT / "src/semantic/check_catch_param_binder.elisa").read_text()
-ARM_VARIANT = (ROOT / "src/semantic/check_catch_arm_variant.elisa").read_text()
-CATCH_EXHAUSTIVE = (ROOT / "src/semantic/check_catch_exhaustive.elisa").read_text() + (ROOT / "src/semantic/check_catch_path_resolution.elisa").read_text() + (ROOT / "src/semantic/check_catch_exhaustive_checks.elisa").read_text()
+OUT_OF_SET = (ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_out_of_set.elisa").read_text()
+PARAM_BINDER = (ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_param_binder.elisa").read_text()
+ARM_VARIANT = (ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_arm_variant.elisa").read_text()
+CATCH_EXHAUSTIVE = (ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_exhaustive.elisa").read_text() + (ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_path_resolution.elisa").read_text() + (ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_exhaustive_checks.elisa").read_text()
 PARALLEL_PASSES = (ROOT / "src/semantic/semantic_parallel_passes.elisa").read_text()
-PARSER_STATEMENT = (ROOT / "src/parser/parser_stmt_pattern_arms.elisa").read_text()
-PARSER_EXPRESSION = (ROOT / "src/parser/parser_expr.elisa").read_text() + (ROOT / "src/parser/parser_expr_keywords.elisa").read_text()
-PARSER_PRIMARY = (ROOT / "src/parser/parser_expr_primary.elisa").read_text()
-PARSER_POSTFIX = (ROOT / "src/parser/parser_expr_postfix.elisa").read_text()
-PARSER_BINARY = (ROOT / "src/parser/parser_expr_binary.elisa").read_text()
-PARSER_LITERALS = (ROOT / "src/parser/parser_expr_literals.elisa").read_text()
+PARSER_STATEMENT = (ROOT / "src/parser/statements/parser_stmt_pattern_arms.elisa").read_text()
+PARSER_EXPRESSION = (ROOT / "src/parser/expressions/parser_expr.elisa").read_text() + (ROOT / "src/parser/expressions/parser_expr_keywords.elisa").read_text()
+PARSER_PRIMARY = (ROOT / "src/parser/expressions/parser_expr_primary.elisa").read_text()
+PARSER_POSTFIX = (ROOT / "src/parser/expressions/parser_expr_postfix.elisa").read_text()
+PARSER_BINARY = (ROOT / "src/parser/expressions/parser_expr_binary.elisa").read_text()
+PARSER_LITERALS = (ROOT / "src/parser/expressions/parser_expr_literals.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/catch_inactive_static_branches.elisa").read_text()
 UNKNOWN_FIXTURE = (ROOT / "test/repro/catch_unknown_static_branches.elisa").read_text()
 SMOKE = (ROOT / "test/parity/catch_inactive_static_branches_smoke.sh").read_text()
@@ -123,11 +123,11 @@ if not all(fragment in catch_expression for fragment in (
         'parser.postfix_expression() can Global{Read,Write}, Memory.Allocate' not in PARSER_BINARY:
     raise SystemExit("expression Catch must carry the branch-row recorder's allocation effect through the primary parser path")
 if any('unary_expression() can Global{Read,Write}' in parser_file.read_text()
-       for parser_file in (ROOT / "src/parser").glob("*.elisa")):
+       for parser_file in (ROOT / "src/parser").rglob("*.elisa")):
     raise SystemExit("all parser unary-expression entrypoints must grant the Catch branch recorder's allocation effect")
 if any("binary_expression_at_level(" in line and "def binary_expression_at_level(" not in line and
        "can Global{Read,Write}, Memory.Allocate" not in line
-       for parser_file in (ROOT / "src/parser").glob("*.elisa") for line in parser_file.read_text().splitlines()):
+       for parser_file in (ROOT / "src/parser").rglob("*.elisa") for line in parser_file.read_text().splitlines()):
     raise SystemExit("all parser binary-expression entrypoints must grant the Catch branch recorder's allocation effect")
 catch_tail = function_source(PARSER_STATEMENT, "record_catch_tail")
 if not all(fragment in catch_tail for fragment in (

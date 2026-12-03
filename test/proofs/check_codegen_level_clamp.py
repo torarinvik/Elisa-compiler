@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = ROOT.parent / "elisa-proof"
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-SOURCE = ROOT / "src/backend/codegen_target_machine.elisa"
+SOURCE = ROOT / "src/backend/target_machine/codegen_target_machine.elisa"
 POSITIVE = HERE / "codegen_level_clamp.elisa"
 NEGATIVE = HERE / "codegen_level_clamp_rejected.elisa"
 

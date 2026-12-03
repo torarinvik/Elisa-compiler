@@ -75,7 +75,7 @@ Box timings are noisy (other agents share it): the same `-emit ast` run measured
 - `-emit ast` (self) is 2.1 s, of which read+lex+parse is 1.8 s. It was 20 s: a per-param
   scan to the end of the token stream (`emit_ast_param_grown_in_body`) and per-declaration
   scans of the whole enum-annotation table, now one set of sorted/filtered views
-  (`src/driver/elisac_emit_ast_marks.elisa`).
+  (`src/driver/ast_summary/elisac_emit_ast_marks.elisa`).
 
 ### Compile-time index scorecard (unmeasured)
 

@@ -19,7 +19,7 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/semantic/check_ensure_strict.elisa"
+SOURCE = ROOT / "src/semantic/contracts/postconditions/check_ensure_strict.elisa"
 ARITHMETIC = ROOT / "src/semantic/linear_checked_arithmetic.elisa"
 SEMANTIC_SOURCES = ROOT / "src/semantic"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
@@ -134,7 +134,7 @@ dispatch_positions = [dispatcher.find(fragment) for fragment in dispatch_guards]
 if any(position < 0 for position in dispatch_positions) or dispatch_positions != sorted(dispatch_positions):
     raise SystemExit("linear_arith_safe must dispatch +, -, * to their helpers and reject all other operators")
 if 'include "./linear_checked_arithmetic.elisa"' not in semantic_text or \
-        semantic_text.index('include "./linear_checked_arithmetic.elisa"') > semantic_text.index('include "./check_ensure_strict.elisa"'):
+        semantic_text.index('include "./linear_checked_arithmetic.elisa"') > semantic_text.index('include "./contracts/postconditions/check_ensure_strict.elisa"'):
     raise SystemExit("semantic compilation no longer imports the proved arithmetic helper before its consumers")
 for operation in ("add", "sub", "mul"):
     if f"linear_{operation}_safe(" not in legacy_text:

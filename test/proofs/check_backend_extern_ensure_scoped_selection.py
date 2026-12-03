@@ -4,9 +4,9 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-ENSURE = ROOT / "src/backend/codegen_extern_ensure.elisa"
-MODULE = ROOT / "src/backend/codegen_module.elisa"
-STATIC_IF = ROOT / "src/backend/codegen_static_if.elisa"
+ENSURE = ROOT / "src/backend/statements/codegen_extern_ensure.elisa"
+MODULE = ROOT / "src/backend/module_emission/codegen_module.elisa"
+STATIC_IF = ROOT / "src/backend/compile_time_evaluation/codegen_static_if.elisa"
 
 
 def function_text(text: str, name: str) -> str:

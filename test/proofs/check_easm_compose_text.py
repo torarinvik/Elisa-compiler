@@ -18,11 +18,11 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-ENV = ROOT / "src/backend/codegen_env.elisa"
-TEXT = ROOT / "src/backend/easm_compose_text.elisa"
-VERIFY = ROOT / "src/backend/easm_verify_function.elisa"
-PARSE = ROOT / "src/backend/easm_parse.elisa"
-CODEGEN = ROOT / "src/backend/codegen_module_easm.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+TEXT = ROOT / "src/backend/easm/easm_compose_text.elisa"
+VERIFY = ROOT / "src/backend/easm/verification/easm_verify_function.elisa"
+PARSE = ROOT / "src/backend/easm/easm_parse.elisa"
+CODEGEN = ROOT / "src/backend/module_emission/codegen_module_easm.elisa"
 POSITIVE = HERE / "easm_compose_text.elisa"
 NEGATIVE = HERE / "easm_compose_text_rejected.elisa"
 
@@ -62,11 +62,11 @@ codegen_text = CODEGEN.read_text()
 positive_text = POSITIVE.read_text()
 negative_text = NEGATIVE.read_text()
 
-include_line = 'include "easm_compose_text.elisa"'
+include_line = 'include "../easm/easm_compose_text.elisa"'
 if env_text.count(include_line) != 1:
     raise SystemExit("backend environment must import the EASM compose-text module exactly once")
-if not (env_text.index('include "easm_text_scan.elisa"') < env_text.index(include_line)
-        < env_text.index('include "easm_verify_function.elisa"')):
+if not (env_text.index('include "../easm/easm_text_scan.elisa"') < env_text.index(include_line)
+        < env_text.index('include "../easm/verification/easm_verify_function.elisa"')):
     raise SystemExit("compose-text helpers must load after their scanner and before EASM verification")
 if logical_source_line_count(TEXT.read_text()) > 600 or logical_source_line_count(VERIFY.read_text()) > 600:
     raise SystemExit("EASM text parsing extraction must keep both implementation modules within 600 lines")
@@ -476,9 +476,9 @@ for source_text, name_set, path_label in (
     if declarations(source_text) != name_set:
         raise SystemExit(f"{path_label} EASM compose-span theorem inventory changed")
     for module_path in (
-        'include "../../src/backend/easm_model.elisa"',
-        'include "../../src/backend/easm_text_scan.elisa"',
-        'include "../../src/backend/easm_compose_text.elisa"',
+        'include "../../src/backend/easm/easm_model.elisa"',
+        'include "../../src/backend/easm/easm_text_scan.elisa"',
+        'include "../../src/backend/easm/easm_compose_text.elisa"',
     ):
         if module_path not in source_text:
             raise SystemExit(f"{path_label} proof no longer imports production source: {module_path}")

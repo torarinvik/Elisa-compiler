@@ -15,12 +15,12 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-POLICY = ROOT / "src/backend/codegen_state_marker_policy.elisa"
+POLICY = ROOT / "src/backend/types/codegen_state_marker_policy.elisa"
 FACADE = ROOT / "src/backend/codegen.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-VALUE_TYPE = ROOT / "src/backend/codegen_value_type.elisa"
-ANNOTATION_SCOPE = ROOT / "src/backend/codegen_annotation_scope.elisa"
-NAME_MANGLING = ROOT / "src/backend/codegen_name_mangling.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+VALUE_TYPE = ROOT / "src/backend/types/codegen_value_type.elisa"
+ANNOTATION_SCOPE = ROOT / "src/backend/types/codegen_annotation_scope.elisa"
+NAME_MANGLING = ROOT / "src/backend/generics/codegen_name_mangling.elisa"
 POSITIVE = HERE / "backend_state_marker_policy.elisa"
 NEGATIVE = HERE / "backend_state_marker_policy_rejected.elisa"
 
@@ -131,11 +131,11 @@ expected_name_wrapper = (
 if compact(function_section(value_type_text, "builtin_state_marker_name")) != compact(expected_name_wrapper):
     raise SystemExit("backend name mangling no longer uses the proved reverse marker policy")
 
-policy_include = 'include "./codegen_state_marker_policy.elisa"'
-env_include = 'include "./codegen_env.elisa"'
+policy_include = 'include "./types/codegen_state_marker_policy.elisa"'
+env_include = 'include "./module_emission/codegen_env.elisa"'
 if policy_include not in facade_text or facade_text.index(policy_include) > facade_text.index(env_include):
     raise SystemExit("codegen must load the marker policy before assembling Backend")
-if 'include "./codegen_value_type.elisa"' not in env_text:
+if 'include "../types/codegen_value_type.elisa"' not in env_text:
     raise SystemExit("Backend environment no longer assembles the ValueType wrappers")
 if "builtin_state_marker_type(type_name)" not in ANNOTATION_SCOPE.read_text():
     raise SystemExit("typestate annotation resolution no longer maps through the proved wrapper")
@@ -162,7 +162,7 @@ negative_names = {
 for path, expected in ((POSITIVE, positive_names), (NEGATIVE, negative_names)):
     if declarations(path) != expected:
         raise SystemExit(f"{path.name} proof declaration inventory changed")
-    if 'include "../../src/backend/codegen_state_marker_policy.elisa"' not in path.read_text():
+    if 'include "../../src/backend/types/codegen_state_marker_policy.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer imports the production marker policy")
 
 for marker, tag in name_rows:

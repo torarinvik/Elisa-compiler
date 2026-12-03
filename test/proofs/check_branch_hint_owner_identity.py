@@ -9,11 +9,11 @@ def source(path: str) -> str:
     return (ROOT / path).read_text()
 
 
-parser = source("src/parser/parser_stmt_control_flow.elisa")
-backend_module = source("src/backend/codegen_module.elisa") + source("src/backend/codegen_module_emit.elisa")
-backend_structs = source("src/backend/codegen_struct_table.elisa") + source("src/backend/codegen_enum_tables.elisa")
-backend_attrs = source("src/backend/codegen_attrs.elisa")
-backend_branching = source("src/backend/codegen_stmt_branching.elisa")
+parser = source("src/parser/statements/parser_stmt_control_flow.elisa")
+backend_module = source("src/backend/module_emission/codegen_module.elisa") + source("src/backend/module_emission/codegen_module_emit.elisa")
+backend_structs = source("src/backend/types/registry/codegen_struct_table.elisa") + source("src/backend/types/registry/codegen_enum_tables.elisa")
+backend_attrs = source("src/backend/declarations/codegen_attrs.elisa")
+backend_branching = source("src/backend/statements/control_flow/codegen_stmt_branching.elisa")
 smoke = source("test/parity/backend_smoke_ir.sh")
 
 if 'owner: "__branch_hint", name: hint_kind, line: token.line, offset: token.start' not in parser:

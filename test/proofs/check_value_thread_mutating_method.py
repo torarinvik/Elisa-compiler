@@ -15,8 +15,8 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 POSITIVE = HERE / "value_thread_mutating_method.elisa"
 NEGATIVE = HERE / "value_thread_mutating_method_rejected.elisa"
-SOURCE = ROOT / "src/parser/ast_value_thread_mutating_method.elisa"
-INTEGRATION = ROOT / "src/parser/ast_value_threading_mark.elisa"
+SOURCE = ROOT / "src/parser/ast/ast_value_thread_mutating_method.elisa"
+INTEGRATION = ROOT / "src/parser/ast/ast_value_threading_mark.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 COMPILER_PIN = PROVER / "ELISA_COMPILER_REV"
@@ -87,7 +87,7 @@ if proof_names != production_names:
     raise AssertionError("proof contract differs from the ordered production match patterns")
 if "return AstValueThreadMutatingMethod::is_mutating_method(method)" not in proof_theorem:
     raise AssertionError("universal theorem no longer calls the production classifier")
-if 'include "../../src/parser/ast_value_thread_mutating_method.elisa"' not in positive_text:
+if 'include "../../src/parser/ast/ast_value_thread_mutating_method.elisa"' not in positive_text:
     raise AssertionError("positive proof no longer includes the production classifier")
 if 'include "./value_thread_mutating_method.elisa"' not in NEGATIVE.read_text():
     raise AssertionError("negative controls no longer import the positive source-linked proof")

@@ -15,10 +15,10 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-ENCODING = ROOT / "src/driver/frontend_ir_pattern_encoding.elisa"
-WRITER = ROOT / "src/driver/frontend_ir_write.elisa"
-PATTERNS = ROOT / "src/driver/frontend_ir_patterns.elisa"
-TYPE_TABLE = ROOT / "src/driver/frontend_ir_type_table_statements.elisa"
+ENCODING = ROOT / "src/driver/frontend_ir/schema/frontend_ir_pattern_encoding.elisa"
+WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_write.elisa"
+PATTERNS = ROOT / "src/driver/frontend_ir/frontend_ir_patterns.elisa"
+TYPE_TABLE = ROOT / "src/driver/frontend_ir/schema/frontend_ir_type_table_statements.elisa"
 POSITIVE = HERE / "frontend_ir_pattern_encoding.elisa"
 NEGATIVE = HERE / "frontend_ir_pattern_encoding_rejected.elisa"
 
@@ -130,14 +130,14 @@ for constant, value in byte_values.items():
     if constants.get(constant) != value:
         raise SystemExit(f"{constant} changed from its ASCII byte value")
 
-if 'include "./frontend_ir_pattern_encoding.elisa"' not in writer_source or \
+if 'include "./schema/frontend_ir_pattern_encoding.elisa"' not in writer_source or \
         'include "./frontend_ir_patterns.elisa"' not in writer_source:
     raise SystemExit("frontend IR writer no longer imports the encoding constants and pattern emitter")
-if writer_source.index('include "./frontend_ir_pattern_encoding.elisa"') > \
+if writer_source.index('include "./schema/frontend_ir_pattern_encoding.elisa"') > \
         writer_source.index('include "./frontend_ir_patterns.elisa"'):
     raise SystemExit("frontend IR pattern emitter is included before its encoding constants")
-if 'include "../../src/driver/frontend_ir_pattern_encoding.elisa"' not in POSITIVE.read_text() or \
-        'include "../../src/driver/frontend_ir_pattern_encoding.elisa"' not in NEGATIVE.read_text():
+if 'include "../../src/driver/frontend_ir/schema/frontend_ir_pattern_encoding.elisa"' not in POSITIVE.read_text() or \
+        'include "../../src/driver/frontend_ir/schema/frontend_ir_pattern_encoding.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("positive and negative proofs must import the production encoding constants")
 
 pattern_function = code_only(function_body(patterns_source, "ir_pattern_node"))

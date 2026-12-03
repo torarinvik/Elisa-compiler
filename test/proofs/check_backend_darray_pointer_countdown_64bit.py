@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
-SOURCE = ROOT / "src/backend/codegen_interned_types.elisa"
-LOOP = ROOT / "src/backend/codegen_stmt_for_shapes_iterable.elisa"
+SOURCE = ROOT / "src/backend/types/registry/codegen_interned_types.elisa"
+LOOP = ROOT / "src/backend/statements/control_flow/codegen_stmt_for_shapes_iterable.elisa"
 POSITIVE = HERE / "backend_darray_pointer_countdown_64bit.elisa"
 NEGATIVE = HERE / "backend_darray_pointer_countdown_64bit_rejected.elisa"
 

@@ -15,18 +15,18 @@ BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).reso
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 POSITIVE = HERE / "easm_memstate_domain.elisa"
 NEGATIVE = HERE / "easm_memstate_domain_rejected.elisa"
-HELPER = ROOT / "src/backend/easm_memstate_domain.elisa"
-ENV = ROOT / "src/backend/codegen_env.elisa"
-MEMORY = ROOT / "src/backend/easm_verify_memory.elisa"
+HELPER = ROOT / "src/backend/easm/verification/easm_memstate_domain.elisa"
+ENV = ROOT / "src/backend/module_emission/codegen_env.elisa"
+MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")
 environment = ENV.read_text()
-if 'include "easm_memstate_domain.elisa"' not in environment:
+if 'include "../easm/verification/easm_memstate_domain.elisa"' not in environment:
     raise SystemExit("backend environment no longer imports the proved EASM memory-state domain")
-if environment.index('include "easm_memstate_domain.elisa"') > environment.index('include "easm_model.elisa"'):
+if environment.index('include "../easm/verification/easm_memstate_domain.elisa"') > environment.index('include "../easm/easm_model.elisa"'):
     raise SystemExit("EASM memory-state domain is imported after its consumers")
-if 'include "../../src/backend/easm_memstate_domain.elisa"' not in POSITIVE.read_text():
+if 'include "../../src/backend/easm/verification/easm_memstate_domain.elisa"' not in POSITIVE.read_text():
     raise SystemExit("proof no longer imports the production memory-state domain")
 helper = HELPER.read_text()
 if "".join("ensure result >= left".split()) not in "".join(helper.split()) or \

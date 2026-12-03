@@ -46,7 +46,7 @@ NBody wall time, best of 3x5 at load ~40: 17.7 ms -> 12.6-13.0 ms per iteration
 (Rust 9.4 ms, Zig 14.3 ms).
 
 ### stage1 mirror
-- The AA pipeline is mirrored in src/backend/codegen_target_machine.elisa `run_optimization`,
+- The AA pipeline is mirrored in src/backend/target_machine/codegen_target_machine.elisa `run_optimization`,
   with a new extern `LLVMPassBuilderOptionsSetAAPipeline` in llvm_c.elisa. This is
   **untested in stage1**: stage1 is currently unseedable.
 - The hdr/elt widening is **not mirrored**. Stage1 has no darray hdr/elt alias-scope

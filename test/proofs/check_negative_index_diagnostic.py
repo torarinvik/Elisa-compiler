@@ -14,10 +14,10 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-HELPER = ROOT / "src/semantic/negative_index_diagnostic.elisa"
-CONSUMER = ROOT / "src/semantic/check_negative_index.elisa"
-DIAGNOSTIC_TYPES = ROOT / "src/semantic/semantic_types.elisa"
-RENDERER = ROOT / "src/semantic/diagnostic_messages/values_and_lints.elisa"
+HELPER = ROOT / "src/semantic/type_checks/integer_ranges/negative_index_diagnostic.elisa"
+CONSUMER = ROOT / "src/semantic/type_checks/integer_ranges/check_negative_index.elisa"
+DIAGNOSTIC_TYPES = ROOT / "src/semantic/symbol_table/semantic_types.elisa"
+RENDERER = ROOT / "src/semantic/semantic_api/diagnostic_messages/values_and_lints.elisa"
 POSITIVE = HERE / "negative_index_diagnostic.elisa"
 NEGATIVE = HERE / "negative_index_diagnostic_rejected.elisa"
 
@@ -132,7 +132,7 @@ def declarations(path: Path) -> set[str]:
 for path, expected in ((POSITIVE, positive_names), (NEGATIVE, negative_names)):
     if declarations(path) != expected:
         raise SystemExit(f"{path.name} proof declaration inventory changed")
-    if 'include "../../src/semantic/negative_index_diagnostic.elisa"' not in path.read_text():
+    if 'include "../../src/semantic/type_checks/integer_ranges/negative_index_diagnostic.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer proves the production diagnostic helper")
 
 positive_shapes = {

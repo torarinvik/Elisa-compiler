@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-HELPER = ROOT / "src/semantic/shift_operator_name.elisa"
-CHECK = ROOT / "src/semantic/check_shift_non_integral.elisa"
+HELPER = ROOT / "src/semantic/type_checks/operators/shift_operator_name.elisa"
+CHECK = ROOT / "src/semantic/type_checks/operators/check_shift_non_integral.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 PROJECTION = HERE / "parser_token_kind_projection.elisa"
@@ -96,11 +96,11 @@ if 'include "./shift_operator_name.elisa"' not in CHECK.read_text():
     raise SystemExit("semantic shift checker no longer imports the proved classifier")
 if "ShiftOperatorName::is_shift_operator(operator)" not in CHECK.read_text():
     raise SystemExit("semantic shift checker no longer routes through the proved classifier")
-if 'include "./check_shift_non_integral.elisa"' not in SEMANTIC.read_text():
+if 'include "./type_checks/operators/check_shift_non_integral.elisa"' not in SEMANTIC.read_text():
     raise SystemExit("semantic shift checker is no longer in the production pipeline")
 if 'include "./parser_token_kind_projection.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer imports the verified TokenKind projection")
-if f'include "../../src/semantic/shift_operator_name.elisa"' not in POSITIVE.read_text():
+if f'include "../../src/semantic/type_checks/operators/shift_operator_name.elisa"' not in POSITIVE.read_text():
     raise SystemExit("positive proof no longer imports the production classifier")
 if 'include "./shift_operator_name.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("negative controls no longer import the positive source-linked proof")

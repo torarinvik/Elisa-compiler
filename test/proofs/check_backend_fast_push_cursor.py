@@ -20,9 +20,9 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=not args.source_only)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
 PRERESERVE = ROOT / "src/backend/codegen_loop_prereserve.elisa"
-CONTAINER = ROOT / "src/backend/codegen_container_ops.elisa"
-CONTAINER_GROWTH = ROOT / "src/backend/codegen_container_ops_darray_growth.elisa"
-SHAPES = ROOT / "src/backend/codegen_stmt_for_shapes_iterable.elisa"
+CONTAINER = ROOT / "src/backend/containers/codegen_container_ops.elisa"
+CONTAINER_GROWTH = ROOT / "src/backend/containers/codegen_container_ops_darray_growth.elisa"
+SHAPES = ROOT / "src/backend/statements/control_flow/codegen_stmt_for_shapes_iterable.elisa"
 LOOPS = ROOT / "src/backend/codegen_stmt_loops.elisa"
 PROOF = HERE / "backend_fast_push_cursor.elisa"
 REJECTED = HERE / "backend_fast_push_cursor_rejected.elisa"

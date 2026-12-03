@@ -28,7 +28,7 @@ this document does not relax it anywhere.
 | §2.2 stale docs | DONE 2026-09-05 | README/scope/PORTING_GAPS/backend notes rewritten; drift default confirmed; 4 scripts' dead `../stage0/.../elisac-local` default repointed |
 | §2.3 memory refresh | DONE 2026-09-07 | all six notes carry a superseded/closed description pointing at the plan and the closing commits (checked in place; none duplicated) |
 | §3.1.4 `M::Unknown.member()` | DONE 2026-09-05 (verify pending) | `UndefinedModuleMember`, code 203, fixtures `undefined_module_member.{neg,pos}` |
-| §3.3.1 `defer function` + auto-region wrap | DONE 2026-09-05 (verify pending) | predicate shared via `src/semantic/auto_region_wrap.elisa`; fixtures `defer_function_auto_region.{neg,pos}` |
+| §3.3.1 `defer function` + auto-region wrap | DONE 2026-09-05 (verify pending) | predicate shared via `src/semantic/regions/automatic_regions/auto_region_wrap.elisa`; fixtures `defer_function_auto_region.{neg,pos}` |
 | §3.3.3 recursive-enum bare constructor | CLOSED by §2.0b | probed a/b/c shapes: verdict parity (wording differs: stage0 talks about `new` regions) |
 | §3.1.5 nested-module calls decline | VERIFIED 2026-09-06 (gate7-12 on the box, Mac gate; emit_iface nested-module printing fixed the same day) | parser qualifies body-nested modules to `Outer::Inner`; backend hoists them; bare `Inner::f()` resolves against the enclosing owner in semantic + backend |
 | §3.3.5 write-through-ref | DONE 2026-09-05 (verify pending) | `mutable_ref_return_fns` side table in `resolve.elisa`; differential `write_through_mutable_ref_local`, fixtures `write_through_readonly_ref.{neg,pos}` |

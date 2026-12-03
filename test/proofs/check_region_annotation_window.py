@@ -15,22 +15,22 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-SOURCE = ROOT / "src/semantic/region_annotation_order.elisa"
+SOURCE = ROOT / "src/semantic/regions/explicit_regions/region_annotation_order.elisa"
 INTEGRATION = ROOT / "src/semantic/semantic.elisa"
 PIPELINE_SOURCE = ROOT / "src/semantic/semantic_api.elisa"
-LOOP_VIEW = ROOT / "src/semantic/semantic_loop_view.elisa"
-PARSER_ENTRY = ROOT / "src/parser/parser_types_entry.elisa"
+LOOP_VIEW = ROOT / "src/semantic/infrastructure/semantic_loop_view.elisa"
+PARSER_ENTRY = ROOT / "src/parser/core/parser_types_entry.elisa"
 PARSER_MUTATION_SOURCES = {
-    ROOT / "src/parser/parser_core_cursor.elisa",
-    ROOT / "src/parser/parser_func_params.elisa",
-    ROOT / "src/parser/parser_stmt_contextual.elisa",
-    ROOT / "src/parser/parser_stmt_control.elisa",
-    ROOT / "src/parser/parser_stmt_control_blocks.elisa",
-    ROOT / "src/parser/parser_types_function.elisa",
+    ROOT / "src/parser/core/parser_core_cursor.elisa",
+    ROOT / "src/parser/declarations/functions_and_types/parser_func_params.elisa",
+    ROOT / "src/parser/statements/parser_stmt_contextual.elisa",
+    ROOT / "src/parser/statements/parser_stmt_control.elisa",
+    ROOT / "src/parser/statements/parser_stmt_control_blocks.elisa",
+    ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa",
 }
-DESTROYED = ROOT / "src/semantic/check_destroyed_region.elisa"
-HANDLER = ROOT / "src/semantic/check_handler_capture_escape.elisa"
-AUTO_REGION = ROOT / "src/semantic/auto_region_wrap.elisa"
+DESTROYED = ROOT / "src/semantic/regions/explicit_regions/check_destroyed_region.elisa"
+HANDLER = ROOT / "src/semantic/regions/views/check_handler_capture_escape.elisa"
+AUTO_REGION = ROOT / "src/semantic/regions/automatic_regions/auto_region_wrap.elisa"
 POSITIVE = HERE / "region_annotation_window.elisa"
 NEGATIVE = HERE / "region_annotation_window_rejected.elisa"
 
@@ -128,7 +128,7 @@ handler_reset = handler_entry.find("region_annotations_forget_sorted() can Globa
 handler_queries = handler_entry.find("hce_check_declarations(")
 if handler_reset < 0 or handler_queries < 0 or handler_reset > handler_queries:
     raise SystemExit("handler-capture analysis must invalidate before querying the current file's annotations")
-if 'include "./region_annotation_order.elisa"' not in integration:
+if 'include "../regions/explicit_regions/region_annotation_order.elisa"' not in integration:
     raise SystemExit("semantic facade no longer includes the line-window implementation")
 def assert_auto_region_reset_order(pipeline: str) -> None:
     handler_phase = pipeline.find(compact("check_handler_capture_escape(loop_view, table)"))
@@ -174,7 +174,7 @@ for source_path in sorted((ROOT / "src").rglob("*.elisa")):
                 raise SystemExit(f"production annotation mutation escaped the parser: {relative}:{line_number}")
 if constructor_sites != {
     Path("parser/parser_types_entry.elisa"),
-    Path("semantic/semantic_loop_view.elisa"),
+    Path("semantic/infrastructure/semantic_loop_view.elisa"),
 }:
     raise SystemExit(f"Ast::File construction surface changed: {sorted(map(str, constructor_sites))}")
 if not annotation_writes or any(
@@ -187,9 +187,9 @@ if "local_region_annotations: parser.local_region_annotations" not in parser_ent
 if "local_region_annotations: file.local_region_annotations" not in loop_view:
     raise SystemExit("semantic loop view no longer preserves the parsed annotation table")
 for path, function_name, fragment in (
-    (ROOT / "src/parser/parser_core_cursor.elisa", "close_arena_local_region_annotations", "line: region_annotation.line"),
-    (ROOT / "src/parser/parser_stmt_control_blocks.elisa", "prefixed_block_statement", "line: line"),
-    (ROOT / "src/parser/parser_types_function.elisa", "function_declaration", "line: region_annotation.line"),
+    (ROOT / "src/parser/core/parser_core_cursor.elisa", "close_arena_local_region_annotations", "line: region_annotation.line"),
+    (ROOT / "src/parser/statements/parser_stmt_control_blocks.elisa", "prefixed_block_statement", "line: line"),
+    (ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa", "function_declaration", "line: region_annotation.line"),
 ):
     if compact(fragment) not in compact(function_chunk(path.read_text(), function_name)):
         raise SystemExit(f"parser scope closure no longer preserves annotation order in {path.name}")

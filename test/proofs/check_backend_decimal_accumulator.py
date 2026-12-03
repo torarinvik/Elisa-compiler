@@ -14,8 +14,8 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-OPS = ROOT / "src/backend/codegen_binary_ops.elisa"
-SCOPE = ROOT / "src/backend/codegen_scope.elisa"
+OPS = ROOT / "src/backend/expressions/operators/codegen_binary_ops.elisa"
+SCOPE = ROOT / "src/backend/name_resolution/codegen_scope.elisa"
 FACADE = ROOT / "src/backend/codegen.elisa"
 MODEL = HERE / "backend_decimal_accumulator_model.elisa"
 POSITIVE = HERE / "backend_decimal_accumulator.elisa"
@@ -47,9 +47,9 @@ positive_text = POSITIVE.read_text()
 negative_text = NEGATIVE.read_text()
 
 model_text = MODEL.read_text()
-if 'include "./codegen_binary_ops.elisa"' not in scope_text:
+if 'include "../expressions/operators/codegen_binary_ops.elisa"' not in scope_text:
     raise SystemExit("backend scope no longer includes scalar binary-operator lowering")
-if 'include "./codegen_scope.elisa"' not in facade_text:
+if 'include "./name_resolution/codegen_scope.elisa"' not in facade_text:
     raise SystemExit("backend facade no longer includes its scope assembly")
 if compact("const U64_MAX: u64 = 18446744073709551615.u64()") not in compact(model_text):
     raise SystemExit("decimal accumulator u64 maximum changed")

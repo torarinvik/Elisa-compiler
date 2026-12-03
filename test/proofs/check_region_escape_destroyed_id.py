@@ -16,7 +16,7 @@ MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
 POSITIVE = HERE / "region_escape_destroyed_id.elisa"
 NEGATIVE = HERE / "region_escape_destroyed_id_rejected.elisa"
-SOURCE = ROOT / "src/semantic/check_destroyed_region.elisa"
+SOURCE = ROOT / "src/semantic/regions/explicit_regions/check_destroyed_region.elisa"
 INTEGRATION = ROOT / "src/semantic/semantic.elisa"
 
 if not __debug__:
@@ -58,7 +58,7 @@ for fragment in (
 ):
     if compact(fragment) not in production:
         raise SystemExit(f"production invalidation predicate changed without updating its proof: {fragment}")
-if 'include "./check_destroyed_region.elisa"' not in integration:
+if 'include "../regions/explicit_regions/check_destroyed_region.elisa"' not in integration:
     raise SystemExit("semantic integration no longer includes the destroyed-region predicate")
 for caller in (
     "destroyed_mark_region_binding",

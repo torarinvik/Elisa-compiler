@@ -18,10 +18,10 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=not args.source_only)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not args.source_only)
-CONTAINER = ROOT / "src/backend/codegen_container_ops.elisa"
-CONTAINER_GROWTH = ROOT / "src/backend/codegen_container_ops_darray_growth.elisa"
+CONTAINER = ROOT / "src/backend/containers/codegen_container_ops.elisa"
+CONTAINER_GROWTH = ROOT / "src/backend/containers/codegen_container_ops_darray_growth.elisa"
 PRERESERVE = ROOT / "src/backend/codegen_loop_prereserve.elisa"
-SIZE_TYPES = ROOT / "src/backend/codegen_interned_types.elisa"
+SIZE_TYPES = ROOT / "src/backend/types/registry/codegen_interned_types.elisa"
 LLVM_C = ROOT / "src/backend/llvm_c.elisa"
 POSITIVE = HERE / "backend_darray_push_bounds.elisa"
 NEGATIVE = HERE / "backend_darray_push_bounds_rejected.elisa"

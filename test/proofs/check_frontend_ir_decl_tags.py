@@ -16,9 +16,9 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 MANIFEST_CHECKSUM = MANIFEST.with_name(MANIFEST.name + ".sha256")
-TAGS = ROOT / "src/driver/frontend_ir_decl_tags.elisa"
-WRITER = ROOT / "src/driver/frontend_ir_write.elisa"
-DECL_WRITER = ROOT / "src/driver/frontend_ir_decl.elisa"
+TAGS = ROOT / "src/driver/frontend_ir/schema/frontend_ir_decl_tags.elisa"
+WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_write.elisa"
+DECL_WRITER = ROOT / "src/driver/frontend_ir/frontend_ir_decl.elisa"
 POSITIVE = HERE / "frontend_ir_decl_tags.elisa"
 NEGATIVE = HERE / "frontend_ir_decl_tags_rejected.elisa"
 PROOF_REPLAY_TIMEOUT_SECONDS = 60
@@ -145,7 +145,7 @@ expected_tag_contracts = compact(" ".join(
 if expected_tag_contracts not in tag_function:
     raise SystemExit("node_tag no longer states each tag mapping without negated-equality implications")
 
-if 'include "./frontend_ir_decl_tags.elisa"' not in WRITER.read_text():
+if 'include "./schema/frontend_ir_decl_tags.elisa"' not in WRITER.read_text():
     raise SystemExit("frontend IR writer no longer imports the declaration tag policy")
 if 'include "./frontend_ir_decl.elisa"' not in WRITER.read_text():
     raise SystemExit("frontend IR writer no longer imports the declaration encoder")
@@ -227,7 +227,8 @@ if not (mutable_condition < global_tag < const_tag and
         line_indent_at(const_body, const_tag) == line_indent_at(const_body, mutable_condition)):
     raise SystemExit("global and const declaration tags are no longer selected by is_mutable")
 
-type_tables = [ROOT / f"src/driver/frontend_ir_type_table{suffix}.elisa" for suffix in ("", "_2", "_3")]
+type_tables = [ROOT / "src/driver/frontend_ir/schema" / name for name in (
+    "frontend_ir_type_table.elisa", "frontend_ir_type_table_statements.elisa", "frontend_ir_type_table_expressions.elisa")]
 type_table_source = "\n".join(path.read_text() for path in type_tables)
 type_table_text = compact(type_table_source)
 schema_names = {
@@ -297,7 +298,7 @@ negative_names = {
 for path, expected in ((POSITIVE, positive_names), (NEGATIVE, negative_names)):
     if declarations(path) != expected:
         raise SystemExit(f"{path.name} proof declaration inventory changed")
-    if 'include "../../src/driver/frontend_ir_decl_tags.elisa"' not in path.read_text():
+    if 'include "../../src/driver/frontend_ir/schema/frontend_ir_decl_tags.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer includes the production declaration tag policy")
 
 positive_shapes = {

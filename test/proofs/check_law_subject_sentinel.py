@@ -14,13 +14,13 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-PARSER = ROOT / "src/parser/parser_decl_law.elisa"
-PARSER_HEADER = ROOT / "src/parser/parser_law_header.elisa"
-SEMANTIC_PASS = ROOT / "src/semantic/check_law_subject.elisa"
+PARSER = ROOT / "src/parser/declarations/parser_decl_law.elisa"
+PARSER_HEADER = ROOT / "src/parser/declarations/parser_law_header.elisa"
+SEMANTIC_PASS = ROOT / "src/semantic/contracts/well_formedness/check_law_subject.elisa"
 SEMANTIC_ROOT = ROOT / "src/semantic/semantic.elisa"
 PARALLEL_PASSES = ROOT / "src/semantic/semantic_parallel_passes.elisa"
 SEMANTIC_API = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
-DIAGNOSTIC_MESSAGE = ROOT / "src/semantic/diagnostic_messages/proofs.elisa"
+DIAGNOSTIC_MESSAGE = ROOT / "src/semantic/semantic_api/diagnostic_messages/proofs.elisa"
 POSITIVE = HERE / "law_subject_sentinel.elisa"
 NEGATIVE = HERE / "law_subject_sentinel_rejected.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
@@ -115,7 +115,7 @@ if "deflaw_header_has_subject(parser:Parser&)->bool" not in compact(PARSER_HEADE
 if not semantic_source_matches(semantic_source):
     raise SystemExit("semantic law-subject pass no longer implements its exact sentinel and owner guard")
 
-if 'include "./check_law_subject.elisa"' not in SEMANTIC_ROOT.read_text():
+if 'include "./contracts/well_formedness/check_law_subject.elisa"' not in SEMANTIC_ROOT.read_text():
     raise SystemExit("semantic root no longer includes the law-subject pass")
 parallel = compact(PARALLEL_PASSES.read_text())
 if f"ifpass_id=={LAW_SUBJECT_PASS_ID}:table<-check_law_subject(loop_view,table)" not in parallel:

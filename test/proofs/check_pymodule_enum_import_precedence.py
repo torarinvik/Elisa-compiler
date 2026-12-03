@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULTS = ROOT / "src/driver/pymodule/defaults/alias_targets.elisa"
+DEFAULTS = ROOT / "src/driver/pymodule/default_arguments/defaults/alias_targets.elisa"
 
 
 def compact_function(source: str, name: str) -> str:
@@ -142,7 +142,7 @@ nested_smoke = (ROOT / "test/parity/pymodule_inherited_wildcard_precedes_local_s
 if '"default": "17"' not in nested_smoke:
     raise SystemExit("nested wildcard smoke must assert the inherited parent candidate")
 
-defaults_source = (ROOT / "src/driver/pymodule/defaults.elisa").read_text(encoding="utf-8")
+defaults_source = (ROOT / "src/driver/pymodule/default_arguments/defaults.elisa").read_text(encoding="utf-8")
 visible_alias = compact_function(defaults_source, "pymodule_default_visible_module_alias")
 if not (
     'annotation.name!="__using_alias"orannotation.owner!=name' in visible_alias

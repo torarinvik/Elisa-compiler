@@ -14,14 +14,14 @@ def compact(text: str) -> str:
     return "".join(line.split("#", 1)[0] for line in text.splitlines()).replace(" ", "").replace("\t", "").replace("\n", "")
 
 
-PARSER = source("src/parser/parser_expr.elisa")
-PRIMARY = source("src/parser/parser_expr_primary.elisa")
-TABLE_TYPES = source("src/semantic/semantic_types_symbol_table.elisa")
+PARSER = source("src/parser/expressions/parser_expr.elisa")
+PRIMARY = source("src/parser/expressions/parser_expr_primary.elisa")
+TABLE_TYPES = source("src/semantic/symbol_table/semantic_types_symbol_table.elisa")
 TABLE_SETUP = source("src/semantic/semantic_api/table_setup.elisa")
 DIAGNOSTICS = source("src/semantic/semantic_api/diagnostic_output.elisa")
-POSITIONAL = source("src/semantic/check_positional_construction.elisa")
-PACKED = source("src/semantic/check_packed_move_store.elisa")
-LOCAL_VIEW = source("src/semantic/check_local_view_return_escape_lambdas.elisa")
+POSITIONAL = source("src/semantic/type_checks/fields_and_indexing/check_positional_construction.elisa")
+PACKED = source("src/semantic/declarations/data_layouts/check_packed_move_store.elisa")
+LOCAL_VIEW = source("src/semantic/regions/views/check_local_view_return_escape_lambdas.elisa")
 FIXTURE = source("test/repro/new_construct_owner_line_zero.elisa")
 SMOKE = source("test/parity/new_construct_owner_line_zero_smoke.sh")
 

@@ -3,7 +3,7 @@
 projection of.
 
 Split out of wasm_build.py: the scan is also what test/parity/wasm_build_unit.py exercises
-directly, and what the driver's own port in src/driver/emit_wasm_exports.elisa is diffed
+directly, and what the driver's own port in src/driver/wasm/emit_wasm_exports.elisa is diffed
 against.  Nothing here touches the filesystem except `read_flat_source`, which splices the
 include graph the same way the compiler does.
 """

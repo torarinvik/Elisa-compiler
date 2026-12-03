@@ -14,10 +14,10 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-HELPER = ROOT / "src/lexer/lexer_comment_scan.elisa"
+HELPER = ROOT / "src/lexer/scanners/lexer_comment_scan.elisa"
 STEP = ROOT / "src/lexer/lexer_position_step.elisa"
 LEXER = ROOT / "src/lexer/lexer.elisa"
-COMMENTS = ROOT / "src/lexer/lexer_comments.elisa"
+COMMENTS = ROOT / "src/lexer/scanners/lexer_comments.elisa"
 TOKENS = ROOT / "src/lexer/lexer_tokens.elisa"
 CORE = ROOT / "src/lexer/lexer_core.elisa"
 TOKEN = ROOT / "src/lexer/lexer_token.elisa"
@@ -64,7 +64,7 @@ def declarations(path: Path) -> set[str]:
 
 
 helper_text = HELPER.read_text()
-if 'include "./lexer_position_step.elisa"' not in helper_text:
+if 'include "../lexer_position_step.elisa"' not in helper_text:
     raise SystemExit("comment scan model no longer imports the production cursor transition")
 expected_helper = {
     "remaining": "def remaining(source_length: usize, position: usize) -> usize: requires position <= source_length ensure result <= source_length return source_length - position",
@@ -82,9 +82,9 @@ if three_step != expected_three_step:
     raise SystemExit("three-character comment delimiter model no longer composes three guarded cursor steps")
 
 facade_text = LEXER.read_text()
-if 'include "./lexer_comment_scan.elisa"' not in facade_text:
+if 'include "./scanners/lexer_comment_scan.elisa"' not in facade_text:
     raise SystemExit("lexer facade no longer includes the proved comment cursor model")
-if facade_text.index('include "./lexer_comment_scan.elisa"') > facade_text.index('include "./lexer_comments.elisa"'):
+if facade_text.index('include "./scanners/lexer_comment_scan.elisa"') > facade_text.index('include "./scanners/lexer_comments.elisa"'):
     raise SystemExit("comment cursor proof model must be in scope before the production scanners")
 
 comments_text = COMMENTS.read_text()
@@ -206,7 +206,7 @@ negative_names = {
 for path, expected in ((POSITIVE, positive_names), (NEGATIVE, negative_names)):
     if declarations(path) != expected:
         raise SystemExit(f"{path.name} proof declaration inventory changed")
-    if 'include "../../src/lexer/lexer_comment_scan.elisa"' not in path.read_text():
+    if 'include "../../src/lexer/scanners/lexer_comment_scan.elisa"' not in path.read_text():
         raise SystemExit(f"{path.name} no longer proves the production comment cursor model")
 
 positive_shapes = {

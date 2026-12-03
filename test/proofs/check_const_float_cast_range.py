@@ -18,9 +18,9 @@ POSITIVE = HERE / "const_float_cast_range.elisa"
 NEGATIVE = HERE / "const_float_cast_range_rejected.elisa"
 SIGN_POSITIVE = HERE / "const_float_cast_sign_parity.elisa"
 SIGN_NEGATIVE = HERE / "const_float_cast_sign_parity_rejected.elisa"
-RANGE = ROOT / "src/semantic/const_float_cast_range.elisa"
-CHECKER = ROOT / "src/semantic/check_const_float_cast.elisa"
-CODEGEN_TYPES = ROOT / "src/backend/codegen_value_type.elisa"
+RANGE = ROOT / "src/semantic/type_checks/integer_ranges/const_float_cast_range.elisa"
+CHECKER = ROOT / "src/semantic/type_checks/integer_ranges/check_const_float_cast.elisa"
+CODEGEN_TYPES = ROOT / "src/backend/types/codegen_value_type.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 PARITY = ROOT / "test/parity/const_float_cast_smoke.sh"
 
@@ -47,8 +47,8 @@ semantic_text = SEMANTIC.read_text()
 range_text = RANGE.read_text()
 checker_text = CHECKER.read_text()
 parity_text = PARITY.read_text()
-if 'include "./const_float_cast_range.elisa"' not in semantic_text or \
-        semantic_text.index('include "./const_float_cast_range.elisa"') > semantic_text.index('include "./check_const_float_cast.elisa"'):
+if 'include "./type_checks/integer_ranges/const_float_cast_range.elisa"' not in semantic_text or \
+        semantic_text.index('include "./type_checks/integer_ranges/const_float_cast_range.elisa"') > semantic_text.index('include "./type_checks/integer_ranges/check_const_float_cast.elisa"'):
     raise SystemExit("constant cast range helper must be included before its semantic consumer")
 
 semantic_range_check = compact(function_section(checker_text, "const_float_cast_invalid"))

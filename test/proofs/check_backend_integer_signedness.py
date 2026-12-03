@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
-SOURCE = ROOT / "src/backend/codegen_binary_ops.elisa"
+SOURCE = ROOT / "src/backend/expressions/operators/codegen_binary_ops.elisa"
 TOKENS = ROOT / "src/lexer/tokens.elisa"
 POSITIVE = HERE / "backend_integer_signedness.elisa"
 NEGATIVE = HERE / "backend_integer_signedness_rejected.elisa"

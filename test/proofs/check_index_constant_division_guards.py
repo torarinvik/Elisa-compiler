@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
 FOLD_SOURCE = ROOT / "src/semantic/check_index_out_of_bounds.elisa"
-MIN_SOURCE = ROOT / "src/semantic/check_ensure_strict.elisa"
+MIN_SOURCE = ROOT / "src/semantic/contracts/postconditions/check_ensure_strict.elisa"
 POSITIVE = HERE / "index_constant_division_guards.elisa"
 NEGATIVE = HERE / "index_constant_division_guards_rejected.elisa"
 

@@ -16,8 +16,8 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve(strict=True)
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-SOURCE = ROOT / "src/backend/codegen_annotation_row_index.elisa"
-HASH_SOURCE = ROOT / "src/backend/codegen_annotation_row_hash.elisa"
+SOURCE = ROOT / "src/backend/name_resolution/codegen_annotation_row_index.elisa"
+HASH_SOURCE = ROOT / "src/backend/name_resolution/codegen_annotation_row_hash.elisa"
 FACADE = ROOT / "src/backend/codegen.elisa"
 POSITIVE = HERE / "backend_annotation_index_hash.elisa"
 NEGATIVE = HERE / "backend_annotation_index_hash_rejected.elisa"
@@ -110,8 +110,8 @@ if "const ANNOTATION_INDEX_HASH_OFFSET: u64 = 14695981039346656037" not in hash_
     raise SystemExit("production hash offset basis changed")
 if "const ANNOTATION_INDEX_HASH_PRIME: u64 = 1099511628211" not in hash_text:
     raise SystemExit("production hash prime changed")
-hash_include = 'include "./codegen_annotation_row_hash.elisa"'
-index_include = 'include "./codegen_annotation_row_index.elisa"'
+hash_include = 'include "./name_resolution/codegen_annotation_row_hash.elisa"'
+index_include = 'include "./name_resolution/codegen_annotation_row_index.elisa"'
 if facade_text.count(hash_include) != 1 or facade_text.count(index_include) != 1:
     raise SystemExit("backend facade must include both annotation index modules exactly once")
 if facade_text.index(hash_include) > facade_text.index(index_include):
@@ -138,7 +138,7 @@ if first != expected_first:
 if pair != expected_pair:
     raise SystemExit("candidate rows must traverse the owner chain and compare exact owner/name fields")
 
-if 'include "../../src/backend/codegen_annotation_row_hash.elisa"' not in positive_text:
+if 'include "../../src/backend/name_resolution/codegen_annotation_row_hash.elisa"' not in positive_text:
     raise SystemExit("proof must import the production owner-hash implementation")
 if not negative_text.startswith('include "./backend_annotation_index_hash.elisa"'):
     raise SystemExit("negative control must include the admitted production-linked proof")

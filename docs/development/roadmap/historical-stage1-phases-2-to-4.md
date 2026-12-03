@@ -269,7 +269,7 @@ helper over tokens exists yet — write one keyed on `tokens[i].start`.
 `#line` directives regress fmt 32→19 and why test-runner cannot echo stage0's
 directive-bearing expansion. Once keyed by token index: test-runner's remaining byte
 difference closes, cross-include diagnostic attribution needs no map, and 4.1 gets simpler.
-Files: `src/driver/emit_fmt_expr.elisa` (`fmt_*` span recovery), `elisac.elisa`
+Files: `src/driver/formatter/emit_fmt_expr.elisa` (`fmt_*` span recovery), `elisac.elisa`
 `emit_iface_decl` token-span path, `c_header.elisa`. Gate: all four `emit_*_parity` ratchets
 must not drop; test-runner 52/52 + build-and-run.
 

@@ -124,8 +124,8 @@ components; `-g` DWARF and `-Wperf`; overflow-safe semantic proof arithmetic (13
 
 ### 1.4 Uncommitted work in the tree (commit FIRST — §2.0)
 
-`src/parser/parser_effect_identity.elisa`, `src/parser/parser_expr_ops.elisa`,
-`src/parser/parser_stmt_control_blocks.elisa`, `src/semantic/check_abstract_effects.elisa`,
+`src/parser/effects/parser_effect_identity.elisa`, `src/parser/expressions/parser_expr_ops.elisa`,
+`src/parser/statements/parser_stmt_control_blocks.elisa`, `src/semantic/effects/abstract_effects/check_abstract_effects.elisa`,
 `test/parity/effect_handler_stage1_smoke.sh` (+5 `run_negative` lines) and five new
 fixtures under `test/fixtures/effects/` (`handler_{qualified,toplevel,dotted}_head_other_module`,
 `dotted_module_{effect_install,handler_target}`). Verified green through the full chain in
@@ -195,7 +195,7 @@ same-terminal names in separate modules. NOT yet checked:
 Approach: extend the probe matrix in `/tmp/elisa-probe*` (q1–q5, p1–p10, r1) with one program
 per shape, stage0 as oracle, fix identity resolution in `parser_effect_identity.elisa` for each
 divergence, pin each as a `run_native_result` or `run_negative` line. Files:
-`src/parser/parser_effect_identity.elisa`, `parser_expr_ops.elisa` (`handler_operation_callee`,
+`src/parser/effects/parser_effect_identity.elisa`, `parser_expr_ops.elisa` (`handler_operation_callee`,
 `handler_effect_head_matches`), `parser_stmt_control_blocks.elisa` (`consume_can_handler_clause`).
 
 **3.1.2 Dedicated frontend diagnostic for "generic helper, no compatible handler".** Today it

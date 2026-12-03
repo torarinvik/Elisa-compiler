@@ -24,31 +24,31 @@ ROOT = Path(__file__).resolve().parents[2]
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
-BRANCH_TAGS = ROOT / "src/parser/static_if_branch.elisa"
+BRANCH_TAGS = ROOT / "src/parser/ast/static_if_branch.elisa"
 PARSER_FACADE = ROOT / "src/parser/parser.elisa"
-PARSER_CORE = ROOT / "src/parser/parser_core.elisa"
-PARSER_CORE_MEMBER_TABLES = ROOT / "src/parser/parser_core_member_tables.elisa"
+PARSER_CORE = ROOT / "src/parser/core/parser_core.elisa"
+PARSER_CORE_MEMBER_TABLES = ROOT / "src/parser/core/parser_core_member_tables.elisa"
 PARSER_TOKENS = ROOT / "src/parser/parser_tokens.elisa"
-PARSER_DECL = ROOT / "src/parser/parser_decl.elisa"
-PARSER_DECL_IMPL = ROOT / "src/parser/parser_decl_impl.elisa"
-PARSER_DECL_MODULE = ROOT / "src/parser/parser_decl_module.elisa"
-PARSER_STMT = ROOT / "src/parser/parser_stmt.elisa"
-PARSER_TYPES_ENTRY = ROOT / "src/parser/parser_types_entry.elisa"
-BACKEND_FACADE = ROOT / "src/backend/codegen_struct_reg.elisa"
-CODEGEN_MODULE = ROOT / "src/backend/codegen_module.elisa"
-CODEGEN_STMT = ROOT / "src/backend/codegen_stmt_blocks_exprs.elisa"
-CODEGEN_TABLE = ROOT / "src/backend/codegen_struct_table.elisa"
-CODEGEN_DECL_HOISTING = ROOT / "src/backend/codegen_decl_hoisting.elisa"
-DRIVER_UNSAFE = ROOT / "src/driver/elisac_emit_unsafe_report.elisa"
-DRIVER_UNSAFE_SEGMENTS = ROOT / "src/driver/elisac_emit_unsafe_report_segments.elisa"
-POLICY = ROOT / "src/backend/codegen_static_if_policy.elisa"
-SELECTOR = ROOT / "src/backend/codegen_static_if.elisa"
-MEXT = ROOT / "src/semantic/check_module_extension_target.elisa"
-FILE_VIEW = ROOT / "src/semantic/semantic_loop_view.elisa"
-STATIC_IF_CONDITION = ROOT / "src/semantic/check_static_if_condition.elisa"
+PARSER_DECL = ROOT / "src/parser/declarations/parser_decl.elisa"
+PARSER_DECL_IMPL = ROOT / "src/parser/declarations/parser_decl_impl.elisa"
+PARSER_DECL_MODULE = ROOT / "src/parser/declarations/parser_decl_module.elisa"
+PARSER_STMT = ROOT / "src/parser/statements/parser_stmt.elisa"
+PARSER_TYPES_ENTRY = ROOT / "src/parser/core/parser_types_entry.elisa"
+BACKEND_FACADE = ROOT / "src/backend/types/registry/codegen_struct_reg.elisa"
+CODEGEN_MODULE = ROOT / "src/backend/module_emission/codegen_module.elisa"
+CODEGEN_STMT = ROOT / "src/backend/statements/codegen_stmt_blocks_exprs.elisa"
+CODEGEN_TABLE = ROOT / "src/backend/types/registry/codegen_struct_table.elisa"
+CODEGEN_DECL_HOISTING = ROOT / "src/backend/declarations/codegen_decl_hoisting.elisa"
+DRIVER_UNSAFE = ROOT / "src/driver/interface_and_unsafe_reports/elisac_emit_unsafe_report.elisa"
+DRIVER_UNSAFE_SEGMENTS = ROOT / "src/driver/interface_and_unsafe_reports/elisac_emit_unsafe_report_segments.elisa"
+POLICY = ROOT / "src/backend/compile_time_evaluation/codegen_static_if_policy.elisa"
+SELECTOR = ROOT / "src/backend/compile_time_evaluation/codegen_static_if.elisa"
+MEXT = ROOT / "src/semantic/resolution/modules_and_visibility/check_module_extension_target.elisa"
+FILE_VIEW = ROOT / "src/semantic/infrastructure/semantic_loop_view.elisa"
+STATIC_IF_CONDITION = ROOT / "src/semantic/static_evaluation/check_static_if_condition.elisa"
 FULL_PIPELINE = ROOT / "src/semantic/semantic_api/full_pipeline.elisa"
-DRIVER_AST_DECL = ROOT / "src/driver/elisac_emit_ast_decl.elisa"
-STATIC_RUNTIME = ROOT / "src/semantic/check_static_runtime_stmt.elisa"
+DRIVER_AST_DECL = ROOT / "src/driver/ast_summary/elisac_emit_ast_decl.elisa"
+STATIC_RUNTIME = ROOT / "src/semantic/static_evaluation/check_static_runtime_stmt.elisa"
 STATIC_RUNTIME_FIXTURE = ROOT / "test/repro/static_block_runtime_call_line_reset_rejected.elisa"
 STATIC_RUNTIME_NESTED_FIXTURE = ROOT / "test/repro/static_if_inside_bare_static_runtime.elisa"
 STATIC_RUNTIME_INACTIVE_FIXTURE = ROOT / "test/repro/static_if_inactive_nested_bare_static.elisa"
@@ -57,12 +57,12 @@ STATIC_RUNTIME_IMPORT_FIXTURE = ROOT / "test/repro/static_block_imported_runtime
 STATIC_RUNTIME_SMOKE = ROOT / "test/parity/static_if_runtime_call_smoke.sh"
 STATIC_FN_FILTER_FIXTURE = ROOT / "test/repro/static_function_nested_offset_filter.elisa"
 STATIC_FN_FILTER_SMOKE = ROOT / "test/parity/static_function_nested_offset_filter_smoke.sh"
-STATIC_CALL_CONTEXT = ROOT / "src/semantic/check_static_call_context.elisa"
+STATIC_CALL_CONTEXT = ROOT / "src/semantic/static_evaluation/check_static_call_context.elisa"
 STATIC_CALL_CONTEXT_FIXTURE = ROOT / "test/repro/static_call_context_module_identity.elisa"
 STATIC_CALL_CONTEXT_SMOKE = ROOT / "test/parity/static_call_context_module_identity_smoke.sh"
 LEXICAL_MODULE_FIXTURE = ROOT / "test/repro/static_if_condition_lexical_module.elisa"
 LEXICAL_MODULE_SMOKE = ROOT / "test/parity/static_if_condition_lexical_module_smoke.sh"
-TRY_FALLIBLE = ROOT / "src/semantic/check_try_fallible.elisa"
+TRY_FALLIBLE = ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible.elisa"
 BACKEND_ID_FIXTURE = ROOT / "test/repro/static_if_same_line_heads.elisa"
 MANUAL_FILE_LITERAL = ROOT / "test/repro/cpu_optional_goal_allocation_probe.elisa"
 POSITIVE = HERE / "backend_static_if_selection.elisa"
@@ -103,11 +103,11 @@ def require_branch_kind_contract() -> None:
         raise SystemExit("shared static-if branch tags or named depth/false constants changed")
     parser_facade = compact(PARSER_FACADE.read_text())
     backend_facade = compact(BACKEND_FACADE.read_text())
-    if 'include"./static_if_branch.elisa"' not in parser_facade:
+    if 'include"./ast/static_if_branch.elisa"' not in parser_facade:
         raise SystemExit("parser no longer includes the shared static-if branch tags")
     backend_order = [
-        backend_facade.find('include"./codegen_static_if_policy.elisa"'),
-        backend_facade.find('include"./codegen_static_if.elisa"'),
+        backend_facade.find('include"../../compile_time_evaluation/codegen_static_if_policy.elisa"'),
+        backend_facade.find('include"../../compile_time_evaluation/codegen_static_if.elisa"'),
     ]
     if any(position < 0 for position in backend_order) or backend_order != sorted(backend_order):
         raise SystemExit("backend must include the policy before the selector; branch tags come through Parser")
@@ -272,14 +272,14 @@ def require_static_if_callers() -> None:
 def require_proof_shapes() -> None:
     if declarations(POSITIVE) != POSITIVE_NAMES or declarations(NEGATIVE) != NEGATIVE_NAMES:
         raise SystemExit("static-if proof declaration inventory changed")
-    if 'include "../../src/parser/static_if_branch.elisa"' not in POSITIVE.read_text():
+    if 'include "../../src/parser/ast/static_if_branch.elisa"' not in POSITIVE.read_text():
         raise SystemExit("positive proof must include the parser's exact branch-tag source")
-    if 'include "../../src/backend/codegen_static_if_policy.elisa"' not in POSITIVE.read_text():
+    if 'include "../../src/backend/compile_time_evaluation/codegen_static_if_policy.elisa"' not in POSITIVE.read_text():
         raise SystemExit("positive proof must include the backend's exact policy source")
     if POSITIVE.read_text().splitlines()[:3] != [
         "# Proofs include and verify the exact branch policy consumed by the backend.",
-        'include "../../src/parser/static_if_branch.elisa"',
-        'include "../../src/backend/codegen_static_if_policy.elisa"',
+        'include "../../src/parser/ast/static_if_branch.elisa"',
+        'include "../../src/backend/compile_time_evaluation/codegen_static_if_policy.elisa"',
     ]:
         raise SystemExit("positive proof source-link includes must remain first and direct")
 

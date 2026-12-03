@@ -4,16 +4,16 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PARAMS = ROOT / "src/parser/parser_func_params.elisa"
-FUNCTIONS = ROOT / "src/parser/parser_types_function.elisa"
-REGION_TYPES = ROOT / "src/parser/parser_types_signature.elisa"
-REGION_LOCAL = ROOT / "src/parser/parser_stmt_control.elisa"
-REGION_SCOPE = ROOT / "src/parser/parser_core_cursor.elisa"
-CORE = ROOT / "src/parser/parser_core.elisa"
-CORE_INIT = ROOT / "src/parser/parser_core_member_tables.elisa"
-REGION = ROOT / "src/semantic/check_local_region_annotation.elisa"
+PARAMS = ROOT / "src/parser/declarations/functions_and_types/parser_func_params.elisa"
+FUNCTIONS = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
+REGION_TYPES = ROOT / "src/parser/declarations/functions_and_types/parser_types_signature.elisa"
+REGION_LOCAL = ROOT / "src/parser/statements/parser_stmt_control.elisa"
+REGION_SCOPE = ROOT / "src/parser/core/parser_core_cursor.elisa"
+CORE = ROOT / "src/parser/core/parser_core.elisa"
+CORE_INIT = ROOT / "src/parser/core/parser_core_member_tables.elisa"
+REGION = ROOT / "src/semantic/regions/explicit_regions/check_local_region_annotation.elisa"
 SEMANTIC_API = ROOT / "src/semantic/semantic_api.elisa"
-TYPE_TABLE = ROOT / "src/semantic/type_table.elisa"
+TYPE_TABLE = ROOT / "src/semantic/resolution/types/type_table.elisa"
 UNIT_TEST = ROOT / "test/parity/parser_ast_extern.elisa"
 SMOKE = ROOT / "test/parity/region_scope_smoke.sh"
 

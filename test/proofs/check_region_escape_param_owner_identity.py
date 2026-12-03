@@ -3,8 +3,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-WALK = (ROOT / "src/semantic/check_region_escape/walk_recovery.elisa").read_text()
-PARSER = (ROOT / "src/parser/parser_types_function.elisa").read_text()
+WALK = (ROOT / "src/semantic/regions/escape/check_region_escape/walk_recovery.elisa").read_text()
+PARSER = (ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/region_escape_param_owner_line_zero.elisa").read_text()
 SMOKE = (ROOT / "test/parity/region_scope_smoke.sh").read_text()
 

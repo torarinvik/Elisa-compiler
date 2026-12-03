@@ -7,7 +7,7 @@
 #
 # stage0 (recordCallFilledElementStates / fillMayAdopt) rejects this with a RegionStoreEscape
 # into "__rg_<param>"; stage1 accepted it and the parameter outlived the frame's buffer.
-# stage1 now mirrors the rule in src/semantic/check_handler_capture_escape.elisa.
+# stage1 now mirrors the rule in src/semantic/regions/views/check_handler_capture_escape.elisa.
 #
 #   1. every test/repro/handler_capture_escape/rejected/*.elisa (and the older
 #      handler_capture_local_escape.neg.elisa) is rejected by BOTH compilers with no object
