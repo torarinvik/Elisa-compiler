@@ -610,7 +610,9 @@ protocol-state proof alone does not prove filesystem durability or OS behavior.
   up, and transitions after reads, with Stage0's messages on both compilers. A
   `match` or a conditional expression uses a linear value up only when every arm
   or branch it can run does: a `match` that names every variant or ends in `_`,
-  but not one over integers with no `_`, which may run no arm at all.
+  but not one over integers with no `_`, which may run no arm at all. An `if`
+  whose branches each use the value up and return uses it up too; nothing after
+  it runs.
 
 The broader `diagnostics_diff.sh` gate is **not green**: the final 2026-10-03 run
 reported 104 missing/changed Stage0 messages. The constructor-mismatch wording
