@@ -3,8 +3,10 @@
 # can load: thread positions and math become instructions, a `BlockShared`
 # global becomes the block's own memory, both barriers are present, and only
 # the kernel is visible outside the code object. Two kernels whose struct
-# parameters share a short name must each take their own module's struct. Needs `ld.lld` and LLVM's
-# `llvm-objdump` and `llvm-readelf`; skips when either is missing.
+# parameters share a short name must each take their own module's struct, and
+# block-shared scratch whose length a named constant gives must keep it. Needs
+# `ld.lld` and LLVM's `llvm-objdump` and `llvm-readelf`; skips when either is
+# missing.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -66,4 +68,16 @@ for level in -O0 -O2; do
     [[ "$sizes" == "first 8;second 12;" ]] || fail "$level gave the struct parameters the wrong sizes: $sizes"
 done
 echo "  structs of the same short name kept apart"
+
+# `BlockShared[array[f32, VALUES]]` with VALUES 64 is 256 bytes of the block's memory.
+fixture="$ROOT/test/parity/fixtures/gpu/block_shared_named_length.elisa"
+for level in -O0 -O2; do
+    ELISA_LD_LLD="$LINKER" "$STAGE1" "$level" -mcpu=gfx1200 -emit hsaco -o "$WORK/named_length.hsaco" "$fixture" >"$WORK/named_length.log" 2>&1 || {
+        cat "$WORK/named_length.log" >&2
+        fail "the named-length scratch kernel did not compile at $level"
+    }
+    "$READELF" --notes "$WORK/named_length.hsaco" >"$WORK/named_length.txt"
+    grep -q '\.group_segment_fixed_size: *256$' "$WORK/named_length.txt" || fail "$level did not give the scratch the length VALUES names"
+done
+echo "  a named constant gives block-shared scratch its length"
 echo "hsaco gpu library smoke OK"

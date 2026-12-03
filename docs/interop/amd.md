@@ -85,6 +85,9 @@ global mutable partial_sums: BlockShared[array[f32, 256]]
 The memory starts with no defined contents and lasts until the block ends.
 Its size counts toward the block's limit.
 
+The array's length can be a constant rather than a literal, such as
+`array[f32, VALUES]` with `const VALUES: u32 = 256` declared beside it.
+
 ## Arrays a thread holds
 
 As on [NVIDIA GPUs](nvidia.md#arrays-a-thread-holds), a counted loop with

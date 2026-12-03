@@ -100,6 +100,9 @@ The memory starts with no defined contents and lasts until the block ends.
 Its size counts toward the block's shared-memory limit. On any other target a
 `BlockShared` global is an ordinary global.
 
+The array's length can be a constant rather than a literal, such as
+`array[f32, VALUES]` with `const VALUES: u32 = 256` declared beside it.
+
 ## Arrays a thread holds
 
 A fixed-size array, such as a local `f32[8]`, stays in the thread's
