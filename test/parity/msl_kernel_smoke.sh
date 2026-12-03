@@ -4,8 +4,9 @@
 # buffer of its position, a struct parameter is read from its buffer, the block
 # barrier is a threadgroup barrier, a `BlockShared` global lives in the
 # threadgroup's memory, a value assigned to `_` is evaluated and dropped, a
-# condition is written in one pair of parentheses, and a constant is reached
-# through a path two modules deep. What Metal cannot express must be refused.
+# condition is written in one pair of parentheses, and constants are reached
+# through paths two and three modules deep and through a path written from inside
+# the enclosing module. What Metal cannot express must be refused.
 # Where the machine has a Metal GPU and a Swift compiler, the GPU's own compiler
 # must accept the sources, and the kernel's threads must share the memory when
 # it runs.
@@ -15,6 +16,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
 SOURCE="$ROOT/test/repro/msl_kernel.elisa"
 NESTED_SOURCE="$ROOT/test/parity/fixtures/msl/nested_const_module.elisa"
+GPU_FIXTURES="$ROOT/test/parity/fixtures/gpu"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/msl-kernel.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
@@ -51,6 +53,16 @@ grep -q '^constant float Layout__Slots__SCALE = 2048.0f;' "$nested" || fail "the
 grep -q '^values\[Layout__Slots__FIRST\] = Layout__Slots__SCALE;' "$nested" || fail "the path two modules deep was not written as the constant's name"
 echo "  constants two modules deep reached"
 
+# `Outer::Middle::Inner::SLOT` from another module, and `Middle::Inner::SLOT` from inside `Outer`, both name `Outer__Middle__Inner__SLOT`.
+for fixture in const_three_modules_deep const_path_from_enclosing_module; do
+    "$STAGE1" -Wnever-leak=strict -emit msl -o "$WORK/$fixture.metal" "$GPU_FIXTURES/$fixture.elisa" >"$WORK/$fixture.log" 2>&1 || {
+        cat "$WORK/$fixture.log" >&2
+        fail "$fixture could not reach its constants"
+    }
+    grep -q '^values\[Outer__Middle__Inner__SLOT\] = Outer__Middle__Inner__GAIN;' "$WORK/$fixture.metal" || fail "$fixture did not write its path as the constant's name"
+done
+echo "  constants three modules deep and from the enclosing module reached"
+
 # Metal has no double precision, so a kernel that uses it is refused by name.
 printf 'include "std:gpu.elisa"\n\n@callconv(gpu_kernel)\ndef widen_entry(values: mutable f32&, totals: mutable f64&) -> void:\n    totals[0] <- values[0].f64()\n\nexport fn widen(values: mutable f32&, totals: mutable f64&) -> void = widen_entry\n' >"$WORK/double.elisa"
 if "$STAGE1" -emit msl -o "$WORK/double.metal" "$WORK/double.elisa" >"$WORK/double.log" 2>&1; then
@@ -79,7 +91,11 @@ if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT
         grep -qx "every thread saw the block's sum" "$WORK/device.log" || { cat "$WORK/device.log" >&2; fail "the threads did not share the block's memory"; }
         "$WORK/device_check" "$nested" >"$WORK/nested_device.log" 2>&1 || { cat "$WORK/nested_device.log" >&2; fail "the GPU's compiler refused the constants two modules deep"; }
         grep -qx 'fill_values' "$WORK/nested_device.log" || fail "the GPU's compiler found no kernel named fill_values"
-        echo "  the GPU's compiler accepts both sources, and the threads share the block's memory"
+        for fixture in const_three_modules_deep const_path_from_enclosing_module; do
+            "$WORK/device_check" "$WORK/$fixture.metal" >"$WORK/$fixture.device.log" 2>&1 || { cat "$WORK/$fixture.device.log" >&2; fail "the GPU's compiler refused $fixture"; }
+            grep -qx 'fill_values' "$WORK/$fixture.device.log" || fail "the GPU's compiler found no kernel named fill_values in $fixture"
+        done
+        echo "  the GPU's compiler accepts every source, and the threads share the block's memory"
     fi
 else
     echo "  no Swift compiler with Metal: device compile skipped"
