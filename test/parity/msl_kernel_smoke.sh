@@ -14,7 +14,8 @@
 # `0` for a scalar. Only a short loop with constant bounds whose counter indexes
 # an array the thread holds is marked `#pragma unroll`. What Metal cannot express
 # must be refused, at the file and line of the construct, an included file's
-# own name and line for a construct written there.
+# own name and line for a construct written there: among it atomic cells and a
+# call that passes one.
 # Where the machine has a Metal GPU and a Swift compiler, the GPU's own compiler
 # must accept the sources, the kernel's threads must share the memory when it
 # runs, and the kernels that keep fixed-size arrays must scan their lines.
@@ -26,6 +27,7 @@ SOURCE="$ROOT/test/repro/msl_kernel.elisa"
 NESTED_SOURCE="$ROOT/test/parity/fixtures/msl/nested_const_module.elisa"
 PASS_SOURCE="$ROOT/test/parity/fixtures/msl/pass_statement.elisa"
 FOLDED_SOURCE="$ROOT/test/parity/fixtures/msl/folded_lengths.elisa"
+ATOMIC_REFUSED="$ROOT/test/parity/fixtures/msl/atomic_cell_refused.elisa"
 GPU_FIXTURES="$ROOT/test/parity/fixtures/gpu"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/msl-kernel.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -136,6 +138,15 @@ passed="$WORK/pass_statement.metal"
 }
 grep -A1 '^if (' "$passed" | grep -q '^} else {$' || fail "the branch holding pass is not empty"
 echo "  pass written as nothing"
+
+# Atomic cells, and a call that passes one, are refused at their lines, and the standard library's atomic operations are never written.
+if "$STAGE1" -emit msl -o "$WORK/atomic.metal" "$ATOMIC_REFUSED" >"$WORK/atomic.log" 2>&1; then
+    fail "a kernel with an atomic cell was accepted"
+fi
+grep -q "/atomic_cell_refused\\.elisa:7: error: -emit msl cannot express the atomic type \`AtomicCell\`$" "$WORK/atomic.log" || { cat "$WORK/atomic.log" >&2; fail "the atomic cell was not refused at the kernel's line"; }
+grep -q "/atomic_cell_refused\\.elisa:9: error: -emit msl cannot express a call that passes an atomic cell to \`grid_barrier\`$" "$WORK/atomic.log" || fail "the grid barrier was not refused at its call"
+! grep -v '/atomic_cell_refused\.elisa:' "$WORK/atomic.log" | grep -q 'error:' || { cat "$WORK/atomic.log" >&2; fail "the standard library's atomic operations were written"; }
+echo "  atomic cells refused"
 
 # Metal has no double precision, so a kernel that uses it is refused by name.
 printf 'include "std:gpu.elisa"\n\n@callconv(gpu_kernel)\ndef widen_entry(values: mutable f32&, totals: mutable f64&) -> void:\n    totals[0] <- values[0].f64()\n\nexport fn widen(values: mutable f32&, totals: mutable f64&) -> void = widen_entry\n' >"$WORK/double.elisa"

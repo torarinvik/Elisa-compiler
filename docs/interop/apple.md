@@ -173,8 +173,10 @@ the example does.
 - A `match` arm that takes a struct or a tuple apart is refused, and so is
   a guard on an arm that names the values its variant carries. Values of an
   enum with carried values are told apart with `match`, not with `==`.
-- `Gpu::grid_barrier` and the standard library's atomic cells are not
-  written yet and are refused.
+- The standard library's atomic types, `AtomicCell[T]` and
+  `AtomicSlot[T]`, are refused, and so is any call that passes one, such as
+  `Gpu::grid_barrier`: their operations would be plain reads and writes in
+  Metal source, which race.
 - A kernel must not reach the Elisa runtime: allocation, `region` blocks,
   panics and console output have no GPU implementation. Overflow and bounds
   are not checked in Metal source.
