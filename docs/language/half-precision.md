@@ -76,7 +76,8 @@ exactly as on an `f32`.
   [Apple](../interop/apple.md).
 - **Python.** A Python extension has no conversion for `f16` and refuses a
   function that takes or returns one.
-- **WebAssembly.** An export cannot take or return an `f16`.
+- **WebAssembly.** An export cannot take or return an `f16`, but a module may
+  use `f16` inside. See [WebAssembly](../interop/wasm.md).
 
 Validation: `bash test/differential/run_differential.sh` compares both
 compilers on `test/differential/cases/f16_round_trip.elisa`.
