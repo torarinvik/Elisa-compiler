@@ -12,7 +12,8 @@
 # literal is a brace initialiser. `zeroed` is `{}` for an array or a struct and
 # `0` for a scalar. Only a short loop with constant bounds whose counter indexes
 # an array the thread holds is marked `#pragma unroll`. What Metal cannot express
-# must be refused.
+# must be refused, at the file and line of the construct, an included file's
+# own name and line for a construct written there.
 # Where the machine has a Metal GPU and a Swift compiler, the GPU's own compiler
 # must accept the sources, the kernel's threads must share the memory when it
 # runs, and the kernels that keep fixed-size arrays must scan their lines.
@@ -120,8 +121,19 @@ if "$STAGE1" -emit msl -o "$WORK/double.metal" "$WORK/double.elisa" >"$WORK/doub
     fail "a kernel that uses double precision was accepted"
 fi
 grep -q 'error: -emit msl cannot express the type `f64`' "$WORK/double.log" || fail "the refusal did not name the type"
+grep -q "/double\\.elisa:4: error: -emit msl cannot express the type \`f64\`$" "$WORK/double.log" || fail "the refused parameter type was not reported at the kernel's line"
+grep -q "/double\\.elisa:5: error: -emit msl cannot express the method \`f64\`$" "$WORK/double.log" || fail "the refused conversion was not reported at its statement's line"
 [[ ! -s "$WORK/double.metal" ]] || fail "a refused kernel still wrote Metal source"
-echo "  double precision refused"
+echo "  double precision refused at its lines"
+
+# A construct in an included file is reported at that file's own name and line.
+printf 'def widened(value: f32) -> f32:\n    total: mutable f32 = value\n    total <- (total.f64() * 2.0).f32()\n    total\n' >"$WORK/widening.elisa"
+printf 'include "std:gpu.elisa"\ninclude "./widening.elisa"\n\n@callconv(gpu_kernel)\ndef widen_entry(values: mutable f32&) -> void:\n    values[0] <- widened(values[0])\n\nexport fn widen(values: mutable f32&) -> void = widen_entry\n' >"$WORK/included.elisa"
+if "$STAGE1" -emit msl -o "$WORK/included.metal" "$WORK/included.elisa" >"$WORK/included.log" 2>&1; then
+    fail "a kernel whose included function uses double precision was accepted"
+fi
+grep -q "/widening\\.elisa:3: error: -emit msl cannot express the method \`f64\`$" "$WORK/included.log" || { cat "$WORK/included.log" >&2; fail "the refusal in the included file was not reported at that file's line"; }
+echo "  a refusal in an included file reported at that file's line"
 
 # A program with no kernel has nothing to write.
 printf 'def twice(value: i32) -> i32:\n    return value + value\n\nexport fn twice_exported(value: i32) -> i32 = twice\n' >"$WORK/host.elisa"

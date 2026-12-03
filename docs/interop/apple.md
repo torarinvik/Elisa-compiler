@@ -177,4 +177,7 @@ the example does.
   panics and console output have no GPU implementation. Overflow and bounds
   are not checked in Metal source.
 - An extern or intrinsic outside the GPU module is refused by name.
+- Each refusal names the file and line of the construct, as
+  ``kernels.elisa:12: error: -emit msl cannot express the type `f64` ``, the
+  included file's own name and line where the construct is written there.
 - A refused program leaves the output file empty.
