@@ -606,8 +606,8 @@ protocol-state proof alone does not prove filesystem durability or OS behavior.
   identities and rejection of runtime storage of phantom state tokens.
 - `test/parity/protocol_state_boundaries_smoke.sh`: protocol states checked at
   every argument, declaration, assignment and return, read-only borrows that keep
-  the state, and transitions after reads, with Stage0's messages on both
-  compilers.
+  the state, values given away without `move`, and transitions after reads,
+  with Stage0's messages on both compilers.
 
 The broader `diagnostics_diff.sh` gate is **not green**: the final 2026-10-03 run
 reported 104 missing/changed Stage0 messages. The constructor-mismatch wording
@@ -894,6 +894,22 @@ state, so the value keeps it afterwards. This holds when the borrowed
 parameter is passed on to another function, and when it is passed again on
 every turn of a `for` loop. A writable borrow, `mutable T&`, may still leave
 the value in a different state.
+
+### Passing a value without `move`
+
+A value passed to an owned parameter of a protocol state is given away even
+when the call does not say `move`, so it cannot be used afterwards:
+
+```elisa
+committed: Encoder::Buffer[Committed] = Encoder::commit(recording)
+again: Encoder::Buffer[Committed] = Encoder::commit(recording)
+# recording was given away by the first call
+```
+
+Stage0 allows leaving out `move` only where the called function consumes
+the parameter on every path, as `commit` does with its transition, and asks
+for `move` otherwise. Stage1 does not ask yet, so write `move` wherever the
+called function might keep the value alive.
 
 ### Statements before a transition
 
