@@ -32,7 +32,9 @@ export fn scale_add(values: mutable f32&, addend: f32&, scale: f32, count: u32) 
 
 Only the exported entry point becomes a kernel, and only the functions,
 structs, enums and constants a kernel reaches are written. A function inside
-a module is written as `Module__name`.
+a module is written as `Module__name`. A module declared inside another is
+reached as `Outer::Inner::name`, from the top of the file or from inside
+`Outer` as `Inner::name`, and written as `Outer__Inner__name`.
 
 ## Enums and `match`
 
