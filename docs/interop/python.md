@@ -32,6 +32,10 @@ Throwing functions retain the ordinary typed Elisa exception interface, with
 `None` representing successful absence rather than an error. Nullable record
 inputs and nullable record-valued fields are not yet supported.
 
+Python has no 16-bit float, so an exported function cannot take or return an
+`f16`: building the extension stops with an error naming the function. Export
+an adapter that converts to and from `f32` instead.
+
 Text inputs accept `str` or UTF-8 `bytes`, including inside records and
 containers. Invalid UTF-8 is rejected before calling native code. `cstr`
 rejects embedded NULs; `sview` preserves them. Nullable text also accepts
