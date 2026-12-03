@@ -887,6 +887,11 @@ write, and `stack` before that when it borrows a local:
 into a local, later uses of the local are checked against the state it really
 holds. In Stage1 the check lives in `src/semantic/protocol_states`.
 
+A family declared with the older `typestate` keyword is not checked this
+way: its value changes state in place, through its transitions and the
+`ensures` postconditions of the functions it is passed to, so its declared
+type does not tell the state it holds. Its own flow checks cover it.
+
 ### A read-only borrow keeps the state
 
 Lending a value with `&value` to a function that takes `T&` cannot change its
