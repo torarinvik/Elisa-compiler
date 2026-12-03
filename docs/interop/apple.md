@@ -214,4 +214,6 @@ the example does.
 - Each refusal names the file and line of the construct, as
   ``kernels.elisa:12: error: -emit msl cannot express the type `f64` ``, the
   included file's own name and line where the construct is written there.
+  A construct the writer meets twice, such as a kernel's parameter type, is
+  reported once.
 - A refused program leaves the output file empty.

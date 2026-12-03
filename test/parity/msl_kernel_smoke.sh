@@ -14,7 +14,7 @@
 # `0` for a scalar. Only a short loop with constant bounds whose counter indexes
 # an array the thread holds is marked `#pragma unroll`. A generic struct or
 # function is a template, and a call writes the type arguments it names. What
-# Metal cannot express must be refused, at the file and line of the construct,
+# Metal cannot express must be refused once, at the file and line of the construct,
 # an included file's own name and line for a construct written there: among it
 # atomic cells and a call that passes one, a call that leaves a type argument
 # no parameter names, and a generic value parameter.
@@ -180,6 +180,7 @@ if "$STAGE1" -emit msl -o "$WORK/double.metal" "$WORK/double.elisa" >"$WORK/doub
 fi
 grep -q 'error: -emit msl cannot express the type `f64`' "$WORK/double.log" || fail "the refusal did not name the type"
 grep -q "/double\\.elisa:4: error: -emit msl cannot express the type \`f64\`$" "$WORK/double.log" || fail "the refused parameter type was not reported at the kernel's line"
+[[ "$(grep -c "/double\\.elisa:4: error: -emit msl cannot express the type \`f64\`$" "$WORK/double.log")" == 1 ]] || fail "the refused parameter type, written in both the kernel and its function, was reported more than once"
 grep -q "/double\\.elisa:5: error: -emit msl cannot express the method \`f64\`$" "$WORK/double.log" || fail "the refused conversion was not reported at its statement's line"
 [[ ! -s "$WORK/double.metal" ]] || fail "a refused kernel still wrote Metal source"
 echo "  double precision refused at its lines"
