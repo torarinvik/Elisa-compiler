@@ -13,7 +13,7 @@ ELISA_REMOTE_DIR="$RDIR" ELISA_REMOTE_CORE="$RCORE" source "$RDIR/tools/remote_e
 }
 LLVM_INCLUDE_DIR="$("$LLVM_CONFIG" --includedir)"
 LLVM_LIB_DIR="$("$LLVM_CONFIG" --libdir)"
-(cd "$RCORE/compiler" && CGO_CFLAGS="-I$LLVM_INCLUDE_DIR" CGO_LDFLAGS="-L$LLVM_LIB_DIR -Wl,-rpath,$LLVM_LIB_DIR" bash "$RDIR/test/parity/compiler_rebuild_timeout.sh" go build -o bin/elisac ./src) || { echo "remote gate: Stage0 rebuild failed" >&2; exit 2; }
+(cd "$RCORE/compiler" && CGO_CFLAGS="-I$LLVM_INCLUDE_DIR" CGO_LDFLAGS="-L$LLVM_LIB_DIR -Wl,-rpath,$LLVM_LIB_DIR" bash "$RDIR/test/parity/compiler_rebuild_timeout.sh" --stage0-root . go build -o bin/elisac ./src) || { echo "remote gate: Stage0 rebuild failed" >&2; exit 2; }
 mkdir -p bin build/runtime
 [ -f "$ELISA_RUNTIME_OBJ" ] || bash scripts/build_runtime_object.sh
 # The seed guard defaults to 6 GB; Linux stage0 peaks above it, and the gate host has far more.

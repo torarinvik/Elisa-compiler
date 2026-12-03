@@ -27,6 +27,7 @@ for part in \
   stage1_shard_serialization.py \
   stage1_artifact_fingerprint.py \
   stage1_toolchain_fingerprint.py \
+  stage1_seed_deadline.py \
   process_rss.sh \
   assert_stage0_fresh.sh \
   assert_stage1_fresh.sh \
@@ -222,6 +223,8 @@ if ! seed; then
 fi
 
 grep -F "seed: building Stage1 product with stage0 bootstrap compiler $WORK/core/compiler/bin/elisac" "$WORK/seed.log" >/dev/null
+# A fresh worktree has cold caches, so its seed runs under the one-hour guard.
+grep -F "seed: cold caches (this tree has no earlier seed)" "$WORK/seed.log" >/dev/null
 
 [[ -x "$WORK/bin/elisac-stage1" ]]
 [[ -f "$WORK/build/elisac_stage1.o" ]]

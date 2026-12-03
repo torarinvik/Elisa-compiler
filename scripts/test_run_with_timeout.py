@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Exercise the seed wall-time runner without invoking either compiler stage."""
+"""Exercise the seed wall-time runner and its deadline without invoking either compiler stage."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import signal
@@ -13,6 +14,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import run_with_timeout
+import stage1_seed_deadline
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,10 +139,76 @@ class RunWithTimeoutTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 127, result.stderr)
 
-    def test_stage1_seed_entrypoint_has_a_fixed_direct_deadline(self) -> None:
+    def test_stage1_seed_entrypoint_takes_the_deadline_of_its_caches(self) -> None:
         entrypoint = (ROOT / "scripts" / "elisac_stage1.sh").read_text(encoding="utf-8")
-        self.assertIn('"$ROOT/scripts/run_with_timeout.py" 5 --', entrypoint)
+        self.assertIn('"$ROOT/scripts/stage1_seed_deadline.py" "$BIN" "$BOOTSTRAP_BIN" "$LLVM_CONFIG"', entrypoint)
+        self.assertIn('"$ROOT/scripts/run_with_timeout.py" "$1" --', entrypoint)
         self.assertIn('ELISA_STAGE1_SEED_TIMEOUT_WRAPPED:-0', entrypoint)
+
+
+class StageOneSeedDeadlineTests(unittest.TestCase):
+    """A seed after edits gets five seconds; a seed from cold caches gets the hour."""
+
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = Path(directory.name)
+        self.bootstrap = self.work / "elisac"
+        self.bootstrap.write_text("stage0")
+        self.llvm_config = self.work / "llvm-config"
+        self.llvm_config.write_text("#!/bin/sh\necho 23.1.7\n")
+        self.llvm_config.chmod(0o755)
+        self.product = self.work / "elisac-stage1"
+        proofs = self.work / "proofs"
+        proofs.mkdir()
+        environment = patch.dict(os.environ, {"ELISACORE_SMT_CACHE_DIR": str(proofs)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        os.environ.pop("ELISA_STAGE1_SEED_OPT_LEVEL", None)
+
+    def record_seed(self, llvm_version: str = "23.1.7") -> None:
+        bootstrap = stage1_seed_deadline.fingerprint_artifact(self.bootstrap)
+        record = {"seed_configuration": {"bootstrap_compiler": bootstrap, "optimization_level": "-O3"},
+                  "llvm_toolchain": {"llvm_version": llvm_version}}
+        Path(f"{self.product}.provenance.json").write_text(json.dumps(record))
+
+    def cold_reason(self) -> str | None:
+        return stage1_seed_deadline.cold_reason(self.product, self.bootstrap, str(self.llvm_config))
+
+    def test_a_seed_after_edits_is_warm(self) -> None:
+        self.record_seed()
+        self.assertIsNone(self.cold_reason())
+
+    def test_a_tree_without_an_earlier_seed_is_cold(self) -> None:
+        self.assertEqual(self.cold_reason(), "this tree has no earlier seed")
+
+    def test_a_new_bootstrap_compiler_is_cold(self) -> None:
+        self.record_seed()
+        self.bootstrap.write_text("rebuilt stage0")
+        self.assertEqual(self.cold_reason(), "the bootstrap compiler changed since the last seed")
+
+    def test_a_new_llvm_release_is_cold(self) -> None:
+        self.record_seed(llvm_version="23.1.6")
+        self.assertEqual(self.cold_reason(), "LLVM is 23.1.7, not the release of the last seed")
+
+    def test_another_optimization_level_is_cold(self) -> None:
+        self.record_seed()
+        os.environ["ELISA_STAGE1_SEED_OPT_LEVEL"] = "-O1"
+        self.assertEqual(self.cold_reason(), "the optimization level changed since the last seed")
+
+    def test_a_lost_proof_cache_is_cold(self) -> None:
+        self.record_seed()
+        os.environ["ELISACORE_SMT_CACHE_DIR"] = str(self.work / "gone")
+        self.assertEqual(self.cold_reason(), "the SMT proof cache is gone")
+
+    def test_the_script_prints_the_deadline(self) -> None:
+        arguments = [sys.executable, str(ROOT / "scripts" / "stage1_seed_deadline.py"),
+                     str(self.product), str(self.bootstrap), str(self.llvm_config)]
+        cold = subprocess.run(arguments, capture_output=True, text=True, check=False, timeout=10)
+        self.record_seed()
+        warm = subprocess.run(arguments, capture_output=True, text=True, check=False, timeout=10)
+        self.assertEqual((cold.returncode, cold.stdout, warm.returncode, warm.stdout), (0, "3600\n", 0, "5\n"))
+        self.assertIn("seed: cold caches (this tree has no earlier seed)", cold.stderr)
 
 
 if __name__ == "__main__":

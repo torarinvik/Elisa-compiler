@@ -37,7 +37,7 @@ if ! file -b "$ELISACORE_BIN" 2>/dev/null | grep -q ELF; then
   if ! (cd "$RCORE/compiler" && \
     CGO_CFLAGS="-I$REMOTE_LLVM_INCLUDEDIR" \
     CGO_LDFLAGS="-L$REMOTE_LLVM_LIBDIR -Wl,-rpath,$REMOTE_LLVM_LIBDIR" \
-    bash "$RDIR/test/parity/compiler_rebuild_timeout.sh" go build -o bin/elisac ./src); then
+    bash "$RDIR/test/parity/compiler_rebuild_timeout.sh" --stage0-root . go build -o bin/elisac ./src); then
     echo "stage0 rebuild FAILED; installed oracle retained" >&2
     return 2
   fi

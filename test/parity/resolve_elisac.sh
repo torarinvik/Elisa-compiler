@@ -33,7 +33,7 @@ else
 		echo "building latest elisac from $ELISA_CORE/compiler -> $ELISACORE_BIN" >&2
 		_stage0_rebuild=(python3 "$REPO_ROOT/scripts/stage0_provenance.py" build --root "$ELISA_CORE/compiler" --binary "$ELISACORE_BIN")
 		if [[ "${ELISA_REBUILD_SUPERVISED:-0}" != 1 ]]; then
-			_stage0_rebuild=(bash "$REPO_ROOT/test/parity/compiler_rebuild_timeout.sh" "${_stage0_rebuild[@]}")
+			_stage0_rebuild=(bash "$REPO_ROOT/test/parity/compiler_rebuild_timeout.sh" --stage0-root "$ELISA_CORE/compiler" "${_stage0_rebuild[@]}")
 		fi
 		env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 ELISA_CORE="$ELISA_CORE" \
 			ELISA_REBUILD_SUPERVISED="${ELISA_REBUILD_SUPERVISED:-0}" ELISA_REBUILD_PROFILE="${ELISA_REBUILD_PROFILE:-0}" \

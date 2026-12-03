@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Run a compiler rebuild with a strict 5-second process-group deadline."""
+"""Run a compiler rebuild under a strict process-group deadline.
+
+A rebuild after edits gets five seconds. Given `--stage0-root ROOT` before the command, a
+Stage0 build takes the deadline its tree's scripts/rebuild_deadline.py decides instead: five
+seconds after edits, an hour from a cold Go cache.
+"""
 import os
 import subprocess
 import sys
@@ -115,6 +120,17 @@ def sample_rebuild(child, profile):
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
 
+def deadline_and_command(arguments):
+    """The deadline of the rebuild, and the rebuild command without the deadline's option."""
+    if arguments[:1] != ["--stage0-root"]:
+        return 5, arguments
+    probe = Path(arguments[1]) / "scripts" / "rebuild_deadline.py"
+    # A Stage0 revision older than the cold-build exemption has no probe and keeps five seconds.
+    decided = subprocess.run([sys.executable, str(probe), "--root", arguments[1]], stdout=subprocess.PIPE,
+                             text=True, check=False) if probe.is_file() else None
+    return (int(decided.stdout) if decided and decided.returncode == 0 else 5), arguments[2:]
+
+
 profile_enabled = os.environ.pop("ELISA_REBUILD_PROFILE", "") == "1"
 os.environ["ELISA_REBUILD_SUPERVISED"] = "1"
 sampler = None
@@ -128,8 +144,9 @@ def schedule_sample(child):
     sampler.daemon = True
     sampler.start()
 
+deadline, command = deadline_and_command(sys.argv[1:])
 try:
-    status = run(sys.argv[1:], 5, on_start=schedule_sample if profile_enabled else None)
+    status = run(command, deadline, on_start=schedule_sample if profile_enabled else None)
 finally:
     if sampler is not None:
         sampler.cancel()

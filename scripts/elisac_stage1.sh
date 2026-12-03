@@ -32,20 +32,6 @@ if [[ "$(uname -s)" == Darwin && -z "${DEVELOPER_DIR:-}" && -d /Library/Develope
 fi
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-# An outer rebuild supervisor owns the process group and its deadline.
-if [[ "${1:-}" == "--seed" && "${ELISA_STAGE1_SEED_TIMEOUT_WRAPPED:-0}" != "1" &&
-      "${ELISA_REBUILD_SUPERVISED:-0}" != "1" ]]; then
-  # setup_local_compilers.sh supplies this marker so aggregate RSS/footprint
-  # accounting includes every child in its bounded process group. Direct
-  # developer-script invocations get the same 5-second wall cap.
-  export ELISA_STAGE1_SEED_TIMEOUT_WRAPPED=1
-  ELISA_TIMEOUT_LIBRARY_PATH_SET="${LIBRARY_PATH+x}" \
-  ELISA_TIMEOUT_LIBRARY_PATH_VALUE="${LIBRARY_PATH-}" \
-  ELISA_TIMEOUT_SDKROOT_SET="${SDKROOT+x}" \
-  ELISA_TIMEOUT_SDKROOT_VALUE="${SDKROOT-}" \
-    exec "$ELISA_TOOL_PYTHON" "$ROOT/scripts/run_with_timeout.py" 5 -- \
-    "$BASH" "${BASH_SOURCE[0]}" "$@"
-fi
 BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 # `ELISA_STAGE1_BIN` is a product override, but callers commonly obtain it from
 # `command -v elisac-stage1`, which is the installed host wrapper rather than the
@@ -116,6 +102,45 @@ else
     fi
   done
   BOOTSTRAP_BIN="${BOOTSTRAP_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
+fi
+# Run this script's seed in a bounded process group that ends at the given deadline.
+seed_within() {
+  ELISA_TIMEOUT_LIBRARY_PATH_SET="${LIBRARY_PATH+x}" \
+  ELISA_TIMEOUT_LIBRARY_PATH_VALUE="${LIBRARY_PATH-}" \
+  ELISA_TIMEOUT_SDKROOT_SET="${SDKROOT+x}" \
+  ELISA_TIMEOUT_SDKROOT_VALUE="${SDKROOT-}" \
+    "$ELISA_TOOL_PYTHON" "$ROOT/scripts/run_with_timeout.py" "$1" -- "$BASH" "${BASH_SOURCE[0]}" "${@:2}"
+}
+# An outer rebuild supervisor owns the process group and its deadline.
+if [[ "${1:-}" == "--seed" && "${ELISA_STAGE1_SEED_TIMEOUT_WRAPPED:-0}" != "1" &&
+      "${ELISA_REBUILD_SUPERVISED:-0}" != "1" ]]; then
+  # setup_local_compilers.sh supplies this marker so aggregate RSS/footprint
+  # accounting includes every child in its bounded process group. Direct
+  # developer-script invocations get the deadline of stage1_seed_deadline.py:
+  # five seconds after edits, an hour from cold caches.
+  export ELISA_STAGE1_SEED_TIMEOUT_WRAPPED=1
+  seed_deadline="$("$ELISA_TOOL_PYTHON" "$ROOT/scripts/stage1_seed_deadline.py" "$BIN" "$BOOTSTRAP_BIN" "$LLVM_CONFIG")" ||
+    seed_deadline=5
+  if [[ "$seed_deadline" -le 5 ]]; then
+    seed_status=0
+    seed_within "$seed_deadline" "$@" || seed_status=$?
+    exit "$seed_status"
+  fi
+  # A cold seed stops at each checkpoint Stage0 saves (status 75); resume it until it
+  # finishes or the hour is spent.
+  seed_started="$SECONDS"
+  seed_status=75
+  while [[ "$seed_status" == 75 ]]; do
+    seed_remaining=$((seed_deadline - (SECONDS - seed_started)))
+    if [[ "$seed_remaining" -le 0 ]]; then
+      echo "seed: the cold-cache seed did not finish within ${seed_deadline}s" >&2
+      exit 124
+    fi
+    seed_status=0
+    seed_within "$seed_remaining" "$@" || seed_status=$?
+    [[ "$seed_status" != 75 ]] || echo "seed: resuming the cold-cache seed from its saved checkpoint" >&2
+  done
+  exit "$seed_status"
 fi
 # Host predicates for the product's `static if ELISA_TARGET_OS_*` / `PLATFORM_*` consts and
 # the project system's platform key (see register_target_consts / host_platform_name). stage0
