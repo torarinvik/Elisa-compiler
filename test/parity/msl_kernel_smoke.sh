@@ -23,6 +23,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
 SOURCE="$ROOT/test/repro/msl_kernel.elisa"
 NESTED_SOURCE="$ROOT/test/parity/fixtures/msl/nested_const_module.elisa"
+PASS_SOURCE="$ROOT/test/parity/fixtures/msl/pass_statement.elisa"
 GPU_FIXTURES="$ROOT/test/parity/fixtures/gpu"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/msl-kernel.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -115,6 +116,15 @@ unrolled="$WORK/unrolled_loops.metal"
 grep -A1 '^#pragma unroll$' "$unrolled" | grep -q '^for (.* short_turn = 0,' || fail "the short loop over a held array is not marked to unroll"
 echo "  short loops over held arrays unrolled"
 
+# `pass` is written as nothing, so the branch it stands in is empty.
+passed="$WORK/pass_statement.metal"
+"$STAGE1" -Wnever-leak=strict -emit msl -o "$passed" "$PASS_SOURCE" >"$WORK/pass.log" 2>&1 || {
+    cat "$WORK/pass.log" >&2
+    fail "a kernel with pass could not be written"
+}
+grep -A1 '^if (' "$passed" | grep -q '^} else {$' || fail "the branch holding pass is not empty"
+echo "  pass written as nothing"
+
 # Metal has no double precision, so a kernel that uses it is refused by name.
 printf 'include "std:gpu.elisa"\n\n@callconv(gpu_kernel)\ndef widen_entry(values: mutable f32&, totals: mutable f64&) -> void:\n    totals[0] <- values[0].f64()\n\nexport fn widen(values: mutable f32&, totals: mutable f64&) -> void = widen_entry\n' >"$WORK/double.elisa"
 if "$STAGE1" -emit msl -o "$WORK/double.metal" "$WORK/double.elisa" >"$WORK/double.log" 2>&1; then
@@ -158,6 +168,8 @@ if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT
             "$WORK/device_check" "$WORK/$fixture.metal" >"$WORK/$fixture.device.log" 2>&1 || { cat "$WORK/$fixture.device.log" >&2; fail "the GPU's compiler refused $fixture"; }
             grep -qx 'fill_values' "$WORK/$fixture.device.log" || fail "the GPU's compiler found no kernel named fill_values in $fixture"
         done
+        "$WORK/device_check" "$passed" >"$WORK/pass.device.log" 2>&1 || { cat "$WORK/pass.device.log" >&2; fail "the GPU's compiler refused the kernel with pass"; }
+        grep -qx 'clear_positive' "$WORK/pass.device.log" || fail "the GPU's compiler found no kernel named clear_positive"
         "$WORK/device_check" "$unrolled" >"$WORK/unrolled.device.log" 2>&1 || { cat "$WORK/unrolled.device.log" >&2; fail "the GPU's compiler refused the unrolled loops"; }
         grep -qx 'unrolled_scan' "$WORK/unrolled.device.log" || fail "the GPU's compiler found no kernel named unrolled_scan"
         for entry in "fixed_array_local:ahead_chunks" "fixed_array_returned:ahead_steps" "zeroed_values:zeroed_scan"; do
