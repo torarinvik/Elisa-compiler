@@ -119,6 +119,11 @@ refused, since it might be either:
 limit = 0.5    # refused beside f16 values: give it a type, `limit: f16 = 0.5`
 ```
 
+A name declared more than once in a function, such as an accumulator
+`|scale: f32 = 1.0|` in two loops, has the type its declarations agree on.
+Where they give it different types, or one has none, give the literal's
+other operand a name of its own.
+
 ## Loading a kernel
 
 Compile the source with `newLibraryWithSource:options:error:`, find the
