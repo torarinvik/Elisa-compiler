@@ -5,9 +5,10 @@ import Metal
 // GPU and prints its kernels' names. Exits with status 2 where there is no GPU.
 // A second argument names a smoke fixture's kernel to run on one threadgroup:
 // `relax` checks that every thread sees the sum of all shares, `scale` that
-// every thread takes the step of its place, and `ahead_chunks` and
-// `ahead_steps` that the fixed-array scans of fixtures/gpu/fixed_array_local
-// and fixed_array_returned leave every value of the tape they should.
+// every thread takes the step of its place, `ahead_chunks` and `ahead_steps`
+// that the fixed-array scans of fixtures/gpu/fixed_array_local and
+// fixed_array_returned leave every value of the tape they should, and
+// `zeroed_scan` that fixtures/gpu/zeroed_values finds every `zeroed` value zero.
 guard let device = MTLCreateSystemDefaultDevice() else { exit(2) }
 let source = try! String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
 let library: MTLLibrary
@@ -95,4 +96,20 @@ if kernel == "ahead_chunks" || kernel == "ahead_steps" {
         }
     }
     print("every line was scanned")
+}
+if kernel == "zeroed_scan" {
+    // Each thread sums the first three rows of its line with values set to `zeroed`, into the fourth row.
+    let rows = 3
+    let initial = (0..<(threads * (rows + 1))).map { $0 < threads * rows ? Float(($0 * 5) % 11) + 1 : -1 }
+    let tape = device.makeBuffer(bytes: initial, length: initial.count * 4)!
+    launch(kernel, [tape], [word(UInt32(threads))])
+    let seen = tape.contents().bindMemory(to: Float.self, capacity: initial.count)
+    for line in 0..<threads {
+        let wanted = (0..<rows).reduce(Float(0)) { $0 + initial[line + $1 * threads] }
+        if seen[line + rows * threads] != wanted {
+            print("line \(line) summed \(seen[line + rows * threads]), not \(wanted)")
+            exit(1)
+        }
+    }
+    print("every zeroed value was zero")
 }
