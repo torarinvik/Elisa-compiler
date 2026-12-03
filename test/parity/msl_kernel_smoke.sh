@@ -56,7 +56,7 @@ echo "  program without a kernel refused"
 
 if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT/test/parity/msl_device_check.swift" >"$WORK/swift.log" 2>&1; then
     status=0
-    "$WORK/device_check" "$kernel" run >"$WORK/device.log" 2>&1 || status=$?
+    "$WORK/device_check" "$kernel" relax >"$WORK/device.log" 2>&1 || status=$?
     if [[ "$status" == 2 ]]; then
         echo "  no Metal GPU: device compile skipped"
     else

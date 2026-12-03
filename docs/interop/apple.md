@@ -31,8 +31,49 @@ export fn scale_add(values: mutable f32&, addend: f32&, scale: f32, count: u32) 
 ```
 
 Only the exported entry point becomes a kernel, and only the functions,
-structs and constants a kernel reaches are written. A function inside a
-module is written as `Module__name`.
+structs, enums and constants a kernel reaches are written. A function inside
+a module is written as `Module__name`.
+
+## Enums and `match`
+
+A kernel's choices can be enums, taken apart with `match`:
+
+```elisa
+const enum Scaling of u32:
+    Damped = 0
+    Kept = 1
+
+enum Step:
+    Whole
+    Scaled(rate: f32)
+
+def rate_of(scaling: Scaling, rate: f32) -> f32:
+    match scaling:
+        Scaling.Damped: rate * 0.5
+        _: rate
+
+def taken(value: f32, step: Step) -> f32:
+    match step:
+        Step.Whole: value
+        Step.Scaled(rate): value * rate
+```
+
+A `const enum` is the integer type it names after `of` on every GPU, so it
+is the kind to put in a struct the host program fills. In Metal source a
+plain `enum` is a 32-bit unsigned ordinal, and each variant of either kind
+is a constant written as `Enum__Variant`: a variant with no value of its own
+is one more than the variant before it, and the first is zero.
+`value.Scaling()` converts an integer to the enum.
+
+An enum with a variant that carries values is a struct in Metal source: the
+constant of its variant in the field `variant`, then one field for each
+carried value, named `Variant__value`. Such an enum belongs inside the
+kernel, since its layout differs between GPUs.
+
+A `match` is written as comparisons with the value it reads once, as a
+statement or as a value. Its arms may name a variant and the values it
+carries, a literal, a range such as `3..<8`, alternatives joined with `or`,
+or `_`, and may carry a guard.
 
 ## Reaching GPU features
 
@@ -88,6 +129,9 @@ the example does.
 ## Limits
 
 - Metal has no double precision, so `f64` is refused.
+- A `match` arm that takes a struct or a tuple apart is refused, and so is
+  a guard on an arm that names the values its variant carries. Values of an
+  enum with carried values are told apart with `match`, not with `==`.
 - `Gpu::grid_barrier` and the standard library's atomic cells are not
   written yet and are refused.
 - A kernel must not reach the Elisa runtime: allocation, `region` blocks,
