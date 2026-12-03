@@ -607,7 +607,10 @@ protocol-state proof alone does not prove filesystem durability or OS behavior.
 - `test/parity/protocol_state_boundaries_smoke.sh`: protocol states checked at
   every argument, declaration, assignment and return, read-only borrows that keep
   the state, values given away without `move`, linear values that must be used
-  up, and transitions after reads, with Stage0's messages on both compilers.
+  up, and transitions after reads, with Stage0's messages on both compilers. A
+  `match` or a conditional expression uses a linear value up only when every arm
+  or branch it can run does: a `match` that names every variant or ends in `_`,
+  but not one over integers with no `_`, which may run no arm at all.
 
 The broader `diagnostics_diff.sh` gate is **not green**: the final 2026-10-03 run
 reported 104 missing/changed Stage0 messages. The constructor-mismatch wording

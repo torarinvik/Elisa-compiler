@@ -25,7 +25,8 @@ types use the normal return-type diagnostic.
 
 The parser normalizes tails to `Stmt.Return` before type checking, flow analysis,
 proof analysis, and code generation. Source positions are retained. No new AST or
-backend ABI is needed.
+backend ABI is needed. A final `match` whose arms each move a linear value therefore
+returns from every arm, and the value is used up on every path.
 
 Regression fixtures: `backend/function_tail_error.elisa` checks fallible tails
 and catch success/error paths (exit 0). Other fixtures: `backend/function_tail_returns.elisa` (exit 0), and
