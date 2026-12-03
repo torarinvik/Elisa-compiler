@@ -953,3 +953,22 @@ not use `p` any other way, move it or any part of it, or contain an `if`,
 `match`, loop, block or early exit. Stage1 still refuses anything else around
 a transition; Stage0 accepts some of it, such as an `if` that leaves `p`
 alone.
+
+### A transition may take a local
+
+`p` may be any parameter the function owns, or a local declared with its
+state at the top of the function's body. The local's value may be any
+expression, such as a new value built from a parameter the function then
+gives away:
+
+```elisa
+def waited(work: Work[Queued]) -> Work[Arrived]:
+    settled: Work[Queued] = Work[Queued]{stream: work.stream, status: drained(work)}
+    _ = move work
+    transition[Arrived](move settled)
+```
+
+From its declaration on, the local follows the rules above. A borrowed
+local, `settled: Work[Queued]& = &work`, does not own the value and cannot
+be taken. Stage1 also needs the local's type written out; Stage0 accepts a
+local whose type comes from its value.
