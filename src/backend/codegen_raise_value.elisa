@@ -1,0 +1,100 @@
+# Stage1 backend — `raise VALUE`, where VALUE is any expression of an error-set type: a
+# fault bound by `error fault:`, a parameter, the result of a call (plain or generic),
+# a conditional. A variant written in place (`raise E.Variant(...)`) has its own direct
+# lowering in codegen_stmt_expr.elisa; this one covers every other error-set value.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+
+
+        # The declared error set whose values have type `value_type`, or "" when it is not
+        # one. A set with payloads is a payload enum; a fieldless set is a const enum, which
+        # a scalar records through its `enum_id`.
+        def raised_error_family(value_type: ValueType, structs: StructTable&) -> sview can[Abort.Panic]:
+            family: mutable sview = ""
+            if value_type.kind == TypeKind.PayloadEnum and value_type.bits.usize() < structs.payload_enums.penum_names.count:
+                payload_family: sview = structs.payload_enums.penum_names[value_type.bits.usize()]
+                family <- payload_family if penum_index_of(structs, payload_family) == value_type.bits.i64()
+            elif value_type.enum_id > 0 and value_type.enum_id.usize() <= structs.const_enums.enum_names.count:
+                enum_family: sview = structs.const_enums.enum_names[value_type.enum_id.usize() - 1]
+                family <- enum_family if enum_index_of(structs, enum_family) == value_type.enum_id.i64() - 1
+            return "" if family == ""
+            declared: bool =
+                for declared_name in structs.errors.error_set_decl_names |is_declared: bool = false, family| -> is_declared:
+                    is_declared <- true if declared_name == family
+            return family if declared else ""
+
+
+        # The native status of an error-set value: the inverse of error_status_to_enum. The
+        # code is the zero-based variant ordinal plus one (zero means success). A set with
+        # payloads returns the `%ErrSet__E` struct, whose fields concatenate every variant's
+        # payload, so the active variant's fields are copied out of the shared payload area
+        # of the enum value into their own slots.
+        def error_value_status(value: LLVMValueRef, value_type: ValueType, family: sview, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            one: LLVMValueRef = LLVMConstInt(LLVMInt32TypeInContext(ctx), 1, 0)
+            if value_type.kind != TypeKind.PayloadEnum:
+                ordinal: LLVMValueRef = LLVMBuildIntCast2(builder, value, LLVMInt32TypeInContext(ctx), 0, "raised.error.ordinal")
+                return LLVMBuildAdd(builder, ordinal, one, "raised.error.code")
+            code: LLVMValueRef = LLVMBuildAdd(builder, LLVMBuildExtractValue(builder, value, 0, "raised.error.ordinal"), one, "raised.error.code")
+            return code if not error_set_has_payload(structs, family)
+            family_index: i64 = penum_index_of(structs, family)
+            return null if family_index < 0
+            value_llvm: LLVMTypeRef = llvm_type_of(value_type, structs, ctx)
+            value_slot: LLVMValueRef = build_entry_alloca(builder, value_llvm, "raised.error.value")
+            _ = LLVMBuildStore(builder, value, value_slot)
+            status_llvm: LLVMTypeRef = error_set_llvm_type(structs, family, ctx)
+            status_slot: LLVMValueRef = build_entry_alloca(builder, status_llvm, "raised.error.status")
+            _ = LLVMBuildStore(builder, LLVMBuildInsertValue(builder, LLVMGetUndef(status_llvm), code, 0, "raised.error.tag"), status_slot)
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            variant_start: usize = structs.payload_enums.penum_variant_start[family_index.usize()]
+            variant_count: usize = structs.payload_enums.penum_variant_count[family_index.usize()]
+            for offset in 0..<variant_count |code, one, value_slot, value_llvm, status_slot, status_llvm, family_index, variant_start, structs, function, ctx, builder|:
+                variant_slot: usize = variant_start + offset
+                field_count: usize = structs.payload_enums.penum_field_type_count[variant_slot]
+                continue if field_count == 0
+                active_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "raised.error.active")
+                next_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "raised.error.next")
+                active: LLVMValueRef = LLVMBuildICmp(builder, 32, code, LLVMConstInt(LLVMInt32TypeInContext(ctx), (offset + 1).u64(), 0), "raised.error.is.active")
+                _ = LLVMBuildCondBr(builder, active, active_block, next_block)
+                LLVMPositionBuilderAtEnd(builder, active_block)
+                payload_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, value_llvm, value_slot, 1, "raised.error.payload")
+                field_base: usize = error_set_variant_field_base(structs, family_index, offset)
+                tuple_type: LLVMTypeRef = penum_field_tuple_type(variant_slot, structs, ctx)
+                field_type_start: usize = structs.payload_enums.penum_field_type_start[variant_slot]
+                for field_index in 0..<field_count |status_slot, status_llvm, field_base, field_count, field_type_start, tuple_type, payload_pointer, structs, ctx, builder|:
+                    field_llvm: LLVMTypeRef = llvm_type_of(copied_type(structs.payload_enums.penum_field_types[field_type_start + field_index]), structs, ctx)
+                    field_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, tuple_type, payload_pointer, field_index.u32(), "raised.error.field.ptr") if field_count > 1 else payload_pointer
+                    field_value: LLVMValueRef = LLVMBuildLoad2(builder, field_llvm, field_pointer, "raised.error.field")
+                    status_with_field: LLVMValueRef = LLVMBuildInsertValue(builder, LLVMBuildLoad2(builder, status_llvm, status_slot, "raised.error.partial"), field_value, (field_base + field_index).u32(), "raised.error.with.field")
+                    _ = LLVMBuildStore(builder, status_with_field, status_slot)
+                _ = LLVMBuildBr(builder, next_block)
+                LLVMPositionBuilderAtEnd(builder, next_block)
+            LLVMBuildLoad2(builder, status_llvm, status_slot, "raised.error.native")
+
+
+        # `raise VALUE` for an error-set VALUE, in an error-returning function: evaluate it,
+        # translate it to the native status, remap that into the enclosing function's error
+        # set, and exit exactly as every other raise does (deferred actions, then the region
+        # unwind, then a zeroed success slot and the status). Declined when VALUE is not of
+        # a declared error set or the enclosing set cannot represent all of its variants.
+        def emit_raise_error_value(raised: Expr, return_type: ValueType, local_scope: mutable Scope&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            raised_type: ValueType = expression_type(raised, local_scope, fns, structs, generics)
+            raisable: bool = |structs|
+                family: sview = raised_error_family(raised_type, structs)
+                family != "" and error_status_remap_supported(family, current_error_return_family(runtime, structs), structs)
+            return EmitStatus.Declined if not raisable
+            if (emit_expression(raised, raised_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is raised_value:
+                # Emitting the value may grow the tables the family names are read from, so
+                # read them again here, and remap before the deferred actions run for the
+                # same reason: the status is an LLVM value by then.
+                source_family: sview = raised_error_family(raised_type, structs)
+                target_family: sview = current_error_return_family(runtime, structs)
+                if error_value_status(raised_value, raised_type, source_family, structs, ctx, builder) is source_status:
+                    if remap_error_status(source_status, source_family, target_family, structs, ctx, builder) is returned_status:
+                        return EmitStatus.Declined if not (emit_deferred_actions(local_scope, false, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+                        (emit_region_unwind(regions, runtime, builder) can Global{Read,Write})
+                        _ = LLVMBuildStore(builder, raise_zero_payload(return_type, structs, ctx), runtime.error_out)
+                        _ = LLVMBuildRet(builder, returned_status)
+                        return EmitStatus.Terminated
+            EmitStatus.Declined
