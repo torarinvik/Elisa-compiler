@@ -35,3 +35,31 @@ of the `u32`, which has none, and the conversion is refused:
 ```
 field access requires struct type, got u32
 ```
+
+## Two modules with a type of the same name
+
+A `using` picks one module's declaration even where another module declares a type of the same
+name. Below, `Inversion` is Rounds' struct in the parameter, the return type and the struct
+literal; Layout's enum is still reached through its path, `Layout::Inversion`.
+
+```elisa
+module Layout:
+    public:
+        enum Inversion:
+            Failed
+            Inverted
+
+module Rounds:
+    public:
+        struct Inversion:
+            correction: f32
+            block: u32
+
+using Rounds::Inversion
+
+def make(block: u32) -> Inversion:
+    Inversion{correction: 1.0, block: block}
+
+def block_of(inversion: Inversion) -> u32:
+    inversion.block
+```
