@@ -939,9 +939,10 @@ committed: Encoder::Buffer[Committed] = Encoder::commit(move recording)
 The type may be written with its module path, `Encoder::Buffer[Committed]`,
 or without it inside the family's module. A borrow, `Buffer[Completed]&`,
 does not own the value and need not use it up. Both compilers report the
-local at its name and the parameter at its function. Stage1 tells a linear
-type by its name alone, so where only one of two families is linear, give
-them different names even when they live in different modules.
+local at its name and the parameter at its function. Being linear belongs
+to the declaration a type name refers to, not to the name: a plain struct
+that shares its name with a linear one in another module may still be
+dropped.
 
 ### Statements before a transition
 

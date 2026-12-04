@@ -3,11 +3,14 @@
 # Elisa makes a view of an array, fixed-size or dynamic, only by slicing it. Giving the array
 # itself, a reference to it or an array literal where a `view[T]` is expected is refused:
 # as an argument and as the receiver of a method call (test/parity/fixtures/view_arguments/
-# fixed_array_refused.elisa and dynamic_array_refused.elisa), and kept in a typed local, an
-# assignment, a returned value or a struct literal's field (view_destinations_refused.elisa).
-# Both compilers must refuse each one in the same words. Slices of the same arrays are
-# accepted, and the programs built from them run to the same result on both compilers
-# (fixed_array_sliced.elisa, dynamic_array_sliced.elisa and view_destinations_sliced.elisa).
+# fixed_array_refused.elisa and dynamic_array_refused.elisa), kept in a typed local, an
+# assignment, a returned value or a struct literal's field (view_destinations_refused.elisa),
+# and as an argument inside any expression that can hold a call
+# (nested_expression_arrays_refused.elisa). Both compilers must refuse each one in the same
+# words. Slices of the same arrays are accepted, and the programs built from them run to the
+# same result on both compilers (fixed_array_sliced.elisa, dynamic_array_sliced.elisa,
+# view_destinations_sliced.elisa and nested_expression_arrays_sliced.elisa). Both compilers
+# check nested_expression_arrays_sliced_checked.elisa without building it.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -30,6 +33,16 @@ compile_object() {
         ELISACORE_BUILD_CACHE=0 "$ELISACORE_BIN" -emit obj -O0 -o "$object" "$source" >"$log" 2>&1
     else
         "$STAGE1" -emit obj -O0 -o "$object" "$source" >"$log" 2>&1
+    fi
+}
+
+# Check SOURCE with COMPILER without building it, writing its diagnostics to LOG.
+check_program() {
+    local compiler="$1" source="$2" log="$3"
+    if [[ "$compiler" == stage0 ]]; then
+        ELISACORE_BUILD_CACHE=0 "$ELISACORE_BIN" -emit semantic "$source" >"$log" 2>&1
+    else
+        "$STAGE1" -emit check "$source" >"$log" 2>&1
     fi
 }
 
@@ -66,6 +79,19 @@ expect_sliced_run() {
         fi
     done
     [[ -x "$CLANG" && -f "$RUNTIME" ]] || echo "  no runtime object to link: $fixture was not run"
+    echo "  both compilers accept $what"
+}
+
+# Both compilers must accept FIXTURE without building it. WHAT names the slices in the
+# messages.
+expect_sliced_check() {
+    local fixture="$1" what="$2" compiler
+    for compiler in stage0 stage1; do
+        check_program "$compiler" "$FIXTURES/$fixture.elisa" "$WORK/$fixture.$compiler.log" || {
+            cat "$WORK/$fixture.$compiler.log" >&2
+            fail "$compiler refused $what"
+        }
+    done
     echo "  both compilers accept $what"
 }
 
@@ -126,10 +152,26 @@ view_destinations_refused.elisa:87:50-56: struct literal field "values" expects 
 view_destinations_refused.elisa:92:33-37: struct literal field "values" expects view[u32], got u32[2]
 TEXT
 
+cat >"$WORK/nested_expression_arrays_refused.expected" <<'TEXT'
+nested_expression_arrays_refused.elisa:23:12-16: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:26:54-58: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:31:19-23: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:39:34-38: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:43:55-59: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:47:34-38: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:50:54-58: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:54:23-27: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:57:12-16: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:60:15-19: argument 1 to "first" expects view[i64], got darray[i64]
+TEXT
+
 expect_refusals fixed_array_refused "each fixed-size array given for a view"
 expect_sliced_run fixed_array_sliced "slices of a fixed-size array given for a view"
 expect_refusals dynamic_array_refused "each dynamic array given for a view"
 expect_sliced_run dynamic_array_sliced "slices of a dynamic array given for a view"
 expect_refusals view_destinations_refused "each array kept where a view is expected"
 expect_sliced_run view_destinations_sliced "slices kept where a view is expected"
+expect_refusals nested_expression_arrays_refused "each dynamic array given for a view inside an expression"
+expect_sliced_run nested_expression_arrays_sliced "slices given for a view inside an expression"
+expect_sliced_check nested_expression_arrays_sliced_checked "slices given for a view in a lambda and a set or dict literal"
 echo "array view arguments smoke OK"

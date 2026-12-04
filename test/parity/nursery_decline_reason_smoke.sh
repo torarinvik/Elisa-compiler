@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# A nursery the backend cannot lower must say why: the concurrency runtime is
-# not included, or the block's pool name hides a local the body still needs.
+# A nursery the backend cannot lower must say why: the concurrency runtime is not
+# included. With the runtime included the same nursery compiles, even though its body
+# reads a parameter called `workers`: that word in the header is syntax, not the pool's name.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -42,12 +43,9 @@ expect_reason missing_runtime 'include "std:elisacore_runtime_concurrency.elisa"
         printf 'include "std:%s.elisa"\n' "$unit"
     done
     cat "$WORK/visits.elisa"
-} >"$WORK/hidden_local.elisa"
-expect_reason hidden_local 'hides the local of that name'
-
-sed 's/workers: usize/worker_count: usize/; s/workers(workers)/workers(worker_count)/; s/0\.\.<workers/0..<worker_count/' "$WORK/hidden_local.elisa" >"$WORK/renamed.elisa"
-"$STAGE1" -emit obj -o "$WORK/renamed.o" "$WORK/renamed.elisa" >"$WORK/renamed.log" 2>&1 || {
-    cat "$WORK/renamed.log" >&2
-    fail "a nursery with the runtime included and no hidden local did not compile"
+} >"$WORK/with_runtime.elisa"
+"$STAGE1" -emit obj -o "$WORK/with_runtime.o" "$WORK/with_runtime.elisa" >"$WORK/with_runtime.log" 2>&1 || {
+    cat "$WORK/with_runtime.log" >&2
+    fail "a nursery with the runtime included did not compile"
 }
 echo "nursery decline reason smoke OK"
