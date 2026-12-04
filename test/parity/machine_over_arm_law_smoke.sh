@@ -2,7 +2,7 @@
 # docs/123 §5 (the machine arm law): a `machine over` arm body may use a nested `if` only
 # when its branch-local transition arrows form a terminal decision tree. A branch arrow
 # ends that path; shared suffix statements run only on paths that fall through.
-# `match`/`while`/`for` and a postfix guard remain refused.
+# A postfix guard is an `if` too. `match`/`while`/`for` remain refused.
 # `return` and `break` are legal arm exits; `continue` would bypass the arm's decision.
 #
 # ERROR HANDLING IS NOT BRANCHING and stays legal: `catch`/`try`/`get` are EXPRESSIONS.
@@ -278,9 +278,9 @@ def scan(total: mutable i64) -> i64:
     return total
 EOF
 
-# A postfix guard desugars to an `if`, but remains refused by the stage1 machine-arm law.
-# Stage0 currently accepts this spelling, so this is a stage1-only law assertion.
-run_case "postfix guard" stage1-illegal <<'EOF'
+# A postfix guard desugars to an `if` with no `else`, so it is a branch that falls through
+# to the arm's shared suffix.
+run_case "postfix guard" legal <<'EOF'
 def scan(total: mutable i64) -> i64:
     machine over total while total < 2:
         state Run
