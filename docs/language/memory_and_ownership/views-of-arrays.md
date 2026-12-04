@@ -14,6 +14,8 @@ def sums() -> i64 can[Memory.Allocate]:
     total(runs[0:runs.count]) + total(runs[1:3]) + total(fixed[0:2])
 ```
 
+A half-open range written as the subscript is the same slice: `runs[1..<3]` is `runs[1:3]`.
+
 An array itself is not a view. That holds for a dynamic array (`darray[T]`), a fixed-size
 array (`T[N]`), a reference to either and an array literal. Wherever a `view[T]` is expected,
 the compiler refuses the array rather than turning it into a view behind your back:
