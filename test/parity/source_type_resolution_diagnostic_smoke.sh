@@ -13,7 +13,7 @@ trap 'status=$?; if [ "$status" -eq 0 ]; then rm -rf "$work"; else echo "source 
 
 fail() { echo "source type resolution diagnostics FAIL: $1" >&2; exit 1; }
 reject_both() {
-  local fixture="$1" expected_s0="$2" expected_s1="${3:-$2}" s0_rc=0 s1_rc=0 source="$REPO_ROOT/test/repro/$1.elisa"
+  local fixture="$1" expected_s0="$2" expected_s1="${3:-$2}" s0_rc=0 s1_rc=0 source="$REPO_ROOT/test/repro/modules_and_visibility/imports_and_aliases/$1.elisa"
   "$S0" -emit llvm -o /dev/null "$source" >"$work/$fixture.s0" 2>&1 || s0_rc=$?
   env -u ELISA_STAGE1_RUNTIME_STD "$S1" -emit llvm -o /dev/null "$source" >"$work/$fixture.s1" 2>&1 || s1_rc=$?
   [ "$s0_rc" -eq 1 ] || fail "$fixture Stage0 expected semantic exit 1, got $s0_rc: $(cat "$work/$fixture.s0")"
@@ -25,7 +25,7 @@ reject_both() {
   fi
 }
 accept_both() {
-  local fixture="$1" source="$REPO_ROOT/test/repro/$1.elisa"
+  local fixture="$1" source="$REPO_ROOT/test/repro/modules_and_visibility/imports_and_aliases/$1.elisa"
   "$S0" -emit llvm -o /dev/null "$source" >"$work/$fixture.s0" 2>&1 || fail "$fixture Stage0 control rejected: $(cat "$work/$fixture.s0")"
   env -u ELISA_STAGE1_RUNTIME_STD "$S1" -emit llvm -o /dev/null "$source" >"$work/$fixture.s1" 2>&1 || fail "$fixture Stage1 control rejected: $(cat "$work/$fixture.s1")"
 }

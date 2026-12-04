@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 OPT="$ELISA_LLVM_BIN_DIR/opt"
-NEGATIVE="$ROOT/test/repro/optional_struct_global_ref_unchecked.elisa"
+NEGATIVE="$ROOT/test/repro/ownership_and_borrowing/references_and_optionals/optional_struct_global_ref_unchecked.elisa"
 POSITIVE="$ROOT/test/parity/fixtures/optional_struct_global_ref_payload.elisa"
 
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"

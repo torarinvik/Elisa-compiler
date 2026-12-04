@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/try_wildcard_import_does_not_shadow_ancestor.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_import_visibility/try_wildcard_import_does_not_shadow_ancestor.elisa"
 grep -q 'return try ping()' "$FIXTURE" || fail "fixture is missing the direct-call path"
 grep -q 'payload = ping()' "$FIXTURE" || fail "fixture is missing the cached assignment path"
 grep -q 'return try payload' "$FIXTURE" || fail "fixture is missing the cached try path"

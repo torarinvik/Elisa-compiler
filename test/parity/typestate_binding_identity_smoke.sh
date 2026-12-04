@@ -8,7 +8,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-binding-state.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 elisa_run_timeout 180 env -u ELISACORE_BIN -u ELISA_CORE ELISA_STAGE1_BIN="$STAGE1" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit exe -O0 -permissive \
-    -o "$WORK/bindings" "$ROOT/test/repro/typestate_binding_identity_probe.elisa" >"$WORK/build.log" 2>&1 || {
+    -o "$WORK/bindings" "$ROOT/test/repro/typestate_and_protocols/typestate_identity/typestate_binding_identity_probe.elisa" >"$WORK/build.log" 2>&1 || {
     cat "$WORK/build.log" >&2
     exit 1
 }

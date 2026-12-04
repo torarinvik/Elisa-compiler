@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/try_bare_variant_alias_cycle_shadow.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_bare_variants/try_bare_variant_alias_cycle_shadow.elisa"
 ELISA_TIMEOUT_ESCALATE=1
 set +e
 stage0_output="$(elisa_run_timeout 30 "$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"

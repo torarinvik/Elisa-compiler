@@ -3,7 +3,7 @@
 set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-fixture="$REPO_ROOT/test/repro/global_address_identity.elisa"
+fixture="$REPO_ROOT/test/repro/modules_and_visibility/global_authority/global_address_identity.elisa"
 report="$("$RPT" < "$fixture")"
 if grep -q 'while the caller lends' <<< "$report"; then
     printf 'address identity was treated as a global read:\n%s\n' "$report" >&2

@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-FIXTURE="$ROOT/test/repro/discarded_try_propagates.elisa"
+FIXTURE="$ROOT/test/repro/error_handling/try_expressions/discarded_try_propagates.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-discarded-try.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

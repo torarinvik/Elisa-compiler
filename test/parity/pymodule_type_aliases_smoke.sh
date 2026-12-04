@@ -11,7 +11,7 @@ PYTHON_CONFIG="${PYTHON_CONFIG:-$ELISA_PYTHON314_CONFIG}"
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/type_aliases.json" \
-    "$ROOT/test/repro/pymodule_type_aliases.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_type_aliases.elisa" >/dev/null
 python3 - "$WORK/type_aliases.json" <<'PY'
 import json
 import sys
@@ -35,7 +35,7 @@ PY
 
 GENERATED_C="$WORK/type_aliases.c"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$GENERATED_C" \
-    "$ROOT/test/repro/pymodule_type_aliases.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_type_aliases.elisa" >/dev/null
 python3 - "$GENERATED_C" <<'PY'
 import sys
 from pathlib import Path
@@ -120,7 +120,7 @@ fi
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/type_aliases.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_type_aliases.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_type_aliases.elisa" >/dev/null
 
 cd "$WORK"
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

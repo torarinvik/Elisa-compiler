@@ -14,7 +14,7 @@ for compiler in "${compilers[@]}"; do
         for repro in zeroed_enum_active_view zeroed_enum_active_reference zeroed_enum_module_payload zeroed_enum_nested_payload zeroed_enum_active_return zeroed_enum_active_global; do
             for mode in llvm obj; do
                 output="$WORK/$repro.$mode"
-                if "$compiler" -emit "$mode" "-O$level" -o "$output" "$ROOT/test/repro/$repro.elisa" > "$WORK/reject.log" 2>&1; then
+                if "$compiler" -emit "$mode" "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/enum_representation/$repro.elisa" > "$WORK/reject.log" 2>&1; then
                     echo "$repro accepted by $compiler at O$level ($mode)" >&2
                     exit 1
                 fi
@@ -22,7 +22,7 @@ for compiler in "${compilers[@]}"; do
                 rg -q 'zeroed' "$WORK/reject.log" || { cat "$WORK/reject.log" >&2; exit 1; }
             done
         done
-        "$compiler" -emit obj "-O$level" -o "$WORK/valid.o" "$ROOT/test/repro/zeroed_enum_valid_controls.elisa"
+        "$compiler" -emit obj "-O$level" -o "$WORK/valid.o" "$ROOT/test/repro/zeroed_initialization/enum_representation/zeroed_enum_valid_controls.elisa"
         "${ELISA_CLANG:-clang}" -o "$WORK/valid" "$WORK/valid.o"
         set +e
         "$WORK/valid"

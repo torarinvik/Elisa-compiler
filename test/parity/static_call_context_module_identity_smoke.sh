@@ -16,7 +16,7 @@ for row in "stage0:$S0" "stage1:$S1"; do
     stage="${row%%:*}"
     compiler="${row#*:}"
     rc=0
-    "$compiler" -emit llvm -o "$WORK/$stage.ll" "$ROOT/test/repro/static_call_context_module_identity.elisa" >"$WORK/$stage.out" 2>"$WORK/$stage.err" || rc=$?
+    "$compiler" -emit llvm -o "$WORK/$stage.ll" "$ROOT/test/repro/modules_and_visibility/static_scopes/static_call_context_module_identity.elisa" >"$WORK/$stage.out" 2>"$WORK/$stage.err" || rc=$?
     [[ "$rc" -eq 1 ]] || fail "$stage should diagnose Runtime.parse calling the static helper, got exit $rc"
     if [[ "$stage" == stage0 ]]; then
         for qualified in Runtime.helper NestedCalls.hidden Outer.ancestor_helper BranchSelection.branch_static; do
@@ -47,7 +47,7 @@ for row in "stage0:$S0" "stage1:$S1"; do
 done
 
 unknown_rc=0
-ELISA_STAGE1_TRIPLE=wasm32-unknown-unknown "$S1" -emit llvm -o "$WORK/stage1-unknown.ll" "$ROOT/test/repro/static_call_context_module_identity.elisa" >"$WORK/stage1-unknown.out" 2>"$WORK/stage1-unknown.err" || unknown_rc=$?
+ELISA_STAGE1_TRIPLE=wasm32-unknown-unknown "$S1" -emit llvm -o "$WORK/stage1-unknown.ll" "$ROOT/test/repro/modules_and_visibility/static_scopes/static_call_context_module_identity.elisa" >"$WORK/stage1-unknown.out" 2>"$WORK/stage1-unknown.err" || unknown_rc=$?
 [[ "$unknown_rc" -eq 1 ]] || fail "stage1 unknown-target compile should retain the fixture's expected static-call diagnostics, got exit $unknown_rc"
 grep -Fq 'static function "compile_only" can only be called from a static context' "$WORK/stage1-unknown.err" || fail "stage1 skipped the runtime caller inside an unresolved static-if arm"
 unknown_branch_static_count="$(grep -Fc 'static function "branch_static" can only be called from a static context' "$WORK/stage1-unknown.err" || true)"

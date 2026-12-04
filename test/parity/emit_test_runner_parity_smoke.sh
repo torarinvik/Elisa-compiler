@@ -41,7 +41,8 @@ compare() {
 }
 
 # Single-file corpus fixtures: the "no @test matched" path.
-for src in "$REPO_ROOT"/test/repro/*.elisa "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
+source "$REPO_ROOT/test/repro/regression_programs.sh"
+for src in "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
     compare "$(basename "$src" .elisa)" "$src"
 done
 

@@ -19,7 +19,7 @@ table_setup = read("src/semantic/semantic_api/table_setup.elisa")
 diagnostics = read("src/semantic/semantic_api/diagnostic_output.elisa")
 checker = read("src/semantic/lints/flow_shapes/check_flow_shapes_strict.elisa")
 pipeline = read_semantic_declaration_source(ROOT / "src/semantic/semantic_api/full_pipeline.elisa")
-fixture = read("test/repro/flow_strict_block_if_owner_line_zero.elisa")
+fixture = read("test/repro/contracts_and_refinements/refinements_and_laws/flow_strict_block_if_owner_line_zero.elisa")
 smoke = read("test/parity/flow_strict_block_if_owner_line_zero_smoke.sh")
 
 if 'owner: "__block_if", name: "__block_if", line: if_token.line, offset: if_token.start, pos: Ast::pos_of_token(if_token)' not in parser:

@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 WRAPPER = ROOT / "scripts/elisac_stage1.sh"
-FIXTURE = ROOT / "test/repro/error_result_zero_width.elisa"
+FIXTURE = ROOT / "test/repro/error_handling/error_union_resolution/error_result_zero_width.elisa"
 
 
 def compile_to(mode, optimization, output):

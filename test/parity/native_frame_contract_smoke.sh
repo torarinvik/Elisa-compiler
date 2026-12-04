@@ -3,11 +3,11 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "$WORK"' EXIT INT TERM HUP
-"$ROOT/scripts/elisac_stage1.sh" -emit exe -o "$WORK/frame" "$ROOT/test/repro/native_frame_contract.elisa"
+"$ROOT/scripts/elisac_stage1.sh" -emit exe -o "$WORK/frame" "$ROOT/test/repro/contracts_and_refinements/refinements_and_laws/native_frame_contract.elisa"
 "$WORK/frame"
-"$ROOT/scripts/elisac_stage1.sh" -emit c-archive -o "$WORK/frame.a" "$ROOT/test/repro/native_frame_contract.elisa"
+"$ROOT/scripts/elisac_stage1.sh" -emit c-archive -o "$WORK/frame.a" "$ROOT/test/repro/contracts_and_refinements/refinements_and_laws/native_frame_contract.elisa"
 test -s "$WORK/frame.a"
-"$ROOT/scripts/elisac_stage1.sh" -permissive -emit exe -o "$WORK/false-frame" "$ROOT/test/repro/native_frame_contract_false.elisa"
+"$ROOT/scripts/elisac_stage1.sh" -permissive -emit exe -o "$WORK/false-frame" "$ROOT/test/repro/contracts_and_refinements/refinements_and_laws/native_frame_contract_false.elisa"
 python3 - "$WORK/false-frame" <<'PY'
 import signal
 import subprocess

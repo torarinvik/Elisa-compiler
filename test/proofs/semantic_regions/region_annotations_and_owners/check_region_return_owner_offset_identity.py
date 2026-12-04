@@ -6,8 +6,8 @@ ROOT = Path(__file__).resolve().parents[4]
 BARE_RETURN = (ROOT / "src/semantic/regions/escape/check_region_param_bare_return.elisa").read_text()
 TIED_RETURN = (ROOT / "src/semantic/regions/escape/check_region_tied_return_walk.elisa").read_text()
 LOCAL_VIEW_RETURN = (ROOT / "src/semantic/regions/views/check_local_view_return_escape_lambdas.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/region_return_owner_offset.elisa").read_text()
-LOCAL_VIEW_FIXTURE = (ROOT / "test/repro/local_view_return_region_owner_offset.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/regions_and_arenas/region_owner_identity/region_return_owner_offset.elisa").read_text()
+LOCAL_VIEW_FIXTURE = (ROOT / "test/repro/regions_and_arenas/region_owner_identity/local_view_return_region_owner_offset.elisa").read_text()
 SMOKE = (ROOT / "test/parity/region_scope_smoke.sh").read_text()
 
 
@@ -52,7 +52,7 @@ for fragment in (
     if fragment not in FIXTURE:
         raise SystemExit(f"region-return regression fixture lost a required source shape: {fragment}")
 if 'python3 "$REPO_ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_region_return_owner_offset_identity.py"' not in SMOKE or \
-        'clean "$(cat "$REPO_ROOT/test/repro/region_return_owner_offset.elisa")"' not in SMOKE:
+        'clean "$(cat "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_return_owner_offset.elisa")"' not in SMOKE:
     raise SystemExit("region-scope smoke no longer runs the owner-offset proof and regression")
 if LOCAL_VIEW_FIXTURE.count("#line 0 local-view-return-owner.elisa") != 2 or \
         "def tied[@r]() -> mutable darray[i64] @r:" not in LOCAL_VIEW_FIXTURE or \

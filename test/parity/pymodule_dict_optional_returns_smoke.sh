@@ -15,7 +15,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/dict_optional_returns.json" \
-    "$ROOT/test/repro/pymodule_dict_optional_returns.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/dictionaries/pymodule_dict_optional_returns.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/dict_optional_returns.json" <<'PY'
 import json
 import sys
@@ -36,7 +36,7 @@ assert rows["list_from_dict"]["return"] == "darray[i64]"
 PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$WORK/dict_optional_returns.c" \
-    "$ROOT/test/repro/pymodule_dict_optional_returns.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/dictionaries/pymodule_dict_optional_returns.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/dict_optional_returns.c" <<'PY'
 import sys
 
@@ -60,7 +60,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/dict_optional_returns.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_dict_optional_returns.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/dictionaries/pymodule_dict_optional_returns.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import dict_optional_returns

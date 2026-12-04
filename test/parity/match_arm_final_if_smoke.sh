@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SOURCE="$ROOT/test/repro/match_arm_final_if.elisa"
+SOURCE="$ROOT/test/repro/control_flow_and_patterns/matching_and_state_machines/match_arm_final_if.elisa"
 OUT="${TMPDIR:-/tmp}/elisa-match-arm-final-if-$$"
 trap 'rm -rf "$OUT"' EXIT
 mkdir -p "$OUT"

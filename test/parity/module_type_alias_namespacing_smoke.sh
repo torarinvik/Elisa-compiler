@@ -9,7 +9,7 @@ bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
 RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
-FIXTURE="$ROOT/test/repro/module_type_alias_namespacing.elisa"
+FIXTURE="$ROOT/test/repro/modules_and_visibility/module_namespacing/module_type_alias_namespacing.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-type-alias-namespacing.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

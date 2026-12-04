@@ -4,8 +4,8 @@ import re
 
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = (ROOT / "src/backend/compile_time_evaluation/codegen_static_if.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/static_if_condition_lexical_module.elisa").read_text()
-BACKEND_FIXTURE = (ROOT / "test/repro/static_if_backend_lexical_module.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/modules_and_visibility/static_if_and_blocks/static_if_condition_lexical_module.elisa").read_text()
+BACKEND_FIXTURE = (ROOT / "test/repro/modules_and_visibility/static_if_and_blocks/static_if_backend_lexical_module.elisa").read_text()
 SMOKE = (ROOT / "test/parity/static_if_condition_lexical_module_smoke.sh").read_text()
 
 match = re.search(

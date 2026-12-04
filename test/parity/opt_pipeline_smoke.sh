@@ -43,7 +43,8 @@ RUN_TIMED() {
 
 checked=0
 failed=0
-for src in "$ROOT"/test/repro/*.elisa; do
+source "$ROOT/test/repro/regression_programs.sh"
+for src in "${REGRESSION_PROGRAMS[@]}"; do
     name="$(basename "$src" .elisa)"
     grep -q "def main() -> i64" "$src" || continue
     compile_only=0
@@ -99,7 +100,7 @@ for src in "$ROOT"/test/repro/*.elisa; do
 done
 
 # -emit llvm: one fixture, textual IR out, must contain main and round-trip through clang.
-LL_SRC="$ROOT/test/repro/region_statement_form.elisa"
+LL_SRC="$ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_statement_form.elisa"
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit llvm -o "$WORK/ll.ll" "$LL_SRC" >/dev/null 2>&1 \
    && grep -q "define i64 @main" "$WORK/ll.ll" \
    && "$LLVM_CLANG" -c -o "$WORK/ll.o" "$WORK/ll.ll" >/dev/null 2>&1; then
@@ -111,7 +112,7 @@ fi
 
 # -emit exe: compile+link one fixture end to end and RUN it; the exit code must match
 # the object-path build the loop above already validated.
-EXE_SRC="$ROOT/test/repro/region_statement_form.elisa"
+EXE_SRC="$ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_statement_form.elisa"
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit exe -o "$WORK/exe_probe" "$EXE_SRC" >/dev/null 2>&1; then
     RUN_TIMED "$WORK/exe_probe"; exe_rc=$?
     if [ "$exe_rc" != 42 ]; then

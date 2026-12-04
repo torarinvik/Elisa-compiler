@@ -10,8 +10,8 @@ BUILD="${ELISA_PROFILE_USE_BUILD:-$ROOT/build/profile-use-smoke}"
 mkdir -p "$BUILD"
 
 if ! "$STAGE1_BIN" -emit llvm -O0 -o "$BUILD/profile.ll" \
-    -fprofile-use "$ROOT/test/repro/profile_use_smoke.elisapgo" \
-    "$ROOT/test/repro/profile_use_smoke.elisa" >/dev/null 2>"$BUILD/profile.err"; then
+    -fprofile-use "$ROOT/test/repro/code_generation/gpu_and_host_targets/profile_use_smoke.elisapgo" \
+    "$ROOT/test/repro/code_generation/gpu_and_host_targets/profile_use_smoke.elisa" >/dev/null 2>"$BUILD/profile.err"; then
     echo "profile_use_smoke FAILED: stage1 rejected a valid profile" >&2
     sed -n '1,40p' "$BUILD/profile.err" >&2
     exit 1
@@ -27,8 +27,8 @@ if ! grep -Eq '^attributes #[0-9]+ = \{ cold nounwind \}' "$BUILD/profile.ll"; t
 fi
 
 if "$STAGE1_BIN" -emit llvm -O0 -o "$BUILD/invalid.ll" \
-    -fprofile-use "$ROOT/test/repro/profile_use_smoke.elisa" \
-    "$ROOT/test/repro/profile_use_smoke.elisa" >/dev/null 2>"$BUILD/invalid.err"; then
+    -fprofile-use "$ROOT/test/repro/code_generation/gpu_and_host_targets/profile_use_smoke.elisa" \
+    "$ROOT/test/repro/code_generation/gpu_and_host_targets/profile_use_smoke.elisa" >/dev/null 2>"$BUILD/invalid.err"; then
     echo "profile_use_smoke FAILED: malformed profile was accepted" >&2
     exit 1
 fi

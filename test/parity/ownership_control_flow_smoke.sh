@@ -16,7 +16,7 @@ fi
 for fixture in "$@"; do
 elisa_run_timeout 180 env -u ELISACORE_BIN -u ELISA_CORE ELISA_STAGE1_BIN="$STAGE1" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit exe -O0 -permissive \
-    -o "$WORK/probe" "$ROOT/test/repro/$fixture.elisa" >"$WORK/build.log" 2>&1 || {
+    -o "$WORK/probe" "$ROOT/test/repro/ownership_and_borrowing/control_flow_ownership/$fixture.elisa" >"$WORK/build.log" 2>&1 || {
     tail -100 "$WORK/build.log" >&2
     exit 1
 }

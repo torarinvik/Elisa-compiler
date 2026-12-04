@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-SOURCE="$ROOT/test/repro/dict_index_fallback.elisa"
+SOURCE="$ROOT/test/repro/collections/dynamic_arrays_and_dictionaries/dict_index_fallback.elisa"
 RUNTIME="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-dict-index-fallback.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP

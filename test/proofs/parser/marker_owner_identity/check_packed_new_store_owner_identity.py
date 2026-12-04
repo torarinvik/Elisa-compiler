@@ -14,7 +14,7 @@ parser_postfix = source("src/parser/expressions/parser_expr_postfix.elisa")
 structs = source("src/backend/types/registry/codegen_struct_table.elisa") + source("src/backend/types/registry/codegen_enum_tables.elisa")
 backend_env = source("src/backend/module_emission/codegen_env.elisa") + source("src/backend/module_emission/codegen_env_signatures.elisa")
 call_store = source("src/backend/calls/codegen_call_store.elisa")
-fixture = source("test/repro/packed_new_store_owner_line_zero.pos.elisa")
+fixture = source("test/repro/enums_and_constants/packed_and_payload_enums/packed_new_store_owner_line_zero.pos.elisa")
 
 position_start = parser.find("def new_region_use_position(")
 position_end = parser.find("\n\n", position_start)

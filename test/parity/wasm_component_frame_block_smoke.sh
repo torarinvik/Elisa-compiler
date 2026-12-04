@@ -10,11 +10,11 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 command -v wasm-ld >/dev/null
 command -v node >/dev/null
 bash "$ROOT/scripts/elisac_stage1.sh" -emit obj -O0 -target-triple wasm32-unknown-unknown \
-    -o "$WORK/frame.o" "$ROOT/test/repro/wasm_component_frame_block.elisa"
+    -o "$WORK/frame.o" "$ROOT/test/repro/code_generation/webassembly/wasm_component_frame_block.elisa"
 wasm-ld --no-entry --export=check_frame --export=overflow_frame --export-memory \
     --initial-memory=2097152 -o "$WORK/frame.wasm" "$WORK/frame.o"
 "$ELISACORE_BIN" -emit obj -O0 -target-triple wasm32-unknown-unknown \
-    -o "$WORK/frame-stage0.o" "$ROOT/test/repro/wasm_component_frame_block.elisa"
+    -o "$WORK/frame-stage0.o" "$ROOT/test/repro/code_generation/webassembly/wasm_component_frame_block.elisa"
 # Stage0 emits memset for the fixture's zeroed arrays. Supply its freestanding
 # implementation here so the test does not depend on a WASI sysroot.
 cat > "$WORK/memset.c" <<'C'

@@ -15,8 +15,8 @@ python3 "$ROOT/test/parity/wasm_build_unit.py"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
-"$WRAPPER" -emit wasm -o "$WORK/elisa-demo.wasm" "$ROOT/test/repro/wasm_minimal.elisa"
-"$WRAPPER" -emit wasm -o "$WORK/missing-import.wasm" "$ROOT/test/repro/wasm_missing_import.elisa"
+"$WRAPPER" -emit wasm -o "$WORK/elisa-demo.wasm" "$ROOT/test/repro/code_generation/webassembly/wasm_minimal.elisa"
+"$WRAPPER" -emit wasm -o "$WORK/missing-import.wasm" "$ROOT/test/repro/code_generation/webassembly/wasm_missing_import.elisa"
 for artifact in elisa-demo.wasm elisa-demo.mjs elisa-demo.d.ts elisa-demo.d.mts elisa-demo.json; do
     [[ -s "$WORK/$artifact" ]] || { echo "wasm_smoke FAIL: missing $artifact" >&2; exit 1; }
 done

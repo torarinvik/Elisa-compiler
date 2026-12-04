@@ -57,7 +57,7 @@ def main() -> i64:
 EOF
 
 for name in qualified_packed_ctor_without_store qualified_packed_match_without_store qualified_packed_new_without_store; do
-    src="$ROOT/test/repro/$name.neg.elisa"
+    src="$ROOT/test/repro/enums_and_constants/packed_and_payload_enums/$name.neg.elisa"
     if "$STAGE0" -emit obj -O0 -o "$WORK/s0.o" "$src" >/dev/null 2>"$WORK/s0.err"; then
         echo "FAIL $name: stage0 accepted a storeless packed use"; fail=1; continue
     fi
@@ -72,7 +72,7 @@ done
 for spec in packed_samename_plain_enum_match:7 packed_value_match_two_binders:42 packed_value_match_two_binders_module:42 packed_new_store_owner_line_zero:0 \
             packed_inline_common_match_slot:12 packed_inline_common_nested_is:42; do
     name="${spec%%:*}"; want="${spec##*:}"
-    src="$ROOT/test/repro/$name.pos.elisa"
+    src="$ROOT/test/repro/enums_and_constants/packed_and_payload_enums/$name.pos.elisa"
     [[ -e "$src" ]] || src="$WORK/$name.pos.elisa"
     "$STAGE0" -emit obj -O0 -o "$WORK/s0.o" "$src" >/dev/null 2>&1 &&
         cc -fno-builtin "$WORK/s0.o" "$RUNTIME_OBJ" -o "$WORK/s0" || { echo "FAIL $name: stage0 did not build it"; fail=1; continue; }

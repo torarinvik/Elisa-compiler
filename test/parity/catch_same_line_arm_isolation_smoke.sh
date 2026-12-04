@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/catch_same_line_arm_isolation.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/catch_aliases_and_branches/catch_same_line_arm_isolation.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?

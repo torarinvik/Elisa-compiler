@@ -9,7 +9,7 @@ LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 LLVM_BIN="$(dirname -- "$LLVM_CONFIG")"
 OPT="${ELISA_OPT:-$LLVM_BIN/opt}"
 CLANG="${ELISA_CLANG:-$LLVM_BIN/clang}"
-FIXTURE="$ROOT/test/repro/backend_repeated_error_family_subset_order.elisa"
+FIXTURE="$ROOT/test/repro/error_handling/error_unions_in_codegen/backend_repeated_error_family_subset_order.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-repeated-error-family-order.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

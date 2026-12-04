@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-bash "$ROOT/scripts/elisac_stage1.sh" -emit exe -O0 -o "$WORK/span" "$ROOT/test/repro/wasm_export_return_span.elisa" >"$WORK/build.log" 2>&1 || { cat "$WORK/build.log" >&2; exit 1; }
+bash "$ROOT/scripts/elisac_stage1.sh" -emit exe -O0 -o "$WORK/span" "$ROOT/test/repro/code_generation/webassembly/wasm_export_return_span.elisa" >"$WORK/build.log" 2>&1 || { cat "$WORK/build.log" >&2; exit 1; }
 check() {
     local signature="$1" expected="$2" actual
     set +e

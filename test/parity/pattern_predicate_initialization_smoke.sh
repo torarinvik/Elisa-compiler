@@ -5,7 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-FIXTURE="$ROOT/test/repro/pattern_predicate_initialized.elisa"
+FIXTURE="$ROOT/test/repro/control_flow_and_patterns/matching_and_state_machines/pattern_predicate_initialized.elisa"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 [ -x "$STAGE1" ] || { echo "pattern_predicate_initialization FAIL: no stage1 compiler at $STAGE1" >&2; exit 1; }
 

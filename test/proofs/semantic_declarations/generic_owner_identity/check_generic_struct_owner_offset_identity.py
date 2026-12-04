@@ -6,7 +6,7 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_signature_clauses.elisa"
 BACKEND = ROOT / "src/backend/codegen_template_registry.elisa"
-FIXTURE = ROOT / "test/repro/generic_struct_same_line_owner.elisa"
+FIXTURE = ROOT / "test/repro/structs_and_generics/generic_struct_identity/generic_struct_same_line_owner.elisa"
 SMOKE = ROOT / "test/parity/generic_struct_module_identity_smoke.sh"
 
 

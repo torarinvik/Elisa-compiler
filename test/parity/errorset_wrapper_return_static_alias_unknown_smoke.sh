@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-FIXTURE="$REPO_ROOT/test/repro/errorset_wrapper_return_static_alias_unknown.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_static_alias_unknown.elisa"
 
 report="$("$RPT" < "$FIXTURE")"
 diagnostics="$(grep -c 'return type expects error\[ExpectedFault\], got error\[' <<< "$report" || true)"

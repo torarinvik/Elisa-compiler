@@ -16,7 +16,7 @@ STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 FALLBACK="$ROOT/scripts/pymodule_runtime_fallback.c"
-FIXTURE="$ROOT/test/repro/machine_nested_return.elisa"
+FIXTURE="$ROOT/test/repro/control_flow_and_patterns/matching_and_state_machines/machine_nested_return.elisa"
 
 echo "backend_machine_region_return_smoke: stage1=$STAGE1 stage0=$STAGE0"
 [ -x "$STAGE1" ] || { echo "backend_machine_region_return_smoke FAIL: no stage1 seed ($STAGE1)" >&2; exit 1; }

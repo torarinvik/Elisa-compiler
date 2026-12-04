@@ -15,7 +15,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/nullable_dicts.json" \
-    "$ROOT/test/repro/pymodule_nullable_dicts.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_nullable_dicts.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/nullable_dicts.json" <<'PY'
 import json
 import sys
@@ -34,7 +34,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/nullable_dicts.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_nullable_dicts.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_nullable_dicts.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import nullable_dicts

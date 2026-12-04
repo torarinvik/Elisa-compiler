@@ -7,7 +7,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 LLI="${LLI:-$ELISA_LLVM_BIN_DIR/lli}"
-FIXTURE="$ROOT/test/repro/tuple_when_binders.elisa"
+FIXTURE="$ROOT/test/repro/structs_and_generics/struct_fields_and_tuples/tuple_when_binders.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-tuple-when-bindings.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

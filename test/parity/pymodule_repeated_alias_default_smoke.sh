@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-SOURCE="$ROOT/test/repro/pymodule_repeated_alias_default.elisa"
+SOURCE="$ROOT/test/repro/python_modules/default_values/pymodule_repeated_alias_default.elisa"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/repeated_alias_default.json" "$SOURCE" >/dev/null

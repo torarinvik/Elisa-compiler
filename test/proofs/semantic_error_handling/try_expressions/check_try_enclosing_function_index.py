@@ -61,14 +61,14 @@ PARSER_NOMINAL_SOURCES = [
 ]
 POSITIVE = HERE / "try_enclosing_function_index.elisa"
 NEGATIVE = HERE / "try_enclosing_function_index_rejected.elisa"
-QUALIFIED_LEAF_FIXTURE = ROOT / "test/repro/try_qualified_module_leaf_collision.elisa"
-NESTED_GLOBAL_ALIAS_FIXTURE = ROOT / "test/repro/try_nested_global_using_alias.elisa"
-ZERO_OFFSET_ENCLOSING_FIXTURE = ROOT / "test/repro/try_zero_offset_enclosing_function_identity.elisa"
-LINE_ZERO_NONERROR_FIXTURE = ROOT / "test/repro/try_nonerror_enclosing_line_zero.elisa"
-FIRST_CLASS_AMBIGUOUS_FAMILY_FIXTURE = ROOT / "test/repro/try_first_class_ambiguous_error_family.elisa"
-FIRST_CLASS_INACTIVE_DUPLICATE_FAMILY_FIXTURE = ROOT / "test/repro/try_first_class_inactive_duplicate_error_family.elisa"
+QUALIFIED_LEAF_FIXTURE = ROOT / "test/repro/error_handling/try_function_identity/try_qualified_module_leaf_collision.elisa"
+NESTED_GLOBAL_ALIAS_FIXTURE = ROOT / "test/repro/error_handling/try_function_identity/try_nested_global_using_alias.elisa"
+ZERO_OFFSET_ENCLOSING_FIXTURE = ROOT / "test/repro/error_handling/try_function_identity/try_zero_offset_enclosing_function_identity.elisa"
+LINE_ZERO_NONERROR_FIXTURE = ROOT / "test/repro/error_handling/try_function_identity/try_nonerror_enclosing_line_zero.elisa"
+FIRST_CLASS_AMBIGUOUS_FAMILY_FIXTURE = ROOT / "test/repro/error_handling/try_function_identity/try_first_class_ambiguous_error_family.elisa"
+FIRST_CLASS_INACTIVE_DUPLICATE_FAMILY_FIXTURE = ROOT / "test/repro/error_handling/try_function_identity/try_first_class_inactive_duplicate_error_family.elisa"
 TRY_SMOKE = ROOT / "test/parity/try_fallible_smoke.sh"
-PRIVATE_OVERLOAD_FIXTURE = ROOT / "test/repro/try_overload_private_winner_visibility.elisa"
+PRIVATE_OVERLOAD_FIXTURE = ROOT / "test/repro/error_handling/try_import_visibility/try_overload_private_winner_visibility.elisa"
 PRIVATE_OVERLOAD_SMOKE = ROOT / "test/parity/try_overload_private_winner_visibility_smoke.sh"
 PROOF_PROCESS_TIMEOUT_SECONDS = 60
 
@@ -321,15 +321,15 @@ inputs = list(dict.fromkeys([
     PARSER_CATCH_SOURCE,
     *PARSER_NOMINAL_SOURCES,
     ZERO_OFFSET_ENCLOSING_FIXTURE,
-    SHARED_HELPERS / "parity_smoke_source.py", *parity_smoke_inputs(TRY_SMOKE),
+    HERE / "parity_smoke_source.py", *parity_smoke_inputs(TRY_SMOKE),
     ROOT / "test/atoms/error_handling/try_fallback_source.elisa",
-    ROOT / "test/repro/try_overload_private_same_named_module_types.elisa",
+    ROOT / "test/repro/error_handling/try_overloads/try_overload_private_same_named_module_types.elisa",
     ROOT / "test/parity/try_overload_private_same_named_module_types_smoke.sh",
-    ROOT / "test/repro/try_overload_nominal_identity_controls.elisa",
+    ROOT / "test/repro/error_handling/try_import_visibility/try_overload_nominal_identity_controls.elisa",
     ROOT / "test/parity/try_overload_nominal_identity_controls_smoke.sh",
-    ROOT / "test/repro/try_overload_static_import_family.elisa",
-    ROOT / "test/repro/try_overload_static_alias_family.elisa",
-    ROOT / "test/repro/try_overload_imported_argument_type_id.elisa",
+    ROOT / "test/repro/error_handling/try_overloads/try_overload_static_import_family.elisa",
+    ROOT / "test/repro/error_handling/try_overloads/try_overload_static_alias_family.elisa",
+    ROOT / "test/repro/error_handling/try_overloads/try_overload_imported_argument_type_id.elisa",
     LINE_ZERO_NONERROR_FIXTURE,
     FIRST_CLASS_AMBIGUOUS_FAMILY_FIXTURE,
     FIRST_CLASS_INACTIVE_DUPLICATE_FAMILY_FIXTURE,

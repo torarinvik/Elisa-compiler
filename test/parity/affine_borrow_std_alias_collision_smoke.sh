@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-FIXTURE="$ROOT/test/repro/affine_borrow_std_alias_collision.elisa"
+FIXTURE="$ROOT/test/repro/ownership_and_borrowing/bindings_and_structural_identity/affine_borrow_std_alias_collision.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-affine-alias-collision.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

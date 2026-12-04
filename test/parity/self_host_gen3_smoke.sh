@@ -181,7 +181,7 @@ guard when_table \
 # lowering for it: gen2 exited 0 while dropping `f`, and `main` still called it, so the object
 # it "successfully" produced could never link (`nm -u` showed `_f`; clang refuses it). It was
 # reading a compile exit code that, before the driver rejected a program dropping a called
-# body, meant nothing. Backed by the answer-checking fixture test/repro/when_multi_column.elisa
+# body, meant nothing. Backed by the answer-checking fixture test/repro/control_flow_and_patterns/matching_and_state_machines/when_multi_column.elisa
 # now that the table is actually emitted.
 guard when_or_columns \
   'def f(a: i64, b: i64) -> i64:\n    return when a, b:\n        0, 0 -> 10\n        _, _ -> 20\n\ndef main() -> i64:\n    return f(0, 0)\n' \

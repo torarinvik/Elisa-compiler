@@ -14,7 +14,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/catch_match_line_identity.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/catch_aliases_and_branches/catch_match_line_identity.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?

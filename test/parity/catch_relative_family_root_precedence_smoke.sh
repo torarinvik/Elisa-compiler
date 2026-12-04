@@ -8,7 +8,7 @@ STAGE1="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
 bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN"
 bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-FIXTURE="$REPO_ROOT/test/repro/catch_relative_family_root_precedence.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/catch_qualified_families/catch_relative_family_root_precedence.elisa"
 set +e
 stage0="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 status=$?

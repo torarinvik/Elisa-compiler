@@ -6,7 +6,7 @@ BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$BIN" || exit $?
 WRAPPER="$ROOT/scripts/elisac_stage1.sh"
 RUNTIME="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
-FIXTURE="$ROOT/test/repro/index_overload_generic_dict_field.elisa"
+FIXTURE="$ROOT/test/repro/structs_and_generics/generic_functions_and_fields/index_overload_generic_dict_field.elisa"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

@@ -16,7 +16,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/structs.json" \
-    "$ROOT/test/repro/pymodule_structs.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_structs.elisa" >/dev/null
 python3 - "$WORK/structs.json" <<'PY'
 import json
 import sys
@@ -43,7 +43,7 @@ PY
 # expression fast path returned `score` immediately and leaked its struct arena
 # and retained Python references on every successful call.
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$WORK/structs.c" \
-    "$ROOT/test/repro/pymodule_structs.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_structs.elisa" >/dev/null
 python3 - "$WORK/structs.c" <<'PY'
 import sys
 
@@ -59,7 +59,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/structs.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_structs.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_structs.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import gc

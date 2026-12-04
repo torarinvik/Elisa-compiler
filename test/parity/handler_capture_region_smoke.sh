@@ -10,8 +10,8 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 
-NEG="$REPO_ROOT/test/repro/handler_capture_local_escape.neg.elisa"
-POS="$REPO_ROOT/test/repro/handler_capture_local_escape.pos.elisa"
+NEG="$REPO_ROOT/test/repro/ownership_and_borrowing/references_and_optionals/handler_capture_local_escape.neg.elisa"
+POS="$REPO_ROOT/test/repro/ownership_and_borrowing/references_and_optionals/handler_capture_local_escape.pos.elisa"
 fail() { echo "handler_capture_region_smoke: FAIL: $*" >&2; exit 1; }
 
 neg_out="$("$ELISACORE_BIN" -emit semantic "$NEG" 2>&1 || true)"

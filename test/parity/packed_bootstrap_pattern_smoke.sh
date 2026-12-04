@@ -13,7 +13,7 @@ link_flags=()
 for level in -O0 -O2; do
     for fixture in packed_payloadless_or_statement packed_nested_value_match; do
         for compiler in "$STAGE0" "$STAGE1"; do
-            "$compiler" -emit obj "$level" -o "$WORK/probe.o" "$ROOT/test/repro/$fixture.elisa" > "$WORK/compile.log" 2>&1 || { cat "$WORK/compile.log" >&2; exit 1; }
+            "$compiler" -emit obj "$level" -o "$WORK/probe.o" "$ROOT/test/repro/enums_and_constants/packed_and_payload_enums/$fixture.elisa" > "$WORK/compile.log" 2>&1 || { cat "$WORK/compile.log" >&2; exit 1; }
             runtime_args=("$ROOT/build/runtime/elisacore_runtime.o")
             clang "${link_flags[@]}" "$WORK/probe.o" "${runtime_args[@]}" "$ROOT/test/parity/profile_hooks.c" -o "$WORK/probe" > "$WORK/link.log" 2>&1 || { cat "$WORK/link.log" >&2; exit 1; }
             result=0

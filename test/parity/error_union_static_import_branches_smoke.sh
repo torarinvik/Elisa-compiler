@@ -5,7 +5,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 export REPO_ROOT
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-fixture="$REPO_ROOT/test/repro/error_union_static_import_branches.elisa"
+fixture="$REPO_ROOT/test/repro/error_handling/error_union_resolution/error_union_static_import_branches.elisa"
 report="$(ELISA_STAGE1_TRIPLE=wasm32-unknown-unknown "$RPT" < "$fixture")"
 unhandled_count="$(grep -c 'error union result must be handled' <<< "$report" || true)"
 overload_line="$(awk '/^        choose\(1\)/ {print NR}' "$fixture")"

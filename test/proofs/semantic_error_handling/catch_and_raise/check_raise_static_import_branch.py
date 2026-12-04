@@ -10,11 +10,11 @@ SOURCE = ROOT / "src/semantic/error_handling/raise_and_try/check_raise_without_e
 LAMBDA_SOURCE = ROOT / "src/semantic/error_handling/raise_and_try/check_lambda_raise_conformance.elisa"
 PARSER_SOURCE = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 IMPORT_PARSER_SOURCE = ROOT / "src/parser/declarations/parser_decl_module.elisa"
-FIXTURE = ROOT / "test/repro/raise_static_import_branch.elisa"
+FIXTURE = ROOT / "test/repro/error_handling/error_union_resolution/raise_static_import_branch.elisa"
 SMOKE = ROOT / "test/parity/raise_static_import_branch_smoke.sh"
-OFFSET_FIXTURE = ROOT / "test/repro/raise_declaration_offset_identity.elisa"
+OFFSET_FIXTURE = ROOT / "test/repro/error_handling/error_union_resolution/raise_declaration_offset_identity.elisa"
 OFFSET_SMOKE = ROOT / "test/parity/raise_declaration_offset_identity_smoke.sh"
-LATE_IMPORT_FIXTURE = ROOT / "test/repro/raise_late_import_offset_zero.elisa"
+LATE_IMPORT_FIXTURE = ROOT / "test/repro/error_handling/error_union_resolution/raise_late_import_offset_zero.elisa"
 LATE_IMPORT_SMOKE = ROOT / "test/parity/raise_late_import_offset_zero_smoke.sh"
 
 

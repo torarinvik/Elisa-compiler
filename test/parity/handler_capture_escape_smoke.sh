@@ -9,7 +9,7 @@
 # into "__rg_<param>"; stage1 accepted it and the parameter outlived the frame's buffer.
 # stage1 now mirrors the rule in src/semantic/regions/views/check_handler_capture_escape.elisa.
 #
-#   1. every test/repro/handler_capture_escape/rejected/*.elisa (and the older
+#   1. every test/repro/borrow_and_escape_suites/handler_capture_escape/rejected/*.elisa (and the older
 #      handler_capture_local_escape.neg.elisa) is rejected by BOTH compilers with no object
 #      written, and stage1's error lines (path stripped) equal stage0's exactly;
 #   2. every accepted/*.elisa (and handler_capture_local_escape.pos.elisa) is accepted by both
@@ -21,7 +21,7 @@
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-DIR="$ROOT/test/repro/handler_capture_escape"
+DIR="$ROOT/test/repro/borrow_and_escape_suites/handler_capture_escape"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 
 python3 "$ROOT/test/proofs/semantic_regions/escape_stack_and_identity/check_handler_capture_escape_owner_identity.py"
@@ -65,10 +65,10 @@ check_accepted() {
     [[ $r1 -eq 0 && -s "$work/s1.o" ]] || { fail "$name: stage1 rejected (rc=$r1)"; errors_of "$work/s1.log" | head -3; }
 }
 
-for fixture in "$DIR"/rejected/*.elisa "$ROOT/test/repro/handler_capture_local_escape.neg.elisa"; do
+for fixture in "$DIR"/rejected/*.elisa "$ROOT/test/repro/ownership_and_borrowing/references_and_optionals/handler_capture_local_escape.neg.elisa"; do
     check_rejected "$fixture"
 done
-for fixture in "$DIR"/accepted/*.elisa "$ROOT/test/repro/handler_capture_local_escape.pos.elisa"; do
+for fixture in "$DIR"/accepted/*.elisa "$ROOT/test/repro/ownership_and_borrowing/references_and_optionals/handler_capture_local_escape.pos.elisa"; do
     check_accepted "$fixture"
 done
 

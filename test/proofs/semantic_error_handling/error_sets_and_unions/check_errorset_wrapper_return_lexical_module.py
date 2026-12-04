@@ -3,7 +3,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
 EWR = (ROOT / "src/semantic/check_errorset_wrapper_return.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/errorset_wrapper_return_static_if_lexical_module.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_static_if_lexical_module.elisa").read_text()
 SMOKE = (ROOT / "test/parity/errorset_wrapper_return_static_if_lexical_module_smoke.sh").read_text()
 
 selector_start = EWR.index("def ewr_static_if_row_selection(")

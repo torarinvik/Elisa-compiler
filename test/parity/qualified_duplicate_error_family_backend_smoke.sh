@@ -8,7 +8,7 @@ LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 LLVM_BIN="$(dirname -- "$LLVM_CONFIG")"
 OPT="${ELISA_OPT:-$LLVM_BIN/opt}"
 CLANG="${ELISA_CLANG:-$LLVM_BIN/clang}"
-FIXTURE="$ROOT/test/repro/backend_qualified_duplicate_error_family.elisa"
+FIXTURE="$ROOT/test/repro/error_handling/error_unions_in_codegen/backend_qualified_duplicate_error_family.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-qualified-error-family.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

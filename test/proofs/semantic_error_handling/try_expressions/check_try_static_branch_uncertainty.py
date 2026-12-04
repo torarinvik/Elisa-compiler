@@ -8,7 +8,7 @@ CALLABLE_ROWS = ((ROOT / "src/semantic/error_handling/raise_and_try/check_try_fa
 FALLBACK = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/fallback_casts.elisa").read_text()
 USING_ALIASES = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/using_aliases.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_errors.elisa").read_text()
 TRY_CHECK = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_callable_lookup.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_error_family.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/try_unresolved_static_function_family.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/error_handling/try_function_identity/try_unresolved_static_function_family.elisa").read_text()
 SMOKE = (ROOT / "test/parity/try_unresolved_static_function_family_smoke.sh").read_text()
 
 
@@ -36,7 +36,7 @@ nominal_owner = function_source(CALLABLE_ROWS, "try_overload_nominal_type_owner_
 unresolved_wildcard = function_source(CALLABLE_ROWS, "try_overload_unresolved_wildcard_type_owner")
 unresolved_selective = function_source(CALLABLE_ROWS, "try_overload_unresolved_selective_import_can_bind_type")
 import_module_match = function_source(CALLABLE_ROWS, "callable_import_module_matches_target")
-NOMINAL_IMPORT_FIXTURE = (ROOT / "test/repro/try_overload_nominal_identity_controls.elisa").read_text()
+NOMINAL_IMPORT_FIXTURE = (ROOT / "test/repro/error_handling/try_import_visibility/try_overload_nominal_identity_controls.elisa").read_text()
 
 if not all(fragment in filter_annotations for fragment in (
     'continue if marker.owner != "__static_if_branch"',

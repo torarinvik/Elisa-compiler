@@ -10,7 +10,7 @@
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-DIR="$ROOT/test/repro/loop_element_read"
+DIR="$ROOT/test/repro/borrow_and_escape_suites/loop_element_read"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 
 source "$ROOT/test/parity/resolve_elisac.sh"

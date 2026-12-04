@@ -56,7 +56,7 @@ check_typed_view_forwarding() {
     local optimization="$1"
     local output="$WORK/typed-view-forward-O$optimization"
     local log="$output.log"
-    "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/sview_typed_parameter_forward.elisa" >"$log" 2>&1 || {
+    "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/string_views/representation_safety/sview_typed_parameter_forward.elisa" >"$log" 2>&1 || {
         echo "sview representation safety smoke: rejected typed sview parameter forwarding at O$optimization" >&2
         cat "$log" >&2
         exit 1
@@ -76,7 +76,7 @@ check_nullable_cstr_sview_forwarding() {
     local optimization="$1"
     local output="$WORK/nullable-cstr-sview-forward-O$optimization.o"
     local log="$output.log"
-    "$STAGE1" -emit obj "-O$optimization" -o "$output" "$ROOT/test/repro/region_param_inference_with_std.elisa" >"$log" 2>&1 || {
+    "$STAGE1" -emit obj "-O$optimization" -o "$output" "$ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_inference_with_std.elisa" >"$log" 2>&1 || {
         echo "sview representation safety smoke: rejected nullable cstr forwarding through the trusted runtime at O$optimization" >&2
         cat "$log" >&2
         exit 1
@@ -87,7 +87,7 @@ check_bounded_foreign_bytes() {
     local optimization="$1"
     local output="$WORK/bounded-foreign-bytes-O$optimization"
     local log="$output.log"
-    "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/sview_bounded_foreign_bytes.elisa" >"$log" 2>&1 || {
+    "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/string_views/representation_safety/sview_bounded_foreign_bytes.elisa" >"$log" 2>&1 || {
         echo "sview representation safety smoke: rejected an explicitly bounded foreign-byte view at O$optimization" >&2
         cat "$log" >&2
         exit 1
@@ -107,7 +107,7 @@ check_cstr_scan_controls() {
     local optimization="$1"
     local output="$WORK/cstr-scan-controls-O$optimization"
     local log="$output.log"
-    "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/cstr_scan_helpers_valid.elisa" >"$log" 2>&1 || {
+    "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/string_views/representation_safety/cstr_scan_helpers_valid.elisa" >"$log" 2>&1 || {
         echo "sview representation safety smoke: rejected valid C-string scan helpers at O$optimization" >&2
         cat "$log" >&2
         exit 1
@@ -127,7 +127,7 @@ check_unbounded_cstr_scans_rejected() {
     local optimization="$1"
     local output="$WORK/unbounded-cstr-scans-O$optimization.ll"
     local log="$output.log"
-    if "$STAGE1" -emit llvm "-O$optimization" -o "$output" "$ROOT/test/repro/raw_cstr_scan_helpers_reject_unbounded.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$optimization" -o "$output" "$ROOT/test/repro/string_views/representation_safety/raw_cstr_scan_helpers_reject_unbounded.elisa" >"$log" 2>&1; then
         echo "sview representation safety smoke: accepted raw nullable pointers at C-string scan APIs at O$optimization" >&2
         exit 1
     fi
@@ -148,7 +148,7 @@ check_nullable_cstr_contexts_rejected() {
     local optimization="$1"
     local output="$WORK/nullable-cstr-contexts-O$optimization.ll"
     local log="$output.log"
-    if "$STAGE1" -emit llvm "-O$optimization" -o "$output" "$ROOT/test/repro/raw_nullable_ref_cstr_contexts_rejected.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$optimization" -o "$output" "$ROOT/test/repro/string_views/representation_safety/raw_nullable_ref_cstr_contexts_rejected.elisa" >"$log" 2>&1; then
         echo "sview representation safety smoke: accepted raw nullable byte references in cstr? contexts at O$optimization" >&2
         exit 1
     fi
@@ -179,7 +179,7 @@ check_nullable_cstr_storage_contexts_rejected() {
     local optimization="$1"
     local output="$WORK/nullable-cstr-storage-contexts-O$optimization.ll"
     local log="$output.log"
-    if "$STAGE1" -emit llvm "-O$optimization" -o "$output" "$ROOT/test/repro/raw_nullable_ref_cstr_storage_contexts_rejected.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$optimization" -o "$output" "$ROOT/test/repro/string_views/representation_safety/raw_nullable_ref_cstr_storage_contexts_rejected.elisa" >"$log" 2>&1; then
         echo "sview representation safety smoke: accepted raw nullable byte references in stored cstr? values at O$optimization" >&2
         exit 1
     fi
@@ -240,7 +240,7 @@ check_nullable_cstr_container_mutations_rejected() {
     local optimization="$1"
     local output="$WORK/nullable-cstr-container-mutations-O$optimization.ll"
     local log="$output.log"
-    if "$STAGE1" -emit llvm "-O$optimization" -o "$output" "$ROOT/test/repro/raw_nullable_cstr_container_mutations_rejected.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$optimization" -o "$output" "$ROOT/test/repro/string_views/representation_safety/raw_nullable_cstr_container_mutations_rejected.elisa" >"$log" 2>&1; then
         echo "sview representation safety smoke: accepted raw nullable byte references in cstr? container mutation APIs at O$optimization" >&2
         exit 1
     fi
@@ -316,17 +316,17 @@ check_literal_cstr_out_parameter() {
 }
 
 for optimization in 0 2; do
-    reject_case "$optimization" zeroed-view "$ROOT/test/repro/sview_zeroed_invalid.elisa" 'sview with valid backing'
-    reject_case "$optimization" zeroed-view-alias "$ROOT/test/repro/sview_zeroed_alias_invalid.elisa" 'sview with valid backing'
-    reject_case "$optimization" forged-view-extent "$ROOT/test/repro/sview_extent_overrun.elisa" 'internal runtime carrier type "StringView"'
-    reject_case "$optimization" public-view-alias "$ROOT/test/repro/sview_private_alias_probe.elisa" 'internal runtime carrier type "StringView"'
-    reject_case "$optimization" unterminated-sview-input "$ROOT/test/repro/sview_unterminated_input.elisa" 'expects NUL-terminated cstr, got raw reference'
-    reject_case "$optimization" raw-reference-cstr-argument "$ROOT/test/repro/cstr_pointer_coercion_probe.elisa" 'expects cstr, got raw reference'
-    reject_case "$optimization" raw-reference-cstr-assignment "$ROOT/test/repro/cstr_pointer_assignment_probe.elisa" 'expects cstr, got reference'
-    reject_case "$optimization" raw-reference-cstr-write-through "$ROOT/test/repro/raw_ref_write_through_cstr_rejected.elisa" 'cannot assign u8& to cstr'
-    reject_case "$optimization" raw-pointer-cstr-cast "$ROOT/test/repro/cstr_pointer_cast_probe.elisa" 'can[Unsafe]'
-    reject_case "$optimization" raw-reference-cstr-return "$ROOT/test/repro/raw_ref_return_cstr_rejected.elisa" 'return type expects cstr, got reference'
-    reject_case "$optimization" nullable-runtime-strlen-unbounded "$ROOT/test/repro/runtime_strlen_unbounded_rejected.elisa" 'expects cstr'
+    reject_case "$optimization" zeroed-view "$ROOT/test/repro/string_views/representation_safety/sview_zeroed_invalid.elisa" 'sview with valid backing'
+    reject_case "$optimization" zeroed-view-alias "$ROOT/test/repro/string_views/representation_safety/sview_zeroed_alias_invalid.elisa" 'sview with valid backing'
+    reject_case "$optimization" forged-view-extent "$ROOT/test/repro/string_views/representation_safety/sview_extent_overrun.elisa" 'internal runtime carrier type "StringView"'
+    reject_case "$optimization" public-view-alias "$ROOT/test/repro/string_views/representation_safety/sview_private_alias_probe.elisa" 'internal runtime carrier type "StringView"'
+    reject_case "$optimization" unterminated-sview-input "$ROOT/test/repro/string_views/representation_safety/sview_unterminated_input.elisa" 'expects NUL-terminated cstr, got raw reference'
+    reject_case "$optimization" raw-reference-cstr-argument "$ROOT/test/repro/string_views/representation_safety/cstr_pointer_coercion_probe.elisa" 'expects cstr, got raw reference'
+    reject_case "$optimization" raw-reference-cstr-assignment "$ROOT/test/repro/string_views/representation_safety/cstr_pointer_assignment_probe.elisa" 'expects cstr, got reference'
+    reject_case "$optimization" raw-reference-cstr-write-through "$ROOT/test/repro/string_views/representation_safety/raw_ref_write_through_cstr_rejected.elisa" 'cannot assign u8& to cstr'
+    reject_case "$optimization" raw-pointer-cstr-cast "$ROOT/test/repro/string_views/representation_safety/cstr_pointer_cast_probe.elisa" 'can[Unsafe]'
+    reject_case "$optimization" raw-reference-cstr-return "$ROOT/test/repro/string_views/representation_safety/raw_ref_return_cstr_rejected.elisa" 'return type expects cstr, got reference'
+    reject_case "$optimization" nullable-runtime-strlen-unbounded "$ROOT/test/repro/string_views/representation_safety/runtime_strlen_unbounded_rejected.elisa" 'expects cstr'
     check_unbounded_cstr_scans_rejected "$optimization"
     check_nullable_cstr_contexts_rejected "$optimization"
     check_nullable_cstr_storage_contexts_rejected "$optimization"

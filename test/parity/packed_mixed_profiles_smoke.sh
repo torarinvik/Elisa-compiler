@@ -47,7 +47,7 @@ for case_name in profiles side_common inline_common module_common three_modes; d
         done
     done
 done
-for nested_source in "$ROOT/test/repro/packed_nested_value_match.elisa" "$ROOT/test/parity/fixtures/packed_deep_nested_patterns.elisa"; do
+for nested_source in "$ROOT/test/repro/enums_and_constants/packed_and_payload_enums/packed_nested_value_match.elisa" "$ROOT/test/parity/fixtures/packed_deep_nested_patterns.elisa"; do
   for profile in canonical retained_reads build_heavy; do
     sed "s/@packed_profile(build_heavy)/@packed_profile($profile)/" "$nested_source" > "$WORK/nested.elisa"
     for level in 0 2; do

@@ -5,7 +5,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 python3 "$REPO_ROOT/test/proofs/semantic_ownership/typestate_and_linear_resources/check_typestate_ref_param_owner_identity.py"
 
-out="$(cat "$REPO_ROOT/test/repro/typestate_ref_param_owner_line_zero.elisa" | "$RPT")"
+out="$(cat "$REPO_ROOT/test/repro/typestate_and_protocols/typestate_identity/typestate_ref_param_owner_line_zero.elisa" | "$RPT")"
 grep -q '^P 0$' <<< "$out" || {
     echo "typestate ref-param owner smoke FAIL: fixture did not parse cleanly: $out" >&2
     exit 1

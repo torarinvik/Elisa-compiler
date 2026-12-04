@@ -16,7 +16,7 @@ bash "$STAGE1_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-protocol-transition.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 CLANG="${ELISA_CLANG:-clang}"
-SOURCE="$ROOT/test/repro/protocol_graph_transition_codegen_probe.elisa"
+SOURCE="$ROOT/test/repro/typestate_and_protocols/protocol_graph_transitions/protocol_graph_transition_codegen_probe.elisa"
 
 for optimization in 0 2; do
     object="$WORK/transition-O$optimization.o"
@@ -31,7 +31,7 @@ for optimization in 0 2; do
     object="$WORK/descendant-O$optimization.o"
     executable="$WORK/descendant-O$optimization"
     elisa_run_timeout 60 "$STAGE1" -emit obj "-O$optimization" -o "$object" \
-        "$ROOT/test/repro/protocol_graph_descendant_codegen_probe.elisa" >"$WORK/descendant-build.log" 2>&1 || {
+        "$ROOT/test/repro/typestate_and_protocols/protocol_graph_validation/protocol_graph_descendant_codegen_probe.elisa" >"$WORK/descendant-build.log" 2>&1 || {
         cat "$WORK/descendant-build.log" >&2
         exit 1
     }
@@ -41,7 +41,7 @@ for optimization in 0 2; do
     object="$WORK/zeroed-controls-O$optimization.o"
     executable="$WORK/zeroed-controls-O$optimization"
     elisa_run_timeout 60 "$STAGE1" -emit obj "-O$optimization" -o "$object" \
-        "$ROOT/test/repro/protocol_graph_transition_zeroed_nullable.pos.elisa" >"$WORK/zeroed-controls-build.log" 2>&1 || {
+        "$ROOT/test/repro/typestate_and_protocols/protocol_graph_transitions/protocol_graph_transition_zeroed_nullable.pos.elisa" >"$WORK/zeroed-controls-build.log" 2>&1 || {
         cat "$WORK/zeroed-controls-build.log" >&2
         exit 1
     }
@@ -51,7 +51,7 @@ for optimization in 0 2; do
     object="$WORK/owners-O$optimization.o"
     executable="$WORK/owners-O$optimization"
     elisa_run_timeout 60 "$STAGE1" -emit obj "-O$optimization" -o "$object" \
-        "$ROOT/test/repro/protocol_graph_transition_same_spelling_owners.pos.elisa" >"$WORK/owners-build.log" 2>&1 || {
+        "$ROOT/test/repro/typestate_and_protocols/protocol_graph_transitions/protocol_graph_transition_same_spelling_owners.pos.elisa" >"$WORK/owners-build.log" 2>&1 || {
         cat "$WORK/owners-build.log" >&2
         exit 1
     }
@@ -60,7 +60,7 @@ for optimization in 0 2; do
 done
 
 for negative in forged_target missing_move old_owner_reuse alias cross_family no_authority unauthorized_construction zeroed_construction zeroed_generic; do
-    source="$ROOT/test/repro/protocol_graph_transition_${negative}.neg.elisa"
+    source="$ROOT/test/repro/typestate_and_protocols/protocol_graph_transitions/protocol_graph_transition_${negative}.neg.elisa"
     object="$WORK/rejected-$negative.o"
     log="$WORK/rejected-$negative.log"
     set +e

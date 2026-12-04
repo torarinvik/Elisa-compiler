@@ -9,7 +9,7 @@ LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 LLVM_BIN="$(dirname -- "$LLVM_CONFIG")"
 OPT="${ELISA_OPT:-$LLVM_BIN/opt}"
 CLANG="${ELISA_CLANG:-$LLVM_BIN/clang}"
-FIXTURE="$ROOT/test/repro/backend_bare_error_variant_subset.elisa"
+FIXTURE="$ROOT/test/repro/error_handling/error_unions_in_codegen/backend_bare_error_variant_subset.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-bare-error-variant.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

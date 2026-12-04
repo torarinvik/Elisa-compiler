@@ -17,9 +17,9 @@ fi
 
 SOURCE_DIR="$WORK/nested/generated"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$SOURCE_DIR/fastmath.c" \
-    "$ROOT/test/repro/pymodule_export.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_export.elisa" >/dev/null
 bash "$ROOT/scripts/elisac_stage1.sh" -emit obj -o "$SOURCE_DIR/fastmath.o" \
-    "$ROOT/test/repro/pymodule_export.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_export.elisa" >/dev/null
 
 "$CLANG" $ELISA_SHARED_MODULE_FLAGS -fno-builtin $("$PYTHON_CONFIG" --includes) \
     -o "$WORK/fastmath$("$PYTHON_BIN" -c "import sysconfig; print(sysconfig.get_config_var('EXT_SUFFIX'))")" "$SOURCE_DIR/fastmath.c" "$SOURCE_DIR/fastmath.o" \

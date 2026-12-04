@@ -16,7 +16,7 @@
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-DIR="$ROOT/test/repro/lmut_call_aliasing"
+DIR="$ROOT/test/repro/borrow_and_escape_suites/lmut_call_aliasing"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 
 source "$ROOT/test/parity/resolve_elisac.sh"

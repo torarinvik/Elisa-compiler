@@ -8,8 +8,8 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 PATTERN = ROOT / "src/semantic/contracts/termination/check_progress_safety/pattern_reachability.elisa"
 CATCH = ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_exhaustive.elisa"
-FIXTURE = ROOT / "test/repro/catch_global_nested_alias.elisa"
-CHAIN_FIXTURE = ROOT / "test/repro/catch_global_alias_head_later.elisa"
+FIXTURE = ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_global_nested_alias.elisa"
+CHAIN_FIXTURE = ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_global_alias_head_later.elisa"
 SMOKE = ROOT / "test/parity/catch_global_nested_alias_smoke.sh"
 
 

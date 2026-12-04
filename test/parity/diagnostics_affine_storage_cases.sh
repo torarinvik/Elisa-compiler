@@ -372,15 +372,15 @@ run_case contract_not_first_nested neg "$cnn_neg" "must be the first statements"
 # A struct that reaches its grown container only through a `&` field owns no region of its
 # own, so stage0 cannot thread `@__rg_p` into the grower (stage1 used to miscompile: SIGBUS).
 echo "-- region_param_ref_field --"
-run_case region_param_ref_field pos "$REPO_ROOT/test/repro/region_param_ref_field.pos.elisa" "L14 cannot infer region parameter \"__rg_p\" for call to \"add\""
-run_case region_param_ref_field pos "$REPO_ROOT/test/repro/region_param_ref_field.pos.elisa" "L15 cannot infer region parameter \"__rg_p\" for call to \"add\""
-run_case region_param_ref_field pos "$REPO_ROOT/test/repro/region_param_ref_field.pos.elisa" "L17 cannot infer region parameter \"__rg_p\" for call to \"add\""
-run_case region_param_ref_field neg "$REPO_ROOT/test/repro/region_param_ref_field.neg.elisa" "cannot infer region parameter"
+run_case region_param_ref_field pos "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_ref_field.pos.elisa" "L14 cannot infer region parameter \"__rg_p\" for call to \"add\""
+run_case region_param_ref_field pos "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_ref_field.pos.elisa" "L15 cannot infer region parameter \"__rg_p\" for call to \"add\""
+run_case region_param_ref_field pos "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_ref_field.pos.elisa" "L17 cannot infer region parameter \"__rg_p\" for call to \"add\""
+run_case region_param_ref_field neg "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_ref_field.neg.elisa" "cannot infer region parameter"
 
 echo "-- region_param_value_arg_owner_line_zero --"
-run_case region_param_value_arg_owner_line_zero pos "$REPO_ROOT/test/repro/region_param_value_arg_owner_line_zero.pos.elisa" 'argument 1 to "put" expects i64& @r, got i64'
-run_case region_param_value_arg_owner_line_zero pos "$REPO_ROOT/test/repro/region_param_value_arg_owner_line_zero.pos.elisa" 'cannot infer region parameter "r" for call to "put"'
-run_case region_param_value_arg_owner_line_zero neg "$REPO_ROOT/test/repro/region_param_value_arg_owner_line_zero.neg.elisa" "cannot infer region parameter"
+run_case region_param_value_arg_owner_line_zero pos "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_param_value_arg_owner_line_zero.pos.elisa" 'argument 1 to "put" expects i64& @r, got i64'
+run_case region_param_value_arg_owner_line_zero pos "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_param_value_arg_owner_line_zero.pos.elisa" 'cannot infer region parameter "r" for call to "put"'
+run_case region_param_value_arg_owner_line_zero neg "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_param_value_arg_owner_line_zero.neg.elisa" "cannot infer region parameter"
 
 echo "-- global_storage_return --"
 run_case global_storage_return pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.pos.elisa" "L16 value backed by global \"store\" cannot be returned by value with a region-less type"

@@ -9,8 +9,8 @@
 set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ELISAC="${ELISAC:-$REPO_ROOT/bin/elisac-stage1}"
-FIXTURE="$REPO_ROOT/test/repro/struct_field_store_through_ref.elisa"
-GET_ELSE_FIXTURE="$REPO_ROOT/test/repro/struct_field_store_get_else_through_ref.elisa"
+FIXTURE="$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/struct_field_store_through_ref.elisa"
+GET_ELSE_FIXTURE="$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/struct_field_store_get_else_through_ref.elisa"
 work="$(mktemp -d "${TMPDIR:-/tmp}/struct-field-store-region.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 

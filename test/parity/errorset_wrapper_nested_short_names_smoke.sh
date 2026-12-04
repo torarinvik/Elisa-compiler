@@ -8,7 +8,7 @@ source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-fixture="$REPO_ROOT/test/repro/errorset_wrapper_nested_short_names.elisa"
+fixture="$REPO_ROOT/test/repro/error_handling/wrapper_return_scopes/errorset_wrapper_nested_short_names.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$fixture" 2>&1)"
 stage0_status=$?

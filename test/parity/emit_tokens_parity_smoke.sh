@@ -18,7 +18,8 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 same=0
 failed=0
-for src in "$REPO_ROOT"/test/repro/*.elisa "$REPO_ROOT"/test/fixtures/lexer/machine_state_edge_cases.elisa; do
+source "$REPO_ROOT/test/repro/regression_programs.sh"
+for src in "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/lexer/machine_state_edge_cases.elisa; do
     grep -q '^include' "$src" && continue
     name="$(basename "$src" .elisa)"
     s0 -emit tokens "$src" </dev/null > "$WORK/$name.s0" 2>/dev/null || continue

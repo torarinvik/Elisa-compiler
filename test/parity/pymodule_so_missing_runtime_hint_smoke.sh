@@ -21,7 +21,7 @@ fi
 if PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     ELISA_RUNTIME_OBJ="$WORK/absent/elisacore_runtime.o" ELISA_PYMODULE_AUTO_RUNTIME=0 \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so -o "$WORK/bytesprobe.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_bytes_probe.elisa" >"$WORK/out.txt" 2>&1; then
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_bytes_probe.elisa" >"$WORK/out.txt" 2>&1; then
     echo "pymodule-so missing runtime hint smoke FAIL: compiled without a runtime object" >&2
     exit 1
 fi

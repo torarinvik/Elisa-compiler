@@ -18,7 +18,7 @@ fi
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/dict_views.json" \
-    "$ROOT/test/repro/pymodule_dict_views.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/dictionaries/pymodule_dict_views.elisa" >/dev/null
 grep -Fq '"type": "dict[i64,view[i64]]"' "$WORK/dict_views.json"
 grep -Fq '"type": "dict[sview,view[u8]]"' "$WORK/dict_views.json"
 grep -Fq '"type": "dict[i64,view[uintptr?]]"' "$WORK/dict_views.json"
@@ -26,13 +26,13 @@ grep -Fq '"type": "dict[i64,view[uintptr?]]"' "$WORK/dict_views.json"
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
     -o "$WORK/dict_views.c" \
-    "$ROOT/test/repro/pymodule_dict_views.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/dictionaries/pymodule_dict_views.elisa" >/dev/null
 grep -Fq 'UINTPTR_MAX' "$WORK/dict_views.c"
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/dict_views.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_dict_views.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/dictionaries/pymodule_dict_views.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import dict_views

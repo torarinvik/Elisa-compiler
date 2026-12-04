@@ -6,7 +6,7 @@ nor missing knowledge; two dead predecessors produce unknown/no possible owner.
 Callers must still establish matching BindingIds and actual CFG reachability.
 These helpers are not yet an ownership walker or transition admission.
 
-`test/repro/ownership_reachable_join_probe.elisa` exhaustively checks all sixteen
+`test/repro/ownership_and_borrowing/control_flow_ownership/ownership_reachable_join_probe.elisa` exhaustively checks all sixteen
 Boolean input combinations against a branch-based reference calculation.
 `test/proofs/semantic_ownership/ownership_domain_laws/check_ownership_flow.py` now requires 36/36 independently replayed
 domain obligations and a separate 16/16 reachability report (shared imported

@@ -11,7 +11,7 @@ STAGE1="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
 bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-FIXTURE="$REPO_ROOT/test/repro/errorset_wrapper_repeated_alias_family.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_scopes/errorset_wrapper_repeated_alias_family.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?

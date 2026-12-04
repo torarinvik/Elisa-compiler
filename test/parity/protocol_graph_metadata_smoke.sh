@@ -7,10 +7,10 @@ source "$ROOT/test/parity/run_timeout.sh"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-protocol-metadata.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-FIXTURE="$ROOT/test/repro/protocol_graph_codegen_probe.elisa"
+FIXTURE="$ROOT/test/repro/typestate_and_protocols/protocol_graph_validation/protocol_graph_codegen_probe.elisa"
 elisa_run_timeout 180 env -u ELISACORE_BIN -u ELISA_CORE ELISA_STAGE1_BIN="$STAGE1" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit exe -O0 -permissive \
-    -o "$WORK/metadata" "$ROOT/test/repro/protocol_graph_metadata_probe.elisa" >"$WORK/build.log" 2>&1 || {
+    -o "$WORK/metadata" "$ROOT/test/repro/typestate_and_protocols/protocol_graph_validation/protocol_graph_metadata_probe.elisa" >"$WORK/build.log" 2>&1 || {
     cat "$WORK/build.log" >&2
     exit 1
 }

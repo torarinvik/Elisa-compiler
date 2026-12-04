@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
-SOURCE="$ROOT/test/repro/atomic_runtime_operations.elisa"
+SOURCE="$ROOT/test/repro/concurrency/atomic_runtime_operations.elisa"
 source "$ROOT/test/parity/run_timeout.sh"
 
 fail() { echo "atomic-runtime smoke FAIL: $1" >&2; exit 1; }

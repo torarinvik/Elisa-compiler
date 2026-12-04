@@ -7,7 +7,7 @@ STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
-SOURCE="$ROOT/test/repro/fallible_call_rebind.elisa"
+SOURCE="$ROOT/test/repro/error_handling/try_expressions/fallible_call_rebind.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-fallible-rebind.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

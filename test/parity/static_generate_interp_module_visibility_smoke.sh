@@ -14,7 +14,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/static_generate_interp_module_visibility.elisa"
+FIXTURE="$REPO_ROOT/test/repro/modules_and_visibility/static_scopes/static_generate_interp_module_visibility.elisa"
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1 || true)"
 stage1_output="$("$RPT" < "$FIXTURE")"
 stage0_count="$(printf '%s\n' "$stage0_output" | grep -Fc 'static generate interpolation must evaluate at compile time' || true)"

@@ -15,18 +15,18 @@ compilers=("$STAGE1")
 for compiler in "${compilers[@]}"; do
     for level in 0 2; do
         for repro in zeroed_enum_nullable_payload enum_reference_payload_roundtrip; do
-            "$compiler" -emit obj "-O$level" -o "$WORK/valid.o" "$ROOT/test/repro/$repro.elisa"
+            "$compiler" -emit obj "-O$level" -o "$WORK/valid.o" "$ROOT/test/repro/zeroed_initialization/enum_representation/$repro.elisa"
             "${ELISA_CLANG:-clang}" -fno-builtin -o "$WORK/valid" "$WORK/valid.o" "$RUNTIME" "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c"
             set +e
             "$WORK/valid"
             status=$?
             set -e
             [[ "$status" == 42 ]] || { echo "$repro returned $status at O$level" >&2; exit 1; }
-            "$compiler" -emit llvm "-O$level" -o "$WORK/valid.ll" "$ROOT/test/repro/$repro.elisa"
+            "$compiler" -emit llvm "-O$level" -o "$WORK/valid.ll" "$ROOT/test/repro/zeroed_initialization/enum_representation/$repro.elisa"
             "$OPT" -passes=verify -disable-output "$WORK/valid.ll"
         done
         output="$WORK/invalid.ll"
-        if "$compiler" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_enum_active_reference.elisa" > "$WORK/invalid.log" 2>&1; then
+        if "$compiler" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/enum_representation/zeroed_enum_active_reference.elisa" > "$WORK/invalid.log" 2>&1; then
             echo 'accepted zeroed active non-null reference payload' >&2
             exit 1
         fi
@@ -34,13 +34,13 @@ for compiler in "${compilers[@]}"; do
         rg -q 'zeroed' "$WORK/invalid.log" || { cat "$WORK/invalid.log" >&2; exit 1; }
     done
     for level in 0 2; do
-        "$compiler" -emit llvm "-O$level" -target-triple wasm32-unknown-wasi -o "$WORK/wasm.ll" "$ROOT/test/repro/enum_reference_payload_roundtrip.elisa"
+        "$compiler" -emit llvm "-O$level" -target-triple wasm32-unknown-wasi -o "$WORK/wasm.ll" "$ROOT/test/repro/zeroed_initialization/enum_representation/enum_reference_payload_roundtrip.elisa"
         "$OPT" -passes=verify -disable-output "$WORK/wasm.ll"
         "${ELISA_WASM_CLANG:-$ELISA_LLVM_BIN_DIR/clang}" --target=wasm32-unknown-wasi -c "$WORK/wasm.ll" -o "$WORK/wasm.o"
         rg -q 'target datalayout = .*p:32:32' "$WORK/wasm.ll"
     done
 done
-"$STAGE1" -emit llvm -O0 -o "$WORK/layout.ll" "$ROOT/test/repro/enum_reference_payload_roundtrip.elisa"
+"$STAGE1" -emit llvm -O0 -o "$WORK/layout.ll" "$ROOT/test/repro/zeroed_initialization/enum_representation/enum_reference_payload_roundtrip.elisa"
 rg -q '^define (internal )?i64 @nullable_score\(\{ i32, \[1 x i64\] \}' "$WORK/layout.ll"
 rg -q '^define (internal )?i64 @direct_score\(\{ i32, \[1 x i64\] \}' "$WORK/layout.ll"
 rg -q '^define (internal )?i64 @pair_score\(\{ i32, \[2 x i64\] \}' "$WORK/layout.ll"

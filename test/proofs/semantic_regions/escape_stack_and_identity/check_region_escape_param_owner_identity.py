@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 WALK = (ROOT / "src/semantic/regions/escape/check_region_escape/walk_recovery.elisa").read_text()
 PARSER = (ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/region_escape_param_owner_line_zero.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/regions_and_arenas/region_owner_identity/region_escape_param_owner_line_zero.elisa").read_text()
 SMOKE = (ROOT / "test/parity/region_scope_smoke.sh").read_text()
 
 
@@ -29,7 +29,7 @@ if FIXTURE.count("#line 0 region-escape-param-owner.elisa") != 2 or \
         "def arena_owner(a: mutable Arena&, xs: mutable darray[u32]&):" not in FIXTURE or \
         "in a:" not in FIXTURE:
     raise SystemExit("owner regression must collide a region parameter with an Arena& block on the same logical line")
-if 'cat "$REPO_ROOT/test/repro/region_escape_param_owner_line_zero.elisa"' not in SMOKE or \
+if 'cat "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_escape_param_owner_line_zero.elisa"' not in SMOKE or \
         "printf '# severity\\n'" not in SMOKE or "grep -q '^S 1$'" not in SMOKE or \
         'python3 "$REPO_ROOT/test/proofs/semantic_regions/escape_stack_and_identity/check_region_escape_param_owner_identity.py"' not in SMOKE:
     raise SystemExit("region-scope smoke must retain the owner-collision fixture and source proof")

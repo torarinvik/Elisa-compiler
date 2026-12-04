@@ -33,7 +33,7 @@ grep -q 'cannot return reference: region dependency facts include local region "
 clean $'def f() -> void:\n    region a(1024) using reserve_commit\n    region b(1024) using fixed\n    region c(1024) using chained\n    region d(1024) using scratch\n    destroy a\n    destroy b\n    destroy c\n    destroy d\n'
 out=$(printf 'def f() -> void:\n    region a(1024) using bogus\n    destroy a\n' | "$RPT")
 grep -q 'unknown region backing "bogus"' <<< "$out" || fail "unknown backing strategy was not flagged: $out"
-region_strategy_owner_out=$(cat "$REPO_ROOT/test/repro/region_strategy_owner_line_zero.elisa" | "$RPT")
+region_strategy_owner_out=$(cat "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_strategy_owner_line_zero.elisa" | "$RPT")
 first_strategy_count=$(grep -Fc 'unknown region backing "bogus_first"' <<< "$region_strategy_owner_out" || true)
 last_strategy_count=$(grep -Fc 'unknown region backing "bogus_last"' <<< "$region_strategy_owner_out" || true)
 known_strategy_count=$(grep -Fc 'unknown region backing "fixed"' <<< "$region_strategy_owner_out" || true)
@@ -41,17 +41,17 @@ if [[ "$first_strategy_count" -ne 1 || "$last_strategy_count" -ne 1 || "$known_s
     fail "same-line region strategy rows did not stay with their owning statements: $region_strategy_owner_out"
 fi
 clean $'def id[T, @r](value: T& @r) -> T& @r:\n    return value\n'
-clean "$(cat "$REPO_ROOT/test/repro/region_binding_owner_line0.elisa")"
-clean "$(cat "$REPO_ROOT/test/repro/region_local_shadow_owner_offset.elisa")"
-clean "$(cat "$REPO_ROOT/test/repro/region_return_owner_offset.elisa")"
+clean "$(cat "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_binding_owner_line0.elisa")"
+clean "$(cat "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_local_shadow_owner_offset.elisa")"
+clean "$(cat "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_return_owner_offset.elisa")"
 # The fixture intentionally grows a by-value container and names an internal Arena;
 # both produce warnings. Continue to reject every error, including region diagnostics.
-param_owner_out="$( { printf '# severity\n'; cat "$REPO_ROOT/test/repro/region_escape_param_owner_line_zero.elisa"; } | "$RPT")"
+param_owner_out="$( { printf '# severity\n'; cat "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_escape_param_owner_line_zero.elisa"; } | "$RPT")"
 grep -q '^P 0$' <<< "$param_owner_out" || fail "parameter-owner fixture has a parse error: $param_owner_out"
 if grep -q '^S 1$' <<< "$param_owner_out"; then
     fail "parameter-owner fixture has a semantic error: $param_owner_out"
 fi
-local_view_owner_out="$(cat "$REPO_ROOT/test/repro/local_view_return_region_owner_offset.elisa" | "$RPT")"
+local_view_owner_out="$(cat "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/local_view_return_region_owner_offset.elisa" | "$RPT")"
 grep -q 'value backed by a short-lived region escapes via return' <<< "$local_view_owner_out" || fail "same-line sibling function supplied a caller-region return annotation: $local_view_owner_out"
 
 out=$(printf 'def f() -> void:\n    value: i32&? @missing = null\n' | "$RPT")
@@ -66,8 +66,8 @@ grep -q 'unknown region qualifier "missing"' <<< "$line_zero_owner_out" || fail 
 # regression uses a later function, a sibling block, and a sibling after a closed region. Stage0
 # rejects the first two but currently accepts the last nested-block case; Stage1 must reject all
 # three under lexical-scope semantics. A live same-block Arena& control remains accepted.
-ARENA_OWNER_SCOPE_BAD="$REPO_ROOT/test/repro/region_arena_owner_scope_leak.elisa"
-ARENA_OWNER_SCOPE_LIVE="$REPO_ROOT/test/repro/region_arena_owner_scope_live.elisa"
+ARENA_OWNER_SCOPE_BAD="$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_arena_owner_scope_leak.elisa"
+ARENA_OWNER_SCOPE_LIVE="$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_arena_owner_scope_live.elisa"
 bad_stage0_rc=0
 bad_stage0_out="$("$ELISACORE_BIN" -emit semantic "$ARENA_OWNER_SCOPE_BAD" 2>&1)" || bad_stage0_rc=$?
 [[ "$bad_stage0_rc" -ne 0 ]] || fail "stage0 accepted Arena& region names after their lexical scope ended"

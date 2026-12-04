@@ -6,7 +6,7 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 PARSER = (ROOT / "src/parser/declarations/parser_decl_named_block.elisa").read_text()
 CHECKER = (ROOT / "src/semantic/symbol_table/symbols_duplicates.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/protocol_duplicate_category_owner_line_zero.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/typestate_and_protocols/typestate_identity/protocol_duplicate_category_owner_line_zero.elisa").read_text()
 SMOKE = (ROOT / "test/parity/protocol_duplicate_category_owner_line_zero_smoke.sh").read_text()
 
 

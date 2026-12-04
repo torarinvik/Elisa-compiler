@@ -11,10 +11,10 @@ LLVM_BIN="$(dirname -- "$LLVM_CONFIG")"
 OPT="${ELISA_OPT:-$LLVM_BIN/opt}"
 CLANG="${ELISA_CLANG:-$LLVM_BIN/clang}"
 FIXTURES=(
-    "$ROOT/test/repro/extern_multi_family_payload.elisa"
-    "$ROOT/test/repro/extern_multi_family_payload_try.elisa"
+    "$ROOT/test/repro/error_handling/catch_subsets_and_payloads/extern_multi_family_payload.elisa"
+    "$ROOT/test/repro/error_handling/catch_subsets_and_payloads/extern_multi_family_payload_try.elisa"
 )
-STUB="$ROOT/test/repro/extern_multi_family_payload_c_abi_stub.c"
+STUB="$ROOT/test/repro/error_handling/catch_subsets_and_payloads/extern_multi_family_payload_c_abi_stub.c"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-extern-composite-c-abi.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

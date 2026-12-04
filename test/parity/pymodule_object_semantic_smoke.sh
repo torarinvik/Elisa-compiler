@@ -6,7 +6,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
 for fixture in optional_object nullable_lists nullable_dicts views object_list struct_views; do
-    output="$("$RPT" < "$REPO_ROOT/test/repro/pymodule_${fixture}.elisa")"
+    output="$("$RPT" < "$REPO_ROOT/test/repro/python_modules/object_semantics/pymodule_${fixture}.elisa")"
     [[ "$output" == *$'P 0\nD 0'* ]] || {
         printf 'Python object semantic smoke failed for %s:\n%s\n' "$fixture" "$output" >&2
         exit 1

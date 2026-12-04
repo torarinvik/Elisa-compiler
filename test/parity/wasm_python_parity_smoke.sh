@@ -144,11 +144,11 @@ compare_one() {
     fi
 }
 
-compare_one demo "$ROOT/test/repro/wasm_minimal.elisa"
-compare_one int-width "$ROOT/test/repro/int_width_abi.elisa"
-compare_one width-edges "$ROOT/test/repro/wasm_width_edges.elisa"
-compare_one missing-import "$ROOT/test/repro/wasm_missing_import.elisa"
-compare_one 'é' "$ROOT/test/repro/wasm_minimal.elisa"
+compare_one demo "$ROOT/test/repro/code_generation/webassembly/wasm_minimal.elisa"
+compare_one int-width "$ROOT/test/repro/foreign_interfaces/exports_headers_and_linking/int_width_abi.elisa"
+compare_one width-edges "$ROOT/test/repro/code_generation/webassembly/wasm_width_edges.elisa"
+compare_one missing-import "$ROOT/test/repro/code_generation/webassembly/wasm_missing_import.elisa"
+compare_one 'é' "$ROOT/test/repro/code_generation/webassembly/wasm_minimal.elisa"
 
 node --input-type=module - "$WORK/driver/é.mjs" <<'NODE'
 import assert from "node:assert/strict";

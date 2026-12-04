@@ -5,7 +5,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 python3 "$REPO_ROOT/test/proofs/parser/marker_owner_identity/check_flow_strict_block_if_owner_identity.py"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-report="$("$RPT" < "$REPO_ROOT/test/repro/flow_strict_block_if_owner_line_zero.elisa")"
+report="$("$RPT" < "$REPO_ROOT/test/repro/contracts_and_refinements/refinements_and_laws/flow_strict_block_if_owner_line_zero.elisa")"
 grep -qx 'P 0' <<< "$report"
 grep -qx 'D 1' <<< "$report"
 count="$(grep -c 'strict flow \[-Wflow-strict\]' <<< "$report" || true)"

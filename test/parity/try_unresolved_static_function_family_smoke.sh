@@ -14,7 +14,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/try_unresolved_static_function_family.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_function_identity/try_unresolved_static_function_family.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 set -e

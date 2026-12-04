@@ -10,7 +10,7 @@ bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN"
 bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-FIXTURE="$REPO_ROOT/test/repro/try_bare_variant_qualified_alias_canonical_owner.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_bare_variants/try_bare_variant_qualified_alias_canonical_owner.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?

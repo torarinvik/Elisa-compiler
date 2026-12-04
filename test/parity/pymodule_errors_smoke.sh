@@ -16,7 +16,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/errors.json" \
-    "$ROOT/test/repro/pymodule_errors.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/errors/pymodule_errors.elisa" >/dev/null
 python3 - "$WORK/errors.json" <<'PY'
 import json
 import sys
@@ -35,14 +35,14 @@ PY
 # inspect `.parameter`/`.expected` without special-casing whether the error came from conversion
 # or from the Elisa function body.
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$WORK/errors.c" \
-    "$ROOT/test/repro/pymodule_errors.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/errors/pymodule_errors.elisa" >/dev/null
 grep -Fq 'PyObject_SetAttrString(elisa_error_type, "parameter", Py_None)' "$WORK/errors.c"
 grep -Fq 'PyObject_SetAttrString(elisa_error_type, "expected", Py_None)' "$WORK/errors.c"
 
 # A scalar error payload can still fail after a borrowed darray& input has created the wrapper
 # arena. The generated failure path must release that arena before propagating Python errors.
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$WORK/payload_errors.c" \
-    "$ROOT/test/repro/pymodule_error_payload.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload.elisa" >/dev/null
 python3 - "$WORK/payload_errors.c" <<'PY'
 import sys
 
@@ -63,7 +63,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/errors.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_errors.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/errors/pymodule_errors.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import inspect
@@ -246,7 +246,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/payload_errors.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_error_payload.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import payload_errors
@@ -297,7 +297,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/payload_text.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_error_payload_text.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_text.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import payload_text
@@ -320,7 +320,7 @@ PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/payload_multi.json" \
-    "$ROOT/test/repro/pymodule_error_payload_multi.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_multi.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/payload_multi.json" <<'PY'
 import json
 import sys
@@ -346,7 +346,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/payload_multi.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_error_payload_multi.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_multi.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import payload_multi
 
@@ -379,7 +379,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/payload_darray.json" \
-    "$ROOT/test/repro/pymodule_error_payload_darray.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_darray.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/payload_darray.json" <<'PY'
 import json
 import sys
@@ -396,7 +396,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/error_payload_darray.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_error_payload_darray.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_darray.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import error_payload_darray
 
@@ -427,7 +427,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/payload_view.json" \
-    "$ROOT/test/repro/pymodule_error_payload_view.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_view.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/payload_view.json" <<'PY'
 import json
 import sys
@@ -444,7 +444,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/error_payload_view.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_error_payload_view.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_view.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import error_payload_view
 
@@ -468,7 +468,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/container_errors.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_error_darray.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/errors/pymodule_error_darray.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import container_errors
 
@@ -477,7 +477,7 @@ PY
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/unsupported_target.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_unsupported_target.elisa" >"$WORK/unsupported.log" 2>&1; then
+    "$ROOT/test/repro/python_modules/unsupported_shapes/pymodule_unsupported_target.elisa" >"$WORK/unsupported.log" 2>&1; then
     echo "unsupported native pymodule target should be rejected before linking" >&2
     exit 1
 fi

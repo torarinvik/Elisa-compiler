@@ -8,7 +8,7 @@ NW_CORE="${NW_CORE:-$ROOT/../../nw-core}"
 STAGE0="${ELISACORE_BIN:-$NW_CORE/toolchain/elisac-stage0}"
 STAGE1_ROOT="${ELISA_STAGE1_ROOT:-$ROOT}"
 STAGE1_BIN="${ELISA_STAGE1_BIN:-$STAGE1_ROOT/bin/elisac-stage1}"
-FIXTURE="$ROOT/test/repro/module_struct_field_scope_matrix.elisa"
+FIXTURE="$ROOT/test/repro/modules_and_visibility/module_struct_fields/module_struct_field_scope_matrix.elisa"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 

@@ -10,8 +10,8 @@ TUPLE_CHECKER = (ROOT / "src/semantic/type_checks/bindings_and_patterns/check_tu
 OOB_CHECKER = (ROOT / "src/semantic/check_index_out_of_bounds.elisa").read_text()
 STRICT_WALK = (ROOT / "src/semantic/effects/unsafe_operations/check_strict_unsafe_ops_walk.elisa").read_text()
 STRICT_VIEWS = (ROOT / "src/semantic/effects/unsafe_operations/check_strict_unsafe_ops_views.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/checked_get_owner_line_zero.elisa").read_text()
-CONSUMER_FIXTURE = (ROOT / "test/repro/checked_get_owner_consumers_line_zero.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/collections/dynamic_arrays_and_dictionaries/checked_get_owner_line_zero.elisa").read_text()
+CONSUMER_FIXTURE = (ROOT / "test/repro/collections/dynamic_arrays_and_dictionaries/checked_get_owner_consumers_line_zero.elisa").read_text()
 SMOKE = (ROOT / "test/parity/index_else_fallback_owner_smoke.sh").read_text()
 
 

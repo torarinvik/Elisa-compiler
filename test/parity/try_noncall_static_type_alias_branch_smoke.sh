@@ -14,7 +14,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/try_noncall_static_type_alias_branch.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_import_visibility/try_noncall_static_type_alias_branch.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 set -e

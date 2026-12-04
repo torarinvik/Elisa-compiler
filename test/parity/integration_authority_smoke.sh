@@ -10,7 +10,7 @@ bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 for mode in bare runtime; do
     for fixture in reference_authority_inline_grant.pos reference_authority_inline_sibling.neg reference_authority_wrong_inline_grant.neg function_global_collision.neg global_function_collision.neg; do
-        source="$ROOT/test/repro/$fixture.elisa"
+        source="$ROOT/test/repro/modules_and_visibility/global_authority/$fixture.elisa"
         probe="$WORK/probe.elisa"
         if [[ "$mode" == runtime ]]; then
             printf 'include "%s/elisacore_std/elisacore_runtime.elisa"\n' "$ROOT" > "$probe"

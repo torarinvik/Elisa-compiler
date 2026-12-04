@@ -19,7 +19,7 @@ for fixture in struct_codegen_names struct_codegen_nested_names; do
     PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
         bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
         -o "$WORK/${fixture}.cpython-314-darwin.so" \
-        "$ROOT/test/repro/pymodule_${fixture}.elisa" >/dev/null
+        "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_${fixture}.elisa" >/dev/null
 done
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

@@ -7,7 +7,7 @@
 set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ELISAC="${ELISAC:-$REPO_ROOT/bin/elisac-stage1}"
-FIXTURE="$REPO_ROOT/test/repro/optional_borrow_growth.elisa"
+FIXTURE="$REPO_ROOT/test/repro/ownership_and_borrowing/references_and_optionals/optional_borrow_growth.elisa"
 work="$(mktemp -d "${TMPDIR:-/tmp}/optional-borrow.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 

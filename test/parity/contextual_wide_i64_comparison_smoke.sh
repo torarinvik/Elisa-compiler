@@ -9,7 +9,7 @@ STAGE0="${ELISACORE_BIN:-$NW_CORE/toolchain/elisac-stage0}"
 STAGE1_BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1_BIN" || exit $?
 STAGE1_ROOT="${ELISA_STAGE1_ROOT:-$ROOT}"
-FIXTURE="$ROOT/test/repro/contextual_wide_i64_comparison.elisa"
+FIXTURE="$ROOT/test/repro/control_flow_and_patterns/loops_blocks_and_conditionals/contextual_wide_i64_comparison.elisa"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 

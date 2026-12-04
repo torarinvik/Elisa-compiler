@@ -4,8 +4,8 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WRAPPER="$ROOT/scripts/elisac_stage1.sh"
-POSITIVE="$ROOT/test/repro/empty_global_darray.elisa"
-NEGATIVE="$ROOT/test/repro/nonempty_global_darray_refused.elisa"
+POSITIVE="$ROOT/test/repro/collections/dynamic_arrays_and_dictionaries/empty_global_darray.elisa"
+NEGATIVE="$ROOT/test/repro/collections/dynamic_arrays_and_dictionaries/nonempty_global_darray_refused.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-empty-global-darray.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

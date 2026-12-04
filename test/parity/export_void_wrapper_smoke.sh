@@ -6,7 +6,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
-FIXTURE="$ROOT/test/repro/export_void_wrapper.elisa"
+FIXTURE="$ROOT/test/repro/foreign_interfaces/exports_headers_and_linking/export_void_wrapper.elisa"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

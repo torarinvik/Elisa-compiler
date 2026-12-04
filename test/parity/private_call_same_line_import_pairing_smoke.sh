@@ -14,7 +14,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/private_call_same_line_import_pairing.elisa"
+FIXTURE="$REPO_ROOT/test/repro/modules_and_visibility/private_visibility/private_call_same_line_import_pairing.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_rc=$?

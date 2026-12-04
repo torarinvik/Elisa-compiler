@@ -4,11 +4,11 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf -- "$WORK"' EXIT INT TERM HUP
-"$ROOT/scripts/elisac_stage1.sh" -emit exe -o "$WORK/quantified-range" "$ROOT/test/repro/quantified_range_contract.elisa"
+"$ROOT/scripts/elisac_stage1.sh" -emit exe -o "$WORK/quantified-range" "$ROOT/test/repro/contracts_and_refinements/refinements_and_laws/quantified_range_contract.elisa"
 "$WORK/quantified-range"
-"$ROOT/scripts/elisac_stage1.sh" -emit c-archive -o "$WORK/quantified-range.a" "$ROOT/test/repro/quantified_range_contract.elisa"
+"$ROOT/scripts/elisac_stage1.sh" -emit c-archive -o "$WORK/quantified-range.a" "$ROOT/test/repro/contracts_and_refinements/refinements_and_laws/quantified_range_contract.elisa"
 test -s "$WORK/quantified-range.a"
-"$ROOT/scripts/elisac_stage1.sh" -permissive -emit exe -o "$WORK/false-contract" "$ROOT/test/repro/quantified_range_contract_false.elisa"
+"$ROOT/scripts/elisac_stage1.sh" -permissive -emit exe -o "$WORK/false-contract" "$ROOT/test/repro/contracts_and_refinements/refinements_and_laws/quantified_range_contract_false.elisa"
 python3 - "$WORK/false-contract" <<'PY'
 import signal
 import subprocess

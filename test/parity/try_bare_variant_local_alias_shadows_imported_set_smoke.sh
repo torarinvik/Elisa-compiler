@@ -5,7 +5,7 @@ set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-FIXTURE="$REPO_ROOT/test/repro/try_bare_variant_local_alias_shadows_imported_set.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_bare_variants/try_bare_variant_local_alias_shadows_imported_set.elisa"
 report="$("$RPT" < "$FIXTURE")"
 rows="$(printf '%s\n' "$report" \
     | sed -E -n 's#^[[:space:]]*L([0-9]+) cannot propagate.*$#L\1#p' \

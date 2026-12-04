@@ -5,8 +5,8 @@ import re
 
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "src/semantic/contracts/local_and_field_refinements/check_struct_field_construct_unproven.elisa"
-FIXTURE = ROOT / "test/repro/struct_field_refinement_zeroed_generic_call_line_zero.elisa"
-SHADOW_FIXTURE = ROOT / "test/repro/struct_field_refinement_zeroed_shadowed_function_value.elisa"
+FIXTURE = ROOT / "test/repro/contracts_and_refinements/zeroed_field_refinements/struct_field_refinement_zeroed_generic_call_line_zero.elisa"
+SHADOW_FIXTURE = ROOT / "test/repro/contracts_and_refinements/zeroed_field_refinements/struct_field_refinement_zeroed_shadowed_function_value.elisa"
 SMOKE = ROOT / "test/parity/struct_field_refinement_shadow_smoke.sh"
 
 
@@ -58,7 +58,7 @@ if len(line_zero_rows) != 2 or \
         "identity[Positive](zeroed)" not in fixture:
     raise SystemExit("line-zero generic fixture must collide by display line while selecting its own generic parameter")
 if not all(fragment in smoke for fragment in (
-    'BAD_ZEROED_GENERIC_CALL_LINE_ZERO="$ROOT/test/repro/struct_field_refinement_zeroed_generic_call_line_zero.elisa"',
+    'BAD_ZEROED_GENERIC_CALL_LINE_ZERO="$ROOT/test/repro/contracts_and_refinements/zeroed_field_refinements/struct_field_refinement_zeroed_generic_call_line_zero.elisa"',
     'reject_stage1 "$BAD_ZEROED_GENERIC_CALL_LINE_ZERO" "bad-zeroed-generic-call-line-zero"',
 )):
     raise SystemExit("struct refinement smoke must reject zeroed calls through a line-zero generic wrapper")
@@ -68,7 +68,7 @@ if not all(fragment in shadow_fixture for fragment in (
     "def invoke(take: fn(i64) -> void) -> i64:",
     "take(zeroed)",
 )) or not all(fragment in smoke for fragment in (
-    'GOOD_ZEROED_SHADOWED_FUNCTION_VALUE="$ROOT/test/repro/struct_field_refinement_zeroed_shadowed_function_value.elisa"',
+    'GOOD_ZEROED_SHADOWED_FUNCTION_VALUE="$ROOT/test/repro/contracts_and_refinements/zeroed_field_refinements/struct_field_refinement_zeroed_shadowed_function_value.elisa"',
     '"$GOOD_ZEROED_SHADOWED_FUNCTION_VALUE" >"$WORK/good-zeroed-shadowed-function-value.log"',
 )):
     raise SystemExit("same-named function values must not inherit the global direct-call parameter type")

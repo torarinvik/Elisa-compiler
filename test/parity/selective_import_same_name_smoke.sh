@@ -6,7 +6,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-SOURCE="$ROOT/test/repro/selective_import_same_name.elisa"
+SOURCE="$ROOT/test/repro/modules_and_visibility/imports_and_aliases/selective_import_same_name.elisa"
 EXPECTED=12
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?

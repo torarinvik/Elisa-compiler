@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-SOURCE="$ROOT/test/repro/pymodule_private_extend_enum_root_fallback.elisa"
+SOURCE="$ROOT/test/repro/python_modules/enum_lookup/pymodule_private_extend_enum_root_fallback.elisa"
 
 python3 "$ROOT/test/proofs/driver/pymodule_enum_visibility/check_pymodule_private_enum_visibility.py"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/private_extend_enum_root_fallback.json" "$SOURCE" >/dev/null

@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
-SOURCE="$ROOT/test/repro/catch_binder_shadows_name.elisa"
+SOURCE="$ROOT/test/repro/error_handling/catch_aliases_and_branches/catch_binder_shadows_name.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-catch-binder-shadows-name.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 for level in -O0 -O2; do

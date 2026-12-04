@@ -20,7 +20,7 @@ fi
 # the exported functions remain fully representable.
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/dict_literals.json" \
-    "$ROOT/test/repro/pymodule_dict_literals.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/dictionaries/pymodule_dict_literals.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/dict_literals.json" <<'PY'
 import json
 import sys
@@ -37,7 +37,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/dict_literals.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_dict_literals.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/dictionaries/pymodule_dict_literals.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import dict_literals

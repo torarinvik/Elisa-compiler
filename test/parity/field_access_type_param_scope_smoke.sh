@@ -37,13 +37,13 @@ expect_accept_both() {
     }
 }
 
-expect_reject_both "$REPO_ROOT/test/repro/generic_field_access_scope_leak.elisa"
-expect_reject_both "$REPO_ROOT/test/repro/generic_field_access_ref_param.neg.elisa"
-expect_accept_both "$REPO_ROOT/test/repro/generic_field_access_ref_shadow.pos.elisa"
-expect_reject_both "$REPO_ROOT/test/repro/generic_field_access_match_scope_leak.neg.elisa"
-expect_reject_both "$REPO_ROOT/test/repro/generic_field_access_array_child.neg.elisa"
-expect_accept_both "$REPO_ROOT/test/repro/generic_field_access_scope_shadow.pos.elisa"
-expect_reject_both "$REPO_ROOT/test/repro/primitive_field_access_scope_leak.neg.elisa"
-expect_accept_both "$REPO_ROOT/test/repro/primitive_field_access_scope_shadow.pos.elisa"
+expect_reject_both "$REPO_ROOT/test/repro/structs_and_generics/generic_functions_and_fields/generic_field_access_scope_leak.elisa"
+expect_reject_both "$REPO_ROOT/test/repro/structs_and_generics/generic_functions_and_fields/generic_field_access_ref_param.neg.elisa"
+expect_accept_both "$REPO_ROOT/test/repro/structs_and_generics/generic_functions_and_fields/generic_field_access_ref_shadow.pos.elisa"
+expect_reject_both "$REPO_ROOT/test/repro/structs_and_generics/generic_functions_and_fields/generic_field_access_match_scope_leak.neg.elisa"
+expect_reject_both "$REPO_ROOT/test/repro/structs_and_generics/generic_functions_and_fields/generic_field_access_array_child.neg.elisa"
+expect_accept_both "$REPO_ROOT/test/repro/structs_and_generics/generic_functions_and_fields/generic_field_access_scope_shadow.pos.elisa"
+expect_reject_both "$REPO_ROOT/test/repro/structs_and_generics/generic_functions_and_fields/primitive_field_access_scope_leak.neg.elisa"
+expect_accept_both "$REPO_ROOT/test/repro/structs_and_generics/generic_functions_and_fields/primitive_field_access_scope_shadow.pos.elisa"
 expect_reject_both "$REPO_ROOT/test/fixtures/diagnostics/declarations/fields/field_access_through_primitive_ref.neg.elisa"
 echo "field-access parity smoke OK: generic value/ref parameters, branch-scope shadowing, and primitive-reference rejection"

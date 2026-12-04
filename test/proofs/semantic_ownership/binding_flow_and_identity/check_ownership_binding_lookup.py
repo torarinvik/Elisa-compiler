@@ -31,7 +31,7 @@ POS_SOURCE = ROOT / "src/parser/parser_tokens.elisa"
 LOOKUP_SOURCE = ROOT / "src/semantic/ownership/binding_flow/ownership_binding_lookup.elisa"
 IDENTITY_SOURCE = ROOT / "src/semantic/symbol_table/binding_identity_types.elisa"
 SENTINEL_SOURCE = ROOT / "src/semantic/symbol_table/symbols_hash_index.elisa"
-REPRO = ROOT / "test/repro/typestate_binding_identity_probe.elisa"
+REPRO = ROOT / "test/repro/typestate_and_protocols/typestate_identity/typestate_binding_identity_probe.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

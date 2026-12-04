@@ -16,7 +16,7 @@ collector = read("src/backend/module_emission/codegen_module.elisa") + read("src
 lookup_source = read("src/backend/module_emission/codegen_env.elisa")
 runtime_consumer = read("src/backend/expressions/operators/codegen_expr_optional_binary.elisa")
 annotation_consumer = read("src/backend/types/codegen_annotation_index.elisa")
-fixture = read("test/repro/derived_state_module_identity.elisa")
+fixture = read("test/repro/typestate_and_protocols/derived_constructors/derived_state_module_identity.elisa")
 smoke = read("test/parity/derived_state_module_identity_smoke.sh")
 
 if "module_name: sview @source = \"\"" not in ast or "module_name: parser.current_module" not in parser:
@@ -58,7 +58,7 @@ if not all(fragment in fixture for fragment in (
     "value: Gauge[Active]",
 )):
     raise SystemExit("regression fixture must cover same-leaf opposite predicates and annotation lookup")
-shadow_fixture = read("test/repro/derived_state_wrong_owner.neg.elisa")
+shadow_fixture = read("test/repro/typestate_and_protocols/derived_constructors/derived_state_wrong_owner.neg.elisa")
 if not all(fragment in shadow_fixture for fragment in (
     "struct Gauge[state Active]",
     "module Left:",

@@ -13,7 +13,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/struct_object_input.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_struct_object_input.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_struct_object_input.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import struct_object_input
 import sys

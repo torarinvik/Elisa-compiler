@@ -13,7 +13,7 @@ trap cleanup EXIT
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}"
 for optimization in O0 O2; do
     "$STAGE0" -emit c-archive "-$optimization" -o "$WORK/probe.a" \
-        "$ROOT/test/repro/ownership_binding_flow_probe.elisa" >"$WORK/build.log" 2>&1 || {
+        "$ROOT/test/repro/ownership_and_borrowing/control_flow_ownership/ownership_binding_flow_probe.elisa" >"$WORK/build.log" 2>&1 || {
         tail -80 "$WORK/build.log" >&2
         exit 1
     }

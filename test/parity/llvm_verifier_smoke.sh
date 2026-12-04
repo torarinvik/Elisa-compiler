@@ -31,7 +31,8 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 checked=0
 failed=0
-for src in "$ROOT"/test/repro/*.elisa; do
+source "$ROOT/test/repro/regression_programs.sh"
+for src in "${REGRESSION_PROGRAMS[@]}"; do
     name="$(basename "$src" .elisa)"
     if ! bash "$ROOT/scripts/elisac_stage1.sh" -emit llvm -o "$WORK/$name.ll" "$src" >/dev/null 2>&1; then
         # A fixture stage1 declines is not this smoke's business — the decline census owns that.

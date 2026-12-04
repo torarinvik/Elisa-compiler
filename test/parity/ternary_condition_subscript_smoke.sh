@@ -12,7 +12,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
 RUNTIME="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
-FIXTURE="$ROOT/test/repro/ternary_condition_subscript.elisa"
+FIXTURE="$ROOT/test/repro/control_flow_and_patterns/loops_blocks_and_conditionals/ternary_condition_subscript.elisa"
 
 ELISA_STAGE1_BIN="$STAGE1" bash "$ROOT/scripts/elisac_stage1.sh" -o "$WORK/program.o" "$FIXTURE"
 clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/program" "$WORK/program.o" "$RUNTIME"

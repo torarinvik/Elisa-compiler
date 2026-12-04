@@ -23,7 +23,7 @@ for row in x86_64-unknown-linux-gnu:linux:x86_64 aarch64-unknown-linux-gnu:linux
         ELISA_HOST_LINUX=1 ELISA_HOST_WINDOWS=1 ELISA_HOST_X86_64=1 ELISA_STAGE1_WASM=1 \
             "$compiler" -emit llvm -target-triple "$triple" \
             -o "$WORK/$stage-$triple.ll" \
-            "$ROOT/test/repro/explicit_target_platform.elisa"
+            "$ROOT/test/repro/code_generation/gpu_and_host_targets/explicit_target_platform.elisa"
         [[ -s "$WORK/$stage-$triple.ll" ]]
         grep -Fq "@selected_${expected}_branch" "$WORK/$stage-$triple.ll"
         grep -Fq "@selected_${architecture}_arch" "$WORK/$stage-$triple.ll"

@@ -19,10 +19,10 @@ PARSER_CORE = (ROOT / "src/parser/core/parser_core.elisa").read_text()
 PARSER_TABLES = (ROOT / "src/parser/core/parser_core_member_tables.elisa").read_text()
 PARSER_ENTRY = (ROOT / "src/parser/core/parser_types_entry.elisa").read_text()
 LOOP_VIEW = (ROOT / "src/semantic/infrastructure/semantic_loop_view.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/static_function_inactive_branch.elisa").read_text()
-UNKNOWN_ASSERT_FIXTURE = (ROOT / "test/repro/static_assert_unknown_branch.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/modules_and_visibility/static_scopes/static_function_inactive_branch.elisa").read_text()
+UNKNOWN_ASSERT_FIXTURE = (ROOT / "test/repro/modules_and_visibility/static_scopes/static_assert_unknown_branch.elisa").read_text()
 UNKNOWN_ASSERT_SMOKE = (ROOT / "test/parity/static_assert_unknown_branch_smoke.sh").read_text()
-INTERP_FIXTURE = (ROOT / "test/repro/static_generate_interp_module_visibility.elisa").read_text()
+INTERP_FIXTURE = (ROOT / "test/repro/modules_and_visibility/static_scopes/static_generate_interp_module_visibility.elisa").read_text()
 INTERP_SMOKE = (ROOT / "test/parity/static_generate_interp_module_visibility_smoke.sh").read_text()
 
 

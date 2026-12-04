@@ -6,7 +6,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 python3 "$REPO_ROOT/test/proofs/semantic_type_checks/type_names/check_unknown_type_generic_owner.py"
 
-FIXTURE="$REPO_ROOT/test/repro/unknown_type_generic_owner.elisa"
+FIXTURE="$REPO_ROOT/test/repro/modules_and_visibility/static_scopes/unknown_type_generic_owner.elisa"
 report="$("$RPT" < "$FIXTURE")"
 grep -qE '^P 0$' <<< "$report" || {
     echo "unknown type generic owner smoke: fixture did not parse cleanly" >&2

@@ -15,7 +15,8 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 same=0
 failed=0
 rejected=0
-for src in "$REPO_ROOT"/test/repro/*.elisa "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
+source "$REPO_ROOT/test/repro/regression_programs.sh"
+for src in "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
     name="$(basename "$src" .elisa)"
     if s0 -emit progress "$src" </dev/null > "$WORK/$name.s0" 2> "$WORK/$name.s0.err"; then
         :
@@ -48,7 +49,7 @@ done
 # This fixture specifically guards step direction: zero and wrong-sign steps must remain
 # unwitnessed, while positive literal steps with the matching update operator count.
 step_fixture="$WORK/progress_step_signs.s1"
-if ! s1 -emit progress -o "$step_fixture" "$REPO_ROOT/test/repro/progress_step_signs.elisa" >/dev/null 2>&1 || [ ! -s "$step_fixture" ]; then
+if ! s1 -emit progress -o "$step_fixture" "$REPO_ROOT/test/repro/compiler_tooling/parser_and_source_emitters/progress_step_signs.elisa" >/dev/null 2>&1 || [ ! -s "$step_fixture" ]; then
     echo "emit_progress parity FAILED: progress_step_signs fixture did not produce a Stage1 report"
     exit 1
 fi

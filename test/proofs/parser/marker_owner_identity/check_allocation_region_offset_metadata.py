@@ -10,7 +10,7 @@ PARSE_FILE = (ROOT / "src/parser/core/parser_types_entry.elisa").read_text()
 TOKEN_SCANS = (ROOT / "src/parser/core/parser_token_scans.elisa").read_text()
 EFFECTS = (ROOT / "src/parser/core/parser_core_blocks_effects.elisa").read_text()
 LOOP_VIEW = (ROOT / "src/semantic/infrastructure/semantic_loop_view.elisa").read_text()
-PROBE = (ROOT / "test/repro/cpu_optional_goal_allocation_probe.elisa").read_text()
+PROBE = (ROOT / "test/repro/code_generation/gpu_and_host_targets/cpu_optional_goal_allocation_probe.elisa").read_text()
 
 
 def compact(text: str) -> str:

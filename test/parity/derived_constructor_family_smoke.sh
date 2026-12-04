@@ -13,14 +13,14 @@ cleanup() {
 }
 trap cleanup EXIT
 elisa_run_timeout 30 "$STAGE1" -emit llvm -o "$WORK/positive.ll" \
-    "$ROOT/test/repro/derived_constructor_family.pos.elisa" >"$WORK/positive.log" 2>&1 || {
+    "$ROOT/test/repro/typestate_and_protocols/derived_constructors/derived_constructor_family.pos.elisa" >"$WORK/positive.log" 2>&1 || {
     cat "$WORK/positive.log" >&2
     exit 1
 }
 [[ -s "$WORK/positive.ll" ]]
 set +e
 elisa_run_timeout 30 "$STAGE1" -emit llvm -o "$WORK/rejected.ll" \
-    "$ROOT/test/repro/derived_constructor_family.neg.elisa" >"$WORK/rejected.log" 2>&1
+    "$ROOT/test/repro/typestate_and_protocols/derived_constructors/derived_constructor_family.neg.elisa" >"$WORK/rejected.log" 2>&1
 status=$?
 set -e
 [[ "$status" -eq 1 && ! -e "$WORK/rejected.ll" ]] || { cat "$WORK/rejected.log" >&2; exit 1; }

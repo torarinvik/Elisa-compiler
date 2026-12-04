@@ -11,10 +11,10 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 
 for optimization in 0 2; do
 for fixture in \
-    "$ROOT/test/repro/atomic_invalid_load_order.elisa" \
-    "$ROOT/test/repro/atomic_invalid_store_order.elisa" \
-    "$ROOT/test/repro/atomic_invalid_fence_order.elisa" \
-    "$ROOT/test/repro/atomic_invalid_compare_exchange_order.elisa"; do
+    "$ROOT/test/repro/concurrency/atomic_invalid_load_order.elisa" \
+    "$ROOT/test/repro/concurrency/atomic_invalid_store_order.elisa" \
+    "$ROOT/test/repro/concurrency/atomic_invalid_fence_order.elisa" \
+    "$ROOT/test/repro/concurrency/atomic_invalid_compare_exchange_order.elisa"; do
     name="$(basename -- "$fixture" .elisa)"
     output="$WORK/$name-O$optimization.o"
     log="$WORK/$name-O$optimization.log"
@@ -37,7 +37,7 @@ done
 for optimization in 0 2; do
     output="$WORK/atomic_slot_raw_access-O$optimization.o"
     log="$WORK/atomic_slot_raw_access-O$optimization.log"
-    if "$STAGE1" -emit obj "-O$optimization" -o "$output" "$ROOT/test/repro/atomic_slot_raw_access.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit obj "-O$optimization" -o "$output" "$ROOT/test/repro/concurrency/atomic_slot_raw_access.elisa" >"$log" 2>&1; then
         echo "atomic invalid-order smoke: accepted public AtomicSlot access at O$optimization" >&2
         exit 1
     fi
@@ -52,7 +52,7 @@ done
 for optimization in 0 2; do
     output="$WORK/atomic_same_named_slot_user_function-O$optimization"
     log="$WORK/atomic_same_named_slot_user_function-O$optimization.log"
-    if ! "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/atomic_same_named_slot_user_function.elisa" >"$log" 2>&1; then
+    if ! "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/concurrency/atomic_same_named_slot_user_function.elisa" >"$log" 2>&1; then
         echo "atomic invalid-order smoke: failed to compile the same-named user load at O$optimization" >&2
         cat "$log" >&2
         exit 1
@@ -70,7 +70,7 @@ done
 for optimization in 0 2; do
     output="$WORK/atomic_same_named_i32_load-O$optimization"
     log="$WORK/atomic_same_named_i32_load-O$optimization.log"
-    if ! "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/atomic_same_named_i32_load.elisa" >"$log" 2>&1; then
+    if ! "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/concurrency/atomic_same_named_i32_load.elisa" >"$log" 2>&1; then
         echo "atomic invalid-order smoke: failed to compile the i32 overload at O$optimization" >&2
         cat "$log" >&2
         exit 1
@@ -86,7 +86,7 @@ done
 # unreferenced internal function, which would make an IR-presence assertion meaningless.
 ir="$WORK/atomic_typed_order_parameter-O0.ll"
 log="$WORK/atomic_typed_order_parameter-O0.log"
-if ! ELISA_STAGE1_RUNTIME_STD=1 "$STAGE1" -emit llvm -O0 -o "$ir" "$ROOT/test/repro/atomic_typed_order_parameter.elisa" >"$log" 2>&1; then
+if ! ELISA_STAGE1_RUNTIME_STD=1 "$STAGE1" -emit llvm -O0 -o "$ir" "$ROOT/test/repro/concurrency/atomic_typed_order_parameter.elisa" >"$log" 2>&1; then
     echo "atomic invalid-order smoke: failed to lower a typed MemoryOrder parameter" >&2
     cat "$log" >&2
     exit 1

@@ -4,7 +4,7 @@
 set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-fixture="$REPO_ROOT/test/repro/backend_bare_variant_visibility.elisa"
+fixture="$REPO_ROOT/test/repro/error_handling/error_unions_in_codegen/backend_bare_variant_visibility.elisa"
 report="$("$RPT" < "$fixture")"
 if grep -Eq 'L(18|26|47|98) enum "Expected" has no variant "Other"' <<< "$report"; then
     printf 'selected imported error-set variant was rejected:\n%s\n' "$report" >&2

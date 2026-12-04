@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/try_private_outer_using_does_not_shadow_public_inner.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_import_visibility/try_private_outer_using_does_not_shadow_public_inner.elisa"
 if ! stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"; then
     fail "Stage0 rejected the visible nested using candidate: $stage0_output"
 fi

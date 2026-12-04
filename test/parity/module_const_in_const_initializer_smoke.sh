@@ -15,7 +15,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
-FIXTURE="$ROOT/test/repro/module_const_in_const_initializer.elisa"
+FIXTURE="$ROOT/test/repro/modules_and_visibility/module_namespacing/module_const_in_const_initializer.elisa"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 

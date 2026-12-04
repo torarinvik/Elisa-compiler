@@ -22,7 +22,7 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
-SOURCE="$ROOT/test/repro/msl_kernel.elisa"
+SOURCE="$ROOT/test/repro/code_generation/gpu_and_host_targets/msl_kernel.elisa"
 NESTED_SOURCE="$ROOT/test/parity/fixtures/msl/nested_const_module.elisa"
 PASS_SOURCE="$ROOT/test/parity/fixtures/msl/pass_statement.elisa"
 FOLDED_SOURCE="$ROOT/test/parity/fixtures/msl/folded_lengths.elisa"

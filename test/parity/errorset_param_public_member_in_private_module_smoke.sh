@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-FIXTURE="$REPO_ROOT/test/repro/errorset_param_public_member_in_private_module.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/error_set_parameters/errorset_param_public_member_in_private_module.elisa"
 report="$("$RPT" < "$FIXTURE")"
 warning_rows="$(printf '%s\n' "$report" \
   | sed -n -E '/shadows the declared error set/s/^[[:space:]]+L([0-9]+) .*/L\1/p' \

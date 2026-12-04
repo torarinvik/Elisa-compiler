@@ -17,7 +17,7 @@ fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/struct_defaults.json" \
-    "$ROOT/test/repro/pymodule_struct_defaults.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/default_values/pymodule_struct_defaults.elisa" >/dev/null
 python3 - "$WORK/struct_defaults.json" <<'PY'
 import json
 import sys
@@ -37,13 +37,13 @@ PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi \
     -o "$WORK/struct_defaults.pyi" \
-    "$ROOT/test/repro/pymodule_struct_defaults.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/default_values/pymodule_struct_defaults.elisa" >/dev/null
 grep -F 'def point_roundtrip(point: Point | PointInput = {"x": 10, "y": 20}) -> Point: ...' "$WORK/struct_defaults.pyi" >/dev/null
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/struct_defaults.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_struct_defaults.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/default_values/pymodule_struct_defaults.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import struct_defaults

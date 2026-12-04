@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/try_wildcard_import_order_outer_before_nested.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_import_visibility/try_wildcard_import_order_outer_before_nested.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?

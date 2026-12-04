@@ -16,7 +16,7 @@ trap cleanup EXIT
 for optimization in 0 2; do
     elisa_run_timeout 30 env DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
         "$STAGE1" -emit exe "-O$optimization" -o "$WORK/native" \
-        "$ROOT/test/repro/derived_source_loops.pos.elisa" >"$WORK/native.log" 2>&1 || {
+        "$ROOT/test/repro/typestate_and_protocols/derived_state_sources/derived_source_loops.pos.elisa" >"$WORK/native.log" 2>&1 || {
         cat "$WORK/native.log" >&2
         exit 1
     }
@@ -25,7 +25,7 @@ done
 for fixture in derived_source_loop_zero.neg derived_source_loop_later_iteration.neg derived_source_loop_break.neg derived_source_loop_scalar_alias.neg; do
     set +e
     elisa_run_timeout 30 "$STAGE1" -emit llvm -o "$WORK/rejected.ll" \
-        "$ROOT/test/repro/$fixture.elisa" >"$WORK/rejected.log" 2>&1
+        "$ROOT/test/repro/typestate_and_protocols/derived_state_sources/$fixture.elisa" >"$WORK/rejected.log" 2>&1
     status=$?
     set -e
     [[ "$status" -eq 1 && ! -e "$WORK/rejected.ll" ]] || {

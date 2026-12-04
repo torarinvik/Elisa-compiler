@@ -10,7 +10,7 @@ FLOW = "\n".join((ROOT / "src/semantic" / name).read_text() for name in (
 ))
 WALK = (ROOT / "src/semantic/ownership/affine/check_affine_use_linear.elisa").read_text()
 PARSER = (ROOT / "src/parser/declarations/parser_decl_typestate.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/affine_typestate_postcondition_overload_owner.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/typestate_and_protocols/typestate_identity/affine_typestate_postcondition_overload_owner.elisa").read_text()
 SMOKE = (ROOT / "test/parity/affine_typestate_postcondition_overload_owner_smoke.sh").read_text()
 
 

@@ -8,7 +8,7 @@ STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
-SOURCE="$ROOT/test/repro/generic_affine_context_callback.elisa"
+SOURCE="$ROOT/test/repro/structs_and_generics/generic_functions_and_fields/generic_affine_context_callback.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-generic-module-error-callback.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

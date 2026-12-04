@@ -20,6 +20,7 @@ command -v "$CLANG" >/dev/null 2>&1 || { echo "zeroed reference smoke: missing c
 
 COMPILERS=("$STAGE1")
 [[ -x "$STAGE0" ]] && COMPILERS+=("$STAGE0")
+zeroed_case() { find "$ROOT/test/repro/zeroed_initialization" -name "$1" -type f; }  # a case's path, from its file name
 
 for repro in \
     zeroed_nonnull_reference.elisa \
@@ -51,7 +52,7 @@ for repro in \
         for level in 0 2; do
             output="$WORK/$(basename -- "$compiler")-${repro%.elisa}-O$level.ll"
             log="$WORK/$(basename -- "$compiler")-${repro%.elisa}-O$level.log"
-            if "$compiler" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/$repro" >"$log" 2>&1; then
+            if "$compiler" -emit llvm "-O$level" -o "$output" "$(zeroed_case "$repro")" >"$log" 2>&1; then
                 echo "zeroed reference smoke: $compiler accepted $repro at -O$level" >&2
                 exit 1
             fi
@@ -73,7 +74,7 @@ done
 for level in 0 2; do
     output="$WORK/stage1-zeroed-generic-function-line-zero-O$level.ll"
     log="$output.log"
-    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_generic_function_line_zero.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/nominal_and_generic_identity/zeroed_generic_function_line_zero.elisa" >"$log" 2>&1; then
         echo "zeroed reference smoke: Stage1 accepted a zeroed generic value at logical line 0 at -O$level" >&2
         exit 1
     fi
@@ -95,7 +96,7 @@ for repro in zeroed_inactive_module_alias.elisa zeroed_nested_alias_precedence.e
         for level in 0 2; do
             output="$WORK/$(basename -- "$compiler")-${repro%.elisa}-O$level.ll"
             log="$output.log"
-            if ! "$compiler" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/$repro" >"$log" 2>&1; then
+            if ! "$compiler" -emit llvm "-O$level" -o "$output" "$(zeroed_case "$repro")" >"$log" 2>&1; then
                 echo "zeroed reference smoke: $compiler rejected the selected module alias in $repro at -O$level" >&2
                 cat "$log" >&2
                 exit 1
@@ -115,7 +116,7 @@ done
 for level in 0 2; do
     output="$WORK/stage1-zeroed-possible-module-alias-order-O$level.ll"
     log="$output.log"
-    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_possible_module_alias_order.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/nested_module_aliases/zeroed_possible_module_alias_order.elisa" >"$log" 2>&1; then
         echo "zeroed reference smoke: Stage1 accepted an earlier possible alias that may select sview at -O$level" >&2
         exit 1
     fi
@@ -136,7 +137,7 @@ done
 for level in 0 2; do
     output="$WORK/stage1-zeroed-possible-alias-head-chain-O$level.ll"
     log="$output.log"
-    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_possible_alias_head_chain.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/nested_module_aliases/zeroed_possible_alias_head_chain.elisa" >"$log" 2>&1; then
         echo "zeroed reference smoke: Stage1 accepted a possible chained alias to sview at -O$level" >&2
         exit 1
     fi
@@ -158,7 +159,7 @@ for repro in zeroed_cstr_call_argument.elisa zeroed_nonnull_reference.elisa; do
     for level in 0 2; do
         output="$WORK/runtime-std-${repro%.elisa}-O$level.ll"
         log="$output.log"
-        if ELISA_STAGE1_RUNTIME_STD=1 "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/$repro" >"$log" 2>&1; then
+        if ELISA_STAGE1_RUNTIME_STD=1 "$STAGE1" -emit llvm "-O$level" -o "$output" "$(zeroed_case "$repro")" >"$log" 2>&1; then
             echo "zeroed reference smoke: runtime inclusion suppressed $repro at -O$level" >&2
             exit 1
         fi
@@ -173,7 +174,7 @@ for compiler in "${COMPILERS[@]}"; do
   for level in 0 2; do
     output="$WORK/$(basename -- "$compiler")-zeroed-qualified-sview-O$level.ll"
     log="$output.log"
-    if "$compiler" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_qualified_sview_alias.elisa" >"$log" 2>&1; then
+    if "$compiler" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_sview_alias.elisa" >"$log" 2>&1; then
         echo "zeroed reference smoke: $compiler accepted a module-qualified sview alias at -O$level" >&2
         exit 1
     fi
@@ -195,7 +196,7 @@ done
 for level in 0 2; do
     output="$WORK/stage1-zeroed-qualified-handle-O$level.ll"
     log="$WORK/stage1-zeroed-qualified-handle-O$level.log"
-    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_qualified_handle_alias.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_handle_alias.elisa" >"$log" 2>&1; then
         echo "zeroed reference smoke: Stage1 accepted a returned module-qualified zeroed handle at -O$level" >&2
         exit 1
     fi
@@ -216,7 +217,7 @@ for level in 0 2; do
     for repro in zeroed_nested_module_sview_alias.elisa zeroed_nested_module_handle_alias.elisa zeroed_nested_module_reference_alias.elisa; do
         output="$WORK/stage1-$repro-O$level.ll"
         log="$WORK/stage1-$repro-O$level.log"
-        if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/$repro" >"$log" 2>&1; then
+        if "$STAGE1" -emit llvm "-O$level" -o "$output" "$(zeroed_case "$repro")" >"$log" 2>&1; then
             echo "zeroed reference smoke: Stage1 accepted $repro at -O$level" >&2
             exit 1
         fi
@@ -246,7 +247,7 @@ done
 for level in 0 2; do
     output="$WORK/stage1-zeroed-extended-module-alias-O$level.ll"
     log="$WORK/stage1-zeroed-extended-module-alias-O$level.log"
-    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_extended_module_alias_chain.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/nested_module_aliases/zeroed_extended_module_alias_chain.elisa" >"$log" 2>&1; then
         echo "zeroed reference smoke: Stage1 accepted invalid aliases split across a module extension at -O$level" >&2
         exit 1
     fi
@@ -284,7 +285,7 @@ done
 for level in 0 2; do
     output="$WORK/stage1-zeroed-nearest-scalar-O$level.ll"
     log="$WORK/stage1-zeroed-nearest-scalar-O$level.log"
-    if ! "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_relative_shadow_nearest_scalar.elisa" >"$log" 2>&1; then
+    if ! "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/relative_and_using_aliases/zeroed_relative_shadow_nearest_scalar.elisa" >"$log" 2>&1; then
         [[ ! -e "$output" ]] || {
             echo "zeroed reference smoke: backend decline left a nearest-scalar LLVM artifact at -O$level" >&2
             exit 1
@@ -303,7 +304,7 @@ for level in 0 2; do
 
     output="$WORK/stage1-zeroed-nearest-sview-O$level.ll"
     log="$WORK/stage1-zeroed-nearest-sview-O$level.log"
-    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_relative_shadow_nearest_sview.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/relative_and_using_aliases/zeroed_relative_shadow_nearest_sview.elisa" >"$log" 2>&1; then
         echo "zeroed reference smoke: Stage1 skipped the nearest borrowed-view alias at -O$level" >&2
         exit 1
     fi
@@ -323,7 +324,7 @@ done
 for level in 0 2; do
     output="$WORK/stage1-zeroed-qualified-reference-O$level.ll"
     log="$WORK/stage1-zeroed-qualified-reference-O$level.log"
-    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_qualified_nonnull_reference_alias.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_nonnull_reference_alias.elisa" >"$log" 2>&1; then
         echo "zeroed reference smoke: Stage1 accepted a module-qualified non-null reference alias at -O$level" >&2
         exit 1
     fi
@@ -344,7 +345,7 @@ done
 for level in 0 2; do
     output="$WORK/stage1-zeroed-inherited-alias-owner-O$level.ll"
     log="$WORK/stage1-zeroed-inherited-alias-owner-O$level.log"
-    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_inherited_alias_owner_context.elisa" >"$log" 2>&1; then
+    if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/zeroed_initialization/nested_module_aliases/zeroed_inherited_alias_owner_context.elisa" >"$log" 2>&1; then
         echo "zeroed reference smoke: Stage1 accepted an inherited sview alias with a shadowed relative target at -O$level" >&2
         exit 1
     fi
@@ -371,7 +372,7 @@ for level in 0 2; do
         zeroed_relative_sibling_module_handle_alias.elisa; do
         output="$WORK/stage1-$repro-O$level.ll"
         log="$WORK/stage1-$repro-O$level.log"
-        if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/$repro" >"$log" 2>&1; then
+        if "$STAGE1" -emit llvm "-O$level" -o "$output" "$(zeroed_case "$repro")" >"$log" 2>&1; then
             echo "zeroed reference smoke: Stage1 accepted relative module alias $repro at -O$level" >&2
             exit 1
         fi
@@ -398,7 +399,7 @@ for repro in zeroed_qualified_struct_identity.elisa zeroed_qualified_struct_refe
     for level in 0 2; do
         output="$WORK/${repro%.elisa}-O$level.ll"
         log="$WORK/${repro%.elisa}-O$level.log"
-        if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/$repro" >"$log" 2>&1; then
+        if "$STAGE1" -emit llvm "-O$level" -o "$output" "$(zeroed_case "$repro")" >"$log" 2>&1; then
             echo "zeroed reference smoke: nominal identity accepted $repro at -O$level" >&2
             exit 1
         fi
@@ -417,7 +418,7 @@ for repro in zeroed_qualified_tuple_alias.elisa zeroed_qualified_tuple_alias_own
     for level in 0 2; do
         output="$WORK/${repro%.elisa}-O$level.ll"
         log="$WORK/${repro%.elisa}-O$level.log"
-        if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/$repro" >"$log" 2>&1; then
+        if "$STAGE1" -emit llvm "-O$level" -o "$output" "$(zeroed_case "$repro")" >"$log" 2>&1; then
             echo "zeroed reference smoke: aggregate alias accepted $repro at -O$level" >&2
             exit 1
         fi
@@ -437,7 +438,7 @@ for repro in zeroed_using_module_alias.elisa zeroed_using_nested_module_alias.el
     for level in 0 2; do
         output="$WORK/${repro%.elisa}-O$level.ll"
         log="$WORK/${repro%.elisa}-O$level.log"
-        if "$STAGE1" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/$repro" >"$log" 2>&1; then
+        if "$STAGE1" -emit llvm "-O$level" -o "$output" "$(zeroed_case "$repro")" >"$log" 2>&1; then
             echo "zeroed reference smoke: module import alias accepted $repro at -O$level" >&2
             exit 1
         fi
@@ -469,50 +470,50 @@ run_positive() {
 }
 
 for level in 0 2; do
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_cstr_initialized_call_argument.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_cstr_whole_assignment_call_argument.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_cstr_both_branches_call_argument.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_cstr_match_both_arms_call_argument.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_cstr_match_returning_arm_call_argument.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/valid_initialized_reference.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_generic_scalar_field.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_generic_phantom_scalar.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_nested_generic_scalar.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_nullable_string_struct_array.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_nullable_reference_aggregate.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/cstr_initialization/zeroed_cstr_initialized_call_argument.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/cstr_initialization/zeroed_cstr_whole_assignment_call_argument.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/cstr_initialization/zeroed_cstr_both_branches_call_argument.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/cstr_initialization/zeroed_cstr_match_both_arms_call_argument.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/cstr_initialization/zeroed_cstr_match_returning_arm_call_argument.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/nonnull_references/valid_initialized_reference.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/nominal_and_generic_identity/zeroed_generic_scalar_field.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/nominal_and_generic_identity/zeroed_generic_phantom_scalar.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/nominal_and_generic_identity/zeroed_nested_generic_scalar.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/nonnull_references/zeroed_nullable_string_struct_array.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/nonnull_references/zeroed_nullable_reference_aggregate.elisa"
     if [[ -x "$STAGE0" ]]; then
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_cstr_initialized_call_argument.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_cstr_whole_assignment_call_argument.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_cstr_both_branches_call_argument.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_cstr_match_both_arms_call_argument.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_cstr_match_returning_arm_call_argument.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/valid_initialized_reference.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_generic_scalar_field.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_generic_phantom_scalar.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_nested_generic_scalar.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_nullable_string_struct_array.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_nullable_reference_aggregate.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/cstr_initialization/zeroed_cstr_initialized_call_argument.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/cstr_initialization/zeroed_cstr_whole_assignment_call_argument.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/cstr_initialization/zeroed_cstr_both_branches_call_argument.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/cstr_initialization/zeroed_cstr_match_both_arms_call_argument.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/cstr_initialization/zeroed_cstr_match_returning_arm_call_argument.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/nonnull_references/valid_initialized_reference.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/nominal_and_generic_identity/zeroed_generic_scalar_field.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/nominal_and_generic_identity/zeroed_generic_phantom_scalar.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/nominal_and_generic_identity/zeroed_nested_generic_scalar.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/nonnull_references/zeroed_nullable_string_struct_array.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/nonnull_references/zeroed_nullable_reference_aggregate.elisa"
     fi
 done
 
 for level in 0 2; do
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_qualified_nullable_reference_alias.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_qualified_nullable_handle_alias.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_qualified_nullable_sview_alias.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_nested_module_nullable_sview_alias.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_relative_nullable_sview_alias.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_using_nullable_module_alias.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_using_scalar_module_alias.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_qualified_nullable_tuple_alias.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_qualified_scalar_tuple_alias.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_qualified_nested_nullable_tuple_alias.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_qualified_struct_scalar_identity.elisa"
-    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_qualified_generic_struct_scalar.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_nullable_reference_alias.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_nullable_handle_alias.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_nullable_sview_alias.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/nested_module_aliases/zeroed_nested_module_nullable_sview_alias.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/relative_and_using_aliases/zeroed_relative_nullable_sview_alias.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/relative_and_using_aliases/zeroed_using_nullable_module_alias.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/relative_and_using_aliases/zeroed_using_scalar_module_alias.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_nullable_tuple_alias.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_scalar_tuple_alias.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_nested_nullable_tuple_alias.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/nominal_and_generic_identity/zeroed_qualified_struct_scalar_identity.elisa"
+    run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/zeroed_initialization/nominal_and_generic_identity/zeroed_qualified_generic_struct_scalar.elisa"
     if [[ -x "$STAGE0" ]]; then
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_qualified_nullable_reference_alias.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_qualified_nullable_handle_alias.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_qualified_nullable_sview_alias.elisa"
-        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_nested_module_nullable_sview_alias.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_nullable_reference_alias.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_nullable_handle_alias.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/qualified_aliases/zeroed_qualified_nullable_sview_alias.elisa"
+        run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/zeroed_initialization/nested_module_aliases/zeroed_nested_module_nullable_sview_alias.elisa"
     fi
 done
 
@@ -563,7 +564,7 @@ for repro in \
         for level in 0 2; do
             output="$WORK/$(basename -- "$compiler")-${repro%.elisa}-O$level.ll"
             log="$output.log"
-            if "$compiler" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/$repro" >"$log" 2>&1; then
+            if "$compiler" -emit llvm "-O$level" -o "$output" "$(zeroed_case "$repro")" >"$log" 2>&1; then
                 echo "zeroed reference smoke: $compiler accepted $repro at -O$level" >&2
                 exit 1
             fi
@@ -589,9 +590,9 @@ for level in 0 2; do
         zeroed_value_trusted_reference_ok.elisa \
         zeroed_value_assignment_ok.elisa \
         zeroed_value_element_ok.elisa; do
-        run_positive "$STAGE1" stage1 "$level" "$ROOT/test/repro/$repro"
+        run_positive "$STAGE1" stage1 "$level" "$(zeroed_case "$repro")"
         if [[ -x "$STAGE0" ]]; then
-            run_positive "$STAGE0" stage0 "$level" "$ROOT/test/repro/$repro"
+            run_positive "$STAGE0" stage0 "$level" "$(zeroed_case "$repro")"
         fi
     done
 done

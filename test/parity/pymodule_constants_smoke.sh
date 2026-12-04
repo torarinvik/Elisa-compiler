@@ -17,7 +17,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -x "$LLV
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/constants.json" \
-    "$ROOT/test/repro/pymodule_constants.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_constants.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/constants.json" <<'PY'
 import json
 import sys
@@ -38,7 +38,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/constants.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_constants.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_constants.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import constants
@@ -66,7 +66,7 @@ if PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" 
     ELISA_LLVM_NM="$NM_WRAPPER" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/missing/constants.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_constants.elisa" >"$WORK/missing.log" 2>&1; then
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_constants.elisa" >"$WORK/missing.log" 2>&1; then
     echo "pymodule constant symbol audit accepted a missing accessor" >&2
     exit 1
 fi

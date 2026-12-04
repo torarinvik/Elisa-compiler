@@ -20,8 +20,11 @@ toolchain used for the hosted lexer and code generation checks.
 
 Keep formal fixtures under [`test/`](../../test/); the inputs the tests compile
 live in [`test/fixtures/`](../../test/fixtures/README.md), grouped by the feature
-they exercise. Store ad hoc experiments and generated reports under `build/`.
-Tracked TSV tables record the diagnostic count of every fixture in
+they exercise. The regression programs in [`test/repro/`](../../test/repro/README.md)
+are grouped into folders by the part of the language they exercise; its README
+lists the folders and says where a new program belongs. Store ad hoc experiments
+and generated reports under `build/`. Tracked TSV tables record the diagnostic
+count of every fixture in
 [`test/fixtures/diagnostics/`](../../test/fixtures/diagnostics/README.md), one
 table per area folder, and the gate timings used for test scheduling. The
 standalone [LLVM pass tests](../../test/llvm/) exercise individual backend rewrites.

@@ -8,7 +8,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
-SOURCE="$ROOT/test/repro/static_if_byte_order.elisa"
+SOURCE="$ROOT/test/repro/modules_and_visibility/static_if_and_blocks/static_if_byte_order.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-static-if-byte-order.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 fail() { echo "static_if_byte_order_smoke FAIL: $1" >&2; exit 1; }
@@ -97,7 +97,7 @@ aarch64_be-unknown-linux-gnu big
 TRIPLES
 
 # A `static error` guarded by ELISA_TARGET_BIG_ENDIAN stops only a big-endian build.
-GUARD="$ROOT/test/repro/static_if_byte_order_guard.elisa"
+GUARD="$ROOT/test/repro/modules_and_visibility/static_if_and_blocks/static_if_byte_order_guard.elisa"
 for triple in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
     "$STAGE1" -emit llvm -target-triple "$triple" -o "$WORK/guard.ll" "$GUARD" >"$WORK/guard.out" 2>&1 \
         || fail "the guard stopped the little-endian $triple build: $(cat "$WORK/guard.out")"

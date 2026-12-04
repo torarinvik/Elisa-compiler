@@ -5,7 +5,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$REPO_ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="$REPO_ROOT/scripts/elisac_stage1.sh"
-FIXTURE="$REPO_ROOT/test/repro/conditional_postfix_i32_call.elisa"
+FIXTURE="$REPO_ROOT/test/repro/control_flow_and_patterns/loops_blocks_and_conditionals/conditional_postfix_i32_call.elisa"
 RUNTIME="$REPO_ROOT/build/runtime/elisacore_runtime.o"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT

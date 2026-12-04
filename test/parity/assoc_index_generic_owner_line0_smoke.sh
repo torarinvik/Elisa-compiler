@@ -7,7 +7,7 @@ source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 python3 "$REPO_ROOT/test/proofs/semantic_declarations/associated_index/check_assoc_index_generic_owner_identity.py"
 
-FIXTURE="$REPO_ROOT/test/repro/assoc_index_generic_owner_line0.elisa"
+FIXTURE="$REPO_ROOT/test/repro/structs_and_generics/generic_functions_and_fields/assoc_index_generic_owner_line0.elisa"
 report="$("$RPT" < "$FIXTURE")"
 count="$(grep -Fc 'unchecked index requires can[Unsafe]' <<< "$report" || true)"
 [[ "$count" == 1 ]] || {

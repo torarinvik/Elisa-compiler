@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/try_noncall_cached_conflicting_selective_import_first_target.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_import_visibility/try_noncall_cached_conflicting_selective_import_first_target.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?

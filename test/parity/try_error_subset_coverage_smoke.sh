@@ -16,7 +16,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/try_error_subset_coverage.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_bare_variants/try_error_subset_coverage.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?

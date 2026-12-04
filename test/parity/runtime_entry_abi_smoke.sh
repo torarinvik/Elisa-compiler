@@ -37,8 +37,8 @@ renamed="$(grep -oE '^define [^@]*@"?[A-Za-z_][A-Za-z0-9_:]*(\.[0-9]+)+"?\(' "$W
     exit 1
 }
 
-NEG="$ROOT/test/repro/arena_param_growth_outside_in.elisa"
-POS="$ROOT/test/repro/arena_param_growth_in_block.elisa"
+NEG="$ROOT/test/repro/regions_and_arenas/arena_runtime/arena_param_growth_outside_in.elisa"
+POS="$ROOT/test/repro/regions_and_arenas/arena_runtime/arena_param_growth_in_block.elisa"
 if "$STAGE1" -emit obj -o "$WORK/neg.o" "$NEG" > "$WORK/neg.log" 2>&1; then
     echo 'runtime entry ABI smoke FAILED: Arena-param growth outside `in a:` was accepted' >&2
     exit 1

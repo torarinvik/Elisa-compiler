@@ -15,7 +15,7 @@ finish() {
 }
 trap finish EXIT
 mkdir "$WORK/path with spaces"
-cp "$ROOT/test/repro/native_host_link.elisa" "$WORK/path with spaces/source.elisa"
+cp "$ROOT/test/repro/foreign_interfaces/exports_headers_and_linking/native_host_link.elisa" "$WORK/path with spaces/source.elisa"
 export ELISA_RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 "$BIN" -emit exe -O2 -o "$WORK/path with spaces/program" "$WORK/path with spaces/source.elisa" >"$WORK/compile.out" 2>"$WORK/compile.err"
 test -x "$WORK/path with spaces/program"
@@ -31,7 +31,7 @@ fi
 # A real override must be invoked in every mode, including a space in its path.
 export ELISA_NATIVE_LINK_REAL_CLANG="${ELISA_CLANG:-$(command -v clang)}"
 export ELISA_NATIVE_LINK_MARKER="$WORK/selected-driver.marker"
-cp "$ROOT/test/repro/native_host_link_driver.sh" "$WORK/path with spaces/selected clang"
+cp "$ROOT/test/repro/foreign_interfaces/exports_headers_and_linking/native_host_link_driver.sh" "$WORK/path with spaces/selected clang"
 chmod +x "$WORK/path with spaces/selected clang"
 ELISA_CLANG="$WORK/path with spaces/selected clang" "$BIN" -emit exe -o "$WORK/selected-program" "$WORK/path with spaces/source.elisa" >"$WORK/selected-exe.out" 2>"$WORK/selected-exe.err"
 test -s "$ELISA_NATIVE_LINK_MARKER"
@@ -42,7 +42,7 @@ test "$status" -eq 23
 ELISA_CLANG="$WORK/path with spaces/selected clang" "$BIN" -emit interpret "$WORK/path with spaces/source.elisa" >"$WORK/selected-interpret.out" 2>"$WORK/selected-interpret.err"
 test -s "$ELISA_NATIVE_LINK_MARKER"
 grep -Eq '\[ result[[:space:]]*\][[:space:]]*23' "$WORK/selected-interpret.out"
-cp "$ROOT/test/repro/native_host_link_tests.elisa" "$WORK/path with spaces/tests.elisa"
+cp "$ROOT/test/repro/foreign_interfaces/exports_headers_and_linking/native_host_link_tests.elisa" "$WORK/path with spaces/tests.elisa"
 : > "$ELISA_NATIVE_LINK_MARKER"
 ELISA_CLANG="$WORK/path with spaces/selected clang" "$BIN" -emit test "$WORK/path with spaces/tests.elisa" >"$WORK/selected-test.out" 2>"$WORK/selected-test.err"
 test -s "$ELISA_NATIVE_LINK_MARKER"

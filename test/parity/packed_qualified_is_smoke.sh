@@ -33,7 +33,7 @@ SEMANTIC_DIAGNOSTIC='is expects a variant of enum "Alpha.Node", got Beta.Leaf.Va
 } >"$WORK/tuple.txt"
 for level in O0 O2; do
     for name in local_store_helper packed_qualified_is_sibling packed_qualified_is_module_collision; do
-        source="$ROOT/test/repro/$name.elisa"
+        source="$ROOT/test/repro/enums_and_constants/packed_and_payload_enums/$name.elisa"
         [[ "$name" != local_store_helper ]] || source="$ROOT/test/differential/cases/packed_stores_and_hierarchies/local_store_helper.elisa"
         for stage in 0 1; do
             compiler="$STAGE0"; [[ "$stage" == 0 ]] || compiler="$STAGE1"
@@ -49,7 +49,7 @@ for level in O0 O2; do
         object="$WORK/cross-root-$level-$stage.o"
         log="$WORK/cross-root-$level-$stage.log"
         set +e
-        ELISA_RUNTIME_OBJ="$RUNTIME_OBJ" "$compiler" -emit obj "-$level" -o "$object" "$ROOT/test/repro/packed_qualified_is_cross_root.neg.elisa" >"$log" 2>&1
+        ELISA_RUNTIME_OBJ="$RUNTIME_OBJ" "$compiler" -emit obj "-$level" -o "$object" "$ROOT/test/repro/enums_and_constants/packed_and_payload_enums/packed_qualified_is_cross_root.neg.elisa" >"$log" 2>&1
         status=$?
         set -e
         [[ "$status" -gt 0 && "$status" -lt 128 && ! -e "$object" ]] || { echo "cross-root rejection inconclusive/failed: exit=$status" >&2; cat "$log" >&2; exit 1; }

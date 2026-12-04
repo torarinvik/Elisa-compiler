@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-FIXTURE="$ROOT/test/repro/fixed_array_ref_byte_offset.elisa"
+FIXTURE="$ROOT/test/repro/collections/fixed_arrays_json_and_queries/fixed_array_ref_byte_offset.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-fixed-array-ref.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 

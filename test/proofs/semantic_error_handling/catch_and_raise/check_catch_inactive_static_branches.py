@@ -17,8 +17,8 @@ PARSER_PRIMARY = (ROOT / "src/parser/expressions/parser_expr_primary.elisa").rea
 PARSER_POSTFIX = (ROOT / "src/parser/expressions/parser_expr_postfix.elisa").read_text()
 PARSER_BINARY = (ROOT / "src/parser/expressions/parser_expr_binary.elisa").read_text()
 PARSER_LITERALS = (ROOT / "src/parser/expressions/parser_expr_literals.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/catch_inactive_static_branches.elisa").read_text()
-UNKNOWN_FIXTURE = (ROOT / "test/repro/catch_unknown_static_branches.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_inactive_static_branches.elisa").read_text()
+UNKNOWN_FIXTURE = (ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_unknown_static_branches.elisa").read_text()
 SMOKE = (ROOT / "test/parity/catch_inactive_static_branches_smoke.sh").read_text()
 UNKNOWN_SMOKE = (ROOT / "test/parity/catch_unknown_static_branches_smoke.sh").read_text()
 

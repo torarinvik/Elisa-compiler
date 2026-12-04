@@ -23,7 +23,7 @@ if nm -u "$ROOT/build/runtime/elisacore_runtime.o" 2>/dev/null | grep  'elisa_na
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/struct_sequences.json" \
-    "$ROOT/test/repro/pymodule_struct_sequences.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_struct_sequences.elisa" >/dev/null
 python3 - "$WORK/struct_sequences.json" <<'PY'
 import json
 import sys
@@ -60,7 +60,7 @@ assert manifest["structs"] == [{
 PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi -o "$WORK/struct_sequences.pyi" \
-    "$ROOT/test/repro/pymodule_struct_sequences.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_struct_sequences.elisa" >/dev/null
 grep -Fq 'class Point(TypedDict):' "$WORK/struct_sequences.pyi"
 grep -Fq 'class PointInput(Protocol):' "$WORK/struct_sequences.pyi"
 grep -Fq 'def roundtrip_points(points: Sequence[Point | PointInput]) -> list[Point]: ...' "$WORK/struct_sequences.pyi"
@@ -71,7 +71,7 @@ grep -Fq 'def identity_points(points: Sequence[Point | PointInput]) -> list[Poin
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/struct_sequences.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_struct_sequences.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_struct_sequences.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import struct_sequences
@@ -107,7 +107,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/struct_sequence_fields.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_struct_sequence_fields.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_struct_sequence_fields.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import struct_sequence_fields

@@ -8,7 +8,7 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
-FIXTURE="$ROOT/test/repro/large_aggregate_copy_memcpy.elisa"
+FIXTURE="$ROOT/test/repro/code_generation/aggregates_and_calls/large_aggregate_copy_memcpy.elisa"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 fail() { echo "large-aggregate-copy-memcpy smoke FAIL: $1" >&2; exit 1; }

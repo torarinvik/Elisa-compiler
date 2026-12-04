@@ -16,7 +16,7 @@ clang -c -O2 -o "$WORK/profile_hooks.o" "$ROOT/test/parity/profile_hooks.c"
 for pair in "stage0:$STAGE0" "stage1:$STAGE1"; do
     name="${pair%%:*}"
     compiler="${pair#*:}"
-    "$compiler" -emit obj -O0 -o "$WORK/$name.o" "$ROOT/test/repro/nested_const_module_collision.elisa"
+    "$compiler" -emit obj -O0 -o "$WORK/$name.o" "$ROOT/test/repro/modules_and_visibility/module_namespacing/nested_const_module_collision.elisa"
     clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name" "$WORK/$name.o" \
         "$WORK/profile_hooks.o" "$ROOT/build/runtime/elisacore_runtime.o"
     "$WORK/$name"

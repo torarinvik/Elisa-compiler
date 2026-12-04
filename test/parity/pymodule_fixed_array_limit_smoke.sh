@@ -11,7 +11,7 @@ if [[ ! -x "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" ]]; then
 fi
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
-    -o "$WORK/input.json" "$ROOT/test/repro/pymodule_fixed_array_limit.elisa" \
+    -o "$WORK/input.json" "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_limit.elisa" \
     >"$WORK/input.out" 2>&1; then
     echo "oversized fixed-array parameter unexpectedly accepted by manifest" >&2
     exit 1
@@ -20,7 +20,7 @@ grep -Fq 'cannot represent fixed-array parameter `values`' "$WORK/input.out"
 grep -Fq 'at most 4096 elements' "$WORK/input.out"
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
-    -o "$WORK/return.json" "$ROOT/test/repro/pymodule_fixed_array_return_limit.elisa" \
+    -o "$WORK/return.json" "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_return_limit.elisa" \
     >"$WORK/return.out" 2>&1; then
     echo "oversized fixed-array return unexpectedly accepted by manifest" >&2
     exit 1

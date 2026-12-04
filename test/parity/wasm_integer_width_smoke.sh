@@ -71,13 +71,13 @@ SPEC
 pass=0; fail=0
 for name in wasm_usize_loop wasm_usize_variants wasm_width_edges; do
     mkdir -p "$WORK/$name"
-    if ! "$WRAPPER" -emit wasm -o "$WORK/$name/$name.wasm" "$ROOT/test/repro/$name.elisa" >"$WORK/$name/build.log" 2>&1; then
+    if ! "$WRAPPER" -emit wasm -o "$WORK/$name/$name.wasm" "$ROOT/test/repro/code_generation/webassembly/$name.elisa" >"$WORK/$name/build.log" 2>&1; then
         echo "  FAIL $name: build"; grep -v warning: "$WORK/$name/build.log" | head -3; fail=$((fail + 1)); continue
     fi
     if node "$WORK/run.mjs" "$WORK/$name/$name.mjs" "$WORK/$name/$name.wasm" "$WORK/$name.spec"; then pass=$((pass + 1)); else echo "  FAIL $name (rc=$?)"; fail=$((fail + 1)); fi
 done
 mkdir -p "$WORK/mul"
-if "$WRAPPER" -emit wasm -o "$WORK/mul/wasm_i64_multiply.wasm" "$ROOT/test/repro/wasm_i64_multiply.elisa" >"$WORK/mul/build.log" 2>&1 && node --input-type=module - "$WORK/mul/wasm_i64_multiply.wasm" <<'NODE'
+if "$WRAPPER" -emit wasm -o "$WORK/mul/wasm_i64_multiply.wasm" "$ROOT/test/repro/code_generation/webassembly/wasm_i64_multiply.elisa" >"$WORK/mul/build.log" 2>&1 && node --input-type=module - "$WORK/mul/wasm_i64_multiply.wasm" <<'NODE'
 import { readFileSync } from "node:fs";
 const bytes = readFileSync(process.argv[2]);
 if (!WebAssembly.validate(bytes)) process.exit(3);

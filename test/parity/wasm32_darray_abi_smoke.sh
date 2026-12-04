@@ -8,7 +8,7 @@ STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
-FIXTURE="$ROOT/test/repro/wasm32_darray_header_ops.elisa"
+FIXTURE="$ROOT/test/repro/code_generation/webassembly/wasm32_darray_header_ops.elisa"
 LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 LLVM_BIN_DIR="${ELISA_LLVM_BIN_DIR:-$(dirname -- "$LLVM_CONFIG")}"
 CLANG="${ELISA_CLANG:-$LLVM_BIN_DIR/clang}"

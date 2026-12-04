@@ -15,7 +15,8 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 same=0
 failed=0
 rejected=0
-for src in "$REPO_ROOT"/test/repro/*.elisa "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
+source "$REPO_ROOT/test/repro/regression_programs.sh"
+for src in "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
     name="$(basename "$src" .elisa)"
     if s0 -emit fmt "$src" </dev/null > "$WORK/$name.s0" 2> "$WORK/$name.s0.err"; then
         :

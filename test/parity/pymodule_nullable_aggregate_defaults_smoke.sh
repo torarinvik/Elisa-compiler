@@ -15,7 +15,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
     exit 0
 fi
 
-SOURCE="$ROOT/test/repro/pymodule_nullable_aggregate_defaults.elisa"
+SOURCE="$ROOT/test/repro/python_modules/default_values/pymodule_nullable_aggregate_defaults.elisa"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/nullable_aggregate_defaults.json" "$SOURCE" >/dev/null

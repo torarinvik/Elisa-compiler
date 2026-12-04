@@ -16,7 +16,7 @@ fail() {
   exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/errorset_wrapper_return_static_if_lexical_module.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_static_if_lexical_module.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?

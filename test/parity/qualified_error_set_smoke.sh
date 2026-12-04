@@ -121,7 +121,7 @@ if ! grep -q 'impl method "push" for interface "FirstProtocol" raises error `Sec
     printf 'qualified-error-set missing expected duplicate-protocol diagnostic\n' >&2
 fi
 
-offset_zero_impl_fixture="$REPO_ROOT/test/repro/impl_error_set_offset_identity.elisa"
+offset_zero_impl_fixture="$REPO_ROOT/test/repro/error_handling/error_union_resolution/impl_error_set_offset_identity.elisa"
 # Stage0 prints the physical line for this standalone file. The reporter uses
 # the directive's logical line, which also belongs to the offset-zero function.
 offset_zero_physical_line="$(awk '/^#line 1 / { print NR + 1; exit }' "$offset_zero_impl_fixture")"

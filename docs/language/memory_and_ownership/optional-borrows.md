@@ -68,5 +68,5 @@ the same container, so growth through it also lands in the caller's region.
 both: the C-library bindings return nullable handles (`-> void&?`), and `arena_dict_get_mut`
 returns `mutable T&?`. They are checked by the same escape rules as `T&`.
 
-Regression fixture: `test/repro/optional_borrow_growth.elisa`, run by
+Regression fixture: `test/repro/ownership_and_borrowing/references_and_optionals/optional_borrow_growth.elisa`, run by
 `test/parity/optional_borrow_smoke.sh`.

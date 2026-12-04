@@ -6,7 +6,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
-SOURCE="$ROOT/test/repro/pymodule_u64_argument_ranges.elisa"
+SOURCE="$ROOT/test/repro/python_modules/exports_and_names/pymodule_u64_argument_ranges.elisa"
 GENERATED_C="$WORK/u64_argument_ranges.c"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$GENERATED_C" "$SOURCE" >/dev/null
 

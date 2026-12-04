@@ -1,7 +1,7 @@
 import Foundation
 import Metal
 
-// Runs the half-precision fixture's kernels, test/repro/gpu_half_kernel.elisa,
+// Runs the half-precision fixture's kernels, test/repro/code_generation/gpu_and_host_targets/gpu_half_kernel.elisa,
 // from the Metal source file named on the command line on this machine's GPU.
 // `narrow` must round each single-precision value to the nearest f16, ties to
 // even, and `widen` must multiply each f16 by the f16 nearest a tenth, round the

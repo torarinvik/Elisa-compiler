@@ -90,7 +90,7 @@ grep -q 'try requires a fallible expression' <<< "$catch_nested_terminating_all_
 
 # A nested Catch's returning error handler remains a possible source even when
 # each success arm exits the enclosing function.
-nested_catch_recovery_branch_keeps_fallible_family=$(cat "$REPO_ROOT/test/repro/try_nested_catch_recovery_branch.elisa" | "$RPT")
+nested_catch_recovery_branch_keeps_fallible_family=$(cat "$REPO_ROOT/test/repro/error_handling/try_expressions/try_nested_catch_recovery_branch.elisa" | "$RPT")
 grep -q '^P 0$' <<< "$nested_catch_recovery_branch_keeps_fallible_family" || {
     echo "try_fallible FAILED: nested Catch recovery fixture did not parse: $nested_catch_recovery_branch_keeps_fallible_family"
     exit 1

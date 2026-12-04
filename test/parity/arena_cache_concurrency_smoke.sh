@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
-SOURCE="$ROOT/test/repro/arena_cache_concurrent_access.elisa"
+SOURCE="$ROOT/test/repro/regions_and_arenas/arena_runtime/arena_cache_concurrent_access.elisa"
 source "$ROOT/test/parity/run_timeout.sh"
 
 [[ -x "$STAGE1" ]] || { echo "arena cache concurrency smoke: missing stage1 compiler: $STAGE1" >&2; exit 2; }

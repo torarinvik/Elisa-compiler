@@ -17,7 +17,7 @@ fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/error_payload_dict.json" \
-    "$ROOT/test/repro/pymodule_error_payload_dict.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_dict.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/error_payload_dict.json" <<'PY'
 import json
 import sys
@@ -41,7 +41,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/error_payload_dict.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_error_payload_dict.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_dict.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import error_payload_dict

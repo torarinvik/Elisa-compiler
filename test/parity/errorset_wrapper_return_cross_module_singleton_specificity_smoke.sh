@@ -11,7 +11,7 @@ bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN"
 bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-FIXTURE="$REPO_ROOT/test/repro/errorset_wrapper_return_cross_module_singleton_specificity.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_cross_module_singleton_specificity.elisa"
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 grep -qF 'return Consumer::choose(value)' <<< "$stage0_output" || {
   printf 'Core did not keep lexical Consumer.choose for the one-per-module control:\n%s\n' "$stage0_output" >&2

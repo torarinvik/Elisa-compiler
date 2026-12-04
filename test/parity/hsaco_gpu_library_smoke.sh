@@ -12,7 +12,7 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
-SOURCE="$ROOT/test/repro/gpu_library_kernel.elisa"
+SOURCE="$ROOT/test/repro/code_generation/gpu_and_host_targets/gpu_library_kernel.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/hsaco-gpu-library.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

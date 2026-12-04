@@ -6,7 +6,7 @@ here = pathlib.Path(__file__).resolve().parent
 proof = pathlib.Path(__file__).resolve().parents[2] / "test/proofs/semantic_declarations/global_authority/check_global_authority_generic_receiver_rank.py"
 subprocess.run([sys.executable, str(proof)], check=True)
 cases = json.loads((here / "global_overload_authority_cases.json").read_text())
-generic_receiver_fixture = pathlib.Path(__file__).resolve().parents[1] / "repro" / "global_authority_generic_receiver_rank_line_zero.elisa"
+generic_receiver_fixture = pathlib.Path(__file__).resolve().parents[1] / "repro" / "modules_and_visibility" / "global_authority" / "global_authority_generic_receiver_rank_line_zero.elisa"
 cases.append(("generic receiver rank uses exact owner at line zero", generic_receiver_fixture.read_text(), None))
 failed = 0
 for case in cases:

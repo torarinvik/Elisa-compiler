@@ -17,7 +17,7 @@ fi
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/manifest.json" \
-    "$ROOT/test/repro/pymodule_nested_dict_probe.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/dictionaries/pymodule_nested_dict_probe.elisa" >/dev/null
 python3 - "$WORK/manifest.json" <<'PY'
 import json
 import sys
@@ -35,7 +35,7 @@ assert functions["roundtrip_optional"]["return"] == "dict[i64,dict[cstr,i64?]]"
 PY
 
 PYTHON_BIN="$PYTHON_BIN" bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi \
-    -o "$WORK/nested_dict_probe.pyi" "$ROOT/test/repro/pymodule_nested_dict_probe.elisa" >/dev/null
+    -o "$WORK/nested_dict_probe.pyi" "$ROOT/test/repro/python_modules/dictionaries/pymodule_nested_dict_probe.elisa" >/dev/null
 grep -Fq 'def roundtrip(values: Mapping[int, Mapping[int, int]]) -> dict[int, dict[int, int]]: ...' "$WORK/nested_dict_probe.pyi"
 grep -Fq 'def roundtrip_lists(values: Mapping[int, Mapping[str | bytes, Sequence[int]]]) -> dict[int, dict[str, list[int]]]: ...' "$WORK/nested_dict_probe.pyi"
 grep -Fq 'values: Mapping[int, Mapping[str | bytes, int]]' "$WORK/nested_dict_probe.pyi"
@@ -44,7 +44,7 @@ grep -Fq 'values: Mapping[int, Mapping[str | bytes, int]]' "$WORK/nested_dict_pr
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/nested_dict_probe.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_nested_dict_probe.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/dictionaries/pymodule_nested_dict_probe.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import nested_dict_probe

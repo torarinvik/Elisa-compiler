@@ -8,7 +8,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1_ROOT="${ELISA_STAGE1_ROOT:-$ROOT}"
 STAGE1="${ELISA_STAGE1_BIN:-$STAGE1_ROOT/bin/elisac-stage1}"
-FIXTURE="$ROOT/test/repro/region_capacity_const_expression.elisa"
+FIXTURE="$ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_capacity_const_expression.elisa"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

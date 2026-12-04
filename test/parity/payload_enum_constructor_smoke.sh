@@ -17,7 +17,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 [[ -x "$STAGE1" ]] || { echo "payload enum constructor smoke FAIL: stage1 unavailable" >&2; exit 1; }
 [[ -f "$RUNTIME_OBJ" ]] || { echo "payload enum constructor smoke FAIL: runtime object unavailable" >&2; exit 1; }
 
-FIXTURE="$ROOT/test/repro/stage1_payload_enum_field.elisa"
+FIXTURE="$ROOT/test/repro/enums_and_constants/packed_and_payload_enums/stage1_payload_enum_field.elisa"
 "$STAGE0" -emit obj -O0 -o "$WORK/stage0.o" "$FIXTURE" >/dev/null 2>&1
 cc -fno-builtin "$WORK/stage0.o" "$RUNTIME_OBJ" \
     "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c" \

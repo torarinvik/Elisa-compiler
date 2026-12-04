@@ -34,7 +34,7 @@ assert codes == [0, 0], codes
 print('extern_resource: declarations byte-identical, runtime PASS', flush=True)
 rejected = {
     'resource_nodrop': 'extern resource NoDrop\n\ndef main() -> i64:\n    return 0\n',
-    'resource_same_line_owner': (root / 'test/repro/extern_resource_owner_line_zero.elisa').read_text(),
+    'resource_same_line_owner': (root / 'test/repro/foreign_interfaces/extern_functions/extern_resource_owner_line_zero.elisa').read_text(),
     'resource_borrowed_return': 'extern resource Borrowed\ndef __drop__(self: Borrowed) -> void:\n    pass\n\n@callconv(c)\nextern peek() -> Borrowed&\n\ndef main() -> i64:\n    return 0\n',
 }
 for name, text in rejected.items():

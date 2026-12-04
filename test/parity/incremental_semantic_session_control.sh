@@ -75,11 +75,11 @@ fail() {
 # control ensures a request-borrowed view cannot be stored into a longer-lived
 # session region.
 region_layout_output="$WORK/session-region-layout.ll"
-if ! "$STAGE1" -emit llvm -O0 -o "$region_layout_output" "$ROOT/test/repro/incremental_session_region_storage.elisa" >"$WORK/session-region-layout.log" 2>&1; then
+if ! "$STAGE1" -emit llvm -O0 -o "$region_layout_output" "$ROOT/test/repro/compiler_tooling/semantic_pass_probes/incremental_session_region_storage.elisa" >"$WORK/session-region-layout.log" 2>&1; then
     fail "Stage1 rejected a region-owned byte buffer in a generic retained struct: $(tail -n 8 "$WORK/session-region-layout.log")"
 fi
 borrowed_source_output="$WORK/session-borrowed-source.ll"
-if "$STAGE1" -emit llvm -O0 -o "$borrowed_source_output" "$ROOT/test/repro/incremental_session_borrowed_source.neg.elisa" >"$WORK/session-borrowed-source.log" 2>&1; then
+if "$STAGE1" -emit llvm -O0 -o "$borrowed_source_output" "$ROOT/test/repro/compiler_tooling/semantic_pass_probes/incremental_session_borrowed_source.neg.elisa" >"$WORK/session-borrowed-source.log" 2>&1; then
     fail "Stage1 accepted a request-borrowed view stored in the longer-lived session region"
 fi
 grep -Eq 'short-lived region escapes via store into longer-lived storage|stored into longer-lived region' "$WORK/session-borrowed-source.log" \
@@ -88,11 +88,11 @@ grep -Eq 'short-lived region escapes via store into longer-lived storage|stored 
 
 # Exercise the same storage-region resolution through two generic field projections.
 nested_region_output="$WORK/session-nested-region-layout.ll"
-if ! "$STAGE1" -emit llvm -O0 -o "$nested_region_output" "$ROOT/test/repro/incremental_session_nested_region_storage.elisa" >"$WORK/session-nested-region-layout.log" 2>&1; then
+if ! "$STAGE1" -emit llvm -O0 -o "$nested_region_output" "$ROOT/test/repro/compiler_tooling/semantic_pass_probes/incremental_session_nested_region_storage.elisa" >"$WORK/session-nested-region-layout.log" 2>&1; then
     fail "Stage1 rejected a same-region store through nested generic fields: $(tail -n 8 "$WORK/session-nested-region-layout.log")"
 fi
 nested_borrowed_output="$WORK/session-nested-borrowed-source.ll"
-if "$STAGE1" -emit llvm -O0 -o "$nested_borrowed_output" "$ROOT/test/repro/incremental_session_nested_borrowed_source.neg.elisa" >"$WORK/session-nested-borrowed-source.log" 2>&1; then
+if "$STAGE1" -emit llvm -O0 -o "$nested_borrowed_output" "$ROOT/test/repro/compiler_tooling/semantic_pass_probes/incremental_session_nested_borrowed_source.neg.elisa" >"$WORK/session-nested-borrowed-source.log" 2>&1; then
     fail "Stage1 accepted a request-borrowed view stored through nested fields into session storage"
 fi
 grep -Eq 'short-lived region escapes via store into longer-lived storage|stored into longer-lived region' "$WORK/session-nested-borrowed-source.log" \

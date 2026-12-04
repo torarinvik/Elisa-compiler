@@ -33,7 +33,7 @@ PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG_NAME" ELISA_CLANG="$CLANG
     bash "$ROOT/scripts/elisac_stage1.sh" \
     --python "$CLI_PYTHON_WRAPPER" --python-config "$PYTHON_CONFIG" -emit pymodule-so \
     -o "$NESTED_WORK/fastmath.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_export.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_export.elisa" >/dev/null
 test "$(wc -l < "$CLI_PYTHON_LOG" | tr -d ' ')" -gt 1
 test -f "$NESTED_WORK/fastmath.pyi"
 "$PYTHON_BIN" -m py_compile "$NESTED_WORK/fastmath.pyi"
@@ -50,7 +50,7 @@ if PATH="$(dirname -- "$PYTHON_CONFIG"):${PATH}" \
     PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG_NAME" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/not_fastmath" \
-    "$ROOT/test/repro/pymodule_export.elisa" >"$WORK/mismatch.log" 2>&1; then
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_export.elisa" >"$WORK/mismatch.log" 2>&1; then
     echo "pymodule-so accepted an output filename that cannot be imported" >&2
     exit 1
 fi
@@ -62,7 +62,7 @@ PATH="$(dirname -- "$PYTHON_CONFIG"):${PATH}" \
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG_NAME" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$PLAIN_WORK/fastmath" \
-    "$ROOT/test/repro/pymodule_export.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_export.elisa" >/dev/null
 test -f "$PLAIN_WORK/fastmath${PYTHON_EXT_SUFFIX}"
 test -f "$PLAIN_WORK/fastmath.pyi"
 PYTHONPATH="$PLAIN_WORK" "$PYTHON_BIN" -P - <<'PY'
@@ -77,7 +77,7 @@ mkdir -p "$DERIVED_WORK"
     PATH="$(dirname -- "$PYTHON_CONFIG"):${PATH}" \
     PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG_NAME" ELISA_CLANG="$CLANG" \
         bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-        "$ROOT/test/repro/pymodule_export.elisa" >/dev/null
+        "$ROOT/test/repro/python_modules/exports_and_names/pymodule_export.elisa" >/dev/null
 )
 test -f "$DERIVED_WORK/fastmath${PYTHON_EXT_SUFFIX}"
 test -f "$DERIVED_WORK/fastmath.pyi"
@@ -93,7 +93,7 @@ ELISA_STAGE1_BIN="$STAGE1" ELISA_RUNTIME_OBJ="$AUTO_WORK/runtime.o" \
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG_NAME" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$AUTO_WORK/fastmath" \
-    "$ROOT/test/repro/pymodule_export.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_export.elisa" >/dev/null
 test -f "$AUTO_WORK/runtime.o"
 test -f "$AUTO_WORK/fastmath${PYTHON_EXT_SUFFIX}"
 PYTHONPATH="$AUTO_WORK" "$PYTHON_BIN" -P - <<'PY'

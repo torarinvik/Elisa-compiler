@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 PARSER = ROOT / "src/parser/expressions/comprehensions_and_queries/parser_expr_query.elisa"
 CONSUMER = ROOT / "src/semantic/resolution/control_flow/check_block_lambda_context.elisa"
-FIXTURE = ROOT / "test/repro/block_lambda_context_owner_line_collision.elisa"
+FIXTURE = ROOT / "test/repro/modules_and_visibility/global_authority/block_lambda_context_owner_line_collision.elisa"
 SMOKE = ROOT / "test/parity/block_lambda_context_smoke.sh"
 
 
@@ -37,7 +37,7 @@ for fragment in ("_ = fn():", "_ = fn() -> i64 => 1"):
         raise SystemExit(f"collision fixture lost a required lambda shape: {fragment}")
 if 'python3 "$REPO_ROOT/test/proofs/parser/marker_owner_identity/check_block_lambda_context_owner_identity.py"' not in smoke:
     raise SystemExit("block-lambda smoke must run the owner-identity source proof")
-if '"$RPT" < "$REPO_ROOT/test/repro/block_lambda_context_owner_line_collision.elisa"' not in smoke:
+if '"$RPT" < "$REPO_ROOT/test/repro/modules_and_visibility/global_authority/block_lambda_context_owner_line_collision.elisa"' not in smoke:
     raise SystemExit("block-lambda smoke must cover the same-line owner collision fixture")
 
 print("block lambda context owner identity source proof passed")

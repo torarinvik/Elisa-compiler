@@ -10,11 +10,11 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-binding-shadow.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 for compiler in "$STAGE0" "$STAGE1"; do
     elisa_run_timeout 30 "$compiler" -emit llvm -o "$WORK/positive.ll" \
-        "$ROOT/test/repro/binding_loop_string_shadow.pos.elisa" >"$WORK/positive.log" 2>&1 || { cat "$WORK/positive.log" >&2; exit 1; }
+        "$ROOT/test/repro/ownership_and_borrowing/bindings_and_structural_identity/binding_loop_string_shadow.pos.elisa" >"$WORK/positive.log" 2>&1 || { cat "$WORK/positive.log" >&2; exit 1; }
     ! rg -q '!elisa\.declined' "$WORK/positive.ll"
     set +e
     elisa_run_timeout 30 "$compiler" -emit llvm -o "$WORK/negative.ll" \
-        "$ROOT/test/repro/binding_loop_string_shadow.neg.elisa" >"$WORK/negative.log" 2>&1
+        "$ROOT/test/repro/ownership_and_borrowing/bindings_and_structural_identity/binding_loop_string_shadow.neg.elisa" >"$WORK/negative.log" 2>&1
     status=$?
     set -e
     [[ "$status" -eq 1 ]] || { cat "$WORK/negative.log" >&2; exit 1; }

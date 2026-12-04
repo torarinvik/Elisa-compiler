@@ -13,7 +13,7 @@ bash "$ROOT/scripts/assert_stage0_fresh.sh" "$S0"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$S1"
 python3 "$ROOT/test/proofs/backend/static_if_and_task_groups/check_backend_static_if_lexical_module.py"
 
-FIXTURE="$ROOT/test/repro/static_if_condition_lexical_module.elisa"
+FIXTURE="$ROOT/test/repro/modules_and_visibility/static_if_and_blocks/static_if_condition_lexical_module.elisa"
 for row in "stage0:$S0" "stage1:$S1"; do
     stage="${row%%:*}"
     compiler="${row#*:}"
@@ -32,7 +32,7 @@ done
 
 # This executable reaches codegen without an earlier semantic rejection. The
 # root-level false value must not override Outer::FEATURE when choosing a row.
-BACKEND_FIXTURE="$ROOT/test/repro/static_if_backend_lexical_module.elisa"
+BACKEND_FIXTURE="$ROOT/test/repro/modules_and_visibility/static_if_and_blocks/static_if_backend_lexical_module.elisa"
 if ! "$S1" -emit exe -O0 -o "$WORK/stage1-backend" "$BACKEND_FIXTURE" >"$WORK/stage1-backend.out" 2>"$WORK/stage1-backend.err"; then
     fail "stage1 could not compile the backend lexical-module probe: $(cat "$WORK/stage1-backend.err")"
 fi

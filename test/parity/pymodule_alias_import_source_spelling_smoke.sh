@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "$0")/../.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-SOURCE="$ROOT/test/repro/pymodule_alias_import_source_spelling.elisa"
+SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_alias_import_source_spelling.elisa"
 
 python3 "$ROOT/test/proofs/driver/pymodule_enum_visibility/check_pymodule_enum_import_precedence.py"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \

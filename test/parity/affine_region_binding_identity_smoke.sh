@@ -2,7 +2,7 @@
 set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-out="$("$RPT" < "$REPO_ROOT/test/repro/affine_region_binding_identity.elisa")"
+out="$("$RPT" < "$REPO_ROOT/test/repro/ownership_and_borrowing/bindings_and_structural_identity/affine_region_binding_identity.elisa")"
 grep -q '^P 0$' <<< "$out"
 grep -Fq 'linear value "differing_ticket" must be consumed before scope exit' <<< "$out"
 if grep -Fq 'linear value "matching_ticket" must be consumed before scope exit' <<< "$out"; then

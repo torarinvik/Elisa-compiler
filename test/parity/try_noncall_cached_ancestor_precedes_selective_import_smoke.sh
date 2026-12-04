@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/try_noncall_cached_ancestor_precedes_selective_import.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_import_visibility/try_noncall_cached_ancestor_precedes_selective_import.elisa"
 if ! stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"; then
     fail "Stage0 rejected the lexical-ancestor source family: $stage0_output"
 fi

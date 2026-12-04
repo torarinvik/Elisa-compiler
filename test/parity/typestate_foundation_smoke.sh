@@ -36,7 +36,7 @@ for compiler in "$STAGE0" "$STAGE1"; do
         fi
     done
     elisa_run_timeout 30 "$compiler" -emit llvm -o "$WORK/state-call-positive.ll" \
-        "$ROOT/test/repro/named_protocol_state_call_compatible.pos.elisa" >"$WORK/compile.log" 2>&1 || {
+        "$ROOT/test/repro/typestate_and_protocols/typestate_identity/named_protocol_state_call_compatible.pos.elisa" >"$WORK/compile.log" 2>&1 || {
         cat "$WORK/compile.log" >&2
         exit 1
     }
@@ -46,7 +46,7 @@ for compiler in "$STAGE0" "$STAGE1"; do
     }
     set +e
     elisa_run_timeout 30 "$compiler" -emit llvm -o "$WORK/state-call-negative.ll" \
-        "$ROOT/test/repro/named_protocol_state_call_mismatch.neg.elisa" >"$WORK/reject.log" 2>&1
+        "$ROOT/test/repro/typestate_and_protocols/typestate_identity/named_protocol_state_call_mismatch.neg.elisa" >"$WORK/reject.log" 2>&1
     state_call_status=$?
     set -e
     [[ "$state_call_status" -eq 1 ]] || {
@@ -60,7 +60,7 @@ for compiler in "$STAGE0" "$STAGE1"; do
         exit 1
     }
     elisa_run_timeout 30 "$compiler" -emit llvm -o "$WORK/named.ll" \
-        "$ROOT/test/repro/named_typestate_codegen_probe.elisa" >"$WORK/compile.log" 2>&1 || {
+        "$ROOT/test/repro/typestate_and_protocols/typestate_identity/named_typestate_codegen_probe.elisa" >"$WORK/compile.log" 2>&1 || {
         cat "$WORK/compile.log" >&2
         exit 1
     }
@@ -77,7 +77,7 @@ for compiler in "$STAGE0" "$STAGE1"; do
             output="$WORK/named.a"
         fi
         elisa_run_timeout 30 "$compiler" -emit "$emit_mode" "-O$optimization" -o "$output" \
-            "$ROOT/test/repro/named_typestate_codegen_probe.elisa" >"$WORK/compile.log" 2>&1 || {
+            "$ROOT/test/repro/typestate_and_protocols/typestate_identity/named_typestate_codegen_probe.elisa" >"$WORK/compile.log" 2>&1 || {
             cat "$WORK/compile.log" >&2
             exit 1
         }

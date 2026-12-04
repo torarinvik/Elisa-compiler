@@ -13,7 +13,7 @@ structs = source("src/backend/types/registry/codegen_struct_table.elisa") + sour
 producer = source("src/backend/module_emission/codegen_module.elisa") + source("src/backend/module_emission/codegen_module_emit.elisa")
 lookup = source("src/backend/module_emission/codegen_env.elisa")
 branching = source("src/backend/statements/control_flow/codegen_stmt_branching.elisa")
-fixture = source("test/repro/try_variant_alias_owner_line_zero.elisa")
+fixture = source("test/repro/error_handling/try_function_identity/try_variant_alias_owner_line_zero.elisa")
 
 if "is_variant_alias_offsets: mutable darray[u32] = []" not in structs:
     raise SystemExit("backend variant alias index must retain target offsets")

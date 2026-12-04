@@ -16,14 +16,14 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -x "$ROO
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/fixed_array_refs.json" \
-    "$ROOT/test/repro/pymodule_fixed_array_refs.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_refs.elisa" >/dev/null
 grep -Fq '"type": "array[i64,3]"' "$WORK/fixed_array_refs.json"
 grep -Fq '"name": "sum_fixed_postfix"' "$WORK/fixed_array_refs.json"
 grep -Fq '"name": "sum_fixed_value"' "$WORK/fixed_array_refs.json"
 grep -Fq '"name": "sum_darray_ref"' "$WORK/fixed_array_refs.json"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$WORK/fixed_array_refs.c" \
-    "$ROOT/test/repro/pymodule_fixed_array_refs.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_refs.elisa" >/dev/null
 grep -Fq 'extern int64_t elisa_pymodule_fixed_array_refs_sum_fixed(int64_t *);' "$WORK/fixed_array_refs.c"
 grep -Fq 'extern int64_t elisa_pymodule_fixed_array_refs_sum_fixed_value(int64_t *);' "$WORK/fixed_array_refs.c"
 grep -Fq 'extern int64_t elisa_pymodule_fixed_array_refs_sum_darray_ref(ElisaDArray *, ElisaArena *);' "$WORK/fixed_array_refs.c"
@@ -33,7 +33,7 @@ grep -Fq 'Py_XDECREF(arg0_seq);' "$WORK/fixed_array_refs.c"
 grep -Fq 'PyMem_Free(arg0_items);' "$WORK/fixed_array_refs.c"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi -o "$WORK/fixed_array_refs.pyi" \
-    "$ROOT/test/repro/pymodule_fixed_array_refs.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_refs.elisa" >/dev/null
 grep -Fq 'def sum_fixed(xs: Sequence[int]) -> int: ...' "$WORK/fixed_array_refs.pyi"
 grep -Fq 'def sum_fixed_value(xs: Sequence[int]) -> int: ...' "$WORK/fixed_array_refs.pyi"
 grep -Fq 'def sum_darray_ref(xs: Sequence[int]) -> int: ...' "$WORK/fixed_array_refs.pyi"
@@ -42,7 +42,7 @@ grep -Fq 'def sum_darray_ref(xs: Sequence[int]) -> int: ...' "$WORK/fixed_array_
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/fixed_array_refs.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_fixed_array_refs.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_refs.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import fixed_array_refs
@@ -73,16 +73,16 @@ else:
 PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/fixed_array_returns.json" \
-    "$ROOT/test/repro/pymodule_fixed_array_returns.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_returns.elisa" >/dev/null
 grep -Fq '"return": "array[i64,3]"' "$WORK/fixed_array_returns.json"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$WORK/fixed_array_returns.c" \
-    "$ROOT/test/repro/pymodule_fixed_array_returns.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_returns.elisa" >/dev/null
 grep -Fq 'extern void elisa_pymodule_fixed_array_returns_make_fixed(int64_t *out);' "$WORK/fixed_array_returns.c"
 grep -Fq 'extern void elisa_pymodule_fixed_array_returns_make_fixed_from(int64_t *out, int64_t);' "$WORK/fixed_array_returns.c"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi -o "$WORK/fixed_array_returns.pyi" \
-    "$ROOT/test/repro/pymodule_fixed_array_returns.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_returns.elisa" >/dev/null
 grep -Fq 'def make_fixed() -> list[int]: ...' "$WORK/fixed_array_returns.pyi"
 grep -Fq 'def make_fixed_from(seed: int) -> list[int]: ...' "$WORK/fixed_array_returns.pyi"
 "$PYTHON_BIN" -m py_compile "$WORK/fixed_array_returns.pyi"
@@ -90,7 +90,7 @@ grep -Fq 'def make_fixed_from(seed: int) -> list[int]: ...' "$WORK/fixed_array_r
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/fixed_array_returns.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_fixed_array_returns.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_returns.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import fixed_array_returns

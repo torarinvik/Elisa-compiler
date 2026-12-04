@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
-SOURCE="$ROOT/test/repro/monotonic_clock.elisa"
+SOURCE="$ROOT/test/repro/code_generation/gpu_and_host_targets/monotonic_clock.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-monotonic-clock.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 fail() { echo "monotonic_clock_smoke FAIL: $1" >&2; exit 1; }

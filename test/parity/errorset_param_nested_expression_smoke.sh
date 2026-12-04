@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-FIXTURE="$REPO_ROOT/test/repro/errorset_param_nested_expression.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/error_set_parameters/errorset_param_nested_expression.elisa"
 
 report="$("$RPT" < "$FIXTURE")"
 diagnostic_count="$(grep -c 'cannot infer error-set parameter' <<< "$report" || true)"

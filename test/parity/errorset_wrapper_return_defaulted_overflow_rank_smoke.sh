@@ -15,7 +15,7 @@ fail() {
   exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/errorset_wrapper_return_defaulted_overflow_rank.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_defaulted_overflow_rank.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?

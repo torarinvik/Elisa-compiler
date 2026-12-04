@@ -14,7 +14,7 @@ trap 'status=$?; if [ "$status" -eq 0 ]; then rm -rf "$work"; else echo "const-e
 
 fail() { echo "const-enum owner equality FAIL: $1" >&2; exit 1; }
 reject_both() {
-  local case_name="$1" expected_s0="$2" expected_s1="${3:-$2}" source="$REPO_ROOT/test/repro/$1.elisa"
+  local case_name="$1" expected_s0="$2" expected_s1="${3:-$2}" source="$REPO_ROOT/test/repro/enums_and_constants/const_enums/$1.elisa"
   local s0_rc=0 s1_rc=0
   "$S0" -emit llvm -o /dev/null "$source" >"$work/$case_name.s0" 2>&1 || s0_rc=$?
   env -u ELISA_STAGE1_RUNTIME_STD "$S1" -emit llvm -o /dev/null "$source" >"$work/$case_name.s1" 2>&1 || s1_rc=$?
@@ -27,7 +27,7 @@ reject_both() {
   fi
 }
 accept_both() {
-  local case_name="$1" source="$REPO_ROOT/test/repro/$1.elisa"
+  local case_name="$1" source="$REPO_ROOT/test/repro/enums_and_constants/const_enums/$1.elisa"
   "$S0" -emit llvm -o /dev/null "$source" >"$work/$case_name.s0" 2>&1 || fail "$case_name Stage0 control rejected: $(cat "$work/$case_name.s0")"
   env -u ELISA_STAGE1_RUNTIME_STD "$S1" -emit llvm -o /dev/null "$source" >"$work/$case_name.s1" 2>&1 || fail "$case_name Stage1 control rejected: $(cat "$work/$case_name.s1")"
   if grep -qF 'backend could not produce a linkable unit' "$work/$case_name.s0" "$work/$case_name.s1"; then

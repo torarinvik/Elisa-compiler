@@ -16,7 +16,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/try_overload_error_set_by_argument_type.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_overloads/try_overload_error_set_by_argument_type.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?
@@ -44,7 +44,7 @@ grep -q '^D 1$' <<< "$stage1_output" \
 # Keep a primitive overload case separate from the i64 parity baseline above.
 # This was checked only after the Stage0 freshness gate passed; bool must select
 # the bool overload that declares Second::Fault.
-BOOL_FIXTURE="$REPO_ROOT/test/repro/try_overload_error_set_by_bool_argument.elisa"
+BOOL_FIXTURE="$REPO_ROOT/test/repro/error_handling/try_overloads/try_overload_error_set_by_bool_argument.elisa"
 set +e
 bool_stage0_output="$("$ELISACORE_BIN" -emit semantic "$BOOL_FIXTURE" 2>&1)"
 bool_stage0_status=$?
@@ -70,7 +70,7 @@ grep -q '^D 1$' <<< "$bool_stage1_output" \
 
 # A concrete receiver must outrank a generic receiver even when the generic's
 # later parameter types would otherwise look like a candidate by arity.
-RANK_FIXTURE="$REPO_ROOT/test/repro/try_overload_generic_receiver_rank.elisa"
+RANK_FIXTURE="$REPO_ROOT/test/repro/error_handling/try_overloads/try_overload_generic_receiver_rank.elisa"
 set +e
 rank_stage0_output="$("$ELISACORE_BIN" -emit semantic "$RANK_FIXTURE" 2>&1)"
 rank_stage0_status=$?

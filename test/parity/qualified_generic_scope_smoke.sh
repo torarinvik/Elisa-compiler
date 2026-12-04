@@ -10,7 +10,7 @@ STAGE0="${ELISACORE_BIN:-$ROOT/../../nw-core/toolchain/elisac-stage0}"
 STAGE1_ROOT="${ELISA_STAGE1_ROOT:-$ROOT}"
 STAGE1_BIN="${ELISA_STAGE1_BIN:-$STAGE1_ROOT/bin/elisac-stage1}"
 RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$ROOT/../../nw-core/toolchain/elisacore_runtime.o}"
-FIXTURE="$ROOT/test/repro/qualified_generic_scope_shadow.elisa"
+FIXTURE="$ROOT/test/repro/modules_and_visibility/module_struct_fields/qualified_generic_scope_shadow.elisa"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -55,7 +55,7 @@ fi
 echo "qualified generic scope smoke OK: inferred/explicit module generics and shadowed direct call return 168"
 
 # Selecting Target::identity must not change the lexical scope of pick(10).
-ARGUMENT_FIXTURE="$ROOT/test/repro/qualified_generic_argument_scope.elisa"
+ARGUMENT_FIXTURE="$ROOT/test/repro/modules_and_visibility/module_struct_fields/qualified_generic_argument_scope.elisa"
 "$STAGE0" -emit obj -O0 -o "$TMP_DIR/argument-stage0.o" "$ARGUMENT_FIXTURE"
 clang -o "$TMP_DIR/argument-stage0" "$TMP_DIR/argument-stage0.o"
 ELISACORE_BIN="$STAGE0" ELISA_STAGE1_BIN="$STAGE1_BIN" ELISA_RUNTIME_OBJ="$RUNTIME_OBJ" \

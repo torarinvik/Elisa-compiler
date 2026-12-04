@@ -5,7 +5,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 export REPO_ROOT
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-report="$("$RPT" < "$REPO_ROOT/test/repro/unknown_type_in_inactive_static_scopes.elisa")"
+report="$("$RPT" < "$REPO_ROOT/test/repro/modules_and_visibility/static_scopes/unknown_type_in_inactive_static_scopes.elisa")"
 expected_types=(ActiveAliasTarget ActiveParameterType ActiveLocalType InactiveOnlyAlias NestedActiveAliasTarget InactiveNominalStruct InactiveNominalEnum)
 for type_name in "${expected_types[@]}"; do
   if [[ "$(grep -c "unknown type \"$type_name\"" <<< "$report" || true)" != 1 ]]; then

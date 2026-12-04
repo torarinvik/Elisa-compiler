@@ -10,7 +10,7 @@ PYTHON_BIN="${PYTHON_BIN:-$ELISA_PYTHON314_BIN}"
 PYTHON_CONFIG="${PYTHON_CONFIG:-$ELISA_PYTHON314_CONFIG}"
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
 
-SOURCE="$ROOT/test/repro/pymodule_prior_struct_failure_cleanup.elisa"
+SOURCE="$ROOT/test/repro/python_modules/errors/pymodule_prior_struct_failure_cleanup.elisa"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
     -o "$WORK/prior_struct_failure_cleanup.c" "$SOURCE" >/dev/null
 python3 - "$WORK/prior_struct_failure_cleanup.c" <<'PY'

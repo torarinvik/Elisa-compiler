@@ -14,7 +14,7 @@ export ELISA_COMPILER_ROOT="$ROOT" ELISA_COMPILER_SCRIPT="$ROOT/scripts/elisac_s
 # carry -- every other check runs against the newest product.
 export ELISA_STAGE1_BIN="$COMPILER" ELISA_ALLOW_STALE_STAGE1=1
 export ELISA_RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
-for entry in lifecycle:repro/arena_lifetime_evidence; do
+for entry in lifecycle:repro/regions_and_arenas/arena_runtime/arena_lifetime_evidence; do
     name="${entry%%:*}"; fixture="${entry#*:}"
     "$PROFILER" profile "$ROOT/test/$fixture.elisa" -O2 --mode full --max-capture-bytes 268435456 \
         --repeat 5 --warmup 1 --format json --output "$OUT/$name.json"

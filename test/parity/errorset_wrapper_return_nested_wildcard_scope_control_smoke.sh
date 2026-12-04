@@ -10,7 +10,7 @@ bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN"
 bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-FIXTURE="$REPO_ROOT/test/repro/errorset_wrapper_return_nested_wildcard_scope_control.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_scopes/errorset_wrapper_return_nested_wildcard_scope_control.elisa"
 "$ELISACORE_BIN" -emit semantic "$FIXTURE" >/dev/null
 stage1_output="$("$RPT" < "$FIXTURE")"
 grep -q '^P 0$' <<< "$stage1_output" || {

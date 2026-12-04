@@ -6,7 +6,7 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 PARSER = (ROOT / "src/parser/declarations/externs_and_exports/parser_export_surface.elisa").read_text()
 WILDCARDS = (ROOT / "src/driver/pymodule/type_mapping/export_names.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/pymodule_target_owner_line_zero.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/python_modules/module_alias_lookup/pymodule_target_owner_line_zero.elisa").read_text()
 SMOKE = (ROOT / "test/parity/pymodule_qualified_targets_smoke.sh").read_text()
 
 

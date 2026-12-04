@@ -6,7 +6,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 python3 "$REPO_ROOT/test/proofs/semantic_ownership/protocol_declarations/check_protocol_precondition_generic_owner.py"
 
-FIXTURE="$REPO_ROOT/test/repro/protocol_precondition_generic_owner.elisa"
+FIXTURE="$REPO_ROOT/test/repro/typestate_and_protocols/typestate_identity/protocol_precondition_generic_owner.elisa"
 report="$("$RPT" < "$FIXTURE")"
 grep -qE '^P 0$' <<< "$report" || {
     echo "protocol precondition generic owner smoke: fixture did not parse cleanly" >&2

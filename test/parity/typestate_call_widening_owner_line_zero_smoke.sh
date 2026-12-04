@@ -9,7 +9,7 @@ source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 python3 "$REPO_ROOT/test/proofs/semantic_ownership/typestate_and_linear_resources/check_typestate_call_widening_owner_identity.py"
 
-out="$(cat "$REPO_ROOT/test/repro/typestate_call_widening_owner_line_zero.elisa" | "$RPT")"
+out="$(cat "$REPO_ROOT/test/repro/typestate_and_protocols/typestate_identity/typestate_call_widening_owner_line_zero.elisa" | "$RPT")"
 grep -q '^P 0$' <<< "$out" || {
     echo "typestate call-widening owner smoke FAIL: fixture did not parse cleanly: $out" >&2
     exit 1

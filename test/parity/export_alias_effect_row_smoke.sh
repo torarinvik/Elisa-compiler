@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-FIXTURE="$ROOT/test/repro/export_alias_with_effects.elisa"
+FIXTURE="$ROOT/test/repro/foreign_interfaces/exports_headers_and_linking/export_alias_with_effects.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-export-alias-effects.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

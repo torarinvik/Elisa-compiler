@@ -2,8 +2,8 @@
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[4]
-PROBE = (ROOT / "test/repro/cpu_optional_goal_allocation_probe.elisa").read_text()
+ROOT = Path(__file__).resolve().parents[2]
+PROBE = (ROOT / "test/repro/code_generation/gpu_and_host_targets/cpu_optional_goal_allocation_probe.elisa").read_text()
 
 constructor_start = PROBE.find("file: Ast::File = Ast::File{")
 if constructor_start < 0:

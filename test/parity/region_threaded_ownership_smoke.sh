@@ -13,7 +13,7 @@ if [[ ! -x "$ROOT/bin/elisac-stage1" || ! -x "$CLANG" || ! -f "$ROOT/build/runti
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit obj -o "$WORK/threaded.o" \
-    "$ROOT/test/repro/region_threaded_nested_temporary.elisa" >/dev/null
+    "$ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_threaded_nested_temporary.elisa" >/dev/null
 "$CLANG" -fno-builtin -o "$WORK/threaded" "$WORK/threaded.o" \
     "$ROOT/build/runtime/elisacore_runtime.o" "$ROOT/scripts/pymodule_runtime_fallback.c"
 

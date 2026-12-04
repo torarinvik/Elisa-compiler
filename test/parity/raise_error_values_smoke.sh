@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
-SOURCE="$ROOT/test/repro/raise_error_values.elisa"
+SOURCE="$ROOT/test/repro/error_handling/error_union_resolution/raise_error_values.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-raise-error-values.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 for level in -O0 -O2; do

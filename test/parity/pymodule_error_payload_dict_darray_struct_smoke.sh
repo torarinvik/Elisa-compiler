@@ -15,7 +15,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
     exit 0
 fi
 
-SOURCE="$ROOT/test/repro/pymodule_error_payload_dict_darray_struct.elisa"
+SOURCE="$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_dict_darray_struct.elisa"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/manifest.json" "$SOURCE" >/dev/null
 python3 - "$WORK/manifest.json" <<'PY'

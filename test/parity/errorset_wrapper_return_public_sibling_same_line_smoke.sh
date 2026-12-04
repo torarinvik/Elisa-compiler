@@ -12,7 +12,7 @@ bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN"
 bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-FIXTURE="$REPO_ROOT/test/repro/errorset_wrapper_return_public_sibling_same_line.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_public_sibling_same_line.elisa"
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1 || true)"
 stage1_output="$("$RPT" < "$FIXTURE")"
 

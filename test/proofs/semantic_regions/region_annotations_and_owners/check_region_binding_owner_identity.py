@@ -28,8 +28,8 @@ PARSER_FUNCTION = ROOT / "src/parser/declarations/functions_and_types/parser_typ
 PARSER_BLOCKS = ROOT / "src/parser/statements/parser_stmt_control_blocks_prefixed.elisa"
 PARSER_CURSOR = ROOT / "src/parser/core/parser_core_cursor.elisa"
 ATOM = ROOT / "test/atoms/compiler_passes/compiler_semantic.elisa"
-FIXTURE = ROOT / "test/repro/region_binding_owner_line0.elisa"
-LOCAL_SHADOW_FIXTURE = ROOT / "test/repro/region_local_shadow_owner_offset.elisa"
+FIXTURE = ROOT / "test/repro/regions_and_arenas/region_owner_identity/region_binding_owner_line0.elisa"
+LOCAL_SHADOW_FIXTURE = ROOT / "test/repro/regions_and_arenas/region_owner_identity/region_local_shadow_owner_offset.elisa"
 SMOKE = ROOT / "test/parity/region_scope_smoke.sh"
 
 
@@ -235,7 +235,7 @@ if not all(fragment in local_shadow_fixture for fragment in (
     "after: darray[i64] @outer = buf",
     "#line 0 second-local-owner.elisa",
     "def second_local_owner() -> void:",
-)) or 'clean "$(cat "$REPO_ROOT/test/repro/region_local_shadow_owner_offset.elisa")"' not in smoke:
+)) or 'clean "$(cat "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_local_shadow_owner_offset.elisa")"' not in smoke:
     raise SystemExit("region-scope smoke must compile the nested local-shadow and cross-function #line-zero fixture")
 if destroyed_sources[2].count('annotation.owner_offset == symbol.offset') != 2:
     raise SystemExit("destroyed-region return contracts must join __region_return rows by exact declaration offset in indexed and fallback paths")

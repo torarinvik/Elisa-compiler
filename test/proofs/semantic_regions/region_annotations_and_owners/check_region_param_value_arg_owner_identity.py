@@ -10,8 +10,8 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 CHECKER = ROOT / "src/semantic/regions/escape/check_region_param_value_arg.elisa"
 SMOKE = ROOT / "test/parity/diagnostics_smoke.sh"
-POS = ROOT / "test/repro/region_param_value_arg_owner_line_zero.pos.elisa"
-NEG = ROOT / "test/repro/region_param_value_arg_owner_line_zero.neg.elisa"
+POS = ROOT / "test/repro/regions_and_arenas/region_owner_identity/region_param_value_arg_owner_line_zero.pos.elisa"
+NEG = ROOT / "test/repro/regions_and_arenas/region_owner_identity/region_param_value_arg_owner_line_zero.neg.elisa"
 
 
 def function_source(source: str, name: str) -> str:

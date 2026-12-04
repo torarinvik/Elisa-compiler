@@ -5,7 +5,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 python3 "$REPO_ROOT/test/proofs/semantic_ownership/typestate_and_linear_resources/check_typestate_postcondition_owner_identity.py"
 
-out="$(cat "$REPO_ROOT/test/repro/typestate_postcondition_owner_line_zero.elisa" | "$RPT")"
+out="$(cat "$REPO_ROOT/test/repro/typestate_and_protocols/typestate_identity/typestate_postcondition_owner_line_zero.elisa" | "$RPT")"
 grep -q '^P 0$' <<< "$out" || {
     echo "typestate postcondition owner smoke FAIL: fixture did not parse cleanly: $out" >&2
     exit 1
@@ -16,7 +16,7 @@ if [[ "$count" -ne 1 ]]; then
     exit 1
 fi
 
-flow_out="$(cat "$REPO_ROOT/test/repro/derived_typestate_ensures_owner_line_zero.elisa" | "$RPT")"
+flow_out="$(cat "$REPO_ROOT/test/repro/typestate_and_protocols/derived_constructors/derived_typestate_ensures_owner_line_zero.elisa" | "$RPT")"
 grep -q '^P 0$' <<< "$flow_out" || {
     echo "typestate postcondition owner smoke FAIL: derived-flow fixture did not parse cleanly: $flow_out" >&2
     exit 1

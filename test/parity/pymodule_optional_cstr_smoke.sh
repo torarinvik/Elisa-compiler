@@ -18,7 +18,7 @@ SUFFIX="$("$PYTHON_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("EX
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/optional_text$SUFFIX" \
-    "$ROOT/test/repro/pymodule_optional_cstr.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_optional_cstr.elisa" >/dev/null
 
 cd "$WORK"
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
@@ -57,7 +57,7 @@ PY
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
     -o "$WORK/nontrailing.c" \
-    "$ROOT/test/repro/pymodule_optional_nontrailing.elisa" >"$WORK/nontrailing.log" 2>&1; then
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_optional_nontrailing.elisa" >"$WORK/nontrailing.log" 2>&1; then
     echo "non-trailing nullable parameter should be rejected by pymodule-c" >&2
     exit 1
 fi
@@ -65,7 +65,7 @@ grep -Fq "default/nullable parameters to be trailing" "$WORK/nontrailing.log"
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/nontrailing.json" \
-    "$ROOT/test/repro/pymodule_optional_nontrailing.elisa" >"$WORK/nontrailing_manifest.log" 2>&1; then
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_optional_nontrailing.elisa" >"$WORK/nontrailing_manifest.log" 2>&1; then
     echo "non-trailing nullable parameter should be rejected by the pymodule manifest" >&2
     exit 1
 fi

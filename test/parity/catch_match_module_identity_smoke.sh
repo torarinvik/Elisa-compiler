@@ -13,7 +13,7 @@ fail() {
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-FIXTURE="$REPO_ROOT/test/repro/catch_match_module_identity.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/catch_aliases_and_branches/catch_match_module_identity.elisa"
 
 s0 -emit progress "$FIXTURE" > "$WORK/stage0.progress" 2> "$WORK/stage0.stderr" || fail "Stage0 could not produce the progress report: $(cat "$WORK/stage0.stderr")"
 s1 -emit progress -o "$WORK/stage1.progress" "$FIXTURE" > "$WORK/stage1.stdout" 2> "$WORK/stage1.stderr" || fail "Stage1 could not produce the progress report: $(cat "$WORK/stage1.stderr")"

@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
-SOURCE="$ROOT/test/repro/defer_without_block.elisa"
+SOURCE="$ROOT/test/repro/control_flow_and_patterns/loops_blocks_and_conditionals/defer_without_block.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-defer-without-block.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 fail() { echo "defer_without_block_smoke FAIL: $1" >&2; exit 1; }

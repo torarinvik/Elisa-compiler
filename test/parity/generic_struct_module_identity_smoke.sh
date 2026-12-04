@@ -18,7 +18,7 @@ for level in 0 2; do
     for repro in generic_struct_module_identity generic_struct_module_identity_reversed generic_struct_argument_owner generic_struct_same_line_owner generic_struct_relative_owner generic_struct_recursive_reference generic_struct_recursive_mutual_reference generic_struct_qualified_inference; do
         # Same-line generic ownership depends on Stage1's owner-offset metadata.
         [[ "$repro" != generic_struct_same_line_owner || "$compiler" == "$STAGE1" ]] || continue
-        source="$ROOT/test/repro/$repro.elisa"
+        source="$ROOT/test/repro/structs_and_generics/generic_struct_identity/$repro.elisa"
         "$compiler" -emit obj "-O$level" -o "$WORK/$tag-$repro-O$level.o" "$source"
         "$CLANG" -o "$WORK/$tag-$repro-O$level" "$WORK/$tag-$repro-O$level.o"
         set +e
@@ -37,7 +37,7 @@ for level in 0 2; do
     for repro in "${negatives[@]}"; do
         output="$WORK/$tag-$repro-O$level.ll"
         log="$WORK/$tag-$repro-O$level.log"
-        if "$compiler" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/$repro.elisa" > "$log" 2>&1; then
+        if "$compiler" -emit llvm "-O$level" -o "$output" "$ROOT/test/repro/structs_and_generics/generic_struct_identity/$repro.elisa" > "$log" 2>&1; then
             echo "generic owner smoke: accepted infinite $repro at -O$level" >&2
             exit 1
         fi

@@ -71,7 +71,7 @@ def verify_binding(source, out, env, marker):
     artifact = out / marker
     artifact.mkdir()
     emit(source, env, "pymodule-so", artifact / "writable_record.so",
-         "test/repro/pymodule_writable_record.elisa")
+         "test/repro/python_modules/structs_and_buffers/pymodule_writable_record.elisa")
     probe = """from array import array
 from writable_record import update
 import sys

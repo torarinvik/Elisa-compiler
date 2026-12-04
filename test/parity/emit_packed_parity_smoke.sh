@@ -63,7 +63,8 @@ exact() {
 }
 
 # 1. The corpus: no packed enums anywhere, so `enums: none` must match exactly.
-for src in "$REPO_ROOT"/test/repro/*.elisa "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
+source "$REPO_ROOT/test/repro/regression_programs.sh"
+for src in "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
     exact "$(basename "$src" .elisa)" "$src"
 done
 

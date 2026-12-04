@@ -123,7 +123,8 @@ done
 # Every corpus fixture: none declares an annotated function, so all three listings must be
 # empty under BOTH compilers. This is a regression guard, not a coverage claim — a change
 # that started listing plain functions would show up here across hundreds of files.
-for src in "$REPO_ROOT"/test/repro/*.elisa "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
+source "$REPO_ROOT/test/repro/regression_programs.sh"
+for src in "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
     grep -q '^[[:space:]]*include "' "$src" && continue
     s0 -emit tests "$src" </dev/null >/dev/null 2>&1 || continue
     compare "corpus/$(basename "$src" .elisa)" "$src" tests

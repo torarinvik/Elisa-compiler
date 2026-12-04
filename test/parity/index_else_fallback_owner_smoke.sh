@@ -7,7 +7,7 @@ source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 python3 "$REPO_ROOT/test/proofs/semantic_type_checks/index_bounds/check_checked_get_owner_identity.py"
 
-out=$(cat "$REPO_ROOT/test/repro/checked_get_owner_line_zero.elisa" | "$RPT")
+out=$(cat "$REPO_ROOT/test/repro/collections/dynamic_arrays_and_dictionaries/checked_get_owner_line_zero.elisa" | "$RPT")
 grep -q '^P 0$' <<< "$out" || {
     echo "checked-get owner smoke FAIL: fixture did not parse cleanly: $out" >&2
     exit 1
@@ -18,7 +18,7 @@ if [[ "$count" -ne 1 ]]; then
     exit 1
 fi
 
-consumer_out=$(cat "$REPO_ROOT/test/repro/checked_get_owner_consumers_line_zero.elisa" | "$RPT")
+consumer_out=$(cat "$REPO_ROOT/test/repro/collections/dynamic_arrays_and_dictionaries/checked_get_owner_consumers_line_zero.elisa" | "$RPT")
 grep -q '^P 0$' <<< "$consumer_out" || {
     echo "checked-get owner smoke FAIL: consumer fixture did not parse cleanly: $consumer_out" >&2
     exit 1

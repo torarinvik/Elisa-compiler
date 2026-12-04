@@ -16,7 +16,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/struct_nested_lists.json" \
-    "$ROOT/test/repro/pymodule_struct_nested_lists.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/lists_and_sets/pymodule_struct_nested_lists.elisa" >/dev/null
 python3 - "$WORK/struct_nested_lists.json" <<'PY'
 import json
 import sys
@@ -51,7 +51,7 @@ assert manifest["structs"] == [{
 PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi -o "$WORK/struct_nested_lists.pyi" \
-    "$ROOT/test/repro/pymodule_struct_nested_lists.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/lists_and_sets/pymodule_struct_nested_lists.elisa" >/dev/null
 grep -Fq 'values: Sequence[Sequence[int]]' "$WORK/struct_nested_lists.pyi"
 grep -Fq 'cubes: Sequence[Sequence[Sequence[int]]]' "$WORK/struct_nested_lists.pyi"
 grep -Fq 'weights: Sequence[Sequence[float]]' "$WORK/struct_nested_lists.pyi"
@@ -67,7 +67,7 @@ grep -Fq 'def roundtrip(batch: NestedLists | NestedListsInput) -> NestedLists: .
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/struct_nested_lists.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_struct_nested_lists.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/lists_and_sets/pymodule_struct_nested_lists.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import struct_nested_lists

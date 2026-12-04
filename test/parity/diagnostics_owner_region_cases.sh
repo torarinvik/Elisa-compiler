@@ -56,7 +56,7 @@ if grep -Fq 'call to "empty_effect" requires' <<< "$empty_extern_row_out"; then
 else
     echo "PASS extern effect owner treats explicit empty rows as pure"
 fi
-cross_module_extern_effect_collision_out=$(cat "$REPO_ROOT/test/repro/extern_cross_module_effect_leaf_collision.elisa" | "$RPT")
+cross_module_extern_effect_collision_out=$(cat "$REPO_ROOT/test/repro/foreign_interfaces/extern_functions/extern_cross_module_effect_leaf_collision.elisa" | "$RPT")
 if grep -Fq 'call to "inspect" requires can[Unsafe]' <<< "$cross_module_extern_effect_collision_out"; then
     echo "FAIL extern effect owner: a same-leaf module sibling supplied the wrong capability ref" >&2
     echo "$cross_module_extern_effect_collision_out" | sed 's/^/    /' >&2
@@ -156,7 +156,7 @@ if [[ "$same_line_ensures_return_count" -ne 1 ]]; then
 else
     echo "PASS ensures return owner same-line overload identity"
 fi
-same_line_field_default_out=$(cat "$REPO_ROOT/test/repro/field_default_type_owner_line_zero.elisa" | "$RPT")
+same_line_field_default_out=$(cat "$REPO_ROOT/test/repro/structs_and_generics/struct_fields_and_tuples/field_default_type_owner_line_zero.elisa" | "$RPT")
 same_line_field_default_count=$(grep -Fc 'default value for struct field "bad" expects bool, got int' <<< "$same_line_field_default_out" || true)
 if [[ "$same_line_field_default_count" -ne 1 ]]; then
     echo "FAIL field default owner: a same-line field borrowed its sibling's type/kind marker" >&2
@@ -189,8 +189,8 @@ require_diagnostic_count iter_mutref_expression_contexts \
     'cannot pass "xs" by mutable reference while it is being iterated: the callee may push/clear/relocate its buffer' 8
 
 echo "-- region_returned_stored_borrow --"
-run_case region_returned_stored_borrow pos "$REPO_ROOT/test/repro/region_returned_stored_borrow.pos.elisa" "cannot be returned with a region-less type"
-run_case region_returned_stored_borrow neg "$REPO_ROOT/test/repro/region_returned_stored_borrow.neg.elisa" "cannot be returned with a region-less type"
+run_case region_returned_stored_borrow pos "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_returned_stored_borrow.pos.elisa" "cannot be returned with a region-less type"
+run_case region_returned_stored_borrow neg "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_returned_stored_borrow.neg.elisa" "cannot be returned with a region-less type"
 
 echo "-- while_tail_fallthrough --"
 run_case while_true_tail_no_exit neg "$FIXTURES/control_flow/loop_values_and_function_tails/while_true_tail_missing_return.neg.elisa" "may fall through without returning a value"

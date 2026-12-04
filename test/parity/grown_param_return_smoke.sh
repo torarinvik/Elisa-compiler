@@ -7,7 +7,7 @@
 # auto-stamped and accepted (bufslice). Growth inside `in X:` / `region:` does not count.
 # Ported into src/semantic/regions/escape/check_region_tied_return.elisa (mw1/mw2).
 #
-#   1. rejected/*.elisa: both reject, no object, identical path-stripped errors;
+#   1. rejected/*/*.elisa (one folder per shape): both reject, no object, identical path-stripped errors;
 #   2. accepted/*.elisa: both accept with a non-empty object.
 #
 # Not covered (stage1 deliberately stricter, pinned by sview_region_tie_smoke): returning a
@@ -20,7 +20,7 @@
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-DIR="$ROOT/test/repro/grown_param_return"
+DIR="$ROOT/test/repro/borrow_and_escape_suites/grown_param_return"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 
 source "$ROOT/test/parity/resolve_elisac.sh"
@@ -62,7 +62,7 @@ check_accepted() {
     [[ $r1 -eq 0 && -s "$work/s1.o" ]] || { fail "$name: stage1 rejected (rc=$r1)"; errors_of "$work/s1.log" | head -3; }
 }
 
-for fixture in "$DIR"/rejected/*.elisa; do
+for fixture in "$DIR"/rejected/*/*.elisa; do
     check_rejected "$fixture"
 done
 for fixture in "$DIR"/accepted/*.elisa; do

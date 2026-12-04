@@ -9,7 +9,7 @@ SYMBOLS = (ROOT / "src/semantic/symbol_table/symbols.elisa").read_text()
 BACKEND = (ROOT / "src/backend/declarations/codegen_declare_signature.elisa").read_text()
 CALLABLE_ROWS = ((ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_rows.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_arguments.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_overloads.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_noncall_expressions.elisa").read_text())
 AST_TESTS = (ROOT / "test/parity/parser_ast_decls.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/variadic_owner_line_zero.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/functions_and_calls/overloads_and_arguments/variadic_owner_line_zero.elisa").read_text()
 SMOKE = (ROOT / "test/parity/variadic_owner_line_zero_smoke.sh").read_text()
 
 

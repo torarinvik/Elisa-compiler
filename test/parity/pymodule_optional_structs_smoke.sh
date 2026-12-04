@@ -20,7 +20,7 @@ fi
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/optional_structs.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_optional_structs.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_optional_structs.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import optional_structs
@@ -112,7 +112,7 @@ if [[ -x "$PYTHON312_BIN" && -x "$PYTHON312_CONFIG" ]]; then
     PYTHON_BIN="$PYTHON312_BIN" PYTHON_CONFIG="$PYTHON312_CONFIG" ELISA_CLANG="$CLANG" \
         bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
         -o "$WORK/py312/optional_structs${PY312_SUFFIX}" \
-        "$ROOT/test/repro/pymodule_optional_structs.elisa" >/dev/null
+        "$ROOT/test/repro/python_modules/object_semantics/pymodule_optional_structs.elisa" >/dev/null
     PYTHONPATH="$WORK/py312" "$PYTHON312_BIN" -P - <<'PY'
 import typing
 

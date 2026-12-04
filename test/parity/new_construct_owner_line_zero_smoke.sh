@@ -9,7 +9,7 @@ source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 python3 "$REPO_ROOT/test/proofs/parser/marker_owner_identity/check_new_construct_owner_identity.py"
 
-out="$(cat "$REPO_ROOT/test/repro/new_construct_owner_line_zero.elisa" | "$RPT")"
+out="$(cat "$REPO_ROOT/test/repro/structs_and_generics/generic_functions_and_fields/new_construct_owner_line_zero.elisa" | "$RPT")"
 grep -q '^P 0$' <<< "$out" || {
     echo "new construct owner smoke FAIL: fixture did not parse cleanly: $out" >&2
     exit 1

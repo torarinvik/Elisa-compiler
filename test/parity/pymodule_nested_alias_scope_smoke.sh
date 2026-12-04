@@ -5,10 +5,10 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-SOURCE="$ROOT/test/repro/pymodule_nested_alias_scope.elisa"
-TARGET_SCOPE_SOURCE="$ROOT/test/repro/pymodule_nested_alias_target_scope.elisa"
-MISSING_TARGET_SOURCE="$ROOT/test/repro/pymodule_nested_alias_missing_target_scope.elisa"
-MISSING_VARIANT_SOURCE="$ROOT/test/repro/pymodule_nested_alias_missing_variant_scope.elisa"
+SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_nested_alias_scope.elisa"
+TARGET_SCOPE_SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_nested_alias_target_scope.elisa"
+MISSING_TARGET_SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_nested_alias_missing_target_scope.elisa"
+MISSING_VARIANT_SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_nested_alias_missing_variant_scope.elisa"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/nested_alias_scope.json" "$SOURCE" >/dev/null

@@ -247,7 +247,7 @@ else:
             "call_return_conflict",
             "argument_type_firm or argument_type_ambiguous")):
         raise SystemExit("Try argument types must use exact bindings or one visible unshadowed concrete call result, and fail closed on unresolved imports, generic or region schemes")
-    imported_argument_fixture = (ROOT / "test/repro/try_overload_imported_argument_type_id.elisa").read_text()
+    imported_argument_fixture = (ROOT / "test/repro/error_handling/try_overloads/try_overload_imported_argument_type_id.elisa").read_text()
     if not all(fragment in imported_argument_fixture for fragment in (
             "module Helpers:",
             "def make_flag() -> bool",

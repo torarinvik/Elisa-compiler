@@ -9,9 +9,9 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 PYTHON_BIN="${PYTHON_BIN:-$ELISA_PYTHON314_BIN}"
 PYTHON_CONFIG="${PYTHON_CONFIG:-$ELISA_PYTHON314_CONFIG}"
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
-SOURCE="$ROOT/test/repro/pymodule_selective_enum_defaults.elisa"
-FALLBACK_SOURCE="$ROOT/test/repro/pymodule_alias_module_fallback.elisa"
-SAME_LEAF_SOURCE="$ROOT/test/repro/pymodule_alias_module_same_leaf.elisa"
+SOURCE="$ROOT/test/repro/python_modules/enum_lookup/pymodule_selective_enum_defaults.elisa"
+FALLBACK_SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_alias_module_fallback.elisa"
+SAME_LEAF_SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_alias_module_same_leaf.elisa"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/selective_enum_defaults.json" "$SOURCE" >/dev/null

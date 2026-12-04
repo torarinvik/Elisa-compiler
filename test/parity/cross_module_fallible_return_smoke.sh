@@ -8,7 +8,7 @@ STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
-FIXTURE="$ROOT/test/repro/cross_module_fallible_scalar.elisa"
+FIXTURE="$ROOT/test/repro/error_handling/try_expressions/cross_module_fallible_scalar.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-cross-module-fallible.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
@@ -29,7 +29,7 @@ done
 # Keep these source regressions in the recurring differential gate, including the
 # module-qualified JSON wrapper path that must retain its region-indexed handle type.
 for fixture in try_generic_region_error_return try_json_handle_region_error_return; do
-    source="$ROOT/test/repro/$fixture.elisa"
+    source="$ROOT/test/repro/error_handling/try_expressions/$fixture.elisa"
     for stage in stage0 stage1; do
         compiler="$STAGE0"
         if [[ "$stage" == stage1 ]]; then compiler="$STAGE1"; fi

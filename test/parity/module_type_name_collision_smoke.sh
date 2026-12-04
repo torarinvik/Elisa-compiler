@@ -9,7 +9,7 @@ STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 CLANG="${ELISA_CLANG:-$(dirname -- "$LLVM_CONFIG")/clang}"
-FIXTURE="$ROOT/test/repro/module_type_name_collision.elisa"
+FIXTURE="$ROOT/test/repro/modules_and_visibility/module_namespacing/module_type_name_collision.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-module-type-collision.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

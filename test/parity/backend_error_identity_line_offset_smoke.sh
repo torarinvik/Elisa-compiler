@@ -10,7 +10,7 @@ LLVM_BIN="$(dirname -- "$LLVM_CONFIG")"
 OPT="${ELISA_OPT:-$LLVM_BIN/opt}"
 CLANG="${ELISA_CLANG:-$LLVM_BIN/clang}"
 RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
-FIXTURE="$ROOT/test/repro/backend_error_identity_line_offset.elisa"
+FIXTURE="$ROOT/test/repro/error_handling/error_unions_in_codegen/backend_error_identity_line_offset.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-error-identity-offset.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

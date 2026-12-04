@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/errorset_wrapper_return_private_import.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_private_import.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?
@@ -33,14 +33,14 @@ grep -Eq '^D [1-9][0-9]*$' <<< "$stage1_output" \
 ! grep -qE 'cannot propagate|return type expects error\[' <<< "$stage1_output" \
     || fail "EWR diagnosed an inaccessible wrapper candidate: $stage1_output"
 
-CONTROL="$REPO_ROOT/test/repro/private_import_program_local_shadow.elisa"
+CONTROL="$REPO_ROOT/test/repro/modules_and_visibility/private_visibility/private_import_program_local_shadow.elisa"
 control_core="$("$ELISACORE_BIN" -emit semantic "$CONTROL" 2>&1)" \
     || fail "Stage0 rejected a lexical function that shadows the import: $control_core"
 control_stage1="$("$RPT" < "$CONTROL")"
 grep -q '^D 0$' <<< "$control_stage1" \
     || fail "Stage1 let the private import hide a lexical function: $control_stage1"
 
-CONFLICT="$REPO_ROOT/test/repro/private_import_program_conflict_order.elisa"
+CONFLICT="$REPO_ROOT/test/repro/modules_and_visibility/private_visibility/private_import_program_conflict_order.elisa"
 set +e
 conflict_core="$("$ELISACORE_BIN" -emit semantic "$CONFLICT" 2>&1)"
 conflict_status=$?

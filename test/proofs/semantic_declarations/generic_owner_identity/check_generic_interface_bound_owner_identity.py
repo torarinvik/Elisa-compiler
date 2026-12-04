@@ -17,7 +17,7 @@ PARSER_FUNCTIONS = ROOT / "src/parser/declarations/functions_and_types/parser_ty
 PARSER_IMPL = ROOT / "src/parser/declarations/parser_decl_impl.elisa"
 PARSER_PROTOCOL = ROOT / "src/parser/declarations/parser_protocol_parameters.elisa"
 FIRM_ARGUMENT_CHECK = ROOT / "src/semantic/type_checks/calls/check_firm_arg_type_mismatch.elisa"
-FIXTURE = ROOT / "test/repro/generic_interface_bound_owner_line0.elisa"
+FIXTURE = ROOT / "test/repro/structs_and_generics/generic_struct_identity/generic_interface_bound_owner_line0.elisa"
 SMOKE = ROOT / "test/parity/generic_interface_bound_owner_line0_smoke.sh"
 
 

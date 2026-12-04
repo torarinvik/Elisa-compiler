@@ -13,7 +13,7 @@ if grep -q '^P 0$' <<< "$empty_report"; then
   exit 1
 fi
 
-report="$("$RPT" < "$ROOT/test/repro/catch_static_alias_branch.elisa")"
+report="$("$RPT" < "$ROOT/test/repro/error_handling/catch_aliases_and_branches/catch_static_alias_branch.elisa")"
 diagnostic_count="$(grep -c 'non-exhaustive catch over Fault; missing Fault.Missing' <<< "$report" || true)"
 if [[ "$diagnostic_count" != 8 ]]; then
   printf 'Catch static-alias smoke failed; expected selected-provider catches and the ancestor-relative ErrorSet path to report their missing variants, while unresolved aliases and qualified family misses stay unknown:\n%s\n' "$report" >&2
@@ -49,12 +49,12 @@ if [[ "$foreign_enum_count" != 1 ]]; then
   printf 'Catch synthetic ForeignEnum smoke failed when its first producer is inactive and a later producer is active:\n%s\n' "$report" >&2
   exit 1
 fi
-all_inactive_foreign_enum_report="$("$RPT" < "$ROOT/test/repro/catch_foreign_enum_all_inactive.elisa")"
+all_inactive_foreign_enum_report="$("$RPT" < "$ROOT/test/repro/error_handling/catch_aliases_and_branches/catch_foreign_enum_all_inactive.elisa")"
 if grep -q 'non-exhaustive catch over ForeignEnum' <<< "$all_inactive_foreign_enum_report"; then
   printf 'Catch synthetic ForeignEnum smoke retained a family whose producers are all inactive:\n%s\n' "$all_inactive_foreign_enum_report" >&2
   exit 1
 fi
-unknown_foreign_enum_report="$("$RPT" < "$ROOT/test/repro/catch_foreign_enum_unknown_origin.elisa")"
+unknown_foreign_enum_report="$("$RPT" < "$ROOT/test/repro/error_handling/catch_aliases_and_branches/catch_foreign_enum_unknown_origin.elisa")"
 if grep -q 'non-exhaustive catch over ForeignEnum' <<< "$unknown_foreign_enum_report"; then
   printf 'Catch synthetic ForeignEnum smoke guessed a family from an unresolved producer branch:\n%s\n' "$unknown_foreign_enum_report" >&2
   exit 1

@@ -11,7 +11,7 @@ for fixture in block_expression_scope block_expression_diverging; do
     }
 done
 for case_name in read write choice diverging; do
-    out="$("$RPT" < "$REPO_ROOT/test/repro/block_global_${case_name}_authority.elisa")"
+    out="$("$RPT" < "$REPO_ROOT/test/repro/modules_and_visibility/global_authority/block_global_${case_name}_authority.elisa")"
     required=Global.Read
     [[ "$case_name" != write ]] || required=Global.Write
     grep -q '^P 0$' <<< "$out" && grep -Fq "without $required" <<< "$out" || {

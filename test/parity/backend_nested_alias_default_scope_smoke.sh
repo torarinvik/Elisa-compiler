@@ -8,7 +8,7 @@ LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 LLVM_BIN="$(dirname -- "$LLVM_CONFIG")"
 OPT="${ELISA_OPT:-$LLVM_BIN/opt}"
 CLANG="${ELISA_CLANG:-$LLVM_BIN/clang}"
-FIXTURE="$ROOT/test/repro/backend_nested_alias_default_scope.elisa"
+FIXTURE="$ROOT/test/repro/error_handling/error_unions_in_codegen/backend_nested_alias_default_scope.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-nested-alias-default.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

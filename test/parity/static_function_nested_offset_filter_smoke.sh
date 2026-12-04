@@ -15,7 +15,7 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$S1"
 for row in "stage0:$S0" "stage1:$S1"; do
     stage="${row%%:*}"
     compiler="${row#*:}"
-    if ! "$compiler" -emit llvm -o "$WORK/$stage.ll" "$ROOT/test/repro/static_function_nested_offset_filter.elisa" >"$WORK/$stage.out" 2>"$WORK/$stage.err"; then
+    if ! "$compiler" -emit llvm -o "$WORK/$stage.ll" "$ROOT/test/repro/modules_and_visibility/static_scopes/static_function_nested_offset_filter.elisa" >"$WORK/$stage.out" 2>"$WORK/$stage.err"; then
         fail "$stage rejected nested/module/impl static functions: $(cat "$WORK/$stage.err")"
     fi
     helper_defs="$(grep -Ec '^[[:space:]]*define .*helper' "$WORK/$stage.ll" || true)"

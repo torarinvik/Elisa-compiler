@@ -15,7 +15,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/optional_sview.json" \
-    "$ROOT/test/repro/pymodule_optional_sview_probe.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_optional_sview_probe.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/optional_sview.json" <<'PY'
 import json
 import sys
@@ -31,7 +31,7 @@ SUFFIX="$("$PYTHON_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("EX
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/optional_sview_probe$SUFFIX" \
-    "$ROOT/test/repro/pymodule_optional_sview_probe.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_optional_sview_probe.elisa" >/dev/null
 
 cd "$WORK"
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

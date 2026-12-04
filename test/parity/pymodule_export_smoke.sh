@@ -7,7 +7,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 MANIFEST="$WORK/nested/manifest/fastmath.json"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$MANIFEST" \
-    "$ROOT/test/repro/pymodule_export.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_export.elisa" >/dev/null
 
 test -f "$MANIFEST"
 python3 - "$MANIFEST" <<'PY'

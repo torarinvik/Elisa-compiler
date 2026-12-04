@@ -14,7 +14,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 [[ -x "$WRAPPER" ]] || { echo "catch_result_type_smoke FAIL: missing wrapper $WRAPPER" >&2; exit 1; }
 [[ -f "$RUNTIME" ]] || { echo "catch_result_type_smoke FAIL: missing runtime object $RUNTIME" >&2; exit 1; }
 
-ELISA_STAGE1_BIN="$BIN" "$WRAPPER" -o "$WORK/catch.o" "$ROOT/test/repro/catch_result_type.elisa"
+ELISA_STAGE1_BIN="$BIN" "$WRAPPER" -o "$WORK/catch.o" "$ROOT/test/repro/error_handling/catch_subsets_and_payloads/catch_result_type.elisa"
 clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/catch" "$WORK/catch.o" "$RUNTIME"
 
 set +e

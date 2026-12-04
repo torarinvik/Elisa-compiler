@@ -32,7 +32,8 @@ header_is_empty_skeleton() {
     [ -z "$remainder" ]
 }
 
-for src in "$REPO_ROOT"/test/repro/*.elisa "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
+source "$REPO_ROOT/test/repro/regression_programs.sh"
+for src in "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
     name="$(basename "$src" .elisa)"
     if s0 -emit header -o "$WORK/$name.s0" "$src" </dev/null >/dev/null 2> "$WORK/$name.s0.err"; then
         :

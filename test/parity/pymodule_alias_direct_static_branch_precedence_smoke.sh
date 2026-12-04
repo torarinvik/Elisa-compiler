@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-SOURCE="$ROOT/test/repro/pymodule_alias_direct_static_branch_precedence.elisa"
+SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_alias_direct_static_branch_precedence.elisa"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/alias_precedence.json" "$SOURCE" >/dev/null

@@ -16,7 +16,7 @@ trap cleanup EXIT
 for optimization in 0 2; do
     elisa_run_timeout 30 env DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
         "$STAGE1" -emit exe "-O$optimization" -o "$WORK/native" \
-        "$ROOT/test/repro/for_brace_field_owner_offset.elisa" >"$WORK/native.log" 2>&1 || {
+        "$ROOT/test/repro/control_flow_and_patterns/loops_blocks_and_conditionals/for_brace_field_owner_offset.elisa" >"$WORK/native.log" 2>&1 || {
         cat "$WORK/native.log" >&2
         exit 1
     }

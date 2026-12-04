@@ -11,39 +11,39 @@ def check_callable_visibility_fixtures(
     inaccessible_binding_scope,
     ordinary_binding,
 ):
-    for fixture_name, smoke_name in (
-        ("errorset_wrapper_return_public_sibling_same_line.elisa", "errorset_wrapper_return_public_sibling_same_line_smoke.sh"),
-        ("errorset_wrapper_return_overloaded_expr.elisa", "errorset_wrapper_return_overloaded_expr_smoke.sh"),
-        ("errorset_wrapper_return_defaulted_overflow_rank.elisa", "errorset_wrapper_return_defaulted_overflow_rank_smoke.sh"),
-        ("errorset_wrapper_return_defaulted_underflow_rank.elisa", "errorset_wrapper_return_defaulted_underflow_rank_smoke.sh"),
-        ("errorset_wrapper_return_later_argument_mismatch_rank.elisa", "errorset_wrapper_return_later_argument_mismatch_rank_smoke.sh"),
-        ("errorset_wrapper_return_singleton_overflow_rank.elisa", "errorset_wrapper_return_singleton_overflow_rank_smoke.sh"),
-        ("errorset_wrapper_return_singleton_type_mismatch.elisa", "errorset_wrapper_return_singleton_type_mismatch_smoke.sh"),
-        ("errorset_wrapper_return_named_call_infallible_underflow.elisa", "errorset_wrapper_return_named_call_infallible_underflow_smoke.sh"),
-        ("errorset_wrapper_return_variadic_arguments.elisa", "errorset_wrapper_return_variadic_arguments_smoke.sh"),
-        ("errorset_wrapper_return_variadic_extern.elisa", "errorset_wrapper_return_variadic_extern_smoke.sh"),
-        ("errorset_wrapper_return_private_callable.elisa", "errorset_wrapper_return_private_callable_smoke.sh"),
-        ("errorset_wrapper_return_private_extern.elisa", "errorset_wrapper_return_private_extern_smoke.sh"),
-        ("errorset_wrapper_return_private_import.elisa", "errorset_wrapper_return_private_import_smoke.sh"),
-        ("errorset_wrapper_return_private_overload_rank.elisa", "errorset_wrapper_return_private_overload_rank_smoke.sh"),
-        ("errorset_wrapper_return_nonviable_local_scope_control.elisa", "errorset_wrapper_return_nonviable_local_scope_control_smoke.sh"),
-        ("errorset_wrapper_return_nested_wildcard_scope_control.elisa", "errorset_wrapper_return_nested_wildcard_scope_control_smoke.sh"),
-        ("errorset_wrapper_return_cross_module_singleton_specificity.elisa", "errorset_wrapper_return_cross_module_singleton_specificity_smoke.sh"),
-        ("errorset_wrapper_return_private_primary_named_args.elisa", "errorset_wrapper_return_private_primary_named_args_smoke.sh"),
-        ("errorset_wrapper_return_inherited_wildcard_precedence.elisa", "errorset_wrapper_return_inherited_wildcard_precedence_smoke.sh"),
-        ("errorset_wrapper_return_ambiguous_outer_nested_using.elisa", "errorset_wrapper_return_ambiguous_outer_nested_using_smoke.sh"),
-        ("errorset_wrapper_return_lexical_singleton_over_imported_singleton.elisa", "errorset_wrapper_return_lexical_singleton_over_imported_singleton_smoke.sh"),
+    for fixture_path, smoke_name in (
+        ("test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_public_sibling_same_line.elisa", "errorset_wrapper_return_public_sibling_same_line_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_overloaded_expr.elisa", "errorset_wrapper_return_overloaded_expr_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_defaulted_overflow_rank.elisa", "errorset_wrapper_return_defaulted_overflow_rank_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_defaulted_underflow_rank.elisa", "errorset_wrapper_return_defaulted_underflow_rank_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_later_argument_mismatch_rank.elisa", "errorset_wrapper_return_later_argument_mismatch_rank_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_singleton_overflow_rank.elisa", "errorset_wrapper_return_singleton_overflow_rank_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_singleton_type_mismatch.elisa", "errorset_wrapper_return_singleton_type_mismatch_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_named_call_infallible_underflow.elisa", "errorset_wrapper_return_named_call_infallible_underflow_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_variadic_arguments.elisa", "errorset_wrapper_return_variadic_arguments_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_variadic_extern.elisa", "errorset_wrapper_return_variadic_extern_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_private_callable.elisa", "errorset_wrapper_return_private_callable_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_private_extern.elisa", "errorset_wrapper_return_private_extern_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_private_import.elisa", "errorset_wrapper_return_private_import_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_private_overload_rank.elisa", "errorset_wrapper_return_private_overload_rank_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_nonviable_local_scope_control.elisa", "errorset_wrapper_return_nonviable_local_scope_control_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_scopes/errorset_wrapper_return_nested_wildcard_scope_control.elisa", "errorset_wrapper_return_nested_wildcard_scope_control_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_cross_module_singleton_specificity.elisa", "errorset_wrapper_return_cross_module_singleton_specificity_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_private_primary_named_args.elisa", "errorset_wrapper_return_private_primary_named_args_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_scopes/errorset_wrapper_return_inherited_wildcard_precedence.elisa", "errorset_wrapper_return_inherited_wildcard_precedence_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_scopes/errorset_wrapper_return_ambiguous_outer_nested_using.elisa", "errorset_wrapper_return_ambiguous_outer_nested_using_smoke.sh"),
+        ("test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_lexical_singleton_over_imported_singleton.elisa", "errorset_wrapper_return_lexical_singleton_over_imported_singleton_smoke.sh"),
     ):
-        fixture = ROOT / "test/repro" / fixture_name
+        fixture = ROOT / fixture_path
         smoke = ROOT / "test/parity" / smoke_name
-        if not fixture.is_file() or not smoke.is_file() or fixture_name not in smoke.read_text():
-            raise SystemExit(f"EWR regression coverage must retain its fixture and parity smoke: {fixture_name}")
+        if not fixture.is_file() or not smoke.is_file() or fixture.name not in smoke.read_text():
+            raise SystemExit(f"EWR regression coverage must retain its fixture and parity smoke: {fixture.name}")
 
-    same_line_visibility_fixture = (ROOT / "test/repro/errorset_wrapper_return_public_sibling_same_line.elisa").read_text()
+    same_line_visibility_fixture = (ROOT / "test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_public_sibling_same_line.elisa").read_text()
     if same_line_visibility_fixture.count("#line 9 ") != 2 or same_line_visibility_fixture.count("def dispatch(") != 2:
         raise SystemExit("EWR visibility regression must place both private and public overload declarations on one #line")
 
-    overloaded_expr_fixture = (ROOT / "test/repro/errorset_wrapper_return_overloaded_expr.elisa").read_text()
+    overloaded_expr_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_overloaded_expr.elisa").read_text()
     overloaded_expr_smoke = (ROOT / "test/parity/errorset_wrapper_return_overloaded_expr_smoke.sh").read_text()
     if not all(fragment in overloaded_expr_fixture for fragment in (
             "def choose_pair(value: i64, marker: i64) -> i64 error[PairProvider::Fault{Available}]",
@@ -64,7 +64,7 @@ def check_callable_visibility_fixtures(
     if generic_pair_position < 0 or concrete_pair_position < 0 or generic_pair_position >= concrete_pair_position:
         raise SystemExit("Qualified EWR coverage must put the generic overload first so the concrete result proves Core receiver ranking")
 
-    private_import_fixture = (ROOT / "test/repro/errorset_wrapper_return_private_import.elisa").read_text()
+    private_import_fixture = (ROOT / "test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_private_import.elisa").read_text()
     private_import_smoke = (ROOT / "test/parity/errorset_wrapper_return_private_import_smoke.sh").read_text()
     if not all(fragment in private_import_fixture for fragment in (
             "private:",
@@ -75,7 +75,7 @@ def check_callable_visibility_fixtures(
             "! grep -q 'cannot propagate'")):
         raise SystemExit("EWR private-import coverage must retain the inaccessible wrapper and suppress a spurious propagation mismatch")
 
-    singleton_fixture = (ROOT / "test/repro/errorset_wrapper_return_lexical_singleton_over_imported_singleton.elisa").read_text()
+    singleton_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_lexical_singleton_over_imported_singleton.elisa").read_text()
     singleton_smoke = (ROOT / "test/parity/errorset_wrapper_return_lexical_singleton_over_imported_singleton_smoke.sh").read_text()
     singleton_lines = [number for number, line in enumerate(singleton_fixture.splitlines(), 1)
                        if line.strip() == "return choose(value)"]
@@ -93,7 +93,7 @@ def check_callable_visibility_fixtures(
             "! grep -qE 'cannot propagate|return type expects error\\[' <<< \"$stage1_output\"")):
         raise SystemExit("EWR singleton scope control must preserve Core's lexical winner and keep Stage1 propagation clean")
 
-    private_rank_fixture = (ROOT / "test/repro/errorset_wrapper_return_private_overload_rank.elisa").read_text()
+    private_rank_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_private_overload_rank.elisa").read_text()
     private_rank_smoke = (ROOT / "test/parity/errorset_wrapper_return_private_overload_rank_smoke.sh").read_text()
     if not all(fragment in private_rank_fixture for fragment in (
             "private_incompatible_fallible_does_not_block_public_generic(value: bool)",
@@ -102,7 +102,7 @@ def check_callable_visibility_fixtures(
             "return choose_infallible(value)")) or "expected_rows=$'L24\\nL57\\nL60\\nL63'" not in private_rank_smoke:
         raise SystemExit("EWR private-rank coverage must retain viable blockers and incompatible-private public-generic fallbacks")
 
-    private_primary_fixture = (ROOT / "test/repro/errorset_wrapper_return_private_primary_named_args.elisa").read_text()
+    private_primary_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_private_primary_named_args.elisa").read_text()
     private_primary_smoke = (ROOT / "test/parity/errorset_wrapper_return_private_primary_named_args_smoke.sh").read_text()
     if not all(fragment in private_primary_fixture for fragment in (
             "def choose(value: i64)",
@@ -117,7 +117,7 @@ def check_callable_visibility_fixtures(
             "! grep -qE 'cannot propagate|return type expects error\\[' <<< \"$stage1_output\"")):
         raise SystemExit("EWR named-argument coverage must retain private fallible and infallible primary barriers")
 
-    private_extern_fixture = (ROOT / "test/repro/errorset_wrapper_return_private_extern.elisa").read_text()
+    private_extern_fixture = (ROOT / "test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_private_extern.elisa").read_text()
     private_extern_smoke = (ROOT / "test/parity/errorset_wrapper_return_private_extern_smoke.sh").read_text()
     if not all(fragment in private_extern_fixture for fragment in (
             "extern fetch() -> i64",
@@ -128,7 +128,7 @@ def check_callable_visibility_fixtures(
             "grep -q '^D 1$' <<< \"$stage1_output\"")):
         raise SystemExit("EWR private-extern coverage must exercise function-value name lookup without a call arity")
 
-    private_import_fixture = (ROOT / "test/repro/errorset_wrapper_return_private_import.elisa").read_text()
+    private_import_fixture = (ROOT / "test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_private_import.elisa").read_text()
     private_import_smoke = (ROOT / "test/parity/errorset_wrapper_return_private_import_smoke.sh").read_text()
     if not all(fragment in private_import_fixture for fragment in (
             "from Provider import origin",
@@ -139,7 +139,7 @@ def check_callable_visibility_fixtures(
             "errorset_wrapper_return_private_import.elisa")):
         raise SystemExit("EWR private-import coverage must retain inaccessible wrapper lookup without reporting an ErrorSet mismatch")
 
-    defaulted_overflow_fixture = (ROOT / "test/repro/errorset_wrapper_return_defaulted_overflow_rank.elisa").read_text()
+    defaulted_overflow_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_defaulted_overflow_rank.elisa").read_text()
     defaulted_overflow_smoke = (ROOT / "test/parity/errorset_wrapper_return_defaulted_overflow_rank_smoke.sh").read_text()
     if not all(fragment in defaulted_overflow_fixture for fragment in (
             "def select(value: i64, marker: i64 = 0)",
@@ -150,7 +150,7 @@ def check_callable_visibility_fixtures(
             "expected_rows=$'L25'")):
         raise SystemExit("EWR overflow coverage must prove a concrete defaulted Core winner keeps its ErrorSet over a generic fallback")
 
-    defaulted_underflow_fixture = (ROOT / "test/repro/errorset_wrapper_return_defaulted_underflow_rank.elisa").read_text()
+    defaulted_underflow_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_defaulted_underflow_rank.elisa").read_text()
     defaulted_underflow_smoke = (ROOT / "test/parity/errorset_wrapper_return_defaulted_underflow_rank_smoke.sh").read_text()
     if not all(fragment in defaulted_underflow_fixture for fragment in (
             "def fallible(value: i64, required: bool, optional: bool = false)",
@@ -167,7 +167,7 @@ def check_callable_visibility_fixtures(
             "grep -cE 'cannot propagate|return type expects error\\['")):
         raise SystemExit("EWR underflow coverage must bind fallible and infallible defaulted winner barriers plus the fixed-arity filter control")
 
-    later_mismatch_fixture = (ROOT / "test/repro/errorset_wrapper_return_later_argument_mismatch_rank.elisa").read_text()
+    later_mismatch_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_later_argument_mismatch_rank.elisa").read_text()
     later_mismatch_smoke = (ROOT / "test/parity/errorset_wrapper_return_later_argument_mismatch_rank_smoke.sh").read_text()
     if not all(fragment in later_mismatch_fixture for fragment in (
             "def choose(value: i64, later: bool)",
@@ -178,7 +178,7 @@ def check_callable_visibility_fixtures(
             "expected_rows=$'L22'")):
         raise SystemExit("EWR later-type coverage must preserve the Core first-argument winner's ErrorSet despite a later argument diagnostic")
 
-    singleton_overflow_fixture = (ROOT / "test/repro/errorset_wrapper_return_singleton_overflow_rank.elisa").read_text()
+    singleton_overflow_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_singleton_overflow_rank.elisa").read_text()
     singleton_overflow_smoke = (ROOT / "test/parity/errorset_wrapper_return_singleton_overflow_rank_smoke.sh").read_text()
     if not all(fragment in singleton_overflow_fixture for fragment in (
             "def select(value: i64) -> i64 error[Provider::Fault]",
@@ -188,7 +188,7 @@ def check_callable_visibility_fixtures(
             "expected_rows=$'L19'")):
         raise SystemExit("EWR singleton coverage must preserve the unique direct callable's ErrorSet after Core reports positional overflow")
 
-    singleton_type_fixture = (ROOT / "test/repro/errorset_wrapper_return_singleton_type_mismatch.elisa").read_text()
+    singleton_type_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_singleton_type_mismatch.elisa").read_text()
     singleton_type_smoke = (ROOT / "test/parity/errorset_wrapper_return_singleton_type_mismatch_smoke.sh").read_text()
     if not all(fragment in singleton_type_fixture for fragment in (
             "def select(value: i64) -> i64 error[Provider::Fault]",
@@ -199,7 +199,7 @@ def check_callable_visibility_fixtures(
             "expected_rows=$'L18'")):
         raise SystemExit("EWR singleton type coverage must retain the directly bound ErrorSet after Core diagnoses the argument type")
 
-    named_infallible_fixture = (ROOT / "test/repro/errorset_wrapper_return_named_call_infallible_underflow.elisa").read_text()
+    named_infallible_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_named_call_infallible_underflow.elisa").read_text()
     named_infallible_smoke = (ROOT / "test/parity/errorset_wrapper_return_named_call_infallible_underflow_smoke.sh").read_text()
     if not all(fragment in named_infallible_fixture for fragment in (
             "def choose(value: i64, fallback: i64 = 0)",
@@ -210,7 +210,7 @@ def check_callable_visibility_fixtures(
             "unresolved infallible sibling")):
         raise SystemExit("EWR named-call coverage must keep a resolvable defaulted fallible winner over an infallible sibling with a missing required argument")
 
-    variadic_arguments_fixture = (ROOT / "test/repro/errorset_wrapper_return_variadic_arguments.elisa").read_text()
+    variadic_arguments_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_variadic_arguments.elisa").read_text()
     variadic_arguments_smoke = (ROOT / "test/parity/errorset_wrapper_return_variadic_arguments_smoke.sh").read_text()
     if not all(fragment in variadic_arguments_fixture for fragment in (
             "error GenericFault:",
@@ -226,7 +226,7 @@ def check_callable_visibility_fixtures(
             "expected_rows=$'L24'")):
         raise SystemExit("EWR variadic coverage must rank the concrete positional candidate above a fixed generic sibling and suppress unsupported named/forwarded shapes")
 
-    variadic_extern_fixture = (ROOT / "test/repro/errorset_wrapper_return_variadic_extern.elisa").read_text()
+    variadic_extern_fixture = (ROOT / "test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_variadic_extern.elisa").read_text()
     variadic_extern_smoke = (ROOT / "test/parity/errorset_wrapper_return_variadic_extern_smoke.sh").read_text()
     extern_call_match = function_source(EWR, "ewr_declaration_call_match")
     extern_arguments_match = function_source(EWR, "ewr_extern_arguments_match")
@@ -261,9 +261,9 @@ def check_callable_visibility_fixtures(
     if "extern_params: darray[Ast::ExternParam]" not in callable_family_signature or "file.extern_params" not in entrypoint:
         raise SystemExit("EWR must thread the file's extern parameter table into receiver family matching")
 
-    static_alias_fixture = (ROOT / "test/repro/errorset_wrapper_return_static_alias_branch.elisa").read_text()
-    static_alias_unknown_fixture = (ROOT / "test/repro/errorset_wrapper_return_static_alias_unknown.elisa").read_text()
-    static_const_fixture = (ROOT / "test/repro/errorset_wrapper_return_static_const_branch.elisa").read_text()
+    static_alias_fixture = (ROOT / "test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_static_alias_branch.elisa").read_text()
+    static_alias_unknown_fixture = (ROOT / "test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_static_alias_unknown.elisa").read_text()
+    static_const_fixture = (ROOT / "test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_static_const_branch.elisa").read_text()
     static_const_smoke = (ROOT / "test/parity/errorset_wrapper_return_static_const_branch_smoke.sh").read_text()
     static_import_filter = function_source(EWR, "ewr_static_import_annotations")
     static_import_selection = function_source(EWR, "ewr_static_import_annotation_selection")
@@ -449,7 +449,7 @@ def check_callable_visibility_fixtures(
             "ewr_check_declarations(file, file.top_decls, file.top_decls, file.extern_params, lookup_annotations")) or "ewr_unknown_static_import_affects_call(annotations, all_declarations, name, qualifier, caller_module, table)" not in function_source(EWR, "ewr_callable_family"):
         raise SystemExit("EWR call-family lookup must consume branch-filtered imports and decline when an unresolved branch can supply the queried callable")
 
-    ambiguous_using_fixture = (ROOT / "test/repro/errorset_wrapper_return_ambiguous_outer_nested_using.elisa").read_text()
+    ambiguous_using_fixture = (ROOT / "test/repro/error_handling/wrapper_return_scopes/errorset_wrapper_return_ambiguous_outer_nested_using.elisa").read_text()
     ambiguous_using_smoke = (ROOT / "test/parity/errorset_wrapper_return_ambiguous_outer_nested_using_smoke.sh").read_text()
     if not all(fragment in ambiguous_using_fixture for fragment in (
             "using NestedApi",

@@ -7,11 +7,11 @@ import re
 
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "src/semantic/resolution/modules_and_visibility/check_import_conflict.elisa"
-FIXTURE = ROOT / "test/repro/import_conflict_mutually_exclusive_static_branches.elisa"
-SAME_LINE_FIXTURE = ROOT / "test/repro/import_conflict_same_logical_line.elisa"
-UNKNOWN_SIBLINGS_FIXTURE = ROOT / "test/repro/import_conflict_unknown_static_siblings.elisa"
-UNKNOWN_UNCONDITIONAL_FIXTURE = ROOT / "test/repro/import_conflict_unknown_static_unconditional.elisa"
-UNKNOWN_SEPARATE_CHAINS_FIXTURE = ROOT / "test/repro/import_conflict_unknown_static_separate_chains.elisa"
+FIXTURE = ROOT / "test/repro/modules_and_visibility/imports_and_aliases/import_conflict_mutually_exclusive_static_branches.elisa"
+SAME_LINE_FIXTURE = ROOT / "test/repro/modules_and_visibility/imports_and_aliases/import_conflict_same_logical_line.elisa"
+UNKNOWN_SIBLINGS_FIXTURE = ROOT / "test/repro/modules_and_visibility/imports_and_aliases/import_conflict_unknown_static_siblings.elisa"
+UNKNOWN_UNCONDITIONAL_FIXTURE = ROOT / "test/repro/modules_and_visibility/imports_and_aliases/import_conflict_unknown_static_unconditional.elisa"
+UNKNOWN_SEPARATE_CHAINS_FIXTURE = ROOT / "test/repro/modules_and_visibility/imports_and_aliases/import_conflict_unknown_static_separate_chains.elisa"
 SMOKE = ROOT / "test/parity/import_conflict_mutually_exclusive_static_branches_smoke.sh"
 
 

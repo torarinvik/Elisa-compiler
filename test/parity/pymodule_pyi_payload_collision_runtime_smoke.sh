@@ -15,7 +15,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
     exit 0
 fi
 
-SOURCE="$ROOT/test/repro/pymodule_pyi_payload_collision.elisa"
+SOURCE="$ROOT/test/repro/python_modules/errors/pymodule_pyi_payload_collision.elisa"
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/pyi_payload_collision.cpython-314-darwin.so" "$SOURCE" >/dev/null

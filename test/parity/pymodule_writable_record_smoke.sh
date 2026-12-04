@@ -6,5 +6,5 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export PYTHON_BIN="${PYTHON_BIN:-$ELISA_PYTHON314_BIN}"
 bash "$root/scripts/elisac_stage1.sh" -emit pymodule-so -o "$work/writable_record.so" \
-    "$root/test/repro/pymodule_writable_record.elisa"
+    "$root/test/repro/python_modules/structs_and_buffers/pymodule_writable_record.elisa"
 PYTHONPATH="$work" "$PYTHON_BIN" "$root/test/parity/pymodule_writable_record_smoke.py"

@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
-SOURCE="$ROOT/test/repro/catch_unqualified_family_in_module.elisa"
+SOURCE="$ROOT/test/repro/error_handling/catch_qualified_families/catch_unqualified_family_in_module.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-catch-unqualified-family.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 for level in -O0 -O2; do

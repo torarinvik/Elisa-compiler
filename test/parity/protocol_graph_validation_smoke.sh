@@ -14,7 +14,7 @@ for compiler in "$STAGE0" "$STAGE1"; do
     for index in "${!fixtures[@]}"; do
         set +e
         elisa_run_timeout 30 "$compiler" -emit llvm -o "$WORK/rejected.ll" \
-            "$ROOT/test/repro/protocol_graph_${fixtures[index]}.neg.elisa" >"$WORK/reject.log" 2>&1
+            "$ROOT/test/repro/typestate_and_protocols/protocol_graph_validation/protocol_graph_${fixtures[index]}.neg.elisa" >"$WORK/reject.log" 2>&1
         status=$?
         set -e
         [[ "$status" -eq 1 ]] || { cat "$WORK/reject.log" >&2; echo "expected semantic rejection, got $status" >&2; exit 1; }
@@ -28,7 +28,7 @@ messages=('duplicate protocol state Closed' 'must declare at least one state')
 for index in "${!fixtures[@]}"; do
     set +e
     elisa_run_timeout 30 "$STAGE1" -emit llvm -o "$WORK/rejected.ll" \
-        "$ROOT/test/repro/protocol_graph_${fixtures[index]}.neg.elisa" >"$WORK/reject.log" 2>&1
+        "$ROOT/test/repro/typestate_and_protocols/protocol_graph_validation/protocol_graph_${fixtures[index]}.neg.elisa" >"$WORK/reject.log" 2>&1
     status=$?
     set -e
     [[ "$status" -eq 1 ]] || { cat "$WORK/reject.log" >&2; exit 1; }

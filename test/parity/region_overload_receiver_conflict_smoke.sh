@@ -2,13 +2,13 @@
 set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-out="$("$RPT" < "$REPO_ROOT/test/repro/region_overload_receiver_conflict.elisa")"
+out="$("$RPT" < "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_overload_receiver_conflict.elisa")"
 grep -q '^P 0$' <<< "$out"
 if ! grep -Fq 'duplicate declaration "route"' <<< "$out"; then
     printf 'same-receiver region overloads must be diagnosed:\n%s\n' "$out" >&2
     exit 1
 fi
-source_text="$(cat "$REPO_ROOT/test/repro/region_overload_receiver_conflict.elisa")"
+source_text="$(cat "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_overload_receiver_conflict.elisa")"
 receiver_before='ticket: i64, pair: Pair[r, s]'
 receiver_after='ticket: bool, pair: Pair[r, s]'
 distinct_receiver="${source_text/"$receiver_before"/$receiver_after}"

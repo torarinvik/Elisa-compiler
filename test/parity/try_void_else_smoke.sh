@@ -13,8 +13,8 @@ STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
-SOURCE="$ROOT/test/repro/try_void_else_void.elisa"
-PATHS_SOURCE="$ROOT/test/repro/try_void_recovery_paths.elisa"
+SOURCE="$ROOT/test/repro/error_handling/try_expressions/try_void_else_void.elisa"
+PATHS_SOURCE="$ROOT/test/repro/error_handling/try_expressions/try_void_recovery_paths.elisa"
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-try-void.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP

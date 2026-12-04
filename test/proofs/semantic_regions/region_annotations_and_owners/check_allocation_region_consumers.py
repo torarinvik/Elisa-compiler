@@ -9,9 +9,9 @@ TRANSFER = (ROOT / "src/semantic/effects/execution_contexts/check_thread_transfe
 PACKED = (ROOT / "src/semantic/declarations/data_layouts/check_packed_move_store.elisa").read_text()
 DESTROYED = (ROOT / "src/semantic/regions/explicit_regions/check_destroyed_region/lambda_dependencies.elisa").read_text()
 SMOKE = (ROOT / "test/parity/allocation_region_offset_smoke.sh").read_text()
-FIXTURE = (ROOT / "test/repro/allocation_region_offset_line0.elisa").read_text()
-STRUCT_FIELD_FIXTURE = (ROOT / "test/repro/region_new_struct_field_auto_read.elisa").read_text()
-REFERENCE_FIELD_FIXTURE = (ROOT / "test/repro/allocation_region_struct_field_escape.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/regions_and_arenas/region_owner_identity/allocation_region_offset_line0.elisa").read_text()
+STRUCT_FIELD_FIXTURE = (ROOT / "test/repro/regions_and_arenas/region_pools_and_new/region_new_struct_field_auto_read.elisa").read_text()
+REFERENCE_FIELD_FIXTURE = (ROOT / "test/repro/regions_and_arenas/region_owner_identity/allocation_region_struct_field_escape.elisa").read_text()
 
 
 def function_source(source: str, name: str) -> str:

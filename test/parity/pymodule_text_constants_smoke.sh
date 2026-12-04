@@ -16,7 +16,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/text_constants.json" \
-    "$ROOT/test/repro/pymodule_text_constants.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_text_constants.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/text_constants.json" <<'PY'
 import json
 import sys
@@ -35,7 +35,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/text_constants.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_text_constants.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_text_constants.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import text_constants

@@ -6,7 +6,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 python3 "$REPO_ROOT/test/proofs/semantic_declarations/generic_owner_identity/check_field_access_generic_owner.py"
 
-FIXTURE="$REPO_ROOT/test/repro/field_access_generic_owner.elisa"
+FIXTURE="$REPO_ROOT/test/repro/structs_and_generics/generic_functions_and_fields/field_access_generic_owner.elisa"
 report="$("$RPT" < "$FIXTURE")"
 grep -qE '^P 0$' <<< "$report" || {
     echo "field access generic owner smoke: fixture did not parse cleanly" >&2

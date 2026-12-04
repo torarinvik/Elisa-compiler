@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/errorset_wrapper_return_ancestor_local_before_nested_using.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_scopes/errorset_wrapper_return_ancestor_local_before_nested_using.elisa"
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)" \
     || fail "Stage0 rejected the ancestor-local wrapper: $stage0_output"
 stage1_output="$("$RPT" < "$FIXTURE")"

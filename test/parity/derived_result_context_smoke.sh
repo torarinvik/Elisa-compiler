@@ -16,7 +16,7 @@ for positive in derived_record_update_codegen_probe derived_result_snapshot_code
 for optimization in 0 2; do
     elisa_run_timeout 30 env DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
         "$STAGE1" -emit exe "-O$optimization" -o "$WORK/native" \
-        "$ROOT/test/repro/$positive.elisa" >"$WORK/native.log" 2>&1 || {
+        "$ROOT/test/repro/typestate_and_protocols/derived_state_updates/$positive.elisa" >"$WORK/native.log" 2>&1 || {
         cat "$WORK/native.log" >&2
         exit 1
     }
@@ -26,7 +26,7 @@ done
 for fixture in derived_record_update_forged derived_update_local derived_update_alias_return derived_constructor_return_context derived_update_conditional_return derived_update_match_return derived_update_coupled_return; do
     set +e
     elisa_run_timeout 30 "$STAGE1" -emit llvm -o "$WORK/rejected.ll" \
-        "$ROOT/test/repro/$fixture.neg.elisa" >"$WORK/rejected.log" 2>&1
+        "$ROOT/test/repro/typestate_and_protocols/derived_state_updates/$fixture.neg.elisa" >"$WORK/rejected.log" 2>&1
     status=$?
     set -e
     [[ "$status" -eq 1 && ! -e "$WORK/rejected.ll" ]] || { cat "$WORK/rejected.log" >&2; exit 1; }
@@ -34,7 +34,7 @@ for fixture in derived_record_update_forged derived_update_local derived_update_
 done
 set +e
 elisa_run_timeout 30 "$STAGE1" -emit llvm -o "$WORK/rejected.ll" \
-    "$ROOT/test/repro/derived_record_update_single_unknown.neg.elisa" >"$WORK/rejected.log" 2>&1
+    "$ROOT/test/repro/typestate_and_protocols/derived_state_updates/derived_record_update_single_unknown.neg.elisa" >"$WORK/rejected.log" 2>&1
 status=$?
 set -e
 [[ "$status" -eq 1 && ! -e "$WORK/rejected.ll" ]] || { cat "$WORK/rejected.log" >&2; exit 1; }

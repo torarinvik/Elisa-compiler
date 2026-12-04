@@ -37,7 +37,7 @@ run_isolated() {
     return "$run_status"
 }
 
-SOURCE="$ROOT/test/repro/lambda_in_local.elisa"
+SOURCE="$ROOT/test/repro/functions_and_calls/lambdas_and_function_values/lambda_in_local.elisa"
 ONE_SHOT="$WORK/one-shot.ll"
 SESSION="$WORK/session.ll"
 REQUESTS="$WORK/requests"

@@ -17,7 +17,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/qualified_targets.json" \
-    "$ROOT/test/repro/pymodule_qualified_targets.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_qualified_targets.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/qualified_targets.json" <<'PY'
 import json
 import sys
@@ -38,7 +38,7 @@ assert manifest["constants"] == [
 PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/target_owner_line_zero.json" \
-    "$ROOT/test/repro/pymodule_target_owner_line_zero.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_target_owner_line_zero.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/target_owner_line_zero.json" <<'PY'
 import json
 import sys
@@ -54,7 +54,7 @@ PY
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/missing.json" \
-    "$ROOT/test/repro/pymodule_qualified_target_missing.elisa" >"$WORK/missing.out" 2>"$WORK/missing.err"; then
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_qualified_target_missing.elisa" >"$WORK/missing.out" 2>"$WORK/missing.err"; then
     echo "undefined qualified pymodule target should be rejected" >&2
     exit 1
 fi
@@ -63,7 +63,7 @@ grep -Fq 'export target "Missing::add" is undefined' "$WORK/missing.err"
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/qualified_targets.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_qualified_targets.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_qualified_targets.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import qualified_targets
@@ -76,7 +76,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/target_owner_line_zero.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_target_owner_line_zero.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_target_owner_line_zero.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import target_owner_line_zero

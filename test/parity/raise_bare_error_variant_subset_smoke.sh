@@ -3,7 +3,7 @@
 set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-fixture="$REPO_ROOT/test/repro/backend_bare_error_variant_subset.elisa"
+fixture="$REPO_ROOT/test/repro/error_handling/error_unions_in_codegen/backend_bare_error_variant_subset.elisa"
 allowed="$("$RPT" < "$fixture")"
 if grep -q 'raise cannot propagate' <<< "$allowed"; then
     printf 'matching bare variant was rejected:\n%s\n' "$allowed" >&2

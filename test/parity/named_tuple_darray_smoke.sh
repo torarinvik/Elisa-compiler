@@ -14,7 +14,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 for optimization in 0 2; do
     output="$WORK/named-tuple-darray-O$optimization"
     log="$output.log"
-    "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/named_tuple_darray_literal.elisa" >"$log" 2>&1 || {
+    "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/repro/structs_and_generics/struct_fields_and_tuples/named_tuple_darray_literal.elisa" >"$log" 2>&1 || {
         echo "named-tuple darray smoke: failed to compile nested named-tuple literal at O$optimization" >&2
         cat "$log" >&2
         exit 1

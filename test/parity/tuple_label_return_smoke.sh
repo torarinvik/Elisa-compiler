@@ -4,7 +4,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WRAPPER="$REPO_ROOT/scripts/elisac_stage1.sh"
-SOURCE="$REPO_ROOT/test/repro/tuple_label_return_probe.elisa"
+SOURCE="$REPO_ROOT/test/repro/structs_and_generics/struct_fields_and_tuples/tuple_label_return_probe.elisa"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

@@ -28,7 +28,7 @@ chmod +x "$WRAPPER"
 # are accepted without reaching for a real interpreter. The log may therefore be EMPTY.
 INCLUDING_SOURCE="$WORK/fastmath.elisa"
 {
-    printf 'include "%s"\n' "$ROOT/test/repro/pymodule_export.elisa"
+    printf 'include "%s"\n' "$ROOT/test/repro/python_modules/exports_and_names/pymodule_export.elisa"
 } > "$INCLUDING_SOURCE"
 
 PYTHON_BIN="$WRAPPER" bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \

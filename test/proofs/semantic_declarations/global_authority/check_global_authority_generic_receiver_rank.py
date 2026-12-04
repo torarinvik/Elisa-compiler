@@ -12,7 +12,7 @@ AUTHORITY_ROWS = ROOT / "src/semantic/effects/global_authority/check_global_auth
 AUTHORITY_INCREMENTAL = ROOT / "src/semantic/effects/global_authority/check_global_authority/incremental.elisa"
 GLOBAL_PERMISSIONS = ROOT / "src/semantic/effects/global_authority/check_global_permissions/axis_projection.elisa"
 SMOKE = ROOT / "test/parity/global_overload_authority_smoke.py"
-FIXTURE = ROOT / "test/repro/global_authority_generic_receiver_rank_line_zero.elisa"
+FIXTURE = ROOT / "test/repro/modules_and_visibility/global_authority/global_authority_generic_receiver_rank_line_zero.elisa"
 
 
 def function_source(source: str, name: str) -> str:

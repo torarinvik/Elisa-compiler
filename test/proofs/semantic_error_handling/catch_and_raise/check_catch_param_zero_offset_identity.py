@@ -14,8 +14,8 @@ ROOT = Path(__file__).resolve().parents[4]
 CPB_SOURCE = (ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_param_binder.elisa").read_text()
 INFERENCE_SOURCE = (ROOT / "src/semantic/error_handling/error_sets_and_catch/check_errorset_param_inference.elisa").read_text()
 PARSER_SOURCE = (ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa").read_text()
-FIXTURE = (ROOT / "test/repro/catch_param_zero_offset_identity.elisa").read_text()
-INFERENCE_FIXTURE = (ROOT / "test/repro/errorset_param_zero_offset_identity.elisa").read_text()
+FIXTURE = (ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_param_zero_offset_identity.elisa").read_text()
+INFERENCE_FIXTURE = (ROOT / "test/repro/error_handling/error_set_parameters/errorset_param_zero_offset_identity.elisa").read_text()
 SMOKE = (ROOT / "test/parity/catch_param_zero_offset_identity_smoke.sh").read_text()
 
 

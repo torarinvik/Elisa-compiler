@@ -14,7 +14,7 @@ STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
 RUNTIME="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 PROFILE="$ROOT/test/parity/profile_hooks.c"
-FIXTURE="$ROOT/test/repro/pattern_binding_scope.elisa"
+FIXTURE="$ROOT/test/repro/control_flow_and_patterns/matching_and_state_machines/pattern_binding_scope.elisa"
 
 [[ -x "$STAGE1" ]] || { echo "pattern-binding scope smoke FAIL: no stage1 at $STAGE1" >&2; exit 1; }
 [[ -f "$RUNTIME" ]] || { echo "pattern-binding scope smoke FAIL: no runtime object at $RUNTIME" >&2; exit 1; }

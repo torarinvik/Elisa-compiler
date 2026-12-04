@@ -18,13 +18,13 @@ fi
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/wildcard.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_wildcard.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_wildcard.elisa" >/dev/null
 
 PYTHON_BIN="$PYTHON_BIN" bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
-    -o "$WORK/wildcard.json" "$ROOT/test/repro/pymodule_wildcard.elisa" >/dev/null
+    -o "$WORK/wildcard.json" "$ROOT/test/repro/python_modules/exports_and_names/pymodule_wildcard.elisa" >/dev/null
 
 PYTHON_BIN="$PYTHON_BIN" bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi \
-    -o "$WORK/wildcard.pyi" "$ROOT/test/repro/pymodule_wildcard.elisa" >/dev/null
+    -o "$WORK/wildcard.pyi" "$ROOT/test/repro/python_modules/exports_and_names/pymodule_wildcard.elisa" >/dev/null
 
 grep -Fq '"name": "add"' "$WORK/wildcard.json"
 grep -Fq '"name": "greet"' "$WORK/wildcard.json"
@@ -43,7 +43,7 @@ assert wildcard.__all__ == ["add", "greet", "API_LEVEL", "ElisaError"]
 PY
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
-    -o "$WORK/duplicate.c" "$ROOT/test/repro/pymodule_wildcard_duplicate.elisa" >"$WORK/duplicate.log" 2>&1; then
+    -o "$WORK/duplicate.c" "$ROOT/test/repro/python_modules/exports_and_names/pymodule_wildcard_duplicate.elisa" >"$WORK/duplicate.log" 2>&1; then
     echo "wildcard plus explicit duplicate should be rejected" >&2
     exit 1
 fi

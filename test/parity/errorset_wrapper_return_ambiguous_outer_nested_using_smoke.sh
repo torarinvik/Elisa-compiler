@@ -15,7 +15,7 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/errorset_wrapper_return_ambiguous_outer_nested_using.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_scopes/errorset_wrapper_return_ambiguous_outer_nested_using.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?
@@ -34,7 +34,7 @@ if grep -qE 'cannot propagate|return type expects error\[' <<< "$stage1_output";
     fail "Stage1 let one wildcard target supply an arbitrary ErrorSet to EWR: $stage1_output"
 fi
 
-CONTROL="$REPO_ROOT/test/repro/callable_wildcard_inactive_import.elisa"
+CONTROL="$REPO_ROOT/test/repro/modules_and_visibility/imports_and_aliases/callable_wildcard_inactive_import.elisa"
 control_core="$("$ELISACORE_BIN" -emit semantic "$CONTROL" 2>&1)" \
     || fail "Stage0 rejected a call with one active wildcard: $control_core"
 control_stage1="$("$RPT" < "$CONTROL")"

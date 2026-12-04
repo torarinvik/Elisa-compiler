@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
-SOURCE="$ROOT/test/repro/static_if_branch_types.elisa"
+SOURCE="$ROOT/test/repro/modules_and_visibility/static_if_and_blocks/static_if_branch_types.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-static-if-branch-types.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

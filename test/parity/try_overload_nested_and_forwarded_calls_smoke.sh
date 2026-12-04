@@ -15,7 +15,7 @@ fail() {
   exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/try_overload_nested_and_forwarded_calls.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_overloads/try_overload_nested_and_forwarded_calls.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?

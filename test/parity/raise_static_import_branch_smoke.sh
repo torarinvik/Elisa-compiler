@@ -5,7 +5,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 export REPO_ROOT
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-report="$("$RPT" < "$REPO_ROOT/test/repro/raise_static_import_branch.elisa")"
+report="$("$RPT" < "$REPO_ROOT/test/repro/error_handling/error_union_resolution/raise_static_import_branch.elisa")"
 if grep -q 'raise cannot propagate tag' <<< "$report"; then
   printf 'raise static-import smoke failed; inactive provider was selected:\n%s\n' "$report" >&2
   exit 1

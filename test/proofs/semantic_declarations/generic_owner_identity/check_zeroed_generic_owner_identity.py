@@ -31,8 +31,8 @@ FUNCTION_CAPTURE = ROOT / "src/parser/declarations/functions_and_types/parser_ty
 TEMPLATE_REGISTRY = ROOT / "src/backend/codegen_template_registry.elisa"
 IMPL_CAPTURE = ROOT / "src/parser/declarations/parser_decl_impl.elisa"
 AST_SIDE_TABLES = ROOT / "src/parser/ast/ast_side_tables.elisa"
-FIXTURE = ROOT / "test/repro/zeroed_generic_owner_collision_line_zero.elisa"
-FUNCTION_FIXTURE = ROOT / "test/repro/zeroed_generic_function_line_zero.elisa"
+FIXTURE = ROOT / "test/repro/zeroed_initialization/nominal_and_generic_identity/zeroed_generic_owner_collision_line_zero.elisa"
+FUNCTION_FIXTURE = ROOT / "test/repro/zeroed_initialization/nominal_and_generic_identity/zeroed_generic_function_line_zero.elisa"
 SMOKE = ROOT / "test/parity/zeroed_reference_safety_smoke.sh"
 TYPEARG_SMOKE = ROOT / "test/parity/cast_typearg_smoke.sh"
 

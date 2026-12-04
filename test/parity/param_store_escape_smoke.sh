@@ -12,7 +12,7 @@
 # stage1 accepted all of these (fp1n/psn/psn2/sfn/su5/su5n); it now mirrors the rule in
 # src/semantic/regions/views/check_handler_capture_escape.elisa.
 #
-#   1. every test/repro/param_store_escape/rejected/*.elisa is rejected by BOTH compilers with
+#   1. every test/repro/borrow_and_escape_suites/param_store_escape/rejected/*.elisa is rejected by BOTH compilers with
 #      no object written, and stage1's error lines (path stripped) equal stage0's exactly;
 #   2. every accepted/*.elisa is accepted by both and both write a non-empty object.
 #
@@ -22,7 +22,7 @@
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-DIR="$ROOT/test/repro/param_store_escape"
+DIR="$ROOT/test/repro/borrow_and_escape_suites/param_store_escape"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 
 source "$ROOT/test/parity/resolve_elisac.sh"

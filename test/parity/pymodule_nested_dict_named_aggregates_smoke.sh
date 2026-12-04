@@ -15,7 +15,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
     exit 0
 fi
 
-SOURCE="$ROOT/test/repro/pymodule_nested_dict_named_aggregates.elisa"
+SOURCE="$ROOT/test/repro/python_modules/dictionaries/pymodule_nested_dict_named_aggregates.elisa"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/manifest.json" "$SOURCE" >/dev/null
 python3 - "$WORK/manifest.json" <<'PY'

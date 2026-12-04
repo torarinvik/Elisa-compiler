@@ -11,7 +11,7 @@ bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN"
 bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-FIXTURE="$REPO_ROOT/test/repro/errorset_wrapper_return_private_primary_named_args.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_overload_ranking/errorset_wrapper_return_private_primary_named_args.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?

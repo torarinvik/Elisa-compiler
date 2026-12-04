@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-FIXTURE="$REPO_ROOT/test/repro/type_path_alias_static_branch.elisa"
+FIXTURE="$REPO_ROOT/test/repro/modules_and_visibility/imports_and_aliases/type_path_alias_static_branch.elisa"
 fail() { echo "type-path alias static-branch smoke FAIL: $*" >&2; exit 1; }
 
 check_report() {
@@ -31,14 +31,14 @@ check_report() {
 check_report native "$("$RPT" < "$FIXTURE")" 0
 check_report wasm-target "$(ELISA_STAGE1_TRIPLE=wasm32-unknown-unknown "$RPT" < "$FIXTURE")" 1
 
-shadow_report="$("$RPT" < "$REPO_ROOT/test/repro/type_path_alias_lexical_shadow.elisa")"
+shadow_report="$("$RPT" < "$REPO_ROOT/test/repro/modules_and_visibility/imports_and_aliases/type_path_alias_lexical_shadow.elisa")"
 for line in 11 14; do
     grep -Fq "L$line \"Choice::Nested\" is a namespace; write Choice::Nested::Item" <<< "$shadow_report" || fail "nested alias does not shadow the root alias at line $line: $shadow_report"
 done
 grep -Fq 'L16 "Choice" is a namespace; write Choice::Item' <<< "$shadow_report" || fail "root alias is not visible outside the nested scope: $shadow_report"
 [[ "$(grep -Fc 'is a namespace; write ' <<< "$shadow_report" || true)" -eq 3 ]] || fail "unexpected shadowing diagnostics: $shadow_report"
 
-chain_report="$("$RPT" < "$REPO_ROOT/test/repro/type_path_alias_chain_shadow.elisa")"
+chain_report="$("$RPT" < "$REPO_ROOT/test/repro/modules_and_visibility/imports_and_aliases/type_path_alias_chain_shadow.elisa")"
 grep -Fq 'L16 "Selected::Inner" is a namespace; write Selected::Inner::Item' <<< "$chain_report" || fail "chained alias did not resolve through the nearest scope: $chain_report"
 
 echo "type-path alias static-branch visibility OK"

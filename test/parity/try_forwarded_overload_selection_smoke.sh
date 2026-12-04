@@ -5,7 +5,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-FIXTURE="$REPO_ROOT/test/repro/try_overload_nested_and_forwarded_calls.elisa"
+FIXTURE="$REPO_ROOT/test/repro/error_handling/try_overloads/try_overload_nested_and_forwarded_calls.elisa"
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1 || true)"
 stage1_output="$("$RPT" < "$FIXTURE")"
 for line in 30 36; do

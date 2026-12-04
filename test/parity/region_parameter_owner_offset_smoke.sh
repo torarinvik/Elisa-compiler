@@ -17,7 +17,7 @@ for optimization in 0 2; do
     for fixture in region_parameter_owner_offset region_local_pin_owner_offset region_fact_owner_offset region_fact_cross_module_owner region_generic_owner_offset; do
         elisa_run_timeout 30 env DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
             "$STAGE1" -emit exe "-O$optimization" -o "$WORK/native" \
-            "$ROOT/test/repro/$fixture.elisa" >"$WORK/native.log" 2>&1 || {
+            "$ROOT/test/repro/regions_and_arenas/region_owner_identity/$fixture.elisa" >"$WORK/native.log" 2>&1 || {
             cat "$WORK/native.log" >&2
             exit 1
         }

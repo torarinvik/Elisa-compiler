@@ -7,7 +7,7 @@ STAGE1="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
 bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN"
 bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-fixture="$REPO_ROOT/test/repro/forwarding_local_module_shadow.elisa"
+fixture="$REPO_ROOT/test/repro/modules_and_visibility/imports_and_aliases/forwarding_local_module_shadow.elisa"
 set +e
 core_output="$("$ELISACORE_BIN" -emit semantic "$fixture" 2>&1)"
 core_status=$?

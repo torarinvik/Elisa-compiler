@@ -16,7 +16,7 @@ if [[ ! -x "$STAGE0" || ! -x "$STAGE1" || ! -x "$CLANG" || ! -f "$RUNTIME_OBJ" ]
     exit 1
 fi
 
-SOURCE="$ROOT/test/repro/extern_fn_struct_ref.elisa"
+SOURCE="$ROOT/test/repro/foreign_interfaces/extern_functions/extern_fn_struct_ref.elisa"
 "$STAGE0" -emit obj -o "$WORK/stage0.o" "$SOURCE"
 "$STAGE1" -emit obj -o "$WORK/stage1.o" "$SOURCE"
 
@@ -43,7 +43,7 @@ set -e
 # Stage1's translator-facing ABI also accepts the nullable form emitted for a
 # C function pointer. Exercise the callback from C so a pointer-to-slot mistake
 # cannot pass merely because the first argument is non-null.
-OPTIONAL_SOURCE="$ROOT/test/repro/extern_nullable_fn_param.elisa"
+OPTIONAL_SOURCE="$ROOT/test/repro/foreign_interfaces/extern_functions/extern_nullable_fn_param.elisa"
 "$STAGE1" -emit obj -o "$WORK/optional-callback.o" "$OPTIONAL_SOURCE"
 printf '%s\n' \
     'void invoke_optional_callback(void *item, void (*handler)(void *)) { handler(item); }' \

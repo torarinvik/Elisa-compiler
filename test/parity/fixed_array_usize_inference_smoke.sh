@@ -4,8 +4,8 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WRAPPER="$ROOT/scripts/elisac_stage1.sh"
-POSITIVE="$ROOT/test/repro/fixed_array_usize_inference.elisa"
-CONFLICT="$ROOT/test/repro/fixed_array_usize_extent_conflict.elisa"
+POSITIVE="$ROOT/test/repro/collections/fixed_arrays_json_and_queries/fixed_array_usize_inference.elisa"
+CONFLICT="$ROOT/test/repro/collections/fixed_arrays_json_and_queries/fixed_array_usize_extent_conflict.elisa"
 MODEL="$ROOT/test/proofs/semantic_type_checks/index_bounds/fixed_array_extent_model.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-fixed-array-usize.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP

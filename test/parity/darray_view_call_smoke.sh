@@ -11,7 +11,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" ]]; then
     exit 0
 fi
 SUFFIX="$("$PYTHON_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')"
-cp "$ROOT/test/repro/darray_view_call.elisa" "$WORK/darray_view_call.elisa"
+cp "$ROOT/test/repro/collections/dynamic_arrays_and_dictionaries/darray_view_call.elisa" "$WORK/darray_view_call.elisa"
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/darray_view_call$SUFFIX" "$WORK/darray_view_call.elisa"

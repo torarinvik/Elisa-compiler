@@ -13,11 +13,11 @@ trap 'rm -rf "$WORK"' EXIT
 # Struct set fields copy the incoming iterable before hashing. Keep the transformed failure path
 # responsible for releasing that owned copy as well as the shared arena.
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
-    -o "$WORK/struct_sets.c" "$ROOT/test/repro/pymodule_struct_sets.elisa" >/dev/null
+    -o "$WORK/struct_sets.c" "$ROOT/test/repro/python_modules/lists_and_sets/pymodule_struct_sets.elisa" >/dev/null
 grep -Fq 'Py_XDECREF(arg0_owned); Py_DECREF(field_obj); return -1;' "$WORK/struct_sets.c"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/struct_sets.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_struct_sets.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/lists_and_sets/pymodule_struct_sets.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import struct_sets
 

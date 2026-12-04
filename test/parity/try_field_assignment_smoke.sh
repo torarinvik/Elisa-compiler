@@ -10,8 +10,8 @@ STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 CLANG="${ELISA_CLANG:-$(dirname -- "$LLVM_CONFIG")/clang}"
-SCALAR_FIXTURE="$ROOT/test/repro/try_field_assignment.elisa"
-ENUM_FIXTURE="$ROOT/test/repro/try_qualified_enum_field_assignment.elisa"
+SCALAR_FIXTURE="$ROOT/test/repro/error_handling/try_expressions/try_field_assignment.elisa"
+ENUM_FIXTURE="$ROOT/test/repro/error_handling/try_expressions/try_qualified_enum_field_assignment.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-try-field-assignment.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

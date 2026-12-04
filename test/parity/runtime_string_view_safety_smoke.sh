@@ -105,7 +105,7 @@ check_unterminated_nullable_view_rejected() {
     local compiler="$1" stage="$2" mode="$3" fixture="$4"
     local output="$WORK/unterminated-nullable-sview-${stage}-${fixture%.elisa}"
     local log="$output.compile.log"
-    if "$compiler" -emit "$mode" -O0 -o "$output" "$ROOT/test/repro/$fixture" >"$log" 2>&1; then
+    if "$compiler" -emit "$mode" -O0 -o "$output" "$ROOT/test/repro/string_views/relocation_and_region_ties/$fixture" >"$log" 2>&1; then
         echo "runtime string view smoke: $stage accepted a raw optional byte pointer as a NUL-terminated string" >&2
         exit 1
     fi
@@ -136,13 +136,13 @@ check_postfix_sview_cast() {
     local output="$WORK/postfix-sview-cast-$stage"
     local log="$output.compile.log"
     if [[ "$mode" == exe ]]; then
-        "$compiler" -emit exe -O0 -o "$output" "$ROOT/test/repro/sview_postfix_cast.elisa" >"$log" 2>&1 || {
+        "$compiler" -emit exe -O0 -o "$output" "$ROOT/test/repro/string_views/relocation_and_region_ties/sview_postfix_cast.elisa" >"$log" 2>&1 || {
             echo "runtime string view smoke: $stage rejected valid optional-cstr view construction" >&2
             cat "$log" >&2
             exit 1
         }
     else
-        "$compiler" -emit c-archive -O0 -o "$output.a" "$ROOT/test/repro/sview_postfix_cast.elisa" >"$log" 2>&1 || {
+        "$compiler" -emit c-archive -O0 -o "$output.a" "$ROOT/test/repro/string_views/relocation_and_region_ties/sview_postfix_cast.elisa" >"$log" 2>&1 || {
             echo "runtime string view smoke: $stage rejected valid optional-cstr view construction" >&2
             cat "$log" >&2
             exit 1
@@ -189,8 +189,8 @@ check_view_length_is_immutable "$STAGE0" stage0 c-archive
 
 check_region_lifetime() {
     local compiler="$1" stage="$2" mode="$3"
-    local bad_source="$ROOT/test/repro/sview_region_use_after_destroy.elisa"
-    local good_source="$ROOT/test/repro/sview_region_last_use_before_destroy.elisa"
+    local bad_source="$ROOT/test/repro/regions_and_arenas/destroyed_region_views/sview_region_use_after_destroy.elisa"
+    local good_source="$ROOT/test/repro/regions_and_arenas/destroyed_region_views/sview_region_last_use_before_destroy.elisa"
     local bad_out="$WORK/sview-region-bad-$stage"
     local good_out="$WORK/sview-region-good-$stage"
     local bad_log="$bad_out.log"

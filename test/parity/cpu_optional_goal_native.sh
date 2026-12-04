@@ -8,14 +8,14 @@ producer="${ELISA_CPU_PROBE_PRODUCER:?set explicit compiler producer}"
 hooks="${ELISA_CPU_PROBE_HOOKS:?set source-runtime fallback hooks only}"
 clang="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
 : "${ELISA_CORE:?set matching core source/runtime identity}"
-sha256sum "$producer" "$hooks" test/repro/cpu_optional_goal_allocation_probe.* > "$out/inputs.sha256"
+sha256sum "$producer" "$hooks" test/repro/code_generation/gpu_and_host_targets/cpu_optional_goal_allocation_probe.* > "$out/inputs.sha256"
 source scripts/process_rss.sh
 exec 9>/tmp/elisac-stage1-global-seed.lock
 flock -w 180 9
 ulimit -s 524288
-"$clang" -c test/repro/cpu_optional_goal_allocation_probe.c -o "$out/oracle.o"
+"$clang" -c test/repro/code_generation/gpu_and_host_targets/cpu_optional_goal_allocation_probe.c -o "$out/oracle.o"
 for opt in 0 2; do
- GOMAXPROCS=2 ELISACORE_CODEGEN_JOBS=1 ELISA_HOST_LINUX=1 ELISA_HOST_X86_64=1 "$producer" -emit obj -target-triple x86_64-unknown-linux-gnu -O"$opt" -o "$out/probe-O$opt.o" test/repro/cpu_optional_goal_allocation_probe.elisa > "$out/compile-O$opt.stdout" 2> "$out/compile-O$opt.stderr" &
+ GOMAXPROCS=2 ELISACORE_CODEGEN_JOBS=1 ELISA_HOST_LINUX=1 ELISA_HOST_X86_64=1 "$producer" -emit obj -target-triple x86_64-unknown-linux-gnu -O"$opt" -o "$out/probe-O$opt.o" test/repro/code_generation/gpu_and_host_targets/cpu_optional_goal_allocation_probe.elisa > "$out/compile-O$opt.stdout" 2> "$out/compile-O$opt.stderr" &
  child=$!
  peak=0
  while kill -0 "$child" 2>/dev/null; do

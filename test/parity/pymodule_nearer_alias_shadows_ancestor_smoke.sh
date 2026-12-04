@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-SOURCE="$ROOT/test/repro/pymodule_nearer_alias_shadows_ancestor.elisa"
+SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_nearer_alias_shadows_ancestor.elisa"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/manifest.json" "$SOURCE" >/dev/null

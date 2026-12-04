@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-FIXTURE="$ROOT/test/repro/generic_extern_owner_line_zero.elisa"
+FIXTURE="$ROOT/test/repro/structs_and_generics/generic_struct_identity/generic_extern_owner_line_zero.elisa"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 

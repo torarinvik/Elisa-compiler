@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-SOURCE="$ROOT/test/repro/pymodule_nested_alias_root_target_rejection.elisa"
+SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_nested_alias_root_target_rejection.elisa"
 
 # `Left` is a root module, but the alias target is resolved under `LeftAlias`.
 # An unresolved `LeftAlias::Left` must not silently become the root `Left`.

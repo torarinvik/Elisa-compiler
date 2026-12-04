@@ -18,9 +18,9 @@ SUFFIX="$("$PYTHON_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("EX
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/buffer_views$SUFFIX" \
-    "$ROOT/test/repro/pymodule_buffer_views.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_buffer_views.elisa" >/dev/null
 grep -q "elisa_pymodule_borrow_buffer(arg0" < <(bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
-    -o /dev/stdout "$ROOT/test/repro/pymodule_buffer_views.elisa")
+    -o /dev/stdout "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_buffer_views.elisa")
 
 cd "$WORK"
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

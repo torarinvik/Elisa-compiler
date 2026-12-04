@@ -15,10 +15,11 @@
 # stage1 now enforces it with ONE check (check_reference_reborrow) and a backend backstop that
 # declines rather than lowers a `T&&` into a `T&`/`T` slot.
 #
-#   1. every fixture in test/repro/reference_reborrow/rejected/ is rejected by BOTH compilers, and the
-#      reported error lines are exactly its `# expect-error-lines:` (no line missed, no
-#      unrelated cascade); stage1 names the reference in its sentence;
-#   2. test/repro/reference_reborrow/accepted.elisa — the same contexts forwarded bare, plus the
+#   1. every fixture in the topic folders of test/repro/borrow_and_escape_suites/reference_reborrow/rejected/
+#      is rejected by BOTH compilers, and the reported error lines are exactly its
+#      `# expect-error-lines:` (no line missed, no unrelated cascade); stage1 names the
+#      reference in its sentence;
+#   2. test/repro/borrow_and_escape_suites/reference_reborrow/accepted.elisa — the same contexts forwarded bare, plus the
 #      `&ref` shapes whose destination really is `T&&`, plus the REBORROW cast `(&ref).cast[U&]`
 #      — is accepted by both and RUNS to 0 under stage1 (each check returns its own number on a
 #      wrong answer). A bare `&ref` is the reference's SLOT; a cast of it reinterprets the
@@ -32,8 +33,8 @@
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-FIXTURES="$ROOT/test/repro/reference_reborrow/rejected"
-OK_FIXTURE="$ROOT/test/repro/reference_reborrow/accepted.elisa"
+FIXTURES="$ROOT/test/repro/borrow_and_escape_suites/reference_reborrow/rejected"
+OK_FIXTURE="$ROOT/test/repro/borrow_and_escape_suites/reference_reborrow/accepted.elisa"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 
 source "$ROOT/test/parity/resolve_elisac.sh"
@@ -53,7 +54,7 @@ error_lines() {   # log basename
 }
 
 count=0
-for fixture in "$FIXTURES"/*.elisa; do
+for fixture in "$FIXTURES"/*/*.elisa; do
     name="$(basename "$fixture")"
     want="$(sed -n 's/^# expect-error-lines: //p' "$fixture" | tr ' ' '\n' | sort -un | tr '\n' ' ' | sed 's/ $//')"
     [[ -n "$want" ]] || { fail "$name has no '# expect-error-lines:' header"; continue; }

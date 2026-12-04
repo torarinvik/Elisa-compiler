@@ -2,8 +2,8 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-FIXTURE="$REPO_ROOT/test/repro/nested_reference_argument.elisa"
-BLOCK_FIXTURE="$REPO_ROOT/test/repro/nested_reference_argument_block.elisa"
+FIXTURE="$REPO_ROOT/test/repro/ownership_and_borrowing/references_and_optionals/nested_reference_argument.elisa"
+BLOCK_FIXTURE="$REPO_ROOT/test/repro/ownership_and_borrowing/references_and_optionals/nested_reference_argument_block.elisa"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 
 source "$REPO_ROOT/test/parity/resolve_elisac.sh"

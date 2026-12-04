@@ -11,7 +11,7 @@ if ! "$PYTHON_BIN" -c 'import sysconfig; raise SystemExit(0 if sysconfig.get_con
     exit 0
 fi
 
-SOURCE="$ROOT/test/repro/pymodule_nested_darrays.elisa"
+SOURCE="$ROOT/test/repro/python_modules/lists_and_sets/pymodule_nested_darrays.elisa"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/nested_darrays.json" "$SOURCE" >/dev/null
 "$PYTHON_BIN" - "$WORK/nested_darrays.json" <<'PY'
 import json, sys

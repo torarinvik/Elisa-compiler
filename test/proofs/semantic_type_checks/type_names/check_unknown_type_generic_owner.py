@@ -10,7 +10,7 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 UNKNOWN_SOURCE = ROOT / "src/semantic/resolution/names/check_unknown_type_name.elisa"
 STRUCT_SOURCE = ROOT / "src/semantic/resolution/names/resolve_struct_layout.elisa"
-FIXTURE = ROOT / "test/repro/unknown_type_generic_owner.elisa"
+FIXTURE = ROOT / "test/repro/modules_and_visibility/static_scopes/unknown_type_generic_owner.elisa"
 SMOKE = ROOT / "test/parity/unknown_type_generic_owner_smoke.sh"
 GATE = ROOT / "test/parity/diagnostics_smoke.sh"
 

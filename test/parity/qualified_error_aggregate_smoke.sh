@@ -9,7 +9,7 @@ STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
-FIXTURE="$ROOT/test/repro/qualified_error_struct_return.elisa"
+FIXTURE="$ROOT/test/repro/error_handling/error_calls_and_families/qualified_error_struct_return.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-qualified-error-aggregate.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

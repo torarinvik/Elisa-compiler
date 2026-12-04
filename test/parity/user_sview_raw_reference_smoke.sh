@@ -3,7 +3,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 export REPO_ROOT="$ROOT"
 source "$ROOT/test/parity/build_parse_report.sh"
-report="$("$RPT" < "$ROOT/test/repro/user_sview_raw_reference.elisa")"
+report="$("$RPT" < "$ROOT/test/repro/string_views/relocation_and_region_ties/user_sview_raw_reference.elisa")"
 [[ "$report" == *$'P 0\nD 0'* ]] || { printf 'user-defined raw-reference sview rejected:\n%s\n' "$report" >&2; exit 1; }
 unsafe="$("$RPT" <<'ELISA'
 def sview(value: cstr, start: i64, end: i64) -> i64:

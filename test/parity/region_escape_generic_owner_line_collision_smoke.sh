@@ -8,7 +8,7 @@ source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 python3 "$REPO_ROOT/test/proofs/semantic_regions/escape_stack_and_identity/check_region_escape_generic_owner_identity.py"
 
-FIXTURE="$REPO_ROOT/test/repro/region_escape_generic_owner_line_collision.elisa"
+FIXTURE="$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/region_escape_generic_owner_line_collision.elisa"
 fail() { echo "region escape generic owner smoke FAIL: $1" >&2; exit 1; }
 
 stage0_rc=0

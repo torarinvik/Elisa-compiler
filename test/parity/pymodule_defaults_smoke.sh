@@ -18,7 +18,7 @@ fi
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/defaults.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_defaults.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/default_values/pymodule_defaults.elisa" >/dev/null
 
 cd "$WORK"
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
@@ -100,7 +100,7 @@ PY
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
     -o "$WORK/defaults.c" \
-    "$ROOT/test/repro/pymodule_defaults.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/default_values/pymodule_defaults.elisa" >/dev/null
 grep -Fq '(-9223372036854775807LL - 1LL)' "$WORK/defaults.c"
 grep -Fq '18446744073709551615ULL' "$WORK/defaults.c"
 
@@ -108,7 +108,7 @@ if "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.maxsize > 2**32 else 
     PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
         bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
         -o "$WORK/defaults_usize_max.cpython-314-darwin.so" \
-        "$ROOT/test/repro/pymodule_defaults_usize_max.elisa" >/dev/null
+        "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_usize_max.elisa" >/dev/null
 
     PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import inspect
@@ -123,7 +123,7 @@ fi
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/defaults_unsupported.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_defaults_unsupported.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_unsupported.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import inspect
@@ -160,7 +160,7 @@ grep -Fq 'def viewed(values: Sequence[int] | _elisa_buffers.Buffer = [1, 2]) -> 
 for invalid_default in negative_unsigned negative_usize negative_uintptr out_of_range i64_out_of_range u64_out_of_range usize_out_of_range bad_escape; do
     if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
         -o "$WORK/$invalid_default.json" \
-        "$ROOT/test/repro/pymodule_defaults_${invalid_default}.elisa" \
+        "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_${invalid_default}.elisa" \
         >"$WORK/${invalid_default}_manifest.log" 2>&1; then
         echo "$invalid_default default should be rejected by pymodule" >&2
         exit 1
@@ -172,7 +172,7 @@ if "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.maxsize <= 2147483647
     for invalid_default in usize_32bit_out_of_range isize_32bit_out_of_range; do
         if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
             -o "$WORK/$invalid_default.json" \
-            "$ROOT/test/repro/pymodule_defaults_${invalid_default}.elisa" \
+            "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_${invalid_default}.elisa" \
             >"$WORK/${invalid_default}_manifest.log" 2>&1; then
             echo "$invalid_default default should be rejected on 32-bit targets" >&2
             exit 1
@@ -183,7 +183,7 @@ fi
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
     -o "$WORK/negative_unsigned.c" \
-    "$ROOT/test/repro/pymodule_defaults_negative_unsigned.elisa" >"$WORK/negative_unsigned.log" 2>&1; then
+    "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_negative_unsigned.elisa" >"$WORK/negative_unsigned.log" 2>&1; then
     echo "negative unsigned default should be rejected by pymodule-c" >&2
     exit 1
 fi
@@ -192,7 +192,7 @@ grep -Fq "only literal scalar/text or recursively literal container defaults" "$
 for invalid_default in negative_usize negative_uintptr; do
     if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
         -o "$WORK/$invalid_default.c" \
-        "$ROOT/test/repro/pymodule_defaults_${invalid_default}.elisa" >"$WORK/$invalid_default.log" 2>&1; then
+        "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_${invalid_default}.elisa" >"$WORK/$invalid_default.log" 2>&1; then
         echo "$invalid_default default should be rejected by pymodule-c" >&2
         exit 1
     fi
@@ -201,7 +201,7 @@ done
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
     -o "$WORK/out_of_range.c" \
-    "$ROOT/test/repro/pymodule_defaults_out_of_range.elisa" >"$WORK/out_of_range.log" 2>&1; then
+    "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_out_of_range.elisa" >"$WORK/out_of_range.log" 2>&1; then
     echo "out-of-range integer default should be rejected by pymodule-c" >&2
     exit 1
 fi
@@ -213,7 +213,7 @@ if "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.maxsize < 2**32 else 
     for invalid_default in usize_32bit_out_of_range isize_32bit_out_of_range; do
         if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
             -o "$WORK/$invalid_default.c" \
-            "$ROOT/test/repro/pymodule_defaults_${invalid_default}.elisa" >"$WORK/$invalid_default.log" 2>&1; then
+            "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_${invalid_default}.elisa" >"$WORK/$invalid_default.log" 2>&1; then
             echo "$invalid_default default should be rejected on 32-bit targets" >&2
             exit 1
         fi
@@ -223,13 +223,13 @@ else
     for valid_default in usize_32bit_out_of_range isize_32bit_out_of_range; do
         bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
             -o "$WORK/$valid_default.c" \
-            "$ROOT/test/repro/pymodule_defaults_${valid_default}.elisa" >/dev/null
+            "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_${valid_default}.elisa" >/dev/null
     done
 fi
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
     -o "$WORK/bad_escape.c" \
-    "$ROOT/test/repro/pymodule_defaults_bad_escape.elisa" >"$WORK/bad_escape.log" 2>&1; then
+    "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_bad_escape.elisa" >"$WORK/bad_escape.log" 2>&1; then
     echo "unknown string escape should be rejected by pymodule-c" >&2
     exit 1
 fi

@@ -152,7 +152,7 @@ compare_pymodule_cold_and_shadow() {
     diff -u "$WORK/$stem.cold.json" "$WORK/$stem.shadow.json"
 }
 
-compare_pymodule_cold_and_shadow "$ROOT/test/repro/pymodule_export.elisa" pymodule-ordinary
+compare_pymodule_cold_and_shadow "$ROOT/test/repro/python_modules/exports_and_names/pymodule_export.elisa" pymodule-ordinary
 compare_pymodule_cold_and_shadow "$WORK/generated_pymodule.elisa" pymodule-generated
 
 for input in ordinary include generated; do

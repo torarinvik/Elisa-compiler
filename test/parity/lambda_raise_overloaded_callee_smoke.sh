@@ -9,7 +9,7 @@ source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
-FIXTURE="$REPO_ROOT/test/repro/lambda_raise_overloaded_callee.elisa"
+FIXTURE="$REPO_ROOT/test/repro/functions_and_calls/lambdas_and_function_values/lambda_raise_overloaded_callee.elisa"
 set +e
 stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?
@@ -32,18 +32,18 @@ if [[ "$stage0_rows" != "$expected_rows" ]] \
     exit 1
 fi
 
-shadow_output="$("$RPT" < "$REPO_ROOT/test/repro/lambda_raise_overload_shadow.elisa")"
+shadow_output="$("$RPT" < "$REPO_ROOT/test/repro/functions_and_calls/lambdas_and_function_values/lambda_raise_overload_shadow.elisa")"
 if ! grep -q '^P 0$' <<< "$shadow_output" || grep -q 'raise cannot propagate tag' <<< "$shadow_output"; then
     printf 'overloaded Lambda raise smoke resolved a shadowed module root:\n%s\n' "$shadow_output" >&2
     exit 1
 fi
-bare_shadow_output="$("$RPT" < "$REPO_ROOT/test/repro/lambda_raise_overload_bare_shadow.elisa")"
+bare_shadow_output="$("$RPT" < "$REPO_ROOT/test/repro/functions_and_calls/lambdas_and_function_values/lambda_raise_overload_bare_shadow.elisa")"
 if ! grep -q '^P 0$' <<< "$bare_shadow_output" || grep -q 'raise cannot propagate tag' <<< "$bare_shadow_output"; then
     printf 'overloaded Lambda raise smoke resolved a shadowed bare callable:\n%s\n' "$bare_shadow_output" >&2
     exit 1
 fi
 
-mixed_fixture="$REPO_ROOT/test/repro/lambda_raise_overload_mixed_returns.elisa"
+mixed_fixture="$REPO_ROOT/test/repro/functions_and_calls/lambdas_and_function_values/lambda_raise_overload_mixed_returns.elisa"
 set +e
 mixed_stage0="$("$ELISACORE_BIN" -emit semantic "$mixed_fixture" 2>&1)"
 mixed_status=$?
@@ -56,7 +56,7 @@ if [[ "$mixed_status" -eq 0 || "$mixed_rows" != 'L14' ]] || ! grep -q '^P 0$' <<
     exit 1
 fi
 
-callback_report="$("$RPT" < "$REPO_ROOT/test/repro/lambda_raise_callback_parameters.elisa")"
+callback_report="$("$RPT" < "$REPO_ROOT/test/repro/functions_and_calls/lambdas_and_function_values/lambda_raise_callback_parameters.elisa")"
 if ! grep -q '^P 0$' <<< "$callback_report" || ! grep -q '^D 3$' <<< "$callback_report" \
     || ! grep -q '^  L10 raise cannot propagate tag' <<< "$callback_report" \
     || ! grep -q '^  L12 raise cannot propagate tag' <<< "$callback_report" \
@@ -65,14 +65,14 @@ if ! grep -q '^P 0$' <<< "$callback_report" || ! grep -q '^D 3$' <<< "$callback_
     exit 1
 fi
 
-infallible_report="$("$RPT" < "$REPO_ROOT/test/repro/lambda_raise_infallible_callback.elisa")"
+infallible_report="$("$RPT" < "$REPO_ROOT/test/repro/functions_and_calls/lambdas_and_function_values/lambda_raise_infallible_callback.elisa")"
 if ! grep -q '^P 0$' <<< "$infallible_report" || ! grep -q '^D 1$' <<< "$infallible_report" \
     || ! grep -q '^  L6 raise requires the current function to return an error union' <<< "$infallible_report"; then
     printf 'lambda raise was not rejected for an infallible callback:\n%s\n' "$infallible_report" >&2
     exit 1
 fi
 
-callee_report="$("$RPT" < "$REPO_ROOT/test/repro/lambda_raise_infallible_callee.elisa")"
+callee_report="$("$RPT" < "$REPO_ROOT/test/repro/functions_and_calls/lambdas_and_function_values/lambda_raise_infallible_callee.elisa")"
 if ! grep -q '^P 0$' <<< "$callee_report" || ! grep -q '^D 3$' <<< "$callee_report" \
     || ! grep -q '^  L10 raise cannot propagate tag' <<< "$callee_report" \
     || ! grep -q '^  L14 raise requires the current function to return an error union' <<< "$callee_report" \
@@ -81,7 +81,7 @@ if ! grep -q '^P 0$' <<< "$callee_report" || ! grep -q '^D 3$' <<< "$callee_repo
     exit 1
 fi
 
-infallible_overload="$REPO_ROOT/test/repro/lambda_raise_infallible_overload.elisa"
+infallible_overload="$REPO_ROOT/test/repro/functions_and_calls/lambdas_and_function_values/lambda_raise_infallible_overload.elisa"
 set +e
 infallible_core="$("$ELISACORE_BIN" -emit semantic "$infallible_overload" 2>&1)"
 infallible_status=$?
@@ -94,7 +94,7 @@ if [[ "$infallible_status" -eq 0 || "$infallible_rows" != 'L14' ]] || ! grep -q 
     exit 1
 fi
 
-extern_fixture="$REPO_ROOT/test/repro/lambda_raise_extern_callback.elisa"
+extern_fixture="$REPO_ROOT/test/repro/functions_and_calls/lambdas_and_function_values/lambda_raise_extern_callback.elisa"
 set +e
 extern_core="$("$ELISACORE_BIN" -emit semantic "$extern_fixture" 2>&1)"
 extern_status=$?

@@ -19,7 +19,7 @@ collector = read("src/semantic/semantic_api/table_setup.elisa")
 resolver = read("src/semantic/resolution/names/resolve_scope/pattern_binders.elisa")
 flow = read("src/semantic/resolution/control_flow/resolve_flow.elisa")
 authority = read("src/semantic/effects/global_authority/check_global_authority/gather_targets.elisa")
-fixture = read("test/repro/variant_alias_owner_line_zero.elisa")
+fixture = read("test/repro/control_flow_and_patterns/matching_and_state_machines/variant_alias_owner_line_zero.elisa")
 smoke = read("test/parity/variant_alias_owner_line_zero_smoke.sh")
 
 if 'owner: alias_name, name: "__is_variant_alias", line: alias_target_line.line, offset: alias_target_line.offset' not in parser:

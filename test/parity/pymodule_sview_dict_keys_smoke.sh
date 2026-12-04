@@ -15,7 +15,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
     exit 0
 fi
 
-SOURCE="$ROOT/test/repro/pymodule_sview_dict_keys.elisa"
+SOURCE="$ROOT/test/repro/python_modules/dictionaries/pymodule_sview_dict_keys.elisa"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/manifest.json" "$SOURCE" >/dev/null
 python3 - "$WORK/manifest.json" <<'PY'

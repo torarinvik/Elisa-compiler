@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-FIXTURE="$ROOT/test/repro/raise_narrow_payload_zero.elisa"
+FIXTURE="$ROOT/test/repro/error_handling/error_union_resolution/raise_narrow_payload_zero.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-raise-zero.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

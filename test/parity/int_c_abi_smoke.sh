@@ -7,7 +7,7 @@ STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-FIXTURE="$ROOT/test/repro/int_width_abi.elisa"
+FIXTURE="$ROOT/test/repro/foreign_interfaces/exports_headers_and_linking/int_width_abi.elisa"
 WASM_LD="${WASM_LD:-$(command -v wasm-ld || true)}"
 [[ -x "$WASM_LD" ]] || WASM_LD="${ELISA_LLVM_BIN_DIR:-$ELISA_LLVM_BIN_DIR}/wasm-ld"
 

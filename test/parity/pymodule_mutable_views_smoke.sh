@@ -15,7 +15,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
 fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/mutable_views.json" \
-    "$ROOT/test/repro/pymodule_mutable_views.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_mutable_views.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/mutable_views.json" <<'PY'
 import json
 import sys
@@ -27,7 +27,7 @@ assert "mutable" not in rows["scale"]["parameters"][1]
 PY
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/text.json" \
-    "$ROOT/test/repro/pymodule_mutable_view_text.elisa" 2>"$WORK/text.err"; then
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_mutable_view_text.elisa" 2>"$WORK/text.err"; then
     echo "mutable view of text accepted" >&2
     exit 1
 fi
@@ -37,7 +37,7 @@ SUFFIX="$("$PYTHON_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("EX
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/mutable_views$SUFFIX" \
-    "$ROOT/test/repro/pymodule_mutable_views.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_mutable_views.elisa" >/dev/null
 grep -q "def scale(values: _elisa_buffers.Buffer, factor: float) -> int" "$WORK/mutable_views.pyi"
 
 cd "$WORK"

@@ -38,7 +38,7 @@ grant_checker = source("src/semantic/effects/grants_and_permissions/check_ungran
 coverage_checker = source("src/semantic/effects/grants_and_permissions/check_ungranted_panic_coverage.elisa")
 types = source("src/semantic/symbol_table/semantic_types_symbol_table.elisa")
 global_effect_sources = source("src/semantic/effects/global_authority/check_global_permissions/axis_projection.elisa")
-fixture = source("test/repro/extern_cross_module_effect_leaf_collision.elisa")
+fixture = source("test/repro/foreign_interfaces/extern_functions/extern_cross_module_effect_leaf_collision.elisa")
 
 nested_name = function_text(parser_modules, "qualify_nested_module_name")
 if not all(fragment in nested_name for fragment in (

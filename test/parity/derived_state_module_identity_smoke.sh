@@ -16,7 +16,7 @@ trap cleanup EXIT
 for optimization in 0 2; do
     elisa_run_timeout 30 env DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
         "$STAGE1" -emit exe "-O$optimization" -o "$WORK/native" \
-        "$ROOT/test/repro/derived_state_module_identity.elisa" >"$WORK/native.log" 2>&1 || {
+        "$ROOT/test/repro/typestate_and_protocols/derived_constructors/derived_state_module_identity.elisa" >"$WORK/native.log" 2>&1 || {
         cat "$WORK/native.log" >&2
         exit 1
     }
@@ -26,7 +26,7 @@ for optimization in 0 2; do
     shadow_status=0
     elisa_run_timeout 30 env DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
         "$STAGE1" -emit obj "-O$optimization" -o /dev/null \
-        "$ROOT/test/repro/derived_state_wrong_owner.neg.elisa" >"$WORK/shadow.log" 2>&1 || shadow_status=$?
+        "$ROOT/test/repro/typestate_and_protocols/derived_constructors/derived_state_wrong_owner.neg.elisa" >"$WORK/shadow.log" 2>&1 || shadow_status=$?
     if [[ "$shadow_status" -eq 0 || "$shadow_status" -eq 124 || "$shadow_status" -ge 128 || ! -s "$WORK/shadow.log" ]]; then
         echo "Derived-state owner regression: root Gauge borrowed Left::Gauge[Ready] at O$optimization" >&2
         sed -n '1,80p' "$WORK/shadow.log" >&2

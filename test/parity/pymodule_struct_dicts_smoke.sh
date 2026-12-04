@@ -13,11 +13,11 @@ trap 'rm -rf "$WORK"' EXIT
 # Struct-field mappings receive a copied Python dict before conversion. The generated helper must
 # release that owned copy on every transformed failure path, including arena allocation errors.
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
-    -o "$WORK/struct_dicts.c" "$ROOT/test/repro/pymodule_struct_dicts.elisa" >/dev/null
+    -o "$WORK/struct_dicts.c" "$ROOT/test/repro/python_modules/dictionaries/pymodule_struct_dicts.elisa" >/dev/null
 grep -Fq 'Py_XDECREF(arg0_owned); Py_DECREF(field_obj); return -1;' "$WORK/struct_dicts.c"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/struct_dicts.cpython-314-darwin.so" \
-    "$ROOT/test/repro/pymodule_struct_dicts.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/dictionaries/pymodule_struct_dicts.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import struct_dicts
 

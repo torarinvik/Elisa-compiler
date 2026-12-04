@@ -6,9 +6,9 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-POSITIVE="$ROOT/test/repro/refined_alias_return_after_raise.elisa"
-BACKEND="$ROOT/test/repro/module_alias_struct_collision_error_return.elisa"
-NEGATIVE="$ROOT/test/repro/refined_alias_return_struct_shadow.neg.elisa"
+POSITIVE="$ROOT/test/repro/modules_and_visibility/module_namespacing/refined_alias_return_after_raise.elisa"
+BACKEND="$ROOT/test/repro/modules_and_visibility/module_namespacing/module_alias_struct_collision_error_return.elisa"
+NEGATIVE="$ROOT/test/repro/modules_and_visibility/module_namespacing/refined_alias_return_struct_shadow.neg.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-refined-alias-scope.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

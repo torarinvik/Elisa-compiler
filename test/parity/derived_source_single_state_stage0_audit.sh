@@ -15,7 +15,7 @@ cleanup() {
 trap cleanup EXIT
 set +e
 elisa_run_timeout 30 "$STAGE0" -emit llvm -o "$WORK/rejected.ll" \
-    "$ROOT/test/repro/derived_source_single_state_unknown.neg.elisa" >"$WORK/rejected.log" 2>&1
+    "$ROOT/test/repro/typestate_and_protocols/derived_state_sources/derived_source_single_state_unknown.neg.elisa" >"$WORK/rejected.log" 2>&1
 status=$?
 set -e
 [[ "$status" -eq 1 && ! -e "$WORK/rejected.ll" ]] || {

@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
-FIXTURE="$ROOT/test/repro/export_target_owner_line_zero.elisa"
+FIXTURE="$ROOT/test/repro/foreign_interfaces/exports_headers_and_linking/export_target_owner_line_zero.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-export-target-owner.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

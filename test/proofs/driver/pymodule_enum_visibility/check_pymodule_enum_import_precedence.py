@@ -79,21 +79,21 @@ if not (imported_member_success >= 0 and imported_member_failure > imported_memb
 
 fixtures = {
     "selective-over-root": (
-        "test/repro/pymodule_selective_import_shadows_root.elisa",
+        "test/repro/python_modules/enum_lookup/pymodule_selective_import_shadows_root.elisa",
         "High = 41",
         "High = 47",
         "using Values::ImportedMode",
         '"default": "41"',
     ),
     "wildcard-over-selective": (
-        "test/repro/pymodule_wildcard_precedes_selective_default.elisa",
+        "test/repro/python_modules/enum_lookup/pymodule_wildcard_precedes_selective_default.elisa",
         "High = 41",
         "High = 73",
         "using SelectiveValues::Mode\nusing WildcardValues",
         '"default": "73"',
     ),
     "missing-import-falls-through": (
-        "test/repro/pymodule_missing_wildcard_enum_root_fallback.elisa",
+        "test/repro/python_modules/enum_lookup/pymodule_missing_wildcard_enum_root_fallback.elisa",
         "const enum OtherMode of i64",
         "High = 97",
         "using Values",
@@ -108,7 +108,7 @@ for case, (relative, first, second, imports_text, expected) in fixtures.items():
     if expected not in smoke:
         raise SystemExit(f"{case} smoke no longer asserts the chosen candidate")
 
-missing_variant = (ROOT / "test/repro/pymodule_imported_enum_missing_variant_root_present.elisa").read_text(encoding="utf-8")
+missing_variant = (ROOT / "test/repro/python_modules/enum_lookup/pymodule_imported_enum_missing_variant_root_present.elisa").read_text(encoding="utf-8")
 if not all(fragment in missing_variant for fragment in (
     "const enum Mode of i64:\n            Available = 41",
     "const enum Mode of i64:\n    High = 97",
@@ -117,7 +117,7 @@ if not all(fragment in missing_variant for fragment in (
 )):
     raise SystemExit("missing-variant fixture no longer distinguishes imported and root enums")
 
-alias_sources = (ROOT / "test/repro/pymodule_alias_import_source_spelling.elisa").read_text(encoding="utf-8")
+alias_sources = (ROOT / "test/repro/python_modules/module_alias_lookup/pymodule_alias_import_source_spelling.elisa").read_text(encoding="utf-8")
 if not all(fragment in alias_sources for fragment in (
     "High = 41",
     "High = 47",
@@ -131,7 +131,7 @@ alias_smoke = (ROOT / "test/parity/pymodule_alias_import_source_spelling_smoke.s
 if '"default": "47"' not in alias_smoke or '"default": "67"' not in alias_smoke:
     raise SystemExit("alias-source smoke must assert the raw-spelling root fallbacks")
 
-nested_wildcards = (ROOT / "test/repro/pymodule_inherited_wildcard_precedes_local.elisa").read_text(encoding="utf-8")
+nested_wildcards = (ROOT / "test/repro/python_modules/enum_lookup/pymodule_inherited_wildcard_precedes_local.elisa").read_text(encoding="utf-8")
 if not (
     nested_wildcards.find("using LocalValues") < nested_wildcards.find("using ParentValues")
     and "High = 73" in nested_wildcards
@@ -161,7 +161,7 @@ if not (
     and "return(selected_index,false)" in prior_alias
 ):
     raise SystemExit("alias target canonicalization must use the first active earlier global alias")
-sibling_alias = (ROOT / "test/repro/pymodule_sibling_module_alias_qualifier.elisa").read_text(encoding="utf-8")
+sibling_alias = (ROOT / "test/repro/python_modules/module_alias_lookup/pymodule_sibling_module_alias_qualifier.elisa").read_text(encoding="utf-8")
 if not all(fragment in sibling_alias for fragment in (
     "module AliasDecl:",
     "High = 41",
@@ -178,7 +178,7 @@ if '"default": "41"' not in sibling_smoke:
 
 # A same-named real module must not preempt a nearer `using Other as Mode`
 # alias when both modules declare the requested enum leaf.
-same_leaf_alias = (ROOT / "test/repro/pymodule_alias_module_same_leaf.elisa").read_text(encoding="utf-8")
+same_leaf_alias = (ROOT / "test/repro/python_modules/module_alias_lookup/pymodule_alias_module_same_leaf.elisa").read_text(encoding="utf-8")
 if not all(fragment in same_leaf_alias for fragment in (
     "module Mode:",
     "Closed = 1",
@@ -200,7 +200,7 @@ if not (
     and alias_target_check > lexical_enum_check
 ):
     raise SystemExit("qualified enum resolution must check lexical enum paths before module-alias rewrites")
-ancestor_alias = (ROOT / "test/repro/pymodule_nearer_alias_shadows_ancestor.elisa").read_text(encoding="utf-8")
+ancestor_alias = (ROOT / "test/repro/python_modules/module_alias_lookup/pymodule_nearer_alias_shadows_ancestor.elisa").read_text(encoding="utf-8")
 if not all(fragment in ancestor_alias for fragment in (
     "module Outer:",
     "module Mode:",
@@ -215,7 +215,7 @@ ancestor_alias_smoke = (ROOT / "test/parity/pymodule_nearer_alias_shadows_ancest
 if '"default": "11"' not in ancestor_alias_smoke or "nearer_alias_wins(value: int = 11)" not in ancestor_alias_smoke:
     raise SystemExit("ancestor lexical module must be the asserted candidate ahead of its nearer alias")
 
-sibling_import = (ROOT / "test/repro/pymodule_sibling_selective_import_root_precedence.elisa").read_text(encoding="utf-8")
+sibling_import = (ROOT / "test/repro/python_modules/enum_lookup/pymodule_sibling_selective_import_root_precedence.elisa").read_text(encoding="utf-8")
 if not all(fragment in sibling_import for fragment in (
     "High = 97",
     "module ImportSite:",
@@ -229,7 +229,7 @@ sibling_import_smoke = (ROOT / "test/parity/pymodule_sibling_selective_import_ro
 if '"default": "41"' not in sibling_import_smoke:
     raise SystemExit("sibling import smoke must assert the program-wide selective candidate")
 
-missing_selective = (ROOT / "test/repro/pymodule_missing_selective_enum_root_fallback.elisa").read_text(encoding="utf-8")
+missing_selective = (ROOT / "test/repro/python_modules/enum_lookup/pymodule_missing_selective_enum_root_fallback.elisa").read_text(encoding="utf-8")
 if not all(fragment in missing_selective for fragment in (
     "const enum OtherMode of i64",
     "const enum Mode of i64",

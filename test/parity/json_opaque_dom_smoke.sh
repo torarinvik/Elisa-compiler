@@ -17,7 +17,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-json-opaque.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 ulimit -c 0 || true
 
-POSITIVE="$ROOT/test/repro/json_safe_api.elisa"
+POSITIVE="$ROOT/test/repro/collections/fixed_arrays_json_and_queries/json_safe_api.elisa"
 
 for optimization in 0 2; do
     stage1="$WORK/stage1-O$optimization"
@@ -51,7 +51,7 @@ for optimization in 0 2; do
 done
 
 for fixture in json_forge_private json_raw_pointer_helper; do
-    source="$ROOT/test/repro/$fixture.elisa"
+    source="$ROOT/test/repro/collections/fixed_arrays_json_and_queries/$fixture.elisa"
     for stage in stage0 stage1; do
         compiler="$STAGE0"
         if [[ "$stage" == stage1 ]]; then compiler="$STAGE1"; fi

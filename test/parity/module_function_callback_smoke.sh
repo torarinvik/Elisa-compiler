@@ -12,7 +12,7 @@ fail() { echo "module function callback smoke FAIL: $1" >&2; exit 1; }
 [[ -x "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" ]] || fail "stage1 unavailable"
 
 for level in -O0 -O2; do
-    "$STAGE1" "$level" -emit exe -o "$WORK/sort$level" "$ROOT/test/repro/module_function_callback.elisa" >"$WORK/compile.log" 2>&1 || {
+    "$STAGE1" "$level" -emit exe -o "$WORK/sort$level" "$ROOT/test/repro/modules_and_visibility/module_namespacing/module_function_callback.elisa" >"$WORK/compile.log" 2>&1 || {
         cat "$WORK/compile.log" >&2
         fail "$level did not compile"
     }

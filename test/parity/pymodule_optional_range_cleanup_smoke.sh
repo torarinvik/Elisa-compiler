@@ -9,7 +9,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 PYTHON_BIN="${PYTHON_BIN:-$ELISA_PYTHON314_BIN}"
 PYTHON_CONFIG="${PYTHON_CONFIG:-$ELISA_PYTHON314_CONFIG}"
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
-SOURCE="$ROOT/test/repro/pymodule_optional_range_cleanup.elisa"
+SOURCE="$ROOT/test/repro/python_modules/errors/pymodule_optional_range_cleanup.elisa"
 GENERATED_C="$WORK/optional_range_cleanup.c"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \

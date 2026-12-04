@@ -10,7 +10,7 @@ LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 LLVM_BIN="$(dirname -- "$LLVM_CONFIG")"
 OPT="${ELISA_OPT:-$LLVM_BIN/opt}"
 CLANG="${ELISA_CLANG:-$LLVM_BIN/clang}"
-FIXTURE="$ROOT/test/repro/catch_multi_family_payload.elisa"
+FIXTURE="$ROOT/test/repro/error_handling/catch_qualified_families/catch_multi_family_payload.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-multi-family-catch.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

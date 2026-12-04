@@ -11,7 +11,7 @@ STAGE1="${ELISA_STAGE1_BIN:-$STAGE1_ROOT/bin/elisac-stage1}"
 LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 LLVM_BIN_DIR="${ELISA_LLVM_BIN_DIR:-$(dirname -- "$LLVM_CONFIG")}"
 CLANG="${ELISA_CLANG:-$LLVM_BIN_DIR/clang}"
-FIXTURE="$ROOT/test/repro/wasm32_for_bounds_width.elisa"
+FIXTURE="$ROOT/test/repro/code_generation/webassembly/wasm32_for_bounds_width.elisa"
 
 if [[ ! -x "$CLANG" ]]; then CLANG="$(command -v clang || true)"; fi
 for tool in "$STAGE0" "$STAGE1" "$CLANG"; do

@@ -5,7 +5,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-FIXTURE="$ROOT/test/repro/linear_typestate_codegen_probe.elisa"
+FIXTURE="$ROOT/test/repro/typestate_and_protocols/typestate_identity/linear_typestate_codegen_probe.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-linear-typestate.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 

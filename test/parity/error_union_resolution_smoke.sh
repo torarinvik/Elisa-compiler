@@ -42,8 +42,8 @@ check_rows() {
         || fail "$label: Stage1 emitted an unexpected ErrorUnion count: $stage1_output"
 }
 
-check_rows "$REPO_ROOT/test/repro/error_union_nested_selective_import.elisa" 'L16' 'nested relative selective import'
-check_rows "$REPO_ROOT/test/repro/error_union_duplicate_selective_import_first_target.elisa" 'L20' 'first selective-import target'
-check_rows "$REPO_ROOT/test/repro/error_union_aliased_fallible_overloads.elisa" $'L20\nL23' 'aliased fallible overloads'
+check_rows "$REPO_ROOT/test/repro/error_handling/error_union_resolution/error_union_nested_selective_import.elisa" 'L16' 'nested relative selective import'
+check_rows "$REPO_ROOT/test/repro/error_handling/error_union_resolution/error_union_duplicate_selective_import_first_target.elisa" 'L20' 'first selective-import target'
+check_rows "$REPO_ROOT/test/repro/error_handling/error_union_resolution/error_union_aliased_fallible_overloads.elisa" $'L20\nL23' 'aliased fallible overloads'
 
 echo "ErrorUnion resolution smoke OK"

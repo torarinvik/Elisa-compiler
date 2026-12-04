@@ -14,7 +14,7 @@ fi
 SUFFIX="$("$PYTHON_BIN" -c 'import sysconfig; print(sysconfig.get_config_var("EXT_SUFFIX"))')"
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so -o "$WORK/nullable_records$SUFFIX" \
-    "$ROOT/test/repro/pymodule_nullable_record_returns.elisa" >/dev/null
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_nullable_record_returns.elisa" >/dev/null
 cd "$WORK"
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - "$WORK/nullable_records.pyi" <<'PY'
 import gc

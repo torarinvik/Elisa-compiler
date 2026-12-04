@@ -6,8 +6,8 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-SOURCE="$ROOT/test/repro/refinement_arg_scope_collision.elisa"
-REOPENED_SOURCE="$ROOT/test/repro/refinement_arg_reopened_module.elisa"
+SOURCE="$ROOT/test/repro/contracts_and_refinements/refinements_and_laws/refinement_arg_scope_collision.elisa"
+REOPENED_SOURCE="$ROOT/test/repro/contracts_and_refinements/refinements_and_laws/refinement_arg_reopened_module.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/refinement-arg-scope.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT INT TERM HUP
 
