@@ -27,9 +27,10 @@ and the block is declined. Inside the block the pool is named
 `workers`, so give no local that the body reads the same name.
 
 Start with `nursery:` to use the runtime's default worker count. Use
-`nursery workers(count):` when the workload calls for a fixed worker count. A
-`submit` inside a nursery returns no task handle; its worker is joined before the
-block exits. Unqualified submissions automatically use the nursery's pool.
+`nursery workers(count):` when the workload calls for a fixed worker count. The
+count may be any integer expression, such as `workers(shape.rows / 2)`; it is
+evaluated once, before the workers start. A `submit` inside a nursery returns no
+task handle; its worker is joined before the block exits. Unqualified submissions automatically use the nursery's pool.
 An explicit `submit[pool] work(arg)` remains a separate task handle, even when it names the
 nursery's pool; it is not joined by the nursery. Await that handle or add it to a `TaskGroup`.
 
