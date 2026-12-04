@@ -49,7 +49,7 @@ Measured 2026-08-17 against `~/.elisac/elisac` and `bin/elisac-stage1`.
 > reachable gap in the prior 27-case replay was fixed: compact extern metadata now retains
 > applied container element names, so `extern f(v: view[T])` lowers its `%DynArrayView` ABI;
 > `for mutable item in array` now uses a direct element pointer over stage0's iterator copy.
-> The focused checks are `test/parity/extern_view_abi_smoke.sh` and the full backend replay.
+> The focused checks are `test/parity/backend_and_llvm/extern_abi/extern_view_abi_smoke.sh` and the full backend replay.
 
 **Update, same day** — several items below are now CLOSED, and two were mis-scoped. See
 "Progress" at the end for what changed and what the corrected estimates are.

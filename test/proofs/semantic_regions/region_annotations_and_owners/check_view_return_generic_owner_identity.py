@@ -11,9 +11,9 @@ ROOT = Path(__file__).resolve().parents[4]
 COLLECT = ROOT / "src/semantic/regions/function_summaries/view_return_origins_collect.elisa"
 API = ROOT / "src/semantic/regions/function_summaries/view_return_origins_api.elisa"
 PARSER_FUNCTIONS = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
-SMOKE = ROOT / "test/parity/owned_overload_storage_smoke.sh"
+SMOKE = ROOT / "test/parity/ownership_and_borrowing/affine_and_linear/owned_overload_storage_smoke.sh"
 ATOM = ROOT / "test/atoms/compiler_passes/compiler_semantic.elisa"
-ATOM_SMOKE = ROOT / "test/parity/compiler_atoms_smoke.sh"
+ATOM_SMOKE = ROOT / "test/parity/semantic_analysis/compiler_atom_checks/compiler_atoms_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

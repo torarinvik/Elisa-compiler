@@ -101,7 +101,7 @@ Version 1 should mark a record non-cacheable if the collector cannot record a co
 
 The first collector should reject caching, rather than guess, for unresolved or ambiguous calls, dynamic/indirect calls, lambdas and callback flows whose source cannot be represented, unsupported generic instantiations, macro/static-generated bodies without a stable generated-source fingerprint, unknown AST variants, and cross-boundary declarations whose ownership cannot be tied to a canonical source/module key. These limitations should be explicit counters so tests and real builds show what fraction of bodies reuse.
 
-Effect and grant facts must keep declared and inferred rows distinct. Preserve mandatory-vs-inferred row semantics and canonical effect references. The existing `test/parity/mutable_global_authority_report.elisa` and `test/parity/global_permissions_smoke.sh` provide a useful row oracle; the existing row reporter is not itself a persistent cache fingerprint.
+Effect and grant facts must keep declared and inferred rows distinct. Preserve mandatory-vs-inferred row semantics and canonical effect references. The existing `test/parity/ownership_and_borrowing/global_authority/mutable_global_authority_report.elisa` and `test/parity/ownership_and_borrowing/global_authority/global_permissions_smoke.sh` provide a useful row oracle; the existing row reporter is not itself a persistent cache fingerprint.
 
 ## Code generation stage
 
@@ -411,7 +411,7 @@ processing, but parser/AST payloads and parser names remain typed in global
 calls, so this wrapper has not established per-request reclamation. The source
 and name allocation lifetime remains unqualified until the parser representation
 and API accept that boundary.
-`test/parity/incremental_semantic_session_control.sh` exercises the protocol through
+`test/parity/incremental_compilation/control_scripts/incremental_semantic_session_control.sh` exercises the protocol through
 the Stage1 wrapper, including repeated requests and an edit that introduces then
 removes a semantic error. A fresh Stage1 run is still needed to qualify session
 reuse; this control has no RSS or allocator-growth bound, and request-region

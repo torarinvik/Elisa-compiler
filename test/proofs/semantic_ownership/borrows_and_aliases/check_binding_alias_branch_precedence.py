@@ -10,7 +10,7 @@ SOURCE = ROOT / "src/semantic/ownership/binding_flow/resolve_binding_capabilitie
 IMPORTS = ROOT / "src/semantic/semantic_api/table_setup.elisa"
 IMPORT_VISIBILITY = ROOT / "src/semantic/resolution/modules_and_visibility/semantic_import_visibility.elisa"
 REPRO = ROOT / "test/repro/python_modules/module_alias_lookup/pymodule_alias_direct_static_branch_precedence.elisa"
-SMOKE = ROOT / "test/parity/pymodule_alias_direct_static_branch_precedence_smoke.sh"
+SMOKE = ROOT / "test/parity/python_modules/name_lookup/pymodule_alias_direct_static_branch_precedence_smoke.sh"
 
 
 def compact(source: str) -> str:

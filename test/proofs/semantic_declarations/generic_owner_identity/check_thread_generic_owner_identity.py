@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[4]
 THREAD = ROOT / "src/semantic/effects/execution_contexts/check_thread_shareability.elisa"
 REFERENCE_TYPES = ROOT / "src/semantic/effects/execution_contexts/check_thread_shareability/reference_types.elisa"
 WALK = ROOT / "src/semantic/effects/execution_contexts/check_thread_shareability/walk.elisa"
-SMOKE = ROOT / "test/parity/diagnostics_smoke.sh"
+SMOKE = ROOT / "test/parity/semantic_analysis/diagnostics_oracles/diagnostics_smoke.sh"
 POS = ROOT / "test/fixtures/diagnostics/ownership/thread_shareability/thread_shareability_generic_owner_line_zero.pos.elisa"
 NEG = ROOT / "test/fixtures/diagnostics/ownership/thread_shareability/thread_shareability_generic_owner_line_zero.neg.elisa"
 

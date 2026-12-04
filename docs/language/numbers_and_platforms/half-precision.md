@@ -81,5 +81,5 @@ exactly as on an `f32`.
 
 Validation: `bash test/differential/run_differential.sh` compares both
 compilers on `test/differential/cases/numbers_and_casts/f16_round_trip.elisa`, and
-`bash test/parity/half_float_boundaries_smoke.sh` checks the C, Python and
+`bash test/parity/backend_and_llvm/values_and_layout/half_float_boundaries_smoke.sh` checks the C, Python and
 WebAssembly boundaries.

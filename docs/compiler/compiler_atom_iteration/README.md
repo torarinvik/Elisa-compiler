@@ -3,11 +3,11 @@
 Run the focused implementation checks with:
 
 ```sh
-ELISACORE_BIN=/path/to/stage0 python3 test/parity/compiler_atoms_smoke.py
+ELISACORE_BIN=/path/to/stage0 python3 test/parity/semantic_analysis/compiler_atom_checks/compiler_atoms_smoke.py
 ```
 
 Pass atom names to run only selected groups, for example
-`python3 test/parity/compiler_atoms_smoke.py backend thread_shareability`.
+`python3 test/parity/semantic_analysis/compiler_atom_checks/compiler_atoms_smoke.py backend thread_shareability`.
 
 Every subprocess has a 30-second timeout. The semantic and backend probes each
 compiled, linked, and ran in about 1.7 seconds with a warm proof cache on the local
@@ -36,13 +36,13 @@ capped at 30 seconds.
 The `scalar_hash_native_smoke.sh` parity check compiles the production `ctx_hash_u64`
 and `ctx_unhash_u64` helpers, runs twelve boundary and representative vectors, and
 checks the unoptimized hash IR for the expected round operations so an inlined
-inverse witness cannot escape the helper-call check. It is discovered by the
-`test/parity/run_all.sh` smoke-file glob.
+inverse witness cannot escape the helper-call check. It is discovered by
+`test/parity/run_all.sh`, which runs every `*_smoke.sh` below `test/parity/`.
 
 For parser/backend integration (including native execution), run:
 
 ```sh
-ELISACORE_BIN=/path/to/stage0 python3 test/parity/region_constant_native_smoke.py
+ELISACORE_BIN=/path/to/stage0 python3 test/parity/semantic_analysis/compiler_atom_checks/region_constant_native_smoke.py
 ```
 
 Set `ELISA_NATIVE_EMITTER_OUT=/absolute/path/to/emitter` to retain the linked
@@ -66,7 +66,7 @@ through the local scope before constants; a backend atom verifies that a local
 shadow emits a slot load rather than folding to the same-named constant. These
 checks passed on 2026-10-21 against the current backend source. The atom-slicer
 reference regression can run without a compiler using
-`python3 test/parity/compiler_atom_slice_smoke.py`.
+`python3 test/parity/semantic_analysis/compiler_atom_checks/compiler_atom_slice_smoke.py`.
 
 `scalar_pin_width_match` checks that pinned locals are loaded at their declared
 width before conversion to the scrutinee width. Native cases cover unsigned

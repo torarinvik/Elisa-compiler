@@ -54,11 +54,12 @@ def check_try_family_visibility(
             ("try_private_outer_using_does_not_shadow_public_inner.elisa", "try_private_outer_using_does_not_shadow_public_inner_smoke.sh"),
             ("try_wildcard_import_does_not_shadow_ancestor.elisa", "try_wildcard_import_does_not_shadow_ancestor_smoke.sh")):
         fixture = ROOT / "test/repro/error_handling/try_import_visibility" / fixture_name
-        smoke = ROOT / "test/parity" / smoke_name
+        # These smokes are grouped by topic in the folders below test/parity/error_handling.
+        smoke = next((ROOT / "test/parity/error_handling").rglob(smoke_name), ROOT / "test/parity/error_handling" / smoke_name)
         if not fixture.is_file() or fixture_name not in smoke.read_text():
             raise SystemExit(f"Try program-selective import coverage must retain its sibling fixture and parity smoke: {fixture_name}")
     wildcard_order_fixture = (ROOT / "test/repro/error_handling/try_import_visibility/try_wildcard_import_order_outer_before_nested.elisa").read_text()
-    wildcard_order_smoke = (ROOT / "test/parity/try_wildcard_import_order_outer_before_nested_smoke.sh").read_text()
+    wildcard_order_smoke = (ROOT / "test/parity/error_handling/try_lookup_and_scopes/try_wildcard_import_order_outer_before_nested_smoke.sh").read_text()
     if not all(fragment in wildcard_order_fixture for fragment in (
             "def direct_caller() -> i64 error[Consumer::Destination]",
             "return try ping()",
@@ -70,7 +71,7 @@ def check_try_family_visibility(
             "cannot propagate|try requires a fallible expression")):
         raise SystemExit("Try wildcard ambiguity regression must cover both direct and cached outer/nested using callers")
     parent_wildcard_fixture = (ROOT / "test/repro/error_handling/try_import_visibility/try_wildcard_import_does_not_shadow_ancestor.elisa").read_text()
-    parent_wildcard_smoke = (ROOT / "test/parity/try_wildcard_import_does_not_shadow_ancestor_smoke.sh").read_text()
+    parent_wildcard_smoke = (ROOT / "test/parity/error_handling/try_lookup_and_scopes/try_wildcard_import_does_not_shadow_ancestor_smoke.sh").read_text()
     if not all(fragment in parent_wildcard_fixture for fragment in (
             "def ping() -> i64 error[Consumer::LocalFault]",
             "module Inner:",
@@ -99,7 +100,7 @@ def check_try_family_visibility(
             "return try payload")):
         raise SystemExit("Try private-outer/nested-public fixture must preserve root and nested using scope placement for direct and cached calls")
     private_visibility_fixture = (ROOT / "test/repro/error_handling/try_import_visibility/try_overload_private_winner_visibility.elisa").read_text()
-    private_visibility_smoke = (ROOT / "test/parity/try_overload_private_winner_visibility_smoke.sh").read_text()
+    private_visibility_smoke = (ROOT / "test/parity/error_handling/try_overload_selection/try_overload_private_winner_visibility_smoke.sh").read_text()
     if not all(fragment in private_visibility_fixture for fragment in (
             "def origin[T](value: T) -> i64 error[Provider::GenericFault]",
             "def origin(value: i64) -> i64 error[Provider::ConcreteFault]",
@@ -153,7 +154,7 @@ def check_try_family_visibility(
             "if grep -qF 'try requires a fallible expression' <<< \"$stage1_output\"; then")):
         raise SystemExit("Try private-overload visibility control must preserve direct and cached public generic mismatch diagnostics")
     private_same_named_types_fixture = (ROOT / "test/repro/error_handling/try_overloads/try_overload_private_same_named_module_types.elisa").read_text()
-    private_same_named_types_smoke = (ROOT / "test/parity/try_overload_private_same_named_module_types_smoke.sh").read_text()
+    private_same_named_types_smoke = (ROOT / "test/parity/error_handling/try_overload_selection/try_overload_private_same_named_module_types_smoke.sh").read_text()
     if not all(fragment in private_same_named_types_fixture for fragment in (
             "module NamedProvider:",
             "struct Widget:",
@@ -171,7 +172,7 @@ def check_try_family_visibility(
             "== 2")):
         raise SystemExit("Try named-type visibility fixture must reject same-spelled nominal mismatches for direct and cached calls")
     nominal_identity_controls_fixture = (ROOT / "test/repro/error_handling/try_import_visibility/try_overload_nominal_identity_controls.elisa").read_text()
-    nominal_identity_controls_smoke = (ROOT / "test/parity/try_overload_nominal_identity_controls_smoke.sh").read_text()
+    nominal_identity_controls_smoke = (ROOT / "test/parity/error_handling/try_overload_selection/try_overload_nominal_identity_controls_smoke.sh").read_text()
     if not all(fragment in nominal_identity_controls_fixture for fragment in (
             "module HiddenTypes:",
             "private:",
@@ -213,7 +214,7 @@ def check_try_family_visibility(
             "expected_rows=$'L51'")):
         raise SystemExit("Try nominal identity controls must preserve selected families despite private or statically inactive same-spelled type declarations")
     nested_forward_fixture = (ROOT / "test/repro/error_handling/try_overloads/try_overload_nested_and_forwarded_calls.elisa").read_text()
-    nested_forward_smoke = (ROOT / "test/parity/try_overload_nested_and_forwarded_calls_smoke.sh").read_text()
+    nested_forward_smoke = (ROOT / "test/parity/error_handling/try_overload_selection/try_overload_nested_and_forwarded_calls_smoke.sh").read_text()
     if not all(fragment in nested_forward_fixture for fragment in (
             "def choose(value: i64)",
             "def choose(value: bool)",
@@ -227,7 +228,7 @@ def check_try_family_visibility(
             "try requires a fallible expression")):
         raise SystemExit("Try receiver guards must preserve a known public nested-call winner, resolve forwarded overload families from known parameters, and retain forwarded singleton inference")
     cross_module_private_fixture = (ROOT / "test/repro/error_handling/try_overloads/try_overload_cross_module_private_cached_winner.elisa").read_text()
-    cross_module_private_smoke = (ROOT / "test/parity/try_overload_cross_module_private_cached_winner_smoke.sh").read_text()
+    cross_module_private_smoke = (ROOT / "test/parity/error_handling/try_overload_selection/try_overload_cross_module_private_cached_winner_smoke.sh").read_text()
     if not all(fragment in cross_module_private_fixture for fragment in (
             "def choose[T](receiver: T) -> i64 error[LibA::GenericFault]",
             "from LibB import choose",
@@ -245,7 +246,7 @@ def check_try_family_visibility(
             "if grep -qE 'is private to module|try requires a fallible expression'")):
         raise SystemExit("Try cached winner coverage must keep sibling-only private imports out of public generic calls")
     static_import_fixture = (ROOT / "test/repro/error_handling/try_overloads/try_overload_static_import_family.elisa").read_text()
-    static_import_smoke = (ROOT / "test/parity/try_overload_static_import_family_smoke.sh").read_text()
+    static_import_smoke = (ROOT / "test/parity/error_handling/try_overload_selection/try_overload_static_import_family_smoke.sh").read_text()
     if not all(fragment in static_import_fixture for fragment in (
             "const USE_INACTIVE_PROVIDER: bool = false",
             "static if USE_INACTIVE_PROVIDER:",
@@ -264,7 +265,7 @@ def check_try_family_visibility(
     if not (static_import_fixture.index("from InactiveProvider import origin") < static_import_fixture.index("from ActiveProvider import origin")):
         raise SystemExit("Try static-import coverage must put the inactive import before the active fallback import")
     static_alias_fixture = (ROOT / "test/repro/error_handling/try_overloads/try_overload_static_alias_family.elisa").read_text()
-    static_alias_smoke = (ROOT / "test/parity/try_overload_static_alias_family_smoke.sh").read_text()
+    static_alias_smoke = (ROOT / "test/parity/error_handling/try_overload_selection/try_overload_static_alias_family_smoke.sh").read_text()
     static_alias_propagation_row = compact_inline(function_section(source_text, "check_try_propagation_row"))
     if not all(fragment in static_alias_fixture for fragment in (
             "const USE_INACTIVE_PROVIDER: bool = false",

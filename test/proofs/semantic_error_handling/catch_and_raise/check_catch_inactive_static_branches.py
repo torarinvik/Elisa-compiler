@@ -19,8 +19,8 @@ PARSER_BINARY = (ROOT / "src/parser/expressions/parser_expr_binary.elisa").read_
 PARSER_LITERALS = (ROOT / "src/parser/expressions/parser_expr_literals.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_inactive_static_branches.elisa").read_text()
 UNKNOWN_FIXTURE = (ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_unknown_static_branches.elisa").read_text()
-SMOKE = (ROOT / "test/parity/catch_inactive_static_branches_smoke.sh").read_text()
-UNKNOWN_SMOKE = (ROOT / "test/parity/catch_unknown_static_branches_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/error_handling/catch_and_raise_lookup/catch_inactive_static_branches_smoke.sh").read_text()
+UNKNOWN_SMOKE = (ROOT / "test/parity/error_handling/catch_and_raise_lookup/catch_unknown_static_branches_smoke.sh").read_text()
 
 
 def function_source(source: str, name: str) -> str:

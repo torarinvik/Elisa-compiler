@@ -24,7 +24,7 @@
 # seconds. That second case is real: on a swapping machine this gate reported a DIFFERENT
 # set of "runaway loop" cases on every run, including ones where the STAGE0 binary was the
 # one that timed out. Retrying costs 30s on a genuine hang and removes the false positives.
-source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/run_timeout.sh"
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/shared/run_timeout.sh"
 RUN() { elisa_run_timeout 10 "$@"; }
 set -u
 # A MISSPELLED or not-yet-defined check helper is `command not found` -- which bash reports
@@ -50,7 +50,7 @@ mkdir -p "$BUILD"
 
 # 1. Build the stage1 native emitter (itself an Elisa program).
 # Shared, race-free builder (see build_emit_native.sh); run_all primes it once.
-if ! ELISA_EMIT_NATIVE="$BUILD/emit_native" REPO_ROOT="$ROOT" bash "$ROOT/test/parity/build_emit_native.sh"; then
+if ! ELISA_EMIT_NATIVE="$BUILD/emit_native" REPO_ROOT="$ROOT" bash "$ROOT/test/parity/shared/build_emit_native.sh"; then
     echo "backend_native_smoke FAILED: could not build emit_native"; exit 1
 fi
 
@@ -78,10 +78,10 @@ pass=0
 total=0
 
 SMOKE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-source "$SMOKE_DIR/backend_smoke_behavior.sh"
-source "$SMOKE_DIR/backend_smoke_ir.sh"
-source "$SMOKE_DIR/backend_smoke_differential.sh"
-source "$SMOKE_DIR/backend_smoke_declines.sh"
+source "$SMOKE_DIR/backend_and_llvm/native_backend_cases/backend_smoke_behavior.sh"
+source "$SMOKE_DIR/backend_and_llvm/native_backend_cases/backend_smoke_ir.sh"
+source "$SMOKE_DIR/backend_and_llvm/native_backend_cases/backend_smoke_differential.sh"
+source "$SMOKE_DIR/backend_and_llvm/native_backend_cases/backend_smoke_declines.sh"
 
 if [ "$pass" -ne "$total" ]; then
     echo "backend_native_smoke FAILED: passed=$pass total=$total"

@@ -26,7 +26,7 @@ POSITIONAL = source("src/semantic/type_checks/fields_and_indexing/check_position
 PACKED = source("src/semantic/declarations/data_layouts/check_packed_move_store.elisa")
 LOCAL_VIEW = source("src/semantic/regions/views/check_local_view_return_escape_lambdas.elisa")
 FIXTURE = source("test/repro/structs_and_generics/generic_functions_and_fields/new_construct_owner_line_zero.elisa")
-SMOKE = source("test/parity/new_construct_owner_line_zero_smoke.sh")
+SMOKE = source("test/parity/generics/new_construct_owner_line_zero_smoke.sh")
 
 target_start = PARSER.find("def new_construct_target_position(")
 target_end = PARSER.find("\n\n", target_start)

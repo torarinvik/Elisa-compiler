@@ -8,7 +8,7 @@ parameter_control = (root / "test/fixtures/backend/error_unions/return_error_uni
 subset_control = (root / "test/fixtures/backend/error_unions/return_error_union_local_source_forwarding.elisa").read_text()
 minimal_fixture = (root / "test/fixtures/backend/error_unions/return_error_union_local_forwarding_minimal.elisa").read_text()
 full_fixture = (root / "test/fixtures/backend/error_unions/return_error_union_local_source_full_family.elisa").read_text()
-smoke = (root / "test/parity/backend_error_union_local_forwarding_smoke.sh").read_text()
+smoke = (root / "test/parity/error_handling/code_generation/backend_error_union_local_forwarding_smoke.sh").read_text()
 
 forward_start = return_source.index("if forwarded_type.kind == TypeKind.ErrorUnion:")
 forward_end = return_source.index("# A direct large-aggregate call", forward_start)

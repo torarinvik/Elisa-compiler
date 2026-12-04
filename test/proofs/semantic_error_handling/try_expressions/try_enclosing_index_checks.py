@@ -259,7 +259,7 @@ else:
             "def caller_correct_family() -> i64 error[Consumer::BoolFault]",
             "return try choose(make_flag())")):
         raise SystemExit("Try imported-call argument coverage must bind receiver overload ranking to one visible imported function's concrete return type")
-    imported_argument_smoke = (ROOT / "test/parity/try_overload_imported_argument_type_id_smoke.sh").read_text()
+    imported_argument_smoke = (ROOT / "test/parity/error_handling/try_overload_selection/try_overload_imported_argument_type_id_smoke.sh").read_text()
     if not all(fragment in imported_argument_smoke for fragment in (
             "try_overload_imported_argument_type_id.elisa",
             "expected_rows=$'L24'",

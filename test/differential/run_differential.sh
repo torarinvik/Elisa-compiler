@@ -114,7 +114,7 @@ if [[ "${1:-}" == "--one" ]]; then
   exit 0
 fi
 
-source "$ROOT/test/parity/host_jobs.sh"
+source "$ROOT/test/parity/shared/host_jobs.sh"
 JOBS="${ELISA_DIFF_JOBS:-$(elisa_host_jobs)}"
 mkdir -p "$WORK/res"
 bash "$ROOT/scripts/write_profiler_hook_fallbacks.sh" > "$WORK/profiler_hooks.c"

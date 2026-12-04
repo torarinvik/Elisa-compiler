@@ -15,7 +15,7 @@ MISSING_VALUE = ROOT / "test/fixtures/effects/abstract_operations/operation_iden
 GENERIC_ARITY = ROOT / "test/fixtures/effects/abstract_operations/operation_identity_same_leaf_generic_arity.neg.elisa"
 AMBIGUOUS_BARE = ROOT / "test/fixtures/effects/abstract_operations/operation_identity_ambiguous_bare.neg.elisa"
 AMBIGUOUS_HELPER = ROOT / "test/fixtures/effects/abstract_operations/helper_ambiguous_bare_operation_identity.neg.elisa"
-SMOKE = ROOT / "test/parity/effect_handler_stage1_smoke.sh"
+SMOKE = ROOT / "test/parity/effects_and_concurrency/effects/effect_handler_stage1_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

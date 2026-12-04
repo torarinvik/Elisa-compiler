@@ -16,7 +16,7 @@ INFERENCE_SOURCE = (ROOT / "src/semantic/error_handling/error_sets_and_catch/che
 PARSER_SOURCE = (ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_param_zero_offset_identity.elisa").read_text()
 INFERENCE_FIXTURE = (ROOT / "test/repro/error_handling/error_set_parameters/errorset_param_zero_offset_identity.elisa").read_text()
-SMOKE = (ROOT / "test/parity/catch_param_zero_offset_identity_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/error_handling/catch_arms/catch_param_zero_offset_identity_smoke.sh").read_text()
 
 
 def function_source(source: str, name: str) -> str:

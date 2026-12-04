@@ -41,7 +41,7 @@ pipeline = read_semantic_declaration_source(ROOT / "src/semantic/semantic_api/fu
 unsafe_report = source("src/driver/interface_and_unsafe_reports/elisac_emit_unsafe_externs.elisa")
 backend_ensure = source("src/backend/statements/codegen_extern_ensure.elisa")
 backend_side_tables = source("src/backend/types/registry/codegen_struct_table_side_tables.elisa")
-gate = read_parity_smoke_source(ROOT / "test/parity/diagnostics_smoke.sh")
+gate = read_parity_smoke_source(ROOT / "test/parity/semantic_analysis/diagnostics_oracles/diagnostics_smoke.sh")
 
 capture = function_text(parser_signature, "capture_extern_header_contracts")
 if "extern_offset: u32" not in capture or "drain_signature_contracts(extern_line, extern_offset)" not in capture:

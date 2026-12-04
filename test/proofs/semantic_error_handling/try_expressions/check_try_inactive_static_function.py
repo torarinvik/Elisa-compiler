@@ -9,7 +9,7 @@ CALLABLE_ROWS = ((ROOT / "src/semantic/error_handling/raise_and_try/check_try_fa
 TRY_CHECK = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_callable_lookup.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_error_family.elisa").read_text()
 NONCALL = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/noncall_scan.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/noncall_checks.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/error_handling/try_function_identity/try_inactive_static_function_family.elisa").read_text()
-SMOKE = (ROOT / "test/parity/try_inactive_static_function_family_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/error_handling/try_lookup_and_scopes/try_inactive_static_function_family_smoke.sh").read_text()
 
 
 def function_source(source: str, name: str) -> str:

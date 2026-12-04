@@ -40,7 +40,7 @@ def main():
     # Compile the actual source file so the compiler can attribute trusted
     # runtime declarations to their defining include files.
     source = ROOT / "src" / "driver" / "elisac.elisa"
-    rebuild_guard = ROOT / "test" / "parity" / "compiler_rebuild_timeout.sh"
+    rebuild_guard = ROOT / "test" / "parity" / "shared" / "compiler_rebuild_timeout.sh"
     command = ["bash", str(rebuild_guard), str(BIN), "-o", os.path.join(work, "out.o"), str(source)]
     # The yardstick, measured in this same run and on this same machine state.
     reference = None

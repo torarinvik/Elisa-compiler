@@ -42,12 +42,12 @@ The first level is a compiler area, the second a topic inside it. Each area fold
 
 ## Who reads these fixtures
 
-- `test/parity/diagnostics_smoke.sh` checks each `.pos`/`.neg` twin for its expected message.
-  Its list of names, `test/parity/diagnostics_fixture_inventory.sh`, gives each name with its
+- `test/parity/semantic_analysis/diagnostics_oracles/diagnostics_smoke.sh` checks each `.pos`/`.neg` twin for its expected message.
+  Its list of names, `test/parity/semantic_analysis/diagnostics_oracles/diagnostics_fixture_inventory.sh`, gives each name with its
   folder (for example `operators/comparisons/self_comparison`), and
   `diagnostics_owner_region_cases.sh` and `diagnostics_affine_storage_cases.sh` name their
   files the same way.
-- `test/parity/diagnostics_diff.sh`, `diagnostic_line_parity.sh`, `diagnostic_columns_smoke.sh`
+- `test/parity/semantic_analysis/diagnostics_oracles/diagnostics_diff.sh`, `diagnostic_line_parity.sh`, `diagnostic_columns_smoke.sh`
   and `driver_acceptance_smoke.sh` compare Stage1 with Stage0 on every fixture below this
   folder; `test/breadth/malformed_input_fuzz.py` mutates them.
 - Other smokes in `test/parity/` and proofs in `test/proofs/` name single fixtures by path.
@@ -70,5 +70,5 @@ and review the difference before committing it.
 
 Pick the area and topic that match the check under `src/semantic/` that raises the
 diagnostic, keep the `.pos` and `.neg` twins together, add the name with its folder to
-`test/parity/diagnostics_fixture_inventory.sh`, and record its count in the area's table. When
+`test/parity/semantic_analysis/diagnostics_oracles/diagnostics_fixture_inventory.sh`, and record its count in the area's table. When
 a topic folder reaches 20 files, split it by topic.

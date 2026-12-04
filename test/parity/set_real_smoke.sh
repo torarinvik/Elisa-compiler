@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Compile and execute each real stdlib case through both compiler drivers.
 set -euo pipefail
-source "$(dirname "${BASH_SOURCE[0]}")/real_std_runtime_cases.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/runtime_library/collections/real_std_runtime_cases.sh"
 real_std_collections_setup
 
 set_case() {

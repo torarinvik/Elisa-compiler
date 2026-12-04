@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[4]
 PARSER = ROOT / "src/parser/declarations/parser_decl_module.elisa"
 ALIAS_TARGETS = ROOT / "src/driver/pymodule/default_arguments/defaults/alias_targets.elisa"
 FIXTURE = ROOT / "test/repro/python_modules/enum_lookup/pymodule_private_function_same_name_public_enum.elisa"
-SMOKE = ROOT / "test/parity/pymodule_private_function_same_name_public_enum_smoke.sh"
+SMOKE = ROOT / "test/parity/python_modules/name_lookup/pymodule_private_function_same_name_public_enum_smoke.sh"
 
 
 def compact_function(source: str, name: str) -> str:

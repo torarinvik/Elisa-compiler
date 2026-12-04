@@ -32,8 +32,8 @@ while user-defined fields with the same spelling retain ordinary lifetime checks
 ## Reproduction
 
 ```
-bash test/parity/loop_region_reuse_smoke.sh
-bash test/parity/profile_loop_regions.sh BEFORE_BINARY AFTER_BINARY OUTPUT_DIRECTORY
+bash test/parity/regions_and_memory/automatic_memory/loop_region_reuse_smoke.sh
+bash test/parity/regions_and_memory/automatic_memory/profile_loop_regions.sh BEFORE_BINARY AFTER_BINARY OUTPUT_DIRECTORY
 ```
 
 Set `ELISA_STAGE1_BIN` for the runtime smoke and `ELISA_PROFILER` if the profiler
@@ -76,7 +76,7 @@ byte-identical object for the timing workload to the measured candidate.
 Reproduce the control with:
 
 ```
-bash test/parity/time_loop_regions.sh BEFORE_BINARY AFTER_BINARY OUTPUT_DIRECTORY
+bash test/parity/regions_and_memory/automatic_memory/time_loop_regions.sh BEFORE_BINARY AFTER_BINARY OUTPUT_DIRECTORY
 ```
 
 Local raw captures and summary: `build/loop-memory-20260914/`. These ignored build
@@ -131,7 +131,7 @@ allocation behavior. Missing proof never means permission to reclaim memory.
 The smoke gate checks runtime parity with stage0, requires scratch lowering for
 simple and transitive helper calls, and requires fallback for mutation, overloads,
 and outer-container growth. `test/bench/loop_region_helpers.elisa` and the extended
-`test/parity/profile_loop_regions.sh` measure the new case with elisa-profiler.
+`test/parity/regions_and_memory/automatic_memory/profile_loop_regions.sh` measure the new case with elisa-profiler.
 
 Measured helper-call workload (five full-trace repetitions, one warmup; same source
 and pinned runtime): median peak RSS 8,323,072 → 1,769,472 bytes (about 79% lower).
@@ -206,7 +206,7 @@ CPU time, so the uninstrumented reduction control is also recorded: median CPU
 timings are indicative, not a ratchet. Artifacts are in
 `build/memory-reductions-20260914/`.
 
-Real-parser profiling is reproducible with `test/parity/profile_parser_memory.sh
+Real-parser profiling is reproducible with `test/parity/regions_and_memory/automatic_memory/profile_parser_memory.sh
 COMPILER OUTPUT_DIRECTORY [SOURCE_INPUT] [MODE]` (default mode: `sample`). The earlier compiler rejects its traced
 build because function prologues inherit the previous function's debug location.
 The new emitter establishes a function-local fallback location, preserves statement
@@ -355,7 +355,7 @@ claimed. The arena still retains the same backing capacity.
 
 Captures and analyses are in `build/token-transfer-20260914/`, including
 `summary.json`, `{before,after}/parser.json`, and `{before,after}-sites.json`.
-`test/parity/profile_token_transfer.sh COMPILER OUT [INPUT]` reproduces the parser
+`test/parity/regions_and_memory/automatic_memory/profile_token_transfer.sh COMPILER OUT [INPUT]` reproduces the parser
 capture and bounded lifetime analysis for a chosen source revision.
 
 The optimized product was rebuilt and installed, then passed the returned-buffer
@@ -396,14 +396,14 @@ These values are not RSS or committed physical pages.
 
 ### Reproduction and speed evidence
 
-`test/parity/memory_decisions_smoke.sh` checks output-reference and parser runtime
+`test/parity/regions_and_memory/automatic_memory/memory_decisions_smoke.sh` checks output-reference and parser runtime
 behavior against stage0, parser arena separation, and cached-capacity events.
-`test/parity/profile_memory_decisions.sh COMPILER OUT` captures the lifecycle
+`test/parity/regions_and_memory/automatic_memory/profile_memory_decisions.sh COMPILER OUT` captures the lifecycle
 workload, including explicit adoption, rewind, and trim.
-`test/parity/profile_parser_scratch.sh COMPILER OUT` compares ten surviving ASTs
+`test/parity/regions_and_memory/automatic_memory/profile_parser_scratch.sh COMPILER OUT` compares ten surviving ASTs
 with shared versus temporary token storage.
 
-`test/parity/benchmark_memory_speed.sh COMPILER OUT` builds ordinary, untraced parser
+`test/parity/regions_and_memory/automatic_memory/benchmark_memory_speed.sh COMPILER OUT` builds ordinary, untraced parser
 executables and uses elisa-profiler's `scripts/benchmark-native.py`. Compilation is
 excluded; pairs have randomized baseline/candidate order, two warmups, fifteen
 measured repetitions, identical output checks, and executable/input hashes.

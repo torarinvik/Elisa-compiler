@@ -25,7 +25,7 @@ RANGE = ROOT / "src/semantic/type_checks/integer_ranges/const_float_cast_range.e
 CHECKER = ROOT / "src/semantic/type_checks/integer_ranges/check_const_float_cast.elisa"
 CODEGEN_TYPES = ROOT / "src/backend/types/codegen_value_type.elisa"
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
-PARITY = ROOT / "test/parity/const_float_cast_smoke.sh"
+PARITY = ROOT / "test/parity/backend_and_llvm/values_and_layout/const_float_cast_smoke.sh"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

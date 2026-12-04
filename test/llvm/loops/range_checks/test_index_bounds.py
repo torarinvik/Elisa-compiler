@@ -5,7 +5,7 @@
 `a >=u n'` and `b >=u n'` with `n' = freeze(n) & SIGNED_MAX`, when LazyValueInfo bounds n to
 a nonnegative range. On Darwin AArch64 the function's small leaf loops are aligned to 16
 bytes unless they set an alignment. The expected counts are the ones the C++ pass reported
-for the same shapes (index_bounds_cases.py); test/parity/index_bounds_smoke.py links the
+for the same shapes (index_bounds_cases.py); test/parity/backend_and_llvm/llvm_pass_qualification/index_bounds_smoke.py links the
 rewritten functions against the originals.
 """
 import sys

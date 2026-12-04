@@ -11,10 +11,10 @@ ROOT = Path(__file__).resolve().parents[4]
 PARSER = (ROOT / "src/parser/declarations/functions_and_types/parser_types_struct.elisa").read_text()
 CHECKER = (ROOT / "src/semantic/type_checks/fields_and_indexing/check_field_default_type.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/structs_and_generics/struct_fields_and_tuples/field_default_type_owner_line_zero.elisa").read_text()
-SMOKE = read_parity_smoke_source(ROOT / "test/parity/diagnostics_smoke.sh")
+SMOKE = read_parity_smoke_source(ROOT / "test/parity/semantic_analysis/diagnostics_oracles/diagnostics_smoke.sh")
 TYPE_HEAD_FIXTURE = (ROOT / "test/repro/structs_and_generics/struct_fields_and_tuples/field_default_type_mutable_parens.elisa").read_text()
-TYPE_HEAD_SMOKE = (ROOT / "test/parity/field_default_type_head_smoke.sh").read_text()
-AST_TESTS = (ROOT / "test/parity/parser_ast_decls.elisa").read_text()
+TYPE_HEAD_SMOKE = (ROOT / "test/parity/semantic_analysis/declaration_checks/field_default_type_head_smoke.sh").read_text()
+AST_TESTS = (ROOT / "test/parity/lexer_and_parser/parser_ast_tests/parser_ast_decls.elisa").read_text()
 
 
 def function_source(source: str, name: str) -> str:

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "src/semantic/declarations/generics_and_interfaces/check_impl_conformance.elisa"
 PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 FIXTURE = ROOT / "test/repro/error_handling/error_union_resolution/impl_error_set_offset_identity.elisa"
-SMOKE = ROOT / "test/parity/qualified_error_set_smoke.sh"
+SMOKE = ROOT / "test/parity/error_handling/qualified_error_calls/qualified_error_set_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

@@ -38,14 +38,14 @@ stage0 has no flag. It chooses by optimization level:
 - It wraps from `-O1` up.
 
 This makes stage0 `-O0` equal to stage1's default, and stage0 `-O2` equal to stage1's
-`-foverflow=wrap`. `test/parity/overflow_mode_smoke.sh` checks both pairings.
+`-foverflow=wrap`. `test/parity/backend_and_llvm/values_and_layout/overflow_mode_smoke.sh` checks both pairings.
 
 stage1 keeps trapping at `-O2` on purpose: an optimized build is not allowed to be less
 safe than a debug build unless you explicitly ask for it.
 
 ## Tests
 
-`test/parity/overflow_mode_smoke.sh` computes `i64::MAX + 1` from a runtime value and
+`test/parity/backend_and_llvm/values_and_layout/overflow_mode_smoke.sh` computes `i64::MAX + 1` from a runtime value and
 checks all of the following:
 
 - It traps under the default, under `-foverflow=trap`, and under `-foverflow=trap` with

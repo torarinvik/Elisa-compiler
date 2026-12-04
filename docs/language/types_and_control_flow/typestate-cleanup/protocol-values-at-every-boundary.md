@@ -3,7 +3,7 @@
 A protocol family such as a command buffer's
 `Recording -> Committed -> Completed` is checked the same way by both
 compilers. The rules below are what a library can rely on, and
-`test/parity/protocol_state_boundaries_smoke.sh` checks each of them on both
+`test/parity/ownership_and_borrowing/protocols/protocol_state_boundaries_smoke.sh` checks each of them on both
 compilers with the programs in `test/parity/fixtures/protocol_states`.
 
 ### A value is used only in the state its type names

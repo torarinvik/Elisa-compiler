@@ -47,7 +47,7 @@ The Stage1 regression and explicit verifier gate:
 
 ```sh
 ELISA_STAGE1_BIN=<clean-q01-worktree>/bin/elisac-stage1 \
-  bash test/parity/nested_optional_ast_pattern_stage1_smoke.sh
+  bash test/parity/control_flow_and_patterns/pattern_matching/nested_optional_ast_pattern_stage1_smoke.sh
 <clean-q01-worktree>/bin/elisac-stage1 -emit llvm -O0 \
   -o /tmp/nested-optional.ll test/fixtures/backend/nested_optional_ast_match.elisa
 <llvm-bindir>/opt -passes=verify -disable-output /tmp/nested-optional.ll

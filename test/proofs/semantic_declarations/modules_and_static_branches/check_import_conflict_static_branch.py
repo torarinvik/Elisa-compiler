@@ -12,7 +12,7 @@ SAME_LINE_FIXTURE = ROOT / "test/repro/modules_and_visibility/imports_and_aliase
 UNKNOWN_SIBLINGS_FIXTURE = ROOT / "test/repro/modules_and_visibility/imports_and_aliases/import_conflict_unknown_static_siblings.elisa"
 UNKNOWN_UNCONDITIONAL_FIXTURE = ROOT / "test/repro/modules_and_visibility/imports_and_aliases/import_conflict_unknown_static_unconditional.elisa"
 UNKNOWN_SEPARATE_CHAINS_FIXTURE = ROOT / "test/repro/modules_and_visibility/imports_and_aliases/import_conflict_unknown_static_separate_chains.elisa"
-SMOKE = ROOT / "test/parity/import_conflict_mutually_exclusive_static_branches_smoke.sh"
+SMOKE = ROOT / "test/parity/modules_and_visibility/static_branches/import_conflict_mutually_exclusive_static_branches_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

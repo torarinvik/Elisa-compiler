@@ -30,7 +30,7 @@ gate_cache_key() {
   # a standalone exec-one without it falls back to hashing the binaries itself.
   local check_name="$1" root="$2"; shift 2
   local script="$1"
-  python3 "$root/test/parity/gate_cache_key.py" "$check_name" "$root" "$@"
+  python3 "$root/test/parity/shared/gate_runner/gate_cache_key.py" "$check_name" "$root" "$@"
 }
 
 if [[ "${1:-}" == "--exec-one" ]]; then
@@ -137,7 +137,7 @@ if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
   if ! bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$S0_BUILD_TARGET"; then
     env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 \
       ELISA_CORE="$ELISA_CORE" ELISA_REBUILD_PROFILE="${ELISA_REBUILD_PROFILE:-0}" \
-      bash "$REPO_ROOT/test/parity/compiler_rebuild_timeout.sh" --stage0-root "$ELISA_CORE/compiler" \
+      bash "$REPO_ROOT/test/parity/shared/compiler_rebuild_timeout.sh" --stage0-root "$ELISA_CORE/compiler" \
       python3 "$REPO_ROOT/scripts/stage1_build_support/stage0_provenance.py" build --root "$ELISA_CORE/compiler" --binary "$S0_BUILD_TARGET" || {
       echo "error: could not build stage0 with current provenance" >&2; exit 2; }
   fi
@@ -147,14 +147,14 @@ if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
   # race-free without silently replacing stage1 with stage0.
   if ! (
     export REPO_ROOT ELISA_STAGE1_BIN="$STAGE1_BIN" ELISA_RUNTIME_OBJ="$RUNTIME_OBJ"
-    source "$REPO_ROOT/test/parity/build_parse_report.sh"
+    source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
   ); then
     echo "error: could not prebuild stage1 parse_report — workers would each rebuild it and race" >&2
     exit 2
   fi
-  bash "$REPO_ROOT/test/parity/easm_project_driver_smoke.sh" >/dev/null 2>&1 || true
+  bash "$REPO_ROOT/test/parity/elisa_assembly/toolchain/easm_project_driver_smoke.sh" >/dev/null 2>&1 || true
   # emit_native: twelve checks share build/emit_native; prime it once so none races (Phase T).
-  REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/build_emit_native.sh" >/dev/null 2>&1 || true
+  REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_emit_native.sh" >/dev/null 2>&1 || true
   export ELISA_GATE_PREBUILT=1
 fi
 # The stage0 ORACLE is memoised (tools/s0cache): an unchanged question gets its stored answer,
@@ -181,7 +181,7 @@ fi
 # now retry a timeout before believing it, but the cheaper fix is not to oversubscribe:
 # scale the pool by FREE memory, so a busy desktop runs a narrower, honest gate instead of a
 # wide, flaky one. ELISA_GATE_JOBS still overrides for a machine known to be quiet.
-source "$REPO_ROOT/test/parity/gate_memory_jobs.sh"
+source "$REPO_ROOT/test/parity/shared/gate_runner/gate_memory_jobs.sh"
 GATE_JOBS="${ELISA_GATE_JOBS:-$(gate_jobs_by_memory)}"
 # Inner fan-out per worker: the pool already fills the host, so each harness gets its share
 # (host width / pool), never the whole core count again (Phase T — nested `xargs -P nproc`
@@ -192,7 +192,7 @@ GATE_JOBS="${ELISA_GATE_JOBS:-$(gate_jobs_by_memory)}"
 # check that sets the gate's makespan: 226 programs one at a time while pool slots drained
 # to idle (measured: still running at 25 min, against 121 s at -P 32). A long pole starved
 # to one process costs far more wall than the mild oversubscription of unblocking it.
-source "$REPO_ROOT/test/parity/host_jobs.sh"
+source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
 _host_w="$(elisa_host_jobs)"
 _fair=$(( (_host_w + GATE_JOBS - 1) / GATE_JOBS )); (( _fair < 2 )) && _fair=2
 export ELISA_JOBS="${ELISA_JOBS:-$_fair}"
@@ -203,7 +203,7 @@ export ELISA_HEAVY_JOBS="${ELISA_HEAVY_JOBS:-$_heavy}"
 # create and delete scratch files inside test/ mid-run otherwise make every
 # per-check walk observe a different transient state, and no key ever matches
 # across runs (v6: 0 cache hits on a byte-identical tree).
-if _tree_hash="$(python3 "$REPO_ROOT/test/parity/gate_tree_hash.py" "$REPO_ROOT")"; then
+if _tree_hash="$(python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_tree_hash.py" "$REPO_ROOT")"; then
   export ELISA_GATE_TREE_HASH="$_tree_hash"
 else
   # A tree we cannot fully fingerprint must never produce cache hits. Keep the
@@ -214,7 +214,7 @@ else
 fi
 
 # One content hash of the selected product binaries and shared helpers for the whole run.
-export ELISA_GATE_BINS_HASH="$(python3 "$REPO_ROOT/test/parity/gate_bins_hash.py" "$REPO_ROOT")"
+export ELISA_GATE_BINS_HASH="$(python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_bins_hash.py" "$REPO_ROOT")"
 
 # Hash the external execution environment, tool binaries and their direct shared
 # libraries once for the worker pool. If any selected input cannot be inspected,
@@ -251,7 +251,7 @@ fi
 #   quick     every check whose last MEASURED time is <= ELISA_GATE_QUICK_MAX seconds
 #             (default 120), plus any check never measured. Times come from
 #             build/gate-timings.tsv (rewritten by every run) and fall back to the committed
-#             test/parity/gate_timings.tsv. On 2026-10-06 that kept 176 of 211 checks and cut
+#             test/parity/shared/gate_runner/gate_timings.tsv. On 2026-10-06 that kept 176 of 211 checks and cut
 #             ~9.5 h of serial time to ~25 min; what it skipped is printed first.
 #   full      everything. The ONLY profile a commit may rely on.
 #
@@ -285,7 +285,7 @@ profile_patterns() {
 }
 
 GATE_TIMINGS_LIVE="$REPO_ROOT/build/gate-timings.tsv"
-GATE_TIMINGS_SEED="$REPO_ROOT/test/parity/gate_timings.tsv"
+GATE_TIMINGS_SEED="$REPO_ROOT/test/parity/shared/gate_runner/gate_timings.tsv"
 QUICK_MAX="${ELISA_GATE_QUICK_MAX:-120}"
 QUICK_SKIPPED=()
 
@@ -354,47 +354,47 @@ resultdir="$(mktemp -d)"
 
 HEAVY_FIRST=(
   "$REPO_ROOT/test/parity/self_host_gen3_smoke.sh"       # 636s — the critical path
-  "$REPO_ROOT/test/parity/driver_acceptance_smoke.sh"    # 448s
-  "$REPO_ROOT/test/parity/differential_corpus.sh"        # 403s
-  "$REPO_ROOT/test/parity/resolve_smoke.sh"              # 335s
-  "$REPO_ROOT/test/parity/check_self_hostable.sh"        # 333s
-  "$REPO_ROOT/test/parity/malformed_input_smoke.sh"      # 314s
-  "$REPO_ROOT/test/parity/cli_includes_smoke.sh"         # 303s
-  "$REPO_ROOT/test/parity/compile_time_smoke.sh"         # 224s
-  "$REPO_ROOT/test/parity/adversarial_differential_smoke.sh"  # 206s
+  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/driver_acceptance_smoke.sh"    # 448s
+  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"        # 403s
+  "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/resolve_smoke.sh"              # 335s
+  "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/check_self_hostable.sh"        # 333s
+  "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/malformed_input_smoke.sh"      # 314s
+  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/cli_includes_smoke.sh"         # 303s
+  "$REPO_ROOT/test/parity/stage1_build_and_bootstrap/compile_time_smoke.sh"         # 224s
+  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/adversarial_differential_smoke.sh"  # 206s
   "$REPO_ROOT/test/parity/backend_native_smoke.sh"       # 169s
-  "$REPO_ROOT/test/parity/packed_sparse_word_bounds_smoke.sh"
-  "$REPO_ROOT/test/parity/packed_dense_word_bounds_smoke.sh"
-  "$REPO_ROOT/test/parity/arena_alloc_size_overflow_smoke.sh"
-  "$REPO_ROOT/test/parity/arena_runtime_lifecycle_smoke.sh"
-  "$REPO_ROOT/test/parity/arena_cache_concurrency_smoke.sh"
-  "$REPO_ROOT/test/parity/fixed_buffer_safety_smoke.sh"
-  "$REPO_ROOT/test/parity/runtime_string_allocation_smoke.sh"
-  "$REPO_ROOT/test/parity/runtime_string_view_safety_smoke.sh"
-  "$REPO_ROOT/test/parity/sview_representation_safety_smoke.sh"
-  "$REPO_ROOT/test/parity/named_tuple_darray_smoke.sh"
-  "$REPO_ROOT/test/parity/sview_relocation_smoke.sh"
-  "$REPO_ROOT/test/parity/destroyed_view_lifetime_smoke.sh"
-  "$REPO_ROOT/test/parity/region_pool_release_lifetime_smoke.sh"
-  "$REPO_ROOT/test/parity/json_opaque_dom_smoke.sh"
-  "$REPO_ROOT/test/parity/no_partial_backend_output_smoke.sh"
-  "$REPO_ROOT/test/parity/gate_cache_key_smoke.sh"
-  "$REPO_ROOT/test/parity/s0cache_output_failure_smoke.sh"
-  "$REPO_ROOT/test/parity/dict_index_optional_type_smoke.sh"
-  "$REPO_ROOT/test/parity/loop_smoke.sh"                 # 121s
-  "$REPO_ROOT/test/parity/extern_view_abi_smoke.sh"
-  "$REPO_ROOT/test/parity/scope_binding_smoke.sh"
-  "$REPO_ROOT/test/parity/semantic_internal_diff.sh"
+  "$REPO_ROOT/test/parity/backend_and_llvm/packed_stores/packed_sparse_word_bounds_smoke.sh"
+  "$REPO_ROOT/test/parity/backend_and_llvm/packed_stores/packed_dense_word_bounds_smoke.sh"
+  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/arena_alloc_size_overflow_smoke.sh"
+  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/arena_runtime_lifecycle_smoke.sh"
+  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/arena_cache_concurrency_smoke.sh"
+  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/fixed_buffer_safety_smoke.sh"
+  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/runtime_string_allocation_smoke.sh"
+  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/runtime_string_view_safety_smoke.sh"
+  "$REPO_ROOT/test/parity/regions_and_memory/view_lifetimes/sview_representation_safety_smoke.sh"
+  "$REPO_ROOT/test/parity/backend_and_llvm/values_and_layout/named_tuple_darray_smoke.sh"
+  "$REPO_ROOT/test/parity/regions_and_memory/view_lifetimes/sview_relocation_smoke.sh"
+  "$REPO_ROOT/test/parity/regions_and_memory/view_lifetimes/destroyed_view_lifetime_smoke.sh"
+  "$REPO_ROOT/test/parity/regions_and_memory/view_lifetimes/region_pool_release_lifetime_smoke.sh"
+  "$REPO_ROOT/test/parity/runtime_library/collections/json_opaque_dom_smoke.sh"
+  "$REPO_ROOT/test/parity/backend_and_llvm/declines_and_verification/no_partial_backend_output_smoke.sh"
+  "$REPO_ROOT/test/parity/shared/gate_runner/gate_cache_key_smoke.sh"
+  "$REPO_ROOT/test/parity/stage1_build_and_bootstrap/s0cache_output_failure_smoke.sh"
+  "$REPO_ROOT/test/parity/runtime_library/collections/dict_index_optional_type_smoke.sh"
+  "$REPO_ROOT/test/parity/control_flow_and_patterns/loops_and_comprehensions/loop_smoke.sh"                 # 121s
+  "$REPO_ROOT/test/parity/backend_and_llvm/extern_abi/extern_view_abi_smoke.sh"
+  "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/scope_binding_smoke.sh"
+  "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_internal_diff.sh"
 )
 
 # The named checks keep their descriptive labels; the glob keeps basenames, exactly as before.
 declare -a JOB_NAMES JOB_CMDS
 push() { in_profile "$1" || return 0; JOB_NAMES+=("$1"); shift; JOB_CMDS+=("$(printf '%s\037' "$@")"); }
 
-push "behavioural differential corpus (ratchet)" "$REPO_ROOT/test/parity/differential_corpus.sh"
+push "behavioural differential corpus (ratchet)" "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"
 # The file COUNT used to be in this label and rotted every time the frontend was split into
 # more part files; what the check actually asserts is the zero, so only the zero is named.
-push "self-hostable (0 unresolved across the frontend)" "$REPO_ROOT/test/parity/check_self_hostable.sh"
+push "self-hostable (0 unresolved across the frontend)" "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/check_self_hostable.sh"
 # The heavy smokes go in FIRST (see HEAVY_FIRST): a short named check ahead of them occupies
 # a pool slot that a long pole needs at t=0.
 for h in "${HEAVY_FIRST[@]}"; do
@@ -402,13 +402,13 @@ for h in "${HEAVY_FIRST[@]}"; do
 done
 push "runtime drift guard (elisacore_std in sync)" "$REPO_ROOT/scripts/check_runtime_drift.sh"
 push "seeded stress (module-private state, both compilers, executed)" "$REPO_ROOT/test/stress/run_stress.sh"
-push "lexer parity (stage1 == stage0)" "$REPO_ROOT/test/parity/run_parity.sh"
+push "lexer parity (stage1 == stage0)" "$REPO_ROOT/test/parity/lexer_and_parser/lexer/run_parity.sh"
 oracle_lane=(
-  "$REPO_ROOT/test/parity/parser_acceptance_diff.sh"
-  "$REPO_ROOT/test/parity/semantic_acceptance_diff.sh"
-  "$REPO_ROOT/test/parity/diagnostics_diff.sh"
-  "$REPO_ROOT/test/parity/semantic_internal_diff.sh"
-  "$REPO_ROOT/test/parity/parse_error_message_diff.sh"
+  "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/parser_acceptance_diff.sh"
+  "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_acceptance_diff.sh"
+  "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostics_diff.sh"
+  "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_internal_diff.sh"
+  "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/parse_error_message_diff.sh"
 )
 oracle_names=(
   "parser acceptance parity (stage1 == stage0)"
@@ -419,10 +419,13 @@ oracle_names=(
 )
 # Each area folder of test/fixtures/diagnostics carries its own diagnostic_counts.baseline.tsv.
 push "diagnostic breadth baseline" "$REPO_ROOT/test/breadth/run.sh" --folder-baselines "$REPO_ROOT"/test/fixtures/diagnostics/*/
-push "diagnostic line parity (ratchet)" "$REPO_ROOT/test/parity/diagnostic_line_parity.sh"
+push "diagnostic line parity (ratchet)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostic_line_parity.sh"
 
 serial_lane=()
-for smoke in "$REPO_ROOT"/test/parity/*_smoke.sh; do
+# Smokes live in area folders below test/parity; listed by file name, which names each check.
+parity_smokes=()
+while IFS= read -r smoke; do parity_smokes+=("$smoke"); done < <(find "$REPO_ROOT/test/parity" -type f -name '*_smoke.sh' | awk -F/ '{ print $NF "\t" $0 }' | sort | cut -f2-)
+for smoke in "${parity_smokes[@]}"; do
   skip=""
   for h in "${HEAVY_FIRST[@]}"; do [[ "$smoke" == "$h" ]] && skip=1; done
   [[ -n "$skip" ]] && continue
@@ -473,7 +476,7 @@ fi
 
 # Count CHECKS, not pool jobs: the two serial lanes are one job each but many checks.
 total_checks=$(( ${#JOB_NAMES[@]} + ${#serial_lane[@]} + oracle_checks ))
-TOTAL_AVAILABLE=$(( $(ls "$REPO_ROOT"/test/parity/*_smoke.sh | wc -l) + 11 ))
+TOTAL_AVAILABLE=$(( ${#parity_smokes[@]} + 11 ))
 if [[ "$GATE_PROFILE" == full ]]; then
   echo "stage1 parity gate — ${total_checks} checks, ${GATE_JOBS} at a time (2 serial lanes):"
 else
@@ -505,7 +508,7 @@ export ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="${LIBRARY_PATH-}"
 export ELISA_GATE_DISPATCH_SDKROOT_SET="${SDKROOT+x}"
 export ELISA_GATE_DISPATCH_SDKROOT_VALUE="${SDKROOT-}"
 dispatch_status=0
-"$ELISA_TOOL_PYTHON" "$REPO_ROOT/test/parity/gate_dispatch.py" "$resultdir" "$REPO_ROOT" "$GATE_JOBS" || dispatch_status=$?
+"$ELISA_TOOL_PYTHON" "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$resultdir" "$REPO_ROOT" "$GATE_JOBS" || dispatch_status=$?
 unset ELISA_GATE_DISPATCH_LIBRARY_PATH_SET ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE
 unset ELISA_GATE_DISPATCH_SDKROOT_SET ELISA_GATE_DISPATCH_SDKROOT_VALUE
 
@@ -551,7 +554,7 @@ rm -f /tmp/stage1_gate.$$.log
 # Remember what every check MEASURED this run, for `--profile quick`. A cached check reports
 # 0 s; that is not a measurement, so it keeps its previous time.
 mkdir -p "$(dirname "$GATE_TIMINGS_LIVE")"
-python3 "$REPO_ROOT/test/parity/gate_timings.py" "$GATE_TIMINGS_LIVE" "$timings_file"
+python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_timings.py" "$GATE_TIMINGS_LIVE" "$timings_file"
 if [[ -z "${ELISA_GATE_QUIET:-}" ]]; then
   echo "----------------------------------------"
   echo "slowest checks (seconds):"

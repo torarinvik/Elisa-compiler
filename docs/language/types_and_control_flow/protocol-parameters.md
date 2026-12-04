@@ -15,4 +15,4 @@ The annotation does not introduce a dynamically dispatched, boxed protocol value
 
 Receiverless protocol methods remain valid for operations that belong to a type. For instance operations, declare `self: Self` and pass a value. In elisa-ui, `UiPaint::replay(painter)` and `replay_range(painter, start, end)` now use the value receiver. Builtin backends expose `painter()` factories. AppKit and UIKit painter values capture their current graphics context; other backends retain their existing managed backend state.
 
-Runtime regression checks: `bash test/parity/protocol_parameters_smoke.sh`. This executes both compilers' objects and checks rejected protocol uses. elisa-ui also has `test/painter_instance_test.elisa` and its existing Skia recorder suite.
+Runtime regression checks: `bash test/parity/ownership_and_borrowing/protocols/protocol_parameters_smoke.sh`. This executes both compilers' objects and checks rejected protocol uses. elisa-ui also has `test/painter_instance_test.elisa` and its existing Skia recorder suite.

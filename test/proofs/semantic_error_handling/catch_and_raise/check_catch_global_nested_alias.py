@@ -10,7 +10,7 @@ PATTERN = ROOT / "src/semantic/contracts/termination/check_progress_safety/patte
 CATCH = ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_exhaustive.elisa"
 FIXTURE = ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_global_nested_alias.elisa"
 CHAIN_FIXTURE = ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_global_alias_head_later.elisa"
-SMOKE = ROOT / "test/parity/catch_global_nested_alias_smoke.sh"
+SMOKE = ROOT / "test/parity/error_handling/catch_and_raise_lookup/catch_global_nested_alias_smoke.sh"
 
 
 def compact(source: str) -> str:

@@ -115,7 +115,7 @@ and `shared-calls` sequences. Those fixtures contain no imports or import
 annotations, no local or region names, and no qualified `Expr.Scope` paths.
 They do not establish parity for import visibility, region-name classification,
 absent names, or the full range of module/member collisions. The separate
-`test/parity/incremental_semantic_session_control.sh` exercises negative-name
+`test/parity/incremental_compilation/control_scripts/incremental_semantic_session_control.sh` exercises negative-name
 invalidation on the ordinary graph route; it does not select `direct-surface`.
 Use targeted parity cases before broadening the experiment or making claims about
 those resolver inputs.
@@ -255,7 +255,7 @@ Warm exact-repeat timings are kept separate because SourceInput admission
 currently copies the declaration surface for validation. Compare separate
 `--functions` runs to inspect how that warm cost scales with surface size.
 The current call-facts fixture uses positive same-module names only. The separate
-`test/parity/incremental_semantic_session_control.sh` now checks a missing name,
+`test/parity/incremental_compilation/control_scripts/incremental_semantic_session_control.sh` now checks a missing name,
 declaration addition, removal, and exact-repeat negative lookup. That control still
 needs a fresh source-matched Stage1 run before NameLookup invalidation is
 correctness-qualified. This sequence is invalidation/reuse correctness coverage,

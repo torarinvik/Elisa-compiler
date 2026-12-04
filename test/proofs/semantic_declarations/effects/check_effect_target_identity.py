@@ -15,7 +15,7 @@ SEMANTIC_HANDLERS = ROOT / "src/semantic/effects/abstract_effects/check_effect_h
 SEMANTIC_EFFECTS = ROOT / "src/semantic/effects/abstract_effects/check_abstract_effects.elisa"
 FIXTURE = ROOT / "test/fixtures/effects/handler_targets_and_modules/handler_same_leaf_effect_identity.elisa"
 NEGATIVE = ROOT / "test/fixtures/effects/handler_targets_and_modules/handler_unresolved_effect_target_identity.neg.elisa"
-SMOKE = ROOT / "test/parity/effect_handler_stage1_smoke.sh"
+SMOKE = ROOT / "test/parity/effects_and_concurrency/effects/effect_handler_stage1_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

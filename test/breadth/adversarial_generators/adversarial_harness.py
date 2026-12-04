@@ -187,7 +187,7 @@ def main(generators):
     jobs = int(os.environ.get("ELISA_ADV_JOBS", "0") or 0) or int(os.environ.get("ELISA_JOBS", "0") or 0)
     if not jobs:
         jobs = os.cpu_count() or 4
-        try:  # a container CPU quota beats the visible core count (test/parity/host_jobs.sh)
+        try:  # a container CPU quota beats the visible core count (test/parity/shared/host_jobs.sh)
             quota, period = open("/sys/fs/cgroup/cpu.max").read().split()
             if quota != "max":
                 jobs = min(jobs, max(1, -(-int(quota) // int(period))))

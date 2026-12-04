@@ -24,7 +24,7 @@ and consumes a live known owner once. Failed consumption leaves facts unchanged.
 Serial zero remains valid, matching the actual resolver allocator. The two
 Boolean identity helpers expose their actual field predicates as postconditions.
 
-`test/parity/ownership_binding_flow_stage0_smoke.sh` checks actual fact operations
+`test/parity/ownership_and_borrowing/affine_and_linear/ownership_binding_flow_stage0_smoke.sh` checks actual fact operations
 at O0/O2: shadow/function isolation, consumed/live branch join, dead branch
 exclusion, all-dead joins, repeated consumption, and all sixteen consume inputs.
 It also compares all 256 pairs of frontier facts against an independent

@@ -9,9 +9,9 @@ PARSER_SIGNATURE = (ROOT / "src/parser/declarations/functions_and_types/parser_t
 PARSER_CLAUSES = (ROOT / "src/parser/declarations/functions_and_types/parser_types_signature_clauses.elisa").read_text()
 PARSER_FUNCTION = (ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa").read_text()
 CHECKER = (ROOT / "src/semantic/contracts/postconditions/check_ensures_structural.elisa").read_text()
-AST_TESTS = (ROOT / "test/parity/parser_ast_decls.elisa").read_text()
+AST_TESTS = (ROOT / "test/parity/lexer_and_parser/parser_ast_tests/parser_ast_decls.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/typestate_and_protocols/typestate_identity/typestate_ref_param_owner_line_zero.elisa").read_text()
-SMOKE = (ROOT / "test/parity/typestate_ref_param_owner_line_zero_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/ownership_and_borrowing/typestate/typestate_ref_param_owner_line_zero_smoke.sh").read_text()
 
 
 def function_source(source: str, name: str) -> str:

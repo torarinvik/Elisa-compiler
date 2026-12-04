@@ -33,7 +33,7 @@ pin_fixture = read("test/repro/regions_and_arenas/region_owner_identity/region_l
 fact_fixture = read("test/repro/regions_and_arenas/region_owner_identity/region_fact_owner_offset.elisa")
 cross_module_fact_fixture = read("test/repro/regions_and_arenas/region_owner_identity/region_fact_cross_module_owner.elisa")
 generic_fact_fixture = read("test/repro/regions_and_arenas/region_owner_identity/region_generic_owner_offset.elisa")
-smoke = read("test/parity/region_parameter_owner_offset_smoke.sh")
+smoke = read("test/parity/regions_and_memory/region_inference/region_parameter_owner_offset_smoke.sh")
 
 if "owner_offset: u32" not in ast or \
         'name: "__region_param"' not in parser or \

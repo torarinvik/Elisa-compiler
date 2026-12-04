@@ -5,7 +5,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "src/semantic/regions/explicit_regions/check_region_annotation_scalar.elisa"
-SMOKE = ROOT / "test/parity/region_scope_smoke.sh"
+SMOKE = ROOT / "test/parity/regions_and_memory/region_inference/region_scope_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

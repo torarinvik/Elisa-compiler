@@ -37,7 +37,7 @@ codec_source = root / "src/semantic/incremental/incremental_snapshot_codec.elisa
 semantic_source = root / "src/semantic/semantic.elisa"
 driver_source = root / "src/driver/elisac_incremental_cache.elisa"
 source_probes_source = root / "src/driver/elisac_source_probes.elisa"
-control_source = root / "test/parity/incremental_codec_integrity_control.elisa"
+control_source = root / "test/parity/incremental_compilation/control_programs/incremental_codec_integrity_control.elisa"
 positive_source = here / "incremental_semantic_options_key.elisa"
 negative_source = here / "incremental_semantic_options_key_rejected.elisa"
 

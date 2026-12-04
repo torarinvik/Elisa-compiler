@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="self-host-budget-") as work:
     compiler_group = work / "compiler-group"
     env.update(SUPERVISOR_GROUP=str(supervisor_group), COMPILER_GROUP=str(compiler_group))
     run = subprocess.run(
-        ["bash", str(root / "test/parity/compiler_rebuild_timeout.sh"), "bash", "-c",
+        ["bash", str(root / "test/parity/shared/compiler_rebuild_timeout.sh"), "bash", "-c",
          'ps -o pgid= -p "$$" > "$SUPERVISOR_GROUP"; exec bash "$@"',
          "bash", str(root / "scripts/stage1_build_support/self_host_gen2.sh"), str(work / "supervised")],
         cwd=root, env=env, capture_output=True, text=True, timeout=8,

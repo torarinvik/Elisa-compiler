@@ -37,5 +37,5 @@ An `extern` in an Elisa `.elisai` interface may describe another Elisa function.
 Such declarations must retain that function's Elisa signature; they are not
 all C bindings.
 
-Validation: `bash test/parity/int_c_abi_smoke.sh` runs native and wasm32 probes
+Validation: `bash test/parity/backend_and_llvm/extern_abi/int_c_abi_smoke.sh` runs native and wasm32 probes
 against both compilers, including signed C returns and generated JS bindings.

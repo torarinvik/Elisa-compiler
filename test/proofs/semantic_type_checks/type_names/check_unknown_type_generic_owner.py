@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[4]
 UNKNOWN_SOURCE = ROOT / "src/semantic/resolution/names/check_unknown_type_name.elisa"
 STRUCT_SOURCE = ROOT / "src/semantic/resolution/names/resolve_struct_layout.elisa"
 FIXTURE = ROOT / "test/repro/modules_and_visibility/static_scopes/unknown_type_generic_owner.elisa"
-SMOKE = ROOT / "test/parity/unknown_type_generic_owner_smoke.sh"
-GATE = ROOT / "test/parity/diagnostics_smoke.sh"
+SMOKE = ROOT / "test/parity/semantic_analysis/declaration_checks/unknown_type_generic_owner_smoke.sh"
+GATE = ROOT / "test/parity/semantic_analysis/diagnostics_oracles/diagnostics_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:
@@ -112,5 +112,5 @@ if fixture.count("#line 37 ") != 2 or fixture.count("#line 48 ") != 2 or \
     raise SystemExit("fixture must cover same-line direct, nested, element, struct, protocol and line-zero cases")
 
 if 'python3 "$REPO_ROOT/test/proofs/semantic_type_checks/type_names/check_unknown_type_generic_owner.py"' not in smoke or \
-        '"$REPO_ROOT/test/parity/unknown_type_generic_owner_smoke.sh"' not in gate:
+        '"$REPO_ROOT/test/parity/semantic_analysis/declaration_checks/unknown_type_generic_owner_smoke.sh"' not in gate:
     raise SystemExit("owner-scoping proof and regression smoke must be wired into the diagnostic gate")

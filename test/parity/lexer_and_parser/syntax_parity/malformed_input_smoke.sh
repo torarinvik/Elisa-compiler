@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# A compiler must DIAGNOSE malformed input, never crash on it — see the header of
+# test/breadth/malformed_input_fuzz.py for what this found and why nothing else could.
+set -uo pipefail
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+[ -x "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" ] || { echo "malformed_input FAIL: no stage1 binary" >&2; exit 1; }
+bash "$ROOT/scripts/assert_stage1_fresh.sh" || exit $?
+if ! REPO_ROOT="$ROOT" python3 "$ROOT/test/breadth/malformed_input_fuzz.py"; then
+    echo "malformed_input FAILED: a compiler run or IR verification failed" >&2
+    exit 1
+fi
+echo "malformed_input OK"

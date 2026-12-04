@@ -52,7 +52,7 @@ fi
 # The probe includes the std, so the runtime is already in the object; linking
 # elisacore_runtime.o as well is a duplicate-symbol error, not a missing one.
 if ! bash "$ROOT/scripts/elisac_stage1.sh" -emit exe -o "$BUILD/probe" \
-        "$ROOT/test/parity/project_report_probe.elisa" >"$BUILD/compile.log" 2>&1; then
+        "$ROOT/test/parity/driver_and_tooling/intermediate_formats_and_projects/project_report_probe.elisa" >"$BUILD/compile.log" 2>&1; then
     echo "FAIL: could not build the project-report probe"
     grep -v "warning:" "$BUILD/compile.log" | head -20
     exit 1

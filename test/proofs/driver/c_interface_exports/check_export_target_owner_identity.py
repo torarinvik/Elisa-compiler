@@ -15,10 +15,10 @@ UNSAFE_REPORT = (ROOT / "src/driver/interface_and_unsafe_reports/elisac_emit_uns
 UNSAFE_SEGMENTS = (ROOT / "src/driver/interface_and_unsafe_reports/elisac_emit_unsafe_report_segments.elisa").read_text()
 AST_DECL = (ROOT / "src/driver/ast_summary/elisac_emit_ast_decl.elisa").read_text()
 WASM = (ROOT / "src/driver/wasm/emit_wasm_exports.elisa").read_text()
-AST_TESTS = (ROOT / "test/parity/parser_ast_decls.elisa").read_text()
+AST_TESTS = (ROOT / "test/parity/lexer_and_parser/parser_ast_tests/parser_ast_decls.elisa").read_text()
 FIXTURE_PATH = ROOT / "test/repro/foreign_interfaces/exports_headers_and_linking/export_target_owner_line_zero.elisa"
 FIXTURE = FIXTURE_PATH.read_text()
-SMOKE_PATH = ROOT / "test/parity/export_target_owner_line_zero_smoke.sh"
+SMOKE_PATH = ROOT / "test/parity/backend_and_llvm/export_abi/export_target_owner_line_zero_smoke.sh"
 SMOKE = SMOKE_PATH.read_text()
 
 

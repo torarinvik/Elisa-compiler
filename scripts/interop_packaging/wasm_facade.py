@@ -3,7 +3,7 @@
 and the `.d.ts` declarations.
 
 Split out of wasm_build.py.  Every byte here is compared against the driver's own port in
-src/driver/wasm/emit_wasm_facade.elisa by test/parity/wasm_python_parity_smoke.sh, so a change on
+src/driver/wasm/emit_wasm_facade.elisa by test/parity/webassembly_and_gpu/webassembly/wasm_python_parity_smoke.sh, so a change on
 one side has to be made on the other.
 """
 

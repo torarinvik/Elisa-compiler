@@ -12,7 +12,7 @@ STRICT_WALK = (ROOT / "src/semantic/effects/unsafe_operations/check_strict_unsaf
 STRICT_VIEWS = (ROOT / "src/semantic/effects/unsafe_operations/check_strict_unsafe_ops_views.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/collections/dynamic_arrays_and_dictionaries/checked_get_owner_line_zero.elisa").read_text()
 CONSUMER_FIXTURE = (ROOT / "test/repro/collections/dynamic_arrays_and_dictionaries/checked_get_owner_consumers_line_zero.elisa").read_text()
-SMOKE = (ROOT / "test/parity/index_else_fallback_owner_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/generics/index_else_fallback_owner_smoke.sh").read_text()
 
 
 def function_source(source: str, name: str) -> str:

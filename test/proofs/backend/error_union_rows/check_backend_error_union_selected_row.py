@@ -14,8 +14,8 @@ FIXTURE = (ROOT / "test/fixtures/effects/helper_calls/helper_error_union_overloa
 UNSUPPORTED_INIT = (ROOT / "test/fixtures/backend/foreign_interface/extern_unsupported_ensure_initializer.elisa").read_text()
 UNSUPPORTED_ASSIGN = (ROOT / "test/fixtures/backend/foreign_interface/extern_unsupported_ensure_assignment.elisa").read_text()
 UNSUPPORTED_ARG = (ROOT / "test/fixtures/backend/foreign_interface/extern_unsupported_ensure_argument.elisa").read_text()
-SMOKE = (ROOT / "test/parity/effect_handler_stage1_smoke.sh").read_text()
-DECLINE_SMOKE = (ROOT / "test/parity/extern_unsupported_ensure_decline_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/effects_and_concurrency/effects/effect_handler_stage1_smoke.sh").read_text()
+DECLINE_SMOKE = (ROOT / "test/parity/contracts_and_proofs/contracts_and_refinements/extern_unsupported_ensure_decline_smoke.sh").read_text()
 
 
 def compact(text: str) -> str:

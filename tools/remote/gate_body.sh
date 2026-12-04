@@ -28,6 +28,9 @@ echo $$ > "$RUNDIR/pid"
 # Held (shared) for the whole run: the fuzzer pauses while any run holds it.
 exec 7>"$W/locks/active.lock"; flock -s 7
 finish() { echo "$1" > "$RUNDIR/rc"; exit "$1"; }
+# Gate <name> is the script <name>.sh below test/parity of a tree: in an area folder since the
+# parity suite was split by compiler area, directly in test/parity in older revisions.
+gate_script() { find "$1/test/parity" -type f -name "$2.sh" -print -quit; }
 stamp() { date +%s; }
 [[ "$(z3 --version 2>/dev/null)" == *"version 5."* ]] || { echo "z3 >= 5 missing from $W/bin (run setup_host.sh)"; finish 2; }
 
@@ -109,7 +112,7 @@ run_gate() {
     export TMPDIR="$d/build/tmp" HOME="$d/home" ELISA_STAGE1_MAX_RSS_KB="${ELISA_STAGE1_MAX_RSS_KB:-33554432}"
     export ELISA_JOBS=$per ELISA_GATE_JOBS=$per ELISA_HEAVY_JOBS=$per ELISA_INTERNAL_JOBS=$per \
       ELISA_DIAG_JOBS=$per ELISA_ACCEPT_JOBS=$per ELISA_CORPUS_JOBS=$per ELISA_LOCAL_JOBS=$per
-    bash "test/parity/$g.sh"
+    bash "$(gate_script . "$g")"
   ) > "$RUNDIR/$g.log" 2>&1
   echo $? > "$RUNDIR/$g.rc"; echo $(( $(stamp) - s )) > "$RUNDIR/$g.secs"
   echo "  done $g rc=$(cat "$RUNDIR/$g.rc") $(cat "$RUNDIR/$g.secs")s"
@@ -117,7 +120,7 @@ run_gate() {
 pids=()
 running=0
 for g in "${GATES[@]}"; do
-  if [[ ! -f "$SEED/test/parity/$g.sh" ]]; then echo "missing test/parity/$g.sh" > "$RUNDIR/$g.log"; echo 127 > "$RUNDIR/$g.rc"; echo 0 > "$RUNDIR/$g.secs"; continue; fi
+  if [[ -z "$(gate_script "$SEED" "$g")" ]]; then echo "missing test/parity/**/$g.sh" > "$RUNDIR/$g.log"; echo 127 > "$RUNDIR/$g.rc"; echo 0 > "$RUNDIR/$g.secs"; continue; fi
   if (( running >= slots )); then wait -n; running=$((running - 1)); fi
   run_gate "$g" & running=$((running + 1))
 done

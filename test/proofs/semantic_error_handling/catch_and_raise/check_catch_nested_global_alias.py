@@ -8,9 +8,9 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_exhaustive.elisa"
 FIXTURE = ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_nested_global_alias.elisa"
-SMOKE = ROOT / "test/parity/catch_nested_global_alias_smoke.sh"
+SMOKE = ROOT / "test/parity/error_handling/catch_and_raise_lookup/catch_nested_global_alias_smoke.sh"
 NESTED_TARGET_FIXTURE = ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_nested_alias_target.elisa"
-NESTED_TARGET_SMOKE = ROOT / "test/parity/catch_nested_alias_target_smoke.sh"
+NESTED_TARGET_SMOKE = ROOT / "test/parity/error_handling/catch_and_raise_lookup/catch_nested_alias_target_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

@@ -16,7 +16,7 @@ TRY = ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible.elisa
 ERRORSET_PARAM = ROOT / "src/semantic/error_handling/error_sets_and_catch/check_errorset_param_inference.elisa"
 PARSER_IMPORTS = ROOT / "src/parser/declarations/parser_decl_module.elisa"
 NESTED_EXPR_FIXTURE = ROOT / "test/repro/error_handling/error_set_parameters/errorset_param_nested_expression.elisa"
-NESTED_EXPR_SMOKE = ROOT / "test/parity/errorset_param_nested_expression_smoke.sh"
+NESTED_EXPR_SMOKE = ROOT / "test/parity/error_handling/errorset_parameters/errorset_param_nested_expression_smoke.sh"
 
 
 def function_source(name: str, path: Path = ESH) -> str:
@@ -138,7 +138,7 @@ if not all(fragment in param_identity_atom for fragment in (
         'return 41 if errorset_param_for_scope(bytezero_names, bytezero_params, bytezero_modules, legacy_same_line_rows, "remote", good_scope, 12, 12, true) != ""')):
     raise SystemExit("ErrorSet import atom must cover exact byte-zero ordering and conservative legacy same-line behavior")
 static_import_fixture = (ROOT / "test/repro/error_handling/error_set_parameters/errorset_param_static_import_branch.elisa").read_text()
-static_import_smoke = (ROOT / "test/parity/errorset_param_static_import_branch_smoke.sh").read_text()
+static_import_smoke = (ROOT / "test/parity/error_handling/errorset_parameters/errorset_param_static_import_branch_smoke.sh").read_text()
 if not all(fragment in static_import_fixture for fragment in (
         "def wrap[errorset R]() -> i64 error[R]",
         "def wrap[errorset S]() -> i64 error[S]",
@@ -172,7 +172,7 @@ if not all(fragment in param_static_scope for fragment in (
         "file, table")):
     raise SystemExit("ErrorSet candidate collection and diagnostic traversal must skip only proven-inactive declaration and statement branches")
 static_scope_fixture = (ROOT / "test/repro/error_handling/error_set_parameters/errorset_param_static_scope.elisa").read_text()
-static_scope_smoke = (ROOT / "test/parity/errorset_param_static_scope_smoke.sh").read_text()
+static_scope_smoke = (ROOT / "test/parity/error_handling/errorset_parameters/errorset_param_static_scope_smoke.sh").read_text()
 if not all(fragment in static_scope_fixture for fragment in (
         "static if false:",
         "def hidden_wrap[errorset H]()",
@@ -231,7 +231,7 @@ if not all(fragment in param_expression_walk for fragment in (
         'L36 cannot infer error-set parameter "Q" for call to "wrap"')):
     raise SystemExit("ErrorSet inference must recursively visit nested expression and statement call sites")
 expected_type_fixture = (ROOT / "test/repro/error_handling/error_set_parameters/errorset_param_expected_type.elisa").read_text()
-expected_type_smoke = (ROOT / "test/parity/errorset_param_expected_type_smoke.sh").read_text()
+expected_type_smoke = (ROOT / "test/parity/error_handling/errorset_parameters/errorset_param_expected_type_smoke.sh").read_text()
 if not all(fragment in param_expression_walk for fragment in (
         "uninferable: bool = selected.param != \"\" and not (expected and selected.bound_by_expected_type)",
         "errorset_walk_expression(argument, true, candidates, annotations, current_module, file, table)",

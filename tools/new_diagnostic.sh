@@ -8,7 +8,7 @@
 #   3. A severity case in `diagnostic_severity` (src/semantic/semantic_api.elisa)
 #   4. An `include "./<folder>/check_<name>.elisa"` line (src/semantic/semantic.elisa)
 #   5. A `table <- check_<name>(...)` call in `def check` (src/semantic/semantic_api.elisa)
-#   6. A code mapping in `code_of_diag_kind` (test/parity/resolve_smoke.elisa)
+#   6. A code mapping in `code_of_diag_kind` (test/parity/semantic_analysis/name_resolution_and_scopes/resolve_smoke.elisa)
 #
 # This script performs all six, idempotently, plus stamps out a compiling skeleton
 # `src/semantic/<folder>/check_<name>.elisa` that fires nothing until you fill in the logic.
@@ -114,7 +114,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TYPES_FILE="$REPO_ROOT/src/semantic/symbol_table/semantic_types.elisa"
 API_FILE="$REPO_ROOT/src/semantic/semantic_api.elisa"
 FACADE_FILE="$REPO_ROOT/src/semantic/semantic.elisa"
-SMOKE_FILE="$REPO_ROOT/test/parity/resolve_smoke.elisa"
+SMOKE_FILE="$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/resolve_smoke.elisa"
 CHECK_FILE="$REPO_ROOT/src/semantic/${FOLDER}/check_${NAME}.elisa"
 
 for f in "$TYPES_FILE" "$API_FILE" "$FACADE_FILE" "$SMOKE_FILE"; do
@@ -292,7 +292,7 @@ include_line="include \"./${FOLDER}/check_${NAME}.elisa\""
 insert_before_line "$FACADE_FILE" "$api_include_line" "$include_line"
 
 # ---------------------------------------------------------------------------
-# Site 6 — code mapping in code_of_diag_kind (test/parity/resolve_smoke.elisa)
+# Site 6 — code mapping in code_of_diag_kind (test/parity/semantic_analysis/name_resolution_and_scopes/resolve_smoke.elisa)
 #
 # Anchor: the last non-blank line before the NEXT top-level `def ` that follows
 # `def code_of_diag_kind` — i.e. the current last mapping. The new numeric code

@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "src/semantic/contracts/local_and_field_refinements/check_struct_field_construct_unproven.elisa"
 FIXTURE = ROOT / "test/repro/contracts_and_refinements/zeroed_field_refinements/struct_field_refinement_zeroed_generic_call_line_zero.elisa"
 SHADOW_FIXTURE = ROOT / "test/repro/contracts_and_refinements/zeroed_field_refinements/struct_field_refinement_zeroed_shadowed_function_value.elisa"
-SMOKE = ROOT / "test/parity/struct_field_refinement_shadow_smoke.sh"
+SMOKE = ROOT / "test/parity/contracts_and_proofs/contracts_and_refinements/struct_field_refinement_shadow_smoke.sh"
 
 
 def function_source(name: str) -> str:

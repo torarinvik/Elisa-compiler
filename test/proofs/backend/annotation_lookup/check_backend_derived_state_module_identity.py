@@ -17,7 +17,7 @@ lookup_source = read("src/backend/module_emission/codegen_env.elisa")
 runtime_consumer = read("src/backend/expressions/operators/codegen_expr_optional_binary.elisa")
 annotation_consumer = read("src/backend/types/codegen_annotation_index.elisa")
 fixture = read("test/repro/typestate_and_protocols/derived_constructors/derived_state_module_identity.elisa")
-smoke = read("test/parity/derived_state_module_identity_smoke.sh")
+smoke = read("test/parity/ownership_and_borrowing/typestate/derived_state_module_identity_smoke.sh")
 
 if "module_name: sview @source = \"\"" not in ast or "module_name: parser.current_module" not in parser:
     raise SystemExit("derived-state AST/parser must preserve the declaring module")

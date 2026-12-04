@@ -14,7 +14,7 @@ FIXTURE = (ROOT / "test/repro/zeroed_initialization/nested_module_aliases/zeroed
 NESTED_FIXTURE = (ROOT / "test/repro/zeroed_initialization/nested_module_aliases/zeroed_nested_global_module_alias.elisa").read_text()
 PRECEDENCE_FIXTURE = (ROOT / "test/repro/zeroed_initialization/nested_module_aliases/zeroed_nested_alias_precedence.elisa").read_text()
 POSSIBLE_FIXTURE = (ROOT / "test/repro/zeroed_initialization/nested_module_aliases/zeroed_possible_module_alias_order.elisa").read_text()
-SMOKE = (ROOT / "test/parity/zeroed_reference_safety_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/ownership_and_borrowing/references_and_nullability/zeroed_reference_safety_smoke.sh").read_text()
 
 
 def function_source(source: str, name: str) -> str:

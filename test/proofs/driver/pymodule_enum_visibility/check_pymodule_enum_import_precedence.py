@@ -104,7 +104,7 @@ for case, (relative, first, second, imports_text, expected) in fixtures.items():
     fixture = (ROOT / relative).read_text(encoding="utf-8")
     if not all(fragment in fixture for fragment in (first, second, imports_text)):
         raise SystemExit(f"{case} fixture lost its distinct source/import/root candidates")
-    smoke = (ROOT / "test/parity" / f"pymodule_{'selective_import_shadows_root' if case == 'selective-over-root' else 'wildcard_precedes_selective_default' if case == 'wildcard-over-selective' else 'missing_wildcard_enum_root_fallback'}_smoke.sh").read_text(encoding="utf-8")
+    smoke = (ROOT / "test/parity/python_modules/enum_defaults" / f"pymodule_{'selective_import_shadows_root' if case == 'selective-over-root' else 'wildcard_precedes_selective_default' if case == 'wildcard-over-selective' else 'missing_wildcard_enum_root_fallback'}_smoke.sh").read_text(encoding="utf-8")
     if expected not in smoke:
         raise SystemExit(f"{case} smoke no longer asserts the chosen candidate")
 
@@ -127,7 +127,7 @@ if not all(fragment in alias_sources for fragment in (
     "using RealWildcard as W\nusing W",
 )):
     raise SystemExit("selective/wildcard alias-source fixture must distinguish expanded and raw candidates")
-alias_smoke = (ROOT / "test/parity/pymodule_alias_import_source_spelling_smoke.sh").read_text(encoding="utf-8")
+alias_smoke = (ROOT / "test/parity/python_modules/name_lookup/pymodule_alias_import_source_spelling_smoke.sh").read_text(encoding="utf-8")
 if '"default": "47"' not in alias_smoke or '"default": "67"' not in alias_smoke:
     raise SystemExit("alias-source smoke must assert the raw-spelling root fallbacks")
 
@@ -138,7 +138,7 @@ if not (
     and "High = 17" in nested_wildcards
 ):
     raise SystemExit("nested wildcard fixture must put the nearer using first in source with distinct values")
-nested_smoke = (ROOT / "test/parity/pymodule_inherited_wildcard_precedes_local_smoke.sh").read_text(encoding="utf-8")
+nested_smoke = (ROOT / "test/parity/python_modules/name_lookup/pymodule_inherited_wildcard_precedes_local_smoke.sh").read_text(encoding="utf-8")
 if '"default": "17"' not in nested_smoke:
     raise SystemExit("nested wildcard smoke must assert the inherited parent candidate")
 
@@ -172,7 +172,7 @@ if not all(fragment in sibling_alias for fragment in (
     "V::Mode.High",
 )):
     raise SystemExit("sibling module-alias fixture must distinguish the global alias from the raw module")
-sibling_smoke = (ROOT / "test/parity/pymodule_sibling_module_alias_qualifier_smoke.sh").read_text(encoding="utf-8")
+sibling_smoke = (ROOT / "test/parity/python_modules/name_lookup/pymodule_sibling_module_alias_qualifier_smoke.sh").read_text(encoding="utf-8")
 if '"default": "41"' not in sibling_smoke:
     raise SystemExit("sibling alias smoke must assert the aliased enum candidate")
 
@@ -188,7 +188,7 @@ if not all(fragment in same_leaf_alias for fragment in (
     "Mode::Kind.Ready",
 )):
     raise SystemExit("same-leaf alias fixture must distinguish a real module from its nearer alias")
-same_leaf_smoke = (ROOT / "test/parity/pymodule_selective_enum_defaults_smoke.sh").read_text(encoding="utf-8")
+same_leaf_smoke = (ROOT / "test/parity/python_modules/enum_defaults/pymodule_selective_enum_defaults_smoke.sh").read_text(encoding="utf-8")
 if '"default": "57"' not in same_leaf_smoke or "alias_wins(value: int = 57)" not in same_leaf_smoke:
     raise SystemExit("same-leaf alias smoke must assert the alias target's distinct enum value")
 qualifier_resolution = compact_function(DEFAULTS.read_text(encoding="utf-8") + DEFAULTS.with_name("enum_import_resolution.elisa").read_text(encoding="utf-8"), "pymodule_default_enum_qualifier_matches_owner")
@@ -211,7 +211,7 @@ if not all(fragment in ancestor_alias for fragment in (
     "Mode::Kind.High",
 )):
     raise SystemExit("ancestor-alias fixture must distinguish lexical and rewritten module candidates")
-ancestor_alias_smoke = (ROOT / "test/parity/pymodule_nearer_alias_shadows_ancestor_smoke.sh").read_text(encoding="utf-8")
+ancestor_alias_smoke = (ROOT / "test/parity/python_modules/name_lookup/pymodule_nearer_alias_shadows_ancestor_smoke.sh").read_text(encoding="utf-8")
 if '"default": "11"' not in ancestor_alias_smoke or "nearer_alias_wins(value: int = 11)" not in ancestor_alias_smoke:
     raise SystemExit("ancestor lexical module must be the asserted candidate ahead of its nearer alias")
 
@@ -225,7 +225,7 @@ if not all(fragment in sibling_import for fragment in (
     "Mode.High",
 )):
     raise SystemExit("sibling selective-import fixture must distinguish the global alias from root")
-sibling_import_smoke = (ROOT / "test/parity/pymodule_sibling_selective_import_root_precedence_smoke.sh").read_text(encoding="utf-8")
+sibling_import_smoke = (ROOT / "test/parity/python_modules/name_lookup/pymodule_sibling_selective_import_root_precedence_smoke.sh").read_text(encoding="utf-8")
 if '"default": "41"' not in sibling_import_smoke:
     raise SystemExit("sibling import smoke must assert the program-wide selective candidate")
 
@@ -238,7 +238,7 @@ if not all(fragment in missing_selective for fragment in (
     "Mode.High",
 )):
     raise SystemExit("missing selective-enum fixture must leave a distinct root enum fallback")
-missing_selective_smoke = (ROOT / "test/parity/pymodule_missing_selective_enum_root_fallback_smoke.sh").read_text(encoding="utf-8")
+missing_selective_smoke = (ROOT / "test/parity/python_modules/enum_defaults/pymodule_missing_selective_enum_root_fallback_smoke.sh").read_text(encoding="utf-8")
 if '"default": "97"' not in missing_selective_smoke:
     raise SystemExit("missing selective-enum smoke must assert root fallback")
 

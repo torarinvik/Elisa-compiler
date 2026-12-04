@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[4]
 STORAGE = ROOT / "src/semantic/regions/storage_stability/check_region_storage_owned_types.elisa"
 REGION = ROOT / "src/semantic/regions/explicit_regions/check_local_region_annotation.elisa"
 FIXTURE = ROOT / "test/fixtures/diagnostics/storage_dependencies/owned_returns/storage_dependency_generic_owner_line_zero.neg.elisa"
-SMOKE = ROOT / "test/parity/owned_overload_storage_smoke.sh"
+SMOKE = ROOT / "test/parity/ownership_and_borrowing/affine_and_linear/owned_overload_storage_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

@@ -30,7 +30,7 @@ BINDING_RESOLVER = ROOT / "src/semantic/ownership/binding_flow/resolve_binding_c
 POSITIVE = HERE / "module_symbol_path_matcher.elisa"
 NEGATIVE = HERE / "module_symbol_path_matcher_rejected.elisa"
 ALIAS_BRANCH_FIXTURE = ROOT / "test/repro/modules_and_visibility/imports_and_aliases/type_path_alias_static_branch.elisa"
-ALIAS_BRANCH_SMOKE = ROOT / "test/parity/type_path_alias_static_branch_smoke.sh"
+ALIAS_BRANCH_SMOKE = ROOT / "test/parity/modules_and_visibility/static_branches/type_path_alias_static_branch_smoke.sh"
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--source-only", action="store_true",

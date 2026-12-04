@@ -30,7 +30,7 @@ PARSER_CURSOR = ROOT / "src/parser/core/parser_core_cursor.elisa"
 ATOM = ROOT / "test/atoms/compiler_passes/compiler_semantic.elisa"
 FIXTURE = ROOT / "test/repro/regions_and_arenas/region_owner_identity/region_binding_owner_line0.elisa"
 LOCAL_SHADOW_FIXTURE = ROOT / "test/repro/regions_and_arenas/region_owner_identity/region_local_shadow_owner_offset.elisa"
-SMOKE = ROOT / "test/parity/region_scope_smoke.sh"
+SMOKE = ROOT / "test/parity/regions_and_memory/region_inference/region_scope_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

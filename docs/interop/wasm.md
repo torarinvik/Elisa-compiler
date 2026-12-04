@@ -112,7 +112,7 @@ stage0, which has no `-emit wasm` of its own; normal stage0 runs now require the
 scanner, configured with `--export-scan-launcher` and `--export-scan-script` or their
 `ELISASCRIPT_PUBLIC_LAUNCHER` and `ELISASCRIPT_EXPORT_SCAN_SCRIPT` environment variables.
 Use `--python-reference-scanner` only for explicit Python-oracle comparisons such as
-`test/parity/wasm_python_parity_smoke.sh`, which checks the two build paths byte-for-byte.
+`test/parity/webassembly_and_gpu/webassembly/wasm_python_parity_smoke.sh`, which checks the two build paths byte-for-byte.
 
 The compiler locates `wasm-ld` next to `llvm-config`, on `PATH`, or through `WASM_LD` (or the
 explicit `--wasm-ld` option). The current product target is `wasm32-unknown-unknown`; pass
@@ -123,7 +123,7 @@ builds avoid recompiling unchanged stdlib code. Set `ELISA_WASM_NO_CACHE=1` for 
 
 The generated manifest is deliberately simple JSON so build systems, the Elisa LSP, and
 future devtools can consume it without parsing JavaScript. The end-to-end contract lives in
-`test/parity/wasm_smoke.sh`.
+`test/parity/webassembly_and_gpu/webassembly/wasm_smoke.sh`.
 
 ## WASM components
 

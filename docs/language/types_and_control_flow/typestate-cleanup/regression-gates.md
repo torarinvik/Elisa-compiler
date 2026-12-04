@@ -1,23 +1,23 @@
 # Current regression gates
 
 - Stage0: `go test ./src/parser ./src/semantic -count=1` from `compiler/`.
-- `test/parity/protocol_graph_stage0_smoke.sh`: Stage0-only graph round trip,
+- `test/parity/ownership_and_borrowing/protocols/protocol_graph_stage0_smoke.sh`: Stage0-only graph round trip,
   independent operation names, tag-free layout, and execution at O0/O2.
-- `test/parity/protocol_graph_metadata_smoke.sh`: self-hosted Stage1 metadata
+- `test/parity/ownership_and_borrowing/protocols/protocol_graph_metadata_smoke.sh`: self-hosted Stage1 metadata
   execution and retained semantic rejection; not a transition-acceptance gate.
-- `test/parity/protocol_graph_validation_smoke.sh`: paired declaration-level
+- `test/parity/ownership_and_borrowing/protocols/protocol_graph_validation_smoke.sh`: paired declaration-level
   graph rejection controls, independent of the unsupported-transition guard.
-- `test/parity/typestate_binding_identity_smoke.sh`: lexical binding/type-record
+- `test/parity/ownership_and_borrowing/typestate/typestate_binding_identity_smoke.sh`: lexical binding/type-record
   controls; not a state-transition or full ownership-soundness gate.
-- `test/parity/binding_loop_string_shadow_smoke.sh`: paired raw-reference/string
+- `test/parity/ownership_and_borrowing/typestate/binding_loop_string_shadow_smoke.sh`: paired raw-reference/string
   boundary controls across loop shadowing and restoration.
 - Stage1: a fresh seed from this Stage0 worktree, never a stale product bypass.
-- `test/parity/typestate_foundation_smoke.sh`: paired semantic positives and
+- `test/parity/ownership_and_borrowing/typestate/typestate_foundation_smoke.sh`: paired semantic positives and
   negatives, complete LLVM emission, and named-state executables at O0/O2.
-- `test/parity/linear_typestate_codegen_smoke.sh`: existing legacy behavior.
-- `test/parity/generic_builtin_state_identity_smoke.sh`: distinct builtin state
+- `test/parity/ownership_and_borrowing/affine_and_linear/linear_typestate_codegen_smoke.sh`: existing legacy behavior.
+- `test/parity/ownership_and_borrowing/typestate/generic_builtin_state_identity_smoke.sh`: distinct builtin state
   identities and rejection of runtime storage of phantom state tokens.
-- `test/parity/protocol_state_boundaries_smoke.sh`: protocol states checked at
+- `test/parity/ownership_and_borrowing/protocols/protocol_state_boundaries_smoke.sh`: protocol states checked at
   every argument, declaration, assignment and return, read-only borrows that keep
   the state, values given away without `move`, linear values that must be used
   up, and transitions after reads, with Stage0's messages on both compilers. A

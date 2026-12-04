@@ -10,7 +10,7 @@ FALLBACK = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible
 PARSER_DISPATCH = (ROOT / "src/parser/declarations/parser_decl_dispatch.elisa").read_text()
 PARSER_LAW = (ROOT / "src/parser/declarations/parser_decl_law.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/error_handling/try_import_visibility/try_noncall_static_type_alias_branch.elisa").read_text()
-SMOKE = (ROOT / "test/parity/try_noncall_static_type_alias_branch_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/error_handling/try_lookup_and_scopes/try_noncall_static_type_alias_branch_smoke.sh").read_text()
 
 
 def function_source(source: str, name: str) -> str:

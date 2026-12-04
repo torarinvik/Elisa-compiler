@@ -60,7 +60,7 @@ RPT="${ELISA_PARSE_REPORT:-$ROOT/build/parse_report}"
 # shared helper so a standalone invocation and run_all use the same stage1 binary,
 # runtime object, freshness guard, and atomic publication path.
 export REPO_ROOT="$ROOT" ELISA_STAGE1_BIN="$STAGE1_BIN" ELISA_RUNTIME_OBJ="$RUNTIME_OBJ" ELISA_PARSE_REPORT="$RPT"
-source "$ROOT/test/parity/build_parse_report.sh"
+source "$ROOT/test/parity/shared/build_parse_report.sh"
 
 total=0
 files=0
@@ -96,7 +96,7 @@ if [ "$mode" = folder-baselines ]; then
 fi
 
 obs_dir="$(mktemp -d)"
-source "$REPO_ROOT/test/parity/host_jobs.sh"
+source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
 JOBS="${ELISA_BREADTH_JOBS:-$(elisa_host_jobs)}"
 for d in "$@"; do
     # Skip corpus files parked as stale/unmaintained: a path SEGMENT named `_unused`

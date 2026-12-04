@@ -63,7 +63,7 @@ The new `readonly_ref` atom runs the real checker in a scratch region and reads 
 diagnostic after that region is freed; it passes independently. The default atom
 runner initially expanded to six groups; that first combined rerun stopped at the
 error-union checker boundary.
-`test/parity/readonly_metadata_contract_smoke.py` confirms a direct push of a
+`test/parity/semantic_analysis/compiler_atom_checks/readonly_metadata_contract_smoke.py` confirms a direct push of a
 short-lived view into a source-view metadata vector is rejected. The initial bootstrap
 accepted a separate forwarded-argument repro; the caller checks described below
 subsequently reject it.
@@ -85,7 +85,7 @@ pass, including reordered named arguments. A complementary Core check validates
 `darray[sview @source]` element promises separately from the array buffer lifetime:
 local buffers with source-lived elements pass, shorter-lived elements do not.
 Related Core regressions pass. The twelve binary-level cases in
-`test/parity/program_view_call_contract_smoke.py` now pass against the rebuilt
+`test/parity/semantic_analysis/compiler_atom_checks/program_view_call_contract_smoke.py` now pass against the rebuilt
 `codex-elisac-source-contracts3` snapshot, including local-buffer positives and
 reordered named vector arguments.
 

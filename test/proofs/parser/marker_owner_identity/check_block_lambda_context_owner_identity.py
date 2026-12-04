@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[4]
 PARSER = ROOT / "src/parser/expressions/comprehensions_and_queries/parser_expr_query.elisa"
 CONSUMER = ROOT / "src/semantic/resolution/control_flow/check_block_lambda_context.elisa"
 FIXTURE = ROOT / "test/repro/modules_and_visibility/global_authority/block_lambda_context_owner_line_collision.elisa"
-SMOKE = ROOT / "test/parity/block_lambda_context_smoke.sh"
+SMOKE = ROOT / "test/parity/control_flow_and_patterns/blocks_and_bindings/block_lambda_context_smoke.sh"
 
 
 def compact(text: str) -> str:

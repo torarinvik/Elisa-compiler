@@ -6,8 +6,17 @@ from pathlib import Path
 import re
 
 
-SHELL_CASE = re.compile(r'^\s*source "\$(?:ROOT|REPO_ROOT)/test/parity/([a-zA-Z0-9_]+\.sh)"\s*$', re.MULTILINE)
-UNSAFE_DRIVER = 'python3 "$REPO_ROOT/test/parity/unsafe_grant_scope_cases.py"'
+# A sourced fragment is named from the repository root: "$ROOT/test/parity/<area>/<name>.sh".
+SHELL_CASE = re.compile(r'^\s*source "\$(?:ROOT|REPO_ROOT)/(test/parity/[a-zA-Z0-9_/]+\.sh)"\s*$', re.MULTILINE)
+UNSAFE_DRIVER = 'python3 "$REPO_ROOT/test/parity/ownership_and_borrowing/unsafe_capabilities/unsafe_grant_scope_cases.py"'
+
+
+def repository_root(smoke: Path) -> Path:
+    """Return the folder that holds the test/parity folder the smoke lives in."""
+    for folder in smoke.parents:
+        if folder.name == "parity" and folder.parent.name == "test":
+            return folder.parent.parent
+    raise ValueError(f"parity smoke is not below a test/parity folder: {smoke}")
 
 
 def parity_smoke_inputs(path: Path) -> list[Path]:
@@ -25,7 +34,7 @@ def parity_smoke_inputs(path: Path) -> list[Path]:
         result.append(current)
         text = current.read_text()
         for match in SHELL_CASE.finditer(text):
-            visit(current.parent / match.group(1))
+            visit(repository_root(current) / match.group(1))
         if UNSAFE_DRIVER in text:
             driver = current.parent / "unsafe_grant_scope_cases.py"
             visit(driver)

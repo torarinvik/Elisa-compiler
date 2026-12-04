@@ -69,4 +69,4 @@ both: the C-library bindings return nullable handles (`-> void&?`), and `arena_d
 returns `mutable T&?`. They are checked by the same escape rules as `T&`.
 
 Regression fixture: `test/repro/ownership_and_borrowing/references_and_optionals/optional_borrow_growth.elisa`, run by
-`test/parity/optional_borrow_smoke.sh`.
+`test/parity/ownership_and_borrowing/references_and_nullability/optional_borrow_smoke.sh`.

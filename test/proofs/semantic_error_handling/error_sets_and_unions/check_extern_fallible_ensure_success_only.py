@@ -9,7 +9,7 @@ GOOD = (ROOT / "test/fixtures/backend/foreign_interface/extern_fallible_ensure_g
 BAD = (ROOT / "test/fixtures/backend/foreign_interface/extern_fallible_ensure_bad.elisa").read_text()
 FAIL = (ROOT / "test/fixtures/backend/foreign_interface/extern_fallible_ensure_unwritten_failure.elisa").read_text()
 STUB = (ROOT / "test/fixtures/backend/foreign_interface/extern_fallible_ensure.c").read_text()
-SMOKE = (ROOT / "test/parity/extern_fallible_ensure_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/contracts_and_proofs/contracts_and_refinements/extern_fallible_ensure_smoke.sh").read_text()
 
 
 def compact(text: str) -> str:

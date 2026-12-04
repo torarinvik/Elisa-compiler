@@ -23,8 +23,8 @@ def function_text(text: str, name: str) -> str:
 annotations = source("src/backend/types/registry/codegen_struct_table.elisa") + source("src/backend/types/registry/codegen_enum_tables.elisa")
 producer = source("src/backend/module_emission/codegen_module.elisa") + source("src/backend/module_emission/codegen_module_emit.elisa")
 consumer = source("src/backend/generics/codegen_generic_inference/trusted_runtime_calls.elisa")
-smoke = source("test/parity/submit_store_capture_smoke.sh")
-control = source("test/parity/submit_store_capture_control.elisa")
+smoke = source("test/parity/effects_and_concurrency/concurrency/submit_store_capture_smoke.sh")
+control = source("test/parity/effects_and_concurrency/concurrency/submit_store_capture_control.elisa")
 
 annotation_start = annotations.find("pool_await_runtime_lines: mutable darray[u32] = []")
 annotation_end = annotations.find("pool_await_runtime_offsets: mutable darray[u32] = []")

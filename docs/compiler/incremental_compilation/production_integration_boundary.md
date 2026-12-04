@@ -36,7 +36,7 @@ self-assignment linter currently replays complete rebound diagnostics; all other
 semantic diagnostics are recomputed. The current serialized controls cover body edits, semantic-option
 changes, a valid-checksum forged sidecar, and corrupt cache data, but the expanded
 current-source skip and tighter eligibility are covered by the passing
-`test/parity/incremental_ga_cache_control.sh` control. Dependency-change
+`test/parity/incremental_compilation/control_scripts/incremental_ga_cache_control.sh` control. Dependency-change
 invalidation and whole-source latency remain separate qualification work.
 Dependency-change invalidation remains to be added before eligibility expands. The manual
 `INCREMENTAL_SEMANTIC_ENGINE_VERSION` must be bumped whenever changes can alter
@@ -204,7 +204,7 @@ removing a same-named global shadows or reveals a zero-argument call as the reso
 does. Include callee eligibility/effect-row changes as well as declaration-class
 collisions in the call tests. The following is a proposed retained-session control;
 the existing include-body unresolved-name transition in
-`test/parity/incremental_semantic_session_control.sh` is narrower and does not
+`test/parity/incremental_compilation/control_scripts/incremental_semantic_session_control.sh` is narrower and does not
 cover this callee/row/effect combination. Change a previously supported callee
 to unsupported nested flow while adding a `Global` access and an ungranted
 panic/effect call. Require cold/warm diagnostics and inferred-row parity, prove

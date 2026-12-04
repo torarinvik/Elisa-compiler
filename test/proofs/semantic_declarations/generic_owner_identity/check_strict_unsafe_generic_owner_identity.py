@@ -9,7 +9,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "src/semantic/effects/unsafe_operations/check_strict_unsafe_ops_requires.elisa"
-SMOKE = ROOT / "test/parity/unsafe_grant_scope_smoke.sh"
+SMOKE = ROOT / "test/parity/ownership_and_borrowing/unsafe_capabilities/unsafe_grant_scope_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

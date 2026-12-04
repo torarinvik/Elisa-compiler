@@ -14,7 +14,7 @@ backend_module = source("src/backend/module_emission/codegen_module.elisa") + so
 backend_structs = source("src/backend/types/registry/codegen_struct_table.elisa") + source("src/backend/types/registry/codegen_enum_tables.elisa")
 backend_attrs = source("src/backend/declarations/codegen_attrs.elisa")
 backend_branching = source("src/backend/statements/control_flow/codegen_stmt_branching.elisa")
-smoke = source("test/parity/backend_smoke_ir.sh")
+smoke = source("test/parity/backend_and_llvm/native_backend_cases/backend_smoke_ir.sh")
 
 if 'owner: "__branch_hint", name: hint_kind, line: token.line, offset: token.start' not in parser:
     raise SystemExit("if/elif hint rows must retain the if token offset")

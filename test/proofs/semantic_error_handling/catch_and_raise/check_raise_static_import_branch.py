@@ -11,11 +11,11 @@ LAMBDA_SOURCE = ROOT / "src/semantic/error_handling/raise_and_try/check_lambda_r
 PARSER_SOURCE = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 IMPORT_PARSER_SOURCE = ROOT / "src/parser/declarations/parser_decl_module.elisa"
 FIXTURE = ROOT / "test/repro/error_handling/error_union_resolution/raise_static_import_branch.elisa"
-SMOKE = ROOT / "test/parity/raise_static_import_branch_smoke.sh"
+SMOKE = ROOT / "test/parity/error_handling/catch_and_raise_lookup/raise_static_import_branch_smoke.sh"
 OFFSET_FIXTURE = ROOT / "test/repro/error_handling/error_union_resolution/raise_declaration_offset_identity.elisa"
-OFFSET_SMOKE = ROOT / "test/parity/raise_declaration_offset_identity_smoke.sh"
+OFFSET_SMOKE = ROOT / "test/parity/error_handling/catch_and_raise_lookup/raise_declaration_offset_identity_smoke.sh"
 LATE_IMPORT_FIXTURE = ROOT / "test/repro/error_handling/error_union_resolution/raise_late_import_offset_zero.elisa"
-LATE_IMPORT_SMOKE = ROOT / "test/parity/raise_late_import_offset_zero_smoke.sh"
+LATE_IMPORT_SMOKE = ROOT / "test/parity/error_handling/catch_and_raise_lookup/raise_late_import_offset_zero_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

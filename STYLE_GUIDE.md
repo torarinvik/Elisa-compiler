@@ -122,7 +122,7 @@ Reading outer bindings needs no capture; mutating one does. A trivial initialize
 **Early exits.** **[working]** (stage1) A `break` or `continue` inside a block leaves it for the
 enclosing loop, so a guard can sit next to the local it tests. On that path the binding is never
 made, exactly as in the statement form, and the block compiles to the same machine code
-(`test/parity/early_exit_codegen_smoke.sh`):
+(`test/parity/control_flow_and_patterns/loops_and_comprehensions/early_exit_codegen_smoke.sh`):
 
 ```elisa
 for value in values |sum| -> sum:

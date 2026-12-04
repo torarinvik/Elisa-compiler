@@ -169,7 +169,7 @@ lookups for primary and secondary positions. A stale cache falls back to the ori
 parser. The identity includes the lexer publication generation and environment pointer,
 so persistent hosts pick up republished maps even when their backing storage is reused.
 
-`ELISACORE_BIN=/path/to/elisac python3 test/parity/driver_line_map_cache_smoke.py`
+`ELISACORE_BIN=/path/to/elisac python3 test/parity/lexer_and_parser/lexer/driver_line_map_cache_smoke.py`
 compiles the production location functions separately from the full driver and checks
 cached/uncached parity, unsorted entries, duplicate starts, empty paths, republishing,
 empty overrides, and suspend/resume. Add `--benchmark` for a focused comparison.

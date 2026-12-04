@@ -143,7 +143,7 @@ if not all(fragment in format_visibility for fragment in (
         "annotation.offset == declaration_position.offset",
         "annotation.line == declaration_position.line")):
     raise SystemExit("Formatter visibility lookup must distinguish same-named declarations by exact source position")
-visibility_smoke = (ROOT / "test/parity/visibility_section_fmt_smoke.sh").read_text()
+visibility_smoke = (ROOT / "test/parity/modules_and_visibility/private_members/visibility_section_fmt_smoke.sh").read_text()
 if not all(fragment in visibility_smoke for fragment in (
         "def dispatch(value: bool)",
         "def dispatch(value: i64)",

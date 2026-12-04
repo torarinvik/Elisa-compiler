@@ -5,8 +5,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 CURSOR = ROOT / "src/parser/core/parser_core_cursor.elisa"
 EXPR = ROOT / "src/parser/expressions/comprehensions_and_queries/parser_expr_query.elisa"
-SMOKE = ROOT / "test/parity/backend_smoke_behavior.sh"
-CLI_SMOKE = ROOT / "test/parity/lambda_body_source_region_smoke.sh"
+SMOKE = ROOT / "test/parity/backend_and_llvm/native_backend_cases/backend_smoke_behavior.sh"
+CLI_SMOKE = ROOT / "test/parity/control_flow_and_patterns/blocks_and_bindings/lambda_body_source_region_smoke.sh"
 GATE = ROOT / "test/parity/run_all.sh"
 FIXTURES = ROOT / "test/fixtures/backend/lambda_body_source"
 
@@ -65,7 +65,7 @@ if 'python3 "$ROOT/test/proofs/parser/marker_owner_identity/check_lambda_arrow_b
 if "for optimization in 0 2" not in cli_smoke:
     raise SystemExit("full CLI lambda body smoke must cover both O0 and O2")
 if "lambda_body_source_region_smoke.sh" not in gate or \
-        'for smoke in "$REPO_ROOT"/test/parity/*_smoke.sh' not in gate:
+        """find "$REPO_ROOT/test/parity" -type f -name '*_smoke.sh'""" not in gate:
     raise SystemExit("full parity gate discovery and backend profile must include the CLI smoke")
 
 print("lambda arrow body source region proof passed")

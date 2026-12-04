@@ -22,7 +22,7 @@ here no matter how the generator is written:
     Slice[T], a frozen packed store, or a readonly dense view -- a plain darray is
     rejected outright ("not structurally shareable across threads"), and `Slice` is a std
     type (elisacore_std/elisacore_runtime_slice.elisa), so bare mode cannot even name it.
-    These are NOT untested overall: test/parity/parallel_for_grant_smoke.sh covers the
+    These are NOT untested overall: test/parity/ownership_and_borrowing/unsafe_capabilities/parallel_for_grant_smoke.sh covers the
     effect-grant and outer-mutation rules, and the std itself uses them, so the self-host
     exercises the codegen. They are simply out of scope for THIS corpus.
   * Anything else requiring a std container/protocol (Slice, MemoryPool, dict/set

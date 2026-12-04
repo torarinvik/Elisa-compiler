@@ -7,9 +7,9 @@ itself now — runtime object, ``wasm-ld`` link, manifest, facade — in
 Python at all.
 
 This script stays because it is the only WASM packager STAGE0 has: the Go oracle's CLI has
-no ``-emit wasm``, and ``test/parity/wasm_component_runtime_smoke.sh`` drives this file with
+no ``-emit wasm``, and ``test/parity/webassembly_and_gpu/webassembly/wasm_component_runtime_smoke.sh`` drives this file with
 ``--compiler "$ELISACORE_BIN"`` to keep stage0's component ABI covered.  It therefore also
-serves as the port's oracle: ``test/parity/wasm_python_parity_smoke.sh`` builds the same
+serves as the port's oracle: ``test/parity/webassembly_and_gpu/webassembly/wasm_python_parity_smoke.sh`` builds the same
 sources both ways and requires every artifact — module included — to be byte-identical.
 Change one side and that smoke tells you the other has drifted.
 

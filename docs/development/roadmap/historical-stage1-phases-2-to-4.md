@@ -435,7 +435,7 @@ non-generic half fixed upstream in `8836d1d5`) and `uintptr_corpus_probe`. Fix t
 half upstream (§7), then drop `EXPECTED_DIVERGENT`.
 
 ### 6.5 Symbol parity (`nm` diff) — re-measure at matched -O0
-`python3 test/parity/stage0_backend_recorder/be_symbol_diff.py /tmp/be_oracle.tsv` at -O0
+`python3 test/parity/backend_and_llvm/stage0_backend_recorder/be_symbol_diff.py /tmp/be_oracle.tsv` at -O0
 BOTH sides (comparing defaults measures the -O3 flag: 269/277 "divergent"). Last 270/3/3.
 Remaining by design: `_axpy` (internalization policy), 2 dview helper EXTRAs (different
 lowering). Re-run after every export/ABI change (`ab348cb5`, `90028083`, `d552a6fa` all
@@ -461,7 +461,7 @@ guessing. Keep `compile_cpu.baseline` ratcheted.
   them to `--gc-sections`/`-lLLVM-21` was enough to seed.
 - `host_platform_name()` constant `"macos"` — Linux needs `uname` via extern;
 - smokes assume Mach-O (`file` says Mach-O, `nm` output shapes, `-dead_strip`); audit
-  `test/parity/*.sh` for `Mach-O|otool|-dead_strip` and gate them on host;
+  every `.sh` below `test/parity/` for `Mach-O|otool|-dead_strip` and gate them on host;
 - Apple clang vs LLVM clang note in the wrapper (LLVM_CONFIG compatibility);
 - WASM: aggregate exports are rejected by design (adapters are the escape hatch) — keep.
 

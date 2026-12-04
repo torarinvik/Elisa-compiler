@@ -19,9 +19,9 @@ PATTERN_PROOF = PATTERN_SOURCE.read_text() + PATTERN_SOURCE.with_name("catch_fam
 FIXTURE = (ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_static_alias_branch.elisa").read_text()
 FOREIGN_ENUM_INACTIVE_FIXTURE = (ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_foreign_enum_all_inactive.elisa").read_text()
 FOREIGN_ENUM_UNKNOWN_FIXTURE = (ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_foreign_enum_unknown_origin.elisa").read_text()
-SMOKE = (ROOT / "test/parity/catch_static_alias_branch_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/error_handling/catch_and_raise_lookup/catch_static_alias_branch_smoke.sh").read_text()
 RELATIVE_FIXTURE = (ROOT / "test/repro/error_handling/catch_aliases_and_branches/catch_relative_alias_target.elisa").read_text()
-RELATIVE_SMOKE = (ROOT / "test/parity/catch_relative_alias_target_smoke.sh").read_text()
+RELATIVE_SMOKE = (ROOT / "test/parity/error_handling/catch_and_raise_lookup/catch_relative_alias_target_smoke.sh").read_text()
 OUT_OF_SET_SOURCE = (ROOT / "src/semantic/error_handling/error_sets_and_catch/check_catch_out_of_set.elisa").read_text()
 
 

@@ -10,8 +10,8 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "src/semantic/declarations/generics_and_interfaces/check_field_access_type_param.elisa"
 FIXTURE = ROOT / "test/repro/structs_and_generics/generic_functions_and_fields/field_access_generic_owner.elisa"
-SMOKE = ROOT / "test/parity/field_access_generic_owner_smoke.sh"
-GATE = ROOT / "test/parity/diagnostics_smoke.sh"
+SMOKE = ROOT / "test/parity/generics/field_access_generic_owner_smoke.sh"
+GATE = ROOT / "test/parity/semantic_analysis/diagnostics_oracles/diagnostics_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:
@@ -56,5 +56,5 @@ if fixture.count("#line 0 ") != 2 or \
     raise SystemExit("fixture must distinguish a generic error from a same-line concrete struct access")
 if 'python3 "$REPO_ROOT/test/proofs/semantic_declarations/generic_owner_identity/check_field_access_generic_owner.py"' not in smoke or \
         "field access requires struct type, got T" not in smoke or \
-        'bash "$REPO_ROOT/test/parity/field_access_generic_owner_smoke.sh"' not in gate:
+        'bash "$REPO_ROOT/test/parity/generics/field_access_generic_owner_smoke.sh"' not in gate:
     raise SystemExit("field-access smoke must run the owner proof and check the generic diagnostic")

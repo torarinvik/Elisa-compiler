@@ -11,7 +11,7 @@ ASSIGN = (ROOT / "src/backend/statements/assignments_and_locals/codegen_stmt_ass
 TRY_LOWERING = (ROOT / "src/backend/error_handling/codegen_try_lowering.elisa").read_text() + (ROOT / "src/backend/error_handling/codegen_try_fallback.elisa").read_text()
 FIXTURE = (ROOT / "test/fixtures/effects/helper_calls/helper_inferred_try_binding.elisa").read_text()
 CAPTURE_FIXTURE = (ROOT / "test/fixtures/effects/helper_calls/helper_error_union_capture.elisa").read_text()
-SMOKE = (ROOT / "test/parity/effect_handler_stage1_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/effects_and_concurrency/effects/effect_handler_stage1_smoke.sh").read_text()
 
 
 def compact(text: str) -> str:

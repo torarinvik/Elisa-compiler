@@ -35,4 +35,4 @@ Bind the value first, then thread it: `receipt: mutable darray[u8] = encode(pref
 with `buffer`.
 
 Both compilers reject these forms at check time. Regression fixture:
-`test/parity/grown_return_smoke.sh`.
+`test/parity/regions_and_memory/escapes_and_growth/grown_return_smoke.sh`.

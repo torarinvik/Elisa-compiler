@@ -6,7 +6,7 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 CONSUMER = ROOT / "src/semantic/declarations/generics_and_interfaces/check_assoc_index_bounds.elisa"
 FIXTURE = ROOT / "test/repro/structs_and_generics/generic_functions_and_fields/assoc_index_generic_owner_line0.elisa"
-SMOKE = ROOT / "test/parity/assoc_index_generic_owner_line0_smoke.sh"
+SMOKE = ROOT / "test/parity/generics/assoc_index_generic_owner_line0_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

@@ -6,8 +6,8 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 FUNCTIONS = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 PROTOCOL = ROOT / "src/parser/declarations/parser_protocol_parameters.elisa"
-UNIT_TEST = ROOT / "test/parity/parser_ast_extern.elisa"
-SMOKE = ROOT / "test/parity/protocol_parameters_smoke.sh"
+UNIT_TEST = ROOT / "test/parity/lexer_and_parser/parser_ast_tests/parser_ast_extern.elisa"
+SMOKE = ROOT / "test/parity/ownership_and_borrowing/protocols/protocol_parameters_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

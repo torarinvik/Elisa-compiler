@@ -8,7 +8,7 @@ PARSER = (ROOT / "src/parser/declarations/externs_and_exports/parser_export_surf
 PAIRING = (ROOT / "src/backend/enums/codegen_payload_enum_reg.elisa").read_text()
 LOOKUP = (ROOT / "src/backend/declarations/codegen_abi_facts.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/structs_and_generics/generic_struct_identity/generic_extern_owner_line_zero.elisa").read_text()
-SMOKE = (ROOT / "test/parity/generic_extern_owner_line_zero_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/generics/generic_extern_owner_line_zero_smoke.sh").read_text()
 
 
 def function_source(source: str, name: str) -> str:

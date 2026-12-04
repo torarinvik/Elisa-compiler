@@ -14,8 +14,8 @@ CORE_INIT = ROOT / "src/parser/core/parser_core_member_tables.elisa"
 REGION = ROOT / "src/semantic/regions/explicit_regions/check_local_region_annotation.elisa"
 SEMANTIC_API = ROOT / "src/semantic/semantic_api.elisa"
 TYPE_TABLE = ROOT / "src/semantic/resolution/types/type_table.elisa"
-UNIT_TEST = ROOT / "test/parity/parser_ast_extern.elisa"
-SMOKE = ROOT / "test/parity/region_scope_smoke.sh"
+UNIT_TEST = ROOT / "test/parity/lexer_and_parser/parser_ast_tests/parser_ast_extern.elisa"
+SMOKE = ROOT / "test/parity/regions_and_memory/region_inference/region_scope_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

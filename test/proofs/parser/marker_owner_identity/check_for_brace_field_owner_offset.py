@@ -15,7 +15,7 @@ collector = read("src/backend/module_emission/codegen_module.elisa") + read("src
 lookup_source = read("src/backend/module_emission/codegen_env.elisa")
 consumer = read("src/backend/statements/control_flow/codegen_stmt_for_shapes_iterable.elisa")
 fixture = read("test/repro/control_flow_and_patterns/loops_blocks_and_conditionals/for_brace_field_owner_offset.elisa")
-smoke = read("test/parity/for_brace_field_owner_offset_smoke.sh")
+smoke = read("test/parity/control_flow_and_patterns/loops_and_comprehensions/for_brace_field_owner_offset_smoke.sh")
 
 if "consume_for_brace_pattern(variables_buffer, for_token.line, for_token.start)" not in parser or \
         "consume_for_brace_member(variables, for_line, for_offset)" not in parser or \

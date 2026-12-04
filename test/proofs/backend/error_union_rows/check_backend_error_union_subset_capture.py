@@ -4,7 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 CALL = (ROOT / "src/backend/calls/codegen_call_direct.elisa").read_text() + (ROOT / "src/backend/calls/codegen_call_indexed_result.elisa").read_text() + (ROOT / "src/backend/calls/codegen_call_indexed_helpers.elisa").read_text()
 FIXTURE = (ROOT / "test/fixtures/effects/helper_calls/error_union_subset_capture_cleanup.elisa").read_text()
-SMOKE = (ROOT / "test/parity/error_union_subset_capture_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/error_handling/error_sets_and_unions/error_union_subset_capture_smoke.sh").read_text()
 
 
 def compact(text: str) -> str:

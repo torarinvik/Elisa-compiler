@@ -16,7 +16,7 @@ WRAPPER_CHECKER = "\n".join((ROOT / "src/semantic" / name).read_text() for name 
 BORROW_AFTER_MOVE = (ROOT / "src/semantic/ownership/borrows/check_borrow_after_move/store_ref_links.elisa").read_text()
 TRY_CHECKER = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/using_aliases.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_errors.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/foreign_interfaces/extern_functions/extern_return_owner_line_zero.elisa").read_text()
-SMOKE = (ROOT / "test/parity/function_annotation_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/semantic_analysis/declaration_checks/function_annotation_smoke.sh").read_text()
 
 
 def function_source(source: str, name: str) -> str:

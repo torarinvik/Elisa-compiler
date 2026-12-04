@@ -32,5 +32,5 @@ The rule covers the top-level type of each parameter and of the return. A generi
 `extern` declares an Elisa function, not a C one, and is not checked. Neither is
 any `extern` in a `.elisai` module interface.
 
-Validation: `bash test/parity/extern_optional_abi_smoke.sh` runs the accepted and
+Validation: `bash test/parity/backend_and_llvm/extern_abi/extern_optional_abi_smoke.sh` runs the accepted and
 rejected forms against both compilers.

@@ -25,7 +25,7 @@ MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
 INTEGRATION_FIXTURE = ROOT / "test/breadth/easm/parsing/easm_layout_extent_overflow_smoke.elisa"
 DECIMAL_FIXTURE = ROOT / "test/breadth/easm/parsing/easm_checked_decimal_parse_smoke.elisa"
 STDIN_DRIVER = ROOT / "test/breadth/easm_verify_stdin.elisa"
-INTEGRATION_SMOKE = ROOT / "test/parity/easm_layout_extent_overflow_smoke.sh"
+INTEGRATION_SMOKE = ROOT / "test/parity/elisa_assembly/verification/easm_layout_extent_overflow_smoke.sh"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

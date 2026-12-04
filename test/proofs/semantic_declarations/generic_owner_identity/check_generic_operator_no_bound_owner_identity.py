@@ -9,7 +9,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = ROOT / "src/semantic/declarations/generics_and_interfaces/check_generic_operator_no_bound.elisa"
-SMOKE = ROOT / "test/parity/diagnostics_smoke.sh"
+SMOKE = ROOT / "test/parity/semantic_analysis/diagnostics_oracles/diagnostics_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

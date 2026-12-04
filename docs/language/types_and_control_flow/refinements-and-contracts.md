@@ -51,4 +51,4 @@ module-qualified alias (`-> Cli::ExitStatus`) is checked like a bare one.
 
 Under SMT, a `requires` that mentions the value can supply the proof.
 
-Regression fixture: `test/parity/refinement_gaps_smoke.sh`.
+Regression fixture: `test/parity/contracts_and_proofs/contracts_and_refinements/refinement_gaps_smoke.sh`.

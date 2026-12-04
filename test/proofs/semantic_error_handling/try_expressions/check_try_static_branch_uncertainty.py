@@ -9,7 +9,7 @@ FALLBACK = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible
 USING_ALIASES = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/using_aliases.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible/callable_errors.elisa").read_text()
 TRY_CHECK = (ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_callable_lookup.elisa").read_text() + (ROOT / "src/semantic/error_handling/raise_and_try/check_try_error_family.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/error_handling/try_function_identity/try_unresolved_static_function_family.elisa").read_text()
-SMOKE = (ROOT / "test/parity/try_unresolved_static_function_family_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/error_handling/try_lookup_and_scopes/try_unresolved_static_function_family_smoke.sh").read_text()
 
 
 def function_source(source: str, name: str) -> str:

@@ -13,10 +13,10 @@ CHECKER = (ROOT / "src/semantic/contracts/postconditions/check_ensures_structura
 TYPESTATE_HELPERS = (ROOT / "src/semantic/ownership/typestate/check_typestate_call_widening.elisa").read_text()
 DERIVED_FLOW = (ROOT / "src/semantic/ownership/typestate/check_derived_state_flow.elisa").read_text()
 TYPESTATE_CONSUMER = (ROOT / "src/semantic/ownership/typestate/check_typestate_call_widening.elisa").read_text()
-AST_TESTS = (ROOT / "test/parity/parser_ast_typestate.elisa").read_text()
+AST_TESTS = (ROOT / "test/parity/lexer_and_parser/parser_ast_tests/parser_ast_typestate.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/typestate_and_protocols/typestate_identity/typestate_postcondition_owner_line_zero.elisa").read_text()
 FLOW_FIXTURE = (ROOT / "test/repro/typestate_and_protocols/derived_constructors/derived_typestate_ensures_owner_line_zero.elisa").read_text()
-SMOKE = (ROOT / "test/parity/typestate_postcondition_owner_line_zero_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/ownership_and_borrowing/typestate/typestate_postcondition_owner_line_zero_smoke.sh").read_text()
 
 
 def function_source(source: str, name: str) -> str:

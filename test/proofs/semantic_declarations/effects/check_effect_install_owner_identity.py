@@ -22,7 +22,7 @@ NEGATIVE = ROOT / "test/fixtures/effects/nested_handlers_and_resume/nested_insta
 SAME_NAME_FIXTURE = ROOT / "test/fixtures/effects/handler_targets_and_modules/install_same_name_handler_identity.elisa"
 OUTSIDE_MODULE_NEGATIVE = ROOT / "test/fixtures/effects/handler_targets_and_modules/install_handler_outside_module.neg.elisa"
 CROSS_MODULE_HELPER_FIXTURE = ROOT / "test/fixtures/effects/handler_targets_and_modules/module_local_handler_helper_cross_module.elisa"
-SMOKE = ROOT / "test/parity/effect_handler_stage1_smoke.sh"
+SMOKE = ROOT / "test/parity/effects_and_concurrency/effects/effect_handler_stage1_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

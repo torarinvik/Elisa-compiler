@@ -10,7 +10,7 @@ DEFERRED = ROOT / "src/parser/effects/parser_effect_deferred.elisa"
 REWRITE = ROOT / "src/parser/effects/parser_effect_handler_rewrite.elisa"
 SPECIALIZATION = ROOT / "src/parser/effects/parser_effect_specialization.elisa"
 FIXTURE = ROOT / "test/fixtures/effects/generic_helper_calls/helper_generic_effect_line_zero.elisa"
-SMOKE = ROOT / "test/parity/effect_handler_stage1_smoke.sh"
+SMOKE = ROOT / "test/parity/effects_and_concurrency/effects/effect_handler_stage1_smoke.sh"
 
 
 def function_source(source: str, name: str) -> str:

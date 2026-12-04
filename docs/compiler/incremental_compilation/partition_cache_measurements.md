@@ -294,7 +294,7 @@ binary (SHA-256
 was then built by that product at `-O2` and has its input stamp.
 
 With `ELISACORE_RETAINED_SERVER` empty, the bounded
-`test/parity/incremental_ga_cache_control.sh` control passed. It checks cold,
+`test/parity/incremental_compilation/control_scripts/incremental_ga_cache_control.sh` control passed. It checks cold,
 first-cache, warm, body-edit, strict/permissive, forged-sidecar, and corrupt-cache
 diagnostic/status parity, as well as direct-call, effect-source, panic-coverage,
 and Global-permission skip counters.

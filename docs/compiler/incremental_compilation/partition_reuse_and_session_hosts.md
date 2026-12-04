@@ -175,7 +175,7 @@ it does not replay full checker results or reuse LLVM/native artifacts.
 It is intentionally tied to one source path and fixed process environment for
 its lifetime; launch a fresh host to change compiler options or source identity.
 Ordinary CLI compilation remains one-shot. The host control is wired into
-`test/parity/incremental_prior_key_index_gate.sh` and runs through the Stage1 wrapper.
+`test/parity/incremental_compilation/control_scripts/incremental_prior_key_index_gate.sh` and runs through the Stage1 wrapper.
 It checks exact repeats, body edits, error invalidation, self-assignment replay and
 fallback, and shifted diagnostic locations. Bash syntax and ShellCheck pass, but the
 control still needs a fresh Stage1 run before its runtime assertions qualify the host.

@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[4]
 SOURCE = (ROOT / "src/semantic/ownership/typestate/check_typestate_call_widening.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/typestate_and_protocols/typestate_identity/typestate_call_widening_owner_line_zero.elisa").read_text()
-SMOKE = (ROOT / "test/parity/typestate_call_widening_owner_line_zero_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/ownership_and_borrowing/typestate/typestate_call_widening_owner_line_zero_smoke.sh").read_text()
 RUN_ALL = (ROOT / "test/parity/run_all.sh").read_text()
 CALLABLE_ROWS = "".join((ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible" / name).read_text() for name in ("callable_rows.elisa", "callable_arguments.elisa", "callable_overloads.elisa", "callable_noncall_expressions.elisa"))
 EXTERN_PARSER = (ROOT / "src/parser/declarations/externs_and_exports/parser_export_surface.elisa").read_text()
@@ -198,8 +198,8 @@ if "typestate_call_widening_owner_line_zero.elisa" not in SMOKE or \
         "semantic_possible_import_alias_head_target(alias_head, enclosing_module, before_offset, table)" not in CALLABLE_ROWS:
     raise SystemExit("smoke must cover local, qualified, imported, arity, and ambiguous-shape owner selection")
 
-if 'for smoke in "$REPO_ROOT"/test/parity/*_smoke.sh' not in RUN_ALL or \
+if """find "$REPO_ROOT/test/parity" -type f -name '*_smoke.sh'""" not in RUN_ALL or \
         "typestate_call_widening_owner_line_zero_smoke.sh" in RUN_ALL:
-    raise SystemExit("the typestate widening smoke must be picked up by run_all's parity-smoke glob")
+    raise SystemExit("the typestate widening smoke must be picked up by run_all's recursive parity-smoke search")
 
 print("typestate call-widening owner source checks passed")

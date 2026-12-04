@@ -44,7 +44,7 @@ boundary avoids relying on incomplete name indexes while the Global-permission
 and Global-authority walkers disagree about fresh identifier targets. It
 preserves cold/warm parity without deciding assignment semantics. The current
 source has now been compiled into a provenance-checked O0 Stage1 product. On
-2026-10-28, `test/parity/incremental_ga_cache_control.sh` passed with
+2026-10-28, `test/parity/incremental_compilation/control_scripts/incremental_ga_cache_control.sh` passed with
 `ELISACORE_RETAINED_SERVER` explicitly empty. It compares diagnostics and exit
 status across cold, first-cache, warm, body-edited, strict/permissive, forged,
 and corrupt-sidecar runs, and checks the current-source Global-authority,
@@ -74,7 +74,7 @@ cross-edit fact reuse. Ordinary one-shot CLI compilation still uses the
 session-disabled wrapper. The opt-in `semantic-session` host retains one session
 across requests; the opt-in `compile-session` host retains a source-bound session
 for up to 32 requests per epoch. Both call the session-aware entry point. The new
-`test/parity/incremental_semantic_session_control.sh` control drives cold, exact,
+`test/parity/incremental_compilation/control_scripts/incremental_semantic_session_control.sh` control drives cold, exact,
 edited, invalid, and restored requests through the normal Stage1 wrapper. It checks
 the status protocol and the reported session hit/edit decisions; it still needs to
 run against a fresh Stage1 product before qualifying the host's runtime behavior.

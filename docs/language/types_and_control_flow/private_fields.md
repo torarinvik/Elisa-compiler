@@ -29,5 +29,5 @@ visibility, not a file-level sealing mechanism.
 
 The semantic pass retains declaration owners across aliases and block results.
 Lowering repeats checks for concrete types resolved through generic substitution.
-`test/parity/private_fields_smoke.py` exercises both compiler front doors and
+`test/parity/modules_and_visibility/private_members/private_fields_smoke.py` exercises both compiler front doors and
 compares the generated LLVM for matching public/private layouts byte-for-byte.

@@ -8,7 +8,7 @@ TIED_RETURN = (ROOT / "src/semantic/regions/escape/check_region_tied_return_walk
 LOCAL_VIEW_RETURN = (ROOT / "src/semantic/regions/views/check_local_view_return_escape_lambdas.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/regions_and_arenas/region_owner_identity/region_return_owner_offset.elisa").read_text()
 LOCAL_VIEW_FIXTURE = (ROOT / "test/repro/regions_and_arenas/region_owner_identity/local_view_return_region_owner_offset.elisa").read_text()
-SMOKE = (ROOT / "test/parity/region_scope_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/regions_and_memory/region_inference/region_scope_smoke.sh").read_text()
 
 
 def compact(text: str) -> str:

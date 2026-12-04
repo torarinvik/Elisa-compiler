@@ -7,7 +7,7 @@
 Every landed change goes through, in order:
 
 1. the focused smoke that covers the change (or a new one — see 0.3);
-2. `bash test/parity/differential_corpus.sh` (compile, link, RUN both compilers; MISMATCH
+2. `bash test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh` (compile, link, RUN both compilers; MISMATCH
    ratcheted at zero, baseline `test/fixtures/differential_corpus.baseline` = `0`);
 3. `python3 test/breadth/adversarial_differential.py` (MISMATCH / O2_MISMATCH / DECLINE /
    PERMISSIVE all ratcheted at zero);
@@ -126,7 +126,7 @@ components; `-g` DWARF and `-Wperf`; overflow-safe semantic proof arithmetic (13
 
 `src/parser/effects/parser_effect_identity.elisa`, `src/parser/expressions/parser_expr_ops.elisa`,
 `src/parser/statements/parser_stmt_control_blocks.elisa`, `src/semantic/effects/abstract_effects/check_abstract_effects.elisa`,
-`test/parity/effect_handler_stage1_smoke.sh` (+5 `run_negative` lines) and five new
+`test/parity/effects_and_concurrency/effects/effect_handler_stage1_smoke.sh` (+5 `run_negative` lines) and five new
 fixtures under `test/fixtures/effects/` (`handler_{qualified,toplevel,dotted}_head_other_module`,
 `dotted_module_{effect_install,handler_target}`). Verified green through the full chain in
 this session (bv5). `docs/effect-system-fix-status.md` is gitignored by design; its
