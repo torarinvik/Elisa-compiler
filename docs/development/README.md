@@ -37,6 +37,13 @@ under [`elisacore_std/`](../../elisacore_std/) against it:
 scripts/check_runtime_drift.sh
 ```
 
+The vendored copy keeps Elisa-core's layout file for file, so `elisacore_std/`
+is the one folder of this repository that holds more than 20 files. The drift
+check compares the two trees file by file, Stage0 recognizes a standard-library
+file by its folder being named `elisacore_std`, and programs everywhere include
+its files as `std:NAME.elisa`. Grouping its files into subfolders therefore has
+to start in Elisa-core and reach this copy through the next synchronization.
+
 ## Scripts layout
 
 [`scripts/`](../../scripts/) holds the build wrappers and the host-side
