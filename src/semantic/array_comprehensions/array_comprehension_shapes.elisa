@@ -1,0 +1,284 @@
+# What a comprehension gives a fixed-size array, and how the check spells the types it names
+# (array_comprehension_walk.elisa walks the code and reports).
+#
+# Where a fixed-size array `T[N]` is expected, `[value for index in start..<end]` whose bounds
+# are compile-time integers makes the array's N values directly, with no region and no darray
+# in between. A range of another length is refused with both lengths: `array comprehension
+# expects 5 elements, got 4`. A comprehension with a filter or `by par`, or one over a range
+# whose length is known only at run time, still builds a darray, and a set or dict
+# comprehension builds a set or dict. None of those is a fixed-size array, so each is refused
+# as Elisa-core refuses it: `variable "values" expects u32[4], got darray[u32]`.
+
+extend Semantic:
+    private:
+        # What a comprehension gives a fixed-size array.
+        enum ArrayComprehensionFill:
+            # Not a comprehension that builds a container: a query, a quantifier, any other value.
+            NoContainer
+            # `[value for index in start..<end]` with compile-time bounds, and how many values it makes.
+            Counted(i64)
+            # A darray, set or dict.
+            Grown
+
+        # A fixed-size array a value is given to: its type as Elisa-core spells it
+        # (`u32[COUNT]`), its element type's spelling, and its length where that is a
+        # compile-time constant.
+        struct FixedArrayDestination:
+            spelling: sview @source
+            element_spelling: sview @source
+            length_known: bool
+            length: i64
+
+        # A local, parameter or comprehension binder in scope: its name, its declared type
+        # (Absent where it has none), and for a binder the type Elisa-core gives it.
+        struct ComprehensionLocal:
+            name: sview @source
+            type_expression: Ast::Expr
+            binder_spelling: sview @source
+
+        # Where the walk is: the module whose names the code sees, the declared return type of
+        # the function it is in, whether a region around the code already gives what
+        # allocates there its region, and the position of the function whose generic
+        # parameters an array length may name (none where the types checked are declared
+        # outside that function).
+        struct ComprehensionPlace:
+            current_module: sview @source
+            return_type: Ast::Expr
+            in_region: bool
+            generic_owner: Ast::Pos?
+
+        # A local the walk knows by name and declared type only.
+        def comprehension_local(name: sview @source, type_expression: Ast::Expr) -> ComprehensionLocal:
+            ComprehensionLocal{name: name, type_expression: type_expression, binder_spelling: ""}
+
+        # The innermost local named NAME, or -1.
+        def comprehension_local_index(locals: darray[ComprehensionLocal]&, name: sview) -> i64:
+            can Abort.Panic:
+                while position > 0 |position: usize = locals.count|:
+                    position <- position - 1
+                    return position.i64() if locals[position].name == name
+                -1
+
+        # Whether TYPE_EXPRESSION is written at all.
+        def comprehension_type_written(type_expression: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Absent | Expr.Invalid:
+                        return false
+                    _:
+                        return true
+
+        # LEFT OPERATOR RIGHT folded as Elisa-core folds an array length, or unknown where the
+        # operator is not one it folds or the result does not fit an i64.
+        def comprehension_constant_binary(left: i64, operator: TokenKind, right: i64) -> (known: bool, value: i64):
+            can Abort.Panic:
+                if operator == TokenKind.Plus:
+                    return (true, left + right) if BackendConstArithmetic::add_is_safe(left, right)
+                elif operator == TokenKind.Minus:
+                    return (true, left - right) if BackendConstArithmetic::subtract_is_safe(left, right)
+                elif operator == TokenKind.Star:
+                    return (true, left * right) if BackendConstArithmetic::multiply_is_safe(left, right)
+                elif operator == TokenKind.Slash:
+                    return (true, left / right) if BackendConstArithmetic::division_is_safe(left, right)
+                elif operator == TokenKind.Percent:
+                    return (true, left % right) if BackendConstArithmetic::remainder_is_safe(left, right)
+                elif operator == TokenKind.LShift:
+                    return (true, left << right) if BackendConstArithmetic::shift_count_is_safe(right)
+                elif operator == TokenKind.RShift:
+                    return (true, left >> right) if BackendConstArithmetic::shift_count_is_safe(right)
+                elif operator == TokenKind.Ampersand:
+                    return (true, left & right)
+                elif operator == TokenKind.Pipe:
+                    return (true, left | right)
+                elif operator == TokenKind.Caret:
+                    return (true, left ^ right)
+                (false, 0)
+
+        # The value of the compile-time integer EXPRESSION, folded as Elisa-core folds a range
+        # bound or an array length: integer literals, constants as PLACE's module sees them,
+        # postfix integer casts, and arithmetic on those. A local hides a constant of its name,
+        # so a bound that names one is not known.
+        def comprehension_constant(expression: Ast::Expr, locals: darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: SymbolTable&) -> (known: bool, value: i64):
+            can Abort.Panic:
+                match expression:
+                    Expr.IntLit(value, _):
+                        return (true, value)
+                    Expr.Paren(inner, _):
+                        return comprehension_constant(inner, locals, place, file, table)
+                    Expr.Ident(name, _):
+                        return (false, 0) if comprehension_local_index(locals, name) >= 0
+                        return pma_static_if_condition_value(expression, place.current_module, file, table, 0)
+                    Expr.Scope(_, _, _):
+                        return pma_static_if_condition_value(expression, place.current_module, file, table, 0)
+                    Expr.Call(callee, arguments, _, _):
+                        if arguments.count == 0 and callee is Expr.Field(object, cast_name, _):
+                            return comprehension_constant(object, locals, place, file, table) if is_integer_type_name(cast_name)
+                    Expr.Unary(operator, operand, _):
+                        inner: (known: bool, value: i64) = comprehension_constant(operand, locals, place, file, table)
+                        return inner if not inner.known or operator == TokenKind.Plus
+                        return (true, 0 - inner.value) if operator == TokenKind.Minus and BackendConstArithmetic::negation_is_safe(inner.value)
+                    Expr.Binary(left, operator, right, _):
+                        left_value: (known: bool, value: i64) = comprehension_constant(left, locals, place, file, table)
+                        right_value: (known: bool, value: i64) = comprehension_constant(right, locals, place, file, table)
+                        return comprehension_constant_binary(left_value.value, operator, right_value.value) if left_value.known and right_value.known
+                    _:
+                        pass
+                (false, 0)
+
+        # The name of the parser's OWNER annotation for the comprehension whose `for` token
+        # gives SCOPE_ID, or "": `__set` or `__dict` for `__brace_comprehension`, `__parallel`
+        # for `__parallel_comprehension`.
+        def comprehension_marker(file: Ast::File&, scope_id: u32, owner: sview) -> sview @source:
+            can Abort.Panic:
+                for annotation in file.enum_annotations:
+                    return annotation.name if annotation.owner == owner and Ast::query_scope_id_from_offset(annotation.offset) == scope_id
+                ""
+
+        # What VALUE gives a fixed-size array.
+        def array_comprehension_fill(value: Ast::Expr, locals: darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: SymbolTable&) -> ArrayComprehensionFill:
+            can Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        return array_comprehension_fill(inner, locals, place, file, table)
+                    Expr.Comprehension(_, iterable, condition, _, comprehension_pos, scope_id):
+                        return ArrayComprehensionFill.NoContainer if not clr_builds_container(comprehension_pos, scope_id)
+                        filtered: bool = match condition:
+                            Expr.Absent: false
+                            _: true
+                        marked: bool = comprehension_marker(file, scope_id, "__brace_comprehension") != "" or comprehension_marker(file, scope_id, "__parallel_comprehension") != ""
+                        return ArrayComprehensionFill.Grown if filtered or marked
+                        if iterable is Expr.Binary(low, operator, high, _):
+                            if operator == TokenKind.RangeLt:
+                                start: (known: bool, value: i64) = comprehension_constant(low, locals, place, file, table)
+                                end: (known: bool, value: i64) = comprehension_constant(high, locals, place, file, table)
+                                if start.known and end.known:
+                                    return ArrayComprehensionFill.Counted(0) if end.value <= start.value
+                                    return ArrayComprehensionFill.Counted(end.value - start.value) if BackendConstArithmetic::subtract_is_safe(end.value, start.value)
+                        return ArrayComprehensionFill.Grown
+                    _:
+                        pass
+                ArrayComprehensionFill.NoContainer
+
+        # The fixed-size array TYPE_EXPRESSION declares, its length folded with the constants
+        # PLACE's module sees.
+        def fixed_array_destination(type_expression: Ast::Expr, place: ComprehensionPlace&, file: Ast::File&, table: mutable SymbolTable&) -> (found: bool, destination: FixedArrayDestination):
+            can Memory.Allocate, Abort.Panic:
+                none: FixedArrayDestination = FixedArrayDestination{spelling: "", element_spelling: "", length_known: false, length: 0}
+                if type_expression is Expr.Unary(operator, operand, _):
+                    return (fixed_array_destination(operand, place, file, table) can Global{Read,Write}) if operator == TokenKind.Mutable
+                return (false, none) if not comprehension_type_written(type_expression)
+                element: mutable Ast::Expr = (Ast::Expr.Absent)
+                extent: mutable Ast::Expr = (Ast::Expr.Absent)
+                match type_expression:
+                    Expr.Index(written_element, written_extent, _):
+                        element <- written_element
+                        extent <- written_extent
+                    Expr.IndexN(_, arguments, _):
+                        if arguments.count == 2:
+                            element <- arguments[0]
+                            extent <- arguments[1]
+                    _:
+                        pass
+                return (false, none) if not comprehension_type_written(element)
+                # An array whose length is a generic parameter has no fixed length to fill.
+                generic_length: bool = generic_length_parameter(extent, place, file)
+                type_id: u32 = annotation_type_id(type_expression, table) can Global{Read,Write}
+                return (false, none) if not (generic_length or is_fixed_array_row(type_id, table))
+                # An array length names constants only: a local of the same name does not hide one.
+                no_locals: darray[ComprehensionLocal] = []
+                length: (known: bool, value: i64) = comprehension_constant(extent, &no_locals, place, file, table)
+                spelling: sview @source = view_argument_type_spelling(type_expression) can Global{Read,Write}
+                element_spelling: sview @source = view_argument_type_spelling(element) can Global{Read,Write}
+                (true, FixedArrayDestination{spelling: spelling, element_spelling: element_spelling, length_known: length.known and not generic_length, length: length.value})
+
+        # Whether EXTENT names a generic parameter of the function PLACE is in, as `N` does in
+        # `u32[N]` inside `def fill[N: usize]`.
+        def generic_length_parameter(extent: Ast::Expr, place: ComprehensionPlace&, file: Ast::File&) -> bool:
+            can Abort.Panic:
+                owner: Ast::Pos = get place.generic_owner else return false
+                length_name: sview @source = match extent:
+                    Expr.Ident(name, _): name
+                    _: sview("", 0, 0)
+                return false if length_name == ""
+                rows: usize = min(file.generic_param_names.count, min(file.generic_param_lines.count, file.generic_param_owner_offsets.count))
+                for row in 0..<rows:
+                    return true if file.generic_param_names[row] == length_name and file.generic_param_lines[row] == owner.line and file.generic_param_owner_offsets[row] == owner.offset
+                false
+
+        # The type Elisa-core gives VALUE, as it spells it, or "" where it is not known: `int`
+        # for an integer literal, a local's declared type, the type a postfix cast names, an
+        # arithmetic result's operand type, a call's declared return type.
+        def comprehension_value_spelling(value: Ast::Expr, locals: darray[ComprehensionLocal]&, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.IntLit(_, _):
+                        return "int"
+                    Expr.FloatLit(_, _):
+                        return "f64"
+                    Expr.BoolLit(_, _):
+                        return "bool"
+                    Expr.Paren(inner, _):
+                        return comprehension_value_spelling(inner, locals, table) can Global{Read,Write}
+                    Expr.Unary(operator, operand, _):
+                        return (comprehension_value_spelling(operand, locals, table) can Global{Read,Write}) if operator == TokenKind.Minus
+                    Expr.Binary(left, operator, right, _):
+                        is_arithmetic: bool = operator in {TokenKind.Plus, TokenKind.Minus, TokenKind.Star, TokenKind.Slash, TokenKind.Percent}
+                        return "" if not is_arithmetic
+                        left_spelling: sview @source = comprehension_value_spelling(left, locals, table) can Global{Read,Write}
+                        return left_spelling if left_spelling != "" and left_spelling != "int" and left_spelling != "f64"
+                        right_spelling: sview @source = comprehension_value_spelling(right, locals, table) can Global{Read,Write}
+                        return right_spelling if right_spelling != ""
+                        return left_spelling
+                    Expr.Ident(name, _):
+                        local_index: i64 = comprehension_local_index(locals, name)
+                        if local_index >= 0:
+                            local: ComprehensionLocal = locals[local_index.usize()]
+                            return local.binder_spelling if local.binder_spelling != ""
+                            return (view_argument_type_spelling(local.type_expression) can Global{Read,Write}) if comprehension_type_written(local.type_expression)
+                    Expr.Call(callee, arguments, _, _):
+                        if arguments.count == 0 and callee is Expr.Field(_, cast_name, _):
+                            return cast_name if is_integer_type_name(cast_name) or is_float_type_name(cast_name)
+                        return function_return_type(table, ident_name_of(callee)) if ident_name_of(callee) != ""
+                    _:
+                        pass
+                ""
+
+        # The type Elisa-core gives the binder of the range ITERABLE: a bound's own type where
+        # one has it, `int` where both are integer literals, "" where it is no range.
+        def range_binder_spelling(iterable: Ast::Expr, locals: darray[ComprehensionLocal]&, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                if iterable is Expr.Binary(low, operator, high, _):
+                    if operator == TokenKind.RangeLt or operator == TokenKind.RangeLe:
+                        low_spelling: sview @source = comprehension_value_spelling(low, locals, table) can Global{Read,Write}
+                        return low_spelling if low_spelling != "" and low_spelling != "int"
+                        return comprehension_value_spelling(high, locals, table) can Global{Read,Write}
+                ""
+
+        # Elisa-core's spelling of the darray, set or dict COMPREHENSION builds: `darray[u32]`,
+        # `set[int]`, `dict[int, u32]`, with ELEMENT_FALLBACK for an element type this cannot tell.
+        def grown_comprehension_spelling(comprehension: Ast::Expr, element_fallback: sview @source, locals: mutable darray[ComprehensionLocal]&, file: Ast::File&, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                match comprehension:
+                    Expr.Paren(inner, _):
+                        return grown_comprehension_spelling(inner, element_fallback, locals, file, table) can Global{Read,Write}
+                    Expr.Comprehension(variable, iterable, _, body, _, scope_id):
+                        binder: sview @source = range_binder_spelling(iterable, locals, table) can Global{Read,Write}
+                        mark: usize = locals.count
+                        locals.push(ComprehensionLocal{name: variable, type_expression: (Ast::Expr.Absent), binder_spelling: binder})
+                        form: sview @source = comprehension_marker(file, scope_id, "__brace_comprehension")
+                        bytes: mutable darray[u8] = []
+                        if form == "__dict" and body is Expr.Tuple(pair, _):
+                            if pair.count == 2:
+                                key: sview @source = comprehension_value_spelling(pair[0], locals, table) can Global{Read,Write}
+                                entry: sview @source = comprehension_value_spelling(pair[1], locals, table) can Global{Read,Write}
+                                bytes.extend(f"dict[{key}, {entry}]")
+                        else:
+                            spelled: sview @source = comprehension_value_spelling(body, locals, table) can Global{Read,Write}
+                            element: sview @source = spelled if spelled != "" else element_fallback
+                            head: sview = "set" if form == "__set" else "darray"
+                            bytes.extend(f"{head}[{element}]")
+                        locals.truncate(mark)
+                        return intern_joined_text(bytes, table)
+                    _:
+                        pass
+                ""

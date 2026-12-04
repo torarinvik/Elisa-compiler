@@ -1,0 +1,188 @@
+# The walk behind the fixed-size array comprehension check: every function's statements with
+# the locals in scope, and every value given to a fixed-size array there. A typed local, an
+# assignment to one, a return and a function's last value are found here; an argument and a
+# struct literal field in array_comprehension_destinations.elisa.
+
+extend Semantic:
+    private:
+        # Walks EXPRESSION for the destinations inside it.
+        def walk_array_comprehension_expression(expression: Ast::Expr, locals: mutable darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Call(callee, arguments, argument_names, _):
+                        table <- walk_array_comprehension_expression(callee, locals, place, file, table) can Global{Read,Write}
+                        for argument in arguments |table|:
+                            table <- walk_array_comprehension_expression(argument, locals, place, file, table) can Global{Read,Write}
+                        table <- check_array_arguments(callee, arguments, argument_names, locals, place, file, table) can Global{Read,Write}
+                    Expr.Construct(type_expression, fields, _):
+                        for field in fields |table|:
+                            table <- walk_array_comprehension_expression(field.value, locals, place, file, table) can Global{Read,Write}
+                        table <- check_array_fields(type_expression, fields, locals, place, file, table) can Global{Read,Write}
+                    Expr.Binary(left, _, right, _) | Expr.Index(left, right, _):
+                        table <- walk_array_comprehension_expression(left, locals, place, file, table) can Global{Read,Write}
+                        table <- walk_array_comprehension_expression(right, locals, place, file, table) can Global{Read,Write}
+                    Expr.Unary(_, inner, _) | Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Field(inner, _, _):
+                        table <- walk_array_comprehension_expression(inner, locals, place, file, table) can Global{Read,Write}
+                    Expr.If(condition, then_value, else_value, _):
+                        table <- walk_array_comprehension_expression(condition, locals, place, file, table) can Global{Read,Write}
+                        table <- walk_array_comprehension_expression(then_value, locals, place, file, table) can Global{Read,Write}
+                        table <- walk_array_comprehension_expression(else_value, locals, place, file, table) can Global{Read,Write}
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _):
+                        for element in elements |table|:
+                            table <- walk_array_comprehension_expression(element, locals, place, file, table) can Global{Read,Write}
+                    Expr.Comprehension(variable, iterable, condition, body, _, _):
+                        table <- walk_array_comprehension_expression(iterable, locals, place, file, table) can Global{Read,Write}
+                        mark: usize = locals.count
+                        locals.push(comprehension_local(variable, (Ast::Expr.Absent)))
+                        table <- walk_array_comprehension_expression(condition, locals, place, file, table) can Global{Read,Write}
+                        table <- walk_array_comprehension_expression(body, locals, place, file, table) can Global{Read,Write}
+                        locals.truncate(mark)
+                    Expr.Block(statements, value, _, _):
+                        mark: usize = locals.count
+                        table <- walk_array_comprehension_statements(statements, locals, place, file, table) can Global{Read,Write}
+                        table <- walk_array_comprehension_expression(value, locals, place, file, table) can Global{Read,Write}
+                        locals.truncate(mark)
+                    _:
+                        pass
+
+        # Walks BODY as a scope of its own: the locals it declares end with it.
+        def walk_array_comprehension_scope(body: darray[Ast::Stmt] @source, locals: mutable darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                mark: usize = locals.count
+                table <- walk_array_comprehension_statements(body, locals, place, file, table) can Global{Read,Write}
+                locals.truncate(mark)
+
+        # Checks the value of `NAME: TYPE_EXPRESSION = VALUE`, declared at DECLARATION_POS.
+        def check_array_declaration(name: sview @source, type_expression: Ast::Expr, value: Ast::Expr, declaration_pos: Ast::Pos, locals: mutable darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not may_hold_array_comprehension(value)
+                target: (found: bool, destination: FixedArrayDestination) = fixed_array_destination(type_expression, place, file, table) can Global{Read,Write}
+                return if not target.found
+                name_pos: mutable Ast::Pos = declaration_pos
+                name_pos.end_column <- declaration_pos.column + name.len.u32()
+                report: ComprehensionDestinationReport = ComprehensionDestinationReport{form: ArrayComprehensionDestination.Variable, name: name, argument_number: 0, pos: name_pos, needs_region: true}
+                table <- check_array_destination(value, &target.destination, &report, locals, place, file, table) can Global{Read,Write}
+
+        # Checks the value of `TARGET <- VALUE` where TARGET is a local declared with a
+        # fixed-size array type.
+        def check_array_assignment(target: Ast::Expr, value: Ast::Expr, locals: mutable darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not may_hold_array_comprehension(value)
+                if target is Expr.Ident(name, target_pos):
+                    local_index: i64 = comprehension_local_index(locals, name)
+                    return if local_index < 0
+                    declared_type: Ast::Expr = locals[local_index.usize()].type_expression
+                    destination: (found: bool, destination: FixedArrayDestination) = fixed_array_destination(declared_type, place, file, table) can Global{Read,Write}
+                    return if not destination.found
+                    report: ComprehensionDestinationReport = ComprehensionDestinationReport{form: ArrayComprehensionDestination.Assignment, name: "", argument_number: 0, pos: target_pos, needs_region: true}
+                    table <- check_array_destination(value, &destination.destination, &report, locals, place, file, table) can Global{Read,Write}
+
+        # Checks VALUE returned from the function PLACE is in, reported at REPORT_POS.
+        def check_array_return(value: Ast::Expr, report_pos: Ast::Pos, locals: mutable darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not may_hold_array_comprehension(value)
+                target: (found: bool, destination: FixedArrayDestination) = fixed_array_destination(place.return_type, place, file, table) can Global{Read,Write}
+                return if not target.found
+                report: ComprehensionDestinationReport = ComprehensionDestinationReport{form: ArrayComprehensionDestination.Return, name: "", argument_number: 0, pos: report_pos, needs_region: false}
+                table <- check_array_destination(value, &target.destination, &report, locals, place, file, table) can Global{Read,Write}
+
+        # Walks STATEMENTS, adding the locals each declares once its value has been walked:
+        # a declaration's value reads the names in scope before it.
+        def walk_array_comprehension_statements(statements: darray[Ast::Stmt] @source, locals: mutable darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table|:
+                    match statement:
+                        Stmt.Expr(expression, _) | Stmt.Contract(_, expression, _):
+                            table <- walk_array_comprehension_expression(expression, locals, place, file, table) can Global{Read,Write}
+                        Stmt.VarDecl(name, type_expression, value, declaration_pos):
+                            table <- walk_array_comprehension_expression(value, locals, place, file, table) can Global{Read,Write}
+                            table <- check_array_declaration(name, type_expression, value, declaration_pos, locals, place, file, table) can Global{Read,Write}
+                            locals.push(comprehension_local(name, type_expression))
+                        Stmt.Assign(target, operator, value, _):
+                            table <- walk_array_comprehension_expression(target, locals, place, file, table) can Global{Read,Write}
+                            table <- walk_array_comprehension_expression(value, locals, place, file, table) can Global{Read,Write}
+                            if operator == TokenKind.LArrow:
+                                table <- check_array_assignment(target, value, locals, place, file, table) can Global{Read,Write}
+                            elif operator == TokenKind.Assign and target is Expr.Ident(name, _):
+                                locals.push(comprehension_local(name, (Ast::Expr.Absent))) if name != "_"
+                        Stmt.Return(value, return_pos):
+                            if value is returned:
+                                table <- walk_array_comprehension_expression(returned, locals, place, file, table) can Global{Read,Write}
+                                # The parser makes a function's last value a return that starts
+                                # where the value does. Its refusal points at the value, a
+                                # written `return`'s at the keyword.
+                                value_start: Ast::Pos = Ast::expr_pos(returned)
+                                written: bool = value_start.line != return_pos.line or value_start.column != return_pos.column
+                                keyword_pos: mutable Ast::Pos = return_pos
+                                keyword_pos.end_column <- return_pos.column + 6
+                                report_pos: Ast::Pos = keyword_pos if written else comprehension_position(returned)
+                                table <- check_array_return(returned, report_pos, locals, place, file, table) can Global{Read,Write}
+                        Stmt.If(condition, then_body, else_body, _):
+                            table <- walk_array_comprehension_expression(condition, locals, place, file, table) can Global{Read,Write}
+                            table <- walk_array_comprehension_scope(then_body, locals, place, file, table) can Global{Read,Write}
+                            table <- walk_array_comprehension_scope(else_body, locals, place, file, table) can Global{Read,Write}
+                        Stmt.While(condition, body, _):
+                            table <- walk_array_comprehension_expression(condition, locals, place, file, table) can Global{Read,Write}
+                            table <- walk_array_comprehension_scope(body, locals, place, file, table) can Global{Read,Write}
+                        Stmt.For(bind, variables, iterable, body, _):
+                            table <- walk_array_comprehension_expression(iterable, locals, place, file, table) can Global{Read,Write}
+                            mark: usize = locals.count
+                            locals.push(comprehension_local(bind, (Ast::Expr.Absent))) if bind != ""
+                            for variable in variables |locals|:
+                                locals.push(comprehension_local(variable, (Ast::Expr.Absent)))
+                            table <- walk_array_comprehension_statements(body, locals, place, file, table) can Global{Read,Write}
+                            locals.truncate(mark)
+                        Stmt.Block(kind, _, binding, body, _):
+                            mark: usize = locals.count
+                            locals.push(comprehension_local(binding, (Ast::Expr.Absent))) if binding != ""
+                            # Both block forms give what allocates inside them a region.
+                            gives_region: bool = kind == "in" or kind == "region"
+                            block_place: ComprehensionPlace = ComprehensionPlace{current_module: place.current_module, return_type: place.return_type, in_region: place.in_region or gives_region, generic_owner: place.generic_owner}
+                            table <- walk_array_comprehension_statements(body, locals, &block_place, file, table) can Global{Read,Write}
+                            locals.truncate(mark)
+                        Stmt.Match(scrutinee, arms, _):
+                            table <- walk_array_comprehension_expression(scrutinee, locals, place, file, table) can Global{Read,Write}
+                            for arm in arms |table|:
+                                mark: usize = locals.count
+                                binders: mutable darray[sview] = []
+                                collect_pattern_binding_names(arm.pattern, &binders)
+                                for binder in binders |locals|:
+                                    locals.push(comprehension_local(binder, (Ast::Expr.Absent)))
+                                table <- walk_array_comprehension_expression(arm.guard, locals, place, file, table) can Global{Read,Write}
+                                table <- walk_array_comprehension_statements(arm.body, locals, place, file, table) can Global{Read,Write}
+                                locals.truncate(mark)
+                        _:
+                            pass
+
+        # Walks each function DECLARATIONS holds in the module CURRENT_MODULE, its parameters
+        # the first locals in scope. Its last value is a return by then (the parser makes it
+        # one), checked against its return type with the written ones.
+        def walk_array_comprehension_declarations(declarations: darray[Ast::Decl] @source, current_module: sview @source, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table|:
+                    match declaration:
+                        Decl.Func(_, parameters, return_type, body, _, _, function_pos):
+                            locals: mutable darray[ComprehensionLocal] = []
+                            for parameter in parameters |locals|:
+                                locals.push(comprehension_local(parameter.name, parameter.type_expression))
+                            # A function that returns a container, or whose body allocates
+                            # without an `Arena` parameter, runs in a region of its own.
+                            returns_container: bool = emit_ast_return_type_is_container(return_type) and not auto_region_params_mention_arena(parameters)
+                            wrapped: bool = returns_container or (auto_region_function_body_is_wrapped(file, parameters, body, function_pos.line) can Global{Read,Write})
+                            declared_return: Ast::Expr = get return_type else (Ast::Expr.Absent)
+                            place: ComprehensionPlace = ComprehensionPlace{current_module: current_module, return_type: declared_return, in_region: wrapped, generic_owner: function_pos}
+                            table <- walk_array_comprehension_statements(body, &locals, &place, file, table) can Global{Read,Write}
+                        Decl.Module(module_name, body, _):
+                            table <- walk_array_comprehension_declarations(body, module_name, file, table) can Global{Read,Write}
+                        Decl.Scoped(body, _):
+                            table <- walk_array_comprehension_declarations(body, current_module, file, table) can Global{Read,Write}
+                        _:
+                            pass
+
+    public:
+        # Where a fixed-size array is expected, refuses a comprehension whose range makes
+        # another number of values, and one that builds a darray, set or dict, as Elisa-core
+        # does.
+        def check_fixed_array_comprehensions(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table <- walk_array_comprehension_declarations(file.top_decls, "", file, table) can Global{Read,Write}
