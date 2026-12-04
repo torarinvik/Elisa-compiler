@@ -269,6 +269,11 @@ NAMES=(
     linear_match_arm_local
     linear_value_branch_leak
     affine_match_projection
+    unknown_type_value_block
+    type_argument_count
+    generic_argument_count
+    bare_print_undefined
+    affine_constant_conditional_move
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -537,5 +542,10 @@ EXPECTS=(
     'must be consumed before scope exit'
     'linear value "g" must be consumed before scope exit'
     'cannot be used after ownership was consumed'
+    'unknown type "Mystery"'
+    'expects 1 type arguments, got 2'
+    'expects 0 generic arguments, got 1'
+    'undefined identifier "print"'
+    'linear value "first" must be consumed before scope exit'
 )
 

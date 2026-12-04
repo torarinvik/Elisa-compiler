@@ -9,8 +9,9 @@
 # (nested_expression_arrays_refused.elisa). Both compilers must refuse each one in the same
 # words. Slices of the same arrays are accepted, and the programs built from them run to the
 # same result on both compilers (fixed_array_sliced.elisa, dynamic_array_sliced.elisa,
-# view_destinations_sliced.elisa and nested_expression_arrays_sliced.elisa). Both compilers
-# check nested_expression_arrays_sliced_checked.elisa without building it.
+# view_destinations_sliced.elisa and nested_expression_arrays_sliced.elisa), as do slices in a
+# lambda's body and in set and dict literals, in a program that includes the standard library
+# for its collections (nested_expression_arrays_sliced_with_std.elisa).
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -33,16 +34,6 @@ compile_object() {
         ELISACORE_BUILD_CACHE=0 "$ELISACORE_BIN" -emit obj -O0 -o "$object" "$source" >"$log" 2>&1
     else
         "$STAGE1" -emit obj -O0 -o "$object" "$source" >"$log" 2>&1
-    fi
-}
-
-# Check SOURCE with COMPILER without building it, writing its diagnostics to LOG.
-check_program() {
-    local compiler="$1" source="$2" log="$3"
-    if [[ "$compiler" == stage0 ]]; then
-        ELISACORE_BUILD_CACHE=0 "$ELISACORE_BIN" -emit semantic "$source" >"$log" 2>&1
-    else
-        "$STAGE1" -emit check "$source" >"$log" 2>&1
     fi
 }
 
@@ -82,16 +73,31 @@ expect_sliced_run() {
     echo "  both compilers accept $what"
 }
 
-# Both compilers must accept FIXTURE without building it. WHAT names the slices in the
-# messages.
-expect_sliced_check() {
-    local fixture="$1" what="$2" compiler
+# Both compilers must accept FIXTURE, a program that includes the standard library, and it must
+# return EXPECTED when a runtime object is there to link it with. Stage0's object carries the
+# library's runtime itself, so it links with the profiler hooks' fallbacks only, as the
+# differential suite links it; Stage1's links with the runtime object. WHAT names the slices.
+expect_sliced_run_with_std() {
+    local fixture="$1" expected="$2" what="$3" compiler status
     for compiler in stage0 stage1; do
-        check_program "$compiler" "$FIXTURES/$fixture.elisa" "$WORK/$fixture.$compiler.log" || {
+        compile_object "$compiler" "$FIXTURES/$fixture.elisa" "$WORK/$fixture.$compiler.o" "$WORK/$fixture.$compiler.log" || {
             cat "$WORK/$fixture.$compiler.log" >&2
             fail "$compiler refused $what"
         }
     done
+    if [[ -x "$CLANG" && -f "$RUNTIME" ]]; then
+        bash "$ROOT/scripts/write_profiler_hook_fallbacks.sh" >"$WORK/profiler_hooks.c"
+        "$CLANG" -c -o "$WORK/profiler_hooks.o" "$WORK/profiler_hooks.c" || fail "the profiler hook fallbacks do not build"
+        "$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$fixture.stage0" "$WORK/$fixture.stage0.o" "$WORK/profiler_hooks.o" || fail "stage0: $fixture does not link"
+        "$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$fixture.stage1" "$WORK/$fixture.stage1.o" "$RUNTIME" || fail "stage1: $fixture does not link"
+        for compiler in stage0 stage1; do
+            status=0
+            "$WORK/$fixture.$compiler" || status=$?
+            [[ "$status" == "$expected" ]] || fail "$compiler: $fixture returned $status, not $expected"
+        done
+    else
+        echo "  no runtime object to link: $fixture was not run"
+    fi
     echo "  both compilers accept $what"
 }
 
@@ -173,5 +179,5 @@ expect_refusals view_destinations_refused "each array kept where a view is expec
 expect_sliced_run view_destinations_sliced "slices kept where a view is expected"
 expect_refusals nested_expression_arrays_refused "each dynamic array given for a view inside an expression"
 expect_sliced_run nested_expression_arrays_sliced "slices given for a view inside an expression"
-expect_sliced_check nested_expression_arrays_sliced_checked "slices given for a view in a lambda and a set or dict literal"
+expect_sliced_run_with_std nested_expression_arrays_sliced_with_std 6 "slices given for a view in a lambda and a set or dict literal"
 echo "array view arguments smoke OK"
