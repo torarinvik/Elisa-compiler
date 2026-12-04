@@ -3,7 +3,8 @@
 # `@callconv(gpu_kernel)` function is a kernel, each parameter is bound at the
 # buffer of its position, a struct parameter is read from its buffer, the block
 # barrier is a threadgroup barrier, a `BlockShared` global lives in the
-# threadgroup's memory, a value assigned to `_` is evaluated and dropped, a
+# threadgroup's memory, a value assigned to `_` is evaluated and dropped,
+# `name = value` declares `name` with the type of its value, a
 # condition is written in one pair of parentheses, and constants are reached
 # through paths two and three modules deep and through a path written from inside
 # the enclosing module. A path resolves innermost module first, so a module's own
@@ -28,6 +29,7 @@ STAGE1="$ROOT/scripts/elisac_stage1.sh"
 SOURCE="$ROOT/test/repro/msl_kernel.elisa"
 NESTED_SOURCE="$ROOT/test/parity/fixtures/msl/nested_const_module.elisa"
 PASS_SOURCE="$ROOT/test/parity/fixtures/msl/pass_statement.elisa"
+UNTYPED_SOURCE="$ROOT/test/parity/fixtures/msl/untyped_locals.elisa"
 FOLDED_SOURCE="$ROOT/test/parity/fixtures/msl/folded_lengths.elisa"
 ATOMIC_REFUSED="$ROOT/test/parity/fixtures/msl/atomic_cell_refused.elisa"
 GENERIC_SOURCE="$ROOT/test/parity/fixtures/msl/generic_pair.elisa"
@@ -143,6 +145,16 @@ passed="$WORK/pass_statement.metal"
 grep -A1 '^if (' "$passed" | grep -q '^} else {$' || fail "the branch holding pass is not empty"
 echo "  pass written as nothing"
 
+# `name = value` declares `name` with its value's type.
+untyped="$WORK/untyped_locals.metal"
+"$STAGE1" -Wnever-leak=strict -emit msl -o "$untyped" "$UNTYPED_SOURCE" >"$WORK/untyped.log" 2>&1 || {
+    cat "$WORK/untyped.log" >&2
+    fail "a kernel with untyped locals could not be written"
+}
+grep -q '^auto index = ' "$untyped" || fail "the new untyped local is not declared"
+grep -q '^auto scale = ' "$untyped" || fail "the untyped local holding a choice is not declared"
+echo "  untyped locals declared"
+
 # `Pair[T]` and the functions over it are templates; `Pair[f32]` is `Pair<float>`, and `larger[u32](whole)` names its type argument.
 generic="$WORK/generic_pair.metal"
 "$STAGE1" -Wnever-leak=strict -emit msl -o "$generic" "$GENERIC_SOURCE" >"$WORK/generic.log" 2>&1 || {
@@ -223,6 +235,8 @@ if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT
         grep -qx 'folded' "$WORK/folded.device.log" || fail "the GPU's compiler found no kernel named folded"
         "$WORK/device_check" "$passed" >"$WORK/pass.device.log" 2>&1 || { cat "$WORK/pass.device.log" >&2; fail "the GPU's compiler refused the kernel with pass"; }
         grep -qx 'clear_positive' "$WORK/pass.device.log" || fail "the GPU's compiler found no kernel named clear_positive"
+        "$WORK/device_check" "$untyped" >"$WORK/untyped.device.log" 2>&1 || { cat "$WORK/untyped.device.log" >&2; fail "the GPU's compiler refused the untyped locals"; }
+        grep -qx 'scaled' "$WORK/untyped.device.log" || fail "the GPU's compiler found no kernel named scaled"
         "$WORK/device_check" "$unrolled" >"$WORK/unrolled.device.log" 2>&1 || { cat "$WORK/unrolled.device.log" >&2; fail "the GPU's compiler refused the unrolled loops"; }
         grep -qx 'unrolled_scan' "$WORK/unrolled.device.log" || fail "the GPU's compiler found no kernel named unrolled_scan"
         for entry in "fixed_array_local:ahead_chunks" "fixed_array_returned:ahead_steps" "zeroed_values:zeroed_scan"; do

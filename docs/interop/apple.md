@@ -169,6 +169,9 @@ refused, since it might be either:
 limit = 0.5    # refused beside f16 values: give it a type, `limit: f16 = 0.5`
 ```
 
+A local declared without a type, `index = Gpu::thread_in_grid()`, is
+written with `auto`, so Metal's compiler gives it the type of its value.
+
 A name declared more than once in a function, such as an accumulator
 `|scale: f32 = 1.0|` in two loops, has the type its declarations agree on.
 Where they give it different types, or one has none, give the literal's
