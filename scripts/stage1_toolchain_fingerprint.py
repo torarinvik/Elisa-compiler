@@ -443,3 +443,30 @@ def llvm_toolchain_fingerprint(previous=None, exact=False):
         "static_archives": static_archives,
         "link_libraries": link_libraries,
     }
+
+def llvm_release(version):
+    """The release series of an LLVM version, such as `23.1` for `23.1.6`.
+
+    LLVM names its shared library after the series (`libLLVM.so.23.1`,
+    `libLLVM.23.1.dylib`), so any patch release of a series runs a compiler
+    linked against another patch release of it.
+    """
+    match = re.match(r"\d+\.\d+", version or "")
+    return match.group(0) if match else None
+
+
+def installed_snapshot_toolchain():
+    """What an installed Stage1 snapshot needs from the host: the LLVM that LLVM_CONFIG selects.
+
+    A snapshot never rebuilds itself. The clang, linker and LLVM files it was
+    seeded with describe how it was built; a later update of any of them on
+    the host does not change the compiler.
+    """
+    config = os.environ.get("LLVM_CONFIG")
+    if not config:
+        raise RuntimeError("LLVM_CONFIG is required to check an installed Stage1; source scripts/platform.sh first")
+    try:
+        result = subprocess.run([config, "--version"], capture_output=True, text=True, check=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise RuntimeError(f"could not query {config} --version: {error}") from error
+    return {"llvm_config_path": config, "llvm_version": result.stdout.strip()}

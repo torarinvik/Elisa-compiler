@@ -15,7 +15,7 @@ from stage1_artifact_fingerprint import (file_stat_identity, valid_sha256, sha25
                                          digest_files, file_inventory, stat_inventory_digest, recorded_stage0_revision)
 from stage1_toolchain_fingerprint import (stage1_seed_link_recipe, normalize_linker_probe_argv,
                                           effective_developer_dir, selected_external_linker, llvm_toolchain_fingerprint,
-                                          toolchain_content_view)
+                                          toolchain_content_view, llvm_release, installed_snapshot_toolchain)
 
 
 SCHEMA = "elisa-stage1-provenance-v5"
@@ -225,6 +225,7 @@ def input_fingerprint(
     exact_toolchain=False,
     previous_inputs=None,
     exact_content=True,
+    installed_snapshot=False,
 ):
     root = Path(root).resolve()
     missing = [name for name in SOURCE_DIRS + BUILD_RECIPES if not (root / name).exists()]
@@ -252,7 +253,8 @@ def input_fingerprint(
         "build_recipe_sha256": recipe_digest,
         "build_recipe_stat_fingerprint": recipe_stats,
         "build_recipe_write_fingerprint": recipe_writes,
-        "llvm_toolchain": llvm_toolchain_fingerprint(previous_toolchain, exact=exact_toolchain),
+        "llvm_toolchain": (installed_snapshot_toolchain() if installed_snapshot
+                           else llvm_toolchain_fingerprint(previous_toolchain, exact=exact_toolchain)),
         "seed_configuration": seed_configuration_fingerprint(
             previous_inputs.get("seed_configuration"), exact=exact_toolchain
         ),
@@ -276,6 +278,7 @@ def snapshot(
     previous_inputs=None,
     exact_content=True,
     verified_inputs=None,
+    installed_snapshot=False,
 ):
     root = Path(root).resolve()
     binary = Path(binary).resolve()
@@ -299,25 +302,11 @@ def snapshot(
             exact_toolchain,
             previous_inputs=previous_inputs,
             exact_content=exact_content,
+            installed_snapshot=installed_snapshot,
         )),
         "product_stat_identity": product_identity,
         "product_sha256": product_digest,
     }
-    linker = os.environ.get("ELISA_STAGE1_SEED_LINKER")
-    if linker:
-        # LLD selects its driver from argv[0]; resolving ld64.lld to lld before
-        # invoking it loses the Darwin driver selection.
-        executable = Path(linker).absolute()
-        resolved = executable.resolve(strict=True)
-        version = subprocess.run([str(executable), "--version"], check=True,
-                                 capture_output=True, text=True)
-        data["seed_linker"] = {
-            "path": str(executable),
-            "resolved_path": str(resolved),
-            "sha256": hashlib.sha256(resolved.read_bytes()).hexdigest(),
-            "version": version.stdout.strip(),
-        }
-    return data
     linker = os.environ.get("ELISA_STAGE1_SEED_LINKER")
     if linker:
         # LLD selects its driver from argv[0]; resolving ld64.lld to lld before
@@ -457,6 +446,9 @@ def check(root, binary, exact=False):
                 file=sys.stderr,
             )
             return 2
+        # A snapshot installed by install_stage1.sh is checked against what it runs with;
+        # check-exact still compares it with the whole toolchain that seeded it.
+        installed = recorded.get("installed_snapshot") is True and not exact
         current = snapshot(
             root,
             binary,
@@ -464,6 +456,7 @@ def check(root, binary, exact=False):
             exact_toolchain=exact,
             previous_inputs=recorded,
             exact_content=exact,
+            installed_snapshot=installed,
         )
     except (OSError, json.JSONDecodeError, RuntimeError) as error:
         print(f"stage1 provenance cannot be verified: {error}", file=sys.stderr)
@@ -484,7 +477,14 @@ def check(root, binary, exact=False):
     changed = [key for key, value in current.items()
                if key not in {"source_revision", "llvm_toolchain", "seed_configuration", *cache_metadata}
                and recorded.get(key) != value]
-    if toolchain_content_view(current["llvm_toolchain"]) != toolchain_content_view(recorded.get("llvm_toolchain")):
+    if installed:
+        needed = llvm_release((recorded.get("llvm_toolchain") or {}).get("llvm_version"))
+        selected = current["llvm_toolchain"]
+        if needed is None or llvm_release(selected["llvm_version"]) != needed:
+            print(f"installed Stage1 needs LLVM {needed}, but {selected['llvm_config_path']} is LLVM "
+                  f"{selected['llvm_version']}; set LLVM_CONFIG to an LLVM {needed} llvm-config", file=sys.stderr)
+            return 2
+    elif toolchain_content_view(current["llvm_toolchain"]) != toolchain_content_view(recorded.get("llvm_toolchain")):
         changed.append("llvm_toolchain")
     if toolchain_content_view(current["seed_configuration"]) != toolchain_content_view(recorded.get("seed_configuration")):
         changed.append("seed_configuration")

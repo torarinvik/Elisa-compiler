@@ -231,5 +231,11 @@ are ready, so a seed that fails or is stopped while it builds leaves the
 installed compiler and runtime usable. A seed stopped at its deadline cannot
 remove its staging directories; the next seed removes them.
 
+The wrapper refuses a checkout's compiler when any file of the toolchain
+that seeded it changes, so updating LLVM, Clang or the system linker means
+seeding again. An installed snapshot is checked only against the LLVM
+release series it needs. `scripts/stage1_provenance.py check-exact` compares
+either one with its whole seed toolchain.
+
 Use the rebuild time limit in [AGENTS.md](../../AGENTS.md) when working on
 either compiler stage.

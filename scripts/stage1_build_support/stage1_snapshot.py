@@ -47,6 +47,9 @@ def freeze_seed_inputs(staging: Path, destination: Path) -> None:
         # The directory rename preserves the copied file's identity. The receipt names
         # its published location, never a mutable producer checkout or staging path.
         configuration[field] = {**copied, "path": str(destination / relative)}
+    # The wrapper then checks this copy against the LLVM it runs with, not the exact
+    # toolchain files that seeded it, which the host may update independently.
+    recorded["installed_snapshot"] = True
     manifest.write_text(json.dumps(recorded, indent=2, sort_keys=True) + "\n")
 
 

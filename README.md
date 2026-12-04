@@ -104,7 +104,7 @@ Hello, Elisa!
 | An object file | `-emit obj` |
 | Readable LLVM IR | `-emit llvm` |
 
-Run `scripts/install_stage1.sh` to install a snapshot as `elisac-stage1` under `~/.elisac`.
+Run `scripts/install_stage1.sh` to install a snapshot as `elisac-stage1` under `~/.elisac`. The snapshot needs an LLVM of the release series it was built with, such as 23.1, and keeps working when the host updates that LLVM's patch release, Clang or the system linker.
 
 If the compiler itself fails while compiling, it prints a line starting with
 `elisac: internal compiler error:` that names what it was doing, and exits

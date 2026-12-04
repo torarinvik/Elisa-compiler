@@ -224,6 +224,54 @@ with tempfile.TemporaryDirectory() as directory:
     product.write_bytes(b"replaced product")
     assert stage1_provenance.check(root, product) == 2
 
+# An installed snapshot runs with any toolchain of the LLVM release series that seeded
+# it: an updated linker does not make it stale, another LLVM series does, its sources
+# are still checked, and check-exact still compares the whole seed toolchain.
+seeded_toolchain = {"llvm_version": "23.1.6", "external_linker": {"path": "/usr/bin/ld", "sha256": "a" * 64}}
+updated_toolchain = {**seeded_toolchain, "external_linker": {"path": "/usr/bin/ld", "sha256": "d" * 64}}
+host_llvm = {"llvm_config_path": "/llvm/bin/llvm-config", "llvm_version": "23.1.7"}
+producer_variables = ("ELISA_STAGE1_SEED_BOOTSTRAP_BIN", "ELISA_STAGE1_SEED_STAGE0_BIN",
+                      "BOOTSTRAP_BIN", "STAGE0_BIN", "ELISACORE_BIN")
+with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ):
+    for name in producer_variables:
+        os.environ.pop(name, None)
+    root = Path(directory)
+    for name in stage1_provenance.SOURCE_DIRS:
+        (root / name).mkdir(parents=True)
+        (root / name / "unit.elisa").write_text("module Unit:\n    pass\n")
+    for name in stage1_provenance.BUILD_RECIPES:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("build recipe\n")
+    product = root / "bin" / "elisac-stage1"
+    product.parent.mkdir()
+    product.write_bytes(b"stage1 product")
+    with patch.object(stage1_provenance, "llvm_toolchain_fingerprint", lambda _previous=None, exact=False: seeded_toolchain):
+        seed_inputs = stage1_provenance.input_fingerprint(root)
+        place_product_after_sources(root, product)
+        stage1_provenance.record(root, product, seed_inputs)
+    manifest_path = stage1_provenance.manifest_path(product)
+    with patch.object(stage1_provenance, "llvm_toolchain_fingerprint", lambda _previous=None, exact=False: updated_toolchain), \
+         patch.object(stage1_provenance, "installed_snapshot_toolchain", lambda: dict(host_llvm)):
+        with contextlib.redirect_stderr(io.StringIO()):
+            assert stage1_provenance.check(root, product) == 2
+        manifest = json.loads(manifest_path.read_text())
+        manifest_path.write_text(json.dumps({**manifest, "installed_snapshot": True}))
+        assert stage1_provenance.check(root, product) == 0
+        with contextlib.redirect_stderr(io.StringIO()):
+            assert stage1_provenance.check(root, product, exact=True) == 2
+        host_llvm["llvm_version"] = "24.0.0"
+        llvm_stderr = io.StringIO()
+        with contextlib.redirect_stderr(llvm_stderr):
+            assert stage1_provenance.check(root, product) == 2
+        assert "needs LLVM 23.1, but /llvm/bin/llvm-config is LLVM 24.0.0" in llvm_stderr.getvalue()
+        host_llvm["llvm_version"] = "23.1.7"
+        (root / "scripts" / "elisac_stage1_seed.sh").write_text("changed build recipe\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            assert stage1_provenance.check(root, product) == 2
+assert stage1_toolchain_fingerprint.llvm_release("23.1.6") == "23.1"
+assert stage1_toolchain_fingerprint.llvm_release("23.1.0git") == "23.1"
+assert stage1_toolchain_fingerprint.llvm_release("") is None
+
 stage1_provenance.source_revision = original_revision
 stage1_provenance.llvm_toolchain_fingerprint = original_toolchain_fingerprint
 
