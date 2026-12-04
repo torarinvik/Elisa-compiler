@@ -23,10 +23,11 @@ elisa_native_optional_hook_objects() {
   local profiler_object="$work/elisa_profiler_hook_fallbacks.o"
   local callback_object="$work/elisa_native_callback_fallbacks.o"
   bash "$root/scripts/write_profiler_hook_fallbacks.sh" >"$work/elisa_profiler_hook_fallbacks.c"
-  cp "$root/scripts/pymodule_runtime_fallback.c" "$work/elisa_native_callback_fallbacks.c"
   # -fno-builtin: the callback fallback defines va_copy and va_end, which a
   # current clang refuses to let a program redeclare over its own builtins.
+  # The callback fallback is compiled where it lives: it includes
+  # profiler_hook_fallbacks.h from its own folder.
   clang -fno-builtin -c -o "$profiler_object" "$work/elisa_profiler_hook_fallbacks.c"
-  clang -fno-builtin -c -o "$callback_object" "$work/elisa_native_callback_fallbacks.c"
+  clang -fno-builtin -c -o "$callback_object" "$root/scripts/pymodule_runtime_fallback.c"
   ELISA_OPTIONAL_HOOK_OBJECTS=("$profiler_object" "$callback_object")
 }
