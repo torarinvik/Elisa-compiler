@@ -9,7 +9,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
     exec bash "$(cd -- "$(dirname -- "$0")/../.." && pwd)/backend_native_smoke.sh" "$@"
 fi
 
-diff_object_case() {
+# Runs in the case pool (backend_smoke_pool.sh); diff_object_case_now does the work.
+diff_object_case() { backend_case_spawn diff_object_case_now "$@"; }
+diff_object_case_now() {
     # Standalone scalar programs can use -emit obj on both compilers. Keep this separate
     # from diff_case: stage0's c-archive path rejects some otherwise valid global programs,
     # and treating that as an ordinary differential skip would leave the regression
@@ -46,7 +48,9 @@ diff_object_case() {
 # require identical observable behavior. Hardcoding an expected value only checks what we
 # guessed; this checks what Elisa actually means. Signed div/rem is where a backend most
 # plausibly diverges (sdiv/srem vs udiv/urem), so the corners are the payload here.
-diff_case() {
+# Runs in the case pool (backend_smoke_pool.sh); diff_case_now does the work.
+diff_case() { backend_case_spawn diff_case_now "$@"; }
+diff_case_now() {
     local name="$1" src="$2"
     total=$((total + 1))
     local ll="$BUILD/diff_$name.ll"

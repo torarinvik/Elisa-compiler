@@ -10,7 +10,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 fi
 
 # An UNSUPPORTED input must be DECLINED, never silently mis-emitted.
-decline_case() {
+# Runs in the case pool (backend_smoke_pool.sh); decline_case_now does the work.
+decline_case() { backend_case_spawn decline_case_now "$@"; }
+decline_case_now() {
     local name="$1" src="$2"
     total=$((total + 1))
     printf '%b' "$src" | "$BUILD/emit_native" >/dev/null 2>&1
@@ -20,7 +22,9 @@ decline_case() {
 # Per-function tolerance: an unmodeled NON-main function is stripped to a bare
 # `declare`. If main references it the LINK must fail — the contract is "never a
 # silently-wrong binary", not "whole-module decline". Decline also passes.
-stripped_case() {
+# Runs in the case pool (backend_smoke_pool.sh); stripped_case_now does the work.
+stripped_case() { backend_case_spawn stripped_case_now "$@"; }
+stripped_case_now() {
     local name="$1" src="$2"
     total=$((total + 1))
     local ll="$BUILD/stripped_$name.ll" obj="$BUILD/stripped_$name.o" exe="$BUILD/stripped_$name"
@@ -151,7 +155,9 @@ run_case try_value_vardecl 'error Bad:\n    Boom\n\ndef inner(x: i64) -> i64 err
 # every AUTO-PROMOTED enum, where stage0 exempts AST REFINEMENTS specifically. A plain
 # recursive enum still owes a store at the constructor unless it is written `new X.V(...)`,
 # which is region-backed by design; a DECLARED `packed enum` owes one even then.
-packed_accept_case() {
+# Runs in the case pool (backend_smoke_pool.sh); packed_accept_case_now does the work.
+packed_accept_case() { backend_case_spawn packed_accept_case_now "$@"; }
+packed_accept_case_now() {
     local name="$1" src="$2" want_gap="$3"
     total=$((total + 1))
     printf '%b' "$src" > "$BUILD/pack_$name.elisa"

@@ -91,6 +91,14 @@ fi
 
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 export ELISACORE_BIN
+# Both compilers are checked fresh once before the first fixture and once after the last
+# (test/parity/shared/compiler_freshness_bracket.sh); the ~1,900 wrapper compiles between
+# skip their own check. The Stage1 check runs in the environment stage1_compile gives them.
+source "$REPO_ROOT/test/parity/shared/compiler_freshness_bracket.sh"
+compiler_freshness_bracket_open "${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}" "$ELISACORE_BIN" \
+    -u ELISACORE_BIN -u ELISA_CORE -u REPO_ROOT \
+    ELISA_STAGE1_BIN="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}" \
+    ELISA_RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$REPO_ROOT/build/runtime/elisacore_runtime.o}" || exit $?
 
 WORK="$(mktemp -d)"
 cleanup_acceptance() {
@@ -177,4 +185,8 @@ for mode in bare withstd; do
         echo "driver acceptance [$mode] OK: no disagreements"
     fi
 done
+if ! compiler_freshness_bracket_close; then
+    echo "driver acceptance INCONCLUSIVE: a compiler was stale or replaced by the end of the run" >&2
+    status=1
+fi
 exit $status
