@@ -255,7 +255,7 @@ Code generation for each target: aggregates and calls, WebAssembly, GPU and host
 
 | Folder | Programs | What the programs check |
 |---|---|---|
-| `aggregates_and_calls` | 10 | Large aggregates, structure returns and argument counts at call boundaries. |
+| `aggregates_and_calls` | 11 | Large aggregates, structure returns and argument counts at call boundaries, and libm calls kept under strict floating point. |
 | `gpu_and_host_targets` | 11 | GPU kernels (Metal, PTX), target selection, clocks and profile-guided builds. |
 | `ported_program_shapes` | 11 | Shapes reduced from a ported C program (the `wolf_` files) that once miscompiled: bit flags, pointer globals, matches and optional conditions. |
 | `webassembly` | 17 | Programs compiled to WebAssembly and WebAssembly components. |
