@@ -32,8 +32,14 @@ is refused as `type "Shapes::Boxed" expects 1 type arguments, got 2`.
 ## Brackets that make an array
 
 A struct without parameters has nothing for a bracket to be an argument of. Followed by one
-integer or one integer constant, it is a fixed-size array of that struct, as `u32[4]` is an
-array of `u32`:
+length, it is a fixed-size array of that struct, as `u32[4]` is an array of `u32`. The length
+can be:
+
+- an integer, `Place[3]`;
+- an integer constant, `Place[COUNT]`, or one reached through its module,
+  `Commands::Place[Commands::ARGUMENTS]`;
+- a value parameter of the function or struct the type is written in, such as `N` in
+  `def first[N: usize](places: Place[N]&)` or in `struct Ring[N: usize]`.
 
 ```elisa
 const COUNT: usize = 3
@@ -43,7 +49,13 @@ struct Place:
 
 def total(places: Place[COUNT]) -> u32:    # three places
     places[0].row + places[1].row + places[2].row
+
+def first[N: usize](places: Place[N]&) -> u32:    # N places
+    places[0].row
 ```
+
+A type parameter is not a length: inside `def copy[T](place: Place[T])`, `Place[T]` gives
+`Place` one argument and is refused.
 
 A struct that does declare parameters reads its brackets as arguments, so `Pair[COUNT]` for a
 two-parameter `Pair` is refused as one argument where two are needed.
