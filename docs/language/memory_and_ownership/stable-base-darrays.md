@@ -25,9 +25,11 @@ All of these must hold. Anything else leaves the array an ordinary relocatable
 darray, and the stale-view check applies as usual.
 
 - The array is declared once, at the top level of the function, as
-  `mutable darray[T]` with a scalar `T`, and is initialized with a list literal
-  or a copy of another darray.
-- A view or reference is taken from it: a slice, `&array[i]`, or a copy.
+  `mutable darray[T]` with a scalar `T`, and is initialized with a list literal.
+- A view or reference is taken from it: a slice or `&array[i]`.
+- It is never copied into another darray, and is not itself a copy of one. A
+  copy shares the original's buffer but grows in its own arena, so the shared
+  base could move under a view of either.
 - Every other mention is an indexed read or write, `.count`/`.len`, `push`,
   `clear`, a `for` source, or a by-value call argument.
 - No view of it can leave the function. The function returns a scalar or
