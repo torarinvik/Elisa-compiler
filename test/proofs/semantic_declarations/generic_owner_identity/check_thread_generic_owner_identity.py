@@ -66,10 +66,10 @@ if "callbacks.type_owner_offsets <- callbacks.type_owner_offsets.push(owner_offs
         "type_owner_offsets: []" not in new_index or \
         "function_offset: THREAD_GENERIC_OWNER_OFFSET_NONE" not in new_index or \
         "callbacks.function_offset <- line.offset" not in declaration_walk or \
-        "callbacks.offsets.push(line.offset)" not in callback_collect:
+        "callbacks.declarations.offsets.push(line.offset)" not in callback_collect:
     raise SystemExit("thread type and callback indexes must retain declaration offsets")
 if "outer_offset: u32 = callbacks.function_offset" not in callback_row or \
-        "callbacks.function_offset <- callbacks.offsets[row]" not in callback_row or \
+        "callbacks.function_offset <- callbacks.declarations.offsets[row]" not in callback_row or \
         "callbacks.function_offset <- outer_offset" not in callback_row:
     raise SystemExit("callback result classification must save, set, and restore the owner offset")
 
