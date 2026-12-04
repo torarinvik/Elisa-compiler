@@ -42,7 +42,7 @@ unset ELISA_ALLOW_STALE_STAGE1
 set +e
 ELISA_STAGE1_BIN="$WORK/elisac-stage1" ELISA_ALLOW_STALE_STAGE1=0 \
   "$ROOT/scripts/elisac_stage1.sh" -emit tokens -o "$WORK/tokens" \
-  "$ROOT/test/fixtures/machine_from/typed_state_arrows.elisa" \
+  "$ROOT/test/fixtures/state_machines/machine_from/typed_state_arrows.elisa" \
   >"$WORK/stdout" 2>"$WORK/stderr"
 status=$?
 set -e

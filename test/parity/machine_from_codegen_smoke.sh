@@ -9,7 +9,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 bash "$ROOT/scripts/build_runtime_object.sh" >/dev/null
 for fixture in typed_state_arrows explicit_state_arrows; do
-  bash "$ROOT/scripts/elisac_stage1.sh" -O2 -o "$WORK/$fixture.o" "$ROOT/test/fixtures/machine_from/$fixture.elisa"
+  bash "$ROOT/scripts/elisac_stage1.sh" -O2 -o "$WORK/$fixture.o" "$ROOT/test/fixtures/state_machines/machine_from/$fixture.elisa"
   clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$fixture" "$WORK/$fixture.o" "$ROOT/build/runtime/elisacore_runtime.o"
   set +e
   "$WORK/$fixture"

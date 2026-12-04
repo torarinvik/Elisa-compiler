@@ -9,8 +9,8 @@ source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 fail() { echo "historical regression guard FAIL: $1" >&2; exit 1; }
 
-pos="$REPO_ROOT/test/fixtures/diagnostics/literal_comparison_impossible.pos.elisa"
-neg="$REPO_ROOT/test/fixtures/diagnostics/literal_comparison_impossible.neg.elisa"
+pos="$REPO_ROOT/test/fixtures/diagnostics/types/literals/literal_comparison_impossible.pos.elisa"
+neg="$REPO_ROOT/test/fixtures/diagnostics/types/literals/literal_comparison_impossible.neg.elisa"
 [ -f "$pos" ] || fail "missing literal-comparison positive fixture"
 [ -f "$neg" ] || fail "missing literal-comparison negative fixture"
 

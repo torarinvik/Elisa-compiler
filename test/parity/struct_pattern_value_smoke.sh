@@ -6,8 +6,8 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-VALID="$ROOT/test/fixtures/diagnostics/struct_pattern_type_mismatch.neg.elisa"
-INVALID="$ROOT/test/fixtures/diagnostics/struct_pattern_type_mismatch.pos.elisa"
+VALID="$ROOT/test/fixtures/diagnostics/pattern_matching/patterns/struct_pattern_type_mismatch.neg.elisa"
+INVALID="$ROOT/test/fixtures/diagnostics/pattern_matching/patterns/struct_pattern_type_mismatch.pos.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-struct-pattern-value.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

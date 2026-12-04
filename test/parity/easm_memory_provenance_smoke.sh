@@ -14,9 +14,9 @@ if ! "$ROOT/test/parity/easm_project_driver_smoke.sh" >/dev/null 2>&1; then
     exit 1
 fi
 mkdir -p "$ROOT/build/provenance_raw" "$ROOT/build/provenance_lea" "$ROOT/build/provenance_typed"
-cp "$ROOT/test/fixtures/easm/provenance_raw_copy.easm" "$ROOT/build/provenance_raw/input.easm"
-cp "$ROOT/test/fixtures/easm/provenance_raw_lea.easm" "$ROOT/build/provenance_lea/input.easm"
-cp "$ROOT/test/fixtures/easm/provenance_typed_copy.easm" "$ROOT/build/provenance_typed/input.easm"
+cp "$ROOT/test/fixtures/easm/memory_and_register_checks/provenance_raw_copy.easm" "$ROOT/build/provenance_raw/input.easm"
+cp "$ROOT/test/fixtures/easm/memory_and_register_checks/provenance_raw_lea.easm" "$ROOT/build/provenance_lea/input.easm"
+cp "$ROOT/test/fixtures/easm/memory_and_register_checks/provenance_typed_copy.easm" "$ROOT/build/provenance_typed/input.easm"
 raw=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/provenance_raw" --driver "$ROOT/build/easm_project_driver" --mode report)
 lea=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/provenance_lea" --driver "$ROOT/build/easm_project_driver" --mode report)
 typed=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/provenance_typed" --driver "$ROOT/build/easm_project_driver" --mode report)

@@ -8,7 +8,7 @@ source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 work="$(mktemp -d "${TMPDIR:-/tmp}/elisa-fold-execution.XXXXXX")"
 trap 'rm -rf "$work"' EXIT INT TERM HUP
 runtime="${ELISA_RUNTIME_OBJ:-$REPO_ROOT/build/runtime/elisacore_runtime.o}"
-fixture="$REPO_ROOT/test/fixtures/comprehensions/fold_reduction.elisa"
+fixture="$REPO_ROOT/test/fixtures/loops_and_comprehensions/comprehensions/fold_reduction.elisa"
 for compiler in stage0 stage1; do
     for opt in -O0 -O2; do
         output="$work/$compiler-$opt"

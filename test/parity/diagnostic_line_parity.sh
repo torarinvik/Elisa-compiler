@@ -92,8 +92,9 @@ def compare(path):
             defects.append((os.path.basename(path), line, elsewhere, message))
     return total, agree, defects
 
-paths = sorted(os.path.join(FIXTURES, name)
-               for name in os.listdir(FIXTURES) if name.endswith(".elisa"))
+# The fixtures sit in topic folders below FIXTURES.
+paths = sorted(os.path.join(folder, name)
+               for folder, _, names in os.walk(FIXTURES) for name in names if name.endswith(".elisa"))
 workers = min(8, (os.cpu_count() or 4))
 total = agree = 0
 all_defects = []

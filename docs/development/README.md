@@ -18,9 +18,13 @@ Some tests also need host tools such as Z3, Node.js, or CPython development
 headers. The [CI workflow](../../.github/workflows/parity.yml) documents the
 toolchain used for the hosted lexer and code generation checks.
 
-Keep formal fixtures under [`test/`](../../test/). Store ad hoc experiments
-and generated reports under `build/`. A pair of tracked TSV baselines
-supports diagnostic comparisons and test scheduling. The standalone [LLVM pass tests](../../test/llvm/) exercise individual backend rewrites.
+Keep formal fixtures under [`test/`](../../test/); the inputs the tests compile
+live in [`test/fixtures/`](../../test/fixtures/README.md), grouped by the feature
+they exercise. Store ad hoc experiments and generated reports under `build/`.
+Tracked TSV tables record the diagnostic count of every fixture in
+[`test/fixtures/diagnostics/`](../../test/fixtures/diagnostics/README.md), one
+table per area folder, and the gate timings used for test scheduling. The
+standalone [LLVM pass tests](../../test/llvm/) exercise individual backend rewrites.
 The [proof admission checks](../../test/proofs/README.md) bind Elisa proof models to the compiler
 source they describe; their README explains how to run them and how their folders are organized.
 

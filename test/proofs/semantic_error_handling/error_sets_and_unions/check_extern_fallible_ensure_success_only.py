@@ -5,10 +5,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[4]
 CALL = (ROOT / "src/backend/calls/codegen_call_direct.elisa").read_text() + (ROOT / "src/backend/calls/codegen_call_indexed_result.elisa").read_text() + (ROOT / "src/backend/calls/codegen_call_indexed_helpers.elisa").read_text()
-GOOD = (ROOT / "test/fixtures/backend/extern_fallible_ensure_good.elisa").read_text()
-BAD = (ROOT / "test/fixtures/backend/extern_fallible_ensure_bad.elisa").read_text()
-FAIL = (ROOT / "test/fixtures/backend/extern_fallible_ensure_unwritten_failure.elisa").read_text()
-STUB = (ROOT / "test/fixtures/backend/extern_fallible_ensure.c").read_text()
+GOOD = (ROOT / "test/fixtures/backend/foreign_interface/extern_fallible_ensure_good.elisa").read_text()
+BAD = (ROOT / "test/fixtures/backend/foreign_interface/extern_fallible_ensure_bad.elisa").read_text()
+FAIL = (ROOT / "test/fixtures/backend/foreign_interface/extern_fallible_ensure_unwritten_failure.elisa").read_text()
+STUB = (ROOT / "test/fixtures/backend/foreign_interface/extern_fallible_ensure.c").read_text()
 SMOKE = (ROOT / "test/parity/extern_fallible_ensure_smoke.sh").read_text()
 
 

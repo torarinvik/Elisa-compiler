@@ -2,7 +2,7 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Early exits from value blocks and labelled loops (docs/119 E5 as relaxed; STYLE_GUIDE.md §5).
 #
-# test/fixtures/early_exit_pairs/NAME_block.elisa uses the new form — a `break`/`continue` inside
+# test/fixtures/loops_and_comprehensions/early_exit_pairs/NAME_block.elisa uses the new form — a `break`/`continue` inside
 # a value block, a `'label:` loop expression left with `break 'label`, `continue 'label` from a
 # value block in an inner loop — and NAME_stmt.elisa is the same program in statement form. For
 # every pair:
@@ -16,7 +16,7 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WRAPPER="$ROOT/scripts/elisac_stage1.sh"
-PAIRS="$ROOT/test/fixtures/early_exit_pairs"
+PAIRS="$ROOT/test/fixtures/loops_and_comprehensions/early_exit_pairs"
 fail() { printf 'early exit codegen smoke FAILED: %s\n' "$1" >&2; exit 1; }
 command -v objdump >/dev/null 2>&1 || { echo "early exit codegen smoke: objdump is required" >&2; exit 2; }
 

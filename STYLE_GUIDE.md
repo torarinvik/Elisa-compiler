@@ -250,7 +250,7 @@ found: i64 =
 
 The label sits on the loop's own line; only loops take one. Both forms compile to the same
 machine code as the `mutable` local with a labelled statement loop
-(`test/fixtures/early_exit_pairs/`).
+(`test/fixtures/loops_and_comprehensions/early_exit_pairs/`).
 
 ### Comprehensions
 
@@ -351,7 +351,7 @@ def main() -> i64:
 
 **Builtin containers.** The in-place container methods have value forms too. Each compiles
 to the same machine code as the in-place statement (the builtin pairs in
-`test/fixtures/value_threading_pairs/`):
+`test/fixtures/ownership/value_threading_pairs/`):
 
 | Value form | In-place form |
 |---|---|
@@ -378,7 +378,7 @@ is rejected with both spellings (the last error below). `remove_at` and dicts ne
 `darray` yet, so it has no value form either.
 
 **The errors.** Each names the rewrite in your own names
-(`test/fixtures/value_threading/expected.txt`):
+(`test/fixtures/ownership/value_threading/expected.txt`):
 
 ```text
 illegal.elisa:15:5-13: the result of "push_one" is the updated "arr" (it takes "arr" by value and hands it back), and this statement drops it, so the call changes nothing; put it back: arr <- push_one(arr, 1)
@@ -404,7 +404,7 @@ reason: a side-effect-only call of your own `-> void` function that takes an own
 `mutable T&`, or a statement split over several lines. An in-place call on a borrow, a field of
 a borrow, a global or a local of a `region`/`in` block's arena is already the right spelling, so
 strict counts it under `--stats` but never reports it. A strict-clean directory needs no
-signature changes. From `test/fixtures/never_leak/expected-strict.txt`:
+signature changes. From `test/fixtures/ownership/never_leak/expected-strict.txt`:
 
 ```text
 illegal.elisa:128: warning: owned local `xs` is changed in place by a statement that drops the call's result [-Wnever-leak]
@@ -436,7 +436,7 @@ The compiler now enforces (`src/semantic/ownership/aliasing/check_call_argument_
 borrows overlap across one call, whether they come from direct `&place` arguments, ref locals,
 call results returning `T&`, conditional refs (`&x if c else &y`), borrows stored in
 structs/arrays/dicts, or fn values. `Unsafe.*` code is opaque to the check. Fixtures:
-`test/fixtures/borrow_exclusivity/`.
+`test/fixtures/ownership/borrow_exclusivity/`.
 
 Lending a global to a callee that writes it is an error:
 
@@ -509,7 +509,7 @@ Finding kinds:
 | value-thread | an owned local changed by a statement-level `push`/`clear`/`put` | `xs <- xs.push(v)` (section 6) |
 | push loop | an empty `mutable` darray only a loop fills with `push` and only later code reads | comprehension (section 5) |
 
-A real diagnostic (`test/fixtures/never_leak/expected-strict.txt`):
+A real diagnostic (`test/fixtures/ownership/never_leak/expected-strict.txt`):
 
 ```text
 illegal.elisa:12: warning: local `bar` stays visible after its last use [-Wnever-leak]
@@ -535,7 +535,7 @@ own lines, so paste it. The `note:` line appears only in strict mode. Now a `pla
           return count
 ```
 
-A `push loop` one (both levels; `test/fixtures/never_leak/expected-gentle.txt`). The fix replaces
+A `push loop` one (both levels; `test/fixtures/ownership/never_leak/expected-gentle.txt`). The fix replaces
 the named lines, here the declaration and the loop, with the one line it prints:
 
 ```text
@@ -570,6 +570,6 @@ illegal.elisa:95: warning: local `squares` is filled by a push loop and stays mu
 
 - New code follows the guide by default.
 - Port a file when you are already touching it; do not make style-only sweeps of whole files.
-- Turn on `-Werror=never-leak=strict` per directory once it is clean (`test/fixtures/never_leak/
+- Turn on `-Werror=never-leak=strict` per directory once it is clean (`test/fixtures/ownership/never_leak/
   legal.elisa` is clean under both levels; `fixed.elisa` is clean under gentle, and strict lists
   only the candidates no rewrite fits).

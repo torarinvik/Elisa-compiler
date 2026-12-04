@@ -16,7 +16,7 @@ Targets (stage1 compiling itself, `src/driver/elisac.elisa`, ~253k lines after i
 | `-emit check` (lex + parse + full semantic gate, no codegen) | <= ~2 s (>= 100k lines/s) |
 | `-emit obj -O0`, parallel emit | <= ~20 s |
 | `-emit obj -O2` | no quadratic frontend; frontend small next to LLVM optimisation |
-| small file (`test/fixtures/captured_loop_ternary_neighbors.elisa`, `-O0`) | ~0.02 s |
+| small file (`test/fixtures/loops_and_comprehensions/captured_loop_ternary_neighbors.elisa`, `-O0`) | ~0.02 s |
 | `test/parity/preserves_filter_smoke.elisa`, `effect_law_filter_smoke.elisa` (`-O0`) | seconds |
 
 Generated-code quality is never traded for compile speed.

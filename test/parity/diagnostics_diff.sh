@@ -110,13 +110,14 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 source "$REPO_ROOT/test/parity/host_jobs.sh"
 JOBS="${ELISA_DIAG_JOBS:-$(elisa_host_jobs)}"
-find "$FIXTURES" -maxdepth 1 -name '*.elisa' -print0 \
+# The fixtures sit in topic folders below $FIXTURES; their file names are unique, so each
+# worker's result file is named after the fixture alone.
+find "$FIXTURES" -name '*.elisa' -print0 \
   | xargs -0 -P "$JOBS" -n 1 env ELISACORE_BIN="$ELISACORE_BIN" ELISA_CORE="$ELISA_CORE" bash "$0" --one "$WORK"
 
 failed=0
 checked=0
-for fixture in "$FIXTURES"/*.elisa; do
-    [ -f "$fixture" ] || continue
+while IFS= read -r fixture <&3; do
     checked=$((checked + 1))
     out="$WORK/$(basename "$fixture").out"
     [ -f "$out" ] || { echo "diagnostics diff FAILED: no result for $fixture (worker died)" >&2; failed=$((failed + 1)); continue; }
@@ -126,7 +127,7 @@ for fixture in "$FIXTURES"/*.elisa; do
     while IFS= read -r kn; do known_hit+=("${kn#\#known }"); done <<EOF
 $(grep '^#known ' "$out")
 EOF
-done
+done 3< <(find "$FIXTURES" -name '*.elisa' | sort)
 
 if [ "$failed" -ne 0 ]; then
     echo "diagnostics diff FAILED: $failed stage0 diagnostic(s) missing or changed" >&2

@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 export REPO_ROOT
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-report=$(ELISA_REPORT_COLUMNS=1 "$RPT" < "$REPO_ROOT/test/fixtures/diagnostics/global_store_local_escape.pos.elisa")
+report=$(ELISA_REPORT_COLUMNS=1 "$RPT" < "$REPO_ROOT/test/fixtures/diagnostics/escape_analysis/local_reference_escapes/global_store_local_escape.pos.elisa")
 [[ $(grep -Fc 'storing a reference to function-local storage' <<< "$report") -eq 2 ]]
 grep -Fq 'L13:29-30 storing a reference' <<< "$report"
 grep -Fq 'L14:27-28 storing a reference' <<< "$report"

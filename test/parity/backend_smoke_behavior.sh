@@ -47,7 +47,7 @@ run_fixture_case() {
     run_case "$name" "$src" "$want"
 }
 
-run_fixture_case local_field_view_caller_arena test/fixtures/diagnostics/local_field_view_bound_return.pos.elisa 65
+run_fixture_case local_field_view_caller_arena test/fixtures/diagnostics/escape_analysis/view_escapes/local_field_view_bound_return.pos.elisa 65
 
 # Both direct and bound returns must keep the factory's arena through a chain.
 run_case forwarded_field_view_caller_arena 'def outer() -> sview:

@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-SOURCE="$ROOT/test/fixtures/diagnostics/darray_struct_element.neg.elisa"
+SOURCE="$ROOT/test/fixtures/diagnostics/collections/darrays/darray_struct_element.neg.elisa"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-phantom-shadow.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

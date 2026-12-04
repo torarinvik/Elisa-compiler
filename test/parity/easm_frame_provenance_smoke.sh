@@ -14,8 +14,8 @@ if ! "$ROOT/test/parity/easm_project_driver_smoke.sh" >/dev/null 2>&1; then
     exit 1
 fi
 mkdir -p "$ROOT/build/frame_bad" "$ROOT/build/frame_good"
-cp "$ROOT/test/fixtures/easm/frame_propagated_bad.easm" "$ROOT/build/frame_bad/input.easm"
-cp "$ROOT/test/fixtures/easm/frame_propagated_good.easm" "$ROOT/build/frame_good/input.easm"
+cp "$ROOT/test/fixtures/easm/frames_preservation_and_guards/frame_propagated_bad.easm" "$ROOT/build/frame_bad/input.easm"
+cp "$ROOT/test/fixtures/easm/frames_preservation_and_guards/frame_propagated_good.easm" "$ROOT/build/frame_good/input.easm"
 bad=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/frame_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
 good=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/frame_good" --driver "$ROOT/build/easm_project_driver" --mode report)
 case "$bad" in

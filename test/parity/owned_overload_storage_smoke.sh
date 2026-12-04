@@ -13,7 +13,7 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 for opt in -O0 -O2; do
     for mode in bare runtime; do
         for fixture in storage_dependency_owned_return_global.neg storage_dependency_owned_return.neg storage_dependency_generic_owner_line_zero.neg storage_dependency_owned_return_global.pos storage_dependency_owned_return.pos; do
-            source="$ROOT/test/fixtures/diagnostics/$fixture.elisa"
+            source="$ROOT/test/fixtures/diagnostics/storage_dependencies/owned_returns/$fixture.elisa"
             probe="$WORK/probe.elisa"
             if [[ "$mode" == runtime ]]; then
                 printf 'include "%s/elisacore_std/elisacore_runtime.elisa"\n' "$ROOT" > "$probe"

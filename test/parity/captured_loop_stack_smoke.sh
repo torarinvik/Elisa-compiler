@@ -10,8 +10,8 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
-REGRESSION="$REPO_ROOT/test/fixtures/captured_loop_ternary_stack_regression.elisa"
-GOOD="$REPO_ROOT/test/fixtures/captured_loop_ternary_neighbors.elisa"
+REGRESSION="$REPO_ROOT/test/fixtures/loops_and_comprehensions/captured_loop_ternary_stack_regression.elisa"
+GOOD="$REPO_ROOT/test/fixtures/loops_and_comprehensions/captured_loop_ternary_neighbors.elisa"
 REGRESSION_OBJECT="$WORK/regression.o"
 REGRESSION_BINARY="$WORK/regression"
 GOOD_OBJECT="$WORK/neighbors.o"

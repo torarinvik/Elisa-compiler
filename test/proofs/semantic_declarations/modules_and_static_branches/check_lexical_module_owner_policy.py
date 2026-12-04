@@ -26,8 +26,8 @@ CONSUMER = ROOT / "src/semantic/type_checks/bindings_and_patterns/check_named_ty
 SEMANTIC = ROOT / "src/semantic/semantic.elisa"
 BINDING_RESOLVER = ROOT / "src/semantic/ownership/binding_flow/resolve_binding_capabilities.elisa"
 STATIC_STRING = ROOT / "src/semantic/type_checks/bindings_and_patterns/check_static_string_binding.elisa"
-STATIC_ALIAS_POSITIVE = ROOT / "test/fixtures/diagnostics/static_string_binding_inactive_alias.pos.elisa"
-STATIC_ALIAS_NEGATIVE = ROOT / "test/fixtures/diagnostics/static_string_binding_inactive_alias.neg.elisa"
+STATIC_ALIAS_POSITIVE = ROOT / "test/fixtures/diagnostics/references/static_string_bindings/static_string_binding_inactive_alias.pos.elisa"
+STATIC_ALIAS_NEGATIVE = ROOT / "test/fixtures/diagnostics/references/static_string_bindings/static_string_binding_inactive_alias.neg.elisa"
 POSITIVE = HERE / "lexical_module_owner_policy.elisa"
 NEGATIVE = HERE / "lexical_module_owner_policy_rejected.elisa"
 

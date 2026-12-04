@@ -40,8 +40,8 @@ positions() { # <compiler> <fixture>
 }
 
 agree=0; pending=0; diverged=0; fixtures=0
-for fixture in "$FIXTURES"/*.elisa; do
-    [ -f "$fixture" ] || continue
+# The fixtures sit in topic folders below $FIXTURES.
+while IFS= read -r fixture <&3; do
     fixtures=$((fixtures + 1))
     positions "$EC" "$fixture" > "$WORK/a" 2>/dev/null
     positions "$BIN" "$fixture" > "$WORK/b" 2>/dev/null
@@ -66,7 +66,7 @@ for fixture in "$FIXTURES"/*.elisa; do
     rest="${counts#* }"
     pending=$((pending + ${rest%% *}))
     diverged=$((diverged + ${rest##* }))
-done
+done 3< <(find "$FIXTURES" -name '*.elisa' | sort)
 
 echo "diagnostic_columns_smoke: $fixtures fixtures — $agree agreeing, $pending pending (line only), $diverged diverged"
 if [ "$diverged" -ne 0 ]; then

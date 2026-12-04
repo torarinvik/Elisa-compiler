@@ -14,9 +14,9 @@ for compiler in stage0 stage1; do
     for opt in -O0 -O2; do
         output="$work/$compiler-$opt"
         if [[ "$compiler" == stage0 ]]; then
-            "$ELISACORE_BIN" "$opt" -emit obj -o "$output.o" "$REPO_ROOT/test/fixtures/fold_parallel.elisa" >"$output.log" 2>&1
+            "$ELISACORE_BIN" "$opt" -emit obj -o "$output.o" "$REPO_ROOT/test/fixtures/loops_and_comprehensions/fold_parallel.elisa" >"$output.log" 2>&1
         else
-            bash "$REPO_ROOT/scripts/elisac_stage1.sh" "$opt" -emit obj -o "$output.o" "$REPO_ROOT/test/fixtures/fold_parallel.elisa" >"$output.log" 2>&1
+            bash "$REPO_ROOT/scripts/elisac_stage1.sh" "$opt" -emit obj -o "$output.o" "$REPO_ROOT/test/fixtures/loops_and_comprehensions/fold_parallel.elisa" >"$output.log" 2>&1
         fi
         clang -fno-builtin $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS "${link_flags[@]}" "$output.o" "$work/hooks.c" -o "$output" >>"$output.log" 2>&1
         "$output" || { rc=$?; printf '%s %s parallel fold exited %s\n' "$compiler" "$opt" "$rc" >&2; exit 1; }

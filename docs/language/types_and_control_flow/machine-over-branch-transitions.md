@@ -22,5 +22,5 @@ is rejected; this avoids changing which binding the suffix sees. Declarations co
 terminal arrow, return, or break paths remain legal.
 Transition arrows inside `can`, block, or value-expression wrappers are rejected.
 
-The dynamic fixture `test/fixtures/machine_transition/branch_transitions.elisa` checks both
+The dynamic fixture `test/fixtures/state_machines/machine_transition/branch_transitions.elisa` checks both
 the branch-target path and shared-suffix fallthrough path at `-O0` and `-O2`.

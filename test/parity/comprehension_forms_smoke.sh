@@ -2,10 +2,10 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Comprehension forms (STYLE_GUIDE.md §5; src/backend/containers/codegen_comprehension*.elisa):
 #
-#   test/fixtures/comprehensions/nested.elisa    nested clauses with filters between them
-#   test/fixtures/comprehensions/tuples.elisa    unlabeled tuple elements (`_0`, `_1`)
-#   test/fixtures/comprehensions/dict_set.elisa  dict and set comprehensions, nested too
-#   test/fixtures/comprehensions/reserve.elisa   an unfiltered darray source reserves its count
+#   test/fixtures/loops_and_comprehensions/comprehensions/nested.elisa    nested clauses with filters between them
+#   test/fixtures/loops_and_comprehensions/comprehensions/tuples.elisa    unlabeled tuple elements (`_0`, `_1`)
+#   test/fixtures/loops_and_comprehensions/comprehensions/dict_set.elisa  dict and set comprehensions, nested too
+#   test/fixtures/loops_and_comprehensions/comprehensions/reserve.elisa   an unfiltered darray source reserves its count
 #
 # Each program checks its own results: stage1 builds it at -O0 and -O2 and it must exit 0.
 # stage1 only: stage0 has no nested comprehension.
@@ -13,7 +13,7 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WRAPPER="$ROOT/scripts/elisac_stage1.sh"
-FIXTURES="$ROOT/test/fixtures/comprehensions"
+FIXTURES="$ROOT/test/fixtures/loops_and_comprehensions/comprehensions"
 fail() { printf 'comprehension forms smoke FAILED: %s\n' "$1" >&2; exit 1; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-comprehensions.XXXXXX")"

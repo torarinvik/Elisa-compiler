@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BORROW EXCLUSIVITY: the audit probes in test/fixtures/borrow_exclusivity/, each with its
+# BORROW EXCLUSIVITY: the audit probes in test/fixtures/ownership/borrow_exclusivity/, each with its
 # expected stage1 outcome in its first line:
 #
 #   # expect: reject          stage1 refuses it and writes no object;
@@ -14,7 +14,7 @@
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-DIR="$ROOT/test/fixtures/borrow_exclusivity"
+DIR="$ROOT/test/fixtures/ownership/borrow_exclusivity"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 [[ -x "$STAGE1" ]] || { echo "borrow-exclusivity FAIL: missing stage1 at $STAGE1" >&2; exit 2; }
 
@@ -25,7 +25,8 @@ failed=0
 count=0
 fail() { echo "  FAIL $1"; failed=$((failed + 1)); }
 
-for fixture in "$DIR"/p*.elisa; do
+# The probes sit in topic folders below $DIR; run them in probe-number order.
+while IFS= read -r fixture <&3; do
     name="$(basename "$fixture" .elisa)"
     expect="$(sed -n '1s/^# expect: *//p' "$fixture")"
     message="$(sed -n 's/^# message: *//p' "$fixture" | head -1)"
@@ -50,7 +51,7 @@ for fixture in "$DIR"/p*.elisa; do
         *)
             fail "$name: no '# expect:' header" ;;
     esac
-done
+done 3< <(find "$DIR" -name 'p*.elisa' | awk -F/ '{ print $NF "\t" $0 }' | sort | cut -f2-)
 
 if [[ $failed -ne 0 ]]; then
     echo "borrow-exclusivity FAIL: $failed of $count probe(s)"

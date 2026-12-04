@@ -15,7 +15,7 @@ PARSER_SPECIALIZATION = (ROOT / "src/parser/effects/parser_effect_specialization
 SEMANTIC_REF = (ROOT / "src/semantic/effects/abstract_effects/check_effect_declarations.elisa").read_text(encoding="utf-8")
 SEMANTIC_INDEX = (ROOT / "src/semantic/effects/abstract_effects/check_abstract_effects.elisa").read_text(encoding="utf-8") + (ROOT / "src/semantic/effects/abstract_effects/check_abstract_effect_resolution.elisa").read_text(encoding="utf-8")
 SMOKE = (ROOT / "test/parity/effect_handler_stage1_smoke.sh").read_text(encoding="utf-8")
-FIXTURE = (ROOT / "test/fixtures/effects/chained_module_alias_effect_identity.elisa").read_text(encoding="utf-8")
+FIXTURE = (ROOT / "test/fixtures/effects/handler_targets_and_modules/chained_module_alias_effect_identity.elisa").read_text(encoding="utf-8")
 
 
 def function_source(source: str, name: str) -> str:
@@ -114,7 +114,7 @@ if not all(fragment in FIXTURE for fragment in (
     "return 42",
 )):
     raise SystemExit("fixture must exercise a chained alias with a nested path for target, install, and operation lookup")
-late_duplicate = (ROOT / "test/fixtures/effects/late_duplicate_bare_operation_identity.neg.elisa").read_text(encoding="utf-8")
+late_duplicate = (ROOT / "test/fixtures/effects/abstract_operations/late_duplicate_bare_operation_identity.neg.elisa").read_text(encoding="utf-8")
 if not all(fragment in late_duplicate for fragment in (
     "module A:",
     "effect Tick:",
@@ -127,7 +127,7 @@ if not all(fragment in late_duplicate for fragment in (
     raise SystemExit("order regression must leave a bare operation reference before a later same-leaf effect declaration")
 if not (late_duplicate.find("module A:") < late_duplicate.find("module Client:") < late_duplicate.find("module B:")):
     raise SystemExit("the duplicate effect declaration must follow the bare reference in the parser regression")
-late_nested = (ROOT / "test/fixtures/effects/late_nested_effect_identity.neg.elisa").read_text(encoding="utf-8")
+late_nested = (ROOT / "test/fixtures/effects/abstract_operations/late_nested_effect_identity.neg.elisa").read_text(encoding="utf-8")
 if not all(fragment in late_nested for fragment in (
     "module A:",
     "effect Tick:",

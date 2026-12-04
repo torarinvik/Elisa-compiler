@@ -1,0 +1,74 @@
+# Diagnostic fixtures
+
+A diagnostic is a message the compiler's semantic checker prints about a program: an error
+(the program is rejected) or a warning. Each fixture here is a small, standalone program
+that exercises one diagnostic.
+
+## Naming
+
+For a diagnostic named `NAME`:
+
+- `NAME.pos.elisa` must produce the diagnostic.
+- `NAME.neg.elisa` is a similar program that must stay silent for it, which guards against
+  false positives.
+- `NAME.elisa` (no `.pos`/`.neg`) is read by one dedicated smoke, which says what it expects.
+
+Twins always sit in the same folder. File names are unique across all folders, so a name
+from a log or an older note still finds its file.
+
+## Layout
+
+The first level is a compiler area, the second a topic inside it. Each area folder also holds
+`diagnostic_counts.baseline.tsv` (see below).
+
+| Area | Topics |
+| --- | --- |
+| `collections/` | `array_literals/`, `containers/` (scalar mismatches, membership), `darrays/` (builtins, receivers, shapes), `darray_reference_arguments/`, `dicts_and_sets/`, `runtime_key_types/` (which types may be dict keys or set elements) |
+| `control_flow/` | `conditions/`, `loops/` (loop variables, ranges, exits), `loop_values_and_function_tails/` (values a loop, value block or function tail yields) |
+| `declarations/` | `constants_and_constructors/`, `duplicates_and_shadowing/`, `fields/` (field access and assignment), `unknown_names/` |
+| `error_handling/` | `catch_and_propagation/`, `empty_error_sets/`, `error_set_returns/` (the error-set suffix in return-type messages) |
+| `escape_analysis/` | `aggregate_reference_escapes/`, `aggregate_reference_returns/`, `local_reference_escapes/`, `view_escapes/`: references and views that would outlive their storage |
+| `functions/` | `calls/`, `contracts/` (`requires`, `ensures`, `decreases`), `effect_permissions/` (`can[...]` rows), `exports_and_annotations/` |
+| `operators/` | `arithmetic_and_shifts/`, `comparisons/`, `indexing_and_slicing/`, `redundant_and_constant_logic/` (lints such as self-comparison or a constant condition) |
+| `ownership/` | `affine_moves/`, `affine_moves_in_control_flow/`, `affine_copies_and_borrows/`, `affine_containers/`, `linear_handles/`, `mutation_while_iterating/`, `task_submission/`, `thread_shareability/`, `value_threading/` (`lmut` and `<-` rebinding) |
+| `pattern_matching/` | `match_scrutinees_and_arms/`, `patterns/` (bindings, guards, struct and tuple patterns), `when_tables/` |
+| `references/` | `reference_arguments_and_values/`, `reference_authority_and_writes/` (read-only references and forged ones), `reference_capabilities/` (which references may write), `static_string_bindings/` |
+| `regions/` | `growth_inside_regions/`, `region_blocks_and_qualifiers/`, `region_parameter_container_returns/`, `region_parameters/`, `region_return_escapes/` |
+| `storage_dependencies/` | `invalidation/` (references read after their storage grew or was replaced), `owned_returns/` (results that own their storage) |
+| `syntax/` | Forms the parser refuses: inline bodies, stray commas, removed spellings |
+| `types/` | `casts/`, `literals/`, `named_and_structural_types/`, `optional_enum_payloads/`, `optionals_and_null/`, `string_spellings/`, `strings/`, `tuples/` |
+| `typestate/` | Typestate and derived-state checks |
+| `values/` | `unused_values/` (discarded results), `void_values/` (a `void` used as a value) |
+
+## Who reads these fixtures
+
+- `test/parity/diagnostics_smoke.sh` checks each `.pos`/`.neg` twin for its expected message.
+  Its list of names, `test/parity/diagnostics_fixture_inventory.sh`, gives each name with its
+  folder (for example `operators/comparisons/self_comparison`), and
+  `diagnostics_owner_region_cases.sh` and `diagnostics_affine_storage_cases.sh` name their
+  files the same way.
+- `test/parity/diagnostics_diff.sh`, `diagnostic_line_parity.sh`, `diagnostic_columns_smoke.sh`
+  and `driver_acceptance_smoke.sh` compare Stage1 with Stage0 on every fixture below this
+  folder; `test/breadth/malformed_input_fuzz.py` mutates them.
+- Other smokes in `test/parity/` and proofs in `test/proofs/` name single fixtures by path.
+
+## Diagnostic count baselines
+
+`test/breadth/run.sh --folder-baselines DIR...` counts the diagnostics Stage1 reports for every
+fixture below each `DIR` and compares the counts with `DIR/diagnostic_counts.baseline.tsv`.
+`test/parity/run_all.sh` passes every area folder. A fixture that is added, removed or whose
+count changes fails the check until its area's table is updated. To record the current
+counts after an intended change, run:
+
+```sh
+test/breadth/run.sh --write-folder-baselines test/fixtures/diagnostics/*/
+```
+
+and review the difference before committing it.
+
+## Adding a fixture
+
+Pick the area and topic that match the check under `src/semantic/` that raises the
+diagnostic, keep the `.pos` and `.neg` twins together, add the name with its folder to
+`test/parity/diagnostics_fixture_inventory.sh`, and record its count in the area's table. When
+a topic folder reaches 20 files, split it by topic.

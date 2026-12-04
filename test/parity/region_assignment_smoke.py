@@ -44,7 +44,7 @@ def main():
     if len(sys.argv) != 2:
         raise SystemExit('usage: region_assignment_smoke.py /path/to/check_native')
     checker = str(Path(sys.argv[1]).resolve())
-    cases = list(CASES) + [(name, (ROOT / 'test/fixtures/diagnostics' / name).read_text(), rows) for name, rows in FIXTURES]
+    cases = list(CASES) + [(name, (ROOT / 'test/fixtures/diagnostics/regions/region_parameters' / name).read_text(), rows) for name, rows in FIXTURES]
     for name, source, expected in cases:
         result = subprocess.run([checker], input=source, text=True, capture_output=True, timeout=30)
         output = result.stdout + result.stderr

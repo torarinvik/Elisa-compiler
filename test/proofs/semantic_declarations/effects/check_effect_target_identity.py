@@ -13,8 +13,8 @@ SEMANTIC_DECLS = ROOT / "src/semantic/effects/abstract_effects/check_effect_decl
 SEMANTIC_SIGNATURES = ROOT / "src/semantic/effects/abstract_effects/check_effect_signatures.elisa"
 SEMANTIC_HANDLERS = ROOT / "src/semantic/effects/abstract_effects/check_effect_handlers.elisa"
 SEMANTIC_EFFECTS = ROOT / "src/semantic/effects/abstract_effects/check_abstract_effects.elisa"
-FIXTURE = ROOT / "test/fixtures/effects/handler_same_leaf_effect_identity.elisa"
-NEGATIVE = ROOT / "test/fixtures/effects/handler_unresolved_effect_target_identity.neg.elisa"
+FIXTURE = ROOT / "test/fixtures/effects/handler_targets_and_modules/handler_same_leaf_effect_identity.elisa"
+NEGATIVE = ROOT / "test/fixtures/effects/handler_targets_and_modules/handler_unresolved_effect_target_identity.neg.elisa"
 SMOKE = ROOT / "test/parity/effect_handler_stage1_smoke.sh"
 
 

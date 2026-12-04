@@ -66,7 +66,8 @@ DIR="$ROOT/test/fixtures/semantic/adversarial_escape"
 TMP="$(mktemp -d "$HOME/.adversarial_escape.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 fail=0; n=0
-for f in "$DIR"/*.elisa; do
+# The probes sit in topic folders below $DIR (calls, closures, holders, regions, threads, ...).
+while IFS= read -r f <&3; do
     name="$(basename "$f" .elisa)"; n=$((n + 1))
     rm -f "$TMP/o.o"
     "$BIN" -emit obj "$f" -o "$TMP/o.o" >"$TMP/log" 2>&1
@@ -82,9 +83,9 @@ for f in "$DIR"/*.elisa; do
         *.pos)
             if [ $accepted -ne 1 ]; then echo "FAIL $name: rejected (rc=$rc)"; grep -v 'warning:' "$TMP/log" | head -3; fail=1; fi ;;
     esac
-done
+done 3< <(find "$DIR" -name '*.elisa' | sort)
 for optimization in 0 2; do
-    "$BIN" -emit exe "-O$optimization" "$DIR/fuzz_esc_return_struct_field_view_caller_arena.pos.elisa" -o "$TMP/ambient-view" >"$TMP/log" 2>&1 \
+    "$BIN" -emit exe "-O$optimization" "$DIR/fuzz_findings/fuzz_esc_return_struct_field_view_caller_arena.pos.elisa" -o "$TMP/ambient-view" >"$TMP/log" 2>&1 \
         && "$TMP/ambient-view" >>"$TMP/log" 2>&1 \
         || { echo "FAIL ambient byte-view runtime at O$optimization"; tail -5 "$TMP/log"; fail=1; }
 done

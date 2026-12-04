@@ -12,10 +12,10 @@ python3 "$ROOT/test/proofs/semantic_error_handling/error_sets_and_unions/check_e
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-extern-fallible-ensure.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
-elisa_run_timeout 29 "$CLANG" -c "$ROOT/test/fixtures/backend/extern_fallible_ensure.c" -o "$WORK/extern.o"
+elisa_run_timeout 29 "$CLANG" -c "$ROOT/test/fixtures/backend/foreign_interface/extern_fallible_ensure.c" -o "$WORK/extern.o"
 elisa_run_timeout 29 "$CLANG" -c "$ROOT/test/parity/profile_hooks.c" -o "$WORK/hooks.o"
 
-failure_source="$ROOT/test/fixtures/backend/extern_fallible_ensure_unwritten_failure.elisa"
+failure_source="$ROOT/test/fixtures/backend/foreign_interface/extern_fallible_ensure_unwritten_failure.elisa"
 failure_ir="$WORK/unwritten_failure.ll"
 elisa_run_timeout 29 "$STAGE1" -emit llvm -O0 -o "$failure_ir" "$failure_source" >"$WORK/unwritten_failure-llvm.log" 2>&1 || {
     echo "fallible extern failure LLVM compile failed" >&2
@@ -26,7 +26,7 @@ python3 "$ROOT/test/proofs/semantic_error_handling/error_sets_and_unions/check_e
 
 for optimization in 0 2; do
     for case_name in good bad unwritten_failure; do
-        source_file="$ROOT/test/fixtures/backend/extern_fallible_ensure_$case_name.elisa"
+        source_file="$ROOT/test/fixtures/backend/foreign_interface/extern_fallible_ensure_$case_name.elisa"
         object="$WORK/$case_name-O$optimization.o"
         executable="$WORK/$case_name-O$optimization"
         elisa_run_timeout 29 env ELISACORE_FORCE_CONTRACTS=1 "$STAGE1" -emit obj "-O$optimization" -o "$object" "$source_file" >"$WORK/$case_name-build.log" 2>&1 || {

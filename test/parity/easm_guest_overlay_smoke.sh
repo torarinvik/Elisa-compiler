@@ -14,8 +14,8 @@ if ! "$ROOT/test/parity/easm_project_driver_smoke.sh" >/dev/null 2>&1; then
     exit 1
 fi
 mkdir -p "$ROOT/build/overlay_weak" "$ROOT/build/overlay_strong"
-cp "$ROOT/test/fixtures/easm/overlay_weak_guard.easm" "$ROOT/build/overlay_weak/input.easm"
-cp "$ROOT/test/fixtures/easm/overlay_strong_guard.easm" "$ROOT/build/overlay_strong/input.easm"
+cp "$ROOT/test/fixtures/easm/frames_preservation_and_guards/overlay_weak_guard.easm" "$ROOT/build/overlay_weak/input.easm"
+cp "$ROOT/test/fixtures/easm/frames_preservation_and_guards/overlay_strong_guard.easm" "$ROOT/build/overlay_strong/input.easm"
 weak=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/overlay_weak" --driver "$ROOT/build/easm_project_driver" --mode report)
 strong=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/overlay_strong" --driver "$ROOT/build/easm_project_driver" --mode report)
 case "$weak" in

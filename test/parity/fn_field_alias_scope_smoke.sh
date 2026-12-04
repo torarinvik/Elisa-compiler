@@ -13,8 +13,8 @@ STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
-VALID="$ROOT/test/fixtures/fn_field_alias_scope_preserve.elisa"
-REJECT="$ROOT/test/fixtures/fn_field_alias_scope_leak.elisa"
+VALID="$ROOT/test/fixtures/ownership/fn_field_alias_scope_preserve.elisa"
+REJECT="$ROOT/test/fixtures/ownership/fn_field_alias_scope_leak.elisa"
 
 [[ -x "$STAGE1" ]] || { echo "fn-field alias scope smoke FAIL: no stage1 at $STAGE1" >&2; exit 1; }
 

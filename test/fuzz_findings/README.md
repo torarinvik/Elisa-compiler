@@ -41,8 +41,10 @@ Tools: `pull.sh run2`, `triage.py`, `v.sh -x`, `m.sh`. To stop: `kill $(cat /roo
 
 ## Fixed in stage1 (branch claude/fuzz-stage1-holes-2vuytr)
 Every repro below is now rejected by stage1 with stage0's diagnostic. Each one is kept as a
-`fuzz_f*.pos.elisa` fixture in `test/fixtures/diagnostics/` (should fire), next to a
-`.neg.elisa` control (should stay silent).
+`fuzz_f*.pos.elisa` fixture (should fire), next to a `.neg.elisa` control (should stay silent),
+in the topic folder of `test/fixtures/diagnostics/` that matches its cause: for example F10 and
+F11 in `ownership/affine_moves_in_control_flow/`, and F4, F9 and F15 in
+`regions/region_blocks_and_qualifiers/`.
 
 | ID | Cause in stage1 | Fix |
 |---|---|---|

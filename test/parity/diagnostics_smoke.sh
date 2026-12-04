@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Regression harness for the ~78 stage1 semantic diagnostics (the check_*.elisa files under src/semantic).
 #
-# Convention (test/fixtures/diagnostics/): for a diagnostic named <name>,
-#   <name>.pos.elisa - minimal standalone snippet that MUST produce the diagnostic
-#   <name>.neg.elisa - minimal, structurally-similar snippet that MUST stay silent
-#                       for that diagnostic (the false-positive guard)
+# Convention (test/fixtures/diagnostics/README.md): for a diagnostic named <name>, in the topic
+# folder <topic> of test/fixtures/diagnostics,
+#   <topic>/<name>.pos.elisa - minimal standalone snippet that MUST produce the diagnostic
+#   <topic>/<name>.neg.elisa - minimal, structurally-similar snippet that MUST stay silent
+#                              for that diagnostic (the false-positive guard)
+# The inventory and the case files name each fixture as <topic>/<name>.
 #
 # Both fixtures must PARSE cleanly (`P 0`) — a mis-parsing "pos" fixture would never
 # reach the semantic checker, so its "PASS" would be a silent false negative in this
@@ -181,11 +183,11 @@ source "$REPO_ROOT/test/parity/diagnostics_affine_storage_cases.sh"
 echo "diagnostics smoke: $((total - failed))/$total fixtures PASS"
 echo "-- reference_authority_cast --"
 # Mirrors stage0 testdata/reference_authority_cast (its .neg = our .pos): hard errors in every mode.
-run_case reference_authority_forge pos "$FIXTURES/reference_authority_forge.pos.elisa" "forging a reference from an integer"
-run_case reference_authority_upgrade_reborrow pos "$FIXTURES/reference_authority_upgrade_reborrow.pos.elisa" "upgrading a read-only reference to a mutable one"
-run_case reference_authority_upgrade_value pos "$FIXTURES/reference_authority_upgrade_value.pos.elisa" "upgrading a read-only reference to a mutable one"
-run_case reference_authority_cast neg "$FIXTURES/reference_authority_cast.neg.elisa" "forging a reference from an integer"
-run_case reference_authority_cast neg "$FIXTURES/reference_authority_cast.neg.elisa" "upgrading a read-only reference to a mutable one"
+run_case reference_authority_forge pos "$FIXTURES/references/reference_authority_and_writes/reference_authority_forge.pos.elisa" "forging a reference from an integer"
+run_case reference_authority_upgrade_reborrow pos "$FIXTURES/references/reference_authority_and_writes/reference_authority_upgrade_reborrow.pos.elisa" "upgrading a read-only reference to a mutable one"
+run_case reference_authority_upgrade_value pos "$FIXTURES/references/reference_authority_and_writes/reference_authority_upgrade_value.pos.elisa" "upgrading a read-only reference to a mutable one"
+run_case reference_authority_cast neg "$FIXTURES/references/reference_authority_and_writes/reference_authority_cast.neg.elisa" "forging a reference from an integer"
+run_case reference_authority_cast neg "$FIXTURES/references/reference_authority_and_writes/reference_authority_cast.neg.elisa" "upgrading a read-only reference to a mutable one"
 
 if [[ "$failed" -gt 0 ]]; then
     echo "diagnostics smoke FAIL: $failed fixture(s) failed" >&2

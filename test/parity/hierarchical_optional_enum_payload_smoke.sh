@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-FIXTURES="$ROOT/test/fixtures/diagnostics"
+FIXTURES="$ROOT/test/fixtures/diagnostics/types/optional_enum_payloads"
 STAGE0="${ELISA_OPTIONAL_STAGE0_BIN:-${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}}"
 STAGE1="${ELISA_OPTIONAL_STAGE1_BIN:-${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}}"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/elisa-optional-enum-payload.XXXXXX")"

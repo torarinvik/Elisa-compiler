@@ -16,7 +16,7 @@ for compiler in "$STAGE0" "$STAGE1"; do
     [[ -x "$compiler" ]] || { echo "typestate foundation: missing compiler $compiler" >&2; exit 1; }
     for fixture in derived_contextual_constructor.pos typestate_for_preserve.pos typestate_match_join.pos; do
         elisa_run_timeout 30 "$compiler" -emit llvm -o "$WORK/positive.ll" \
-            "$ROOT/test/fixtures/diagnostics/$fixture.elisa" >"$WORK/compile.log" 2>&1 || {
+            "$ROOT/test/fixtures/diagnostics/typestate/$fixture.elisa" >"$WORK/compile.log" 2>&1 || {
             cat "$WORK/compile.log" >&2
             exit 1
         }
@@ -25,7 +25,7 @@ for compiler in "$STAGE0" "$STAGE1"; do
     for fixture in derived_contextual_constructor.neg typestate_for_zero_iteration.neg typestate_match_join.neg typestate_match_arm_entry.neg; do
         set +e
         elisa_run_timeout 30 "$compiler" -emit llvm -o "$WORK/negative.ll" \
-            "$ROOT/test/fixtures/diagnostics/$fixture.elisa" >"$WORK/reject.log" 2>&1
+            "$ROOT/test/fixtures/diagnostics/typestate/$fixture.elisa" >"$WORK/reject.log" 2>&1
         status=$?
         set -e
         [[ "$status" -eq 1 ]] || { echo "typestate foundation: expected semantic rejection for $fixture, got $status" >&2; cat "$WORK/reject.log" >&2; exit 1; }

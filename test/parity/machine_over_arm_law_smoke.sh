@@ -74,7 +74,7 @@ def scan(cursor: mutable i64) -> i64:
 EOF
 
 run_case "nested branch arrows with a shared suffix" legal \
-    < "$REPO_ROOT/test/fixtures/machine_transition/branch_transitions.elisa"
+    < "$REPO_ROOT/test/fixtures/state_machines/machine_transition/branch_transitions.elisa"
 
 # A local declared on a terminal arrow path does not flow into the copied suffix and
 # therefore keeps its original branch scope.
@@ -137,7 +137,7 @@ EOF
 # Both `catch` spellings — the expression form and the statement form stage1 models as a
 # tagged `Stmt.Match`. Kept as a fixture because it is also a RUNNABLE parity program.
 run_case "catch in an arm (expression and statement form)" legal \
-    < "$REPO_ROOT/test/fixtures/machine_transition/catch_in_arm.elisa"
+    < "$REPO_ROOT/test/fixtures/state_machines/machine_transition/catch_in_arm.elisa"
 
 # In a machine arm, statement-position `catch` is control flow and may use void handlers.
 # Keep the nested branch-local transition in this case because it is the concrete shape

@@ -17,11 +17,11 @@ SEMANTIC = ROOT / "src/semantic/effects/abstract_effects/check_abstract_effects.
 SEMANTIC_HANDLERS = ROOT / "src/semantic/effects/abstract_effects/check_effect_handlers.elisa"
 SEMANTIC_SIGNATURES = ROOT / "src/semantic/effects/abstract_effects/check_effect_signatures.elisa"
 SEMANTIC_DECLARATIONS = ROOT / "src/semantic/effects/abstract_effects/check_effect_declarations.elisa"
-FIXTURE = ROOT / "test/fixtures/effects/nested_install_same_line_identity.elisa"
-NEGATIVE = ROOT / "test/fixtures/effects/nested_install_same_line_capture_count.neg.elisa"
-SAME_NAME_FIXTURE = ROOT / "test/fixtures/effects/install_same_name_handler_identity.elisa"
-OUTSIDE_MODULE_NEGATIVE = ROOT / "test/fixtures/effects/install_handler_outside_module.neg.elisa"
-CROSS_MODULE_HELPER_FIXTURE = ROOT / "test/fixtures/effects/module_local_handler_helper_cross_module.elisa"
+FIXTURE = ROOT / "test/fixtures/effects/nested_handlers_and_resume/nested_install_same_line_identity.elisa"
+NEGATIVE = ROOT / "test/fixtures/effects/nested_handlers_and_resume/nested_install_same_line_capture_count.neg.elisa"
+SAME_NAME_FIXTURE = ROOT / "test/fixtures/effects/handler_targets_and_modules/install_same_name_handler_identity.elisa"
+OUTSIDE_MODULE_NEGATIVE = ROOT / "test/fixtures/effects/handler_targets_and_modules/install_handler_outside_module.neg.elisa"
+CROSS_MODULE_HELPER_FIXTURE = ROOT / "test/fixtures/effects/handler_targets_and_modules/module_local_handler_helper_cross_module.elisa"
 SMOKE = ROOT / "test/parity/effect_handler_stage1_smoke.sh"
 
 

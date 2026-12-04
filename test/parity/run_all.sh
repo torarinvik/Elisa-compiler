@@ -417,7 +417,8 @@ oracle_names=(
   "internal-suite differential (ratchet)"
   "parse-error message parity (ratchet)"
 )
-push "diagnostic breadth baseline" "$REPO_ROOT/test/breadth/run.sh" --baseline "$REPO_ROOT/test/fixtures/diagnostics.baseline.tsv" "$REPO_ROOT/test/fixtures/diagnostics"
+# Each area folder of test/fixtures/diagnostics carries its own diagnostic_counts.baseline.tsv.
+push "diagnostic breadth baseline" "$REPO_ROOT/test/breadth/run.sh" --folder-baselines "$REPO_ROOT"/test/fixtures/diagnostics/*/
 push "diagnostic line parity (ratchet)" "$REPO_ROOT/test/parity/diagnostic_line_parity.sh"
 
 serial_lane=()

@@ -8,7 +8,7 @@ source "$ROOT/test/parity/run_timeout.sh"
 python3 "$ROOT/test/proofs/backend/error_union_rows/check_backend_error_union_subset_capture.py"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-error-union-subset.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-FIXTURE="$ROOT/test/fixtures/effects/error_union_subset_capture_cleanup.elisa"
+FIXTURE="$ROOT/test/fixtures/effects/helper_calls/error_union_subset_capture_cleanup.elisa"
 
 for optimization in 0 2; do
     executable="$WORK/subset-O$optimization"

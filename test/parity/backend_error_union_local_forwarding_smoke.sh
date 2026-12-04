@@ -8,7 +8,7 @@ STAGE0="${ELISACORE_BIN:-${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}/compi
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 OPT="${ELISA_OPT:-$ELISA_LLVM_BIN_DIR/opt}"
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
-FIXTURE_DIR="$ROOT/test/fixtures/backend"
+FIXTURE_DIR="$ROOT/test/fixtures/backend/error_unions"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-return-forwarding.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT INT TERM HUP
 

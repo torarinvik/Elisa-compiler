@@ -203,8 +203,9 @@ def main():
     cases = [(name, text.encode()) for name, text in REGRESSIONS]
     # Generate the complete corpus in seed order before dispatching. Scheduling
     # must never change which bytes a given mutant label denotes.
-    for folder in ("test/repro", "test/fixtures/diagnostics"):
-        for seed in sorted((Path(ROOT) / folder).glob("*.elisa")):
+    for folder, pattern in (("test/repro", "*.elisa"), ("test/fixtures/diagnostics", "**/*.elisa")):
+        # The diagnostics fixtures sit in topic folders; seeds keep their file-name order.
+        for seed in sorted((Path(ROOT) / folder).glob(pattern), key=lambda path: path.name):
             data = seed.read_bytes()
             for index in range(MUTANTS_PER_SEED):
                 cases.append((f"{seed.name}#{index}", mutate(data)))

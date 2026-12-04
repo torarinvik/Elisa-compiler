@@ -6,7 +6,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-SOURCE="$ROOT/test/fixtures/machine_transition/swap.elisa"
+SOURCE="$ROOT/test/fixtures/state_machines/machine_transition/swap.elisa"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
@@ -39,7 +39,7 @@ done
 
 # A branch-local arrow ends its selected path. The shared suffix adds 2 and targets C
 # only on fallthrough; scan(0) instead reaches B, adds 10, and exits with 11.
-BRANCH_SOURCE="$ROOT/test/fixtures/machine_transition/branch_transitions.elisa"
+BRANCH_SOURCE="$ROOT/test/fixtures/state_machines/machine_transition/branch_transitions.elisa"
 for optimization in O0 O2; do
     "$STAGE0" -emit obj "-$optimization" -o "$WORK/branch-stage0-$optimization.o" "$BRANCH_SOURCE" >/dev/null
     clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/branch-stage0-$optimization" "$WORK/branch-stage0-$optimization.o" "$RUNTIME"
@@ -60,7 +60,7 @@ done
 # Stage0's catch-expression arm rule does not describe this statement form, so keep this
 # acceptance check Stage1-owned. The fixture combines void handlers with nested
 # branch-local transitions; the result proves each path updates exactly once.
-VOID_CATCH_SOURCE="$ROOT/test/fixtures/machine_transition/void_catch_in_arm.elisa"
+VOID_CATCH_SOURCE="$ROOT/test/fixtures/state_machines/machine_transition/void_catch_in_arm.elisa"
 for optimization in O0 O2; do
     ELISA_STAGE1_BIN="$STAGE1" \
       bash "$ROOT/scripts/elisac_stage1.sh" "-$optimization" -o "$WORK/void-catch-stage1-$optimization.o" "$VOID_CATCH_SOURCE" >/dev/null

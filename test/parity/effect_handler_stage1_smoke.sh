@@ -29,6 +29,19 @@ python3 "$ROOT/test/proofs/semantic_declarations/effects/check_effect_operation_
 python3 "$ROOT/test/proofs/semantic_declarations/effects/check_effect_module_alias_identity.py"
 python3 "$ROOT/test/proofs/semantic_declarations/effects/check_effect_install_annotation_index.py"
 
+# The fixtures sit in topic folders below test/fixtures/effects, and no two share a file name.
+# effect_fixture NAME prints the path of the one fixture called NAME.
+EFFECT_FIXTURES="$ROOT/test/fixtures/effects"
+effect_fixture() {
+    local found
+    found="$(find "$EFFECT_FIXTURES" -type f -name "$1")"
+    if [[ -z "$found" || "$found" == *$'\n'* ]]; then
+        echo "expected exactly one effect fixture named $1 below $EFFECT_FIXTURES" >&2
+        return 1
+    fi
+    printf '%s\n' "$found"
+}
+
 run_positive() {
     local fixture="$1"
     local stem="$(basename "$fixture" .elisa)"
@@ -36,7 +49,7 @@ run_positive() {
         -emit obj \
         -target-triple wasm32-unknown-unknown \
         -o "$WORK/$stem.o" \
-        "$ROOT/test/fixtures/effects/$fixture" \
+        "$(effect_fixture "$fixture")" \
         >"$WORK/$stem.log" 2>&1 || {
         echo "effect compilation failed for $fixture" >&2
         sed -n '1,80p' "$WORK/$stem.log" >&2
@@ -55,7 +68,7 @@ run_zero_overhead_ir() {
         -emit llvm \
         -target-triple wasm32-unknown-unknown \
         -o "$WORK/$stem.ll" \
-        "$ROOT/test/fixtures/effects/$fixture" \
+        "$(effect_fixture "$fixture")" \
         >"$WORK/$stem-llvm.log" 2>&1 || {
         echo "effect LLVM compilation failed for $fixture" >&2
         sed -n '1,80p' "$WORK/$stem-llvm.log" >&2
@@ -80,7 +93,7 @@ run_negative() {
         -emit obj \
         -target-triple wasm32-unknown-unknown \
         -o "$WORK/$stem.o" \
-        "$ROOT/test/fixtures/effects/$fixture" \
+        "$(effect_fixture "$fixture")" \
         >"$WORK/$stem.log" 2>&1; then
         echo "expected effect diagnostic for $fixture" >&2
         exit 1
@@ -97,7 +110,7 @@ run_interpret_warning() {
     local expected="$2"
     local stem="$(basename "$fixture" .elisa)"
     "$ROOT/scripts/elisac_stage1.sh" -emit interpret \
-        "$ROOT/test/fixtures/effects/$fixture" \
+        "$(effect_fixture "$fixture")" \
         >"$WORK/$stem.log" 2>&1 || {
         echo "interpret failed for $fixture" >&2
         sed -n '1,80p' "$WORK/$stem.log" >&2
@@ -121,7 +134,7 @@ run_native_result() {
         return
     fi
     "$ROOT/scripts/elisac_stage1.sh" -emit obj -o "$WORK/$stem-native.o" \
-        "$ROOT/test/fixtures/effects/$fixture" >"$WORK/$stem-native.log" 2>&1
+        "$(effect_fixture "$fixture")" >"$WORK/$stem-native.log" 2>&1
     "$clang" "$WORK/$stem-native.o" -o "$WORK/$stem-native"
     local actual=0
     "$WORK/$stem-native" || actual=$?
@@ -135,7 +148,7 @@ run_native_contract() {
     local fixture="$1"
     local stem="$(basename "$fixture" .elisa)"
     "$ROOT/scripts/elisac_stage1.sh" -emit exe -O0 -o "$WORK/$stem-contract" \
-        "$ROOT/test/fixtures/effects/$fixture" >"$WORK/$stem-contract.log" 2>&1
+        "$(effect_fixture "$fixture")" >"$WORK/$stem-contract.log" 2>&1
     "$WORK/$stem-contract"
 }
 
@@ -149,7 +162,7 @@ run_direct_equivalence() {
     for stem in helper_equivalence helper_equivalence_manual helper_generic_equivalence helper_generic_equivalence_manual; do
         "$ROOT/scripts/elisac_stage1.sh" -O2 -emit llvm \
             -target-triple wasm32-unknown-unknown -o "$WORK/$stem.ll" \
-            "$ROOT/test/fixtures/effects/$stem.elisa" >"$WORK/$stem.log" 2>&1 || {
+            "$(effect_fixture "$stem.elisa")" >"$WORK/$stem.log" 2>&1 || {
             sed -n '1,80p' "$WORK/$stem.log" >&2
             return 1
         }
@@ -159,11 +172,11 @@ run_direct_equivalence() {
         }
         "$ROOT/scripts/elisac_stage1.sh" -O2 -emit obj \
             -target-triple wasm32-unknown-unknown -o "$WORK/$stem-equivalence.o" \
-            "$ROOT/test/fixtures/effects/$stem.elisa"
+            "$(effect_fixture "$stem.elisa")"
         if [[ "$(uname -s)" == Darwin ]]; then
             "$ROOT/scripts/elisac_stage1.sh" -O2 -emit obj \
                 -o "$WORK/$stem-equivalence-native.o" \
-                "$ROOT/test/fixtures/effects/$stem.elisa"
+                "$(effect_fixture "$stem.elisa")"
         fi
     done
     # Compare the entire public functions, including checked-arithmetic control
@@ -371,7 +384,7 @@ capture_stem="handler_capture_once"
     -emit llvm \
     -target-triple wasm32-unknown-unknown \
     -o "$WORK/$capture_stem.ll" \
-    "$ROOT/test/fixtures/effects/$capture_stem.elisa" \
+    "$(effect_fixture "$capture_stem.elisa")" \
     >"$WORK/$capture_stem-llvm.log" 2>&1
 [[ "$(grep -Ec 'call i64 @make_capture\(' "$WORK/$capture_stem.ll")" == "1" ]] || {
     echo "expected handler capture expression to be evaluated once" >&2

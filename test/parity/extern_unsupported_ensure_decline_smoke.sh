@@ -14,7 +14,7 @@ for fixture in \
     extern_unsupported_ensure_initializer.elisa \
     extern_unsupported_ensure_assignment.elisa \
     extern_unsupported_ensure_argument.elisa; do
-    source="$ROOT/test/fixtures/backend/$fixture"
+    source="$ROOT/test/fixtures/backend/foreign_interface/$fixture"
     stem="${fixture%.elisa}"
     elisa_run_timeout 29 "$ROOT/scripts/elisac_stage1.sh" -emit check "$source" >"$WORK/$stem-check.log" 2>&1 || {
         echo "unsupported extern-ensure control was not semantically accepted: $fixture" >&2
@@ -62,7 +62,7 @@ done
 
 # Keep a valid selected-row ErrorUnion overload control alive at both optimizer levels.
 # The result checks both the selected success payload and the selected failure-family tag.
-control="$ROOT/test/fixtures/effects/helper_error_union_overload_capture.elisa"
+control="$ROOT/test/fixtures/effects/helper_calls/helper_error_union_overload_capture.elisa"
 for optimization in 0 2; do
     executable="$WORK/error-union-overload-O$optimization"
     elisa_run_timeout 29 "$ROOT/scripts/elisac_stage1.sh" -emit exe "-O$optimization" \
@@ -88,7 +88,7 @@ done
 for optimization in 0 2; do
     executable="$WORK/generic-capture-O$optimization"
     elisa_run_timeout 29 "$STAGE1" -emit exe "-O$optimization" -o "$executable" \
-        "$ROOT/test/fixtures/backend/selected_error_union_generic_capture.elisa" \
+        "$ROOT/test/fixtures/backend/error_unions/selected_error_union_generic_capture.elisa" \
         >"$WORK/generic-capture-O$optimization.log" 2>&1 || {
         cat "$WORK/generic-capture-O$optimization.log" >&2
         echo "generic ErrorUnion capture failed to compile at O$optimization" >&2

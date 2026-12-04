@@ -15,7 +15,7 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WRAPPER="$ROOT/scripts/elisac_stage1.sh"
-FIXTURES="$ROOT/test/fixtures/value_threading"
+FIXTURES="$ROOT/test/fixtures/ownership/value_threading"
 fail() { printf 'value threading smoke FAILED: %s\n' "$1" >&2; exit 1; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-value-threading-sites.XXXXXX")"

@@ -299,7 +299,7 @@ check_literal_cstr_out_parameter() {
     local optimization="$1"
     local output="$WORK/literal-cstr-out-O$optimization"
     local log="$output.log"
-    "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/fixtures/diagnostics/ref_cstr_out_param.neg.elisa" >"$log" 2>&1 || {
+    "$STAGE1" -emit exe "-O$optimization" -o "$output" "$ROOT/test/fixtures/diagnostics/references/reference_arguments_and_values/ref_cstr_out_param.neg.elisa" >"$log" 2>&1 || {
         echo "sview representation safety smoke: rejected a terminated literal written through cstr& at O$optimization" >&2
         cat "$log" >&2
         exit 1

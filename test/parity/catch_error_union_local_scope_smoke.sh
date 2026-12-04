@@ -12,7 +12,7 @@ trap 'rm -rf -- "$WORK"' EXIT
 for optimization in 0 2; do
     for fixture in catch_error_union_local_scope catch_error_union_payload_local_scope catch_error_union_payload_error_binder catch_error_union_statement_arms; do
         if ! "$STAGE1" -emit exe "-O$optimization" -o "$WORK/native" \
-            "$ROOT/test/fixtures/backend/$fixture.elisa" >"$WORK/compile.log" 2>&1; then
+            "$ROOT/test/fixtures/backend/error_unions/$fixture.elisa" >"$WORK/compile.log" 2>&1; then
             cat "$WORK/compile.log" >&2
             echo "catch local scope smoke FAIL: compile $fixture at O$optimization" >&2
             exit 1

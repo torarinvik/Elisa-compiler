@@ -17,7 +17,7 @@ if rg -q 'cannot propagate __' "$WORK/negative.log"; then
     exit 1
 fi
 "$STAGE1" -emit obj -O0 -o "$WORK/modules.o" "$ROOT/test/repro/module_local_try_error_family.elisa" >"$WORK/modules.log" 2>&1
-if "$STAGE1" -emit obj -O0 -o "$WORK/cross-module.o" "$ROOT/test/fixtures/diagnostics/try_propagation_module_scope.pos.elisa" >"$WORK/cross-module.log" 2>&1; then
+if "$STAGE1" -emit obj -O0 -o "$WORK/cross-module.o" "$ROOT/test/fixtures/diagnostics/error_handling/catch_and_propagation/try_propagation_module_scope.pos.elisa" >"$WORK/cross-module.log" 2>&1; then
     echo "contract try smoke FAIL: incompatible module family accepted" >&2
     exit 1
 fi

@@ -3,7 +3,7 @@
 set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 - "$RPT" "$REPO_ROOT/test/fixtures/comprehensions/fold_reduction.elisa" <<'PY'
+python3 - "$RPT" "$REPO_ROOT/test/fixtures/loops_and_comprehensions/comprehensions/fold_reduction.elisa" <<'PY'
 import subprocess
 import sys
 

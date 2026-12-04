@@ -9,12 +9,12 @@ HANDLER_REWRITE = ROOT / "src/parser/effects/parser_effect_handler_rewrite.elisa
 HEADS = ROOT / "src/semantic/effects/abstract_effects/check_effect_operation_heads.elisa"
 SEMANTIC = ROOT / "src/semantic/effects/abstract_effects/check_abstract_effects.elisa"
 SIGNATURES = ROOT / "src/semantic/effects/abstract_effects/check_effect_signatures.elisa"
-SIGNATURE_FIXTURE = ROOT / "test/fixtures/effects/operation_identity_same_leaf_signature.elisa"
-MISSING_CALL = ROOT / "test/fixtures/effects/operation_identity_same_leaf_missing_call.neg.elisa"
-MISSING_VALUE = ROOT / "test/fixtures/effects/operation_identity_same_leaf_missing_value.neg.elisa"
-GENERIC_ARITY = ROOT / "test/fixtures/effects/operation_identity_same_leaf_generic_arity.neg.elisa"
-AMBIGUOUS_BARE = ROOT / "test/fixtures/effects/operation_identity_ambiguous_bare.neg.elisa"
-AMBIGUOUS_HELPER = ROOT / "test/fixtures/effects/helper_ambiguous_bare_operation_identity.neg.elisa"
+SIGNATURE_FIXTURE = ROOT / "test/fixtures/effects/abstract_operations/operation_identity_same_leaf_signature.elisa"
+MISSING_CALL = ROOT / "test/fixtures/effects/abstract_operations/operation_identity_same_leaf_missing_call.neg.elisa"
+MISSING_VALUE = ROOT / "test/fixtures/effects/abstract_operations/operation_identity_same_leaf_missing_value.neg.elisa"
+GENERIC_ARITY = ROOT / "test/fixtures/effects/abstract_operations/operation_identity_same_leaf_generic_arity.neg.elisa"
+AMBIGUOUS_BARE = ROOT / "test/fixtures/effects/abstract_operations/operation_identity_ambiguous_bare.neg.elisa"
+AMBIGUOUS_HELPER = ROOT / "test/fixtures/effects/abstract_operations/helper_ambiguous_bare_operation_identity.neg.elisa"
 SMOKE = ROOT / "test/parity/effect_handler_stage1_smoke.sh"
 
 

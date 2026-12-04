@@ -114,13 +114,15 @@ JOBS="${ELISA_ACCEPT_JOBS:-${ELISA_HEAVY_JOBS:-$(elisa_host_jobs)}}"
 compare_all() {
     local mode="$1" disagree=0 accept_gap=0 reject_gap=0 inconclusive=0 processed=0 resdir="$WORK/$1" verdict name r1 r0 logs deliberate note expected actual
     mkdir -p "$resdir"
-    expected="$(find "$REPO_ROOT/test/fixtures/diagnostics" -maxdepth 1 -name '*.elisa' -print | wc -l | tr -d '[:space:]')"
+    # The fixtures sit in topic folders below test/fixtures/diagnostics; their file names are
+    # unique, so each worker's result file is named after the fixture alone.
+    expected="$(find "$REPO_ROOT/test/fixtures/diagnostics" -name '*.elisa' -print | wc -l | tr -d '[:space:]')"
     if [ "$expected" -eq 0 ]; then
         echo "  [$mode] INCONCLUSIVE: no diagnostic fixtures found" >&2
         echo "0 0 0 1"
         return
     fi
-    if ! find "$REPO_ROOT/test/fixtures/diagnostics" -maxdepth 1 -name '*.elisa' -print0 \
+    if ! find "$REPO_ROOT/test/fixtures/diagnostics" -name '*.elisa' -print0 \
         | xargs -0 -P "$JOBS" -n 1 bash "${BASH_SOURCE[0]}" --one "$mode" "$resdir"; then
         echo "  [$mode] INCONCLUSIVE: a fixture worker failed" >&2
         inconclusive=$((inconclusive + 1))

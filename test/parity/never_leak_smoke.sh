@@ -23,7 +23,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WRAPPER="$REPO_ROOT/scripts/elisac_stage1.sh"
-FIXTURES="$REPO_ROOT/test/fixtures/never_leak"
+FIXTURES="$REPO_ROOT/test/fixtures/ownership/never_leak"
 fail() { printf 'never-leak smoke FAILED: %s\n' "$1" >&2; exit 1; }
 
 check() {

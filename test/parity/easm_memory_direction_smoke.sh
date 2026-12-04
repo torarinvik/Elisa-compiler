@@ -14,13 +14,13 @@ if ! "$ROOT/test/parity/easm_project_driver_smoke.sh" >/dev/null 2>&1; then
     exit 1
 fi
 mkdir -p "$ROOT/build/direction_bad" "$ROOT/build/direction_good" "$ROOT/build/register_rmw_bad" "$ROOT/build/register_zero_good" "$ROOT/build/address_register_bad" "$ROOT/build/address_index_bad" "$ROOT/build/direction_fpu_bad"
-cp "$ROOT/test/fixtures/easm/direction_rmw_bad.easm" "$ROOT/build/direction_bad/input.easm"
-cp "$ROOT/test/fixtures/easm/direction_rmw_good.easm" "$ROOT/build/direction_good/input.easm"
-cp "$ROOT/test/fixtures/easm/register_rmw_bad.easm" "$ROOT/build/register_rmw_bad/input.easm"
-cp "$ROOT/test/fixtures/easm/register_zero_good.easm" "$ROOT/build/register_zero_good/input.easm"
-cp "$ROOT/test/fixtures/easm/address_register_bad.easm" "$ROOT/build/address_register_bad/input.easm"
-cp "$ROOT/test/fixtures/easm/address_index_bad.easm" "$ROOT/build/address_index_bad/input.easm"
-cp "$ROOT/test/fixtures/easm/direction_fpu_bad.easm" "$ROOT/build/direction_fpu_bad/input.easm"
+cp "$ROOT/test/fixtures/easm/memory_and_register_checks/direction_rmw_bad.easm" "$ROOT/build/direction_bad/input.easm"
+cp "$ROOT/test/fixtures/easm/memory_and_register_checks/direction_rmw_good.easm" "$ROOT/build/direction_good/input.easm"
+cp "$ROOT/test/fixtures/easm/memory_and_register_checks/register_rmw_bad.easm" "$ROOT/build/register_rmw_bad/input.easm"
+cp "$ROOT/test/fixtures/easm/memory_and_register_checks/register_zero_good.easm" "$ROOT/build/register_zero_good/input.easm"
+cp "$ROOT/test/fixtures/easm/memory_and_register_checks/address_register_bad.easm" "$ROOT/build/address_register_bad/input.easm"
+cp "$ROOT/test/fixtures/easm/memory_and_register_checks/address_index_bad.easm" "$ROOT/build/address_index_bad/input.easm"
+cp "$ROOT/test/fixtures/easm/memory_and_register_checks/direction_fpu_bad.easm" "$ROOT/build/direction_fpu_bad/input.easm"
 bad=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/direction_bad" --driver "$ROOT/build/easm_project_driver" --mode report)
 good=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/direction_good" --driver "$ROOT/build/easm_project_driver" --mode report)
 register_bad=$(python3 "$ROOT/scripts/assembly_verification/easm_project_driver.py" "$ROOT/build/register_rmw_bad" --driver "$ROOT/build/easm_project_driver" --mode report)

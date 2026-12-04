@@ -8,7 +8,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 source "$ROOT/test/parity/resolve_elisac.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-FIXTURE="$ROOT/test/fixtures/diagnostics/ref_global_capability.neg.elisa"
+FIXTURE="$ROOT/test/fixtures/diagnostics/references/reference_capabilities/ref_global_capability.neg.elisa"
 
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 [ -f "$FIXTURE" ] || { echo "global ref initializer smoke: fixture missing" >&2; exit 2; }

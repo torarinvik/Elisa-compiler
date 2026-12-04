@@ -75,7 +75,7 @@ done
 # Verify actual native emission for block tails, including the original controls.
 stage1="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
 for variant in pos neg; do
-  fixture="$REPO_ROOT/test/fixtures/diagnostics/container_literal_block_tail.$variant.elisa"
+  fixture="$REPO_ROOT/test/fixtures/diagnostics/regions/region_blocks_and_qualifiers/container_literal_block_tail.$variant.elisa"
   "$ELISACORE_BIN" -emit obj -o "$work/block-s0.o" "$fixture" || fail "stage0 could not lower block tails ($variant)"
   "$stage1" -emit obj -o "$work/block-s1.o" "$fixture" || fail "stage1 could not lower block tails ($variant)"
 done
