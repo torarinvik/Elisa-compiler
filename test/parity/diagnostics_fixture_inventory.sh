@@ -265,6 +265,7 @@ NAMES=(
     module_alias_type_outside_its_module
     qualified_type_names_nothing
     linear_value_block_leak
+    affine_loop_nested_declaration
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -529,5 +530,6 @@ EXPECTS=(
     'unknown type "Nested::Count"'
     'unknown type "Missing::Count"'
     'linear value "g" must be consumed before scope exit'
+    'declared outside the loop is consumed on every iteration'
 )
 
