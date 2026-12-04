@@ -16,4 +16,12 @@ grep -Fq 'legacy fallible return syntax `T | ErrorSet` is no longer supported' <
 valid=$(printf 'def bits(x: int, y: int) -> int:\n    return x | y\n' | "$RPT")
 grep -q '^D 0$' <<< "$valid"
 
+# A `when` arm's arrow opens no return type, so a `|` in the arm's value is an ordinary or.
+arm=$(printf 'def pick(choice: int, x: int, y: int) -> int:\n    return when choice:\n        0 -> x | y\n        _ -> x\n' | "$RPT")
+grep -q '^D 0$' <<< "$arm"
+
+# A function type's arrow does open one.
+parameter=$(printf 'error IoError:\n    NotFound\ndef run(read: fn(int) -> int | IoError) -> int:\n    return 0\n' | "$RPT")
+grep -Fq 'legacy fallible return syntax `T | ErrorSet` is no longer supported' <<< "$parameter"
+
 echo "legacy error syntax smoke OK" >&2
