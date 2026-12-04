@@ -273,6 +273,7 @@ NAMES=(
     type_argument_count
     generic_argument_count
     bare_print_undefined
+    affine_constant_conditional_move
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -545,5 +546,6 @@ EXPECTS=(
     'expects 1 type arguments, got 2'
     'expects 0 generic arguments, got 1'
     'undefined identifier "print"'
+    'linear value "first" must be consumed before scope exit'
 )
 
