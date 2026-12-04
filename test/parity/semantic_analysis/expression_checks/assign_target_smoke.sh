@@ -57,16 +57,27 @@ grep -q "mutable iteration requires a writable view" <<< "$out" || fail "readonl
 # per-file scanning reports an "undefined assignment target" for every such write even though
 # the unit resolves. Per-directory is both closer to what the compiler actually sees and still
 # catches the thing this guards: a `<-` to a name nothing in the unit declares.
+# Each area of the compiler is read as one program, its subfolders included: a global one
+# file of src/driver declares may be written in another folder of src/driver. The files
+# directly inside src/ and the standard library are read as programs of their own.
+area_sources() {
+  if [[ "$1" == "$REPO_ROOT/src" ]]; then
+    find "$1" -maxdepth 1 -name '*.elisa' | sort
+  else
+    find "$1" -name '*.elisa' | sort
+  fi
+}
 t=0
 while IFS= read -r d; do
-  sources=("$d"/*.elisa)
-  [[ -f "${sources[0]}" ]] || continue
+  sources=()
+  while IFS= read -r source; do sources+=("$source"); done < <(area_sources "$d")
+  [[ ${#sources[@]} -gt 0 ]] || continue
   if ! report=$(set -o pipefail; cat "${sources[@]}" | "$RPT"); then
     fail "reporter failed while scanning $d"
   fi
   c=$(grep -cE "undefined assignment target|invalid assignment target" <<< "$report" || true)
   t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -type d | sort)
+done < <({ echo "$REPO_ROOT/src"; echo "$REPO_ROOT/elisacore_std"; find "$REPO_ROOT/src" -mindepth 1 -maxdepth 1 -type d; } | sort)
 [ "$t" -eq 0 ] || fail "$t assignment-target findings across frontend+stdlib"
 
 echo "assign-target smoke OK: flags undeclared <-/compound, call-target, const write; silent on declared-mutable + global mutable; 0 across frontend+stdlib"

@@ -82,7 +82,8 @@ done
 # operations must become atomic instructions, not calls to their plain bodies.
 mkdir -p "$WORK/elsewhere/elisacore_std" "$WORK/elsewhere/program"
 cp "$ROOT"/elisacore_std/*.elisa "$WORK/elsewhere/elisacore_std/"
-sed 's#"../../elisacore_std/#"../elisacore_std/#' "$SOURCE" > "$WORK/elsewhere/program/atomic_runtime_operations.elisa"
+# The copied program sits one folder below the copied runtime, however deep the original sits.
+sed 's#"\(\.\./\)*elisacore_std/#"../elisacore_std/#' "$SOURCE" > "$WORK/elsewhere/program/atomic_runtime_operations.elisa"
 copy_ir="$WORK/copy.ll"
 if ! "$STAGE1" -emit llvm -O0 -o "$copy_ir" "$WORK/elsewhere/program/atomic_runtime_operations.elisa" >"$WORK/copy.log" 2>&1; then
     fail "stage1 rejected atomics from a runtime copy: $(tail -n 12 "$WORK/copy.log")"
