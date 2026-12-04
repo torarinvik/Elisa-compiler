@@ -70,7 +70,7 @@ names by its earlier place directly in `test/parity/`.
 
 | Folder | What its checks cover |
 | --- | --- |
-| [`shared/`](../../test/parity/shared/) | Shell and Python helpers that many checks source or import: finding the compilers, building the `parse_report` and `emit_native` helpers, time limits, job counts, and the compiler rebuild time guard. |
+| [`shared/`](../../test/parity/shared/) | Shell and Python helpers that many checks source or import: finding the compilers, building the `parse_report` and `emit_native` helpers, time limits, job counts, the compiler rebuild time guard, and `compiler_freshness_bracket.sh`, which checks both compilers fresh once before and once after a check's many compiles instead of once per compile. |
 | [`shared/gate_runner/`](../../test/parity/shared/gate_runner/) | The parts of `run_all.sh` that dispatch checks, reuse results through tree and compiler hashes, and record each check's measured time (`gate_timings.tsv`), with their own checks. |
 | [`lexer_and_parser/lexer/`](../../test/parity/lexer_and_parser/lexer/) | The self-hosted lexer: token parity with Stage0 (`run_parity.sh`, which CI runs), line maps, numeric suffixes and the lexer benchmark. |
 | [`lexer_and_parser/parser_ast_tests/`](../../test/parity/lexer_and_parser/parser_ast_tests/) | Elisa unit tests of the syntax trees the parser builds, run by `parser_ast_smoke.sh`. |

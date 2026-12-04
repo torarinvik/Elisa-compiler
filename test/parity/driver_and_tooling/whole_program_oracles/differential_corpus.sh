@@ -26,17 +26,26 @@
 #
 # PARALLEL (Phase T, 2026-09-06): every program is independent, so the per-program work
 # runs under `xargs -P` (ELISA_CORPUS_JOBS, default = core count). The script re-enters
-# itself as `--batch <work> <src>...` for small batches. Each worker verifies compiler
-# provenance once, then writes one result file per program under $WORK/res.
+# itself as `--batch <work> <src>...` for small batches. The parent verifies compiler
+# provenance before and after the run; each worker writes one result file per program
+# under $WORK/res.
 # Nothing is shared between workers but the read-only compilers. Measured: 49 min serial
 # on a 32-core host -> minutes.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISACORE_BIN="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
-bash "$ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
+# Both compilers are checked fresh once before the first compile and once after the last
+# (test/parity/shared/compiler_freshness_bracket.sh), and the workers and every wrapper
+# compile inside skip their own check. A worker started by hand still checks for itself.
+if [[ "${1:-}" == "--batch" || "${1:-}" == "--one" ]]; then
+    bash "$ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN" || exit $?
+    bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
+else
+    source "$ROOT/test/parity/shared/compiler_freshness_bracket.sh"
+    compiler_freshness_bracket_open "$STAGE1" "$ELISACORE_BIN" || exit $?
+fi
 RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 BASELINE="$ROOT/test/fixtures/differential_corpus.baseline"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
@@ -371,6 +380,8 @@ tr '\n' '\0' < "$WORK/programs.txt" \
       bash "$0" --batch "$WORK"
 
 dispatch_status=$?
+freshness_status=0
+compiler_freshness_bracket_close || freshness_status=$?
 
 # Reduce: one line per program, deterministic order.
 cat "$WORK/res"/r.* 2>/dev/null | sort > "$WORK/results.txt"
@@ -429,6 +440,10 @@ rc=0
 expected="$(wc -l < "$WORK/programs.txt")"
 if [[ "$dispatch_status" -ne 0 || "$total" -ne "$expected" || "$expected" -eq 0 ]]; then
     echo "differential corpus INCONCLUSIVE: recorded $total of $((expected)) verdicts (dispatch exit $dispatch_status)" >&2
+    rc=1
+fi
+if [ "$freshness_status" -ne 0 ]; then
+    echo "differential corpus INCONCLUSIVE: a compiler was stale or replaced by the end of the run" >&2
     rc=1
 fi
 if [ "$timed_out" -gt 0 ]; then
