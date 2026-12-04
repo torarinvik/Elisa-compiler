@@ -276,6 +276,7 @@ NAMES=(
     affine_constant_conditional_move
     fixed_array_field
     zero_filled_array
+    match_arm_move_tail
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -551,5 +552,6 @@ EXPECTS=(
     'linear value "first" must be consumed before scope exit'
     'field access requires struct type, got u32[3]'
     'array literal expects 4 elements, got 1'
+    'a bare `move` statement discards the moved value'
 )
 
