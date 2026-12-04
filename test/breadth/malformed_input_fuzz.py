@@ -72,6 +72,10 @@ REGRESSIONS = [
     # `recover(count: mutable&)`. Stage0 rejects the missing pointee type; stage1 must
     # reject the same cast-marker placeholder before backend type lowering can trap.
     ("malformed_mutable_ref_annotation", open(os.path.join(ROOT, "test/repro/error_handling/try_expressions/try_void_recovery_paths.elisa")).read().replace("def recover(count: mutable i64&)", "def recover(count: mutable&)")),
+    # A host object of a program that calls an NVIDIA GPU's intrinsic: LLVM's code generator
+    # aborted the compiler on `llvm.nvvm.read.ptx.sreg.ntid.x` ("Cannot select"), found by the
+    # random sweep as ptx_kernel.elisa#3. The driver now refuses intrinsics of another target.
+    ("gpu_intrinsic_in_host_object", "@intrinsic(\"llvm.nvvm.read.ptx.sreg.ntid.x\")\nextern threads_per_block() -> i32\n\ndef main() -> i64:\n    return threads_per_block().i64()\n"),
     # A malformed extern return marker (`-> &?`) used to survive the Stage1 parser as a
     # void-looking extern.  A later call then asked LLVM for the ABI alignment of an invalid
     # return type and trapped in DataLayout::getABITypeAlign.  Stage1 must reject the header

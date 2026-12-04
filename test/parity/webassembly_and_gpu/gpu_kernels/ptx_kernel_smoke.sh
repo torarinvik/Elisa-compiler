@@ -127,4 +127,18 @@ echo "  atomics from a standard library outside the installation stay atomic"
 printf '@callconv(ptx_kernel)\ndef twice(value: i32) -> i32:\n    return value + value\n\nexport fn twice_exported(value: i32) -> i32 = twice\n' >"$WORK/host.elisa"
 "$STAGE1" -emit llvm -o "$WORK/host.ll" "$WORK/host.elisa" >"$WORK/host.log" 2>&1 || { cat "$WORK/host.log" >&2; fail "host build rejected the marker"; }
 ! grep -q 'ptx_kernel' "$WORK/host.ll" || fail "host build applied the kernel convention"
+
+# A host object of a kernel that calls NVIDIA GPU intrinsics is refused with an error that names
+# them, where LLVM's code generator used to abort the compiler ("Cannot select"); its LLVM text
+# still holds the calls as written.
+if "$STAGE1" -o "$WORK/kernel_on_host.o" "$SOURCE" >"$WORK/kernel_on_host.log" 2>&1; then
+    fail "a host object of a kernel calling GPU intrinsics was accepted"
+else
+    status=$?
+fi
+[[ "$status" == 1 ]] || { cat "$WORK/kernel_on_host.log" >&2; fail "a host object of a GPU kernel exited $status, not 1"; }
+grep -q '^  llvm\.nvvm\.read\.ptx\.sreg\.ntid\.x$' "$WORK/kernel_on_host.log" || fail "the refusal did not name the GPU intrinsic"
+"$STAGE1" -emit llvm -o "$WORK/kernel_on_host.ll" "$SOURCE" >"$WORK/kernel_on_host_text.log" 2>&1 || fail "the LLVM text of a GPU kernel was refused on the host"
+grep -q 'llvm\.nvvm\.read\.ptx\.sreg\.ntid\.x' "$WORK/kernel_on_host.ll" || fail "the LLVM text lost the GPU intrinsic"
+echo "  GPU intrinsics refused in a host object"
 echo "ptx kernel smoke OK"

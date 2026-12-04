@@ -115,6 +115,11 @@ extern thread_row_in_block() -> i32
 block size, the block's index in the grid and the grid size, each with `.x`,
 `.y` and `.z` forms.
 
+Such an intrinsic exists only on the GPU. A build of the same source for any
+other target, such as a host object, stops with an error that names each
+`llvm.nvvm.` intrinsic it calls; `-emit llvm` still writes the calls as they
+are.
+
 ## Memory shared by a block
 
 A `global mutable` of type `BlockShared[T]` lives in block-shared memory:
