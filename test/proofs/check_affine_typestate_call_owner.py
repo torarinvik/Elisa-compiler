@@ -264,7 +264,7 @@ if "argument_names[argument_index] != \"\"" not in argument_map or \
         "local_types.truncate(outer_count)" not in loop_walk or \
         "local_type_ids.truncate(outer_count)" not in loop_walk or \
         "flags.truncate(outer_count)" not in loop_walk or \
-        "collect_linear_locals(body, linear_names, table, loop_local_names, loop_local_lines)" not in loop_walk or \
+        "collect_linear_locals(body, current_module, linear_types, table, loop_local_names, loop_local_lines)" not in loop_walk or \
         "affine_call_loop_variable_type_ids(loop_iterable, current_module, function_line, file.enum_annotations, loop_variables.count, names, local_type_ids, table)" not in loop_walk or \
         "local_types.push(loop_types[loop_variable_index])" not in loop_walk or \
         "local_type_ids.push(loop_type_ids[loop_variable_index])" not in loop_walk or \
