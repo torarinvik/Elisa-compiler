@@ -23,8 +23,10 @@ def visit_all(count: usize) -> void:
 The includes bring in the concurrency runtime that every block on this page
 needs; the later examples leave them out. Include it through `std:`: a copy of
 the standard library at another path is not trusted to join the block's tasks,
-and the block is declined. Inside the block the pool is named
-`workers`, so give no local that the body reads the same name.
+and the block is declined. `workers` in `nursery workers(4):` is part of the
+syntax, not a name: the nursery's pool has no name a program can spell, so the
+body may read a local called `workers`. Any other word after `nursery` does not
+open a nursery.
 
 Start with `nursery:` to use the runtime's default worker count. Use
 `nursery workers(count):` when the workload calls for a fixed worker count. The
@@ -32,7 +34,7 @@ count may be any integer expression, such as `workers(shape.rows / 2)`; it is
 evaluated once, before the workers start. A `submit` inside a nursery returns no
 task handle; its worker is joined before the block exits. Unqualified submissions automatically use the nursery's pool.
 An explicit `submit[pool] work(arg)` remains a separate task handle, even when it names the
-nursery's pool; it is not joined by the nursery. Await that handle or add it to a `TaskGroup`.
+pool of a `nursery on(pool):`; it is not joined by the nursery. Await that handle or add it to a `TaskGroup`.
 
 When a computation needs a value back, use a data-parallel helper such as
 `each`, `par_map`, or `reduce`. These helpers partition the input, run a nursery,
