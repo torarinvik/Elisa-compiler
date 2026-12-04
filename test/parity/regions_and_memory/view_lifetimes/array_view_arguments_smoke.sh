@@ -3,11 +3,15 @@
 # Elisa makes a view of an array, fixed-size or dynamic, only by slicing it. Giving the array
 # itself, a reference to it or an array literal where a `view[T]` is expected is refused:
 # as an argument and as the receiver of a method call (test/parity/fixtures/view_arguments/
-# fixed_array_refused.elisa and dynamic_array_refused.elisa), and kept in a typed local, an
-# assignment, a returned value or a struct literal's field (view_destinations_refused.elisa).
-# Both compilers must refuse each one in the same words. Slices of the same arrays are
-# accepted, and the programs built from them run to the same result on both compilers
-# (fixed_array_sliced.elisa, dynamic_array_sliced.elisa and view_destinations_sliced.elisa).
+# fixed_array_refused.elisa and dynamic_array_refused.elisa), kept in a typed local, an
+# assignment, a returned value or a struct literal's field (view_destinations_refused.elisa),
+# and as an argument inside any expression that can hold a call
+# (nested_expression_arrays_refused.elisa). Both compilers must refuse each one in the same
+# words. Slices of the same arrays are accepted, and the programs built from them run to the
+# same result on both compilers (fixed_array_sliced.elisa, dynamic_array_sliced.elisa,
+# view_destinations_sliced.elisa and nested_expression_arrays_sliced.elisa), as do slices in a
+# lambda's body and in set and dict literals, in a program that includes the standard library
+# for its collections (nested_expression_arrays_sliced_with_std.elisa).
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -69,6 +73,34 @@ expect_sliced_run() {
     echo "  both compilers accept $what"
 }
 
+# Both compilers must accept FIXTURE, a program that includes the standard library, and it must
+# return EXPECTED when a runtime object is there to link it with. Stage0's object carries the
+# library's runtime itself, so it links with the profiler hooks' fallbacks only, as the
+# differential suite links it; Stage1's links with the runtime object. WHAT names the slices.
+expect_sliced_run_with_std() {
+    local fixture="$1" expected="$2" what="$3" compiler status
+    for compiler in stage0 stage1; do
+        compile_object "$compiler" "$FIXTURES/$fixture.elisa" "$WORK/$fixture.$compiler.o" "$WORK/$fixture.$compiler.log" || {
+            cat "$WORK/$fixture.$compiler.log" >&2
+            fail "$compiler refused $what"
+        }
+    done
+    if [[ -x "$CLANG" && -f "$RUNTIME" ]]; then
+        bash "$ROOT/scripts/write_profiler_hook_fallbacks.sh" >"$WORK/profiler_hooks.c"
+        "$CLANG" -c -o "$WORK/profiler_hooks.o" "$WORK/profiler_hooks.c" || fail "the profiler hook fallbacks do not build"
+        "$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$fixture.stage0" "$WORK/$fixture.stage0.o" "$WORK/profiler_hooks.o" || fail "stage0: $fixture does not link"
+        "$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$fixture.stage1" "$WORK/$fixture.stage1.o" "$RUNTIME" || fail "stage1: $fixture does not link"
+        for compiler in stage0 stage1; do
+            status=0
+            "$WORK/$fixture.$compiler" || status=$?
+            [[ "$status" == "$expected" ]] || fail "$compiler: $fixture returned $status, not $expected"
+        done
+    else
+        echo "  no runtime object to link: $fixture was not run"
+    fi
+    echo "  both compilers accept $what"
+}
+
 cat >"$WORK/fixed_array_refused.expected" <<'TEXT'
 fixed_array_refused.elisa:20:11-15: argument 1 to "total" expects view[u32], got u32[2]
 fixed_array_refused.elisa:24:11-15: argument 1 to "total" expects view[u32], got array[u32, 2]
@@ -126,10 +158,26 @@ view_destinations_refused.elisa:87:50-56: struct literal field "values" expects 
 view_destinations_refused.elisa:92:33-37: struct literal field "values" expects view[u32], got u32[2]
 TEXT
 
+cat >"$WORK/nested_expression_arrays_refused.expected" <<'TEXT'
+nested_expression_arrays_refused.elisa:23:12-16: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:26:54-58: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:31:19-23: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:39:34-38: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:43:55-59: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:47:34-38: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:50:54-58: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:54:23-27: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:57:12-16: argument 1 to "first" expects view[i64], got darray[i64]
+nested_expression_arrays_refused.elisa:60:15-19: argument 1 to "first" expects view[i64], got darray[i64]
+TEXT
+
 expect_refusals fixed_array_refused "each fixed-size array given for a view"
 expect_sliced_run fixed_array_sliced "slices of a fixed-size array given for a view"
 expect_refusals dynamic_array_refused "each dynamic array given for a view"
 expect_sliced_run dynamic_array_sliced "slices of a dynamic array given for a view"
 expect_refusals view_destinations_refused "each array kept where a view is expected"
 expect_sliced_run view_destinations_sliced "slices kept where a view is expected"
+expect_refusals nested_expression_arrays_refused "each dynamic array given for a view inside an expression"
+expect_sliced_run nested_expression_arrays_sliced "slices given for a view inside an expression"
+expect_sliced_run_with_std nested_expression_arrays_sliced_with_std 6 "slices given for a view in a lambda and a set or dict literal"
 echo "array view arguments smoke OK"

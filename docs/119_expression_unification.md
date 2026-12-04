@@ -26,6 +26,10 @@ Leading statements execute in block scope; the final expression is the block
 value. The tail is evaluated before block-local defers and destructors run.
 Locals declared inside the block do not leak out or replace an outer binding
 with the same name. Missing values are handled by the normal value-form diagnostics.
+A linear value declared inside the block is one of these locals, so it must be used
+up before the block ends, on every path through it: moved out as the block's value,
+or given to a call that consumes it. A block inside a loop body gets a fresh local
+on every iteration, as the loop body does.
 
 The annotation can be omitted when the result can be inferred. `<-` evaluates
 the whole block before updating an existing mutable binding:

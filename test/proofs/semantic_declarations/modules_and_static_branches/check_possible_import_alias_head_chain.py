@@ -8,7 +8,7 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 IMPORTS = (ROOT / "src/semantic/resolution/modules_and_visibility/semantic_import_visibility.elisa").read_text() + (ROOT / "src/semantic/resolution/modules_and_visibility/semantic_import_candidate_visibility.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/zeroed_initialization/nested_module_aliases/zeroed_possible_alias_head_chain.elisa").read_text()
-SMOKE = (ROOT / "test/parity/ownership_and_borrowing/references_and_nullability/zeroed_reference_safety_smoke.sh").read_text()
+SMOKE = (ROOT / "test/parity/ownership_and_borrowing/references_and_nullability/zeroed_module_alias_scope_smoke.sh").read_text()
 
 
 def compact(source: str) -> str:

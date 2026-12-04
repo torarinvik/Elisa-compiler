@@ -1,0 +1,117 @@
+# Stage1 semantic — how many generic arguments a struct is given in a type.
+#
+# A struct takes one argument for each parameter in its header: each type, region and
+# value parameter of `struct Box[T]` or `struct Holder[@r, T]`, or one state for a struct
+# with named states (`struct Door[state Open | Closed]`). `Box[u32, u32]` gives a
+# one-parameter struct two arguments and `Place[u32]` gives a struct without parameters
+# one; both compilers refuse them and say how many arguments the struct takes, "type
+# arguments" when every parameter is a type parameter and "generic arguments" otherwise.
+#
+# Two bracket forms are not argument lists. A struct without parameters followed by one
+# integer or constant is a fixed-size array of it (`Place[3]`, `Place[COUNT]`), and a struct
+# whose header carries aggregate state markers (`[?, &]`) is counted by the aggregate state
+# check instead. The parser marks each region or value parameter of a struct with a
+# `__struct_value_param` annotation, and a struct with named states with a
+# `__struct_state_param` one, both at the struct's position.
+
+extend Semantic:
+    private:
+        # The parameters a struct's header declares.
+        struct StructParameterShape:
+            parameter_count: usize
+            # Whether every parameter is a type parameter, which names the arguments
+            # "type arguments" in the message rather than "generic arguments".
+            only_type_parameters: bool
+
+
+        # The struct declared in source that `head` names, or SYMBOL_INDEX_ROW_NONE. The
+        # compiler's own carrier structs (`Task`, `Thread`, ...) have no header to count.
+        def argument_count_struct_row(head: Ast::Expr, scope: sview, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                row: u32 = binding_nominal_declaration(head, scope, table)
+                return SYMBOL_INDEX_ROW_NONE if row == SYMBOL_INDEX_ROW_NONE or row.usize() < table.builtin_symbol_count
+                row if table.symbols[row.usize()].kind == SymbolKind.Struct else SYMBOL_INDEX_ROW_NONE
+
+
+        # Whether `argument` can be the length of an array: an integer or a constant.
+        def argument_is_array_length(argument: Ast::Expr, scope: sview, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return match argument:
+                    Expr.IntLit(_, _): true
+                    Expr.Ident(_, _):
+                        row: u32 = binding_nominal_declaration(argument, scope, table, true)
+                        row != SYMBOL_INDEX_ROW_NONE and table.symbols[row.usize()].kind == SymbolKind.Const
+                    _: false
+
+
+        # Whether `argument` is an aggregate state marker, `?`, `&` or `!`.
+        def argument_is_aggregate_state_marker(argument: Ast::Expr) -> bool:
+            can Abort.Panic:
+                return match argument:
+                    Expr.Ident(name, _): name == "?" or name == "&" or name == "!"
+                    _: false
+
+
+        # The parameters of the struct declared at `symbol`: the generic rows the parser
+        # recorded at its position, and its named states.
+        def struct_parameter_shape(symbol: Symbol, file: Ast::File&, table: SymbolTable&) -> StructParameterShape:
+            can Abort.Panic:
+                generic_rows: mutable usize = 0
+                for row in 0..<table.generic_param_lines.count |generic_rows, symbol, table|:
+                    continue if row >= table.generic_param_owner_offsets.count or table.generic_param_lines[row] >= 2147483648
+                    generic_rows <- generic_rows + 1 if table.generic_param_lines[row] == symbol.line and table.generic_param_owner_offsets[row] == symbol.offset
+                value_parameters: usize = count marker in file.enum_annotations where marker.name == "__struct_value_param" and marker.line == symbol.line and marker.offset == symbol.offset
+                states: usize = count marker in file.enum_annotations where marker.name == "__struct_state_param" and marker.line == symbol.line and marker.offset == symbol.offset
+                parameter_count: usize = generic_rows + states
+                StructParameterShape{parameter_count: parameter_count, only_type_parameters: parameter_count > 0 and value_parameters == 0 and states == 0}
+
+
+        # The struct's name as the type spells it: `Box`, or a path such as `Shapes::Box`.
+        def argument_count_head_text(head: Ast::Expr, table: lmut SymbolTable) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                names: mutable darray[sview] = []
+                dotted: mutable darray[bool] = []
+                return ident_name_of(head) if not type_path_collect(head, names, dotted)
+                rebind written: sview @source, table = type_path_text(names, 0, names.count, dotted, names.count, table)
+                written
+
+
+        # Refuses `head[arguments]` when `head` names a struct that takes another number of
+        # arguments.
+        def check_struct_argument_count(head: Ast::Expr, arguments: darray[Ast::Expr]&, scope: sview, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if any argument in arguments where argument_is_aggregate_state_marker(argument)
+                row: u32 = argument_count_struct_row(head, scope, table)
+                return if row == SYMBOL_INDEX_ROW_NONE
+                symbol: Symbol = table.symbols[row.usize()]
+                return if any marker in file.enum_annotations where marker.owner == symbol.name and marker.name == "__aggregate_state"
+                shape: StructParameterShape = struct_parameter_shape(symbol, file, table)
+                return if:
+                    shape.parameter_count == arguments.count
+                    shape.parameter_count == 0 and arguments.count == 1 and argument_is_array_length(arguments[0], scope, table)
+                rebind written: sview @source, table = argument_count_head_text(head, table)
+                line: u32 = expr_line(head)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ArityMismatch, name: written, line: line, pos: ident_extent_or_line(head, line), expected: "type" if shape.only_type_parameters else "generic", actual: "", expected_count: shape.parameter_count.u32(), actual_count: arguments.count.u32()})
+
+    public:
+        # Refuses each struct in `type_expression`, a type written inside `scope`, that is
+        # given another number of generic arguments than its header declares. The
+        # arguments of an application are types too and are checked the same way.
+        def check_type_argument_counts(type_expression: Ast::Expr, scope: sview, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(_, operand, _):
+                        table <- check_type_argument_counts(operand, scope, file, table)
+                    Expr.Index(head, argument, _):
+                        arguments: darray[Ast::Expr] = [argument]
+                        table <- check_struct_argument_count(head, arguments, scope, file, table)
+                        table <- check_type_argument_counts(argument, scope, file, table)
+                    Expr.IndexN(head, arguments, _):
+                        table <- check_struct_argument_count(head, arguments, scope, file, table)
+                        for argument in arguments |table|:
+                            table <- check_type_argument_counts(argument, scope, file, table)
+                    Expr.Tuple(elements, _):
+                        for element in elements |table|:
+                            table <- check_type_argument_counts(element, scope, file, table)
+                    _:
+                        pass

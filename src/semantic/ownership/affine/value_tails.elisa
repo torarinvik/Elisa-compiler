@@ -1,0 +1,126 @@
+"""
+The affine-use walk through the value a statement gives. A block assignment's block runs its
+statements and then its value, which may itself be a block, a conditional or a `match`. A
+conditional or `match` value runs one branch, and that branch's statements run on its path only,
+so each branch is walked as a branch of an `if` statement is: from the state before the
+conditional, with its own locals in scope, and joined with the others afterwards. A value
+written on one line goes to walk_affine_expression. Continues check_affine_use_linear.elisa.
+"""
+extend Semantic:
+    private:
+        # Walks `expression`, a statement's value: the statements of each block it is or ends in,
+        # in that block's scope, then the value they lead to.
+        def walk_affine_value_tail(expression: Ast::Expr, current_module: sview @source, function_line: Ast::Pos, file: Ast::File&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, consumed: mutable darray[sview]&, partial: mutable darray[sview]&, broken: mutable darray[sview]&, continued: mutable darray[sview]&, in_scope: mutable darray[sview]&, leaked: mutable darray[sview]&, linear_types: darray[LinearDeclaration]&, consuming_fns: darray[sview]&, consuming_positions: darray[usize]&, try_lines: darray[u32]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                match expression:
+                    # A block assignment's block, and a loop with a `|...|` header, which parses as
+                    # one. walk_affine_expression reads only a block's value, so without this walk
+                    # every move among the statements escaped tracking.
+                    Expr.Block(block_statements, block_value, _, _):
+                        value_block_mark: usize = in_scope.count
+                        table <- walk_affine_statements(block_statements, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                        table <- walk_affine_value_tail(block_value, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                        in_scope.truncate(value_block_mark)
+                    Expr.If(condition, then_expression, else_expression, _):
+                        table <- walk_affine_expression(condition, names, flags, consumed, partial, table)
+                        outer_count: usize = names.count
+                        then_binders: mutable darray[sview @source] = []
+                        gather_truthy_condition_bindings(condition, table, then_binders)
+                        no_binders: darray[sview @source] = []
+                        branch_merged: mutable darray[sview] = []
+                        branch_merged_counts: mutable darray[usize] = []
+                        then_consumed: mutable darray[sview] = []
+                        then_consumed.extend(consumed)
+                        table <- walk_affine_value_branch(then_expression, then_binders, current_module, function_line, file, names, local_types, local_type_ids, flags, then_consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                        else_consumed: mutable darray[sview] = []
+                        else_consumed.extend(consumed)
+                        table <- walk_affine_value_branch(else_expression, no_binders, current_module, function_line, file, names, local_types, local_type_ids, flags, else_consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                        # A value either branch consumed is gone afterwards; one that only some of
+                        # the branches yielding a value consumed is partially consumed.
+                        then_runs: bool = affine_conditional_branch_runs(condition, 0)
+                        else_runs: bool = affine_conditional_branch_runs(condition, 1)
+                        then_goes_on: bool = then_runs and not affine_value_tail_leaves(then_expression, file, current_module, table)
+                        else_goes_on: bool = else_runs and not affine_value_tail_leaves(else_expression, file, current_module, table)
+                        affine_count_branch_names(then_consumed, consumed, branch_merged, branch_merged_counts) if then_goes_on
+                        affine_count_branch_names(else_consumed, consumed, branch_merged, branch_merged_counts) if else_goes_on
+                        branches_going_on: usize = (1 if then_goes_on else 0) + (1 if else_goes_on else 0)
+                        affine_record_partial_names_in_scope(branch_merged, branch_merged_counts, branches_going_on, consumed, in_scope, partial)
+                        # A branch a literal condition rules out moves nothing from outside it; the
+                        # locals it declares are still its own to use up.
+                        for branch_name in then_consumed |consumed|:
+                            consumed.push(branch_name) if not affine_consumed(consumed, branch_name) and (then_runs or not affine_bound_before(names, outer_count, branch_name))
+                        for branch_name in else_consumed |consumed|:
+                            consumed.push(branch_name) if not affine_consumed(consumed, branch_name) and (else_runs or not affine_bound_before(names, outer_count, branch_name))
+                    # Each arm of a `match` value runs from the state before it, with its pattern's
+                    # names and its own locals in scope; the arms are then joined as a conditional's
+                    # branches are.
+                    Expr.Match(scrutinee, arms, _):
+                        table <- walk_affine_expression(scrutinee, names, flags, consumed, partial, table)
+                        arm_joined: mutable darray[sview] = []
+                        arm_merged: mutable darray[sview] = []
+                        arm_merged_counts: mutable darray[usize] = []
+                        arms_going_on: mutable usize = 0
+                        for arm in arms |table, partial, names, local_types, local_type_ids, flags, broken, continued, in_scope, leaked, arm_joined, arm_merged, arm_merged_counts, arms_going_on| -> table:
+                            arm_consumed: mutable darray[sview] = []
+                            arm_consumed.extend(consumed)
+                            arm_scope_mark: usize = in_scope.count
+                            arm_names_mark: usize = names.count
+                            arm_types_mark: usize = local_types.count
+                            arm_flags_mark: usize = flags.count
+                            affine_call_add_unknown_pattern_binders(arm.pattern, names, local_types, local_type_ids, flags)
+                            table <- walk_affine_expression(arm.guard, names, flags, arm_consumed, partial, table)
+                            table <- walk_affine_statements(arm.body, current_module, function_line, file, names, local_types, local_type_ids, flags, arm_consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                            in_scope.truncate(arm_scope_mark)
+                            names.truncate(arm_names_mark)
+                            local_types.truncate(arm_types_mark)
+                            local_type_ids.truncate(arm_types_mark)
+                            flags.truncate(arm_flags_mark)
+                            for arm_name in arm_consumed |arm_joined|:
+                                arm_joined.push(arm_name) if not affine_consumed(arm_joined, arm_name)
+                            if not affine_value_arm_leaves(arm.body, file, current_module, table):
+                                arms_going_on <- arms_going_on + 1
+                                affine_count_branch_names(arm_consumed, consumed, arm_merged, arm_merged_counts)
+                        affine_record_partial_names_in_scope(arm_merged, arm_merged_counts, arms_going_on, consumed, in_scope, partial)
+                        for arm_joined_name in arm_joined |consumed|:
+                            consumed.push(arm_joined_name) if not affine_consumed(consumed, arm_joined_name)
+                    _:
+                        table <- walk_affine_expression(expression, names, flags, consumed, partial, table)
+
+        # Walks one branch of a conditional value from the state in `branch_consumed`, a copy of
+        # the state before the conditional, which it leaves as the state the branch ends in. The
+        # names `binders` brings into scope, and the branch's own locals, go out of scope after it.
+        def walk_affine_value_branch(branch: Ast::Expr, binders: darray[sview @source]&, current_module: sview @source, function_line: Ast::Pos, file: Ast::File&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, branch_consumed: mutable darray[sview]&, partial: mutable darray[sview]&, broken: mutable darray[sview]&, continued: mutable darray[sview]&, in_scope: mutable darray[sview]&, leaked: mutable darray[sview]&, linear_types: darray[LinearDeclaration]&, consuming_fns: darray[sview]&, consuming_positions: darray[usize]&, try_lines: darray[u32]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                branch_scope_mark: usize = in_scope.count
+                branch_names_mark: usize = names.count
+                branch_types_mark: usize = local_types.count
+                branch_flags_mark: usize = flags.count
+                for binder in binders |names, local_types, local_type_ids, flags|:
+                    names.push(binder)
+                    local_types.push("__firm_scope_binder__")
+                    local_type_ids.push(0)
+                    flags.push(false)
+                table <- walk_affine_value_tail(branch, current_module, function_line, file, names, local_types, local_type_ids, flags, branch_consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                in_scope.truncate(branch_scope_mark)
+                names.truncate(branch_names_mark)
+                local_types.truncate(branch_types_mark)
+                local_type_ids.truncate(branch_types_mark)
+                flags.truncate(branch_flags_mark)
+
+        # Whether a branch of a conditional value never yields one: its block's statements leave,
+        # or what it ends in raises or panics.
+        def affine_value_tail_leaves(expression: Ast::Expr, file: Ast::File&, current_module: sview, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return match expression:
+                    Expr.Block(block_statements, block_value, _, _): affine_body_exits(block_statements, file, current_module, table) or affine_value_tail_leaves(block_value, file, current_module, table)
+                    _: affine_expression_leaves(expression)
+
+        # Whether an arm of a `match` value never yields one: its statements leave, or the value
+        # it ends in never yields one.
+        def affine_value_arm_leaves(body: darray[Ast::Stmt]&, file: Ast::File&, current_module: sview, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if body.count == 0
+                return true if affine_body_exits(body, file, current_module, table)
+                return match body[body.count - 1]:
+                    Stmt.Expr(arm_value, _): affine_value_tail_leaves(arm_value, file, current_module, table)
+                    _: false

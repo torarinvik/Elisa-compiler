@@ -263,6 +263,18 @@ NAMES=(
     ownership/value_threading/lmut_field_bare_call
     storage_dependencies/owned_returns/storage_owned_return_module_scope
     references/reference_authority_and_writes/mutable_ref_return_readonly
+    declarations/unresolved_names/module_alias_type_outside_its_module
+    declarations/unresolved_names/qualified_type_names_nothing
+    ownership/linear_handles/linear_value_block_leak
+    ownership/affine_moves_and_scopes/affine_loop_nested_declaration
+    ownership/linear_handles/linear_match_arm_local
+    ownership/linear_handles/linear_value_branch_leak
+    ownership/affine_moves_and_scopes/affine_match_projection
+    declarations/unresolved_names/unknown_type_value_block
+    types/generic_argument_counts/type_argument_count
+    types/generic_argument_counts/generic_argument_count
+    declarations/unresolved_names/bare_print_undefined
+    ownership/affine_moves_and_scopes/affine_constant_conditional_move
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -524,5 +536,17 @@ EXPECTS=(
     'mutation of `lmut` value "report.cache" must be a reassignment'
     'view "source" cannot be used: storage dependency facts were invalidated by darray push of doc'
     "return type expects mutable Node&, got Node&"
+    'unknown type "Nested::Count"'
+    'unknown type "Missing::Count"'
+    'linear value "g" must be consumed before scope exit'
+    'declared outside the loop is consumed on every iteration'
+    'must be consumed before scope exit'
+    'linear value "g" must be consumed before scope exit'
+    'cannot be used after ownership was consumed'
+    'unknown type "Mystery"'
+    'expects 1 type arguments, got 2'
+    'expects 0 generic arguments, got 1'
+    'undefined identifier "print"'
+    'linear value "first" must be consumed before scope exit'
 )
 

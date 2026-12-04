@@ -1,0 +1,122 @@
+# Whether a qualified type such as `Views::Count` names a declared type. Stage0 reads the
+# path written inside a module from inside that module first, then from inside each module
+# around it, then from the top of the file, with a module alias at its head read as the
+# module the alias names. Where none of them declares the last name, the type is refused as
+# `unknown type "Views::Count"`, reported at the head. A module alias declared only in a
+# `static if` branch that is not taken is not declared at all, so a path through it names
+# nothing either.
+#
+# The check refuses only a path it can show names nothing. A path through a module alias is
+# refused when nothing anywhere declares its last name. A path through an import, and one
+# whose last name follows a type (an enum's variant, a protocol's associated type), are left
+# to the checks that read those.
+
+extend Semantic:
+    private:
+        # Whether `owner` is the module `names[0..count)` read from inside `scope`: from
+        # inside `scope`, from inside a module around it, or from the top of the file.
+        def qualified_owner_reachable(owner: sview, names: darray[sview]&, count: usize, scope: sview) -> bool:
+            can Abort.Panic:
+                looking: mutable sview = scope
+                for place in 0..<module_places_to_look(scope) |looking, owner, names, count|:
+                    return true if module_symbol_matches(owner, looking, names, 0, count)
+                    looking <- enclosing_module_of(looking)
+                false
+
+        # Whether `name` can be read as something other than a module: a type, a value, an
+        # import, a generic parameter, a protocol or `Self`.
+        def qualified_segment_is_not_a_module(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return true if:
+                    name == "Self"
+                    interface_is_declared(table.protocol_declarations, name)
+                    any generic in table.generic_param_names where generic == name
+                row: mutable u32 = symbol_chain_head(table, name)
+                while row != SYMBOL_INDEX_ROW_NONE |row, name, table|:
+                    symbol: Symbol& = &table.symbols[row.usize()]
+                    row <- table.symbol_name_next[row.usize()]
+                    return true if symbol.name == name and symbol.kind != SymbolKind.Module
+                false
+
+        # Whether some module declares `name` as a module alias, in a branch that is taken or
+        # may be. An alias in a branch known not to be taken has no row.
+        def qualified_segment_is_alias(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                (any row in table.definite_import_annotations where row.name == "__using_alias" and row.owner == name) or (any row in table.possible_import_annotations where row.name == "__using_alias" and row.owner == name)
+
+        # Whether every name of the qualified type `names` but the last can only be a module
+        # or a module alias.
+        def qualified_path_walks_modules(names: darray[sview]&, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if names.count < 2 or names[0] == "py"
+                for position in 0..<(names.count - 1) |names, table|:
+                    return false if qualified_segment_is_not_a_module(names[position], table)
+                true
+
+        # Whether the qualified type `names`, two or more names joined by `::` and written
+        # inside `scope`, can be shown to name no declared type.
+        def qualified_type_names_nothing(names: darray[sview]&, scope: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if not qualified_path_walks_modules(names, table)
+                member: sview = names[names.count - 1]
+                through_alias: bool = for position in 0..<(names.count - 1) |found: bool = false| -> found:
+                    found <- found or qualified_segment_is_alias(names[position], table)
+                row: mutable u32 = symbol_chain_head(table, member)
+                while row != SYMBOL_INDEX_ROW_NONE |row, member, names, scope, through_alias, table|:
+                    symbol: Symbol& = &table.symbols[row.usize()]
+                    row <- table.symbol_name_next[row.usize()]
+                    return false if symbol.name == member and (through_alias or qualified_owner_reachable(symbol.module_owner, names, names.count - 1, scope))
+                true
+
+        # Whether `annotation` spells `name` as the last name of a qualified type read through
+        # modules and module aliases. check_qualified_type_names reads such a path whole, so
+        # the element walk (check_unknown_type_name.elisa) leaves its last name to it.
+        def annotation_spells_module_qualified(annotation: Ast::Expr, name: sview, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match annotation:
+                    Expr.Scope(_, last, _):
+                        return false if last != name
+                        names: mutable darray[sview] = []
+                        dotted: mutable darray[bool] = []
+                        type_path_collect(annotation, names, dotted) and not (any separator in dotted where separator) and qualified_path_walks_modules(names, table)
+                    Expr.Unary(_, operand, _) | Expr.Paren(operand, _):
+                        annotation_spells_module_qualified(operand, name, table)
+                    Expr.Index(object, argument, _):
+                        annotation_spells_module_qualified(object, name, table) or annotation_spells_module_qualified(argument, name, table)
+                    Expr.IndexN(object, arguments, _):
+                        annotation_spells_module_qualified(object, name, table) or (any argument in arguments where annotation_spells_module_qualified(argument, name, table))
+                    Expr.Tuple(elements, _):
+                        any element in elements where annotation_spells_module_qualified(element, name, table)
+                    _:
+                        false
+
+        # Refuses each qualified type in `type_expression`, an annotation written inside
+        # `scope`, that names nothing there: its head is a module alias only other modules
+        # can see (module_alias_scopes.elisa), or no module it can be read from declares it.
+        def check_qualified_type_names(type_expression: Ast::Expr, scope: sview, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Scope(_, _, _):
+                        names: mutable darray[sview] = []
+                        dotted: mutable darray[bool] = []
+                        return if not type_path_collect(type_expression, names, dotted) or names.count < 2
+                        # A `.` in the path is check_type_path_separator.elisa's to refuse.
+                        scoped_only: bool = not (any separator in dotted where separator)
+                        return if not module_alias_head_out_of_scope(names[0], scope, table) and not (scoped_only and qualified_type_names_nothing(names, scope, table))
+                        rebind written: sview @source, table = type_path_text(names, 0, names.count, dotted, names.count, table)
+                        line: u32 = expr_line(type_expression)
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UnknownTypeName, name: written, pos: ident_extent_or_line(type_expression, line), line: line, expected: "", actual: ""})
+                    Expr.Unary(_, operand, _):
+                        table <- check_qualified_type_names(operand, scope, table)
+                    Expr.Index(object, argument, _):
+                        table <- check_qualified_type_names(object, scope, table)
+                        table <- check_qualified_type_names(argument, scope, table)
+                    Expr.IndexN(object, arguments, _):
+                        table <- check_qualified_type_names(object, scope, table)
+                        for argument in arguments |table|:
+                            table <- check_qualified_type_names(argument, scope, table)
+                    Expr.Tuple(elements, _):
+                        for element in elements |table|:
+                            table <- check_qualified_type_names(element, scope, table)
+                    _:
+                        pass
