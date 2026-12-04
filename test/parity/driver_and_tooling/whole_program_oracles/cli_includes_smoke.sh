@@ -99,7 +99,7 @@ done
 # no pre-flattening. Asserts a non-trivial object rather than just rc=0, because an empty
 # object would also exit 0.
 total=$((total + 1))
-if ( cd "$ROOT" && bash "$ROOT/test/parity/shared/compiler_rebuild_timeout.sh" "$BIN" -o "$WORK/self.o" src/driver/elisac.elisa >"$WORK/self.log" 2>&1 ) \
+if ( cd "$ROOT" && bash "$ROOT/test/parity/shared/compiler_rebuild_timeout.sh" --stage1-cache "$ROOT/build/cache/stage1_incremental/cli_includes_direct" "$BIN" -o "$WORK/self.o" src/driver/elisac.elisa >"$WORK/self.log" 2>&1 ) \
    && [ -s "$WORK/self.o" ] \
    && [ "$(wc -c < "$WORK/self.o")" -gt 1000000 ]; then
     ok
@@ -119,7 +119,7 @@ fi
 total=$((total + 1))
 if [ ! -s "$WORK/self.o" ]; then
     fail "flattening_agrees: direct CLI compile did not produce an object to compare"
-elif ! ( cd "$ROOT" && bash "$ROOT/test/parity/shared/compiler_rebuild_timeout.sh" bash scripts/elisac_stage1.sh -o "$WORK/flat_wrap.o" src/driver/elisac.elisa >"$WORK/flat_wrap.log" 2>&1 ); then
+elif ! ( cd "$ROOT" && bash "$ROOT/test/parity/shared/compiler_rebuild_timeout.sh" --stage1-cache "$ROOT/build/cache/stage1_incremental/cli_includes_wrapper" bash scripts/elisac_stage1.sh -o "$WORK/flat_wrap.o" src/driver/elisac.elisa >"$WORK/flat_wrap.log" 2>&1 ); then
     fail "flattening_agrees: wrapper compile failed"
     cat "$WORK/flat_wrap.log" >&2
 elif cmp -s "$WORK/self.o" "$WORK/flat_wrap.o"; then

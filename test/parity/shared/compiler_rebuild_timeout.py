@@ -4,6 +4,11 @@
 A rebuild after edits gets five seconds. Given `--stage0-root ROOT` before the command, a
 Stage0 build takes the deadline its tree's scripts/rebuild_deadline.py decides instead: five
 seconds after edits, an hour from a cold Go cache.
+
+Given `--stage1-cache DIR` before the command, a Stage1 compile runs with DIR as its
+incremental cache (ELISA_STAGE1_INCREMENTAL_CACHE_DIR) and takes the same warm/cold rule:
+five seconds when an earlier compile by the same Stage1 product succeeded with this cache,
+a 300-second guard against hangs otherwise (stage1_compile_deadline.py).
 """
 import os
 import subprocess
@@ -13,6 +18,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from compiler_rebuild_profile import go_compiler_package
+from stage1_compile_deadline import stage1_deadline, record_warm_cache
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from run_with_timeout import run
@@ -122,6 +128,8 @@ def sample_rebuild(child, profile):
 
 def deadline_and_command(arguments):
     """The deadline of the rebuild, and the rebuild command without the deadline's option."""
+    if arguments[:1] == ["--stage1-cache"]:
+        return stage1_deadline(Path(arguments[1]), arguments[2:]), arguments[2:]
     if arguments[:1] != ["--stage0-root"]:
         return 5, arguments
     probe = Path(arguments[1]) / "scripts" / "rebuild_deadline.py"
@@ -151,6 +159,8 @@ finally:
     if sampler is not None:
         sampler.cancel()
         sampler.join(timeout=4)
+if status == 0 and sys.argv[1:2] == ["--stage1-cache"]:
+    record_warm_cache(Path(sys.argv[2]), command)
 if status == 124 and profile is not None and os.path.isfile(profile):
     print(f"compiler rebuild sample: {profile}", file=sys.stderr)
 raise SystemExit(status)
