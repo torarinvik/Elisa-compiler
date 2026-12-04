@@ -5,7 +5,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[4]
 CHECK = ROOT / "src/semantic/contracts/postconditions/check_ensures_structural.elisa"
-PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_signature.elisa"
+PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_typestate_records.elisa"
 FUNCTION_PARSER = ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa"
 
 

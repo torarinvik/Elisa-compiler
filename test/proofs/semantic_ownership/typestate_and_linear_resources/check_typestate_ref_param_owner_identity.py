@@ -5,7 +5,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[4]
 PARSER_PARAMS = (ROOT / "src/parser/declarations/functions_and_types/parser_func_params.elisa").read_text()
-PARSER_SIGNATURE = (ROOT / "src/parser/declarations/functions_and_types/parser_types_signature.elisa").read_text()
+PARSER_SIGNATURE = (ROOT / "src/parser/declarations/functions_and_types/parser_types_typestate_records.elisa").read_text()
 PARSER_CLAUSES = (ROOT / "src/parser/declarations/functions_and_types/parser_types_signature_clauses.elisa").read_text()
 PARSER_FUNCTION = (ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa").read_text()
 CHECKER = (ROOT / "src/semantic/contracts/postconditions/check_ensures_structural.elisa").read_text()

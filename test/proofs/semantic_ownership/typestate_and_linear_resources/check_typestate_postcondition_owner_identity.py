@@ -5,7 +5,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[4]
 AST_NODES = (ROOT / "src/parser/ast/ast_side_tables.elisa").read_text()
-PARSER_SIGNATURE = (ROOT / "src/parser/declarations/functions_and_types/parser_types_signature.elisa").read_text()
+PARSER_SIGNATURE = (ROOT / "src/parser/declarations/functions_and_types/parser_types_typestate_records.elisa").read_text()
 PARSER_CLAUSES = (ROOT / "src/parser/declarations/functions_and_types/parser_types_signature_clauses.elisa").read_text()
 PARSER_FUNCTION = (ROOT / "src/parser/declarations/functions_and_types/parser_types_function.elisa").read_text()
 PARSER_TYPESTATE = (ROOT / "src/parser/declarations/parser_decl_typestate.elisa").read_text()
