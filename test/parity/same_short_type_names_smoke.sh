@@ -4,9 +4,10 @@
 # tuple (test/differential/cases/same_short_type_names/). Each bare `Inversion` must mean its
 # own module's type whichever module comes first, and every way of compiling the modules
 # must agree. The differential cases run a CPU object of each order on both compilers; this
-# smoke compiles the same modules, in both orders, into an NVIDIA kernel and into a Python
-# module, and runs the Python module where there is a Python to build it for. A field the
-# struct lacks must still be refused, by both compilers in the same words.
+# smoke compiles the same modules, in both orders, into an NVIDIA kernel, a Metal kernel and
+# a Python module, compiles the Metal source on the GPU where there is one, and runs the
+# Python module where there is a Python to build it for. A field the struct lacks must still
+# be refused, by both compilers in the same words.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,6 +23,10 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 fail() { echo "same short type names smoke FAIL: $1" >&2; exit 1; }
 [[ -x "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" ]] || fail "stage1 unavailable"
 
+device_check=""
+if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT/test/parity/msl_device_check.swift" >"$WORK/swift.log" 2>&1; then
+    device_check="$WORK/device_check"
+fi
 python_module=no
 if [[ -x "$PYTHON_BIN" && -x "$PYTHON_CONFIG" && -x "$CLANG" && -f "$ROOT/build/runtime/elisacore_runtime.o" ]]; then
     python_module=yes
@@ -60,6 +65,34 @@ ELISA
         fail "$order_name: -emit ptx refused the program"
     }
     grep -q '^\.visible \.entry summarize(' "$WORK/$order_name.ptx" || fail "$order_name: the PTX has no kernel entry"
+
+    # -emit msl refuses a named tuple, so the Metal kernel reads the enum and the struct.
+    metal_program="$WORK/$order_name.metal.elisa"
+    {
+        write_includes "$order"
+        cat <<'ELISA'
+include "std:gpu.elisa"
+
+@callconv(gpu_kernel)
+def read_entry(values: mutable i32&, count: u32) -> void:
+    index: u32 = Gpu::thread_in_grid()
+    if index < count:
+        values[index] <- Entry::enum_reading(index % 2 == 0) * 100 + Entry::struct_reading(index)
+
+export fn read(values: mutable i32&, count: u32) -> void = read_entry
+ELISA
+    } >"$metal_program"
+    "$STAGE1" -Wnever-leak=strict -emit msl -o "$WORK/$order_name.metal" "$metal_program" >"$WORK/$order_name.msl.log" 2>&1 || {
+        cat "$WORK/$order_name.msl.log" >&2
+        fail "$order_name: -emit msl refused the program"
+    }
+    grep -q '^struct Settings__Inversion {$' "$WORK/$order_name.metal" || fail "$order_name: the struct is not written under its module's name"
+    grep -q '^constant int Outcomes__Inversion__Inverted = 1;$' "$WORK/$order_name.metal" || fail "$order_name: the const enum is not written under its module's name"
+    if [[ -n "$device_check" ]]; then
+        status=0
+        "$device_check" "$WORK/$order_name.metal" >"$WORK/$order_name.device.log" 2>&1 || status=$?
+        [[ "$status" == 0 || "$status" == 2 ]] || { cat "$WORK/$order_name.device.log" >&2; fail "$order_name: the GPU's compiler refused the Metal source"; }
+    fi
 
     python_program="$WORK/$order_name.python.elisa"
     {
@@ -105,8 +138,9 @@ assert module.summary(True, 4) == 261212, module.summary(True, 4)
 assert module.summary(False, 4) == 101212, module.summary(False, 4)
 PY
     fi
-    echo "  $order_name: the NVIDIA kernel and the Python module accept it"
+    echo "  $order_name: the NVIDIA kernel, the Metal kernel and the Python module accept it"
 done
+[[ -n "$device_check" ]] || echo "  no Swift compiler with Metal: the Metal source was not compiled"
 [[ "$python_module" == yes ]] || echo "  no Python to build for: the Python module was not run"
 
 # A field the struct does not declare is still refused, named by the struct's module path,
