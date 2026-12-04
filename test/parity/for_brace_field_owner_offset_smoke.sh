@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-python3 "$ROOT/test/proofs/check_for_brace_field_owner_offset.py"
+python3 "$ROOT/test/proofs/parser/marker_owner_identity/check_for_brace_field_owner_offset.py"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$ROOT/test/parity/run_timeout.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-for-brace-fields.XXXXXX")"

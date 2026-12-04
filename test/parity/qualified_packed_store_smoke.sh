@@ -18,7 +18,7 @@
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-python3 "$ROOT/test/proofs/check_packed_new_store_owner_identity.py" || exit $?
+python3 "$ROOT/test/proofs/parser/marker_owner_identity/check_packed_new_store_owner_identity.py" || exit $?
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"

@@ -4,7 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-python3 "$ROOT/test/proofs/check_zeroed_generic_owner_identity.py"
+python3 "$ROOT/test/proofs/semantic_declarations/generic_owner_identity/check_zeroed_generic_owner_identity.py"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 STAGE0="${ELISACORE_BIN:-${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}/compiler/bin/elisac}"
 CLANG="${ELISA_CLANG:-clang}"

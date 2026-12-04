@@ -3,7 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-python3 "$ROOT/test/proofs/check_pymodule_target_owner_identity.py"
+python3 "$ROOT/test/proofs/driver/pymodule_enum_visibility/check_pymodule_target_owner_identity.py"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 

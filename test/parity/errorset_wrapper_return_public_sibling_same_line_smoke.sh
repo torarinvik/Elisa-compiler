@@ -5,7 +5,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
-python3 "$REPO_ROOT/test/proofs/check_errorset_wrapper_return_source.py" --source-only
+python3 "$REPO_ROOT/test/proofs/semantic_error_handling/error_sets_and_unions/check_errorset_wrapper_return_source.py" --source-only
 source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
 bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN"

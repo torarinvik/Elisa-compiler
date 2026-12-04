@@ -253,7 +253,7 @@ that matches the advisory metadata form in Elisa source. Files are
 A prior audit incorrectly treated the right-hand names in optional `is` tests in
 `codegen_container_ops.elisa` as undeclared variables. Elisa binds those names
 when the optional has a value; the source-shape checks in
-`test/proofs/check_backend_fast_push_cursor.py` also expect these guarded paths.
+`test/proofs/backend/darray_lowering/check_backend_fast_push_cursor.py` also expect these guarded paths.
 The direct push uses a zero-based range index with `direct_items`, which was
 biased once by the pre-loop count in `codegen_stmt_for_shapes.elisa`. It omits
 per-push count publication by design; after the matched loop shape returns

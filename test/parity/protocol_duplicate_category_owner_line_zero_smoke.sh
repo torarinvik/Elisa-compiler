@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_declaration_is_protocol_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_ownership/protocol_declarations/check_declaration_is_protocol_owner_identity.py"
 
 out="$(cat "$REPO_ROOT/test/repro/protocol_duplicate_category_owner_line_zero.elisa" | "$RPT")"
 count_type="$(grep -Fc 'duplicate type "Shared"' <<< "$out" || true)"

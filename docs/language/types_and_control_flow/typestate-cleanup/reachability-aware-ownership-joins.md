@@ -8,7 +8,7 @@ These helpers are not yet an ownership walker or transition admission.
 
 `test/repro/ownership_reachable_join_probe.elisa` exhaustively checks all sixteen
 Boolean input combinations against a branch-based reference calculation.
-`test/proofs/check_ownership_flow.py` now requires 36/36 independently replayed
+`test/proofs/semantic_ownership/ownership_domain_laws/check_ownership_flow.py` now requires 36/36 independently replayed
 domain obligations and a separate 16/16 reachability report (shared imported
 helper obligations overlap), with the seven existing false claims rejected.
 The earlier 32/32 figures below describe the preceding admission milestone.

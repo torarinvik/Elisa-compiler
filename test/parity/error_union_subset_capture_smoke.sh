@@ -5,7 +5,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$ROOT/test/parity/run_timeout.sh"
-python3 "$ROOT/test/proofs/check_backend_error_union_subset_capture.py"
+python3 "$ROOT/test/proofs/backend/error_union_rows/check_backend_error_union_subset_capture.py"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-error-union-subset.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 FIXTURE="$ROOT/test/fixtures/effects/error_union_subset_capture_cleanup.elisa"

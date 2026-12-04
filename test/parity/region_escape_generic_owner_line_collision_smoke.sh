@@ -6,7 +6,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_region_escape_generic_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_regions/escape_stack_and_identity/check_region_escape_generic_owner_identity.py"
 
 FIXTURE="$REPO_ROOT/test/repro/region_escape_generic_owner_line_collision.elisa"
 fail() { echo "region escape generic owner smoke FAIL: $1" >&2; exit 1; }

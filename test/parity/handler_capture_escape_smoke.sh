@@ -24,7 +24,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIR="$ROOT/test/repro/handler_capture_escape"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 
-python3 "$ROOT/test/proofs/check_handler_capture_escape_owner_identity.py"
+python3 "$ROOT/test/proofs/semantic_regions/escape_stack_and_identity/check_handler_capture_escape_owner_identity.py"
 
 source "$ROOT/test/parity/resolve_elisac.sh"
 stage0="$ELISACORE_BIN"

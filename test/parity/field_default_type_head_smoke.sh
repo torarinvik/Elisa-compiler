@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_field_default_type_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/generic_owner_identity/check_field_default_type_owner_identity.py"
 
 out="$(cat "$REPO_ROOT/test/repro/field_default_type_mutable_parens.elisa" | "$RPT")"
 grep -q '^P 0$' <<< "$out" || {

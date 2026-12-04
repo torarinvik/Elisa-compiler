@@ -7,7 +7,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 SOURCE="$ROOT/test/repro/pymodule_sibling_module_alias_qualifier.elisa"
 
-python3 "$ROOT/test/proofs/check_pymodule_enum_import_precedence.py"
+python3 "$ROOT/test/proofs/driver/pymodule_enum_visibility/check_pymodule_enum_import_precedence.py"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/sibling_module_alias_qualifier.json" "$SOURCE" >/dev/null
 python3 - "$WORK/sibling_module_alias_qualifier.json" <<'PY'

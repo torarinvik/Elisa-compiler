@@ -22,12 +22,12 @@ if [[ ! -x "$STAGE1" ]]; then
     echo "effect_handler_stage1_smoke FAIL: no stage1 seed at $STAGE1" >&2
     exit 1
 fi
-python3 "$ROOT/test/proofs/check_effect_generic_owner_line_zero.py"
-python3 "$ROOT/test/proofs/check_effect_install_owner_identity.py"
-python3 "$ROOT/test/proofs/check_effect_target_identity.py"
-python3 "$ROOT/test/proofs/check_effect_operation_identity.py"
-python3 "$ROOT/test/proofs/check_effect_module_alias_identity.py"
-python3 "$ROOT/test/proofs/check_effect_install_annotation_index.py"
+python3 "$ROOT/test/proofs/semantic_declarations/effects/check_effect_generic_owner_line_zero.py"
+python3 "$ROOT/test/proofs/semantic_declarations/effects/check_effect_install_owner_identity.py"
+python3 "$ROOT/test/proofs/semantic_declarations/effects/check_effect_target_identity.py"
+python3 "$ROOT/test/proofs/semantic_declarations/effects/check_effect_operation_identity.py"
+python3 "$ROOT/test/proofs/semantic_declarations/effects/check_effect_module_alias_identity.py"
+python3 "$ROOT/test/proofs/semantic_declarations/effects/check_effect_install_annotation_index.py"
 
 run_positive() {
     local fixture="$1"

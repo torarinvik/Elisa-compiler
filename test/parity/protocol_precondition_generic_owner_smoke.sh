@@ -4,7 +4,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_protocol_precondition_generic_owner.py"
+python3 "$REPO_ROOT/test/proofs/semantic_ownership/protocol_declarations/check_protocol_precondition_generic_owner.py"
 
 FIXTURE="$REPO_ROOT/test/repro/protocol_precondition_generic_owner.elisa"
 report="$("$RPT" < "$FIXTURE")"

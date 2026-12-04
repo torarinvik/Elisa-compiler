@@ -203,7 +203,7 @@ stage1_ir_case function_segment_marker '@segment_agnostic\ndef helper(value: i64
 stage1_ir_case function_nounwind 'def helper(value: i64) -> i64:\n    return value + 1\n\ndef main() -> i64:\n    return helper(1)\n' 'attributes #[0-9]+ = \{ nounwind'
 stage1_ir_case branch_weights_likely 'def helper(value: bool) -> i64:\n    if likely value:\n        return 1\n    return 0\n\ndef main() -> i64:\n    return helper(true)\n' 'branch_weights.*2000.*1'
 stage1_ir_case branch_weights_unlikely 'def helper(value: bool) -> i64:\n    while unlikely value:\n        return 1\n    return 0\n\ndef main() -> i64:\n    return helper(true)\n' 'branch_weights.*1.*2000'
-python3 "$ROOT/test/proofs/check_branch_hint_owner_identity.py" || exit $?
+python3 "$ROOT/test/proofs/parser/marker_owner_identity/check_branch_hint_owner_identity.py" || exit $?
 branch_hint_same_line_source='def helper(a: bool, b: bool) -> i64:\n#line 0 branch-hint-owner.elisa\n    if likely a:\n        return 1\n#line 0 branch-hint-owner.elisa\n    if unlikely b:\n        return 2\n    return 0\n\ndef main() -> i64:\n    return helper(true, false)\n'
 stage1_ir_case branch_hint_same_line_likely "$branch_hint_same_line_source" 'branch_weights.*2000.*1'
 stage1_ir_case branch_hint_same_line_unlikely "$branch_hint_same_line_source" 'branch_weights.*1.*2000'

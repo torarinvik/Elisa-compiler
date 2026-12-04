@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-python3 "$ROOT/test/proofs/check_region_parameter_owner_offset.py"
+python3 "$ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_region_parameter_owner_offset.py"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$ROOT/test/parity/run_timeout.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-region-owner-offset.XXXXXX")"

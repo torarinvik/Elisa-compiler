@@ -7,7 +7,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 SOURCE="$ROOT/test/repro/pymodule_alias_import_source_spelling.elisa"
 
-python3 "$ROOT/test/proofs/check_pymodule_enum_import_precedence.py"
+python3 "$ROOT/test/proofs/driver/pymodule_enum_visibility/check_pymodule_enum_import_precedence.py"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/alias_import_source_spelling.json" "$SOURCE" >/dev/null
 python3 - "$WORK/alias_import_source_spelling.json" <<'PY'

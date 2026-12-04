@@ -3,7 +3,7 @@
 import json, pathlib, re, subprocess, sys
 reporter = sys.argv[1]
 here = pathlib.Path(__file__).resolve().parent
-proof = here.parent / "proofs" / "check_global_authority_generic_receiver_rank.py"
+proof = pathlib.Path(__file__).resolve().parents[2] / "test/proofs/semantic_declarations/global_authority/check_global_authority_generic_receiver_rank.py"
 subprocess.run([sys.executable, str(proof)], check=True)
 cases = json.loads((here / "global_overload_authority_cases.json").read_text())
 generic_receiver_fixture = pathlib.Path(__file__).resolve().parents[1] / "repro" / "global_authority_generic_receiver_rank_line_zero.elisa"

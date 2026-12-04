@@ -11,7 +11,7 @@ trap 'rc=$?; if [[ "$rc" -eq 0 ]]; then rm -rf "$WORK"; else echo "static-if lex
 fail() { echo "static-if lexical-module smoke FAIL: $*" >&2; exit 1; }
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$S0"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$S1"
-python3 "$ROOT/test/proofs/check_backend_static_if_lexical_module.py"
+python3 "$ROOT/test/proofs/backend/static_if_and_task_groups/check_backend_static_if_lexical_module.py"
 
 FIXTURE="$ROOT/test/repro/static_if_condition_lexical_module.elisa"
 for row in "stage0:$S0" "stage1:$S1"; do

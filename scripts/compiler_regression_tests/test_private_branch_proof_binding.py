@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 CONSUMER = ROOT / 'src/semantic/resolution/modules_and_visibility/check_private_member_access.elisa'
-GATE = ROOT / 'test/proofs/check_private_module_boundary.py'
+GATE = ROOT / 'test/proofs/semantic_declarations/modules_and_static_branches/check_private_module_boundary.py'
 
 
 class PrivateBranchProofBinding(unittest.TestCase):

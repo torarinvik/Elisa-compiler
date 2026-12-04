@@ -115,7 +115,7 @@ run_case lambda_noarg_cap 'def call(f: fn() -> i64) -> i64:\n    return f()\n\nd
 # Arrow lambda bodies use single_statement_body while colon bodies use parse_block. Keep
 # both spellings under plain and fallible contextual function types so their stored body
 # buffers have identical packed-node lifetime and observable behavior.
-python3 "$ROOT/test/proofs/check_lambda_arrow_body_source_region.py"
+python3 "$ROOT/test/proofs/parser/marker_owner_identity/check_lambda_arrow_body_source_region.py"
 run_fixture_case lambda_body_plain_arrow test/fixtures/backend/lambda_body_source/plain_arrow.elisa 17
 run_fixture_case lambda_body_plain_block test/fixtures/backend/lambda_body_source/plain_block.elisa 17
 run_fixture_case lambda_body_fallible_arrow test/fixtures/backend/lambda_body_source/fallible_arrow.elisa 14

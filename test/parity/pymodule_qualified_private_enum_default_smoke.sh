@@ -8,7 +8,7 @@ source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
 SOURCE="$REPO_ROOT/test/repro/pymodule_qualified_private_enum_default.elisa"
-python3 "$REPO_ROOT/test/proofs/check_pymodule_qualified_private_enum.py"
+python3 "$REPO_ROOT/test/proofs/driver/pymodule_enum_visibility/check_pymodule_qualified_private_enum.py"
 stage0="$("$ELISACORE_BIN" -emit semantic "$SOURCE" 2>&1 >/dev/null || true)"
 stage1="$("$RPT" < "$SOURCE")"
 grep -q '^P 0$' <<< "$stage1"

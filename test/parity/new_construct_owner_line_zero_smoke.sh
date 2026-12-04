@@ -7,7 +7,7 @@ export REPO_ROOT
 export ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_new_construct_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/parser/marker_owner_identity/check_new_construct_owner_identity.py"
 
 out="$(cat "$REPO_ROOT/test/repro/new_construct_owner_line_zero.elisa" | "$RPT")"
 grep -q '^P 0$' <<< "$out" || {

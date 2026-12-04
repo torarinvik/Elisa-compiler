@@ -7,12 +7,12 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_region_annotation_generic_owner_identity.py"
-python3 "$REPO_ROOT/test/proofs/check_function_param_region_owner_identity.py"
-python3 "$REPO_ROOT/test/proofs/check_region_binding_owner_identity.py"
-python3 "$REPO_ROOT/test/proofs/check_region_return_owner_offset_identity.py"
-python3 "$REPO_ROOT/test/proofs/check_region_escape_param_owner_identity.py"
-python3 "$REPO_ROOT/test/proofs/check_region_strategy_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_region_annotation_generic_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/parser/marker_owner_identity/check_function_param_region_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_region_binding_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_region_return_owner_offset_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_regions/escape_stack_and_identity/check_region_escape_param_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_region_strategy_owner_identity.py"
 
 fail() { echo "region-scope smoke FAIL: $1" >&2; exit 1; }
 clean() {

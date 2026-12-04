@@ -5,7 +5,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 export REPO_ROOT="$ROOT"
 source "$ROOT/test/parity/build_parse_report.sh"
 
-python3 "$ROOT/test/proofs/check_catch_param_zero_offset_identity.py" --source-only
+python3 "$ROOT/test/proofs/semantic_error_handling/catch_and_raise/check_catch_param_zero_offset_identity.py" --source-only
 report="$("$RPT" < "$ROOT/test/repro/catch_param_zero_offset_identity.elisa")"
 diagnostic_count="$(grep -c 'opaque error-set parameter component' <<< "$report" || true)"
 if [[ "$diagnostic_count" != 1 ]]; then

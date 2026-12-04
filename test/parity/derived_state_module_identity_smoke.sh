@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-python3 "$ROOT/test/proofs/check_backend_derived_state_module_identity.py"
+python3 "$ROOT/test/proofs/backend/annotation_lookup/check_backend_derived_state_module_identity.py"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$ROOT/test/parity/run_timeout.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-derived-state-owner.XXXXXX")"

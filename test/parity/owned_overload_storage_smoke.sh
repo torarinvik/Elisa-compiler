@@ -2,8 +2,8 @@
 # Fresh array overloads may discard argument provenance; borrow-carrying results may not.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-python3 "$ROOT/test/proofs/check_region_storage_generic_owner_identity.py"
-python3 "$ROOT/test/proofs/check_view_return_generic_owner_identity.py"
+python3 "$ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_region_storage_generic_owner_identity.py"
+python3 "$ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_view_return_generic_owner_identity.py"
 STAGE0="${ELISACORE_BIN:?Set ELISACORE_BIN to the fresh Stage0 compiler}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/owned-overload-storage.XXXXXX")"

@@ -8,7 +8,7 @@ source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
 bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN"
 bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
-python3 "$REPO_ROOT/test/proofs/check_errorset_wrapper_return_lexical_module.py"
+python3 "$REPO_ROOT/test/proofs/semantic_error_handling/error_sets_and_unions/check_errorset_wrapper_return_lexical_module.py"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
 fail() {

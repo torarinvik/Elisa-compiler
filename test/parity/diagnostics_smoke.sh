@@ -28,51 +28,51 @@ FIXTURES="$REPO_ROOT/test/fixtures/diagnostics"
 
 source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_signature_contract_owner_identity.py" || {
+python3 "$REPO_ROOT/test/proofs/semantic_type_checks/laws_and_signature_contracts/check_signature_contract_owner_identity.py" || {
     echo "signature contract owner proof failed" >&2
     exit 1
 }
-python3 "$REPO_ROOT/test/proofs/check_extern_signature_contract_owner.py" || {
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/function_annotations_and_externs/check_extern_signature_contract_owner.py" || {
     echo "extern signature contract owner proof failed" >&2
     exit 1
 }
-python3 "$REPO_ROOT/test/proofs/check_extern_return_owner_identity.py" || {
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/function_annotations_and_externs/check_extern_return_owner_identity.py" || {
     echo "extern return owner proof failed" >&2
     exit 1
 }
-python3 "$REPO_ROOT/test/proofs/check_backend_extern_ensure_scoped_selection.py" || {
+python3 "$REPO_ROOT/test/proofs/backend/calls_and_regions/check_backend_extern_ensure_scoped_selection.py" || {
     echo "extern ensure scoped-selection proof failed" >&2
     exit 1
 }
-python3 "$REPO_ROOT/test/proofs/check_extern_effect_owner_identity.py" || {
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/function_annotations_and_externs/check_extern_effect_owner_identity.py" || {
     echo "extern effect owner proof failed" >&2
     exit 1
 }
-python3 "$REPO_ROOT/test/proofs/check_extern_segment_owner_identity.py" || {
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/function_annotations_and_externs/check_extern_segment_owner_identity.py" || {
     echo "extern segment owner proof failed" >&2
     exit 1
 }
-python3 "$REPO_ROOT/test/proofs/check_ensures_return_bool_owner.py" || {
+python3 "$REPO_ROOT/test/proofs/semantic_type_checks/laws_and_signature_contracts/check_ensures_return_bool_owner.py" || {
     echo "ensures return owner proof failed" >&2
     exit 1
 }
-python3 "$REPO_ROOT/test/proofs/check_field_default_type_owner_identity.py" || {
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/generic_owner_identity/check_field_default_type_owner_identity.py" || {
     echo "field default owner proof failed" >&2
     exit 1
 }
-python3 "$REPO_ROOT/test/proofs/check_generic_operator_no_bound_owner_identity.py" || {
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/generic_owner_identity/check_generic_operator_no_bound_owner_identity.py" || {
     echo "generic operator owner proof failed" >&2
     exit 1
 }
-python3 "$REPO_ROOT/test/proofs/check_resolve_generic_scope_owner_identity.py" || {
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/generic_owner_identity/check_resolve_generic_scope_owner_identity.py" || {
     echo "generic function scope owner proof failed" >&2
     exit 1
 }
-python3 "$REPO_ROOT/test/proofs/check_thread_generic_owner_identity.py" || {
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/generic_owner_identity/check_thread_generic_owner_identity.py" || {
     echo "thread generic owner proof failed" >&2
     exit 1
 }
-python3 "$REPO_ROOT/test/proofs/check_region_param_value_arg_owner_identity.py" || {
+python3 "$REPO_ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_region_param_value_arg_owner_identity.py" || {
     echo "region parameter value argument owner proof failed" >&2
     exit 1
 }

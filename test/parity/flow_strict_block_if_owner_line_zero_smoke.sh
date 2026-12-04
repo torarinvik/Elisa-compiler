@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-python3 "$REPO_ROOT/test/proofs/check_flow_strict_block_if_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/parser/marker_owner_identity/check_flow_strict_block_if_owner_identity.py"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 
 report="$("$RPT" < "$REPO_ROOT/test/repro/flow_strict_block_if_owner_line_zero.elisa")"

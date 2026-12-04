@@ -11,7 +11,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 bash "$ROOT/scripts/assert_stage1_fresh.sh"
-python3 "$ROOT/test/proofs/check_export_target_owner_identity.py"
+python3 "$ROOT/test/proofs/driver/c_interface_exports/check_export_target_owner_identity.py"
 
 cat > "$WORK/main.c" <<'EOF'
 #include <stdint.h>

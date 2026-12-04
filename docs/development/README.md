@@ -21,6 +21,8 @@ toolchain used for the hosted lexer and code generation checks.
 Keep formal fixtures under [`test/`](../../test/). Store ad hoc experiments
 and generated reports under `build/`. A pair of tracked TSV baselines
 supports diagnostic comparisons and test scheduling. The standalone [LLVM pass tests](../../test/llvm/) exercise individual backend rewrites.
+The [proof admission checks](../../test/proofs/README.md) bind Elisa proof models to the compiler
+source they describe; their README explains how to run them and how their folders are organized.
 
 ## Runtime synchronization
 

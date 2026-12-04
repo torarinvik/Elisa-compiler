@@ -3,8 +3,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_function_annotation_generic_owner_identity.py"
-python3 "$REPO_ROOT/test/proofs/check_extern_return_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/generic_owner_identity/check_function_annotation_generic_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/function_annotations_and_externs/check_extern_return_owner_identity.py"
 
 check_diagnostic() {
   local source="$1"

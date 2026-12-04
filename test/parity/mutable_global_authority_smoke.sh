@@ -41,7 +41,7 @@ run_case() {
 source "$REPO_ROOT/test/parity/mutable_global_inline_and_field_cases.sh"
 source "$REPO_ROOT/test/parity/mutable_global_reference_and_module_cases.sh"
 source "$REPO_ROOT/test/parity/mutable_global_call_and_effect_cases.sh"
-if ! ELISA_PARSE_REPORT="$RPT" python3 "$REPO_ROOT/test/proofs/check_global_authority_field_chain.py"; then
+if ! ELISA_PARSE_REPORT="$RPT" python3 "$REPO_ROOT/test/proofs/semantic_declarations/global_authority/check_global_authority_field_chain.py"; then
     failed=$((failed+1))
 fi
 cases=$((cases+1))

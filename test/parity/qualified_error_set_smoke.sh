@@ -22,7 +22,7 @@ set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
-python3 "$REPO_ROOT/test/proofs/check_ambiguous_error_variant_offset_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_error_handling/catch_and_raise/check_ambiguous_error_variant_offset_identity.py"
 source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 

@@ -178,7 +178,7 @@ inside the binding regression. Borrow exclusivity, affinity, matching BindingIds
 state legality, and reachability are separate caller obligations; this module is
 not yet integrated into a control-flow ownership checker or transition admission.
 
-`test/proofs/ownership_flow_domain.elisa` imports that exact implementation rather
+`test/proofs/semantic_ownership/ownership_domain_laws/ownership_flow_domain.elisa` imports that exact implementation rather
 than a copied model. The Boolean-domain proof is now **admitted: 32/32 obligations**,
 with 32/32 independently replayed certificates, zero semantic errors, and no trusted
 assumptions. All three implementation bodies and thirteen client laws verify,

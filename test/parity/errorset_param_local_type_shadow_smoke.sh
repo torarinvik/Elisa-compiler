@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_errorset_shadow_candidate_order.py" --source-only
+python3 "$REPO_ROOT/test/proofs/semantic_error_handling/error_sets_and_unions/check_errorset_shadow_candidate_order.py" --source-only
 
 FIXTURE="$REPO_ROOT/test/repro/errorset_param_local_type_shadows_import.elisa"
 report="$("$RPT" < "$FIXTURE")"

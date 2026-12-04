@@ -6,8 +6,8 @@ export REPO_ROOT
 export ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_try_variant_alias_owner_identity.py"
-python3 "$REPO_ROOT/test/proofs/check_codegen_variant_alias_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_error_handling/try_expressions/check_try_variant_alias_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/backend/annotation_lookup/check_codegen_variant_alias_owner_identity.py"
 
 optional=$(printf 'def maybe(flag: bool) -> int?:\n    return 7 if flag else null\ndef bad(flag: bool) -> int:\n    return try maybe(flag)\n' | "$RPT")
 grep -q 'try without else requires an error union' <<< "$optional"

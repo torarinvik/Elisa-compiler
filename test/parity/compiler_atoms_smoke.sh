@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-python3 "$ROOT/test/proofs/check_view_return_generic_owner_identity.py"
+python3 "$ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_view_return_generic_owner_identity.py"
 python3 "$ROOT/test/parity/compiler_atoms_smoke.py" \
   semantic pymodule_struct_typedef try_fallback_source authority_coverage \
   authority_annotation_index iterator_alias_resolution \

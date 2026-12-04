@@ -3,8 +3,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_allocation_region_offset_metadata.py"
-python3 "$REPO_ROOT/test/proofs/check_allocation_region_consumers.py"
+python3 "$REPO_ROOT/test/proofs/parser/marker_owner_identity/check_allocation_region_offset_metadata.py"
+python3 "$REPO_ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_allocation_region_consumers.py"
 
 fail() { echo "allocation-region-offset smoke FAIL: $1" >&2; exit 1; }
 out="$("$RPT" < "$REPO_ROOT/test/repro/allocation_region_offset_line0.elisa")"

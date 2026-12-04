@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_fn_value_extern_module_rows.py"
+python3 "$REPO_ROOT/test/proofs/semantic_declarations/function_annotations_and_externs/check_fn_value_extern_module_rows.py"
 
 FIXTURE="$REPO_ROOT/test/repro/fn_value_extern_rows_module_identity.elisa"
 report="$("$RPT" < "$FIXTURE")"

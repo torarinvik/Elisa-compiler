@@ -7,7 +7,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 SOURCE="$ROOT/test/repro/pymodule_private_function_same_name_public_enum.elisa"
 
-python3 "$ROOT/test/proofs/check_pymodule_private_function_enum_visibility.py"
+python3 "$ROOT/test/proofs/driver/pymodule_enum_visibility/check_pymodule_private_function_enum_visibility.py"
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/private_function_same_name_public_enum.json" "$SOURCE" >/dev/null
 python3 - "$WORK/private_function_same_name_public_enum.json" <<'PY'
 import json

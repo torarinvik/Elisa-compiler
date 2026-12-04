@@ -4,7 +4,7 @@
 # 0 from each, the boundary declarations are byte-identical, and D2/D3 reject identically.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
-python3 "$ROOT/test/proofs/check_extern_resource_owner_identity.py"
+python3 "$ROOT/test/proofs/semantic_declarations/function_annotations_and_externs/check_extern_resource_owner_identity.py"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"

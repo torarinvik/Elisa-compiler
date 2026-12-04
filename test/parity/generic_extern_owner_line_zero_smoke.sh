@@ -8,7 +8,7 @@ FIXTURE="$ROOT/test/repro/generic_extern_owner_line_zero.elisa"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-python3 "$ROOT/test/proofs/check_generic_extern_owner_identity.py"
+python3 "$ROOT/test/proofs/semantic_declarations/generic_owner_identity/check_generic_extern_owner_identity.py"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 "$STAGE1" -emit llvm -o "$WORK/generic_extern_owner.ll" "$FIXTURE" >"$WORK/compiler.log" 2>&1 || {
     cat "$WORK/compiler.log" >&2

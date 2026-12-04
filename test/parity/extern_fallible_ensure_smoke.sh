@@ -8,7 +8,7 @@ CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
 RUNTIME="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 source "$ROOT/test/parity/run_timeout.sh"
-python3 "$ROOT/test/proofs/check_extern_fallible_ensure_success_only.py"
+python3 "$ROOT/test/proofs/semantic_error_handling/error_sets_and_unions/check_extern_fallible_ensure_success_only.py"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-extern-fallible-ensure.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
@@ -22,7 +22,7 @@ elisa_run_timeout 29 "$STAGE1" -emit llvm -O0 -o "$failure_ir" "$failure_source"
     sed -n '1,100p' "$WORK/unwritten_failure-llvm.log" >&2
     exit 1
 }
-python3 "$ROOT/test/proofs/check_extern_fallible_ensure_success_only.py" --ir "$failure_ir"
+python3 "$ROOT/test/proofs/semantic_error_handling/error_sets_and_unions/check_extern_fallible_ensure_success_only.py" --ir "$failure_ir"
 
 for optimization in 0 2; do
     for case_name in good bad unwritten_failure; do

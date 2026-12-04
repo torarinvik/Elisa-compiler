@@ -7,7 +7,7 @@ export REPO_ROOT
 export ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
-python3 "$REPO_ROOT/test/proofs/check_typestate_call_widening_owner_identity.py"
+python3 "$REPO_ROOT/test/proofs/semantic_ownership/typestate_and_linear_resources/check_typestate_call_widening_owner_identity.py"
 
 out="$(cat "$REPO_ROOT/test/repro/typestate_call_widening_owner_line_zero.elisa" | "$RPT")"
 grep -q '^P 0$' <<< "$out" || {
