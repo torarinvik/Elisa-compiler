@@ -7,6 +7,10 @@ cold: the cache is empty, was made by another product, or a seed replaced the co
 compile analyses every function and runs under a 300-second guard against hangs instead.
 
 The record of the last successful compile is the file `warm.stamp` in the cache folder.
+
+A compile that is cold by design, such as a full self-compile measured against clang or a
+build by a freshly built compiler, takes no incremental cache at all and always runs under
+the 300-second guard (stage1_cold_deadline).
 """
 import hashlib
 import os
@@ -40,6 +44,13 @@ def stage1_deadline(cache, command):
         return WARM_SECONDS
     print(f"stage1 compile: cold incremental cache in {cache}: the {COLD_SECONDS}-second guard "
           f"applies instead of the {WARM_SECONDS}-second limit", file=sys.stderr)
+    return COLD_SECONDS
+
+
+def stage1_cold_deadline():
+    """Clear every Stage1 compile cache for the compile and return the cold guard in seconds."""
+    for name in ("ELISA_STAGE1_INCREMENTAL_CACHE_DIR", "ELISA_STAGE1_CACHE"):
+        os.environ.pop(name, None)
     return COLD_SECONDS
 
 

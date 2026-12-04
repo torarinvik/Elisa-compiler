@@ -9,6 +9,10 @@ Given `--stage1-cache DIR` before the command, a Stage1 compile runs with DIR as
 incremental cache (ELISA_STAGE1_INCREMENTAL_CACHE_DIR) and takes the same warm/cold rule:
 five seconds when an earlier compile by the same Stage1 product succeeded with this cache,
 a 300-second guard against hangs otherwise (stage1_compile_deadline.py).
+
+Given `--stage1-cold` before the command, a Stage1 compile that is cold by design runs with
+no compile cache and under the 300-second guard: a full self-compile whose cost is the thing
+measured, or a build by a freshly built compiler.
 """
 import os
 import subprocess
@@ -18,7 +22,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from compiler_rebuild_profile import go_compiler_package
-from stage1_compile_deadline import stage1_deadline, record_warm_cache
+from stage1_compile_deadline import stage1_deadline, stage1_cold_deadline, record_warm_cache
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 from run_with_timeout import run
@@ -130,6 +134,8 @@ def deadline_and_command(arguments):
     """The deadline of the rebuild, and the rebuild command without the deadline's option."""
     if arguments[:1] == ["--stage1-cache"]:
         return stage1_deadline(Path(arguments[1]), arguments[2:]), arguments[2:]
+    if arguments[:1] == ["--stage1-cold"]:
+        return stage1_cold_deadline(), arguments[1:]
     if arguments[:1] != ["--stage0-root"]:
         return 5, arguments
     probe = Path(arguments[1]) / "scripts" / "rebuild_deadline.py"
