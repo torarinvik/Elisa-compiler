@@ -12,7 +12,8 @@
 # `T[N]` is Metal's `array<T, N>`, as a local, a parameter or a result, its
 # length arithmetic on constants is written as the number it folds to, and its
 # literal is a brace initialiser. `zeroed` is `{}` for an array or a struct and
-# `0` for a scalar. Only a short loop with constant bounds whose counter indexes
+# `0` for a scalar, and `[]`, the zero-filled form of a fixed-size array, is `{}`.
+# Only a short loop with constant bounds whose counter indexes
 # an array the thread holds is marked `#pragma unroll`. A generic struct or
 # function is a template, and a call writes the type arguments it names. A named
 # tuple type is a struct of its fields, written once however many places name it,
@@ -129,6 +130,16 @@ grep -q '^half narrow = 0;' "$zeroed" || fail "a zeroed half is not 0"
 grep -q '^spare = {};' "$zeroed" || fail "an array assigned zeroed is not assigned an empty brace initialiser"
 grep -q '^extra = 0;' "$zeroed" || fail "a scalar assigned zeroed is not assigned 0"
 echo "  zeroed values written"
+
+# `[]` for a fixed-size array, as a loop's header accumulator and assigned.
+zero_filled="$WORK/zero_filled_values.metal"
+"$STAGE1" -Wnever-leak=strict -emit msl -o "$zero_filled" "$GPU_FIXTURES/zero_filled_values.elisa" >"$WORK/zero_filled.log" 2>&1 || {
+    cat "$WORK/zero_filled.log" >&2
+    fail "zero-filled arrays could not be written"
+}
+grep -q '^array<float, 8> values = {};' "$zero_filled" || fail "a loop's [] accumulator is not an empty brace initialiser"
+grep -q '^spare = {};' "$zero_filled" || fail "an array assigned [] is not assigned an empty brace initialiser"
+echo "  [] written as a zero-filled array"
 
 # Of the fixture's four loops, only the short one over an array the thread holds is unrolled.
 unrolled="$WORK/unrolled_loops.metal"
@@ -258,12 +269,12 @@ if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT
         grep -qx 'scaled' "$WORK/untyped.device.log" || fail "the GPU's compiler found no kernel named scaled"
         "$WORK/device_check" "$unrolled" >"$WORK/unrolled.device.log" 2>&1 || { cat "$WORK/unrolled.device.log" >&2; fail "the GPU's compiler refused the unrolled loops"; }
         grep -qx 'unrolled_scan' "$WORK/unrolled.device.log" || fail "the GPU's compiler found no kernel named unrolled_scan"
-        for entry in "fixed_array_local:ahead_chunks" "fixed_array_returned:ahead_steps" "zeroed_values:zeroed_scan"; do
+        for entry in "fixed_array_local:ahead_chunks" "fixed_array_returned:ahead_steps" "zeroed_values:zeroed_scan" "zero_filled_values:zeroed_scan"; do
             fixture="${entry%%:*}"
             "$WORK/device_check" "$WORK/$fixture.metal" "${entry#*:}" >"$WORK/$fixture.device.log" 2>&1 || { cat "$WORK/$fixture.device.log" >&2; fail "$fixture did not compile or did not scan its lines on the GPU"; }
             grep -Eqx 'every line was scanned|every zeroed value was zero' "$WORK/$fixture.device.log" || fail "$fixture did not run on the GPU"
         done
-        echo "  the GPU's compiler accepts every source, the threads share the block's memory, the fixed-size arrays scan their lines, and zeroed values are zero"
+        echo "  the GPU's compiler accepts every source, the threads share the block's memory, the fixed-size arrays scan their lines, and zeroed and zero-filled values are zero"
     fi
 else
     echo "  no Swift compiler with Metal: device compile skipped"
