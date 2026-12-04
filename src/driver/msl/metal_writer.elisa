@@ -1,11 +1,45 @@
 """
 The Metal source being written, in the parts it is put together from, and
 the types of the program in Metal's spelling. A reference to a buffer is a
-pointer into device memory; a struct is written the first time a type names
-it, after the structs its own fields name.
+pointer into device memory; a fixed array `T[N]` is Metal's `array<T, N>`,
+whose length N is written as the whole number it folds to; a struct
+is written the first time a type names it, after the structs its own fields
+name; an enum is written as the integer type that backs it, or as its struct
+where a variant carries values. A generic struct `Pair[T]` is a template,
+`template <typename T> struct Pair`, and `Pair[f32]` is `Pair<float>`. A
+type alias is the type it names. A tuple is a struct whose name spells its
+fields' types and labels, so every place that writes the same tuple type
+writes the same struct. The standard library's atomic types are refused:
+their operations would be plain reads and writes that race in Metal source.
 """
 module MetalWriter:
     public:
+        """
+        What the writer needs to type float literals (metal_typing.elisa). A
+        float literal takes the type of the float it meets, so one that
+        becomes an f16 is written as a `half` literal and any other as a
+        `float` one.
+        """
+        struct Typing:
+            # Where in the index the function being written sits, whose declarations type its names, or -1 outside one.
+            function: mutable i64
+            # Rounds a literal that becomes an f16 the way the LLVM targets round it.
+            context: LLVMContextRef
+            # The source line of the first float literal written without a type it meets, or 0.
+            untyped_literal_line: mutable u32
+
+        # The constructs the shading language has no form for: one message a line, and for each the source line it is at, or 0.
+        struct Problems:
+            messages: mutable darray[u8]
+            lines: mutable darray[u32]
+
+        # Where in the program the writer is, which every problem it reports names.
+        struct Place:
+            # The source line of the statement or declaration being written, or 0 before the first.
+            line: mutable u32
+            # Where in the index the struct being written sits, whose type parameters are in scope instead of any function's, or -1 outside one.
+            record: mutable i64
+
         struct Writer:
             index: mutable MetalProgram::Index
             records: mutable darray[u8]
@@ -15,30 +49,38 @@ module MetalWriter:
             kernels: mutable darray[u8]
             # The fields of the struct that holds the memory a block's threads share.
             shared: mutable darray[u8]
-            # One line for each construct the shading language has no form for.
-            problems: mutable darray[u8]
+            problems: mutable Problems
+            typing: mutable Typing
+            place: mutable Place
+            # The names of the tuple structs written so far, each ended by a newline.
+            tuple_names: mutable darray[u8]
 
+        # A problem with the construct being written, at the line being written.
         def problem(writer: mutable Writer&, what: sview, name: sview) -> void can[Abort.Panic, Memory.Allocate]:
-            writer.problems.extend("error: -emit msl cannot express ")
-            writer.problems.extend(what)
+            writer.problems.lines.push(writer.place.line)
+            writer.problems.messages.extend("error: -emit msl cannot express ")
+            writer.problems.messages.extend(what)
             if name.len > 0:
-                writer.problems.extend(" `")
-                writer.problems.extend(name)
-                writer.problems.extend("`")
-            writer.problems.push(10)
+                writer.problems.messages.extend(" `")
+                writer.problems.messages.extend(name)
+                writer.problems.messages.extend("`")
+            writer.problems.messages.push(10)
 
-        # A problem with the construct on source line `line`.
+        # A problem with the construct on source line `line`, or on the line being written where `line` is 0.
         def problem_at(writer: mutable Writer&, what: sview, line: u32) -> void can[Abort.Panic, Memory.Allocate]:
-            digits: mutable darray[u8] = []
-            rest: mutable u32 = line
-            while rest > 0 |rest, digits|:
-                digits.push((48 + rest % 10).u8())
-                rest <- rest / 10
-            writer.problems.extend("line ")
-            for position in 0..<digits.count |writer, digits|:
-                writer.problems.push(digits[digits.count - 1 - position])
-            writer.problems.extend(": ")
+            before: u32 = moved_to(writer, line)
             problem(writer, what, "")
+            writer.place.line <- before
+
+        # Makes `line` the line problems are reported at, where it is known, and returns the line before.
+        def moved_to(writer: mutable Writer&, line: u32) -> u32:
+            before: u32 = writer.place.line
+            writer.place.line <- line if line > 0
+            before
+
+        # Whether the source written so far names the type `half`: as a whole word, since a name of the program that is `half` is written `half_`.
+        def names_half(writer: Writer&) -> bool can[Abort.Panic]:
+            names_word(writer.records, "half") or names_word(writer.constants, "half") or names_word(writer.shared, "half") or names_word(writer.prototypes, "half") or names_word(writer.bodies, "half") or names_word(writer.kernels, "half")
 
         def append(text: mutable darray[u8]&, more: darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
             for position in 0..<more.count |text, more|:
@@ -57,10 +99,7 @@ module MetalWriter:
                 Expr.Ident(type_name, type_pos):
                     named_type(text, writer, module_name, MetalProgram::path_of(type_name))
                 Expr.Scope(scope_base, scope_name, scope_pos):
-                    if scope_base is Expr.Ident(scope_module, scope_module_pos):
-                        named_type(text, writer, module_name, MetalProgram::Path{module_name: scope_module, name: scope_name, qualified: true})
-                    else:
-                        problem(writer, "the type", scope_name)
+                    named_type(text, writer, module_name, MetalProgram::scope_path(writer.index, scope_base, scope_name))
                 Expr.Unary(type_operator, type_operand, unary_pos):
                     if type_operator == Lexer::TokenKind.Ampersand:
                         pointer_type(text, writer, module_name, type_operand, false)
@@ -70,8 +109,15 @@ module MetalWriter:
                         value_type(text, writer, module_name, type_operand)
                     else:
                         problem(writer, "a type built with this operator", "")
+                Expr.Index(element_type, length, sized_pos):
+                    single: darray[Ast::Expr] = [length]
+                    if not generic_instance(text, writer, module_name, element_type, &single):
+                        array_type(text, writer, module_name, element_type, length)
                 Expr.IndexN(generic, arguments, generic_pos):
-                    fixed_array_type(text, writer, module_name, generic, arguments)
+                    if not generic_instance(text, writer, module_name, generic, &arguments):
+                        fixed_array_type(text, writer, module_name, generic, arguments)
+                Expr.Tuple(elements, tuple_pos):
+                    tuple_type(text, writer, module_name, elements, tuple_pos)
                 Expr.Absent:
                     text.extend("auto")
                 _:
@@ -83,6 +129,7 @@ module MetalWriter:
                 entry: MetalProgram::Named = writer.index.constants[position]
                 if entry.declaration is Decl.Const(constant_name, constant_type, constant_value, constant_mutable, constant_pos):
                     if MetalProgram::is_shared(entry.declaration):
+                        _ = moved_to(writer, constant_pos.line)
                         field: mutable darray[u8] = []
                         field.extend("    ")
                         value_type(&field, writer, entry.module_name, MetalProgram::shared_value_type(constant_type))
@@ -105,7 +152,11 @@ module MetalWriter:
             writer.index.records[position].written <- true
             entry: MetalProgram::Named = writer.index.records[position]
             if entry.declaration is Decl.Struct(record_name, record_members, record_affinity, record_states, record_derive, record_invariants, record_pos):
+                before: u32 = moved_to(writer, record_pos.line)
+                enclosing_record: i64 = writer.place.record
+                writer.place.record <- position.i64()
                 definition: mutable darray[u8] = []
+                template_head(&definition, writer, entry.generics, record_name)
                 definition.extend("struct ")
                 MetalNames::declared(&definition, entry.module_name, record_name)
                 definition.extend(" {\n")
@@ -117,20 +168,89 @@ module MetalWriter:
                     definition.extend(";\n")
                 definition.extend("};\n\n")
                 append(writer.records, &definition)
+                writer.place.record <- enclosing_record
+                writer.place.line <- before
+
+        # Writes `template <typename T, ...>` before a generic struct or function `name`, and nothing before any other. A parameter that is a value rather than a type is refused.
+        def template_head(text: mutable darray[u8]&, writer: mutable Writer&, generics: MetalProgram::Generics, name: sview) -> void can[Abort.Panic, Memory.Allocate]:
+            return if generics.count == 0
+            problem(writer, "a generic value parameter of", name) if generics.values > 0
+            text.extend("template <")
+            for number in 0..<generics.count |text, writer, generics|:
+                text.extend(", ") if number > 0
+                text.extend("typename ")
+                MetalNames::local(text, MetalProgram::generic_name(writer.index, generics, number))
+            text.extend(">\n")
+
+        # Whether `type_expression` names `name` anywhere inside it, as `Pair[T]&` names `T`.
+        def type_names(type_expression: Ast::Expr, name: sview) -> bool can[Abort.Panic]:
+            match type_expression:
+                Expr.Ident(type_name, type_pos):
+                    return type_name == name
+                Expr.Unary(type_operator, operand, unary_pos):
+                    return type_names(operand, name)
+                Expr.Paren(inner, inner_pos):
+                    return type_names(inner, name)
+                Expr.Index(head, argument, index_pos):
+                    return type_names(head, name) or type_names(argument, name)
+                Expr.IndexN(head, arguments, index_pos):
+                    return type_names(head, name) or any argument in arguments where type_names(argument, name)
+                Expr.Tuple(elements, tuple_pos):
+                    return any element in elements where type_names(element, name)
+                _:
+                    pass
+            false
+
+        # Writes the name of the field at `position` of a tuple: its label, or `_position` for a field without one.
+        def tuple_field(text: mutable darray[u8]&, label: sview, position: usize) -> void can[Abort.Panic, Memory.Allocate]:
+            if label.len > 0:
+                MetalNames::local(text, label)
+                return
+            text.push(95)
+            integer(text, position.i64())
+
+        # Whether `type_expression` names one of the standard library's atomic types anywhere inside it.
+        def names_atomic(type_expression: Ast::Expr) -> bool can[Abort.Panic]:
+            type_names(type_expression, "AtomicCell") or type_names(type_expression, "AtomicSlot") or type_names(type_expression, "atomic")
 
     private:
+        # Whether `word` stands in `text` with no letter, digit or underscore on either side.
+        def names_word(text: darray[u8]&, word: sview) -> bool can[Abort.Panic]:
+            return false if text.count < word.len
+            for start in 0..<(text.count - word.len + 1):
+                if is_word_at(text, word, start):
+                    return true
+            false
+
+        def is_word_at(text: darray[u8]&, word: sview, start: usize) -> bool can[Abort.Panic]:
+            return false if start > 0 and is_name_byte(text[start - 1])
+            return false if start + word.len < text.count and is_name_byte(text[start + word.len])
+            for position in 0..<word.len:
+                return false if text[start + position] != word[position]
+            true
+
+        def is_name_byte(byte: u8) -> bool:
+            (byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) or byte == 95
+
         # `array[T, N]` is Metal's `array<T, N>`.
         def fixed_array_type(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, generic: Ast::Expr, arguments: darray[Ast::Expr]&) -> void can[Abort.Panic, Memory.Allocate]:
             if generic is Expr.Ident(generic_name, generic_pos):
                 if generic_name == "array" and arguments.count == 2:
-                    if arguments[1] is Expr.IntLit(length, length_pos):
-                        text.extend("array<")
-                        value_type(text, writer, module_name, arguments[0])
-                        text.extend(", ")
-                        integer(text, length)
-                        text.push(62)
-                        return
+                    array_type(text, writer, module_name, arguments[0], arguments[1])
+                    return
             problem(writer, "a type of this shape", "")
+
+        # `T[N]` is Metal's `array<T, N>`, held in the thread's own memory and passed and returned by value. Its length is written as the integer it folds to.
+        def array_type(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, element_type: Ast::Expr, length: Ast::Expr) -> void can[Abort.Panic, Memory.Allocate]:
+            folded: i64 = MetalProgram::fixed_length(writer.index, module_name, length)
+            if folded < 0:
+                problem(writer, "a fixed array whose length is not a constant integer", "")
+                return
+            text.extend("array<")
+            value_type(text, writer, module_name, element_type)
+            text.extend(", ")
+            integer(text, folded)
+            text.push(62)
 
         # `reference` is a reference type written `mutable T&`: a pointer through which the kernel writes.
         def mutable_pointer_type(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, reference: Ast::Expr) -> void can[Abort.Panic, Memory.Allocate]:
@@ -142,9 +262,107 @@ module MetalWriter:
             if scalar.len > 0:
                 text.extend(scalar)
                 return
+            if not path.qualified and is_type_parameter(writer, path.name):
+                MetalNames::local(text, path.name)
+                return
+            return if enumeration_type(text, writer, module_name, path)
             position: i64 = MetalProgram::record_at(writer.index, module_name, path)
             if position < 0:
+                return if aliased_type(text, writer, module_name, path)
                 problem(writer, "the type", path.name)
+                return
+            if writer.index.records[position.usize()].generics.count > 0:
+                problem(writer, "a generic struct named without its type arguments,", path.name)
                 return
             want_record(writer, position.usize())
             MetalNames::declared(text, writer.index.records[position.usize()].module_name, path.name)
+
+        # Writes the type the alias `path` names, where `path` names an alias, seen from module `module_name`. Returns whether it does.
+        def aliased_type(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, path: MetalProgram::Path) -> bool can[Abort.Panic, Memory.Allocate]:
+            alias: i64 = MetalProgram::alias_at(writer.index, module_name, path)
+            return false if alias < 0
+            entry: MetalProgram::Named = writer.index.aliases[alias.usize()]
+            if entry.declaration is Decl.Alias(alias_name, alias_target, alias_pos):
+                value_type(text, writer, entry.module_name, alias_target)
+            true
+
+        # Writes the struct of the tuple type `(elements)`, unless that struct is written already, and then its name.
+        def tuple_type(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, elements: darray[Ast::Expr]&, tuple_pos: Ast::Pos) -> void can[Abort.Panic, Memory.Allocate]:
+            fields: mutable darray[u8] = []
+            previous_end: mutable u32 = tuple_pos.offset
+            for position in 0..<elements.count |fields, writer, previous_end, elements|:
+                element_pos: Ast::Pos = Ast::expr_pos(elements[position])
+                fields.extend("    ")
+                value_type(&fields, writer, module_name, elements[position])
+                fields.push(32)
+                tuple_field(&fields, MetalProgram::tuple_label(writer.index, previous_end, element_pos.offset), position)
+                fields.extend(";\n")
+                previous_end <- element_pos.end_offset
+            name: darray[u8] = tuple_struct_name(&fields)
+            append(text, &name)
+            return if holds_name(&writer.tuple_names, &name)
+            definition: mutable darray[u8] = []
+            definition.extend("struct ")
+            append(&definition, &name)
+            definition.extend(" {\n")
+            append(&definition, &fields)
+            definition.extend("};\n\n")
+            append(writer.records, &definition)
+            append(writer.tuple_names, &name)
+            writer.tuple_names.push(10)
+
+        # `ElisaTuple` followed by the letters and digits of a tuple's `fields`, each run of anything else written as one `_`.
+        def tuple_struct_name(fields: darray[u8]&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            name: mutable darray[u8] = []
+            name.extend("ElisaTuple")
+            separated: mutable bool = true
+            for character in fields |name, separated|:
+                is_letter_or_digit: bool = is_name_byte(character) and character != 95
+                name.push(95) if is_letter_or_digit and separated
+                name.push(character) if is_letter_or_digit
+                separated <- not is_letter_or_digit
+            name
+
+        # Whether `names`, each name ended by a newline, holds `name`.
+        def holds_name(names: darray[u8]&, name: darray[u8]&) -> bool can[Abort.Panic]:
+            start: mutable usize = 0
+            for position in 0..<names.count |start|:
+                if names[position] == 10:
+                    return true if position - start == name.count and same_text_at(names, start, name)
+                    start <- position + 1
+            false
+
+        # Whether `text` holds `name` from `start` on.
+        def same_text_at(text: darray[u8]&, start: usize, name: darray[u8]&) -> bool can[Abort.Panic]:
+            for offset in 0..<name.count:
+                return false if text[start + offset] != name[offset]
+            true
+
+        # Whether `name` is a type parameter of the struct being written, or, outside a struct, of the function being written.
+        def is_type_parameter(writer: Writer&, name: sview) -> bool can[Abort.Panic]:
+            if writer.place.record >= 0:
+                return MetalProgram::is_generic_parameter(writer.index, writer.index.records[writer.place.record.usize()].generics, name)
+            return false if writer.typing.function < 0
+            MetalProgram::is_generic_parameter(writer.index, writer.index.functions[writer.typing.function.usize()].generics, name)
+
+        """
+        Writes `head[arguments]` as Metal's `Head<arguments>` where `head`
+        names a generic struct of the program, and refuses it where `head`
+        names one of the standard library's atomic types. Returns whether
+        `head` names either; any other `head[...]` is a fixed array.
+        """
+        def generic_instance(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, head: Ast::Expr, arguments: darray[Ast::Expr]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            if names_atomic(head):
+                problem(writer, "the atomic type", MetalProgram::type_path(writer.index, head).name)
+                return true
+            path: MetalProgram::Path = MetalProgram::type_path(writer.index, head)
+            position: i64 = MetalProgram::record_at(writer.index, module_name, path)
+            return false if position < 0 or writer.index.records[position.usize()].generics.count == 0
+            want_record(writer, position.usize())
+            MetalNames::declared(text, writer.index.records[position.usize()].module_name, path.name)
+            text.push(60)
+            for argument_position in 0..<arguments.count |text, writer, arguments|:
+                text.extend(", ") if argument_position > 0
+                value_type(text, writer, module_name, arguments[argument_position])
+            text.push(62)
+            true

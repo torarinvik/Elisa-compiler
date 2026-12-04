@@ -8,30 +8,46 @@ parameter number `n` is bound at buffer index `n`: a reference is the
 buffer itself, and a struct or a scalar is read from the buffer's start.
 The threads of a threadgroup are the threads of a block, and the program's
 `BlockShared` globals are the fields of one struct in the threadgroup's
-memory, which every written function takes after the launch.
+memory, which every written function takes after the launch. A generic
+function is a template, whose type arguments a call names or Metal's
+compiler works out from the arguments. An enum whose
+variants carry no values is the integer that backs it, one with a variant
+that carries values is a struct, and a `match` is a chain of comparisons.
 """
 include "./metal_program.elisa"
 include "./metal_names.elisa"
 include "./metal_writer.elisa"
 include "./metal_expressions.elisa"
+include "./metal_enumerations.elisa"
+include "./metal_carried.elisa"
+include "./metal_matches.elisa"
 include "./metal_calls.elisa"
 include "./metal_statements.elisa"
+include "./metal_typing.elisa"
 
 module MetalSource:
     public:
-        # Writes the kernels of `file` as Metal source to the output. Returns the process status.
+        # Writes the kernels of `file` as Metal source to the output, or each construct it cannot express at its file and line. Returns the process status.
         def emit(file: Ast::File&) -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
-            writer: mutable MetalWriter::Writer = MetalWriter::Writer{index: MetalProgram::Index{functions: [], records: [], constants: [], foreigns: [], shares_memory: false}, records: [], constants: [], prototypes: [], bodies: [], kernels: [], shared: [], problems: []}
+            typing: MetalWriter::Typing = MetalWriter::Typing{function: -1, context: LLVMContextCreate(), untyped_literal_line: 0}
+            writer: mutable MetalWriter::Writer = MetalWriter::Writer{index: MetalProgram::Index{functions: [], records: [], enumerations: [], constants: [], aliases: [], foreigns: [], foreign_parameter_types: [], modules: [], generic_names: [], tuple_labels: [], shares_memory: false}, records: [], constants: [], prototypes: [], bodies: [], kernels: [], shared: [], problems: MetalWriter::Problems{messages: [], lines: []}, typing: typing, place: MetalWriter::Place{line: 0, record: -1}, tuple_names: []}
             MetalProgram::collect(writer.index, file, file.top_decls, "")
+            MetalProgram::collect_tuple_labels(writer.index, file)
             MetalWriter::write_shared_fields(&writer)
             kernel_count: usize = for annotation in file.enum_annotations |count: usize = 0, writer| -> count:
                 if annotation.name == "__export_fn":
                     count <- count + kernel(&writer, annotation.owner, export_target(file, annotation))
             if kernel_count == 0:
+                # The whole program is at fault, not the last line written.
+                writer.place.line <- 0
                 MetalWriter::problem(&writer, "a program that exports no function marked @callconv(gpu_kernel)", "")
             write_wanted_functions(&writer)
-            if writer.problems.count > 0:
-                write_stderr(writer.problems)
+            LLVMContextDispose(writer.typing.context)
+            if writer.typing.untyped_literal_line > 0 and MetalWriter::names_half(&writer):
+                MetalWriter::problem_at(&writer, "a float literal whose type it cannot tell in a program with f16 values", writer.typing.untyped_literal_line)
+            if writer.problems.lines.count > 0:
+                reported: darray[u8] = located(&writer.problems) can Global.Read
+                write_stderr(&reported)
                 return 1
             source: darray[u8] = joined(&writer)
             emit_tokens_flush(source)
@@ -43,6 +59,35 @@ module MetalSource:
         const SHARED_DECLARATION: sview = "threadgroup ElisaShared elisa_shared;\n    "
         const SHARED_ARGUMENT: sview = ", elisa_shared"
         const SHARED_PARAMETER: sview = ", threadgroup ElisaShared &elisa_shared"
+
+        # The problems, each after the file and line it is at where the writer knows them, and each once: a type written in both a kernel and the function it enters is reported once.
+        def located(problems: MetalWriter::Problems&) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            text: mutable darray[u8] = []
+            entry: mutable darray[u8] = []
+            message: mutable usize = 0
+            for byte in problems.messages |text, entry, message, problems|:
+                if entry.count == 0 and message < problems.lines.count and problems.lines[message] > 0:
+                    push_diagnostic_location(entry, problems.lines[message]) can Global.Read
+                    entry.extend(": ")
+                entry.push(byte)
+                if byte == 10:
+                    MetalWriter::append(text, &entry) if not has_line(&text, &entry)
+                    entry.clear()
+                    message <- message + 1
+            text
+
+        # Whether `line`, which ends in a newline, is one of the lines of `text` already.
+        def has_line(text: darray[u8]&, line: darray[u8]&) -> bool can[Abort.Panic]:
+            return false if text.count < line.count
+            for start in 0..<(text.count - line.count + 1) |text, line|:
+                if start == 0 or text[start - 1] == 10:
+                    return true if same_at(text, line, start)
+            false
+
+        def same_at(text: darray[u8]&, line: darray[u8]&, start: usize) -> bool can[Abort.Panic]:
+            for position in 0..<line.count |text, line|:
+                return false if text[start + position] != line[position]
+            true
 
         # The function an `export fn` names after its `=`.
         def export_target(file: Ast::File&, exported: Ast::EnumAnnotation) -> sview can[Abort.Panic]:
@@ -67,6 +112,7 @@ module MetalSource:
             entry: MetalProgram::Function = writer.index.functions[position.usize()]
             if entry.declaration is Decl.Func(function_name, parameters, return_type, body, effects, decorators, function_pos):
                 return 0 if not is_kernel(decorators)
+                _ = MetalWriter::moved_to(writer, function_pos.line)
                 writer.index.functions[position.usize()].wanted <- true
                 entered: mutable darray[u8] = []
                 entered.extend("kernel void ")
@@ -121,11 +167,13 @@ module MetalSource:
                 for position in 0..<writer.index.functions.count |pending, writer|:
                     if writer.index.functions[position].wanted and not writer.index.functions[position].written:
                         writer.index.functions[position].written <- true
+                        MetalWriter::enter_function(writer, position)
                         function(writer, writer.index.functions[position])
                         pending <- true
 
         def function(writer: mutable MetalWriter::Writer&, entry: MetalProgram::Function) -> void can[Abort.Panic, Memory.Allocate]:
             if entry.declaration is Decl.Func(function_name, parameters, return_type, body, effects, decorators, function_pos):
+                _ = MetalWriter::moved_to(writer, function_pos.line)
                 head: mutable darray[u8] = []
                 returns_value: bool = signature(&head, writer, entry, parameters, return_type)
                 MetalWriter::append(writer.prototypes, &head)
@@ -135,8 +183,9 @@ module MetalSource:
                 head.extend("}\n\n")
                 MetalWriter::append(writer.bodies, &head)
 
-        # Writes a function's head. Returns whether the function returns a value.
+        # Writes a function's head, after its template's where it is generic. Returns whether the function returns a value.
         def signature(text: mutable darray[u8]&, writer: mutable MetalWriter::Writer&, entry: MetalProgram::Function, parameters: darray[Ast::ParamDecl]&, return_type: Ast::Expr?) -> bool can[Abort.Panic, Memory.Allocate]:
+            MetalWriter::template_head(text, writer, entry.generics, entry.name)
             text.extend("static ")
             returns_value: bool = returned_type(text, writer, entry.module_name, return_type)
             text.push(32)

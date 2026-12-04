@@ -1,7 +1,10 @@
 # Where container literals and comprehensions allocate
 
-A non-empty `darray`, `dict` or `set` literal, and every `[x for x in ...]` comprehension,
-allocates. It takes its region from its **destination**. These positions supply one:
+A non-empty `darray`, `dict` or `set` literal, and a `[x for x in ...]` comprehension that
+builds a `darray`, allocates. It takes its region from its **destination**. (A comprehension
+over a compile-time range that fills a fixed-size array allocates nothing; see
+[filling a fixed-size array with a comprehension](fixed-array-comprehensions.md).) These
+positions supply one:
 
 - a binding, typed or inferred: `xs: darray[i64] = [x for x in 0..<n]`;
 - an assignment: `xs <- [x for x in 0..<n]`;

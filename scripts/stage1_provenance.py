@@ -30,6 +30,8 @@ BUILD_RECIPES = (
     "scripts/stage1_shard_batch.py",
     "scripts/stage1_shard_serialization.py",
     "scripts/elisac_stage1_seed.sh",
+    "scripts/elisac_stage1_seed_link.sh",
+    "scripts/wait_for_files.py",
     "scripts/stage0_provenance.py",
     "scripts/assert_stage0_fresh.sh",
     "scripts/assert_stage1_fresh.sh",

@@ -26,6 +26,10 @@ Leading statements execute in block scope; the final expression is the block
 value. The tail is evaluated before block-local defers and destructors run.
 Locals declared inside the block do not leak out or replace an outer binding
 with the same name. Missing values are handled by the normal value-form diagnostics.
+A linear value declared inside the block is one of these locals, so it must be used
+up before the block ends, on every path through it: moved out as the block's value,
+or given to a call that consumes it. A block inside a loop body gets a fresh local
+on every iteration, as the loop body does.
 
 The annotation can be omitted when the result can be inferred. `<-` evaluates
 the whole block before updating an existing mutable binding:
@@ -221,6 +225,26 @@ ownership is exactly that of the hand-written literal. The base is kept in
 `File.struct_copy_bases` so semantic can check its type
 (`src/semantic/check_struct_copy_base.elisa`). Covered by
 `test/parity/struct_copy_base_smoke.sh`.
+
+## Match arm values
+
+The last expression of an arm of a value-position `match` is the arm's value, as the last
+expression of an `if` branch is. A bare `move token` there moves the token into whatever takes
+the match's value, after the arm's other statements have run:
+
+```elisa
+chosen: Token =
+    match choice:
+        1:
+            raised: Token = bump(move token)
+            move raised
+        _: move token
+```
+
+Each arm moves its value from the state its own statements left: a value one arm used up is
+not owed on that arm's path, and a value only some arms move is still owed on the others'.
+An arm of a `match` statement gives no value, so a bare `move token` ending one would throw the
+token away and is refused.
 
 ## Optional scrutinees in value matches
 

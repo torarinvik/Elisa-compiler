@@ -1,0 +1,81 @@
+# A list comprehension that fills a fixed-size array.
+#
+# Where a fixed-size array `T[N]` is expected, `[value for index in start..<end]` whose bounds
+# are compile-time integers makes the array's N values directly: the array is zeroed in place
+# and a counted loop stores each value, with no region and no darray in between. The checker
+# refused every other comprehension given to a fixed-size array (array_comprehensions/), so
+# a shape this cannot fold, or a length that differs from the array's, declines.
+extend Backend:
+    private:
+        # Whether the range bound EXPRESSION reads a local or parameter. A local hides a
+        # constant of its name, so a bound that reads one is not a compile-time value.
+        def range_bound_reads_local(expression: Expr, local_scope: mutable Scope&) -> bool can[Abort.Panic]:
+            match expression:
+                Expr.Ident(name, _):
+                    return lookup_index(local_scope, name) >= 0
+                Expr.Paren(inner, _) | Expr.Unary(_, inner, _) | Expr.Field(inner, _, _):
+                    return range_bound_reads_local(inner, local_scope)
+                Expr.Binary(left, _, right, _):
+                    return range_bound_reads_local(left, local_scope) or range_bound_reads_local(right, local_scope)
+                Expr.Call(callee, _, _, _):
+                    return range_bound_reads_local(callee, local_scope)
+                _:
+                    return false
+
+        # The number of values the range ITERABLE, `low..<high`, makes and its first value, or
+        # a count of -1 where it is no such range or a bound does not fold.
+        def fixed_array_range_count(iterable: Expr, local_scope: mutable Scope&, structs: mutable StructTable&) -> (count: i64, low: i64) can[Abort.Panic]:
+            if iterable is Expr.Binary(range_low, range_operator, range_high, _):
+                return (-1, 0) if range_operator != TokenKind.RangeLt
+                return (-1, 0) if range_bound_reads_local(range_low, local_scope) or range_bound_reads_local(range_high, local_scope)
+                folded: mutable bool = true
+                low: i64 = fold_const_expr(range_low, structs, folded)
+                high: i64 = fold_const_expr(range_high, structs, folded)
+                return (-1, 0) if not folded
+                return (0, low) if high <= low
+                return (-1, 0) if not BackendConstArithmetic::subtract_is_safe(high, low)
+                return (high - low, low)
+            return (-1, 0)
+
+        # The fixed-size array EXPECTED filled by `[body for comprehension_var in iterable]`, or
+        # null where the comprehension does not fill it exactly.
+        def emit_fixed_array_comprehension(comprehension_var: sview @source, iterable: Expr, condition: Expr, body: Expr, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if condition is not Expr.Absent
+            slot_index: usize = expected.bits.usize()
+            return null if slot_index >= structs.interned_types.array_extents.count
+            range: (count: i64, low: i64) = fixed_array_range_count(iterable, local_scope, structs)
+            return null if range.count < 0 or range.count != structs.interned_types.array_extents[slot_index].i64()
+            element_type: ValueType = structs.interned_types.array_elements[slot_index]
+            array_llvm: LLVMTypeRef = llvm_type_of(expected, structs, ctx)
+            int64_type: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+            index_type: ValueType = ValueType{kind: TypeKind.Signed, bits: 64}
+            result_slot: LLVMValueRef = build_entry_alloca(builder, array_llvm, "array.comp.result")
+            _ = LLVMBuildStore(builder, LLVMConstNull(array_llvm), result_slot)
+            position_slot: LLVMValueRef = build_entry_alloca(builder, int64_type, "array.comp.i")
+            _ = LLVMBuildStore(builder, LLVMConstInt(int64_type, 0, 0), position_slot)
+            binder_slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(index_type, structs, ctx), "array.comp.var")
+            declare_local(local_scope, comprehension_var, binder_slot, index_type)
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            condition_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "array.comp.cond")
+            body_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "array.comp.body")
+            done_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "array.comp.done")
+            _ = LLVMBuildBr(builder, condition_block)
+            LLVMPositionBuilderAtEnd(builder, condition_block)
+            position: LLVMValueRef = LLVMBuildLoad2(builder, int64_type, position_slot, "array.comp.i.cur")
+            # Signed less-than: the position runs from zero up to the array's length.
+            more: LLVMValueRef = LLVMBuildICmp(builder, 40, position, LLVMConstInt(int64_type, range.count.u64(), 0), "array.comp.more")
+            _ = LLVMBuildCondBr(builder, more, body_block, done_block)
+            LLVMPositionBuilderAtEnd(builder, body_block)
+            binder_value: LLVMValueRef = LLVMBuildAdd(builder, LLVMConstInt(int64_type, range.low.u64(), 1), position, "array.comp.var.value")
+            _ = LLVMBuildStore(builder, binder_value, binder_slot)
+            if (emit_expression_coerced(body, element_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is element_value:
+                indices: mutable darray[LLVMValueRef] = [LLVMConstInt(int64_type, 0, 0), position]
+                indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+                element_pointer: LLVMValueRef = LLVMBuildGEP2(builder, array_llvm, result_slot, indices_pointer, 2, "array.comp.slot")
+                _ = LLVMBuildStore(builder, element_value, element_pointer)
+                _ = LLVMBuildStore(builder, LLVMBuildAdd(builder, position, LLVMConstInt(int64_type, 1, 0), "array.comp.i.next"), position_slot)
+                _ = LLVMBuildBr(builder, condition_block)
+                LLVMPositionBuilderAtEnd(builder, done_block)
+                return LLVMBuildLoad2(builder, array_llvm, result_slot, "array.comp.value")
+            LLVMPositionBuilderAtEnd(builder, done_block)
+            return null

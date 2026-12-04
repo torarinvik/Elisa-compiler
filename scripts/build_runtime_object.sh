@@ -117,13 +117,18 @@ RUNTIME_TMP="$OUT.runtime.$$.tmp"
 HOOK_SOURCE="$OUT.hooks.$$.c"
 HOOK_OBJECT="$OUT.hooks.$$.o"
 STAMP_TMP="$STAMP.$$.tmp"
+RECHECK_TMP="$OUT.recheck.$$.tmp"
 HOOK_PID=""
+RECHECK_PID=""
 cleanup_runtime_build() {
-  if [[ -n "$HOOK_PID" ]]; then
-    kill "$HOOK_PID" 2>/dev/null || true
-    wait "$HOOK_PID" 2>/dev/null || true
-  fi
-  rm -f "$TMP" "$RUNTIME_TMP" "$HOOK_SOURCE" "$HOOK_OBJECT" "$STAMP_TMP"
+  local pid
+  for pid in "$HOOK_PID" "$RECHECK_PID"; do
+    if [[ -n "$pid" ]]; then
+      kill "$pid" 2>/dev/null || true
+      wait "$pid" 2>/dev/null || true
+    fi
+  done
+  rm -f "$TMP" "$RUNTIME_TMP" "$HOOK_SOURCE" "$HOOK_OBJECT" "$STAMP_TMP" "$RECHECK_TMP"
 }
 trap cleanup_runtime_build EXIT
 # Prepare the C hook object independently of the Elisa runtime compilation.
@@ -155,13 +160,18 @@ else
 fi
 wait "$HOOK_PID"
 HOOK_PID=""
+# Both compiles have read their inputs; digest those again while the objects merge.
+runtime_input_digest >"$RECHECK_TMP" &
+RECHECK_PID=$!
 LINK_INPUTS=("$RUNTIME_TMP" "$HOOK_OBJECT")
 if [[ "${ELISA_HOST_OS:-}" == Windows ]]; then
   elisa_archive_objects "$TMP" "${LINK_INPUTS[@]}"
 else
   "$ELISA_CLANG_TOOL" -r -o "$TMP" "${LINK_INPUTS[@]}"
 fi
-if [[ "$INPUT_DIGEST" != "$(runtime_input_digest)" ]]; then
+wait "$RECHECK_PID"
+RECHECK_PID=""
+if [[ "$INPUT_DIGEST" != "$(< "$RECHECK_TMP")" ]]; then
   echo "runtime inputs changed during build; keeping the previous runtime object" >&2
   exit 2
 fi

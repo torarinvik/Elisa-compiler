@@ -2,7 +2,9 @@
 
 `machine over` arm bodies may contain nested `if`/`elif`/`else` control flow. A branch
 arrow (`-> State`) ends only the path that reaches it. Statements after a partial branch
-run on the paths that fall through, and a later shared transition ends those paths.
+run on the paths that fall through, and a later shared transition ends those paths. A
+postfix guard such as `position <- position + 2 if position % 2 == 0` is an `if` with no
+`else`, so it is allowed as well.
 
 Every path through the complete arm must end in a transition, `return`, or `break`. A
 statement after an arrow in the same branch is unreachable and rejected. A complete

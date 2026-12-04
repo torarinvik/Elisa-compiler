@@ -2,8 +2,9 @@
 # has no fields. E.g. `x: i64 = 3; y = x.foo` — `x.foo` can never resolve.
 # Strings/structs/enums (Named) have fields/methods and Unknown is bottom, so both
 # are deliberately excluded. Method calls `recv.foo()` parse as
-# `Expr.Call(callee=Expr.Field(recv,"foo"))`; the check only fires on a bare,
-# non-called Field, never on a Field that is the callee of an enclosing Call.
+# `Expr.Call(callee=Expr.Field(recv,"foo"))`; the check fires on a bare,
+# non-called Field, and on a called one only when it converts a scalar to a type
+# that is not in scope (`number.Work()` outside the module declaring `Work`).
 
 extend Semantic:
     private:
@@ -45,6 +46,22 @@ extend Semantic:
                             field_pattern_bindings(sub, var_types, type_names)
                     _:
                         pass
+
+        # The type a declared type names through `mutable`, `&` and the storage qualifiers
+        # alone, "" for any other: `u8` for `mutable u8&`, but "" for `u32[3]`. A fixed-size
+        # array is not its element: its `.count` and `.len` are its length, and Elisa-core
+        # refuses any other field of it as `field access requires struct type, got u32[3]`
+        # (check_fixed_array_field). bare_type_name_through_ref reads through the array.
+        def scalar_referent_type_name(expression: Ast::Expr) -> sview @source:
+            can Abort.Panic:
+                match expression:
+                    Expr.Unary(operator, operand, _):
+                        return scalar_referent_type_name(operand) if operator == TokenKind.Mutable or operator == TokenKind.Ampersand or operator == TokenKind.Lmut or operator == TokenKind.Static or operator == TokenKind.Heap or operator == TokenKind.Stack or operator == TokenKind.Tail
+                    Expr.Ident(name, _):
+                        return name
+                    _:
+                        pass
+                ""
 
         # Whether a written type annotation's HEAD is `view` (`view[u8]`, `mutable view[T]`).
         # `bare_type_name` returns "" for it, because the annotation is an Index rather than a
@@ -138,6 +155,31 @@ extend Semantic:
                         return false
 
 
+        # True when `name` is declared as a struct, enum or alias, but no declaration of it is
+        # in scope in the current module: none at the top level, in this module or one it is
+        # inside, or brought in by `using`.
+        def conversion_type_out_of_scope(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                declared: mutable bool = false
+                row: mutable u32 = symbol_chain_head(table, name)
+                while row != SYMBOL_INDEX_ROW_NONE |row, declared, name, table|:
+                    symbol: Symbol = table.symbols[row.usize()]
+                    if symbol.name == name and (symbol.kind == SymbolKind.Struct or symbol.kind == SymbolKind.Enum or symbol.kind == SymbolKind.Alias):
+                        return false if named_type_owner_is_lexical(symbol.module_owner, table.current_module) or named_type_owner_is_imported(symbol.module_owner, name, table)
+                        declared <- true
+                    row <- table.symbol_name_next[row.usize()]
+                declared and not semantic_possible_import_name_visible(table, name, table.current_module)
+
+        # `number.Work()` converts a scalar to the type `Work` only where that name is in
+        # scope. Anywhere else Elisa-core reads `.Work` as a field of the scalar and refuses
+        # it as `field access requires struct type, got u32`, and so does this check.
+        def report_conversion_out_of_scope(receiver: Ast::Expr, type_name: sview, position: Ast::Pos, table: lmut SymbolTable, var_types: darray[sview]&, type_names: darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                receiver_type: InferType = infer_expression_type(receiver, var_types, type_names, table)
+                scalar: bool = receiver_type.kind == SemTypeKind.Int or receiver_type.kind == SemTypeKind.Float or receiver_type.kind == SemTypeKind.Bool or receiver_type.kind == SemTypeKind.Char
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.FieldAccessOnPrimitive, name: "", pos: position, line: position.line, expected: "", actual: stage0_value_spelling(receiver_type)}) if scalar and conversion_type_out_of_scope(type_name, table)
+
+
         # Walk through expressions, checking for field access on primitives.
         def walk_expression_for_field_access_on_primitive(expression: Ast::Expr, table: lmut SymbolTable, var_types: mutable darray[sview]&, type_names: mutable darray[sview @source]&) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -147,10 +189,12 @@ extend Semantic:
                         table <- walk_expression_for_field_access_on_primitive(right, table, var_types, type_names) can Global{Read,Write} if operator != TokenKind.Is and operator != TokenKind.As
                     Expr.Call(callee, arguments, argument_names, line):
                         # A Field callee is a method call (`recv.foo()`); walk the receiver
-                        # only, not the field-access check itself.
+                        # only, not the field-access check itself. A call that converts a
+                        # scalar to a type out of scope is a field access after all.
                         match callee:
                             Expr.Field(call_object, call_field, call_line):
                                 table <- walk_expression_for_field_access_on_primitive(call_object, table, var_types, type_names) can Global{Read,Write}
+                                table <- report_conversion_out_of_scope(call_object, call_field, call_line, table, var_types, type_names) can Global{Read,Write}
                             _:
                                 table <- walk_expression_for_field_access_on_primitive(callee, table, var_types, type_names) can Global{Read,Write}
                         for argument in arguments |table|:
@@ -281,7 +325,7 @@ extend Semantic:
                             # being a string LITERAL does not make the binding a
                             # compile-time string, only a `const` folds.
                             declared_name: sview = bare_type_name(type_expression)
-                            declared_referent: sview = bare_type_name_through_ref(type_expression)
+                            declared_referent: sview = scalar_referent_type_name(type_expression)
                             declared_scalar: sview = declared_referent if declared_name == "" and scalar_name_is_numeric(declared_referent) else declared_name
                             type_name: sview = "view" if declared_scalar == "" and type_expression_head_is_view(type_expression) else declared_scalar
                             note_local_type(var_types, type_names, name, type_name)
@@ -362,7 +406,7 @@ extend Semantic:
                                 # referent from structural_type_id_of instead rejected 36 programs
                                 # stage0 accepts (driver_acceptance_smoke) -- the structural row
                                 # for a container param does not survive a naive Ref unwrap.
-                                param_referent: sview = bare_type_name_through_ref(param.type_expression)
+                                param_referent: sview = scalar_referent_type_name(param.type_expression)
                                 param_scalar_type: sview = param_referent if bare_param_type == "" and scalar_name_is_numeric(param_referent) else bare_param_type
                                 param_type: sview = "view" if param_scalar_type == "" and type_expression_head_is_view(param.type_expression) else param_scalar_type
                                 note_local_type(var_types, type_names, param.name, param_type)
@@ -386,7 +430,10 @@ extend Semantic:
                                 continue if signature_contract_owner_offset_at(contract_index, contract_lines, contract_kinds, contract_exprs, contract_annotations) != line.offset
                                 table <- walk_expression_for_field_access_on_primitive(contract_exprs[contract_index], table, extern_var_types, extern_type_names) can Global{Read,Write}
                         Decl.Module(module_name, body, line):
+                            enclosing_module: sview = table.current_module
+                            table.current_module <- module_name
                             table <- check_field_access_on_primitive_declarations(body, extern_params, contract_lines, contract_kinds, contract_exprs, contract_annotations, table) can Global{Read,Write}
+                            table.current_module <- enclosing_module
                         Decl.Scoped(body, line):
                             table <- check_field_access_on_primitive_declarations(body, extern_params, contract_lines, contract_kinds, contract_exprs, contract_annotations, table) can Global{Read,Write}
                         _:

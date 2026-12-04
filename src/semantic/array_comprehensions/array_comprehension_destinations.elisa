@@ -1,0 +1,248 @@
+# The fixed-size array, darray, set and dict destinations a value can be given to, and the
+# refusals of what a comprehension or an array literal gives them (array_comprehension_shapes.elisa
+# says what a comprehension gives, array_comprehension_walk.elisa finds the destinations).
+
+extend Semantic:
+    private:
+        # Where a value is given, as a DestinationTypeMismatch refusal names it: a typed
+        # local, a return, an assignment, a struct literal's field or a call's argument. The
+        # ordinal is the refusal's `state_code`.
+        const enum ValueDestination of u8:
+            Variable
+            Return
+            Assignment
+            StructField
+            Argument
+
+        # How a fixed-size array destination refuses a comprehension that builds a container:
+        # the destination's form, the variable, field or function it names, the argument's
+        # number, the position the refusal points at, and whether the comprehension is also
+        # refused for having no region there.
+        struct ComprehensionDestinationReport:
+            form: ValueDestination
+            name: sview @source
+            argument_number: u32
+            pos: Ast::Pos
+            needs_region: bool
+
+        # The declared type of one struct's field, with the module that declares the struct
+        # and how many structs of the struct's name the file declares.
+        struct ComprehensionStructField:
+            count: u32
+            module_name: sview @source
+            type_expression: Ast::Expr
+
+        # Where VALUE, or the comprehension it holds in parentheses, starts.
+        def comprehension_position(value: Ast::Expr) -> Ast::Pos:
+            can Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        return comprehension_position(inner)
+                    _:
+                        return Ast::expr_pos(value)
+
+        # Whether VALUE can hold a comprehension or an array literal that a fixed-size array
+        # destination checks.
+        def may_hold_array_value(value: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match value:
+                    Expr.Comprehension(_, _, _, _, _, _) | Expr.Array(_, _) | Expr.Paren(_, _) | Expr.If(_, _, _, _) | Expr.Block(_, _, _, _):
+                        return true
+                    _:
+                        return false
+
+        # Refuses each comprehension VALUE hands DESTINATION whose range makes another number
+        # of values than the array holds, and each array literal that lists another number,
+        # through parentheses, both branches of a conditional and a value block's last value.
+        # `[]` lists none and fills the array with zeros, as `zeroed` does.
+        def check_array_value_lengths(value: Ast::Expr, destination: FixedArrayDestination&, locals: mutable darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        table <- check_array_value_lengths(inner, destination, locals, place, file, table)
+                    Expr.If(_, then_value, else_value, _):
+                        table <- check_array_value_lengths(then_value, destination, locals, place, file, table)
+                        table <- check_array_value_lengths(else_value, destination, locals, place, file, table)
+                    Expr.Block(statements, block_value, _, _):
+                        mark: usize = locals.count
+                        for statement in statements |locals|:
+                            if statement is Stmt.VarDecl(name, type_expression, _, _):
+                                locals.push(comprehension_local(name, type_expression))
+                        table <- check_array_value_lengths(block_value, destination, locals, place, file, table)
+                        locals.truncate(mark)
+                    Expr.Comprehension(_, _, _, _, comprehension_pos, _):
+                        if array_comprehension_fill(value, locals, place, file, table) is ArrayComprehensionFill.Counted(count):
+                            if destination.length_known and count != destination.length:
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ArrayComprehensionLength, name: "", pos: comprehension_pos, line: comprehension_pos.line, expected: "", actual: "", expected_count: destination.length.u32(), actual_count: count.u32()})
+                    Expr.Array(elements, array_pos):
+                        if destination.length_known and elements.count > 0 and elements.count.i64() != destination.length:
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ArrayLiteralArity, name: "", pos: array_pos, line: array_pos.line, expected: "", actual: "", expected_count: destination.length.u32(), actual_count: elements.count.u32()})
+                    _:
+                        pass
+
+        # Checks VALUE given to the fixed-size array DESTINATION. A comprehension of the wrong
+        # length is refused at the comprehension. One that builds a darray, set or dict is
+        # refused as REPORT names the destination, after the missing region where the
+        # destination gives none.
+        def check_array_destination(value: Ast::Expr, destination: FixedArrayDestination&, report: ComprehensionDestinationReport&, locals: mutable darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match array_comprehension_fill(value, locals, place, file, table):
+                    ArrayComprehensionFill.NoContainer:
+                        table <- check_array_value_lengths(value, destination, locals, place, file, table)
+                        return
+                    ArrayComprehensionFill.Counted(_):
+                        if destination.length_known:
+                            table <- check_array_value_lengths(value, destination, locals, place, file, table)
+                            return
+                    ArrayComprehensionFill.Grown:
+                        pass
+                comprehension_pos: Ast::Pos = comprehension_position(value)
+                if report.needs_region and not place.in_region:
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ContainerLiteralNoRegion, name: "comprehension", line: comprehension_pos.line, pos: comprehension_pos, expected: "", actual: ""})
+                actual: sview @source = grown_comprehension_spelling(value, destination.element_spelling, locals, file, table) can Global{Read,Write}
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DestinationTypeMismatch, name: report.name, pos: report.pos, line: report.pos.line, expected: destination.spelling, actual: actual, expected_count: report.argument_number, state_code: report.form.u32()})
+
+        # Checks VALUE given to the darray, set or dict DESTINATION: a comprehension, or one in
+        # parentheses, that builds another of the three is refused as REPORT names the
+        # destination.
+        def check_grown_destination(value: Ast::Expr, destination: GrownDestination&, report: ComprehensionDestinationReport&, locals: mutable darray[ComprehensionLocal]&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        table <- check_grown_destination(inner, destination, report, locals, file, table) can Global{Read,Write}
+                    Expr.Comprehension(_, _, _, _, comprehension_pos, scope_id):
+                        return if not clr_builds_container(comprehension_pos, scope_id) or built_container(file, scope_id) == destination.container
+                        actual: sview @source = grown_comprehension_spelling(value, destination.element_spelling, locals, file, table) can Global{Read,Write}
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DestinationTypeMismatch, name: report.name, pos: report.pos, line: report.pos.line, expected: destination.spelling, actual: actual, expected_count: report.argument_number, state_code: report.form.u32()})
+                    _:
+                        pass
+
+        # Checks VALUE given to the destination whose declared type is TYPE_EXPRESSION, as
+        # REPORT names it: a fixed-size array, or a darray, set or dict. The type's lengths are
+        # folded where TYPE_PLACE is, the value's where PLACE is.
+        def check_comprehension_destination(value: Ast::Expr, type_expression: Ast::Expr, type_place: ComprehensionPlace&, report: ComprehensionDestinationReport&, locals: mutable darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                fixed: (found: bool, destination: FixedArrayDestination) = fixed_array_destination(type_expression, type_place, file, table) can Global{Read,Write}
+                if fixed.found:
+                    table <- check_array_destination(value, &fixed.destination, report, locals, place, file, table) can Global{Read,Write}
+                    return
+                grown: (found: bool, destination: GrownDestination) = grown_destination(type_expression, table) can Global{Read,Write}
+                table <- check_grown_destination(value, &grown.destination, report, locals, file, table) can Global{Read,Write} if grown.found
+
+        # The bare name of the function CALLEE calls, where it is the only function of that
+        # name and not a local holding one, or "".
+        def only_called_function(callee: Ast::Expr, table: SymbolTable&) -> sview @source:
+            can Abort.Panic:
+                function_name: sview @source = match callee:
+                    Expr.Ident(name, _): name
+                    Expr.Scope(_, name, _): name
+                    _: sview("", 0, 0)
+                return "" if function_name == "" or callee_is_lexical_binding(callee, table) or direct_function_count(table, function_name) != 1
+                function_name
+
+        # The declared type of parameter POSITION of the first function named FUNCTION_NAME
+        # that DECLARATIONS hold in the module MODULE_NAME or the modules inside it, with the
+        # module that declares that function.
+        def declared_parameter(declarations: darray[Ast::Decl] @source, function_name: sview, position: usize, module_name: sview @source) -> (found: bool, type_expression: Ast::Expr, module_name: sview @source):
+            can Abort.Panic:
+                for declaration in declarations:
+                    match declaration:
+                        Decl.Func(name, parameters, _, _, _, _, _):
+                            return (true, parameters[position].type_expression, module_name) if name == function_name and position < parameters.count
+                        Decl.Module(inner_module, body, _):
+                            inner: (found: bool, type_expression: Ast::Expr, module_name: sview @source) = declared_parameter(body, function_name, position, inner_module)
+                            return inner if inner.found
+                        Decl.Scoped(body, _):
+                            scoped: (found: bool, type_expression: Ast::Expr, module_name: sview @source) = declared_parameter(body, function_name, position, module_name)
+                            return scoped if scoped.found
+                        _:
+                            pass
+                (false, (Ast::Expr.Absent), "")
+
+        # Checks each argument of `CALLEE(ARGUMENTS)` given for a fixed-size array, darray, set
+        # or dict parameter of the one function CALLEE names. The parameter's length is folded in
+        # that function's module, the argument's range in the caller's.
+        def check_array_arguments(callee: Ast::Expr, arguments: darray[Ast::Expr] @source, argument_names: darray[sview @source] @source, locals: mutable darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not (any argument in arguments where may_hold_array_value(argument))
+                function_name: sview @source = only_called_function(callee, table)
+                return if function_name == ""
+                for argument_index in 0..<arguments.count |table|:
+                    continue if not may_hold_array_value(arguments[argument_index])
+                    named: bool = argument_index < argument_names.count and argument_names[argument_index] != ""
+                    position: int = function_parameter_index(table, function_name, argument_names[argument_index]) if named else argument_index.int()
+                    continue if not comprehension_parameter(function_name, position, table)
+                    parameter: (found: bool, type_expression: Ast::Expr, module_name: sview @source) = declared_parameter(file.top_decls, function_name, position.usize(), "")
+                    continue if not parameter.found
+                    callee_place: ComprehensionPlace = ComprehensionPlace{current_module: parameter.module_name, return_type: place.return_type, in_region: place.in_region, generic_owner: null}
+                    rebind function_spelling: sview @source, table = module_qualified_name(parameter.module_name, function_name, table)
+                    report: ComprehensionDestinationReport = ComprehensionDestinationReport{form: ValueDestination.Argument, name: function_spelling, argument_number: (position + 1).u32(), pos: Ast::expr_pos(arguments[argument_index]), needs_region: true}
+                    table <- check_comprehension_destination(arguments[argument_index], parameter.type_expression, &callee_place, &report, locals, place, file, table) can Global{Read,Write}
+
+        # The interned type of parameter POSITION of the function FUNCTION_NAME, or 4294967295
+        # when the function or the parameter is not known.
+        def parameter_type_id(function_name: sview, position: int, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                return 4294967295 if position < 0
+                row: u32 = function_parameter_row_at_firm(table, function_name, position.usize())
+                return 4294967295 if row == 4294967295 or row.usize() >= table.function_param_type_id.count
+                table.function_param_type_id[row.usize()]
+
+        # Whether parameter POSITION of the function FUNCTION_NAME is a fixed-size array.
+        def fixed_array_parameter(function_name: sview, position: int, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                type_id: u32 = parameter_type_id(function_name, position, table)
+                type_id != 4294967295 and is_fixed_array_row(type_id, table)
+
+        # Whether parameter POSITION of the function FUNCTION_NAME is a fixed-size array, a
+        # darray, a set or a dict.
+        def comprehension_parameter(function_name: sview, position: int, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                type_id: u32 = parameter_type_id(function_name, position, table)
+                return false if type_id == 4294967295
+                row_name: sview = interned_name(type_id, table)
+                interned_kind(type_id, table) == SemTypeKind.Container and (row_name == "array" or row_name == "darray" or row_name == "set" or row_name == "dict")
+
+        # The declared type of the field FIELD_NAME in MEMBERS, or Absent.
+        def struct_member_type(members: darray[Ast::StructMember] @source, field_name: sview) -> Ast::Expr:
+            can Abort.Panic:
+                for member in members:
+                    return member.type_expression if member.name == field_name
+                (Ast::Expr.Absent)
+
+        # FOUND, updated with the field FIELD_NAME of each struct named STRUCT_NAME that
+        # DECLARATIONS hold in the module MODULE_NAME or the modules inside it.
+        def declared_struct_field(declarations: darray[Ast::Decl] @source, struct_name: sview, field_name: sview, module_name: sview @source, found: ComprehensionStructField) -> ComprehensionStructField:
+            can Abort.Panic:
+                result: mutable ComprehensionStructField = found
+                for declaration in declarations |result|:
+                    match declaration:
+                        Decl.Struct(name, members, _, _, _, _, _):
+                            if name == struct_name:
+                                result <- ComprehensionStructField{count: result.count + 1, module_name: module_name, type_expression: struct_member_type(members, field_name)}
+                        Decl.Module(inner_module, body, _):
+                            result <- declared_struct_field(body, struct_name, field_name, inner_module, result)
+                        Decl.Scoped(body, _):
+                            result <- declared_struct_field(body, struct_name, field_name, module_name, result)
+                        _:
+                            pass
+                result
+
+        # Checks each field of the struct literal `TYPE_EXPRESSION{FIELDS}` given to a
+        # fixed-size array, darray, set or dict field of the one struct of that name.
+        def check_array_fields(type_expression: Ast::Expr, fields: darray[Ast::FieldInit] @source, locals: mutable darray[ComprehensionLocal]&, place: ComprehensionPlace&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not (any field in fields where may_hold_array_value(field.value))
+                struct_name: sview @source = match type_expression:
+                    Expr.Ident(name, _): name
+                    Expr.Scope(_, name, _): name
+                    _: sview("", 0, 0)
+                return if struct_name == ""
+                for field in fields |table|:
+                    continue if not may_hold_array_value(field.value)
+                    none: ComprehensionStructField = ComprehensionStructField{count: 0, module_name: "", type_expression: (Ast::Expr.Absent)}
+                    declared: ComprehensionStructField = declared_struct_field(file.top_decls, struct_name, field.name, "", none)
+                    continue if declared.count != 1
+                    struct_place: ComprehensionPlace = ComprehensionPlace{current_module: declared.module_name, return_type: place.return_type, in_region: place.in_region, generic_owner: null}
+                    report: ComprehensionDestinationReport = ComprehensionDestinationReport{form: ValueDestination.StructField, name: field.name, argument_number: 0, pos: comprehension_position(field.value), needs_region: false}
+                    table <- check_comprehension_destination(field.value, declared.type_expression, &struct_place, &report, locals, place, file, table) can Global{Read,Write}

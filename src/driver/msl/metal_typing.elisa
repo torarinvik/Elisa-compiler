@@ -1,0 +1,447 @@
+"""
+The scalar types of the expressions a function writes, as far as the writer
+can tell them, and the float literals they decide. A float literal takes the
+type of the float it meets: beside an f16, assigned to one, passed for one or
+returned as one, it is an f16, rounded to the nearest f16 the way the LLVM
+targets round it and written exactly with Metal's `h` suffix. Anywhere else it
+is a `float` literal. A program that names `half` must leave no float literal
+whose type the writer cannot tell, since that literal might be an f16.
+
+A name has the type of its one declaration: a parameter, a local or a loop
+variable of the function being written, or a constant of the program. A name
+declared more than once, in any scope, has a type the writer can tell only
+where every declaration gives it the same scalar type, as two loops that
+each declare `|scale: f32 = 1.0|` do.
+"""
+extend MetalWriter:
+    public:
+        # Starts writing the function at `position` of the index, whose declarations name the types of its locals.
+        def enter_function(writer: mutable Writer&, position: usize) -> void:
+            writer.typing.function <- position.i64()
+
+        # The Elisa name of the scalar type of `node`, or the empty text where the writer cannot tell it.
+        def scalar_of(writer: Writer&, module_name: sview, node: Ast::Expr) -> sview can[Abort.Panic]:
+            scalar_within(writer, module_name, node, 0)
+
+        # The Elisa name of the scalar type `type_expression` names, or the empty text where it names no scalar.
+        def scalar_name(type_expression: Ast::Expr) -> sview can[Abort.Panic]:
+            match type_expression:
+                Expr.Ident(type_name, type_pos):
+                    return type_name if MetalNames::scalar(type_name).len > 0
+                Expr.Unary(type_operator, type_operand, unary_pos):
+                    return scalar_name(type_operand) if type_operator == Lexer::TokenKind.Mutable
+                _:
+                    pass
+            ""
+
+        # The scalar type a literal written for a value of `type_expression` takes: the type's own, or for a fixed array its elements'.
+        def literal_scalar(type_expression: Ast::Expr) -> sview can[Abort.Panic]:
+            own: sview = scalar_name(type_expression)
+            own if own.len > 0 else scalar_name(array_element(type_expression))
+
+        # The scalar type a literal assigned to `target` takes: that of `target`, or for a fixed array its elements'.
+        def assigned_scalar(writer: Writer&, module_name: sview, target: Ast::Expr) -> sview can[Abort.Panic]:
+            own: sview = scalar_of(writer, module_name, target)
+            own if own.len > 0 else scalar_name(array_element(type_within(writer, module_name, target, 0).type_expression))
+
+        # The scalar type a literal the function being written returns takes, or the empty text.
+        def returned_scalar(writer: Writer&) -> sview can[Abort.Panic]:
+            if current_function(writer) is Decl.Func(function_name, parameters, return_type, body, effects, decorators, function_pos):
+                if return_type is declared_type:
+                    return literal_scalar(declared_type)
+            ""
+
+        # The type a float literal operand of `operator` takes: that of the other operand, or for arithmetic between literals the type the whole expression meets.
+        def operand_expected(writer: Writer&, module_name: sview, operator: Lexer::TokenKind, other: Ast::Expr, expected: sview) -> sview can[Abort.Panic]:
+            return "" if not is_arithmetic(operator) and not is_comparison(operator)
+            known: sview = scalar_of(writer, module_name, other)
+            known if known.len > 0 or is_comparison(operator) else expected
+
+        # The scalar type of the parameter at `position` of the function `path` names, or the empty text where an overload leaves it open.
+        def parameter_scalar(writer: Writer&, module_name: sview, path: MetalProgram::Path, position: usize) -> sview can[Abort.Panic]:
+            if only_function(writer, module_name, path) is Decl.Func(function_name, parameters, return_type, body, effects, decorators, function_pos):
+                return scalar_name(parameters[position].type_expression) if position < parameters.count
+            ""
+
+        # The scalar type of the field `field_name` of the struct `constructed` names.
+        def member_scalar(writer: Writer&, module_name: sview, constructed: Ast::Expr, field_name: sview) -> sview can[Abort.Panic]:
+            scalar_name(member_type(writer, Placed{type_expression: constructed, module_name: module_name}, field_name).type_expression)
+
+        """
+        Writes the float literal `literal` from source line `line`, which
+        meets a value of the scalar type `expected`, or of none the writer
+        can tell where that is empty.
+        """
+        def float_literal(text: mutable darray[u8]&, writer: mutable Writer&, literal: sview, line: u32, expected: sview) -> void can[Abort.Panic, Memory.Allocate]:
+            if expected == "f16":
+                half_literal(text, literal_value(writer, literal, LLVMHalfTypeInContext(writer.typing.context)))
+                return
+            if expected.len == 0 and writer.typing.untyped_literal_line == 0:
+                writer.typing.untyped_literal_line <- line
+            text.extend(literal)
+            text.push(102)
+
+        # Writes `literal.f16()`: the literal is an f64, which the conversion rounds to the nearest f16.
+        def converted_half_literal(text: mutable darray[u8]&, writer: mutable Writer&, literal: sview) -> void can[Abort.Panic, Memory.Allocate]:
+            loses_information: mutable i32 = 0
+            double: f64 = literal_value(writer, literal, LLVMDoubleTypeInContext(writer.typing.context))
+            half_literal(text, LLVMConstRealGetDouble(LLVMConstReal(LLVMHalfTypeInContext(writer.typing.context), double), &loses_information))
+
+    private:
+        # A type expression, and the module among whose declarations the names it spells are found.
+        struct Placed:
+            type_expression: Ast::Expr
+            module_name: sview
+
+        # How many locals declared without a type, each taking the type of the value it starts with, the writer follows before it stops looking.
+        const DEEPEST_TYPING: u32 = 16
+
+        # The declaration of the function being written, or Invalid where the writer writes none.
+        def current_function(writer: Writer&) -> Ast::Decl can[Abort.Panic]:
+            return Decl.Invalid if writer.typing.function < 0
+            writer.index.functions[writer.typing.function.usize()].declaration
+
+        # The scalar type of `node`, reached through `depth` locals declared without a type.
+        def scalar_within(writer: Writer&, module_name: sview, node: Ast::Expr, depth: u32) -> sview can[Abort.Panic]:
+            return "" if depth > DEEPEST_TYPING
+            match node:
+                Expr.BoolLit(truth, truth_pos):
+                    return "bool"
+                Expr.Paren(inner, inner_pos):
+                    return scalar_within(writer, module_name, inner, depth)
+                Expr.Binary(left, binary_operator, right, binary_pos):
+                    return "bool" if is_comparison(binary_operator) or binary_operator == Lexer::TokenKind.And or binary_operator == Lexer::TokenKind.Or
+                    return known_of(scalar_within(writer, module_name, left, depth), scalar_within(writer, module_name, right, depth))
+                Expr.Unary(unary_operator, operand, unary_pos):
+                    return "bool" if unary_operator == Lexer::TokenKind.Not or unary_operator == Lexer::TokenKind.Bang
+                    return scalar_within(writer, module_name, operand, depth) if unary_operator == Lexer::TokenKind.Minus or unary_operator == Lexer::TokenKind.Tilde
+                    return ""
+                Expr.If(condition, when_true, when_false, choice_pos):
+                    return known_of(scalar_within(writer, module_name, when_true, depth), scalar_within(writer, module_name, when_false, depth))
+                Expr.Call(callee, arguments, argument_names, call_pos):
+                    return called_scalar(writer, module_name, callee)
+                _:
+                    pass
+            scalar_name(type_within(writer, module_name, node, depth).type_expression)
+
+        # The type `node` names, read from the declarations it reaches: a parameter, a local, a constant, a field, an element or a call's result.
+        def type_within(writer: Writer&, module_name: sview, node: Ast::Expr, depth: u32) -> Placed can[Abort.Panic]:
+            unknown: Placed = Placed{type_expression: Expr.Absent, module_name: module_name}
+            return unknown if depth > DEEPEST_TYPING
+            match node:
+                Expr.Ident(identifier_name, identifier_pos):
+                    return type_of_name(writer, module_name, identifier_name, depth)
+                Expr.Scope(scope_base, scope_name, scope_pos):
+                    return constant_type(writer, module_name, MetalProgram::scope_path(writer.index, scope_base, scope_name))
+                Expr.Paren(inner, inner_pos):
+                    return type_within(writer, module_name, inner, depth)
+                Expr.Field(owner, field_name, field_pos):
+                    shared: i64 = shared_global(writer, module_name, owner)
+                    return Placed{type_expression: shared_type(writer, shared.usize()), module_name: writer.index.constants[shared.usize()].module_name} if shared >= 0 and field_name == "value"
+                    return member_type(writer, type_within(writer, module_name, owner, depth), field_name)
+                Expr.Index(indexed, index_value, index_pos):
+                    whole: Placed = type_within(writer, module_name, indexed, depth)
+                    return Placed{type_expression: element_of(whole.type_expression), module_name: whole.module_name}
+                Expr.Call(callee, arguments, argument_names, call_pos):
+                    return returned_by(writer, module_name, callee)
+                Expr.Construct(constructed, fields, construct_pos):
+                    return Placed{type_expression: constructed, module_name: module_name}
+                _:
+                    pass
+            unknown
+
+        # The type the one constant named `name` is declared with, or that of the parameters and locals named `name` where they agree on it.
+        def type_of_name(writer: Writer&, module_name: sview, name: sview, depth: u32) -> Placed can[Abort.Panic]:
+            path: MetalProgram::Path = MetalProgram::path_of(name)
+            constant: i64 = MetalProgram::constant_at(writer.index, module_name, path)
+            declared: usize = declarations_named(writer, name, "")
+            return constant_type(writer, module_name, path) if constant >= 0 and declared == 0
+            unknown: Placed = Placed{type_expression: Expr.Absent, module_name: module_name}
+            return unknown if constant >= 0 or declared == 0
+            first: Placed = first_declared_type(writer, module_name, name, depth)
+            return first if declared == 1
+            agreed: sview = scalar_name(first.type_expression)
+            first if agreed.len > 0 and declarations_named(writer, name, agreed) == declared else unknown
+
+        # The type the first parameter or local named `name` is declared with, or that of the value a local without one starts with.
+        def first_declared_type(writer: Writer&, module_name: sview, name: sview, depth: u32) -> Placed can[Abort.Panic]:
+            if current_function(writer) is Decl.Func(function_name, parameters, return_type, body, effects, decorators, function_pos):
+                for parameter in parameters:
+                    return Placed{type_expression: parameter.type_expression, module_name: module_name} if parameter.name == name
+                if local_in(body, name) is Stmt.VarDecl(local_name, local_type, local_value, local_pos):
+                    return type_within(writer, module_name, local_value, depth + 1) if local_type is Expr.Absent
+                    return Placed{type_expression: local_type, module_name: module_name}
+            Placed{type_expression: Expr.Absent, module_name: module_name}
+
+        # The type the constant `path` names is declared with, in the module that declares the constant, or Absent.
+        def constant_type(writer: Writer&, module_name: sview, path: MetalProgram::Path) -> Placed can[Abort.Panic]:
+            constant: i64 = MetalProgram::constant_at(writer.index, module_name, path)
+            if constant >= 0:
+                entry: MetalProgram::Named& = &writer.index.constants[constant.usize()]
+                if entry.declaration is Decl.Const(constant_name, constant_type, constant_value, constant_mutable, constant_pos):
+                    return Placed{type_expression: constant_type, module_name: entry.module_name}
+            Placed{type_expression: Expr.Absent, module_name: module_name}
+
+        # How many parameters, locals and loop variables of the function being written are named `name`, or where `scalar` is not empty, how many parameters and locals are declared with that scalar type.
+        def declarations_named(writer: Writer&, name: sview, scalar: sview) -> usize can[Abort.Panic]:
+            if current_function(writer) is Decl.Func(function_name, parameters, return_type, body, effects, decorators, function_pos):
+                named_parameters: usize = for parameter in parameters |count: usize = 0| -> count:
+                    count <- count + (1 if parameter.name == name and declared_as(parameter.type_expression, scalar) else 0)
+                return named_parameters + declared_in(body, name, scalar)
+            0
+
+        # Whether a declaration with the type `type_expression` counts toward `scalar`: any does where `scalar` is empty.
+        def declared_as(type_expression: Ast::Expr, scalar: sview) -> bool can[Abort.Panic]:
+            scalar.len == 0 or scalar_name(type_expression) == scalar
+
+        # How many locals and loop variables named `name` the statements of `body` declare, in any scope, counted as declarations_named counts them.
+        def declared_in(body: darray[Ast::Stmt]&, name: sview, scalar: sview) -> usize can[Abort.Panic]:
+            for statement in body |count: usize = 0| -> count:
+                count <- count + declared_by(statement, name, scalar)
+
+        def declared_by(statement: Ast::Stmt, name: sview, scalar: sview) -> usize can[Abort.Panic]:
+            match statement:
+                Stmt.Expr(value, value_pos):
+                    return declared_within(value, name, scalar)
+                Stmt.VarDecl(local_name, local_type, local_value, local_pos):
+                    return (1 if local_name == name and declared_as(local_type, scalar) else 0) + declared_within(local_value, name, scalar)
+                Stmt.Assign(target, assign_operator, assigned, assign_pos):
+                    return declared_within(target, name, scalar) + declared_within(assigned, name, scalar)
+                Stmt.If(condition, then_body, else_body, if_pos):
+                    return declared_within(condition, name, scalar) + declared_in(then_body, name, scalar) + declared_in(else_body, name, scalar)
+                Stmt.While(loop_condition, loop_body, loop_pos):
+                    return declared_within(loop_condition, name, scalar) + declared_in(loop_body, name, scalar)
+                Stmt.For(bind, variables, iterable, range_body, range_pos):
+                    loop_variables: usize = for variable in variables |count: usize = 0| -> count:
+                        count <- count + (1 if variable == name else 0)
+                    untyped: usize = (loop_variables + (1 if bind == name else 0)) if scalar.len == 0 else 0
+                    return untyped + declared_within(iterable, name, scalar) + declared_in(range_body, name, scalar)
+                Stmt.Return(returned, return_pos):
+                    if returned is returned_value:
+                        return declared_within(returned_value, name, scalar)
+                Stmt.Block(block_kind, block_clause, block_binding, block_body, block_pos):
+                    return (1 if block_binding == name and scalar.len == 0 else 0) + declared_in(block_body, name, scalar)
+                _:
+                    pass
+            0
+
+        # How many locals named `name` the blocks inside `node` declare.
+        def declared_within(node: Ast::Expr, name: sview, scalar: sview) -> usize can[Abort.Panic]:
+            match node:
+                Expr.Block(block_statements, block_value, block_captures, block_pos):
+                    return declared_in(block_statements, name, scalar) + declared_within(block_value, name, scalar)
+                Expr.Paren(inner, inner_pos):
+                    return declared_within(inner, name, scalar)
+                Expr.Binary(left, binary_operator, right, binary_pos):
+                    return declared_within(left, name, scalar) + declared_within(right, name, scalar)
+                Expr.Unary(unary_operator, operand, unary_pos):
+                    return declared_within(operand, name, scalar)
+                Expr.Field(owner, field_name, field_pos):
+                    return declared_within(owner, name, scalar)
+                Expr.Index(indexed, index_value, index_pos):
+                    return declared_within(indexed, name, scalar) + declared_within(index_value, name, scalar)
+                Expr.If(condition, when_true, when_false, choice_pos):
+                    return declared_within(condition, name, scalar) + declared_within(when_true, name, scalar) + declared_within(when_false, name, scalar)
+                Expr.Call(callee, arguments, argument_names, call_pos):
+                    return for argument in arguments |count: usize = declared_within(callee, name, scalar)| -> count:
+                        count <- count + declared_within(argument, name, scalar)
+                Expr.Construct(constructed, fields, construct_pos):
+                    return for field in fields |count: usize = 0| -> count:
+                        count <- count + declared_within(field.value, name, scalar)
+                _:
+                    pass
+            0
+
+        # A declaration of the local `name` among the statements of `body`, in any scope, or Invalid where there is none.
+        def local_in(body: darray[Ast::Stmt]&, name: sview) -> Ast::Stmt can[Abort.Panic]:
+            for statement in body:
+                found: Ast::Stmt = local_by(statement, name)
+                return found if not (found is Stmt.Invalid)
+            Stmt.Invalid
+
+        def local_by(statement: Ast::Stmt, name: sview) -> Ast::Stmt can[Abort.Panic]:
+            match statement:
+                Stmt.Expr(value, value_pos):
+                    return local_within(value, name)
+                Stmt.VarDecl(local_name, local_type, local_value, local_pos):
+                    return statement if local_name == name
+                    return local_within(local_value, name)
+                Stmt.Assign(target, assign_operator, assigned, assign_pos):
+                    return local_within(assigned, name)
+                Stmt.If(condition, then_body, else_body, if_pos):
+                    return either(local_within(condition, name), either(local_in(then_body, name), local_in(else_body, name)))
+                Stmt.While(loop_condition, loop_body, loop_pos):
+                    return either(local_within(loop_condition, name), local_in(loop_body, name))
+                Stmt.For(bind, variables, iterable, range_body, range_pos):
+                    return local_in(range_body, name)
+                Stmt.Return(returned, return_pos):
+                    if returned is returned_value:
+                        return local_within(returned_value, name)
+                Stmt.Block(block_kind, block_clause, block_binding, block_body, block_pos):
+                    return local_in(block_body, name)
+                _:
+                    pass
+            Stmt.Invalid
+
+        # A declaration of the local `name` in a block inside `node`, or Invalid.
+        def local_within(node: Ast::Expr, name: sview) -> Ast::Stmt can[Abort.Panic]:
+            match node:
+                Expr.Block(block_statements, block_value, block_captures, block_pos):
+                    return either(local_in(block_statements, name), local_within(block_value, name))
+                Expr.Paren(inner, inner_pos):
+                    return local_within(inner, name)
+                Expr.Binary(left, binary_operator, right, binary_pos):
+                    return either(local_within(left, name), local_within(right, name))
+                Expr.Unary(unary_operator, operand, unary_pos):
+                    return local_within(operand, name)
+                Expr.Field(owner, field_name, field_pos):
+                    return local_within(owner, name)
+                Expr.Index(indexed, index_value, index_pos):
+                    return either(local_within(indexed, name), local_within(index_value, name))
+                Expr.If(condition, when_true, when_false, choice_pos):
+                    return either(local_within(condition, name), either(local_within(when_true, name), local_within(when_false, name)))
+                Expr.Call(callee, arguments, argument_names, call_pos):
+                    in_callee: Ast::Stmt = local_within(callee, name)
+                    return in_callee if not (in_callee is Stmt.Invalid)
+                    for argument in arguments:
+                        in_argument: Ast::Stmt = local_within(argument, name)
+                        return in_argument if not (in_argument is Stmt.Invalid)
+                Expr.Construct(constructed, fields, construct_pos):
+                    for field in fields:
+                        in_field: Ast::Stmt = local_within(field.value, name)
+                        return in_field if not (in_field is Stmt.Invalid)
+                _:
+                    pass
+            Stmt.Invalid
+
+        def either(first: Ast::Stmt, second: Ast::Stmt) -> Ast::Stmt:
+            first if not (first is Stmt.Invalid) else second
+
+        # The type of the value in the block's shared memory that the global at `position` of the index holds.
+        def shared_type(writer: Writer&, position: usize) -> Ast::Expr can[Abort.Panic]:
+            if writer.index.constants[position].declaration is Decl.Const(constant_name, constant_type, constant_value, constant_mutable, constant_pos):
+                return MetalProgram::shared_value_type(constant_type)
+            Expr.Absent
+
+        # The type of the field `field_name` of the struct that `owner` names, directly or through a reference, in the module that declares the struct.
+        def member_type(writer: Writer&, owner: Placed, field_name: sview) -> Placed can[Abort.Panic]:
+            match owner.type_expression:
+                Expr.Unary(type_operator, type_operand, unary_pos):
+                    return member_type(writer, Placed{type_expression: type_operand, module_name: owner.module_name}, field_name) if type_operator == Lexer::TokenKind.Mutable or type_operator == Lexer::TokenKind.Ampersand
+                Expr.Ident(record_name, record_pos):
+                    return field_of(writer, MetalProgram::record_at(writer.index, owner.module_name, MetalProgram::path_of(record_name)), field_name)
+                Expr.Scope(scope_base, scope_name, scope_pos):
+                    return field_of(writer, MetalProgram::record_at(writer.index, owner.module_name, MetalProgram::scope_path(writer.index, scope_base, scope_name)), field_name)
+                _:
+                    pass
+            Placed{type_expression: Expr.Absent, module_name: owner.module_name}
+
+        def field_of(writer: Writer&, record: i64, field_name: sview) -> Placed can[Abort.Panic]:
+            return Placed{type_expression: Expr.Absent, module_name: ""} if record < 0
+            entry: MetalProgram::Named& = &writer.index.records[record.usize()]
+            if entry.declaration is Decl.Struct(record_name, record_members, record_affinity, record_states, record_derive, record_invariants, record_pos):
+                for member in record_members:
+                    return Placed{type_expression: member.type_expression, module_name: entry.module_name} if member.name == field_name
+            Placed{type_expression: Expr.Absent, module_name: entry.module_name}
+
+        # The element type of a reference to a buffer or of a fixed array.
+        def element_of(type_expression: Ast::Expr) -> Ast::Expr can[Abort.Panic]:
+            if type_expression is Expr.Unary(type_operator, type_operand, unary_pos):
+                return type_operand if type_operator == Lexer::TokenKind.Ampersand
+                return element_of(type_operand) if type_operator == Lexer::TokenKind.Mutable
+            array_element(type_expression)
+
+        # The element type `T` of a fixed array written `T[N]` or `array[T, N]`, or Absent for any other type.
+        def array_element(type_expression: Ast::Expr) -> Ast::Expr can[Abort.Panic]:
+            match type_expression:
+                Expr.Unary(type_operator, type_operand, unary_pos):
+                    return array_element(type_operand) if type_operator == Lexer::TokenKind.Mutable
+                Expr.Index(element_type, length, sized_pos):
+                    return element_type
+                Expr.IndexN(generic, arguments, generic_pos):
+                    if generic is Expr.Ident(generic_name, generic_name_pos):
+                        return arguments[0] if generic_name == "array" and arguments.count == 2
+                _:
+                    pass
+            Expr.Absent
+
+        # The scalar type a call yields: a conversion's, an extern's, or the declared result of a function of the program.
+        def called_scalar(writer: Writer&, module_name: sview, callee: Ast::Expr) -> sview can[Abort.Panic]:
+            if callee is Expr.Field(receiver, method, method_pos):
+                return method if MetalNames::scalar(method).len > 0 else ""
+            if callee is Expr.Ident(callee_name, callee_pos):
+                foreign: sview = MetalProgram::returned_by_foreign(writer.index, callee_name)
+                return foreign if foreign.len > 0
+            scalar_name(returned_by(writer, module_name, callee).type_expression)
+
+        # The declared result type of the function `callee` names, in the module that declares the function, Absent where none or more than one has its name.
+        def returned_by(writer: Writer&, module_name: sview, callee: Ast::Expr) -> Placed can[Abort.Panic]:
+            position: i64 = only_function_at(writer, module_name, path_called(writer, callee))
+            if position >= 0:
+                entry: MetalProgram::Function& = &writer.index.functions[position.usize()]
+                if entry.declaration is Decl.Func(function_name, parameters, return_type, body, effects, decorators, function_pos):
+                    if return_type is declared_type:
+                        return Placed{type_expression: declared_type, module_name: entry.module_name}
+            Placed{type_expression: Expr.Absent, module_name: module_name}
+
+        # The path a callee spells, or an empty one where it spells no name.
+        def path_called(writer: Writer&, callee: Ast::Expr) -> MetalProgram::Path can[Abort.Panic]:
+            match callee:
+                Expr.Ident(callee_name, callee_pos):
+                    return MetalProgram::path_of(callee_name)
+                Expr.Scope(scope_base, scope_name, scope_pos):
+                    return MetalProgram::scope_path(writer.index, scope_base, scope_name)
+                _:
+                    pass
+            MetalProgram::Path{module_name: "", name: "", qualified: false}
+
+        # The one function `path` names, or an Invalid declaration where it names none or an overloaded name.
+        def only_function(writer: Writer&, module_name: sview, path: MetalProgram::Path) -> Ast::Decl can[Abort.Panic]:
+            position: i64 = only_function_at(writer, module_name, path)
+            return Decl.Invalid if position < 0
+            writer.index.functions[position.usize()].declaration
+
+        # Where in the index the one function `path` names sits, or -1 where it names none or an overloaded name.
+        def only_function_at(writer: Writer&, module_name: sview, path: MetalProgram::Path) -> i64 can[Abort.Panic]:
+            position: i64 = MetalProgram::function_at(writer.index, module_name, path)
+            -1 if position < 0 or MetalProgram::is_overloaded(writer.index, position.usize()) else position
+
+        def known_of(first: sview, second: sview) -> sview:
+            first if first.len > 0 else second
+
+        def is_arithmetic(operator: Lexer::TokenKind) -> bool:
+            operator == Lexer::TokenKind.Plus or operator == Lexer::TokenKind.Minus or operator == Lexer::TokenKind.Star or operator == Lexer::TokenKind.Slash or operator == Lexer::TokenKind.Percent
+
+        def is_comparison(operator: Lexer::TokenKind) -> bool:
+            operator == Lexer::TokenKind.EqEq or operator == Lexer::TokenKind.BangEq or operator == Lexer::TokenKind.Lt or operator == Lexer::TokenKind.Gt or operator == Lexer::TokenKind.LtEq or operator == Lexer::TokenKind.GtEq
+
+        # The value of the decimal `literal` rounded to the float type `rounded_type`, read back as an f64. Digit separators are no digits.
+        def literal_value(writer: Writer&, literal: sview, rounded_type: LLVMTypeRef) -> f64 can[Abort.Panic, Memory.Allocate]:
+            digits: mutable darray[u8] = []
+            for position in 0..<literal.len |digits|:
+                digits.push(literal[position]) if literal[position] != 95
+            digits.push(0)
+            loses_information: mutable i32 = 0
+            LLVMConstRealGetDouble(LLVMConstRealOfString(rounded_type, (&digits[0]).cast[cstr] can Unsafe.PointerCast), &loses_information)
+
+        """
+        Writes the f16 `value` with the `h` suffix, in every decimal digit it
+        has: an f16 has at most 24 binary digits after the point, so its
+        decimal expansion ends, and every step below is exact in an f64. The
+        infinity past the largest f16 is Metal's `INFINITY` made a `half`.
+        """
+        def half_literal(text: mutable darray[u8]&, value: f64) -> void can[Abort.Panic, Memory.Allocate]:
+            if value > 65504.0:
+                text.extend("((half)(INFINITY))")
+                return
+            whole: u64 = value.u64()
+            integer(text, whole.i64())
+            text.push(46)
+            fraction: mutable f64 = value - whole.f64()
+            text.push(48) if not (fraction > 0.0)
+            while fraction > 0.0 |fraction, text|:
+                fraction <- fraction * 10.0
+                digit: u64 = fraction.u64()
+                text.push((48 + digit).u8())
+                fraction <- fraction - digit.f64()
+            text.push(104)

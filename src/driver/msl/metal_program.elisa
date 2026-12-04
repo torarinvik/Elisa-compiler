@@ -1,29 +1,60 @@
 """
-What a Metal source is written from: every function, struct, constant and
-extern of the parsed file, each under the module that declares it. The
-writer marks a function wanted when a kernel reaches it, and writes each
-wanted function, struct and constant once.
+What a Metal source is written from: every function, struct, enum, constant,
+type alias and extern of the parsed file, each under the module that declares
+it, and the labels of its named tuples. The writer marks a function wanted
+when a kernel reaches it, and writes each wanted function, struct, enum and
+constant once.
 """
+# The bounds that keep folding a fixed array's length (MetalProgram::fixed_length) free of overflow and of endless constants.
+const module FoldedLength:
+    # The largest length a fixed array, or any step of folding one, may have: the product of two such lengths still fits in an i64.
+    LARGEST: i64 = 2147483648
+    # A shift by this many bits or more is no length.
+    MOST_SHIFTED: i64 = 32
+    # How many constants deep a length is read, each naming the next, before it is taken as none.
+    MOST_CONSTANTS_DEEP: i64 = 64
+
+# How the parser keys a bound, `Ord` of `[T: Ord]` or `usize` of `[N: usize]`: its declaration's line plus this.
+const module GenericRows:
+    BOUND_LINE: u32 = 2147483648
+
 module MetalProgram:
     public:
+        """
+        The parameters a generic struct or function takes in brackets, `T`
+        and `N` of `def f[T, N: usize]`: where their names start in the
+        index's `generic_names` and how many there are, and how many are
+        values of a scalar type, as `N` is, rather than types.
+        """
+        struct Generics:
+            first: usize
+            count: usize
+            values: usize
+
         struct Function:
             module_name: sview
             name: sview
             declaration: Ast::Decl
+            generics: Generics
             wanted: mutable bool
             written: mutable bool
 
-        # A struct or a constant of the file.
+        # A struct, an enum or a constant of the file.
         struct Named:
             module_name: sview
             name: sview
             declaration: Ast::Decl
+            generics: Generics
             written: mutable bool
 
-        # An extern, with the intrinsic it names, which is empty for an ordinary symbol.
+        # An extern, with the intrinsic it names, which is empty for an ordinary symbol, and the types of its parameters and result.
         struct Foreign:
             name: sview
             intrinsic: sview
+            # Where the types of its parameters start in the index's `foreign_parameter_types`, and how many there are.
+            first_parameter: usize
+            arity: usize
+            returned: sview
 
         """
         Everything the file declares. `shares_memory` is set where the file
@@ -32,9 +63,25 @@ module MetalProgram:
         struct Index:
             functions: mutable darray[Function]
             records: mutable darray[Named]
+            enumerations: mutable darray[Named]
             constants: mutable darray[Named]
+            # Every `type Name = T`, which names the type T.
+            aliases: mutable darray[Named]
             foreigns: mutable darray[Foreign]
+            # The parameter types of every extern, one extern's after another.
+            foreign_parameter_types: mutable darray[sview]
+            # The name of every module, a module declared inside another named `Outer::Inner`.
+            modules: mutable darray[sview]
+            # The names of the parameters of every generic struct and function, one declaration's after another.
+            generic_names: mutable darray[sview]
+            # The label of every named tuple field of the file, in source order.
+            tuple_labels: mutable darray[TupleLabel]
             shares_memory: mutable bool
+
+        # The label of a named tuple's field, `width` of `(width: u32, height: u32)`, and the source offset it is written at.
+        struct TupleLabel:
+            name: sview
+            offset: u32
 
         # A name as source writes it: `name`, or `module_name::name` where `qualified`.
         struct Path:
@@ -42,34 +89,79 @@ module MetalProgram:
             name: sview
             qualified: bool
 
+        # A variant as a pattern spells it: its enum's path, then its own name after the last dot.
+        struct Variant:
+            enumeration: Path
+            name: sview
+
         # Adds `declarations`, which module `module_name` declares, to `index`. The file's own declarations have no module.
         def collect(index: mutable Index&, file: Ast::File&, declarations: darray[Ast::Decl]&, module_name: sview) -> void can[Abort.Panic, Memory.Allocate]:
             for declaration in declarations |index, file, module_name|:
                 if declaration is Decl.Func(function_name, function_params, function_return, function_body, function_effects, function_decorators, function_pos):
-                    index.functions.push(Function{module_name: module_name, name: function_name, declaration: declaration, wanted: false, written: false})
+                    function_generics: Generics = generics_of(index, file, function_pos)
+                    index.functions.push(Function{module_name: module_name, name: function_name, declaration: declaration, generics: function_generics, wanted: false, written: false})
                 if declaration is Decl.Struct(record_name, record_members, record_affinity, record_states, record_derive, record_invariants, record_pos):
-                    index.records.push(Named{module_name: module_name, name: record_name, declaration: declaration, written: false})
+                    record_generics: Generics = generics_of(index, file, record_pos)
+                    index.records.push(Named{module_name: module_name, name: record_name, declaration: declaration, generics: record_generics, written: false})
+                if declaration is Decl.Enum(enumeration_name, enumeration_variants, enumeration_const, enumeration_storage, enumeration_pos):
+                    index.enumerations.push(Named{module_name: module_name, name: enumeration_name, declaration: declaration, generics: Generics{first: 0, count: 0, values: 0}, written: false})
                 if declaration is Decl.Const(constant_name, constant_type, constant_value, constant_mutable, constant_pos):
-                    index.constants.push(Named{module_name: module_name, name: constant_name, declaration: declaration, written: false})
+                    index.constants.push(Named{module_name: module_name, name: constant_name, declaration: declaration, generics: Generics{first: 0, count: 0, values: 0}, written: false})
                     index.shares_memory <- index.shares_memory or is_shared(declaration)
+                if declaration is Decl.Alias(alias_name, alias_target, alias_pos):
+                    index.aliases.push(Named{module_name: module_name, name: alias_name, declaration: declaration, generics: Generics{first: 0, count: 0, values: 0}, written: false})
                 if declaration is Decl.Extern(foreign_name, foreign_start, foreign_arity, foreign_variadic, foreign_callable, foreign_return, foreign_decorators, foreign_pos):
-                    index.foreigns.push(Foreign{name: foreign_name, intrinsic: intrinsic_of(foreign_decorators, file.annotation_args)})
+                    index.foreigns.push(Foreign{name: foreign_name, intrinsic: intrinsic_of(foreign_decorators, file.annotation_args), first_parameter: index.foreign_parameter_types.count, arity: foreign_arity.usize(), returned: foreign_return})
+                    for parameter in foreign_start.usize()..<(foreign_start + foreign_arity).usize() |index|:
+                        index.foreign_parameter_types.push(file.extern_params[parameter].type_name if parameter < file.extern_params.count else "")
                 if declaration is Decl.Module(inner_name, inner_body, inner_pos):
+                    index.modules.push(inner_name)
                     collect(index, file, inner_body, inner_name)
                 if declaration is Decl.Scoped(scoped_body, scoped_pos):
                     collect(index, file, scoped_body, module_name)
 
-        # Where `path` names a function, seen from module `from_module`, or -1. A bare name is looked up in that module first, then among the file's own.
+        # Where `path` names a function, seen from module `from_module`, or -1. The path is read innermost module first (see places_to_look).
         def function_at(index: Index&, from_module: sview, path: Path) -> i64 can[Abort.Panic]:
-            for position in 0..<index.functions.count |found: i64 = -1| -> found:
-                if index.functions[position].name == path.name and module_matches(index.functions[position].module_name, from_module, path):
-                    found <- position.i64() if found < 0 or index.functions[position].module_name == from_module else found
+            enclosing: mutable sview = from_module
+            for _ in 0..<places_to_look(from_module) |enclosing, index, path|:
+                for position in 0..<index.functions.count |index, enclosing, path|:
+                    return position.i64() if index.functions[position].name == path.name and declared_inside(index.functions[position].module_name, enclosing, path)
+                enclosing <- enclosing_module_of(enclosing)
+            -1
 
         def record_at(index: Index&, from_module: sview, path: Path) -> i64 can[Abort.Panic]:
             named_at(index.records, from_module, path)
 
+        def enumeration_at(index: Index&, from_module: sview, path: Path) -> i64 can[Abort.Panic]:
+            named_at(index.enumerations, from_module, path)
+
         def constant_at(index: Index&, from_module: sview, path: Path) -> i64 can[Abort.Panic]:
             named_at(index.constants, from_module, path)
+
+        def alias_at(index: Index&, from_module: sview, path: Path) -> i64 can[Abort.Panic]:
+            named_at(index.aliases, from_module, path)
+
+        # Adds the label of every named tuple field of `file` to `index`.
+        def collect_tuple_labels(index: mutable Index&, file: Ast::File&) -> void can[Abort.Panic, Memory.Allocate]:
+            for annotation in file.enum_annotations |index|:
+                if annotation.owner == "__tuple_label":
+                    index.tuple_labels.push(TupleLabel{name: annotation.name, offset: annotation.offset})
+
+        # The label written at or after the offset `after` and before the tuple field that starts at `field_start`, or the empty text for a field without one.
+        def tuple_label(index: Index&, after: u32, field_start: u32) -> sview can[Abort.Panic]:
+            for label in index.tuple_labels |found: sview = ""| -> found:
+                found <- label.name if label.offset >= after and label.offset < field_start else found
+
+        """
+        The length `N` of a fixed array written `T[N]` or `array[T, N]` from
+        the module `from_module`, folded to the integer it is: an integer
+        literal, a constant reached the way any path is, or `+`, `-`, `*`,
+        `/`, `%`, `<<`, `>>`, `&`, `|` or `^` on such lengths, as in
+        `f32[LOADS * 2]`. -1 where it is none of these, divides by zero or
+        folds to a number below zero or above FoldedLength::LARGEST.
+        """
+        def fixed_length(index: Index&, from_module: sview, length: Ast::Expr) -> i64 can[Abort.Panic]:
+            folded_length(index, from_module, length, 0)
 
         # The intrinsic extern `name` names, or the empty text where there is no such extern or it names none.
         def intrinsic_named(index: Index&, name: sview) -> sview can[Abort.Panic]:
@@ -90,6 +182,26 @@ module MetalProgram:
                     return argument if generic_name == "BlockShared"
             Expr.Absent
 
+        # Whether another function of the index has the name and module of the one at `position`, so that which one a call means depends on its arguments.
+        def is_overloaded(index: Index&, position: usize) -> bool can[Abort.Panic]:
+            entry: Function = index.functions[position]
+            namesakes: usize = for other in index.functions |count: usize = 0| -> count:
+                count <- count + (1 if other.name == entry.name and other.module_name == entry.module_name else 0)
+            namesakes > 1
+
+        # The type the extern `name` returns, or the empty text where there is no such extern.
+        def returned_by_foreign(index: Index&, name: sview) -> sview can[Abort.Panic]:
+            for foreign in index.foreigns:
+                return foreign.returned if foreign.name == name
+            ""
+
+        # The type of the parameter at `position` of the extern `name`, or the empty text.
+        def foreign_parameter_type(index: Index&, name: sview, position: usize) -> sview can[Abort.Panic]:
+            for foreign in index.foreigns:
+                if foreign.name == name:
+                    return index.foreign_parameter_types[foreign.first_parameter + position] if position < foreign.arity
+            ""
+
         def is_foreign(index: Index&, name: sview) -> bool can[Abort.Panic]:
             for foreign in index.foreigns:
                 return true if foreign.name == name
@@ -102,16 +214,214 @@ module MetalProgram:
             return Path{module_name: "", name: name, qualified: false} if dot < 0
             Path{module_name: name[0:dot.usize()], name: name[dot.usize() + 1:name.len], qualified: true}
 
-    private:
-        def named_at(entries: darray[Named]&, from_module: sview, path: Path) -> i64 can[Abort.Panic]:
-            for position in 0..<entries.count |found: i64 = -1| -> found:
-                if entries[position].name == path.name and module_matches(entries[position].module_name, from_module, path):
-                    found <- position.i64() if found < 0 or entries[position].module_name == from_module else found
+        """
+        The path `base::name` spells. `base` names a module: an identifier, or
+        a chain such as `Outer::Inner` for a module declared inside another.
+        A chain that names no module of the file gives a path no declaration
+        matches.
+        """
+        def scope_path(index: Index&, base: Ast::Expr, name: sview) -> Path can[Abort.Panic]:
+            if base is Expr.Ident(base_name, base_pos):
+                return Path{module_name: base_name, name: name, qualified: true}
+            Path{module_name: chain_spelled(index, base), name: name, qualified: true}
 
-        # Whether a declaration of `declaring_module` can be what `path` names from `from_module`.
-        def module_matches(declaring_module: sview, from_module: sview, path: Path) -> bool:
-            return declaring_module == path.module_name if path.qualified
-            declaring_module == from_module or declaring_module == ""
+        # The name of parameter `number` of the generic declaration `generics` describes.
+        def generic_name(index: Index&, generics: Generics, number: usize) -> sview can[Abort.Panic]:
+            index.generic_names[generics.first + number]
+
+        # Whether `name` is a parameter of the generic declaration `generics` describes.
+        def is_generic_parameter(index: Index&, generics: Generics, name: sview) -> bool can[Abort.Panic]:
+            for number in 0..<generics.count |index, generics, name|:
+                return true if index.generic_names[generics.first + number] == name
+            false
+
+        # The path the type `head` spells: an identifier or `base::name`. A type of any other shape gives a path no declaration matches.
+        def type_path(index: Index&, head: Ast::Expr) -> Path can[Abort.Panic]:
+            match head:
+                Expr.Ident(head_name, head_pos):
+                    return path_of(head_name)
+                Expr.Scope(scope_base, scope_name, scope_pos):
+                    return scope_path(index, scope_base, scope_name)
+                _:
+                    pass
+            Path{module_name: NO_MODULE, name: "", qualified: true}
+
+        # The variant a pattern spells `spelled`: `Enum.Variant`, with the enum's module in front where the source names it.
+        def variant_of(spelled: sview) -> Variant can[Abort.Panic]:
+            whole: Path = path_of(spelled)
+            Variant{enumeration: scoped_path_of(whole.module_name), name: whole.name}
+
+    private:
+        # The module of a path whose chain names no module of the file. No module is named `::`, so no declaration matches it.
+        const NO_MODULE: sview = "::"
+
+        """
+        The fixed_length of `length`, `constants_deep` constants into the
+        length being folded. A constant whose value names itself, at any
+        depth, is no length.
+        """
+        def folded_length(index: Index&, from_module: sview, length: Ast::Expr, constants_deep: i64) -> i64 can[Abort.Panic]:
+            match length:
+                Expr.IntLit(length_value, literal_pos):
+                    return length_value if length_value <= FoldedLength::LARGEST else -1
+                Expr.Paren(inner, inner_pos):
+                    return folded_length(index, from_module, inner, constants_deep)
+                Expr.Ident(length_name, name_pos):
+                    return constant_length(index, constant_at(index, from_module, path_of(length_name)), constants_deep)
+                Expr.Scope(scope_base, scope_name, scope_pos):
+                    return constant_length(index, constant_at(index, from_module, scope_path(index, scope_base, scope_name)), constants_deep)
+                Expr.Binary(left, binary_operator, right, binary_pos):
+                    return folded_arithmetic(binary_operator, folded_length(index, from_module, left, constants_deep), folded_length(index, from_module, right, constants_deep))
+                _:
+                    pass
+            -1
+
+        """
+        The generic parameters of the declaration at `position`, from the
+        parser's rows for it: a parameter's row has the declaration's line and
+        offset, and the row of its bound the line plus GenericRows::BOUND_LINE.
+        """
+        def generics_of(index: mutable Index&, file: Ast::File&, position: Ast::Pos) -> Generics can[Abort.Panic, Memory.Allocate]:
+            first: usize = index.generic_names.count
+            return Generics{first: first, count: 0, values: 0} if position.line >= GenericRows::BOUND_LINE
+            rows: usize = min(file.generic_param_lines.count, min(file.generic_param_names.count, file.generic_param_owner_offsets.count))
+            values: usize = for row in 0..<rows |count: usize = 0, index| -> count:
+                continue if file.generic_param_owner_offsets[row] != position.offset
+                index.generic_names.push(file.generic_param_names[row]) if file.generic_param_lines[row] == position.line
+                bounds_value: bool = file.generic_param_lines[row] == position.line + GenericRows::BOUND_LINE and MetalNames::scalar(file.generic_param_names[row]).len > 0
+                count <- count + (1 if bounds_value else 0)
+            Generics{first: first, count: index.generic_names.count - first, values: values}
+
+        # The length the constant at `position` of the index gives, read in the module that declares it, or -1 where there is no such constant.
+        def constant_length(index: Index&, position: i64, constants_deep: i64) -> i64 can[Abort.Panic]:
+            return -1 if position < 0 or constants_deep >= FoldedLength::MOST_CONSTANTS_DEEP
+            entry: Named = index.constants[position.usize()]
+            if entry.declaration is Decl.Const(constant_name, constant_type, constant_value, constant_mutable, constant_pos):
+                return folded_length(index, entry.module_name, constant_value, constants_deep + 1) if not constant_mutable
+            -1
+
+        """
+        `left operator right` on two folded lengths, or -1 where either is
+        none, the operator is not one fixed_length folds, it divides by zero,
+        shifts by FoldedLength::MOST_SHIFTED bits or more, or the result lies
+        outside 0 to FoldedLength::LARGEST. Since neither side exceeds
+        FoldedLength::LARGEST, no step overflows.
+        """
+        def folded_arithmetic(operator: Lexer::TokenKind, left: i64, right: i64) -> i64:
+            return -1 if left < 0 or right < 0
+            dividing: bool = operator == Lexer::TokenKind.Slash or operator == Lexer::TokenKind.Percent
+            return -1 if dividing and right == 0
+            shifting: bool = operator == Lexer::TokenKind.LShift or operator == Lexer::TokenKind.RShift
+            return -1 if shifting and right >= FoldedLength::MOST_SHIFTED
+            result: i64 = when operator:
+                Lexer::TokenKind.Plus -> left + right
+                Lexer::TokenKind.Minus -> left - right
+                Lexer::TokenKind.Star -> left * right
+                Lexer::TokenKind.Slash -> left / right
+                Lexer::TokenKind.Percent -> left % right
+                Lexer::TokenKind.LShift -> left << right
+                Lexer::TokenKind.RShift -> left >> right
+                Lexer::TokenKind.Ampersand -> left & right
+                Lexer::TokenKind.Pipe -> left | right
+                Lexer::TokenKind.Caret -> left ^ right
+                _ -> -1
+            result if result >= 0 and result <= FoldedLength::LARGEST else -1
+
+        """
+        The chain of modules `chain` as text with `::` between its parts, taken
+        from the end of a module name of the index, so that it is named from
+        the top of the file or from inside another module. NO_MODULE where no
+        module name ends in that chain.
+        """
+        def chain_spelled(index: Index&, chain: Ast::Expr) -> sview can[Abort.Panic]:
+            for declared in index.modules |found: sview = NO_MODULE| -> found:
+                found <- tail_spelling(declared, chain) if found == NO_MODULE else found
+
+        # The end of the module name `declared` that spells `chain`, starting where one of its parts starts, or NO_MODULE.
+        def tail_spelling(declared: sview, chain: Ast::Expr) -> sview can[Abort.Panic]:
+            for start in 0..<declared.len |found: sview = NO_MODULE| -> found:
+                part_starts: bool = start == 0 or (start >= 2 and declared[start - 2:start] == "::")
+                ending: sview = declared[start:declared.len]
+                found <- ending if found == NO_MODULE and part_starts and spells(ending, chain) else found
+
+        # Whether `text`, whose parts `::` joins, is the chain `chain`: an identifier, or `base::part` for a chain `base`.
+        def spells(text: sview, chain: Ast::Expr) -> bool can[Abort.Panic]:
+            match chain:
+                Expr.Ident(part_name, part_pos):
+                    return same_parts(text, part_name)
+                Expr.Scope(chain_base, part_name, part_pos):
+                    return false if text.len < part_name.len + 3
+                    split: usize = text.len - part_name.len
+                    return text[split:text.len] == part_name and text[split - 2:split] == "::" and spells(text[0:split - 2], chain_base)
+                _:
+                    pass
+            false
+
+        # The path `spelled` names, whether the source's `::` is kept in it or spelled as a dot.
+        def scoped_path_of(spelled: sview) -> Path can[Abort.Panic]:
+            colons: i64 = for position in 0..<spelled.len |first: i64 = -1| -> first:
+                first <- position.i64() if first < 0 and position + 1 < spelled.len and spelled[position] == 58 and spelled[position + 1] == 58 else first
+            return path_of(spelled) if colons < 0
+            Path{module_name: spelled[0:colons.usize()], name: spelled[colons.usize() + 2:spelled.len], qualified: true}
+
+        # Where `path` names one of `entries`, seen from module `from_module`, or -1. The path is read innermost module first (see places_to_look).
+        def named_at(entries: darray[Named]&, from_module: sview, path: Path) -> i64 can[Abort.Panic]:
+            enclosing: mutable sview = from_module
+            for _ in 0..<places_to_look(from_module) |enclosing, entries, path|:
+                for position in 0..<entries.count |entries, enclosing, path|:
+                    return position.i64() if entries[position].name == path.name and declared_inside(entries[position].module_name, enclosing, path)
+                enclosing <- enclosing_module_of(enclosing)
+            -1
+
+        """
+        How many modules a path is read from inside of, from `from_module`: the module
+        itself, each module around it, then the top of the file, which is "". A path
+        resolves innermost module first: inside `module Outer`, `Inner::f` is
+        `Outer::Inner::f` where that exists, even beside a top-level `Inner::f`, and a bare
+        `f` is Outer's own before a top-level one.
+        """
+        def places_to_look(from_module: sview) -> usize can[Abort.Panic]:
+            return 1 if from_module.len == 0
+            separators: usize = for position in 1..<from_module.len |count: usize = 0| -> count:
+                count <- count + (1 if from_module[position - 1] == 58 and from_module[position] == 58 else 0)
+            separators + 2
+
+        # The module that encloses `module_name`: `Outer` for `Outer::Inner`, and "" for a top-level module.
+        def enclosing_module_of(module_name: sview) -> sview can[Abort.Panic]:
+            return module_name[0:0] if module_name.len < 2
+            cut: usize = for position in 1..<module_name.len |last: usize = 0| -> last:
+                last <- position - 1 if module_name[position - 1] == 58 and module_name[position] == 58 else last
+            module_name[0:cut]
+
+        # Whether a declaration of `declaring_module` is what `path` names when read from inside `enclosing`: the module `enclosing::M` for a path qualified by `M`, `enclosing` itself for a bare name.
+        def declared_inside(declaring_module: sview, enclosing: sview, path: Path) -> bool can[Abort.Panic]:
+            return declaring_module == enclosing if not path.qualified
+            return same_parts(declaring_module, path.module_name) if enclosing.len == 0
+            prefix: usize = enclosing.len + 2
+            return false if declaring_module.len <= prefix
+            return false if declaring_module[0:enclosing.len] != enclosing or declaring_module[enclosing.len:prefix] != "::"
+            same_parts(declaring_module[prefix:declaring_module.len], path.module_name)
+
+        """
+        Whether the module name `declared`, whose parts `::` joins, has the
+        parts of `spelled`, whose parts a dot or `::` joins: an identifier
+        keeps a `::` chain with dots between its parts.
+        """
+        def same_parts(declared: sview, spelled: sview) -> bool can[Abort.Panic]:
+            matched: i64 = for position in 0..<declared.len |at: i64 = 0| -> at:
+                at <- part_step(declared, spelled, position, at) if at >= 0 else at
+            matched == spelled.len.i64()
+
+        # Where in `spelled` the comparison stands after the byte of `declared` at `position`, from `at`, or -1 where the two differ.
+        def part_step(declared: sview, spelled: sview, position: usize, at: i64) -> i64 can[Abort.Panic]:
+            byte: u8 = declared[position]
+            next: u8 = spelled[at.usize()] if at.usize() < spelled.len else 0
+            return at + 1 if next == byte
+            first_colon: bool = byte == 58 and position + 1 < declared.len and declared[position + 1] == 58
+            return at + 1 if first_colon and next == 46
+            second_colon: bool = byte == 58 and position > 0 and declared[position - 1] == 58
+            return at if second_colon and at > 0 and spelled[(at - 1).usize()] == 46
+            -1
 
         def intrinsic_of(decorators: darray[Ast::Annotation]&, annotation_args: darray[sview]&) -> sview can[Abort.Panic]:
             for decorator in decorators |annotation_args|:

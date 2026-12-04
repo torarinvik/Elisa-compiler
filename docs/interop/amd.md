@@ -44,6 +44,38 @@ stays an ordinary function, so other GPU code can call it. A kernel returns
 target that is not a GPU the markers do nothing, and the module's functions
 describe a launch of a single thread.
 
+## Enums and `match`
+
+A kernel's choices can be enums, taken apart with `match`:
+
+```elisa
+const enum Scaling of u32:
+    Damped = 0
+    Kept = 1
+
+enum Step:
+    Whole
+    Scaled(rate: f32)
+
+def rate_of(scaling: Scaling, rate: f32) -> f32:
+    match scaling:
+        Scaling.Damped: rate * 0.5
+        _: rate
+
+def taken(value: f32, step: Step) -> f32:
+    match step:
+        Step.Whole: value
+        Step.Scaled(rate): value * rate
+```
+
+A `const enum` is the integer type it names after `of` on every GPU, so it
+is the kind to put in a struct the host program fills. A plain `enum`, and
+one whose variants carry values, belong inside the kernel: their layout is
+the compiler's own. A `match` is a statement or a value. Its arms may name a
+variant and the values it carries, a literal, a range such as `3..<8`,
+alternatives joined with `or`, or `_`, and may carry a guard. It compiles to
+comparisons and branches and calls nothing.
+
 ## Reaching GPU features
 
 The GPU module offers the same functions on both kinds of GPU:
@@ -85,13 +117,36 @@ global mutable partial_sums: BlockShared[array[f32, 256]]
 The memory starts with no defined contents and lasts until the block ends.
 Its size counts toward the block's limit.
 
+The array's length can be a constant rather than a literal, such as
+`array[f32, VALUES]` with `const VALUES: u32 = 256` declared beside it.
+
+## Half precision
+
+A kernel may read and write buffers of `f16`, a 16-bit float
+([half precision](../language/half-precision.md)). `.f16()` becomes one
+instruction that rounds to the nearest `f16`, ties to even:
+`v_cvt_f16_f32`, or, where the value is a product, a mixed multiply such as
+`v_fma_mixlo_f16` that rounds the product to an `f16` in the same step. A
+store of an `f16` writes 16 bits. A struct parameter with `f16` fields is
+laid out as a C struct with `_Float16` fields.
+
+## Arrays a thread holds
+
+As on [NVIDIA GPUs](nvidia.md#arrays-a-thread-holds), a counted loop with
+constant bounds that runs at most 32 times and indexes a fixed-size array
+with its counter is unrolled in full. Every index into the array is then a
+constant, so the array stays in the thread's registers instead of its much
+slower scratch memory.
+
 ## Loading a kernel
 
 Load the code object with `hipModuleLoad` or `hipModuleLoadData`, find the
 kernel with `hipModuleGetFunction`, and start it with
-`hipModuleLaunchKernel`. Scalars and pointers are passed as in C. A struct
-parameter is passed by value: the host passes a C struct with the same
-fields in the same order.
+`hipModuleLaunchKernel`. Scalars and pointers are passed as in C. A `view[T]`
+parameter is two parameters, a pointer to its first element and the number
+of elements as a 64-bit unsigned integer, as for an [exported C
+function](c.md). A struct parameter is passed by value: the host passes a C
+struct with the same fields in the same order.
 
 ## Sharing memory between threads
 

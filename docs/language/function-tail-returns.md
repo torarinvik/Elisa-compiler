@@ -25,7 +25,8 @@ types use the normal return-type diagnostic.
 
 The parser normalizes tails to `Stmt.Return` before type checking, flow analysis,
 proof analysis, and code generation. Source positions are retained. No new AST or
-backend ABI is needed.
+backend ABI is needed. A final `match` whose arms each move a linear value therefore
+returns from every arm, and the value is used up on every path.
 
 Regression fixtures: `backend/function_tail_error.elisa` checks fallible tails
 and catch success/error paths (exit 0). Other fixtures: `backend/function_tail_returns.elisa` (exit 0), and
@@ -35,6 +36,29 @@ and the self-hosted compiler agree on these tails. Separately built frontend
 consumers still need a rebuild from their parser sources. The stage0 regression is
 committed in the compiler repository as `26a06695`, with the void/unannotated
 correction in `3a5520d`.
+
+## A final `move`
+
+A final `move x` is a tail like any other expression. It gives `x` back at the
+end of a function, of each branch of the function's final `if` or `match`, or of
+a value block, which hands it to the local the block initializes:
+
+```elisa
+def handed_on(buffer: Buffer[Completed]) -> Buffer[Completed]:
+    move buffer
+
+held: Buffer[Completed] =
+    inner: Buffer[Completed] = handed_on(move outer)
+    move inner
+```
+
+Anywhere else a bare `move x` statement would throw the value away, so both
+compilers refuse it: with statements after it, or at the end of a function that
+returns nothing. To give a value a new name, write `move x as y`, which binds it
+to the new local `y` for the statements that follow.
+In `test/parity/fixtures/protocol_states/`, `accepted/move_tails.elisa` covers
+the tails, `accepted/move_as_binding.elisa` covers `move x as y`, and
+`rejected/discarded/` the refused statements.
 
 ## Tuple tails
 

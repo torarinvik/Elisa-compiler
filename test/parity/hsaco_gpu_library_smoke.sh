@@ -2,8 +2,12 @@
 # The standard library's GPU module must compile to an AMD GPU code object HIP
 # can load: thread positions and math become instructions, a `BlockShared`
 # global becomes the block's own memory, both barriers are present, and only
-# the kernel is visible outside the code object. Needs `ld.lld` and LLVM's
-# `llvm-objdump` and `llvm-readelf`; skips when either is missing.
+# the kernel is visible outside the code object. Kernels that keep fixed-size
+# local arrays compile too, and optimized, they keep the arrays in registers
+# rather than in scratch memory. Two kernels whose struct parameters share a
+# short name must each take their own module's struct, and block-shared
+# scratch whose length a named constant gives must keep it. Needs `ld.lld` and
+# LLVM's `llvm-objdump` and `llvm-readelf`; skips when either is missing.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -51,4 +55,44 @@ for level in -O0 -O2; do
     [[ "$visible" == "squash squash.kd " ]] || fail "$level left more than the kernel visible: $visible"
     echo "  $level: GPU library kernel emitted"
 done
+
+for fixture in fixed_array_local fixed_array_returned; do
+    for level in -O0 -O2; do
+        kernel="$WORK/$fixture$level.hsaco"
+        ELISA_LD_LLD="$LINKER" "$STAGE1" "$level" -mcpu=gfx1200 -emit hsaco -o "$kernel" "$ROOT/test/parity/fixtures/gpu/$fixture.elisa" >"$WORK/$fixture.log" 2>&1 || {
+            cat "$WORK/$fixture.log" >&2
+            fail "$fixture did not compile at $level"
+        }
+        "$READELF" --notes "$kernel" >"$WORK/$fixture.notes.txt"
+        grep -q '\.name: *ahead_scan$' "$WORK/$fixture.notes.txt" || fail "$fixture did not describe its kernel at $level"
+    done
+    grep -q '\.private_segment_fixed_size: *0$' "$WORK/$fixture.notes.txt" || fail "$fixture keeps its fixed-size array in scratch memory at -O2"
+    echo "  $fixture: fixed-size arrays kept in registers"
+done
+
+# `First::Call` is 8 bytes and `Second::Call` 12: each kernel's description must give its
+# by-value parameter the size of the struct its own module declares.
+fixture="$ROOT/test/parity/fixtures/gpu/same_short_struct_names.elisa"
+for level in -O0 -O2; do
+    ELISA_LD_LLD="$LINKER" "$STAGE1" "$level" -mcpu=gfx1200 -emit hsaco -o "$WORK/same_names.hsaco" "$fixture" >"$WORK/same_names.log" 2>&1 || {
+        cat "$WORK/same_names.log" >&2
+        fail "the same-short-name kernels did not compile at $level"
+    }
+    "$READELF" --notes "$WORK/same_names.hsaco" >"$WORK/same_names.txt"
+    sizes="$(awk '/\.size:/ { size = $2 } /\.value_kind: *by_value/ { by_value = by_value " " size } /^ *\.name:/ { print $2 by_value; by_value = "" }' "$WORK/same_names.txt" | sort | tr '\n' ';')"
+    [[ "$sizes" == "first 8;second 12;" ]] || fail "$level gave the struct parameters the wrong sizes: $sizes"
+done
+echo "  structs of the same short name kept apart"
+
+# `BlockShared[array[f32, VALUES]]` with VALUES 64 is 256 bytes of the block's memory.
+fixture="$ROOT/test/parity/fixtures/gpu/block_shared_named_length.elisa"
+for level in -O0 -O2; do
+    ELISA_LD_LLD="$LINKER" "$STAGE1" "$level" -mcpu=gfx1200 -emit hsaco -o "$WORK/named_length.hsaco" "$fixture" >"$WORK/named_length.log" 2>&1 || {
+        cat "$WORK/named_length.log" >&2
+        fail "the named-length scratch kernel did not compile at $level"
+    }
+    "$READELF" --notes "$WORK/named_length.hsaco" >"$WORK/named_length.txt"
+    grep -q '\.group_segment_fixed_size: *256$' "$WORK/named_length.txt" || fail "$level did not give the scratch the length VALUES names"
+done
+echo "  a named constant gives block-shared scratch its length"
 echo "hsaco gpu library smoke OK"

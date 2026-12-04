@@ -1,0 +1,284 @@
+# The walk behind the array view check (array_view_arguments.elisa): every function's
+# statements, with the locals each scope declares and the view its return type declares, every
+# call and method call in them whose function is the only one of its name, and every typed
+# local, assignment, return and struct literal that keeps a view (view_destinations.elisa).
+# Every expression that can hold a call is walked: a comprehension's element and filter with
+# its variable in scope, a `match` or `catch` arm, a lambda's body, a `get ... else`
+# fallback or recovery, a record update and the elements of set, dict and multi-index
+# expressions.
+
+extend Semantic:
+    private:
+        # The module that declares the one function named FUNCTION_NAME ("" for the top level).
+        def only_function_module(table: SymbolTable&, function_name: sview) -> sview @source:
+            can Abort.Panic:
+                found_module: mutable sview @source = ""
+                row: mutable u32 = symbol_chain_head(table, function_name)
+                while row != SYMBOL_INDEX_ROW_NONE |row, found_module, function_name, table|:
+                    symbol: Symbol& = &table.symbols[row.usize()]
+                    row <- table.symbol_name_next[row.usize()]
+                    if symbol.kind == SymbolKind.Func and symbol.name == function_name:
+                        found_module <- symbol.module_owner
+                return found_module
+
+        # `view[T]` for the interned view row VIEW_ID, as Elisa-core spells a parameter type.
+        def view_parameter_spelling(view_id: u32, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                bytes: mutable darray[u8] = []
+                bytes.extend("view[")
+                bytes.extend(diagnostic_name_of_row(interned_elem(view_id, 0, table), table))
+                bytes.push(93)
+                intern_joined_text(bytes, table)
+
+        # The type of parameter POSITION of the one function FUNCTION_NAME, where that
+        # parameter is a `view[T]`.
+        def view_parameter_at(table: SymbolTable&, function_name: sview, position: int) -> (is_view: bool, type_id: u32):
+            can Abort.Panic:
+                return (false, 0) if position < 0
+                row: u32 = function_parameter_row_at_firm(table, function_name, position.usize())
+                return (false, 0) if row == 4294967295 or row.usize() >= table.function_param_type_id.count
+                type_id: u32 = table.function_param_type_id[row.usize()]
+                (interned_kind(type_id, table) == SemTypeKind.Container and interned_name(type_id, table) == "view", type_id)
+
+        # Refuses the method call `RECEIVER.METHOD_NAME(...)` CALLEE spells when RECEIVER is an
+        # array and the one function METHOD_NAME names takes a `view[T]` first. Elisa-core reads
+        # `.METHOD_NAME` as a field of the array: a fixed-size array has none, and a dynamic
+        # array is its runtime struct `DynArray`, which has no field of that name.
+        def check_view_method_receiver(callee: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if callee is Expr.Field(receiver, method_name, field_pos):
+                    return if direct_function_count(table, method_name) != 1 or not view_parameter_at(table, method_name, 0).is_view
+                    actual: sview @source = array_receiver_spelling(receiver, locals, globals, table)
+                    return if actual == ""
+                    diagnostic: Diagnostic = Diagnostic{kind: DiagnosticKind.UnknownFieldAccess, name: method_name, pos: field_pos, line: field_pos.line, expected: "DynArray", actual: ""} if sview_starts_with(actual, "darray[") else Diagnostic{kind: DiagnosticKind.FieldAccessOnPrimitive, name: "", pos: field_pos, line: field_pos.line, expected: "", actual: actual}
+                    table.diagnostics <- table.diagnostics.push(diagnostic)
+
+        # Refuses the field FIELD_NAME of RECEIVER where RECEIVER is a fixed-size array, or a
+        # reference to one, and the field is neither `count` nor `len`: those two are its
+        # length, and Elisa-core refuses any other as `field access requires struct type, got
+        # u32[2]`.
+        def check_fixed_array_field(receiver: Ast::Expr, field_name: sview, field_pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if field_name == "count" or field_name == "len"
+                if receiver is Expr.Ident(name, _):
+                    bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
+                    fixed_array: bool = bound.found and (bound.place.shape == ViewArgumentShape.FixedArray or bound.place.shape == ViewArgumentShape.FixedArrayReference)
+                    if fixed_array and bound.place.array_spelling != "":
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.FieldAccessOnPrimitive, name: "", pos: field_pos, line: field_pos.line, expected: "", actual: bound.place.array_spelling})
+
+        # Refuses each argument of the call CALLEE(ARGUMENTS) that is an array given for a
+        # `view[T]` parameter of the one function CALLEE names.
+        def check_view_call_arguments(callee: Ast::Expr, arguments: darray[Ast::Expr] @source, argument_names: darray[sview @source], locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                function_name: sview @source = match callee:
+                    Expr.Ident(name, _): name
+                    Expr.Scope(_, name, _): name
+                    _: sview("", 0, 0)
+                return if function_name == "" or callee_is_lexical_binding(callee, table) or direct_function_count(table, function_name) != 1
+                for argument_index in 0..<arguments.count |table|:
+                    named: bool = argument_index < argument_names.count and argument_names[argument_index] != ""
+                    position: int = function_parameter_index(table, function_name, argument_names[argument_index]) if named else argument_index.int()
+                    parameter: (is_view: bool, type_id: u32) = view_parameter_at(table, function_name, position)
+                    continue if not parameter.is_view
+                    actual: sview @source = array_argument_spelling(arguments[argument_index], locals, globals, table)
+                    continue if actual == ""
+                    expected: sview @source = view_parameter_spelling(parameter.type_id, table)
+                    rebind function_spelling: sview @source, table = module_qualified_name(only_function_module(table, function_name), function_name, table)
+                    argument_pos: Ast::Pos = Ast::expr_pos(arguments[argument_index])
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.FirmArgTypeMismatch, name: function_spelling, pos: argument_pos, line: argument_pos.line, expected: expected, actual: actual, expected_count: (position + 1).u32()})
+
+        # Walks EXPRESSION for calls, checking each one's arguments.
+        def walk_view_argument_expression(expression: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, return_view: sview @source, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Call(callee, arguments, argument_names, _):
+                        table <- check_view_call_arguments(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
+                        table <- check_view_method_receiver(callee, locals, globals, table) can Global{Read,Write}
+                        # A method call's receiver is checked above, not as a field read.
+                        match callee:
+                            Expr.Field(method_receiver, _, _):
+                                table <- walk_view_argument_expression(method_receiver, locals, globals, return_view, table) can Global{Read,Write}
+                            _:
+                                table <- walk_view_argument_expression(callee, locals, globals, return_view, table) can Global{Read,Write}
+                        for argument in arguments |table|:
+                            table <- walk_view_argument_expression(argument, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.Binary(left, _, right, _) | Expr.Index(left, right, _) | Expr.Refinement(left, right, _):
+                        table <- walk_view_argument_expression(left, locals, globals, return_view, table) can Global{Read,Write}
+                        table <- walk_view_argument_expression(right, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.Field(receiver, field_name, field_pos):
+                        table <- check_fixed_array_field(receiver, field_name, field_pos, locals, globals, table) can Global{Read,Write}
+                        table <- walk_view_argument_expression(receiver, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.Unary(_, inner, _) | Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        table <- walk_view_argument_expression(inner, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.Slice(sliced, low, high, _):
+                        table <- walk_view_argument_expression(sliced, locals, globals, return_view, table) can Global{Read,Write}
+                        table <- walk_view_argument_expression(low, locals, globals, return_view, table) can Global{Read,Write}
+                        table <- walk_view_argument_expression(high, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.If(condition, then_value, else_value, _):
+                        table <- walk_view_argument_expression(condition, locals, globals, return_view, table) can Global{Read,Write}
+                        table <- walk_view_argument_expression(then_value, locals, globals, return_view, table) can Global{Read,Write}
+                        table <- walk_view_argument_expression(else_value, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _):
+                        for element in elements |table|:
+                            table <- walk_view_argument_expression(element, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.Construct(type_expression, fields, _):
+                        for field in fields |table|:
+                            table <- walk_view_argument_expression(field.value, locals, globals, return_view, table) can Global{Read,Write}
+                        table <- check_view_fields(type_expression, fields, locals, globals, table) can Global{Read,Write}
+                    Expr.Block(statements, value, _, _):
+                        mark: usize = locals.count
+                        table <- walk_view_argument_statements(statements, locals, globals, return_view, table) can Global{Read,Write}
+                        table <- walk_view_argument_expression(value, locals, globals, return_view, table) can Global{Read,Write}
+                        locals.truncate(mark)
+                    Expr.Comprehension(variable, iterable, condition, body, _, _):
+                        table <- walk_view_argument_expression(iterable, locals, globals, return_view, table) can Global{Read,Write}
+                        mark: usize = locals.count
+                        locals.push(unknown_view_argument_local(variable))
+                        table <- walk_view_argument_expression(condition, locals, globals, return_view, table) can Global{Read,Write}
+                        table <- walk_view_argument_expression(body, locals, globals, return_view, table) can Global{Read,Write}
+                        locals.truncate(mark)
+                    Expr.Match(scrutinee, arms, _) | Expr.Catch(scrutinee, arms, _):
+                        table <- walk_view_argument_expression(scrutinee, locals, globals, return_view, table) can Global{Read,Write}
+                        table <- walk_view_argument_arms(arms, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.Lambda(parameters, body, _):
+                        # A lambda's `return` leaves the lambda, not the function around it.
+                        mark: usize = locals.count
+                        for parameter in parameters |locals|:
+                            locals.push(unknown_view_argument_local(parameter))
+                        table <- walk_view_argument_statements(body, locals, globals, "", table) can Global{Read,Write}
+                        locals.truncate(mark)
+                    Expr.GetElse(guarded, recovery, _):
+                        table <- walk_view_argument_expression(guarded, locals, globals, return_view, table) can Global{Read,Write}
+                        table <- walk_view_argument_scope(recovery, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.RecordUpdate(base, fields, _):
+                        table <- walk_view_argument_expression(base, locals, globals, return_view, table) can Global{Read,Write}
+                        for field in fields |table|:
+                            table <- walk_view_argument_expression(field.value, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.SetLit(elements, _):
+                        for element in elements |table|:
+                            table <- walk_view_argument_expression(element, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.DictLit(entries, _):
+                        for entry in entries |table|:
+                            table <- walk_view_argument_expression(entry.key, locals, globals, return_view, table) can Global{Read,Write}
+                            table <- walk_view_argument_expression(entry.value, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.IndexN(object, arguments, _):
+                        table <- walk_view_argument_expression(object, locals, globals, return_view, table) can Global{Read,Write}
+                        for argument in arguments |table|:
+                            table <- walk_view_argument_expression(argument, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.RegionNew(operand, _, _):
+                        table <- walk_view_argument_expression(operand, locals, globals, return_view, table) can Global{Read,Write}
+                    Expr.StaticEffectCall(arguments: arguments, _):
+                        for argument in arguments |table|:
+                            table <- walk_view_argument_expression(argument, locals, globals, return_view, table) can Global{Read,Write}
+                    _:
+                        pass
+
+        # Walks each arm of a `match` or `catch`, its pattern's bindings in scope in its
+        # guard and body.
+        def walk_view_argument_arms(arms: darray[Ast::MatchArm] @source, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, return_view: sview @source, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for arm in arms |table|:
+                    mark: usize = locals.count
+                    binders: mutable darray[sview] = []
+                    collect_pattern_binding_names(arm.pattern, &binders)
+                    for binder in binders |locals|:
+                        locals.push(unknown_view_argument_local(binder))
+                    table <- walk_view_argument_expression(arm.guard, locals, globals, return_view, table) can Global{Read,Write}
+                    table <- walk_view_argument_statements(arm.body, locals, globals, return_view, table) can Global{Read,Write}
+                    locals.truncate(mark)
+
+        # Walks BODY as a scope of its own: the locals it declares end with it.
+        def walk_view_argument_scope(body: darray[Ast::Stmt] @source, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, return_view: sview @source, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                mark: usize = locals.count
+                table <- walk_view_argument_statements(body, locals, globals, return_view, table) can Global{Read,Write}
+                locals.truncate(mark)
+
+        # Walks STATEMENTS, adding the locals each declares once its value has been walked:
+        # a declaration's value reads the names in scope before it.
+        def walk_view_argument_statements(statements: darray[Ast::Stmt] @source, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, return_view: sview @source, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table|:
+                    match statement:
+                        Stmt.Expr(expression, _) | Stmt.Contract(_, expression, _):
+                            table <- walk_view_argument_expression(expression, locals, globals, return_view, table) can Global{Read,Write}
+                        Stmt.VarDecl(name, type_expression, value, declaration_pos):
+                            table <- walk_view_argument_expression(value, locals, globals, return_view, table) can Global{Read,Write}
+                            table <- check_view_declaration(name, type_expression, value, declaration_pos, locals, globals, table) can Global{Read,Write}
+                            declared: ViewArgumentLocal = declared_view_argument_local(name, type_expression, table) can Global{Read,Write}
+                            locals.push(declared if declared.spelling != "" else (assigned_view_argument_local(name, value, locals, table) can Global{Read,Write}))
+                        Stmt.Assign(target, operator, value, _):
+                            table <- walk_view_argument_expression(target, locals, globals, return_view, table) can Global{Read,Write}
+                            table <- walk_view_argument_expression(value, locals, globals, return_view, table) can Global{Read,Write}
+                            table <- check_view_assignment(target, value, locals, globals, table) can Global{Read,Write} if operator == TokenKind.LArrow
+                            if operator == TokenKind.Assign and target is Expr.Ident(name, _):
+                                locals.push(assigned_view_argument_local(name, value, locals, table) can Global{Read,Write}) if name != "_"
+                        Stmt.If(condition, then_body, else_body, _):
+                            table <- walk_view_argument_expression(condition, locals, globals, return_view, table) can Global{Read,Write}
+                            table <- walk_view_argument_scope(then_body, locals, globals, return_view, table) can Global{Read,Write}
+                            table <- walk_view_argument_scope(else_body, locals, globals, return_view, table) can Global{Read,Write}
+                        Stmt.While(condition, body, _):
+                            table <- walk_view_argument_expression(condition, locals, globals, return_view, table) can Global{Read,Write}
+                            table <- walk_view_argument_scope(body, locals, globals, return_view, table) can Global{Read,Write}
+                        Stmt.For(bind, variables, iterable, body, _):
+                            table <- walk_view_argument_expression(iterable, locals, globals, return_view, table) can Global{Read,Write}
+                            mark: usize = locals.count
+                            locals.push(unknown_view_argument_local(bind)) if bind != ""
+                            for variable in variables |locals|:
+                                locals.push(unknown_view_argument_local(variable))
+                            table <- walk_view_argument_statements(body, locals, globals, return_view, table) can Global{Read,Write}
+                            locals.truncate(mark)
+                        Stmt.Block(_, _, binding, body, _):
+                            mark: usize = locals.count
+                            locals.push(unknown_view_argument_local(binding)) if binding != ""
+                            table <- walk_view_argument_statements(body, locals, globals, return_view, table) can Global{Read,Write}
+                            locals.truncate(mark)
+                        Stmt.Match(scrutinee, arms, _):
+                            table <- walk_view_argument_expression(scrutinee, locals, globals, return_view, table) can Global{Read,Write}
+                            table <- walk_view_argument_arms(arms, locals, globals, return_view, table) can Global{Read,Write}
+                        Stmt.Return(value, return_pos):
+                            if value is returned:
+                                table <- walk_view_argument_expression(returned, locals, globals, return_view, table) can Global{Read,Write}
+                                table <- check_view_return(returned, return_pos, return_view, locals, globals, table) can Global{Read,Write}
+                        _:
+                            pass
+
+        # The arrays the file declares as globals and constants.
+        def collect_view_argument_globals(declarations: darray[Ast::Decl] @source, globals: mutable darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |globals|:
+                    match declaration:
+                        Decl.Const(name, type_expression, _, _, _):
+                            globals.push(declared_view_argument_local(name, type_expression, table) can Global{Read,Write})
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            collect_view_argument_globals(body, globals, table) can Global{Read,Write}
+                        _:
+                            pass
+
+        # Walks each function DECLARATIONS holds, its parameters the first locals in scope.
+        def walk_view_argument_declarations(declarations: darray[Ast::Decl] @source, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table|:
+                    match declaration:
+                        Decl.Func(_, parameters, return_type, body, _, _, _):
+                            locals: mutable darray[ViewArgumentLocal] = []
+                            for parameter in parameters |locals, table|:
+                                locals.push(declared_view_argument_local(parameter.name, parameter.type_expression, table) can Global{Read,Write})
+                            declared_return: Ast::Expr = get return_type else (Ast::Expr.Absent)
+                            return_view: sview @source = declared_view_spelling(declared_return, table) can Global{Read,Write}
+                            table <- walk_view_argument_statements(body, &locals, globals, return_view, table) can Global{Read,Write}
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            table <- walk_view_argument_declarations(body, globals, table) can Global{Read,Write}
+                        _:
+                            pass
+
+    public:
+        # Refuses a fixed-size or dynamic array, a reference to one or an array literal given
+        # where a `view[T]` is expected, as Elisa-core does: for a parameter, as a method call's
+        # receiver, to a typed local, in an assignment, as a returned value and in a struct
+        # literal's field.
+        def check_array_view_arguments(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                globals: mutable darray[ViewArgumentLocal] = []
+                collect_view_argument_globals(file.top_decls, &globals, table) can Global{Read,Write}
+                table <- walk_view_argument_declarations(file.top_decls, &globals, table) can Global{Read,Write}

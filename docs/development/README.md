@@ -39,6 +39,20 @@ files. Removing them from a checkout requires seeding Stage1 again before
 compiling there. A snapshot installed with `scripts/install_stage1.sh`
 keeps its own compiler and runtime.
 
+A seed publishes the compiler and its runtime object together, and only
+after both are built. While Stage0 compiles the compiler's sources, the seed
+prepares everything that needs none of Stage0's output. Stage0 keeps working
+after its object is complete, so the seed links the compiler from a private
+snapshot of that object as soon as it exists, and accepts the link only if
+Stage0 then exits successfully and the snapshot equals the object it left;
+otherwise it links again from the finished object. The new compiler builds
+the runtime object next, because the runtime a compiler links must be the
+one that compiler produces. A runtime whose stamp still matches the new
+compiler and the runtime sources is kept. Nothing is published before both
+are ready, so a seed that fails or is stopped while it builds leaves the
+installed compiler and runtime usable. A seed stopped at its deadline cannot
+remove its staging directories; the next seed removes them.
+
 The wrapper refuses a checkout's compiler when any file of the toolchain
 that seeded it changes, so updating LLVM, Clang or the system linker means
 seeding again. An installed snapshot is checked only against the LLVM

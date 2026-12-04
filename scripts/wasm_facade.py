@@ -116,6 +116,28 @@ const UTF8_DECODER = new TextDecoder();
 
 function align(value, boundary = 16) {{ return (value + boundary - 1) & ~(boundary - 1); }}
 
+const HALF_VIEW = new DataView(new ArrayBuffer(8));
+/** The bits of the IEEE 754 binary16 nearest `value`, ties to even: WebAssembly has no f16, so LLVM asks the host to convert. */
+function halfBits(value) {{
+  if (Number.isNaN(value)) return 0x7e00;
+  HALF_VIEW.setFloat64(0, value);
+  const sign = HALF_VIEW.getUint16(0) & 0x8000, magnitude = Math.abs(value);
+  // 65520 lies halfway between the largest f16, 65504, and the next step, which is infinity.
+  if (magnitude >= 65520) return sign | 0x7c00;
+  const exponent = magnitude < 2 ** -14 ? -14 : ((HALF_VIEW.getUint16(0) >> 4) & 0x7ff) - 1023;
+  const scaled = magnitude / 2 ** (exponent - 10);
+  let units = Math.floor(scaled);
+  const rest = scaled - units;
+  if (rest > 0.5 || (rest === 0.5 && units % 2 === 1)) units += 1;
+  return sign | (((exponent + 15) << 10) + units - 1024);
+}}
+/** The value of the IEEE 754 binary16 `bits`. */
+function halfValue(bits) {{
+  const sign = bits & 0x8000 ? -1 : 1, exponent = (bits >> 10) & 0x1f, fraction = bits & 0x3ff;
+  if (exponent === 0x1f) return fraction ? NaN : sign * Infinity;
+  return exponent === 0 ? sign * fraction * 2 ** -24 : sign * (1024 + fraction) * 2 ** (exponent - 25);
+}}
+
 /** Create the small host ABI used by Elisa's portable runtime. User imports win. */
 export function createElisaImports(options = {{}}) {{
   const customImports = options.imports ?? {{}};
@@ -213,6 +235,9 @@ export function createElisaImports(options = {{}}) {{
     snprintf() {{ return -1; }},
     backtrace() {{ return 0; }},
     backtrace_symbols_fd() {{}},
+    __truncsfhf2(value) {{ return halfBits(value); }},
+    __truncdfhf2(value) {{ return halfBits(value); }},
+    __extendhfsf2(bits) {{ return halfValue(bits); }},
     elisa_profile_allocation_negotiate() {{ return 0; }},
     elisa_profile_region_layout_negotiate() {{ return 0; }},
     elisa_profile_region_layout_v1() {{}},

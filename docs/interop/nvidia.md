@@ -40,6 +40,38 @@ stays an ordinary function, so other GPU code can call it. A kernel returns
 is not a GPU the markers do nothing, and the module's functions describe a
 launch of a single thread.
 
+## Enums and `match`
+
+A kernel's choices can be enums, taken apart with `match`:
+
+```elisa
+const enum Scaling of u32:
+    Damped = 0
+    Kept = 1
+
+enum Step:
+    Whole
+    Scaled(rate: f32)
+
+def rate_of(scaling: Scaling, rate: f32) -> f32:
+    match scaling:
+        Scaling.Damped: rate * 0.5
+        _: rate
+
+def taken(value: f32, step: Step) -> f32:
+    match step:
+        Step.Whole: value
+        Step.Scaled(rate): value * rate
+```
+
+A `const enum` is the integer type it names after `of` on every GPU, so it
+is the kind to put in a struct the host program fills. A plain `enum`, and
+one whose variants carry values, belong inside the kernel: their layout is
+the compiler's own. A `match` is a statement or a value. Its arms may name a
+variant and the values it carries, a literal, a range such as `3..<8`,
+alternatives joined with `or`, or `_`, and may carry a guard. It compiles to
+comparisons and branches and calls nothing.
+
 ## Reaching GPU features
 
 The standard library's GPU module wraps what a kernel asks of the device.
@@ -100,12 +132,52 @@ The memory starts with no defined contents and lasts until the block ends.
 Its size counts toward the block's shared-memory limit. On any other target a
 `BlockShared` global is an ordinary global.
 
+The array's length can be a constant rather than a literal, such as
+`array[f32, VALUES]` with `const VALUES: u32 = 256` declared beside it.
+
+## Half precision
+
+A kernel may read and write buffers of `f16`, a 16-bit float
+([half precision](../language/half-precision.md)). `.f16()` becomes one
+`cvt.rn.f16.f32` instruction, which rounds to the nearest `f16`, ties to
+even; `.f32()` becomes `cvt.f32.f16`, and a store of an `f16` writes 16
+bits. From `-mcpu=sm_53` on, arithmetic on two `f16` values is `f16`
+arithmetic such as `mul.rn.f16`; before it, each operation is computed in
+`f32` and rounded back, which gives the same results. A struct parameter
+with `f16` fields is laid out as a C struct with `_Float16` fields.
+
+```elisa
+def narrow(source: f32&, destination: mutable f16&, index: u32, scale: f32) -> void:
+    destination[index] <- (source[index] * scale).f16()
+```
+
+## Arrays a thread holds
+
+A fixed-size array, such as a local `f32[8]`, stays in the thread's
+registers only where every index into it is a constant. An index the program
+computes puts the array in the thread's local memory, which is much slower.
+So a counted loop is unrolled in full when its bounds are constants, it runs
+at most 32 times, and its counter indexes such an array:
+
+```elisa
+rates: f32[LOADS] = loaded(tape, line)
+sum: f32 = for ahead in 0..<LOADS |total: f32 = 0.0| -> total:
+    total <- total + rates[ahead]
+```
+
+Unrolled, `rates[ahead]` becomes `rates[0]`, `rates[1]` and so on. A loop
+that runs more often, whose bounds are known only when it runs, or that
+indexes only memory outside the thread stays a loop.
+
 ## Loading a kernel
 
 Pass the PTX text to `cuModuleLoadData`, find the kernel with
 `cuModuleGetFunction`, and start it with `cuLaunchKernel`. Scalars and
-pointers are passed as in C. A struct parameter is passed by value: the host
-passes a C struct with the same fields in the same order.
+pointers are passed as in C. A `view[T]` parameter is two parameters, a
+pointer to its first element and the number of elements as a 64-bit
+unsigned integer, as for an [exported C function](c.md). A struct parameter
+is passed by value: the host passes a C struct with the same fields in the
+same order.
 
 ## Sharing memory between threads
 

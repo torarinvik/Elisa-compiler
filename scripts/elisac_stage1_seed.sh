@@ -4,6 +4,12 @@
 # ceiling so a runaway compile is killed with a message rather than by the OS.
 #
 # Sourced by elisac_stage1.sh, which owns ROOT/BIN and the toolchain variables this reads.
+#
+# What needs none of the compiler's output is prepared while the compiler runs, and the
+# product links as soon as its object exists (elisac_stage1_seed_link.sh). What is left
+# after the compiler exits is the part that needs the linked product: building the runtime
+# object with it.
+. "$(dirname "${BASH_SOURCE[0]}")/elisac_stage1_seed_link.sh"
 
 watch_seed_memory() {
   local pid="$1" limit="$2" interval="$3" marker="$4"
@@ -44,9 +50,9 @@ stop_seed_memory_watch() {
 }
 
 seed_build() {
-  local libdir seed_lock seed_lock_pid global_seed_lock global_seed_lock_pid seed_max_rss_kb seed_rss_poll_seconds seed_opt_level seed_output seed_object seed_object_output seed_profile_hook_source seed_runtime_obj seed_bootstrap_kind seed_runtime_sha256_expected seed_runtime_sha256_actual seed_retained_server
-  local seed_hook_mode
-  local -a seed_link_flags seed_link_objects
+  local seed_lock seed_lock_pid global_seed_lock global_seed_lock_pid seed_max_rss_kb seed_rss_poll_seconds seed_opt_level seed_output seed_object seed_object_output seed_profile_hook_source seed_runtime_obj seed_bootstrap_kind seed_runtime_sha256_expected seed_runtime_sha256_actual seed_retained_server
+  local seed_hook_mode seed_object_snapshot seed_early_link_messages seed_llvm_libdir seed_cxx_lib
+  local -a seed_link_flags seed_link_extra_objects seed_rpath
   # The EXIT trap runs outside this function's local scope. Keep the lock
   # path available to it and create its parent in a fresh checkout.
   mkdir -p "$ROOT/bin" "$ROOT/build"
@@ -118,6 +124,10 @@ seed_build() {
   fi
   printf '%s\n' "$$" >"$seed_lock/pid"
   printf '%s\n' "$$" >"$global_seed_lock/pid"
+  # A seed stopped at its deadline is killed outright and removes nothing. Both seed locks
+  # are held here, so every staging directory an earlier seed left is abandoned.
+  rm -rf -- "${BIN}.tmp."* "$ROOT/bin/.stage1-runtime-compiler."* "$ROOT/bin/.stage1-bootstrap."* \
+    "${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}.seed."*
   # Never link directly over the product binary. Readers may be compiling through the wrapper
   # while another session refreshes the seed; an in-place clang output can expose a truncated
   # executable or make two adjacent parity probes use different compiler generations. Link next
@@ -144,6 +154,9 @@ seed_build() {
   ELISA_SEED_RUNTIME_COMPILER_DIR=""
   ELISA_SEED_RUNTIME_COMPILER=""
   ELISA_SEED_LLVM_BRIDGE="$ELISA_SEED_STAGE_DIR/llvm_bridge.o"
+  ELISA_SEED_EARLY_LINK_PID=""
+  seed_object_snapshot="$ELISA_SEED_STAGE_DIR/elisac_stage1.snapshot.o"
+  seed_early_link_messages="$ELISA_SEED_STAGE_DIR/early-link.stderr"
   finish_seed_freshness_check() {
     local status=0
     if [[ -n "${ELISA_SEED_STAGE0_FRESH_PID:-}" ]]; then
@@ -161,6 +174,11 @@ seed_build() {
       kill "$ELISA_SEED_BRIDGE_PID" 2>/dev/null || true
       wait "$ELISA_SEED_BRIDGE_PID" 2>/dev/null || true
       ELISA_SEED_BRIDGE_PID=""
+    fi
+    if [[ -n "$ELISA_SEED_EARLY_LINK_PID" ]]; then
+      kill "$ELISA_SEED_EARLY_LINK_PID" 2>/dev/null || true
+      wait "$ELISA_SEED_EARLY_LINK_PID" 2>/dev/null || true
+      ELISA_SEED_EARLY_LINK_PID=""
     fi
     if [[ -n "$ELISA_SEED_RECEIPT_PID" ]]; then
       kill "$ELISA_SEED_RECEIPT_PID" 2>/dev/null || true
@@ -246,7 +264,7 @@ seed_build() {
   # A Stage1 bootstrap may be built from compiler sources that import helpers from
   # native_runtime_support. The caller supplies a matching, SHA-256-pinned runtime
   # for this one link; the new product still rebuilds its runtime below.
-  seed_link_objects=("$seed_object")
+  seed_link_extra_objects=()
   seed_runtime_obj="${ELISA_STAGE1_SEED_RUNTIME_OBJ:-}"
   seed_runtime_sha256_expected="${ELISA_STAGE1_SEED_RUNTIME_SHA256:-}"
   if [[ -n "$seed_runtime_obj" ]]; then
@@ -278,7 +296,7 @@ seed_build() {
       exit 2
     }
     echo "seed: linking bootstrap runtime $seed_runtime_obj" >&2
-    seed_link_objects+=("$seed_runtime_obj")
+    seed_link_extra_objects+=("$seed_runtime_obj")
   elif [[ -n "$seed_runtime_sha256_expected" ]]; then
     echo "seed: bootstrap runtime SHA-256 supplied without an object path" >&2
     exit 2
@@ -341,8 +359,8 @@ seed_build() {
   seed_parallel_ir="${ELISACORE_PARALLEL_IR-1}"
   seed_parallel_opt_import="${ELISACORE_PARALLEL_OPT_IMPORT-100}"
   # Prepare the independently keyed LLVM bridge while the bootstrap compiler runs.
-  # The result is joined before linking, and cleanup kills it on every early exit.
-  bash "$ROOT/scripts/build_stage1_llvm_bridge.sh" "$ELISA_SEED_LLVM_BRIDGE" &
+  # The seed joins it before it accepts a link, and cleanup kills it on every early exit.
+  seed_build_llvm_bridge &
   ELISA_SEED_BRIDGE_PID=$!
   # Stage1 includes its own standard-library copy; authorize only that exact file. The
   # bootstrap loader still requires it to appear in the expanded include set.
@@ -360,41 +378,6 @@ seed_build() {
   local seed_rss_limit_marker="$ELISA_SEED_STAGE_DIR/rss-limit"
   watch_seed_memory "$seed_pid" "$seed_max_rss_kb" "$seed_rss_poll_seconds" "$seed_rss_limit_marker" &
   ELISA_SEED_RSS_PID=$!
-  # Wait for the bootstrap directly. In particular, do not charge the last
-  # RSS polling interval to a child that has already saved its checkpoint.
-  seed_status=0
-  wait "$seed_pid" || seed_status=$?
-  stop_seed_memory_watch
-  if [[ -e "$seed_rss_limit_marker" ]]; then
-    exit 125
-  fi
-  if [[ "$seed_status" -ne 0 ]]; then
-    if [[ "$seed_status" -gt 128 ]]; then
-      echo "seed: $seed_bootstrap_kind bootstrap compiler $BOOTSTRAP_BIN terminated with status $seed_status (signal $((seed_status - 128)))" >&2
-    else
-      echo "seed: $seed_bootstrap_kind bootstrap compiler $BOOTSTRAP_BIN failed with status $seed_status" >&2
-    fi
-    exit "$seed_status"
-  fi
-  if ! finish_seed_freshness_check; then
-    echo "seed: refusing to link a product built by a stale or unverifiable Stage0" >&2
-    exit 2
-  fi
-  # Sources were read by the bootstrap compiler above; verify they did not change
-  # meanwhile while the product links, and join before publishing it.
-  if [[ -n "${ELISA_SEED_INPUTS_PID:-}" ]]; then
-    if ! wait "$ELISA_SEED_INPUTS_PID"; then
-      echo "seed: could not fingerprint the Stage1 inputs" >&2
-      exit 2
-    fi
-    ELISA_SEED_INPUTS_PID=""
-    ELISA_STAGE1_SEED_INPUTS="$(cat "$ELISA_SEED_INPUTS_FILE")"
-  fi
-  local seed_inputs_check_pid=""
-  if [[ -n "${ELISA_STAGE1_SEED_INPUTS:-}" ]]; then
-    elisa_stage1_provenance check-inputs "$ROOT" "$ELISA_STAGE1_SEED_INPUTS" ${ELISA_STAGE1_SEED_WRITES:+"$ELISA_STAGE1_SEED_WRITES"} &
-    seed_inputs_check_pid=$!
-  fi
   ELISA_SEED_OUTPUT_DIR="$(mktemp -d "${BIN}.tmp.XXXXXXXX")"
   seed_output="$ELISA_SEED_OUTPUT_DIR/$(basename "$BIN")"
   ELISA_SEED_OUTPUT="$seed_output"
@@ -448,37 +431,17 @@ seed_build() {
   else
     bash "$ROOT/scripts/write_profiler_hook_fallbacks.sh" >"$seed_profile_hook_source"
   fi
-  local seed_llvm_bridge="$ELISA_SEED_LLVM_BRIDGE"
-  if ! wait "$ELISA_SEED_BRIDGE_PID"; then
-    ELISA_SEED_BRIDGE_PID=""
-    echo "seed: LLVM bridge build failed" >&2
-    exit 2
-  fi
-  ELISA_SEED_BRIDGE_PID=""
-  seed_link_objects+=("$seed_llvm_bridge")
-  local seed_cxx_lib=-lc++
+  seed_link_extra_objects+=("$ELISA_SEED_LLVM_BRIDGE")
+  seed_cxx_lib=-lc++
   [[ "$ELISA_HOST_OS" == Linux ]] && seed_cxx_lib=-lstdc++
-  libdir="$("$LLVM_CONFIG" --libdir)"
+  seed_llvm_libdir="$("$LLVM_CONFIG" --libdir)"
   # Windows has no rpath: the LLVM DLL is found beside clang on PATH.
-  local -a seed_rpath=(-Wl,-rpath,"$libdir")
+  seed_rpath=(-Wl,-rpath,"$seed_llvm_libdir")
   [[ "$ELISA_HOST_OS" == Windows ]] && seed_rpath=()
-  "$ELISA_CLANG_TOOL" -fno-builtin "${seed_link_flags[@]}" -o "$seed_output" "${seed_link_objects[@]}" "$seed_profile_hook_source" -L"$libdir" $ELISA_LLVM_LIBS "$seed_cxx_lib" $ELISA_LINK_EXE_FLAGS "${seed_rpath[@]}"
-  rm -f "$seed_llvm_bridge"
-  if [[ -n "$seed_runtime_obj" ]]; then
-    seed_runtime_sha256_actual="$(elisa_sha256 "$seed_runtime_obj" | awk '{print $1}')"
-    [[ "$seed_runtime_sha256_actual" == "$seed_runtime_sha256_expected" ]] || {
-      echo "seed: bootstrap runtime changed during link; refusing to publish $seed_output" >&2
-      exit 2
-    }
-  fi
-  if [[ -n "$seed_inputs_check_pid" ]] && ! wait "$seed_inputs_check_pid"; then
-    echo "seed: refusing to publish a product built while its source inputs were changing" >&2
-    exit 2
-  fi
-  # Prepare the receipt and the matching runtime before making the new compiler
-  # visible. A failed or timed-out runtime build leaves the installed set usable.
-  elisa_stage1_provenance record-verified "$ROOT" "$seed_output" "$ELISA_STAGE1_SEED_INPUTS" &
-  ELISA_SEED_RECEIPT_PID=$!
+  seed_link_when_object_lands &
+  ELISA_SEED_EARLY_LINK_PID=$!
+  # Stage the runtime build too. An installed runtime that still matches the new product
+  # is kept: build_runtime_object.sh checks the staged copy against its stamp.
   local runtime_out="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
   mkdir -p "$(dirname "$runtime_out")"
   ELISA_SEED_RUNTIME_DIR="$(mktemp -d "$runtime_out.seed.XXXXXXXX")"
@@ -487,15 +450,81 @@ seed_build() {
     cp -p "$runtime_out" "$runtime_stage"
     cp -p "$runtime_out.inputs.sha256" "$runtime_stage.inputs.sha256"
   fi
-  # The runtime compiler trusts bundled declarations relative to its actual
-  # executable under ROOT/bin, even when BIN stages the final product elsewhere.
   ELISA_SEED_RUNTIME_COMPILER_DIR="$(mktemp -d "$ROOT/bin/.stage1-runtime-compiler.XXXXXXXX")"
   ELISA_SEED_RUNTIME_COMPILER="$ELISA_SEED_RUNTIME_COMPILER_DIR/$(basename "$BIN")"
-  cp -p "$seed_output" "$ELISA_SEED_RUNTIME_COMPILER"
+  # Wait for the bootstrap directly. In particular, do not charge the last
+  # RSS polling interval to a child that has already saved its checkpoint.
+  seed_status=0
+  wait "$seed_pid" || seed_status=$?
+  stop_seed_memory_watch
+  if [[ -e "$seed_rss_limit_marker" ]]; then
+    exit 125
+  fi
+  if [[ "$seed_status" -ne 0 ]]; then
+    if [[ "$seed_status" -gt 128 ]]; then
+      echo "seed: $seed_bootstrap_kind bootstrap compiler $BOOTSTRAP_BIN terminated with status $seed_status (signal $((seed_status - 128)))" >&2
+    else
+      echo "seed: $seed_bootstrap_kind bootstrap compiler $BOOTSTRAP_BIN failed with status $seed_status" >&2
+    fi
+    exit "$seed_status"
+  fi
+  [[ -e "$seed_object" ]] || {
+    echo "seed: $seed_bootstrap_kind bootstrap compiler $BOOTSTRAP_BIN wrote no object" >&2
+    exit 2
+  }
+  if ! finish_seed_freshness_check; then
+    echo "seed: refusing to link a product built by a stale or unverifiable Stage0" >&2
+    exit 2
+  fi
+  # Sources were read by the bootstrap compiler above; verify they did not change
+  # meanwhile while the runtime object builds, and join before publishing.
+  if [[ -n "${ELISA_SEED_INPUTS_PID:-}" ]]; then
+    if ! wait "$ELISA_SEED_INPUTS_PID"; then
+      echo "seed: could not fingerprint the Stage1 inputs" >&2
+      exit 2
+    fi
+    ELISA_SEED_INPUTS_PID=""
+    ELISA_STAGE1_SEED_INPUTS="$(cat "$ELISA_SEED_INPUTS_FILE")"
+  fi
+  local seed_inputs_check_pid=""
+  if [[ -n "${ELISA_STAGE1_SEED_INPUTS:-}" ]]; then
+    elisa_stage1_provenance check-inputs "$ROOT" "$ELISA_STAGE1_SEED_INPUTS" ${ELISA_STAGE1_SEED_WRITES:+"$ELISA_STAGE1_SEED_WRITES"} &
+    seed_inputs_check_pid=$!
+  fi
+  if ! wait "$ELISA_SEED_BRIDGE_PID"; then
+    ELISA_SEED_BRIDGE_PID=""
+    echo "seed: LLVM bridge build failed" >&2
+    exit 2
+  fi
+  ELISA_SEED_BRIDGE_PID=""
+  seed_finish_product_link
+  if [[ -n "$seed_runtime_obj" ]]; then
+    seed_runtime_sha256_actual="$(elisa_sha256 "$seed_runtime_obj" | awk '{print $1}')"
+    [[ "$seed_runtime_sha256_actual" == "$seed_runtime_sha256_expected" ]] || {
+      echo "seed: bootstrap runtime changed during link; refusing to publish $seed_output" >&2
+      exit 2
+    }
+  fi
+  # The runtime compiler trusts bundled declarations relative to its actual
+  # executable under ROOT/bin, even when BIN stages the final product elsewhere.
+  # It is the product under a second name where the filesystem allows, so the host
+  # has already checked the published executable when its first user starts it. The name is
+  # made before the receipt records the product and removed after, because both change
+  # the file's status time.
+  ln "$seed_output" "$ELISA_SEED_RUNTIME_COMPILER" 2>/dev/null || cp -p "$seed_output" "$ELISA_SEED_RUNTIME_COMPILER"
+  # Prepare the receipt and the matching runtime before making the new compiler
+  # visible. A failed or timed-out runtime build leaves the installed set usable.
+  elisa_stage1_provenance record-verified "$ROOT" "$seed_output" "$ELISA_STAGE1_SEED_INPUTS" &
+  ELISA_SEED_RECEIPT_PID=$!
   ELISA_STAGE1_BIN="$ELISA_SEED_RUNTIME_COMPILER" ELISA_RUNTIME_PRODUCT_IDENTITY_PATH="$BIN" \
     ELISA_RUNTIME_OBJ="$runtime_stage" bash "$ROOT/scripts/build_runtime_object.sh"
+  if [[ -n "$seed_inputs_check_pid" ]] && ! wait "$seed_inputs_check_pid"; then
+    echo "seed: refusing to publish a product built while its source inputs were changing" >&2
+    exit 2
+  fi
   wait "$ELISA_SEED_RECEIPT_PID"
   ELISA_SEED_RECEIPT_PID=""
+  rm -f "$ELISA_SEED_RUNTIME_COMPILER"
 
   mv -f "$seed_object" "$seed_object_output"
   mv -f "$runtime_stage" "$runtime_out"
