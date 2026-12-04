@@ -264,6 +264,11 @@ NAMES=(
     mutable_ref_return_readonly
     module_alias_type_outside_its_module
     qualified_type_names_nothing
+    linear_value_block_leak
+    affine_loop_nested_declaration
+    linear_match_arm_local
+    linear_value_branch_leak
+    affine_match_projection
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -527,5 +532,10 @@ EXPECTS=(
     "return type expects mutable Node&, got Node&"
     'unknown type "Nested::Count"'
     'unknown type "Missing::Count"'
+    'linear value "g" must be consumed before scope exit'
+    'declared outside the loop is consumed on every iteration'
+    'must be consumed before scope exit'
+    'linear value "g" must be consumed before scope exit'
+    'cannot be used after ownership was consumed'
 )
 
