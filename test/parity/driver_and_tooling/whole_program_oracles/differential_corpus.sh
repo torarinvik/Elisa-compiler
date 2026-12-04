@@ -384,7 +384,13 @@ freshness_status=0
 compiler_freshness_bracket_close || freshness_status=$?
 
 # Reduce: one line per program, deterministic order.
-cat "$WORK/res"/r.* 2>/dev/null | sort > "$WORK/results.txt"
+# A work dir that vanished mid-run (an outside cleanup of TMPDIR) leaves nothing to count.
+# Stop here: macOS bash 3.2 exits 0 when `set -u` fires after an arithmetic syntax error,
+# so counting empty strings below would turn the lost run into a silent pass.
+if ! { cat "$WORK/res"/r.* 2>/dev/null | sort > "$WORK/results.txt"; } || [ ! -f "$WORK/results.txt" ]; then
+    echo "differential corpus INCONCLUSIVE: the work directory $WORK disappeared during the run" >&2
+    exit 1
+fi
 count_kind() { grep -c "^$1"$'\t' "$WORK/results.txt" 2>/dev/null || true; }
 match="$(count_kind MATCH)"; mismatch="$(count_kind MISMATCH)"; declined="$(count_kind DECLINED)"
 skipped=$(( $(count_kind SKIP) + $(count_kind FLAKY) )); intermittent="$(count_kind INTERMITTENT)"
