@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"
+# A slice of a dynamic array passed for a `view[T]` parameter carries the slice's data and
+# count, whole or empty, through a Python extension (test/repro/darray_view_call.elisa).
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WORK="$(mktemp -d)"
