@@ -14,7 +14,10 @@
 # literal is a brace initialiser. `zeroed` is `{}` for an array or a struct and
 # `0` for a scalar. Only a short loop with constant bounds whose counter indexes
 # an array the thread holds is marked `#pragma unroll`. A generic struct or
-# function is a template, and a call writes the type arguments it names. What
+# function is a template, and a call writes the type arguments it names. A named
+# tuple type is a struct of its fields, written once however many places name it,
+# a tuple literal is a brace initialiser, and a destructuring reads each target
+# from the tuple the call returns. What
 # Metal cannot express must be refused once, at the file and line of the construct,
 # an included file's own name and line for a construct written there: among it
 # atomic cells and a call that passes one, a call that leaves a type argument
@@ -34,6 +37,7 @@ FOLDED_SOURCE="$ROOT/test/parity/fixtures/msl/folded_lengths.elisa"
 ATOMIC_REFUSED="$ROOT/test/parity/fixtures/msl/atomic_cell_refused.elisa"
 GENERIC_SOURCE="$ROOT/test/parity/fixtures/msl/generic_pair.elisa"
 GENERIC_REFUSED="$ROOT/test/parity/fixtures/msl/generic_call_refused.elisa"
+TUPLES_SOURCE="$ROOT/test/parity/fixtures/msl/named_tuples.elisa"
 GPU_FIXTURES="$ROOT/test/parity/fixtures/gpu"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/msl-kernel.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -168,6 +172,19 @@ grep -q '^Pairs__larger(floats, elisa_launch);$' "$generic" || fail "a call that
 grep -q '^Pairs__larger<uint>(whole, elisa_launch);$' "$generic" || fail "a call that names its type argument does not write it"
 echo "  generic structs and functions written as templates"
 
+# Named tuples, as an alias's type, a result, a local, a literal and a destructuring.
+tuples="$WORK/named_tuples.metal"
+"$STAGE1" -Wnever-leak=strict -emit msl -o "$tuples" "$TUPLES_SOURCE" >"$WORK/tuples.log" 2>&1 || {
+    cat "$WORK/tuples.log" >&2
+    fail "named tuples could not be written"
+}
+[[ "$(grep -c '^struct ElisaTuple_uint_low_uint_high {$' "$tuples")" == 1 ]] || fail "a tuple type named in three places is not one struct written once"
+grep -q '^struct ElisaTuple_uint_width_uint_height {$' "$tuples" || fail "the tuple type an alias names is not a struct"
+grep -q '^return {side, (side + 1)};$' "$tuples" || fail "a tuple literal is not a brace initialiser"
+grep -q '^auto low = elisa_tuple_[0-9_]*\.low;$' "$tuples" || fail "a destructuring does not read its target from the returned tuple"
+grep -q '^ElisaTuple_uint_low_uint_high sides = Shapes__corners(' "$tuples" || fail "a tuple-typed local is not declared with its struct"
+echo "  named tuples written as structs"
+
 # A call that leaves a type argument no parameter names, and a generic value parameter, are refused at their lines.
 if "$STAGE1" -emit msl -o "$WORK/generic_refused.metal" "$GENERIC_REFUSED" >"$WORK/generic_refused.log" 2>&1; then
     fail "a call without the type argument no parameter names was accepted"
@@ -231,6 +248,8 @@ if command -v swiftc >/dev/null 2>&1 && swiftc -O -o "$WORK/device_check" "$ROOT
         done
         "$WORK/device_check" "$generic" >"$WORK/generic.device.log" 2>&1 || { cat "$WORK/generic.device.log" >&2; fail "the GPU's compiler refused the templates"; }
         grep -qx 'larger_of' "$WORK/generic.device.log" || fail "the GPU's compiler found no kernel named larger_of"
+        "$WORK/device_check" "$tuples" >"$WORK/tuples.device.log" 2>&1 || { cat "$WORK/tuples.device.log" >&2; fail "the GPU's compiler refused the named tuples"; }
+        grep -qx 'areas' "$WORK/tuples.device.log" || fail "the GPU's compiler found no kernel named areas"
         "$WORK/device_check" "$folded" >"$WORK/folded.device.log" 2>&1 || { cat "$WORK/folded.device.log" >&2; fail "the GPU's compiler refused the folded lengths"; }
         grep -qx 'folded' "$WORK/folded.device.log" || fail "the GPU's compiler found no kernel named folded"
         "$WORK/device_check" "$passed" >"$WORK/pass.device.log" 2>&1 || { cat "$WORK/pass.device.log" >&2; fail "the GPU's compiler refused the kernel with pass"; }
