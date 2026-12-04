@@ -264,6 +264,7 @@ NAMES=(
     mutable_ref_return_readonly
     module_alias_type_outside_its_module
     qualified_type_names_nothing
+    linear_value_block_leak
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -527,5 +528,6 @@ EXPECTS=(
     "return type expects mutable Node&, got Node&"
     'unknown type "Nested::Count"'
     'unknown type "Missing::Count"'
+    'linear value "g" must be consumed before scope exit'
 )
 
