@@ -1,0 +1,576 @@
+# The flat interned TYPE TABLE — Phase C's structural type representation (backlog
+# items 92-94/96; mirrors stage0 typeid.go/types.go). Tuples, optionals, refs, and
+# generic instances become deduped rows in SymbolTable's parallel type_row_* arrays,
+# addressed by a `u32` TypeId (0 = "no type"/Unknown; row i is id i+1). Interning
+# dedupes on insert, so TypeId equality IS structural type equality — the O(1)
+# identity the coarse InferType/family strings cannot express.
+#
+# WHY a side table and not richer InferType values: an owned `darray[InferType]`
+# element field makes `infer_expression_type`'s return region-bearing and therefore
+# region-polymorphic, breaking all ~20 call sites (verified; see the DESIGN NOTE on
+# InferType). Here structure lives in the SymbolTable that every check already
+# threads, and ids are plain scalars.
+
+extend Semantic:
+    public:
+        # Intern a type row, returning its TypeId. An existing row with the same
+        # kind + name + element list is reused (dedup), so ids are canonical.
+        def intern_type(kind: SemTypeKind, name: sview @source, elems: darray[u32]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                # Keep the ordinary type interning hot path direct. Region identity is
+                # sparse; routing every scalar/container row through its extended matcher
+                # made self-host compilation scan an extra side-table slot per candidate.
+                row_hash: u64 = type_row_hash(kind, name, elems)
+                selected: mutable u32 = SYMBOL_INDEX_ROW_NONE
+                chain_row: mutable u32 = type_row_chain_head(table, row_hash)
+                while chain_row != SYMBOL_INDEX_ROW_NONE |chain_row, selected, table, kind, name, elems|:
+                    selected <- chain_row if type_row_matches(chain_row.usize(), kind, name, elems, table)
+                    chain_row <- table.type_row_next[chain_row.usize()]
+                return (selected + 1).u32() if selected != SYMBOL_INDEX_ROW_NONE
+                pool_size: usize = table.type_elem_pool.count
+                pool_start: u32 = pool_size.u32()
+                for element_id in elems |table|:
+                    table.type_elem_pool.push(element_id)
+                index_type_row(table, row_hash) can Global{Read,Write}
+                table.type_row_kind.push(kind)
+                table.type_row_name.push(name)
+                table.type_row_elem_start.push(pool_start)
+                elem_total: usize = elems.count
+                table.type_row_elem_count.push(elem_total.u32())
+                table.type_row_region_ids.push(0)
+                row_total: usize = table.type_row_kind.count
+                return row_total.u32()
+
+        # FNV-1a over the row's name and element ids -- the type_row_heads key. The kind is
+        # left out (rows of one name rarely differ only in kind) and the key is an index
+        # only: every reader still runs the full row predicate along the chain.
+        def type_row_hash(kind: SemTypeKind, name: sview, elems: darray[u32]&) -> u64:
+            can Abort.Panic:
+                hash: mutable u64 = name_hash(name)
+                for element_id in elems |hash|:
+                    hash <- (hash ^ element_id.u64()) * SEMANTIC_HASH_PRIME
+                return hash
+
+        def type_row_hash_one(kind: SemTypeKind, name: sview, element_id: u32) -> u64:
+            can Abort.Panic:
+                return (name_hash(name) ^ element_id.u64()) * SEMANTIC_HASH_PRIME
+
+        def type_row_chain_head(table: SymbolTable&, hash: u64) -> u32:
+            can Abort.Panic:
+                return head if table.type_row_heads.get(hash) is head else SYMBOL_INDEX_ROW_NONE
+
+        # Chain the row about to be pushed (index = current row count) under HASH.
+        def index_type_row(table: mutable SymbolTable&, hash: u64) -> void:
+            can Memory.Allocate, Abort.Panic:
+                row: usize = table.type_row_kind.count
+                previous: u32 = type_row_chain_head(table, hash)
+                table.type_row_next.push(previous)
+                table.type_row_heads <- table.type_row_heads.put(hash, row.u32()) can Global{Read,Write}
+
+        # `intern_type` for a row with exactly ONE element, passed by value. Same rows, same
+        # ids, same dedup as `intern_type(kind, name, [element], table)`, without the
+        # one-element darray. That literal is not free: a function taking `mutable
+        # SymbolTable&` threads the caller's region and gets no scratch region of its own
+        # (codegen_declare.elisa), so every such temporary was allocated in the table's
+        # long-lived arena and never died. In annotation_type_id alone they were ~293 MB of
+        # a 1.6 GB RSS peak (tools/memprof --live, stage1-built compiler on parse_report).
+        def intern_type_one(kind: SemTypeKind, name: sview @source, element_id: u32, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                row_hash: u64 = type_row_hash_one(kind, name, element_id)
+                selected: mutable u32 = SYMBOL_INDEX_ROW_NONE
+                chain_row: mutable u32 = type_row_chain_head(table, row_hash)
+                while chain_row != SYMBOL_INDEX_ROW_NONE |chain_row, selected, table, kind, name, element_id|:
+                    selected <- chain_row if type_row_matches_one(chain_row.usize(), kind, name, element_id, table)
+                    chain_row <- table.type_row_next[chain_row.usize()]
+                return (selected + 1).u32() if selected != SYMBOL_INDEX_ROW_NONE
+                pool_size: usize = table.type_elem_pool.count
+                pool_start: u32 = pool_size.u32()
+                table.type_elem_pool.push(element_id)
+                index_type_row(table, row_hash) can Global{Read,Write}
+                table.type_row_kind.push(kind)
+                table.type_row_name.push(name)
+                table.type_row_elem_start.push(pool_start)
+                table.type_row_elem_count.push(1.u32())
+                table.type_row_region_ids.push(0)
+                row_total: usize = table.type_row_kind.count
+                return row_total.u32()
+
+        # `type_row_matches` against the one-element list `[element_id]`.
+        def type_row_matches_one(row_index: usize, kind: SemTypeKind, name: sview, element_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if:
+                    table.type_row_kind[row_index] != kind
+                    table.type_row_name[row_index] != name
+                if kind == SemTypeKind.Region:
+                    return false if:
+                        row_index >= table.type_row_region_ids.count
+                        table.type_row_region_ids[row_index] != 0
+                return false if table.type_row_elem_count[row_index] != 1.u32()
+                row_start: usize = table.type_row_elem_start[row_index].usize()
+                return table.type_elem_pool[row_start] == element_id
+
+        # Region rows carry a lexical binder identity alongside their source spelling.
+        # `RegionId{0}` is reserved for legacy/unresolved generic scheme leaves.
+        def intern_region_type(name: sview @source, region_id: RegionId, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                no_elems: darray[u32] = []
+                return intern_type_with_region_id(SemTypeKind.Region, name, no_elems, region_id, table) can Global{Read,Write}
+
+        def intern_type_with_region_id(kind: SemTypeKind, name: sview @source, elems: darray[u32]&, region_id: RegionId, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                row_hash: u64 = type_row_hash(kind, name, elems)
+                selected: mutable u32 = SYMBOL_INDEX_ROW_NONE
+                chain_row: mutable u32 = type_row_chain_head(table, row_hash)
+                while chain_row != SYMBOL_INDEX_ROW_NONE |chain_row, selected, table, kind, name, elems, region_id|:
+                    selected <- chain_row if type_row_matches_scoped(chain_row.usize(), kind, name, elems, region_id, table)
+                    chain_row <- table.type_row_next[chain_row.usize()]
+                return (selected + 1).u32() if selected != SYMBOL_INDEX_ROW_NONE
+                # Bind counts to locals before `.u32()` — a method call chained directly on
+                # a ref-param's field read ties the scalar to the param's region (gotcha).
+                pool_size: usize = table.type_elem_pool.count
+                pool_start: u32 = pool_size.u32()
+                for element_id in elems |table|:
+                    table.type_elem_pool.push(element_id)
+                index_type_row(table, row_hash) can Global{Read,Write}
+                table.type_row_kind.push(kind)
+                table.type_row_name.push(name)
+                table.type_row_elem_start.push(pool_start)
+                elem_total: usize = elems.count
+                table.type_row_elem_count.push(elem_total.u32())
+                table.type_row_region_ids.push(region_id.value)
+                row_total: usize = table.type_row_kind.count
+                return row_total.u32()
+
+        # The kind of an interned type. Id 0 (or any out-of-range id) is Unknown.
+        def interned_kind(type_id: u32, table: SymbolTable&) -> SemTypeKind:
+            can Abort.Panic:
+                return SemTypeKind.Unknown if type_id == 0 or type_id.usize() > table.type_row_kind.count
+                return table.type_row_kind[type_id.usize() - 1]
+
+        # The head spelling of an interned Named/Container row ("" otherwise/invalid).
+        def interned_name(type_id: u32, table: SymbolTable&) -> sview @source:
+            can Abort.Panic:
+                return sview("", 0, 0) if type_id == 0 or type_id.usize() > table.type_row_name.count
+                return table.type_row_name[type_id.usize() - 1]
+
+        # How many element types an interned row carries (0 for scalars/invalid ids).
+        def interned_elem_count(type_id: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                return 0 if type_id == 0 or type_id.usize() > table.type_row_elem_count.count
+                return table.type_row_elem_count[type_id.usize() - 1]
+
+        # The TypeId of element `position` of an interned row (0 when out of range).
+        def interned_elem(type_id: u32, position: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                return 0 if position >= interned_elem_count(type_id, table)
+                row_start: u32 = table.type_row_elem_start[type_id.usize() - 1]
+                return table.type_elem_pool[(row_start + position).usize()]
+
+        # The string value represented by a type, unwrapping nullable layers only.
+        # A raw reference to bytes is deliberately NOT a string; this helper supports
+        # boundary checks that must preserve the C-string invariant through `T?`.
+        def string_payload_type_id(type_id: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                kind: SemTypeKind = interned_kind(type_id, table)
+                return type_id if kind == SemTypeKind.String
+                return 0 if kind != SemTypeKind.Optional or interned_elem_count(type_id, table) != 1
+                return string_payload_type_id(interned_elem(type_id, 0, table), table)
+
+        # Convert a declared type ANNOTATION expression into an interned TypeId —
+        # the structural sibling of `bare_type_name` (which sees only bare names).
+        # Sound subset: an unmodeled shape yields 0 (Unknown), never a wrong row.
+        # `mutable`/`lmut` wrappers are transparent; `T?` -> Optional(T); each `&`
+        # of `T&`/`T&&` -> Ref(..); `(A, B)` -> Tuple; `head[A, ...]` -> Container
+        # (a fixed array `i64[3]` is Container "array" over the ELEMENT type — the
+        # extent is a value, not a type, and is not recorded here).
+        # Whether NAME is a collected immutable integer constant, so a bracket spelling it
+        # is an EXTENT rather than a shape parameter.
+        def annotation_extent_names_constant(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                row: mutable u32 = head if table.const_int_name_heads.get(name_hash(name)) is head else SYMBOL_INDEX_ROW_NONE
+                while row != SYMBOL_INDEX_ROW_NONE |row, table, name|:
+                    return true if table.const_int_names[row.usize()] == name
+                    row <- table.const_int_name_next[row.usize()]
+                return false
+
+        def annotation_type_id(type_expression: Ast::Expr, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Ident(type_name, ident_line):
+                        named: InferType = type_of_name(type_name)
+                        return 0 if named.kind == SemTypeKind.Unknown
+                        no_elems: darray[u32] = []
+                        # Preserve the surface primitive width in the row name (`u8`,
+                        # `i32`, ...). InferType intentionally collapses numeric widths,
+                        # but structural identity and diagnostics must not.
+                        return intern_type(named.kind, type_name, no_elems, table) can Global{Read,Write}
+                    Expr.Scope(scope_base, scoped_name, scope_line):
+                        # The opaque Python boundary type has no bare counterpart.
+                        if scope_base is Expr.Ident(scope_module, _):
+                            if scoped_name == "Object" and scope_module == "py":
+                                empty: darray[u32] = []
+                                return intern_type(SemTypeKind.Named, "py::Object", empty, table) can Global{Read,Write}
+                        # A qualified type name interns like its bare spelling; the field and
+                        # declaration tables key nominal types the same way.
+                        return annotation_type_id(Expr.Ident(scoped_name, scope_line), table) can Global{Read,Write}
+                    Expr.Unary(operator, operand, unary_line):
+                        # STORAGE CLASSES ARE TRANSPARENT. `mutable`, `lmut`, `static`, `heap`,
+                        # `stack` and `tail` say where a value lives and who may write it, not
+                        # what it is -- stage0's `SameType` ignores them, so `static u8` and
+                        # `u8` must intern to the SAME row. Before `static`/`heap`/`stack`/
+                        # `tail` were listed here they fell to the `return 0` below, and a
+                        # `static u8&` annotation interned as a reference to NOTHING: measured
+                        # on `out[0].ref[static u8&]`, where stage0 says `&x` borrows and
+                        # stage1 read the unknown pointee as a reinterpret.
+                        return (annotation_type_id(operand, table) can Global{Read,Write}) if operator == TokenKind.Mutable or operator == TokenKind.Lmut or operator == TokenKind.Static or operator == TokenKind.Heap or operator == TokenKind.Stack or operator == TokenKind.Tail
+                        return 0 if operator != TokenKind.Question and operator != TokenKind.Ampersand
+                        base_id: u32 = annotation_type_id(operand, table) can Global{Read,Write}
+                        return (intern_type_one(SemTypeKind.Optional, "optional", base_id, table) can Global{Read,Write}) if operator == TokenKind.Question
+                        return intern_type_one(SemTypeKind.Ref, "ref", base_id, table) can Global{Read,Write}
+                    Expr.Tuple(elements, tuple_line):
+                        # SNAPSHOT the payload handles before recursing: resolving another
+                        # node (any consumer call, incl. this fn's own recursion) leaves the
+                        # destructured payload darray stale — elements read AFTER a recursion
+                        # come back garbled (observed empirically; tuple elem 1 read wrong
+                        # after elem 0's recursive conversion).
+                        element_handles: mutable darray[Ast::Expr] = []
+                        element_handles.extend(elements)
+                        tuple_elem_ids: mutable darray[u32] = []
+                        tuple_elem_ids.extend([annotation_type_id(element_handle, table) for element_handle in element_handles]) can Global{Read,Write}
+                        return intern_type(SemTypeKind.Tuple, "tuple", tuple_elem_ids, table) can Global{Read,Write}
+                    Expr.Refinement(base_type, predicate, refinement_line):
+                        return annotation_type_id(base_type, table) can Global{Read,Write}
+                    Expr.Index(indexed_head, index_argument, index_line):
+                        # `i64[3]`: a fixed array — the bracket holds an extent VALUE, and
+                        # the HEAD is the element type (interned only on this path: on the
+                        # generic path the head is a container NAME, not a type to intern).
+                        # Checked BEFORE the shape-param rule: a primitive head with a
+                        # LITERAL bracket is a fixed array, with an IDENT bracket a shape.
+                        # `cstr[3]` is a SHAPED cstr (stage0, backend), not 3 of them: that is
+                        # `array[cstr, 3]`. As an array, a literal initializer reached the backend.
+                        return (annotation_type_id(indexed_head, table) can Global{Read,Write}) if ident_name_of(indexed_head) == "cstr"
+                        match index_argument:
+                            Expr.IntLit(extent_value, _):
+                                # The head can itself be a fixed-array expression in a
+                                # multidimensional annotation such as `u8[16][8]`.
+                                # Recursing here preserves the inner array row; the old
+                                # ident-only path returned Unknown for that nested head.
+                                fixed_element_id: u32 = annotation_type_id(indexed_head, table) can Global{Read,Write}
+                                return 0 if fixed_element_id == 0
+                                return intern_type_one(SemTypeKind.Container, "array", fixed_element_id, table) can Global{Read,Write}
+                            _:
+                                pass
+                        head_name: sview = ident_name_of(indexed_head)
+                        return 0 if head_name == ""
+                        # A PRIMITIVE head's bracket argument is a SHAPE parameter (a value
+                        # binding), not a type — `cstr[shape_left]` is just cstr. A shape
+                        # parameter is a BARE name that is not a known integer constant;
+                        # `u8[Limits::MAX]` and `u8[CAP]` size a FIXED ARRAY, and erasing
+                        # them to the bare scalar made every read of the field a false
+                        # "indexing requires string, array, view, ... , got u8".
+                        head_scalar: InferType = type_of_name(head_name)
+                        is_scalar_head: bool = head_scalar.kind != SemTypeKind.Unknown and head_scalar.kind != SemTypeKind.Named
+                        extent_name: sview = ident_name_of(index_argument)
+                        is_shape_param: bool = extent_name != "" and not annotation_extent_names_constant(extent_name, table)
+                        if is_scalar_head and is_shape_param:
+                            no_shape_elems: darray[u32] = []
+                            return intern_type(head_scalar.kind, "", no_shape_elems, table) can Global{Read,Write}
+                        if is_scalar_head:
+                            named_extent_element_id: u32 = annotation_type_id(indexed_head, table) can Global{Read,Write}
+                            return 0 if named_extent_element_id == 0
+                            return intern_type_one(SemTypeKind.Container, "array", named_extent_element_id, table) can Global{Read,Write}
+                        argument_type_id: u32 = annotation_generic_argument_type_id(index_argument, table) can Global{Read,Write}
+                        return intern_type_one(SemTypeKind.Container, head_name, argument_type_id, table) can Global{Read,Write}
+                    Expr.IndexN(indexed_head_n, index_arguments, index_n_line):
+                        # Same payload-staleness hazard as the Tuple arm — and the head
+                        # lookup (`ident_name_of`) is itself a consumer call, so snapshot
+                        # the argument handles BEFORE it runs.
+                        argument_handles: mutable darray[Ast::Expr] = []
+                        argument_handles.extend(index_arguments)
+                        head_name_n: sview = ident_name_of(indexed_head_n)
+                        return 0 if head_name_n == ""
+                        # `darray[T, shape]`: the second argument is a SHAPE parameter
+                        # (a value binding, not a type) — only the element type interns.
+                        argument_total: usize = argument_handles.count
+                        type_argument_count: usize = 1 if head_name_n == "darray" and argument_total == 2 else argument_total
+                        argument_ids: mutable darray[u32] = []
+                        while argument_position < type_argument_count |argument_position: usize = 0, argument_ids, table|:
+                            argument_ids.push(annotation_generic_argument_type_id(argument_handles[argument_position], table)) can Global{Read,Write}
+                            argument_position <- argument_position + 1
+                        return intern_type(SemTypeKind.Container, head_name_n, argument_ids, table) can Global{Read,Write}
+                    _:
+                        return 0
+
+        # A generic argument can be a type OR a region selector. The parser keeps
+        # selectors as Ident nodes, and ordinary annotation_type_id quite correctly
+        # treats an otherwise-unknown identifier as Unknown. For a known region name,
+        # preserve it as its own structural leaf so `Handle[arena_a]` and
+        # `Handle[arena_b]` cannot compare equal. Non-region arguments use the ordinary
+        # recursive type conversion, including nested generic instances.
+        def annotation_generic_argument_type_id(argument: Ast::Expr, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                match argument:
+                    Expr.Ident(argument_name, argument_line):
+                        if any region_name in table.region_names where region_name == argument_name:
+                            region_id: RegionId = type_region_binding_id_at(argument_name, argument_line.line, argument_line.offset, table)
+                            return intern_region_type(argument_name, region_id, table) can Global{Read,Write}
+                    _:
+                        pass
+                return annotation_type_id(argument, table) can Global{Read,Write}
+
+        # Resolve a region spelling at its source location to the innermost active
+        # lexical binder. This gives shadowed binders separate structural identities
+        # while allowing all uses within one binder to share a canonical RegionId.
+        def type_region_binding_id_at(name: sview, use_line: u32, use_offset: u32, table: SymbolTable&) -> RegionId:
+            can Abort.Panic:
+                return RegionId{value: 0} if table.region_binding_names.count != table.region_binding_lines.count or table.region_binding_names.count != table.region_binding_owner_offsets.count or table.region_binding_names.count != table.region_binding_end_lines.count or table.region_binding_names.count != table.region_binding_end_offsets.count or table.region_binding_names.count != table.region_binding_ids.count
+                found: mutable RegionId = RegionId{value: 0}
+                found_offset: mutable u32 = 0
+                found_any: mutable bool = false
+                for binding_index in 0..<table.region_binding_names.count |found, found_offset, found_any, use_line, use_offset, table, name|:
+                    owner_offset: u32 = table.region_binding_owner_offsets[binding_index]
+                    end_offset: u32 = table.region_binding_end_offsets[binding_index]
+                    active: bool = owner_offset <= use_offset and (use_offset < end_offset if end_offset != 0 else table.region_binding_end_lines[binding_index] == 0 or use_line <= table.region_binding_end_lines[binding_index])
+                    if table.region_binding_names[binding_index] == name and active and (not found_any or owner_offset >= found_offset):
+                        found <- RegionId{value: table.region_binding_ids[binding_index]}
+                        found_offset <- owner_offset
+                        found_any <- true
+                return found
+
+        # Registration pass: intern every declared type annotation in the program —
+        # function parameters and local `x: T = v` declarations (at any statement
+        # depth). Populates the table's type_row_* arrays; consumers then reason
+        # over TypeIds. NOTE for out-of-pipeline callers (smokes/tools): AST payload
+        # lists are only reliably readable from INSIDE the Semantic walk context —
+        # assert on the interned rows this pass produces, not on raw AST matches.
+        def intern_file_types(file: Ast::File&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                intern_declared_types(file.top_decls, table) can Global{Read,Write}
+
+        def intern_declared_types(declarations: darray[Ast::Decl], table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table|:
+                    match declaration:
+                        Decl.Func(function_name, params, return_type, body, effects, decorators, line):
+                            # Parameter annotations intern like every other position.
+                            # (Historically excluded: pre-da3fb1c6 stage0, brace-built
+                            # ParamDecls' side-table payloads dangled — the grower
+                            # region-inference fix restored them.)
+                            for parameter in params |table|:
+                                _ = annotation_type_id(parameter.type_expression, table) can Global{Read,Write}
+                            intern_statement_var_types(body, table) can Global{Read,Write}
+                        Decl.Module(module_name, module_body, module_line):
+                            intern_declared_types(module_body, table) can Global{Read,Write}
+                        Decl.Scoped(scoped_body, scoped_line):
+                            intern_declared_types(scoped_body, table) can Global{Read,Write}
+                        _:
+                            pass
+
+        # Record local `name`'s structural annotation TypeId in the transient
+        # per-function channel (see SymbolTable.local_type_names). A repeated name
+        # with a DIFFERENT id degrades to 0 — same shadowing conservatism as
+        # note_local_type.
+        def note_local_type_id(name: sview @source, type_expression: Ast::Expr, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                note_local_type_id_direct(name, annotation_type_id(type_expression, table), table) can Global{Read,Write}
+                owner: (known: bool, name: sview, module: sview) = operator_enum_owner_from_type_expr(type_expression, table)
+                table.local_const_enum_owner_names[table.local_const_enum_owner_names.count - 1.usize()] <- owner.name if owner.known
+                table.local_const_enum_owner_modules[table.local_const_enum_owner_modules.count - 1.usize()] <- owner.module if owner.known
+
+        # Record a binding's structural TypeId directly (loop variables get their
+        # id from the iterated container's element row, not from an annotation).
+        # SCOPED like the flat channel (item 106): re-declarations push shadow
+        # entries; block exits truncate to the scope mark.
+        def note_local_type_id_direct(name: sview @source, type_id: u32, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table.local_type_names.push(name)
+                table.local_type_ids.push(type_id)
+                table.local_const_enum_owner_names.push("")
+                table.local_const_enum_owner_modules.push("")
+                table.local_struct_identities.push(LocalStructIdentity{name: name, owner: "", module: ""})
+
+        # A canonical bare SPELLING for an interned row, for the legacy flat
+        # name-keyed local-type table ("" when the row has no bare spelling).
+        # Scalars use the family-preserving canonical width (the flat table's
+        # consumers only project families, so i64/f64/cstr are exact enough).
+        # Diagnostic spelling of an interned row. Identical to type_name_of_row
+        # except for string rows, whose SURFACE spelling ("sview"/"dstr") stage0
+        # keeps when the row is a container element or an optional base.
+        def diagnostic_name_of_row(type_id: u32, table: SymbolTable&) -> sview:
+            can Abort.Panic:
+                return when interned_kind(type_id, table):
+                    SemTypeKind.String -> diagnostic_type_spelling(interned_name(type_id, table)) if interned_name(type_id, table) != "" else "cstr"
+                    _ -> type_name_of_row(type_id, table)
+
+        # The SOURCE spelling of an interned row: type_name_of_row, except that a string row
+        # keeps its own member name (`sview`/`dstr`) instead of collapsing to `cstr`. The
+        # string-family walls need it: `darray[sview]` must not accept a `cstr` element.
+        def surface_name_of_row(type_id: u32, table: SymbolTable&) -> sview:
+            can Abort.Panic:
+                return when interned_kind(type_id, table):
+                    SemTypeKind.String -> interned_name(type_id, table) if interned_name(type_id, table) != "" else "cstr"
+                    _ -> type_name_of_row(type_id, table)
+
+        # stage0 never prints `dstr` in a type position: it spells that row by
+        # its representation, `darray[u8]`, in the expects side, the got side,
+        # and inside a container bracket alike. Every other spelling passes
+        # through unchanged.
+        def diagnostic_type_spelling(spelling: sview) -> sview:
+            can Abort.Panic:
+                return "darray[u8]" if spelling == "dstr"
+                return spelling
+
+        def type_name_of_row(type_id: u32, table: SymbolTable&) -> sview:
+            can Abort.Panic:
+                return when interned_kind(type_id, table):
+                    SemTypeKind.Int -> interned_name(type_id, table) if interned_name(type_id, table) != "" else "i64"
+                    SemTypeKind.Float -> interned_name(type_id, table) if interned_name(type_id, table) != "" else "f64"
+                    SemTypeKind.Bool -> "bool"
+                    SemTypeKind.Char -> "char"
+                    SemTypeKind.String -> "cstr"
+                    SemTypeKind.Named -> interned_name(type_id, table)
+                    _ -> ""
+
+        # The recorded structural TypeId of local `name` (0 if untracked).
+        def local_type_id_of(name: sview, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                # INNERMOST (last-pushed) entry wins — the scoped-shadowing rule.
+                while name_index > 0 |name_index: usize = table.local_type_names.count|:
+                    name_index <- name_index - 1
+                    return table.local_type_ids[name_index] if table.local_type_names[name_index] == name
+                return 0
+
+        # The module whose enum a bare `enum_name` denotes: the current module when it
+        # declares one, otherwise the single declaring module. `known` is false when
+        # several other modules declare it and none is current.
+        def bare_enum_module(enum_name: sview, table: SymbolTable&) -> (known: bool, name: sview):
+            can Abort.Panic:
+                found: mutable sview = sview("", 0, 0)
+                found_any: mutable bool = false
+                ambiguous: mutable bool = false
+                # Owner rows in ascending order through the owner chain (was a scan of every row).
+                variant_row: mutable u32 = enum_owner_chain_head(table, enum_name)
+                while variant_row != SYMBOL_INDEX_ROW_NONE |variant_row, found, found_any, ambiguous|:
+                    variant_index: usize = variant_row.usize()
+                    if table.enum_variant_owner[variant_index] == enum_name:
+                        module_name: sview = table.enum_variant_module[variant_index]
+                        return (true, module_name) if module_name == table.current_module
+                        ambiguous <- true if found_any and module_name != found
+                        found <- module_name
+                        found_any <- true
+                    variant_row <- table.enum_owner_next[variant_index]
+                return enum_ambiguous_owner(enum_name, table) if ambiguous
+                return (found_any, found)
+
+        # Whether `name` is bound as a local or parameter in the current function,
+        # even when its structural id is unmodeled (0). A bound local shadows every
+        # same-named global, including another module's private one, so callers must
+        # not fall back to global_type_id_of for it.
+        def local_type_bound(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return any local_name in table.local_type_names where local_name == name
+
+        # The structural type id of a global const/global declaration. Globals are
+        # represented as Const symbols by the semantic collector, and their type id is
+        # stored in Symbol.return_type_id (the same field that carries function return
+        # structure). Ambiguous same-named globals stay unknown rather than selecting one
+        # module's type and manufacturing a mismatch.
+        def global_type_id_of(name: sview, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                found: mutable u32 = 0
+                row: mutable u32 = symbol_chain_head(table, name)
+                while row != 4294967295 |found, row, table|:
+                    symbol: Symbol = table.symbols[row.usize()]
+                    if symbol.kind == SymbolKind.Const and symbol.return_type_id != 0:
+                        return 0 if found != 0 and found != symbol.return_type_id
+                        found <- symbol.return_type_id
+                    row <- table.symbol_name_next[row.usize()]
+                return found
+
+        # Reset the transient per-function local-type-id channel (called at each
+        # function's body-check entry).
+        def clear_local_type_ids(table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table.local_type_names <- []
+                table.local_type_ids <- []
+                table.local_const_enum_owner_names <- []
+                table.local_const_enum_owner_modules <- []
+                table.local_struct_identities <- []
+
+        # Re-seed that channel for a check that runs AFTER resolve.
+        #
+        # `resolve` clears and fills the channel per function, so once the resolve
+        # pass ends it holds ONLY the last function's locals. Every post-resolve
+        # consumer of `structural_type_id_of` therefore looked up `Expr.Ident` in
+        # another function's frame and silently missed. MEASURED 2026-09-17: a
+        # `values: mutable darray[i64]` local taking `values += 4` was reported as
+        # "augmented assignment requires numeric operands" the moment ANY further
+        # declaration followed that function -- the darray-append recognizer could
+        # not see the local's type, so the append looked like arithmetic on a
+        # container. A single-function file was accepted, which is why no fixture
+        # caught it.
+        #
+        # Callers pair this with `note_local_type_id` on each VarDecl they walk, so
+        # the channel tracks the body exactly the way resolve tracked it. Leaving
+        # the channel holding the last-walked function's locals afterwards preserves
+        # the post-resolve invariant unchanged.
+        def seed_local_type_ids(parameters: darray[Ast::ParamDecl]&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                clear_local_type_ids(table)
+                for parameter in parameters |table|:
+                    note_local_type_id(parameter.name, parameter.type_expression, table) can Global{Read,Write}
+
+    private:
+        # Statement walk for intern_declared_types: intern VarDecl annotations,
+        # recursing into nested bodies.
+        def intern_statement_var_types(statements: darray[Ast::Stmt], table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table|:
+                    match statement:
+                        Stmt.VarDecl(variable_name, type_expression, value, line):
+                            _ = annotation_type_id(type_expression, table) can Global{Read,Write}
+                        Stmt.If(condition, then_body, else_body, line):
+                            intern_statement_var_types(then_body, table) can Global{Read,Write}
+                            intern_statement_var_types(else_body, table) can Global{Read,Write}
+                        Stmt.While(while_condition, while_body, while_line):
+                            intern_statement_var_types(while_body, table) can Global{Read,Write}
+                        Stmt.For(bind, variables, iterable, for_body, for_line):
+                            intern_statement_var_types(for_body, table) can Global{Read,Write}
+                        Stmt.Block(kind, clause, binding, block_body, block_line):
+                            intern_statement_var_types(block_body, table) can Global{Read,Write}
+                        Stmt.Match(scrutinee, arms, match_line):
+                            for arm in arms |table|:
+                                intern_statement_var_types(arm.body, table) can Global{Read,Write}
+                        _:
+                            pass
+
+        # Whether row `row_index` is exactly (kind, name, elems) — the intern dedup test.
+        def type_row_matches(row_index: usize, kind: SemTypeKind, name: sview, elems: darray[u32]&, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if:
+                    table.type_row_kind[row_index] != kind
+                    table.type_row_name[row_index] != name
+                if kind == SemTypeKind.Region:
+                    return false if:
+                        row_index >= table.type_row_region_ids.count
+                        table.type_row_region_ids[row_index] != 0
+                row_elem_count: u32 = table.type_row_elem_count[row_index]
+                return false if row_elem_count.usize() != elems.count
+                row_start: usize = table.type_row_elem_start[row_index].usize()
+                for element_position in 0..<elems.count:
+                    return false if table.type_elem_pool[row_start + element_position] != elems[element_position]
+                return true
+
+        def type_row_matches_scoped(row_index: usize, kind: SemTypeKind, name: sview, elems: darray[u32]&, region_id: RegionId, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if:
+                    table.type_row_kind[row_index] != kind
+                    table.type_row_name[row_index] != name
+                    row_index >= table.type_row_region_ids.count
+                    table.type_row_region_ids[row_index] != region_id.value
+                row_elem_count: u32 = table.type_row_elem_count[row_index]
+                return false if row_elem_count.usize() != elems.count
+                row_start: usize = table.type_row_elem_start[row_index].usize()
+                for element_position in 0..<elems.count:
+                    return false if table.type_elem_pool[row_start + element_position] != elems[element_position]
+                return true

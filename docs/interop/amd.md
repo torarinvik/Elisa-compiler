@@ -123,7 +123,7 @@ The array's length can be a constant rather than a literal, such as
 ## Half precision
 
 A kernel may read and write buffers of `f16`, a 16-bit float
-([half precision](../language/half-precision.md)). `.f16()` becomes one
+([half precision](../language/numbers_and_platforms/half-precision.md)). `.f16()` becomes one
 instruction that rounds to the nearest `f16`, ties to even:
 `v_cvt_f16_f32`, or, where the value is a product, a mixed multiply such as
 `v_fma_mixlo_f16` that rounds the product to an `f16` in the same step. A

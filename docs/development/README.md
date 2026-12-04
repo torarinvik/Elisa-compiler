@@ -18,9 +18,140 @@ Some tests also need host tools such as Z3, Node.js, or CPython development
 headers. The [CI workflow](../../.github/workflows/parity.yml) documents the
 toolchain used for the hosted lexer and code generation checks.
 
-Keep formal fixtures under [`test/`](../../test/). Store ad hoc experiments
-and generated reports under `build/`. A pair of tracked TSV baselines
-supports diagnostic comparisons and test scheduling. The standalone [LLVM pass tests](../../test/llvm/) exercise individual backend rewrites.
+Keep formal fixtures under [`test/`](../../test/); the inputs the tests compile
+live in [`test/fixtures/`](../../test/fixtures/README.md), grouped by the feature
+they exercise. The regression programs in [`test/repro/`](../../test/repro/README.md)
+are grouped into folders by the part of the language they exercise; its README
+lists the folders and says where a new program belongs. Store ad hoc experiments
+and generated reports under `build/`. Tracked TSV tables record the diagnostic
+count of every fixture in
+[`test/fixtures/diagnostics/`](../../test/fixtures/diagnostics/README.md), one
+table per area folder, and the gate timings used for test scheduling. The
+standalone [LLVM pass tests](../../test/llvm/) exercise individual backend rewrites.
+The [proof admission checks](../../test/proofs/README.md) bind Elisa proof models to the compiler
+source they describe; their README explains how to run them and how their folders are organized.
+
+## Parity suite layout
+
+[`test/parity/`](../../test/parity/) holds the parity suite: shell and Python
+checks that compile programs with Stage1 and compare the result with Stage0 or
+with a recorded expectation. `run_all.sh` runs every `*_smoke.sh` found below
+the folder, plus the other checks it lists by path. It names each check by its
+file name, so a smoke keeps its name in reports and in the recorded timings
+wherever it sits. A check names the files it reads by their path from the
+repository root, for example
+`"$ROOT/test/parity/lexer_and_parser/parser_units/parser_smoke.elisa"`, and
+keeps the programs and tables only it uses (`.elisa`, `.ll`, `.c`, `.tsv`) in
+its own folder.
+
+The top level keeps only `run_all.sh` and files that something outside the
+folder runs or reads by a fixed path:
+
+- `stage1_product_smoke.sh`, which the README and this page tell you to run;
+- `self_host_gen3_smoke.sh`, `runtime_object_freshness_smoke.sh`,
+  `backend_obj_smoke.sh`, `opt_pipeline_smoke.sh`, `memory_speed_smoke.sh`,
+  `profile_hooks.c` and the programs `disjoint_opt_in_smoke.elisa`,
+  `function_name_index_smoke.elisa`, `backend_flag_queries_smoke.elisa` and
+  `return_type_id_index_smoke.elisa`, which the sibling repositories (the
+  profiler, the proof checker and the debugger) run or compile by path;
+- `backend_native_smoke.sh`, `value_threading_codegen_smoke.sh`,
+  `set_real_smoke.sh`, `ir_writer_smoke.sh`, `project_report_smoke.sh`,
+  `loop_value_codegen_smoke.sh`, `unsafe_permission_model_probe.py` and
+  `generate_lexer_unicode_ranges.go`, which comments in the compiler's own
+  sources name by path. Moving them would change those sources, and with them
+  the fingerprint that tells whether the installed Stage1 is current.
+
+Everything else lives in a folder named after the compiler area it exercises,
+split into topic folders of at most 20 files. Put a new check in the topic
+folder it belongs to, and split a folder by topic before it grows past 20
+files. Files keep their names when they move, so
+`find test/parity -name parser_smoke.sh` finds a check that an older note
+names by its earlier place directly in `test/parity/`.
+
+| Folder | What its checks cover |
+| --- | --- |
+| [`shared/`](../../test/parity/shared/) | Shell and Python helpers that many checks source or import: finding the compilers, building the `parse_report` and `emit_native` helpers, time limits, job counts, and the compiler rebuild time guard. |
+| [`shared/gate_runner/`](../../test/parity/shared/gate_runner/) | The parts of `run_all.sh` that dispatch checks, reuse results through tree and compiler hashes, and record each check's measured time (`gate_timings.tsv`), with their own checks. |
+| [`lexer_and_parser/lexer/`](../../test/parity/lexer_and_parser/lexer/) | The self-hosted lexer: token parity with Stage0 (`run_parity.sh`, which CI runs), line maps, numeric suffixes and the lexer benchmark. |
+| [`lexer_and_parser/parser_ast_tests/`](../../test/parity/lexer_and_parser/parser_ast_tests/) | Elisa unit tests of the syntax trees the parser builds, run by `parser_ast_smoke.sh`. |
+| [`lexer_and_parser/parser_units/`](../../test/parity/lexer_and_parser/parser_units/) | Parser behaviour: recovery after errors, nesting limits, diagnostic columns, `using` order, and the parser linked behind a small C driver. |
+| [`lexer_and_parser/syntax_parity/`](../../test/parity/lexer_and_parser/syntax_parity/) | Parser comparisons with Stage0 over whole corpora: accepted programs, parse-error messages, malformed input and single syntax forms. |
+| [`semantic_analysis/name_resolution_and_scopes/`](../../test/parity/semantic_analysis/name_resolution_and_scopes/) | Name resolution, scopes and the type table (`resolve_smoke`, `sema_smoke`, `scope_binding_smoke` and its `scope_smoke_*` parts). |
+| [`semantic_analysis/declaration_checks/`](../../test/parity/semantic_analysis/declaration_checks/) | Diagnostics on declarations: duplicates, unknown types and fields, missing returns, enums and reserved names. |
+| [`semantic_analysis/expression_checks/`](../../test/parity/semantic_analysis/expression_checks/) | Diagnostics on expressions: calls and their arguments, assignments, operators, casts and comparisons. |
+| [`semantic_analysis/diagnostics_oracles/`](../../test/parity/semantic_analysis/diagnostics_oracles/) | Diagnostics compared with Stage0 across the fixture corpus: messages, lines and columns, accepted programs and the internal-suite ratchet. |
+| [`semantic_analysis/semantic_pass_units/`](../../test/parity/semantic_analysis/semantic_pass_units/) | Single semantic passes and filters: claims, contracts, frames, error-set families, target predicates and the parallel pass pipeline. |
+| [`semantic_analysis/compiler_atom_checks/`](../../test/parity/semantic_analysis/compiler_atom_checks/) | Small slices of the compiler's own sources ("atoms"), compiled to check regions, constants and contracts in them. |
+| [`control_flow_and_patterns/pattern_matching/`](../../test/parity/control_flow_and_patterns/pattern_matching/) | `match`, `when` and `with`: arm rules, binders, `or` patterns, nested and named variant patterns. |
+| [`control_flow_and_patterns/state_machines/`](../../test/parity/control_flow_and_patterns/state_machines/) | `machine` declarations: transitions, `from` arrows, `over` ranges, tag coverage and their code generation. |
+| [`control_flow_and_patterns/loops_and_comprehensions/`](../../test/parity/control_flow_and_patterns/loops_and_comprehensions/) | Loops, ranges, folds and comprehensions, including range overflow and early exits. |
+| [`control_flow_and_patterns/blocks_and_bindings/`](../../test/parity/control_flow_and_patterns/blocks_and_bindings/) | Block expressions, guards, lambdas, condition bindings and the scopes of their names. |
+| [`ownership_and_borrowing/affine_and_linear/`](../../test/parity/ownership_and_borrowing/affine_and_linear/) | Affine and linear values, borrows and reborrows, exclusive access, and ownership through control flow. |
+| [`ownership_and_borrowing/typestate/`](../../test/parity/ownership_and_borrowing/typestate/) | Typestate and derived (state-carrying) types: constructors, record updates and the owner a name belongs to. |
+| [`ownership_and_borrowing/protocols/`](../../test/parity/ownership_and_borrowing/protocols/) | Protocols and their state graphs: declarations, parameters, transitions and state boundaries. |
+| [`ownership_and_borrowing/references_and_nullability/`](../../test/parity/ownership_and_borrowing/references_and_nullability/) | References, optional and nullable values, value threading and the never-leak checks. |
+| [`ownership_and_borrowing/global_authority/`](../../test/parity/ownership_and_borrowing/global_authority/) | Mutable globals and the permissions ("authority") a function needs to read or change them. |
+| [`ownership_and_borrowing/unsafe_capabilities/`](../../test/parity/ownership_and_borrowing/unsafe_capabilities/) | `unsafe` grants, casts, and the rules for calling C (`extern`) functions. |
+| [`regions_and_memory/view_lifetimes/`](../../test/parity/regions_and_memory/view_lifetimes/) | String views and other views: how long they stay valid, how they are represented, and region pool release. |
+| [`regions_and_memory/region_inference/`](../../test/parity/regions_and_memory/region_inference/) | Region parameters and their inference: scopes, ownership messages, capacities and allocation sites. |
+| [`regions_and_memory/escapes_and_growth/`](../../test/parity/regions_and_memory/escapes_and_growth/) | Values that escape into globals, parameters or containers, and containers that grow. |
+| [`regions_and_memory/automatic_memory/`](../../test/parity/regions_and_memory/automatic_memory/) | Automatic memory placement, with the profiles and benchmarks of its decisions (loop regions, parser scratch memory). |
+| [`contracts_and_proofs/contracts_and_refinements/`](../../test/parity/contracts_and_proofs/contracts_and_refinements/) | Contracts (preconditions, `ensure`, invariants) and refinement types, also on C functions. |
+| [`contracts_and_proofs/overflow_safe_proofs/`](../../test/parity/contracts_and_proofs/overflow_safe_proofs/) | The static prover near integer limits: it must give up rather than compute with an overflowed value. Also mutual `decreases` clauses. |
+| [`effects_and_concurrency/effects/`](../../test/parity/effects_and_concurrency/effects/) | Effect declarations, effect rows, handlers and the filters that check them. |
+| [`effects_and_concurrency/concurrency/`](../../test/parity/effects_and_concurrency/concurrency/) | Threads, nurseries, submitted tasks and atomics. |
+| [`error_handling/errorset_parameters/`](../../test/parity/error_handling/errorset_parameters/) | Error-set parameters and wrappers: which error family a name means inside modules, static branches and nested scopes. |
+| [`error_handling/errorset_wrapper_overload_ranking/`](../../test/parity/error_handling/errorset_wrapper_overload_ranking/) | Functions returning an error-set wrapper: how overloads are ranked and which one is chosen. |
+| [`error_handling/errorset_wrapper_scopes/`](../../test/parity/error_handling/errorset_wrapper_scopes/) | Functions returning an error-set wrapper: which private functions, imports and scopes are visible. |
+| [`error_handling/try_bare_variants/`](../../test/parity/error_handling/try_bare_variants/) | `try` with bare error variants and selective imports. |
+| [`error_handling/try_overload_selection/`](../../test/parity/error_handling/try_overload_selection/) | `try` on overloaded calls: which overload and which error set are chosen. |
+| [`error_handling/try_lookup_and_scopes/`](../../test/parity/error_handling/try_lookup_and_scopes/) | Name lookup for `try`: cached lookups, private imports and static functions. |
+| [`error_handling/try_propagation/`](../../test/parity/error_handling/try_propagation/) | How `try` passes errors on and falls back: error families, subsets and nested expressions. |
+| [`error_handling/catch_arms/`](../../test/parity/error_handling/catch_arms/) | `catch` arms: exhaustiveness, binders and composite error subsets. |
+| [`error_handling/catch_and_raise_lookup/`](../../test/parity/error_handling/catch_and_raise_lookup/) | Which error a `catch` or `raise` names through aliases, imports and static branches. |
+| [`error_handling/error_sets_and_unions/`](../../test/parity/error_handling/error_sets_and_unions/) | Error sets and error unions: resolution, subsets and zero-width results. |
+| [`error_handling/qualified_error_calls/`](../../test/parity/error_handling/qualified_error_calls/) | Fallible calls through module names and generic functions. |
+| [`error_handling/code_generation/`](../../test/parity/error_handling/code_generation/) | Generated code for error unions, `catch`, and error payloads passed to and from C. |
+| [`generics/`](../../test/parity/generics/) | Generic functions, structs and protocol implementations, and the owner a generic name belongs to. |
+| [`modules_and_visibility/module_namespacing/`](../../test/parity/modules_and_visibility/module_namespacing/) | Module namespaces: type and field names, aliases, and packed types across modules. |
+| [`modules_and_visibility/private_members/`](../../test/parity/modules_and_visibility/private_members/) | Private functions and fields: when a call or field access may see them. |
+| [`modules_and_visibility/static_branches/`](../../test/parity/modules_and_visibility/static_branches/) | `static if`, `static assert` and static error directives, and the names each branch sees. |
+| [`modules_and_visibility/names_and_imports/`](../../test/parity/modules_and_visibility/names_and_imports/) | Name lookup across modules: qualified names, imports, constants and enums. |
+| [`backend_and_llvm/native_backend_cases/`](../../test/parity/backend_and_llvm/native_backend_cases/) | The parts of `backend_native_smoke.sh` (behaviour, declines, differential, IR) and other native code generation checks. |
+| [`backend_and_llvm/declines_and_verification/`](../../test/parity/backend_and_llvm/declines_and_verification/) | When the backend declines a program, and checks that its output passes LLVM's verifier and links natively. |
+| [`backend_and_llvm/table_unroll_pass/`](../../test/parity/backend_and_llvm/table_unroll_pass/) | Stage1's table-unroll LLVM pass and its probes. |
+| [`backend_and_llvm/llvm_pass_probes/`](../../test/parity/backend_and_llvm/llvm_pass_probes/) | Other Stage1 LLVM passes: split halves, remainder reduction, zero forwarding and constant global ranges. |
+| [`backend_and_llvm/llvm_pass_qualification/`](../../test/parity/backend_and_llvm/llvm_pass_qualification/) | The optimisation pipeline on chosen programs: copy elision, bounds checks, floating point and hashing. |
+| [`backend_and_llvm/values_and_layout/`](../../test/parity/backend_and_llvm/values_and_layout/) | How values are laid out and copied: arrays, tuples, floats, bounds checks and enum payloads. |
+| [`backend_and_llvm/export_abi/`](../../test/parity/backend_and_llvm/export_abi/) | Exported functions and the C headers the compiler writes for them. |
+| [`backend_and_llvm/extern_abi/`](../../test/parity/backend_and_llvm/extern_abi/) | Calls to C functions: views, enums, optional values and opaque fields. |
+| [`backend_and_llvm/packed_stores/`](../../test/parity/backend_and_llvm/packed_stores/) | Packed stores (dense, sparse and mixed profiles) and their bounds. |
+| [`backend_and_llvm/stage0_backend_recorder/`](../../test/parity/backend_and_llvm/stage0_backend_recorder/) | A tool, not run by `run_all.sh`, that replays Stage0's backend tests through Stage1; see its README. |
+| [`webassembly_and_gpu/webassembly/`](../../test/parity/webassembly_and_gpu/webassembly/) | WebAssembly output: 32-bit layout, components, and parity with the Python packager. |
+| [`webassembly_and_gpu/webassembly_packager_tests/`](../../test/parity/webassembly_and_gpu/webassembly_packager_tests/) | Unit tests of the Python WebAssembly packager; `wasm_build_unit.py` runs them all. |
+| [`webassembly_and_gpu/gpu_kernels/`](../../test/parity/webassembly_and_gpu/gpu_kernels/) | GPU kernels for NVIDIA (PTX), AMD (HSACO) and Apple Metal (MSL). |
+| [`python_modules/building_and_installing/`](../../test/parity/python_modules/building_and_installing/) | Building and installing Python extension modules (`-emit pymodule`), their type stubs (`.pyi`) and manifests. |
+| [`python_modules/scalars_and_text/`](../../test/parity/python_modules/scalars_and_text/) | Numbers, strings and constants passed to and from Python. |
+| [`python_modules/lists_and_sets/`](../../test/parity/python_modules/lists_and_sets/) | Lists, fixed-size arrays and sets passed to and from Python. |
+| [`python_modules/dictionaries/`](../../test/parity/python_modules/dictionaries/) | Dictionaries passed to and from Python. |
+| [`python_modules/structs/`](../../test/parity/python_modules/structs/) | Structs passed to and from Python, including nested and recursive ones. |
+| [`python_modules/views_and_buffers/`](../../test/parity/python_modules/views_and_buffers/) | Views, and Python buffers such as `bytes`, `bytearray` and `memoryview`. |
+| [`python_modules/defaults_and_optionals/`](../../test/parity/python_modules/defaults_and_optionals/) | Default arguments and optional or nullable values in Python modules. |
+| [`python_modules/errors/`](../../test/parity/python_modules/errors/) | Errors raised into Python and their payloads. |
+| [`python_modules/enum_defaults/`](../../test/parity/python_modules/enum_defaults/) | Enums in Python modules and enum default values. |
+| [`python_modules/name_lookup/`](../../test/parity/python_modules/name_lookup/) | Which declaration a name in a Python module refers to through aliases and imports. |
+| [`elisa_assembly/verification/`](../../test/parity/elisa_assembly/verification/) | Elisa assembly (EASM) checks of lockstep execution, frames, registers and provenance. |
+| [`elisa_assembly/toolchain/`](../../test/parity/elisa_assembly/toolchain/) | EASM templates, the assembler, the project driver, the linter and interaction with LLVM. |
+| [`runtime_library/collections/`](../../test/parity/runtime_library/collections/) | Standard-library collections (dictionaries, deques, index maps, inline vectors, JSON) on the real runtime. |
+| [`runtime_library/runtime_object_and_profiler/`](../../test/parity/runtime_library/runtime_object_and_profiler/) | The runtime object (linking, entry point, handles) and the profiler runtime. |
+| [`runtime_library/memory_safety_checks/`](../../test/parity/runtime_library/memory_safety_checks/) | Runtime safety checks: arena and buffer overflow, string allocation and string view bounds. |
+| [`stage1_build_and_bootstrap/`](../../test/parity/stage1_build_and_bootstrap/) | Building Stage1: seeds, provenance and freshness checks, the Stage0 output cache (`s0cache`) and compile time. |
+| [`incremental_compilation/control_scripts/`](../../test/parity/incremental_compilation/control_scripts/) | Incremental compilation checks, including the control scripts that `incremental_prior_key_index_gate.sh` runs. |
+| [`incremental_compilation/control_programs/`](../../test/parity/incremental_compilation/control_programs/) | The Elisa control programs those checks compile, and two checks of call targets and query refresh. |
+| [`driver_and_tooling/emit_parity/`](../../test/parity/driver_and_tooling/emit_parity/) | `-emit` reports (tokens, AST, interface, header, dependencies and more) compared with Stage0. |
+| [`driver_and_tooling/intermediate_formats_and_projects/`](../../test/parity/driver_and_tooling/intermediate_formats_and_projects/) | The EDIR form, the IR reader and writer, project builds and the `init` scaffold. |
+| [`driver_and_tooling/whole_program_oracles/`](../../test/parity/driver_and_tooling/whole_program_oracles/) | Whole programs compared with Stage0: driver acceptance, the differential corpus, adversarial programs and includes. |
+| [`fixtures/`](../../test/parity/fixtures/) | Programs that a family of checks reads by name, one subfolder per family (view lifetimes, string views, runtime safety, packed stores, proof arithmetic, mutual decreases, GPU, Metal, C exports, protocol states); the files at its top each serve one check. |
 
 ## Runtime synchronization
 
@@ -30,6 +161,53 @@ under [`elisacore_std/`](../../elisacore_std/) against it:
 ```sh
 scripts/check_runtime_drift.sh
 ```
+
+The vendored copy keeps Elisa-core's layout file for file, so `elisacore_std/`
+is the one folder of this repository that holds more than 20 files. The drift
+check compares the two trees file by file, Stage0 recognizes a standard-library
+file by its folder being named `elisacore_std`, and programs everywhere include
+its files as `std:NAME.elisa`. Grouping its files into subfolders therefore has
+to start in Elisa-core and reach this copy through the next synchronization.
+
+## Scripts layout
+
+[`scripts/`](../../scripts/) holds the build wrappers and the host-side
+helpers they use. Its top level keeps only the files people run directly and
+the files other repositories read by path from a compiler checkout:
+
+- the entry points `elisac_stage1.sh` (with its seed half
+  `elisac_stage1_seed.sh`), `install_stage1.sh`, `check_runtime_drift.sh`,
+  `build_drivers.sh`, `build_runtime_object.sh`, `build_stage1_llvm_bridge.sh`
+  and `link_windows_stage1.sh`;
+- `platform.sh`, which every script sources for host flags and paths, and
+  `process_rss.sh`, which the memory (RSS) guards use to watch a compiler
+  process;
+- the freshness checks `assert_stage0_fresh.sh` and `assert_stage1_fresh.sh`,
+  `stage1_provenance.py` with its two fingerprint modules,
+  `run_with_timeout.py`, `wasm_export_scan.py`, and the profiler-hook and
+  Python-module runtime fallbacks.
+
+Everything else lives in a folder named after its job:
+
+| Folder | Contents |
+| --- | --- |
+| [`assembly_verification/`](../../scripts/assembly_verification/) | Host tools that assemble, fuzz, run and prove EASM (Elisa assembly) modules against LLVM's assembler and the Stage0 reference checks, plus the driver that hands a folder of .easm files to the self-hosted compiler. |
+| [`compiler_regression_tests/`](../../scripts/compiler_regression_tests/) | Stand-alone regression tests that compile real compiler helpers or wrappers (region indexes, private-member checks, scheduler selection, varargs fallback, self-host guard budgets, Apple target predicates, the sview guard-page link) and check their behaviour. |
+| [`development_probes/`](../../scripts/development_probes/) | Development aids for iterating on single compiler pieces: slicing production functions into a probe, expanding includes, limiting optimisation in probe IR, comparing checker snapshots and semantic-phase timings, and profiling retired instructions. |
+| [`host_environment/`](../../scripts/host_environment/) | Helpers that describe or check the host machine: the Python twin of platform.sh, newest-LLVM discovery, toolchain fingerprints for the parity cache, bounded process snapshots, and the load gate and host lock that keep benchmark runs quiet. |
+| [`interop_packaging/`](../../scripts/interop_packaging/) | Packaging of compiled Elisa for other ecosystems: the Stage0 WebAssembly packager with its runtime cache, toolchain lookup, export-scanner client and JavaScript/TypeScript facade, the C archive bundler, and the Python stub (.pyi) generator. |
+| [`semantic_parallel_audit/`](../../scripts/semantic_parallel_audit/) | The audit and generator that decides which append-only semantic passes may run concurrently and writes the parallel pipeline, split into source scanning, syntax walking, type, alias, call and effect analysis, and generation checks. |
+| [`semantic_parallel_audit/tests/`](../../scripts/semantic_parallel_audit/tests/) | Unit tests and shared test fixtures for the semantic parallel-pass audit and the pipeline-source reader it uses. |
+| [`stage1_build_support/`](../../scripts/stage1_build_support/) | Helpers behind the Stage1 build wrappers and their tests: seed linking, seed deadlines, the retained-analysis server, install snapshots, the Stage0 provenance alias, file waiting, and the second-generation self-host build (`self_host_gen2.sh`). |
+| [`stage1_object_cache/`](../../scripts/stage1_object_cache/) | The opt-in Stage1 object cache (safe file access, merger fingerprints, publication and restore) and its unit tests. |
+| [`stage1_shard_cache/`](../../scripts/stage1_shard_cache/) | The Stage1 preoptimization shard cache (tickets, batch publication, atomic serialization) and its unit tests. |
+
+Files keep their names when they move, so `find scripts -name wasm_build.py`
+finds a helper that an older note calls `scripts/wasm_build.py`. Run every
+helper and test by its path from the repository root, for example
+`python3 scripts/stage1_object_cache/test_stage1_object_cache.py`. A helper
+that needs a module from another folder adds that folder to Python's import
+path itself, counted from its own location.
 
 ## Build outputs
 

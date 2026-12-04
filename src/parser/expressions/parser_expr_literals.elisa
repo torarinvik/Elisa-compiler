@@ -1,0 +1,393 @@
+extend Parser:
+    private:
+        # Max nested-expression depth. Deep enough that no real (or generated) code
+        # reaches it, ~10x below the ~20k stack-overflow threshold. A pathological
+        # `((((…))))` past this emits one diagnostic and unwinds instead of crashing.
+        const EXPR_DEPTH_LIMIT: u32 = 1000
+
+        # Remember the first overflow and move to EOF so recursive callers
+        # unwind. Recovery errors emitted while unwinding are discarded later.
+        def fail_nesting(parser: lmut Parser) -> void:
+            if not parser.nesting_exceeded:
+                parser.nesting_exceeded <- true
+                parser.nesting_error_index <- parser.errors.count
+                parser <- parser.error_removed(parser.cursor(), "nesting too deep: exceeds the maximum depth of 1000")
+            parser.position <- parser.tokens.count - 1 if parser.tokens.count > 0
+
+
+
+        # Depth-guarded entry point: every `parser.expression()` — including the recursive
+        # re-entry from a parenthesized/bracketed sub-expression — passes through here,
+        # so bounding `parser.depth` bounds the whole recursive-descent expression stack.
+        def expression(parser: lmut Parser) -> Ast::Expr?:
+            # NOTE: do NOT rewrite this with a `|parser|` capture value-block — an
+            # optional-Expr capture block in this hot recursive entry mis-lowers and
+            # segfaults at runtime (stage0 codegen bug found in the docs/125 parser
+            # migration). Guard-form with a cond-guarded body wrapper instead.
+            parser.depth <- parser.depth + 1
+            exceeded: bool = parser.depth > EXPR_DEPTH_LIMIT
+            parser <- parser.fail_nesting() if exceeded
+            rebind result: Ast::Expr?, parser = parser.expression_body_if(not exceeded) can Global{Read,Write}, Memory.Allocate
+            parser.depth <- parser.depth - 1
+            return result
+
+
+
+        def expression_body_if(parser: lmut Parser, cond: bool) -> Ast::Expr?:
+            return null if not cond
+            rebind body_result: Ast::Expr?, parser = parser.expression_body() can Global{Read,Write}, Memory.Allocate
+            return body_result
+
+
+
+
+        def expression_body(parser: lmut Parser) -> Ast::Expr?:
+            can Memory.Allocate, Abort.Panic:
+                expression_start_token: Token = parser.cursor()
+                expression_start: Ast::Pos = Ast::pos_of_token(&expression_start_token)
+                rebind left: Ast::Expr, parser = get parser.unary_expression() can Global{Read,Write}, Memory.Allocate
+                rebind binary_value: Ast::Expr, parser = parser.binary_expression_at_level(left, 1) can Global{Read,Write}, Memory.Allocate
+
+                # Parenthesized expression-level where view, projection query, then
+                # conditional expression — each a value-in /
+                # value-out suffix over the expression parsed so far.
+                rebind viewed_value: Ast::Expr, parser = parser.where_view_suffix(binary_value) can Global{Read,Write}
+                rebind projected_value: Ast::Expr, parser = parser.projection_query_suffix(viewed_value) can Global{Read,Write}
+                rebind value: Ast::Expr, parser = parser.conditional_suffix(projected_value) can Global{Read,Write}
+
+                # Preserve exact expression ownership of postfix grants. Line-only
+                # metadata cannot distinguish granted and ungranted sibling casts.
+                grant_token: Token = parser.cursor()
+                has_inline_grant: bool = grant_token.kind == TokenKind.Ident and Lexer::text_or_empty(grant_token, parser.source, parser.source_length) == "can"
+                parser <- parser.skip_trailing_can(false) can Global{Read,Write}
+                if has_inline_grant and grant_token.start > expression_start.offset:
+                    grant_span: mutable Ast::Pos = expression_start
+                    grant_span.end_offset <- grant_token.start
+                    for granted_ref in parser.captured_effects |parser, grant_span|:
+                        parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__inline_expression_grant", name: granted_ref, line: expression_start.line, pos: grant_span, module: parser.current_module, offset: expression_start.offset})
+                # docs/125 §6b: `EXPR can E if COND` — a can-annotated expression still admits a
+                # postfix guard, which follows the effect clause, so re-run the conditional suffix.
+                rebind guarded_value: Ast::Expr, parser = parser.conditional_suffix(value) can Global{Read,Write}
+                return guarded_value
+
+
+
+            # Consume the closing `]` and build the Array node — the common tail of the
+            # empty and element-list paths of array_literal.
+        def close_array_literal(parser: lmut Parser, token: Token, element_items: darray[Ast::Expr] @source) -> Ast::Expr?:
+            parser, _ <- parser.expect(TokenKind.RBracket)
+            return (Ast::Expr.Array(element_items, Ast::pos_of_token(token)))
+
+
+
+        # Leading-guard helper: null when the array is not immediately closed, so
+        # `array_literal` reaches `close_array_literal` via a valued-return guard
+        # instead of a ternary over two lmut-Parser-threading calls (docs/125 §6b).
+        def try_close_empty_array(parser: lmut Parser, token: Token, element_items: darray[Ast::Expr] @source) -> Ast::Expr?:
+            return null if parser.peek() != TokenKind.RBracket
+            rebind closed: Ast::Expr?, parser = parser.close_array_literal(token, element_items)
+            return closed
+
+
+
+        def array_literal(parser: lmut Parser) -> Ast::Expr?:
+            rebind token: Token, parser = parser.expect(TokenKind.LBracket)
+            # The Array node keeps this list as its side table, so it lives in the AST's
+            # source region. A local list was freed with this frame and left the node
+            # pointing at garbage handles: every non-empty array literal parsed as
+            # `[<expr>, ...]` and the resolver trapped walking them.
+            element_items: mutable darray[Ast::Expr] @source = []
+
+            rebind maybe_closed_empty: Ast::Expr?, parser = parser.try_close_empty_array(token, element_items)
+            if maybe_closed_empty is closed_empty:
+                return closed_empty
+
+            # A leading `...` marks a spread element (`[...rest]`, `[a, ...rest]`) —
+            # splice the operand's elements. Modeled as a Unary(Ellipsis, expression) so the
+            # resolver walks the operand via the existing unary path.
+            rebind lead_spread: bool, parser = parser.accept(TokenKind.Ellipsis)
+            rebind element_handle_value: Ast::Expr?, parser = parser.expression() can Global{Read,Write}
+            element_handle: mutable Ast::Expr? = element_handle_value
+
+            # List comprehension `[BODY for VAR in ITER (if COND)?]` — detected when
+            # the first element is followed by the contextual `for`.
+            comprehension_for_token: Token = parser.cursor()
+            if element_handle is body:
+                is_list_comprehension: bool = not lead_spread and parser.peek() == TokenKind.Ident and Lexer::text_or_empty(comprehension_for_token, parser.source, parser.source_length) == "for"
+                rebind maybe_list_comprehension: Ast::Expr?, parser = parser.try_finish_comprehension_tail(TokenKind.RBracket, token, body, is_list_comprehension) can Global{Read,Write}
+                if maybe_list_comprehension is list_comprehension_result:
+                    return list_comprehension_result
+                element_items.push((Ast::Expr.Unary(TokenKind.Ellipsis, body, Ast::pos_of_token(token))) if lead_spread else body)
+
+            machine over parser.position while true:
+                state More
+                state AfterComma
+                start More
+
+                More, _ if parser.peek() != TokenKind.Comma:
+                    break
+
+                More, _:
+                    parser.position <- parser.position + 1
+                    -> AfterComma
+
+                AfterComma, _ if parser.peek() == TokenKind.RBracket:
+                    break
+
+                AfterComma, _:
+                    parser <- parser.append_array_element(element_items, token) can Global{Read,Write}
+                    -> More
+
+            rebind closed: Ast::Expr?, parser = parser.close_array_literal(token, element_items)
+            return closed
+
+
+
+        def append_array_element(parser: lmut Parser, element_items: mutable darray[Ast::Expr]& @source, token: Token) -> void:
+            rebind inner_spread: bool, parser = parser.accept(TokenKind.Ellipsis)
+            element_handle: mutable Ast::Expr? = null
+            parser, element_handle <- parser.expression() can Global{Read,Write}
+            if element_handle is next_element:
+                parser <- parser.reject_guardless_conditional(next_element)
+                element_items.push((Ast::Expr.Unary(TokenKind.Ellipsis, next_element, Ast::pos_of_token(token))) if inner_spread else next_element)
+
+
+
+
+        # Consume the closing `}` of an empty brace pair and build the canonical
+        # empty-dict literal. Split out so `brace_literal` can reach it via a
+        # valued-return guard instead of a block `if` (docs/125 §6b).
+        def empty_dict_literal(parser: lmut Parser, token: Token) -> Ast::Expr?:
+            parser, _ <- parser.advance()
+            return (Ast::Expr.DictLit([], Ast::pos_of_token(token)))
+
+
+
+        # Leading-guard helper: null when the brace pair is not immediately closed, so
+        # `brace_literal` reaches `empty_dict_literal` via a valued-return guard instead
+        # of a ternary over two lmut-Parser-threading calls (docs/125 §6b).
+        def try_empty_dict_literal(parser: lmut Parser, token: Token) -> Ast::Expr?:
+            return null if parser.peek() != TokenKind.RBrace
+            rebind result: Ast::Expr?, parser = parser.empty_dict_literal(token)
+            return result
+
+
+
+        # A set or dict comprehension shares the Comprehension node with a list one, so
+        # the file's annotation table records which it is (`__set` or `__dict`), keyed by
+        # its `for` token like the node's query scope ID. A list comprehension can fill a
+        # fixed-size array; a set or dict comprehension cannot.
+        def mark_brace_comprehension(parser: lmut Parser, comprehension_for_token: Token, form: sview @source) -> void:
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__brace_comprehension", name: form, line: comprehension_for_token.line, offset: comprehension_for_token.start})
+
+
+
+        # Tail of a dict comprehension `{k: v for x in xs (where COND)?}`, entered
+        # with the cursor just after the confirmed `for`. The key/value pair is
+        # carried as a Tuple body (no dedicated dict-comp AST node yet) so the
+        # resolver can still walk both sides.
+        def dict_comprehension_tail(parser: lmut Parser, first: Ast::Expr, first_value: Ast::Expr, token: Token) -> Ast::Expr?:
+            rebind comprehension_for_token: Token, parser = parser.advance()
+            parser <- parser.mark_brace_comprehension(comprehension_for_token, "__dict")
+            rebind comprehension_variable_token: Token, parser = parser.expect(TokenKind.Ident)
+            parser, _ <- parser.expect(TokenKind.In)
+            rebind comprehension_iterable_left: Ast::Expr, parser = get parser.unary_expression() can Global{Read,Write}, Memory.Allocate
+            rebind comprehension_iterable: Ast::Expr, parser = parser.binary_expression_at_level(comprehension_iterable_left, 1) can Global{Read,Write}, Memory.Allocate
+            rebind comprehension_condition: Ast::Expr, parser = parser.parse_comprehension_filter() can Global{Read,Write}
+            pair: Ast::Expr = (Ast::Expr.Tuple([first, first_value], Ast::pos_of_token(token)))
+            rebind nested_pair: Ast::Expr, parser = get parser.nested_comprehension_clauses(token, pair) can Global{Read,Write}
+            parser, _ <- parser.expect(TokenKind.RBrace)
+            return (Ast::Expr.Comprehension(Lexer::text_or_empty(comprehension_variable_token, parser.source, parser.source_length), comprehension_iterable, comprehension_condition, nested_pair, Ast::pos_of_token(token), Ast::query_scope_id_from_offset(comprehension_for_token.start)))
+
+
+
+        # Leading-guard helper: null when `is_match` is false, so `dict_literal_tail`
+        # reaches `dict_comprehension_tail` via a valued-return guard instead of a
+        # ternary over two lmut-Parser-threading calls (docs/125 §6b).
+        def try_dict_comprehension_tail(parser: lmut Parser, first: Ast::Expr, first_value: Ast::Expr, token: Token, is_match: bool) -> Ast::Expr?:
+            can Abort.Panic:
+                return null if not is_match
+                rebind result: Ast::Expr?, parser = parser.dict_comprehension_tail(first, first_value, token) can Global{Read,Write}
+                return result
+
+
+
+            # Tail of a dict literal `{k: v, ...}` once the comprehension form has been
+            # ruled out: collects the remaining `key: value` entries.
+        def dict_entries_tail(parser: lmut Parser, first: Ast::Expr, first_value: Ast::Expr, token: Token) -> Ast::Expr?:
+            entries: mutable darray[Ast::DictEntry] @source = [Ast::DictEntry{key: first, value: first_value}]
+
+            machine over parser.position while true:
+                state More
+                state AfterComma
+                start More
+
+                More, _ if parser.peek() != TokenKind.Comma:
+                    break
+
+                More, _:
+                    parser.position <- parser.position + 1
+                    -> AfterComma
+
+                AfterComma, _ if parser.peek() == TokenKind.RBrace:
+                    break
+
+                AfterComma, _:
+                    parser <- parser.append_dict_entry(entries) can Global{Read,Write}
+                    -> More
+
+            parser, _ <- parser.expect(TokenKind.RBrace)
+            return (Ast::Expr.DictLit(entries, Ast::pos_of_token(token)))
+
+
+
+        def append_dict_entry(parser: lmut Parser, entries: mutable darray[Ast::DictEntry]&) -> void:
+            rebind entry_key_opt: Ast::Expr?, parser = parser.expression() can Global{Read,Write}
+            if entry_key_opt is entry_key:
+                parser, _ <- parser.expect(TokenKind.Colon)
+                rebind entry_value_opt: Ast::Expr?, parser = parser.expression() can Global{Read,Write}
+                if entry_value_opt is entry_value:
+                    parser <- parser.reject_guardless_conditional(entry_key)
+                    parser <- parser.reject_guardless_conditional(entry_value)
+                    entries.push(Ast::DictEntry{key: entry_key, value: entry_value})
+
+
+
+        # Dict literal `{k: v, ...}` OR dict comprehension `{k: v for x in xs (where
+        # COND)?}` — same disambiguation as the list comprehension in `array_literal`:
+        # detected when the value is followed by `for`. Returns `null` when the `:`
+        # was never accepted, so `brace_literal` can reach this via a valued-return
+        # guard (docs/125 §6b) instead of wrapping the whole tail in a block `if`.
+        def dict_literal_tail(parser: lmut Parser, first: Ast::Expr, accepted_colon: bool, token: Token) -> Ast::Expr?:
+            can Abort.Panic:
+                return null if not accepted_colon
+
+                rebind first_value: Ast::Expr, parser = get parser.expression() can Global{Read,Write}
+
+                comprehension_for_token: Token = parser.cursor()
+                is_dict_comprehension: bool = parser.peek() == TokenKind.Ident and Lexer::text_or_empty(comprehension_for_token, parser.source, parser.source_length) == "for"
+                rebind maybe_dict_comprehension: Ast::Expr?, parser = parser.try_dict_comprehension_tail(first, first_value, token, is_dict_comprehension) can Global{Read,Write}
+                if maybe_dict_comprehension is dict_comprehension_result:
+                    return dict_comprehension_result
+                rebind dict_entries_result: Ast::Expr?, parser = parser.dict_entries_tail(first, first_value, token) can Global{Read,Write}
+                return dict_entries_result
+
+
+
+            # Tail of a set comprehension `{BODY for VAR in ITER (where COND)?}` —
+            # entered with the cursor just after the confirmed `for`. Same shape as
+            # `dict_comprehension_tail`, minus the key/value split.
+        def set_comprehension_tail(parser: lmut Parser, first: Ast::Expr, token: Token) -> Ast::Expr?:
+            can Abort.Panic:
+                rebind comprehension_for_token: Token, parser = parser.advance()
+                parser <- parser.mark_brace_comprehension(comprehension_for_token, "__set")
+                rebind set_variable_token: Token, parser = parser.expect(TokenKind.Ident)
+                parser, _ <- parser.expect(TokenKind.In)
+                rebind set_iterable_left: Ast::Expr, parser = get parser.unary_expression() can Global{Read,Write}, Memory.Allocate
+                rebind set_iterable: Ast::Expr, parser = parser.binary_expression_at_level(set_iterable_left, 1) can Global{Read,Write}, Memory.Allocate
+                rebind set_condition: Ast::Expr, parser = parser.parse_comprehension_filter() can Global{Read,Write}
+                rebind nested_first: Ast::Expr, parser = get parser.nested_comprehension_clauses(token, first) can Global{Read,Write}
+                parser, _ <- parser.expect(TokenKind.RBrace)
+                return (Ast::Expr.Comprehension(Lexer::text_or_empty(set_variable_token, parser.source, parser.source_length), set_iterable, set_condition, nested_first, Ast::pos_of_token(token), Ast::query_scope_id_from_offset(comprehension_for_token.start)))
+
+
+
+            # Leading-guard helper: null when `is_match` is false, so `brace_literal`
+            # reaches `set_comprehension_tail` via a valued-return guard instead of a
+            # ternary over two lmut-Parser-threading calls (docs/125 §6b).
+        def try_set_comprehension_tail(parser: lmut Parser, first: Ast::Expr, token: Token, is_match: bool) -> Ast::Expr?:
+            can Abort.Panic:
+                return null if not is_match
+                rebind result: Ast::Expr?, parser = parser.set_comprehension_tail(first, token) can Global{Read,Write}
+                return result
+
+
+
+            # Set/dict literal: `{a, b}` is a SetLit, `{k: v, ...}` a DictLit. The form is
+            # decided by whether the first element is followed by `:`. The empty `{}` is an
+            # empty DictLit (the canonical empty-dict init).
+        def brace_literal(parser: lmut Parser) -> Ast::Expr?:
+            rebind token: Token, parser = parser.expect(TokenKind.LBrace)
+            rebind maybe_empty_dict: Ast::Expr?, parser = parser.try_empty_dict_literal(token)
+            if maybe_empty_dict is empty_dict_result:
+                return empty_dict_result
+
+            rebind first: Ast::Expr, parser = get parser.expression() can Global{Read,Write}
+
+            rebind accepted_colon: bool, parser = parser.accept(TokenKind.Colon)
+            rebind dict_result: Ast::Expr?, parser = parser.dict_literal_tail(first, accepted_colon, token) can Global{Read,Write}
+            if dict_result is result:
+                return result
+
+            # Set comprehension `{BODY for VAR in ITER (where COND)?}` — same shape as
+            # the dict-comp branch above, minus the key/value split.
+            comprehension_for_token_2: Token = parser.cursor()
+            is_set_comprehension: bool = parser.peek() == TokenKind.Ident and Lexer::text_or_empty(comprehension_for_token_2, parser.source, parser.source_length) == "for"
+            rebind maybe_set_comprehension: Ast::Expr?, parser = parser.try_set_comprehension_tail(first, token, is_set_comprehension) can Global{Read,Write}
+            if maybe_set_comprehension is set_comprehension_result:
+                return set_comprehension_result
+
+            # Set literal `{a, b, ...}`.
+            elements: mutable darray[Ast::Expr] @source = [first]
+            machine over parser.position while true:
+                state More
+                state AfterComma
+                start More
+
+                More, _ if parser.peek() != TokenKind.Comma:
+                    break
+
+                More, _:
+                    parser.position <- parser.position + 1
+                    -> AfterComma
+
+                AfterComma, _ if parser.peek() == TokenKind.RBrace:
+                    break
+
+                AfterComma, _:
+                    parser <- parser.append_set_element(elements) can Global{Read,Write}
+                    -> More
+            parser, _ <- parser.expect(TokenKind.RBrace)
+            return (Ast::Expr.SetLit(elements, Ast::pos_of_token(token)))
+
+
+
+        def append_set_element(parser: lmut Parser, elements: mutable darray[Ast::Expr]&) -> void:
+            rebind element_opt: Ast::Expr?, parser = parser.expression() can Global{Read,Write}
+            if element_opt is element:
+                parser <- parser.reject_guardless_conditional(element)
+                elements.push(element)
+
+
+
+
+# Whether `text` introduces a lambda: the canonical `fn` or a Unicode lambda letter —
+# the BMP letters Greek λ/Λ and the Latin lambda-with-stroke ƛ, plus the
+# supplementary-plane Mathematical-Alphanumeric lambda variants (all five styles,
+# small and capital; the lexer spans 4-byte identifier runes). MUST stay in lockstep
+# with stage0's isLambdaKeyword (compiler/src/parser). The removed `lambda` spelling
+# is not accepted (rejected like stage0).
+# Query-expression keywords (`KW VAR in ITER [where COND]`): quantifiers (any/all),
+# value folds (first/count/sum/product/min/max), and side-effect iteration (each).
+# MUST stay in lockstep with stage0's looksLikeQueryExpr keyword set.
+def is_query_keyword(text: sview) -> bool:
+    return when text:
+        "any" | "all" | "first" | "count" | "each" | "sum" | "product" | "min" | "max" -> true
+        _ -> false
+
+
+
+
+def is_lambda_keyword(text: sview) -> bool:
+    # Besides `fn`, every spelling is one non-ASCII code point, so an ASCII-led identifier
+    # other than `fn` is rejected before the string compares (called per identifier).
+    text_length: usize = text.len
+    return false if text_length == 0
+    return text == "fn" if text[0] < 128
+    return when text:
+        "fn" | "λ" | "Λ" | "ƛ" | "𝛌" | "𝜆" | "𝝀" | "𝝺" | "𝞴" | "𝚲" | "𝛬" | "𝜦" | "𝝠" | "𝞚" -> true
+        _ -> false
+
+include "./comprehensions_and_queries/parser_expr_suffixes.elisa"
+include "./parser_expr_fstring.elisa"
+include "./comprehensions_and_queries/parser_expr_comprehension.elisa"

@@ -82,7 +82,7 @@ if [[ -z "${LLVM_CONFIG:-}" ]]; then
     else
         # Always the newest LLVM installed, wherever it is: a plain or versioned
         # llvm-config on PATH, or Debian and Ubuntu's /usr/lib/llvm-<major>.
-        LLVM_CONFIG="$(bash "${BASH_SOURCE[0]%/*}/newest_llvm_config.sh")"
+        LLVM_CONFIG="$(bash "${BASH_SOURCE[0]%/*}/host_environment/newest_llvm_config.sh")"
         [[ -n "$LLVM_CONFIG" ]] || LLVM_CONFIG="llvm-config"
     fi
     unset _ep_brew _ep_llvm_prefix

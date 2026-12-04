@@ -1,0 +1,563 @@
+# `-emit unsafe` — stage0's unsafe_report.go, the RULES half: which `Unsafe.*` capability each
+# construct implies. A bare subscript on a runtime-length container, an alias reborrow through a
+# mutable reference, and the rest are applied per expression and per statement.
+
+
+# `-emit unsafe` — stage0's unsafe_report.go: which functions hold which Unsafe.*
+# capabilities, and which boundary invariants those capabilities put in force.
+#
+# The capability set is a TRANSITIVE CLOSURE, not a reading of each `can[...]` clause: a
+# function calling an extern holds Unsafe.RawExtern without declaring it. The model below is
+# validated against stage0 by test/parity/unsafe_permission_model_probe.py at 40/40 with
+# ZERO over-claim, and it is entirely AST-decidable — no bounds prover, and nothing recorded
+# into `table.diagnostics`, because a REQUIREMENT is not a VIOLATION (stage0 reports
+# `Unsafe.UncheckedIndex` for a darray subscript while exiting 0).
+#
+#   1. declared Unsafe.* effects, from the signature AND in-body `can`/`trusted` clauses
+#   2. every callable extern contributes Unsafe.RawExtern
+#   3. transitive closure over the call graph
+#   4. a bare subscript on a RUNTIME-LENGTH container (darray) needs Unsafe.UncheckedIndex,
+#      unless the index is a binder proven against a `.count`
+#   5. `(&xs[0]).cast[T]` needs Unsafe.BufferReinterpret
+
+
+def unsafe_capability_at(index: i64) -> sview can[Abort.Panic]:
+    return when index:
+        0 -> "PointerCast"
+        1 -> "PointerArithmetic"
+        2 -> "IndirectCall"
+        3 -> "UncheckedIndex"
+        4 -> "RawExtern"
+        5 -> "MutableGlobal"
+        6 -> "ThreadShare"
+        7 -> "StaleRef"
+        8 -> "Alias"
+        9 -> "BufferReinterpret"
+        10 -> "Assembly"
+        11 -> "ExecutableCodePublish"
+        12 -> "GuestHostPointerCast"
+        13 -> "PoisonPointerSentinel"
+        14 -> "TinyPointerSentinel"
+        15 -> "SegmentMutation"
+        16 -> "GuestSegmentInstall"
+        17 -> "CrossThreadSignalJump"
+        18 -> "MachineCodeBuilder"
+        19 -> "NonProgress"
+        20 -> "BlockMain"
+        21 -> "AssumeProgress"
+        _ -> ""
+
+
+
+
+# Does `text` spell `Unsafe.<capability>`? Compared with an OFFSET rather than by slicing:
+# sview indexing is checked directly; this walk still looks for unchecked Expr.Index nodes.
+def unsafe_permission_is(text: sview, capability: sview) -> bool can[Abort.Panic]:
+    return false if text.len != 7 + capability.len
+    for prefix_index in 0..<7 |text|:
+        return false if text[prefix_index] != ("Unsafe.")[prefix_index]
+    for member_index in 0..<capability.len |text, capability|:
+        return false if text[7 + member_index] != capability[member_index]
+    return true
+
+
+
+
+def unsafe_permission_is_unsafe(text: sview) -> bool can[Abort.Panic]:
+    return false if text.len <= 7
+    for prefix_index in 0..<7 |text|:
+        return false if text[prefix_index] != ("Unsafe.")[prefix_index]
+    return true
+
+
+
+
+def unsafe_name_less(a: sview, b: sview) -> bool can[Abort.Panic]:
+    limit: usize = a.len if a.len < b.len else b.len
+    for index in 0..<limit |a, b|:
+        left: u8 = a[index]
+        right: u8 = b[index]
+        return true if left < right
+        return false if left > right
+    return a.len < b.len
+
+
+
+
+# Add (owner, capability) unless already present.
+def unsafe_add_row(owners: mutable darray[sview]&, caps: mutable darray[sview]&, owner: sview, cap: sview) -> void can[Abort.Panic, Memory.Allocate]:
+    for existing in 0..<owners.count |owners, caps, owner, cap|:
+        return if owners[existing] == owner and caps[existing] == cap
+    owners.push(owner)
+    caps.push(cap)
+
+
+
+
+# Trusted-use accounting is an audit of concrete trust boundaries, not a set of held
+# capabilities. Preserve repeated grants exactly as stage0 does; deduplicating them would
+# undercount the implementation's trusted surface and make the report look safer than it is.
+def unsafe_add_trusted_row(owners: mutable darray[sview]&, caps: mutable darray[sview]&, owner: sview, cap: sview) -> void can[Abort.Panic, Memory.Allocate]:
+    owners.push(owner)
+    caps.push(cap)
+
+
+
+
+# Runtime implementation declarations are not part of stage0's public capability summary.
+# Their trusted blocks still feed the trusted audit, but their ordinary rows and call edges are
+# removed before closure so an included runtime cannot inflate a user's report.
+def unsafe_is_internal_decorated(decorators: darray[Ast::Annotation]&) -> bool can[Abort.Panic]:
+    return any decorator in decorators where decorator.name == "internal"
+
+
+
+# One expression's contribution: rule 4 (bare subscript on a runtime-length container),
+# rule 5 (`(&xs[0]).cast[T]`), and the CALL EDGES for the closure.
+#
+# `Expr.Index` is ALREADY the unchecked form — a `get x[i]` / `x[i] else v` parses to
+# `Expr.GetElse`, a different node — so no textual disambiguation is needed. That node needs
+# its OWN arm all the same (below): without one the walk recursed into it generically and
+# counted the checked subscript as unchecked.
+def unsafe_scan_expression(expression: Ast::Expr, owner: sview, runtime_names: mutable darray[sview]&, proven: mutable darray[sview]&, owners: mutable darray[sview]&, caps: mutable darray[sview]&, call_from: mutable darray[sview]&, call_to: mutable darray[sview]&, call_qualifier: mutable darray[sview]&, trusted_owners: mutable darray[sview]&, trusted_caps: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
+    can Abort.Panic, Memory.Allocate:
+        match expression:
+            Expr.Index(us_object, us_index, us_line):
+                # `p.cast[T]` parses as an INDEX whose object is `Field(p, "cast")`, so the
+                # reinterpret rule lives here rather than in a Cast node (there is none).
+                # `(&xs[0]).cast[T]` reinterprets the container's buffer.
+                if us_object is Expr.Field(us_cast_base, us_cast_method, us_cast_line):
+                    if us_cast_method == "cast":
+                        if us_cast_base is Expr.Unary(us_amp_op, us_amp_operand, us_amp_line):
+                            if us_amp_op == Lexer::TokenKind.Ampersand:
+                                if us_amp_operand is Expr.Index(us_buf_object, us_buf_index, us_buf_line):
+                                    us_buf_name: sview = unsafe_ident_name(us_buf_object)
+                                    us_buf_runtime: mutable bool = false
+                                    for runtime_name in runtime_names |us_buf_runtime, us_buf_name|:
+                                        us_buf_runtime <- true if runtime_name == us_buf_name
+                                    unsafe_add_row(owners, caps, owner, "Unsafe.BufferReinterpret") if us_buf_runtime
+                us_object_name: sview = unsafe_ident_name(us_object)
+                us_index_name: sview = unsafe_ident_name(us_index)
+                us_is_runtime: mutable bool = false
+                for runtime_name in runtime_names |us_is_runtime, us_object_name|:
+                    us_is_runtime <- true if runtime_name == us_object_name
+                us_index_proven: mutable bool = false
+                for proven_name in proven |us_index_proven, us_index_name|:
+                    us_index_proven <- true if proven_name == us_index_name
+                unsafe_add_row(owners, caps, owner, "Unsafe.UncheckedIndex") if us_is_runtime and not us_index_proven
+                unsafe_scan_expression(us_object, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                unsafe_scan_expression(us_index, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+            Expr.Refinement(us_ref_fallback, us_ref_guarded, us_ref_line):
+                # `get xs[i] else VALUE` -- the value-fallback form -- parses to
+                # `Refinement(base: fallback, predicate: guarded)`, the two-child shape the
+                # query parser reuses so type inference follows the fallback while the guarded
+                # optional is still walked. It is a CHECKED access: stage0 reports 0 unchecked
+                # indexes for test/repro/code_generation/webassembly/wasm32_checked_index and its two siblings, stage1
+                # reported 2. Same treatment as the control-flow form below: scan THROUGH the
+                # guarded subscript, and scan the fallback normally.
+                #
+                # A refinement TYPE (`type A = u32 is Valid`) shares this node and carries no
+                # subscript, so it falls through the match below unchanged.
+                match us_ref_guarded:
+                    Expr.Index(us_ref_object, us_ref_index, us_ref_index_line):
+                        unsafe_scan_expression(us_ref_object, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                        unsafe_scan_expression(us_ref_index, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                    _:
+                        unsafe_scan_expression(us_ref_guarded, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                unsafe_scan_expression(us_ref_fallback, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+            Expr.GetElse(us_get_guarded, us_get_recovery, us_get_line):
+                # `get xs[i] else v` is the CHECKED form. The comment above is right that it
+                # parses to its OWN node -- but there was no arm for that node, so the walk fell
+                # through to the generic recursion and the guarded subscript was counted as
+                # Unsafe.UncheckedIndex anyway (stage0 reports 0 for the wasm32_checked_* repros).
+                # Scan THROUGH the guarded subscript: its object and index still contribute their
+                # own rows, the subscript itself does not.
+                match us_get_guarded:
+                    Expr.Index(us_get_object, us_get_index, us_get_index_line):
+                        unsafe_scan_expression(us_get_object, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                        unsafe_scan_expression(us_get_index, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                    _:
+                        unsafe_scan_expression(us_get_guarded, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                # The recovery half is a STATEMENT LIST (`GetElse(guarded: Expr, recovery:
+                # darray[Stmt], pos)`), walked the way the Block arm below walks a value block.
+                get_static_lines: darray[u32] = []
+                get_call_qualifier: mutable darray[sview] = []
+                get_trusted_groups: mutable darray[u32] = []
+                get_next_trusted_group: mutable u32 = 0
+                unsafe_scan_statements(us_get_recovery, owner, runtime_names, proven, get_static_lines, owners, caps, call_from, call_to, &get_call_qualifier, trusted_owners, trusted_caps, &get_trusted_groups, &get_next_trusted_group)
+            Expr.Call(us_callee, us_arguments, us_argument_names, us_call_line):
+                us_callee_name: sview = unsafe_ident_name(us_callee)
+                if us_callee_name != "":
+                    call_from.push(owner)
+                    call_to.push(us_callee_name)
+                    call_qualifier.push("")
+                elif us_callee is Expr.Scope(us_call_module, us_call_member, us_call_line):
+                    if us_call_module is Expr.Ident(us_call_module_name, us_call_module_ident_line):
+                        call_from.push(owner)
+                        call_to.push(us_call_member)
+                        call_qualifier.push(us_call_module_name)
+                unsafe_scan_expression(us_callee, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                for us_argument in us_arguments |owner, runtime_names, proven, owners, caps, call_from, call_to|:
+                    unsafe_scan_expression(us_argument, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+            Expr.Binary(us_left, us_op, us_right, us_bin_line):
+                # `get xs[i] else V` parses to Binary(Index, Else, V): the query parser's inner
+                # `expression()` consumes the `else` itself, so the Refinement and GetElse arms
+                # above never see this shape (they take the CALL guard and the control-flow
+                # recovery forms). It is the BOUNDS-CHECKED access -- the bare `xs[i] else V`
+                # spelling was removed, `get` is now required -- and stage0 reports 0 unchecked
+                # indexes for test/repro/code_generation/webassembly/wasm32_checked_index and its two siblings. This arm
+                # scanned the left operand like any other binary's, so the guarded subscript was
+                # counted. Scan THROUGH it: the object and the index expression still contribute
+                # their own rows, the subscript itself does not.
+                if us_op == Lexer::TokenKind.Else:
+                    match us_left:
+                        Expr.Index(us_else_object, us_else_index, us_else_index_line):
+                            unsafe_scan_expression(us_else_object, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                            unsafe_scan_expression(us_else_index, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                        _:
+                            unsafe_scan_expression(us_left, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                    unsafe_scan_expression(us_right, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                else:
+                    unsafe_scan_expression(us_left, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                    unsafe_scan_expression(us_right, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+            Expr.Unary(us_un_op, us_un_operand, us_un_line):
+                unsafe_scan_expression(us_un_operand, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+            Expr.Paren(us_paren_inner, us_paren_line):
+                unsafe_scan_expression(us_paren_inner, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+            Expr.Field(us_field_object, us_field_name, us_field_line):
+                unsafe_scan_expression(us_field_object, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+            Expr.If(us_if_then, us_if_cond, us_if_else, us_if_line):
+                unsafe_scan_expression(us_if_then, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                unsafe_scan_expression(us_if_cond, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                unsafe_scan_expression(us_if_else, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+            Expr.Match(us_match_scrutinee, us_match_arms, us_match_line):
+                unsafe_scan_expression(us_match_scrutinee, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                for us_match_arm in us_match_arms |owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps|:
+                    unsafe_scan_expression(us_match_arm.guard, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                    match_static_lines: darray[u32] = []
+                    match_call_qualifier: mutable darray[sview] = []
+                    match_trusted_groups: mutable darray[u32] = []
+                    match_next_trusted_group: mutable u32 = 0
+                    unsafe_scan_statements(us_match_arm.body, owner, runtime_names, proven, match_static_lines, owners, caps, call_from, call_to, &match_call_qualifier, trusted_owners, trusted_caps, &match_trusted_groups, &match_next_trusted_group)
+            Expr.Catch(us_catch_scrutinee, us_catch_arms, us_catch_line):
+                unsafe_scan_expression(us_catch_scrutinee, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                for us_catch_arm in us_catch_arms |owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps|:
+                    unsafe_scan_expression(us_catch_arm.guard, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+                    catch_static_lines: darray[u32] = []
+                    catch_call_qualifier: mutable darray[sview] = []
+                    catch_trusted_groups: mutable darray[u32] = []
+                    catch_next_trusted_group: mutable u32 = 0
+                    unsafe_scan_statements(us_catch_arm.body, owner, runtime_names, proven, catch_static_lines, owners, caps, call_from, call_to, &catch_call_qualifier, trusted_owners, trusted_caps, &catch_trusted_groups, &catch_next_trusted_group)
+            Expr.Block(us_blk_stmts, us_blk_value, us_blk_captures, us_blk_line):
+                # A loop carrying a `|capture|` header lowers its BODY to a value block, so a
+                # subscript inside `for i in 0..<n |xs|:` lives here and not under Stmt.For.
+                # Without this arm every captured loop body was invisible to the scan.
+                empty_static_lines: darray[u32] = []
+                empty_call_qualifier: mutable darray[sview] = []
+                empty_trusted_groups: mutable darray[u32] = []
+                empty_next_trusted_group: mutable u32 = 0
+                unsafe_scan_statements(us_blk_stmts, owner, runtime_names, proven, empty_static_lines, owners, caps, call_from, call_to, &empty_call_qualifier, trusted_owners, trusted_caps, &empty_trusted_groups, &empty_next_trusted_group)
+                unsafe_scan_expression(us_blk_value, owner, runtime_names, proven, owners, caps, call_from, call_to, call_qualifier, trusted_owners, trusted_caps)
+            _:
+                pass
+
+
+
+
+def unsafe_ident_name(expression: Ast::Expr) -> sview can[Abort.Panic, Memory.Allocate]:
+    if expression is Expr.Ident(us_id_name, us_id_line):
+        return us_id_name
+    return ""
+
+
+
+
+# A mutable-reference parameter is the only alias reborrow shape the report can determine
+# without running the full semantic analyzer: `mutable T&` / `lmut T` at a callee boundary,
+# receiving a caller parameter that is itself a mutable reference. Stage0 charges that call
+# with Unsafe.Alias because the callee receives a second live mutable view of the caller's
+# storage. Keep this table separate from the unchecked-index scanner so the audit stays
+# type-aware without changing code generation or the normal semantic gate.
+def unsafe_type_is_ref(type_expression: Ast::Expr) -> bool can[Abort.Panic]:
+    if type_expression is Expr.Unary(us_ref_operator, us_ref_operand, us_ref_line):
+        return us_ref_operator == Lexer::TokenKind.Ampersand
+    return false
+
+
+
+
+def unsafe_type_is_mutable_ref(type_expression: Ast::Expr) -> bool can[Abort.Panic]:
+    if type_expression is Expr.Unary(us_mut_operator, us_mut_operand, us_mut_line):
+        return (us_mut_operator == Lexer::TokenKind.Mutable or us_mut_operator == Lexer::TokenKind.Lmut) and unsafe_type_is_ref(us_mut_operand)
+    return false
+
+
+
+
+def unsafe_collect_alias_param_info(declarations: darray[Ast::Decl], fn_names: mutable darray[sview]&, fn_indices: mutable darray[usize]&, param_names: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
+    for declaration in declarations |fn_names, fn_indices, param_names|:
+        match declaration:
+            Decl.Module(us_module_name, us_module_body, us_module_line):
+                unsafe_collect_alias_param_info(us_module_body, fn_names, fn_indices, param_names)
+            Decl.Scoped(us_scoped_body, us_scoped_line):
+                unsafe_collect_alias_param_info(us_scoped_body, fn_names, fn_indices, param_names)
+            Decl.Func(us_function_name, us_function_params, us_function_return, us_function_body, us_function_effects, us_function_decorators, us_function_line):
+                for parameter_index in 0..<us_function_params.count |fn_names, fn_indices, param_names|:
+                    parameter: Ast::ParamDecl = us_function_params[parameter_index]
+                    if unsafe_type_is_mutable_ref(parameter.type_expression):
+                        fn_names.push(us_function_name)
+                        fn_indices.push(parameter_index)
+                        param_names.push(parameter.name)
+            _:
+                pass
+
+
+
+
+def unsafe_alias_param_present(fn_names: darray[sview]&, fn_indices: darray[usize]&, function_name: sview, parameter_index: usize) -> bool can[Abort.Panic]:
+    for row in 0..<fn_names.count |fn_names, fn_indices, function_name, parameter_index|:
+        return true if fn_names[row] == function_name and fn_indices[row] == parameter_index
+    return false
+
+
+
+
+def unsafe_alias_owner_param_present(fn_names: darray[sview]&, param_names: darray[sview]&, owner: sview, parameter_name: sview) -> bool can[Abort.Panic]:
+    for row in 0..<fn_names.count |fn_names, param_names, owner, parameter_name|:
+        return true if fn_names[row] == owner and param_names[row] == parameter_name
+    return false
+
+
+
+
+def unsafe_type_has_operator(type_expression: Ast::Expr, wanted: Lexer::TokenKind) -> bool can[Abort.Panic]:
+    match type_expression:
+        Expr.Unary(operator, operand, line):
+            return true if operator == wanted
+            return unsafe_type_has_operator(operand, wanted)
+        Expr.Paren(inner, line):
+            return unsafe_type_has_operator(inner, wanted)
+        Expr.Binary(left, operator, right, line):
+            return unsafe_type_has_operator(left, wanted) or unsafe_type_has_operator(right, wanted)
+        Expr.Index(object, index, line):
+            return unsafe_type_has_operator(object, wanted) or unsafe_type_has_operator(index, wanted)
+        Expr.IndexN(object_n, arguments_n, line_n):
+            return true if unsafe_type_has_operator(object_n, wanted)
+            for argument in arguments_n |arguments_n, wanted|:
+                return true if unsafe_type_has_operator(argument, wanted)
+            return false
+        _:
+            return false
+
+
+
+def unsafe_type_contains_ref(type_expression: Ast::Expr) -> bool can[Abort.Panic]:
+    match type_expression:
+        Expr.Unary(operator, operand, line):
+            return true if operator == Lexer::TokenKind.Ampersand
+            return unsafe_type_contains_ref(operand)
+        Expr.Paren(inner, line):
+            return unsafe_type_contains_ref(inner)
+        _:
+            return false
+
+
+
+def unsafe_alias_place(expression: Ast::Expr, binders: darray[sview]&, paths: darray[Ast::Expr]&) -> (found: bool, place: Ast::Expr) can[Abort.Panic]:
+    match expression:
+        Expr.Ident(name, line):
+            index: mutable usize = binders.count
+            while index > 0.usize() |index, binders, paths, name|:
+                index <- index - 1.usize()
+                return (true, paths[index]) if binders[index] == name
+            return (true, expression)
+        Expr.Field(object, field, line):
+            object_info: (found: bool, place: Ast::Expr) = unsafe_alias_place(object, binders, paths)
+            return (true, Ast::Expr.Field(object_info.place, field, line)) if object_info.found
+            return (false, Ast::Expr.Invalid)
+        Expr.Unary(operator, operand, line):
+            return unsafe_alias_place(operand, binders, paths) if operator == Lexer::TokenKind.Ampersand
+            return (false, Ast::Expr.Invalid)
+        Expr.Paren(inner, line):
+            return unsafe_alias_place(inner, binders, paths)
+        _:
+            return (false, Ast::Expr.Invalid)
+
+
+
+def unsafe_alias_place_root(expression: Ast::Expr) -> sview can[Abort.Panic]:
+    match expression:
+        Expr.Ident(name, line):
+            return name
+        Expr.Field(object, field, line):
+            return unsafe_alias_place_root(object)
+        Expr.Paren(inner, line):
+            return unsafe_alias_place_root(inner)
+        _:
+            return ""
+
+
+
+def unsafe_alias_place_prefix(prefix: Ast::Expr, full: Ast::Expr) -> bool can[Abort.Panic]:
+    match prefix:
+        Expr.Ident(prefix_name, prefix_line):
+            return prefix_name != "" and prefix_name == unsafe_alias_place_root(full)
+        Expr.Field(prefix_object, prefix_field, prefix_line):
+            match full:
+                Expr.Field(full_object, full_field, full_line):
+                    return full_field == prefix_field and unsafe_alias_place_prefix(prefix_object, full_object)
+                _:
+                    return false
+        Expr.Paren(prefix_inner, prefix_paren_line):
+            return unsafe_alias_place_prefix(prefix_inner, full)
+        _:
+            return false
+
+
+
+def unsafe_alias_places_overlap(left: Ast::Expr, right: Ast::Expr) -> bool can[Abort.Panic]:
+    return unsafe_alias_place_prefix(left, right) or unsafe_alias_place_prefix(right, left)
+
+
+
+def unsafe_scan_alias_flow_expression(expression: Ast::Expr, owner: sview, trusted: bool, binders: mutable darray[sview]&, paths: mutable darray[Ast::Expr]&, fn_names: darray[sview]&, fn_indices: darray[usize]&, owners: mutable darray[sview]&, caps: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
+    match expression:
+        Expr.Call(callee, arguments, argument_names, line):
+            called: sview = unsafe_ident_name(callee)
+            call_places: mutable darray[Ast::Expr] = []
+            if not trusted and called != "":
+                for argument_index in 0..<arguments.count |arguments, call_places, fn_names, fn_indices, called, binders, paths, owners, caps|:
+                    continue if not unsafe_alias_param_present(fn_names, fn_indices, called, argument_index)
+                    place_info: (found: bool, place: Ast::Expr) = unsafe_alias_place(arguments[argument_index], binders, paths)
+                    continue if not place_info.found
+                    for prior in call_places |owners, caps, place_info|:
+                        unsafe_add_row(owners, caps, owner, "Unsafe.Alias") if unsafe_alias_places_overlap(prior, place_info.place)
+                    for borrowed in paths |owners, caps, place_info|:
+                        unsafe_add_row(owners, caps, owner, "Unsafe.Alias") if unsafe_alias_places_overlap(borrowed, place_info.place)
+                    call_places.push(place_info.place)
+            unsafe_scan_alias_flow_expression(callee, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            for argument in arguments |owner, trusted, binders, paths, fn_names, fn_indices, owners, caps|:
+                unsafe_scan_alias_flow_expression(argument, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+        Expr.Index(object, index, line):
+            unsafe_scan_alias_flow_expression(object, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            unsafe_scan_alias_flow_expression(index, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+        Expr.IndexN(object_n, arguments_n, line_n):
+            unsafe_scan_alias_flow_expression(object_n, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            for argument in arguments_n |owner, trusted, binders, paths, fn_names, fn_indices, owners, caps|:
+                unsafe_scan_alias_flow_expression(argument, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+        Expr.Binary(left, operator, right, line):
+            unsafe_scan_alias_flow_expression(left, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            unsafe_scan_alias_flow_expression(right, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+        Expr.Unary(operator, operand, line):
+            unsafe_scan_alias_flow_expression(operand, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+        Expr.Paren(inner, line):
+            unsafe_scan_alias_flow_expression(inner, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+        Expr.Field(object, field, line):
+            unsafe_scan_alias_flow_expression(object, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+        Expr.If(condition, then_value, else_value, line):
+            unsafe_scan_alias_flow_expression(condition, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            unsafe_scan_alias_flow_expression(then_value, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            unsafe_scan_alias_flow_expression(else_value, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+        Expr.Block(statements, value, captures, line):
+            unsafe_scan_alias_flow_statements(statements, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            unsafe_scan_alias_flow_expression(value, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+        _:
+            pass
+
+
+
+def unsafe_alias_forget_binder(name: sview, binders: mutable darray[sview]&, paths: mutable darray[Ast::Expr]&) -> void can[Abort.Panic]:
+    return if name == ""
+    index: mutable usize = 0
+    while index < binders.count |index, name, binders, paths|:
+        if binders[index] == name:
+            last: usize = binders.count - 1.usize()
+            binders[index] <- binders[last]
+            paths[index] <- paths[last]
+            binders.truncate(last)
+            paths.truncate(last)
+            return
+        index <- index + 1.usize()
+
+
+
+def unsafe_scan_alias_flow_statements(statements: darray[Ast::Stmt], owner: sview, trusted: bool, binders: mutable darray[sview]&, paths: mutable darray[Ast::Expr]&, fn_names: darray[sview]&, fn_indices: darray[usize]&, owners: mutable darray[sview]&, caps: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
+    for statement in statements |owner, trusted, binders, paths, fn_names, fn_indices, owners, caps|:
+        match statement:
+            Stmt.VarDecl(name, type_expression, value, line):
+                unsafe_scan_alias_flow_expression(value, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+                unsafe_alias_forget_binder(name, binders, paths)
+                if unsafe_type_contains_ref(type_expression):
+                    place_info: (found: bool, place: Ast::Expr) = unsafe_alias_place(value, binders, paths)
+                    if place_info.found:
+                        binders.push(name)
+                        paths.push(place_info.place)
+            Stmt.Expr(expression, line):
+                unsafe_scan_alias_flow_expression(expression, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            Stmt.Return(value, line):
+                if value is returned:
+                    unsafe_scan_alias_flow_expression(returned, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            Stmt.Assign(target, operator, value, line):
+                unsafe_scan_alias_flow_expression(target, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+                unsafe_scan_alias_flow_expression(value, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+                unsafe_alias_forget_binder(unsafe_ident_name(target), binders, paths)
+            Stmt.If(condition, then_body, else_body, line):
+                unsafe_scan_alias_flow_expression(condition, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+                unsafe_scan_alias_flow_statements(then_body, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+                unsafe_scan_alias_flow_statements(else_body, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            Stmt.While(condition, body, line):
+                unsafe_scan_alias_flow_expression(condition, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+                unsafe_scan_alias_flow_statements(body, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            Stmt.For(bind, variables, iterable, body, line):
+                unsafe_scan_alias_flow_expression(iterable, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+                unsafe_scan_alias_flow_statements(body, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            Stmt.Block(kind, clause, binding, body, line):
+                unsafe_scan_alias_flow_statements(body, owner, trusted or kind == "trusted", binders, paths, fn_names, fn_indices, owners, caps)
+            Stmt.Match(scrutinee, arms, line):
+                unsafe_scan_alias_flow_expression(scrutinee, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+                for arm in arms |owner, trusted, binders, paths, fn_names, fn_indices, owners, caps|:
+                    unsafe_scan_alias_flow_expression(arm.guard, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+                    unsafe_scan_alias_flow_statements(arm.body, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            Stmt.Contract(kind, expression, line):
+                unsafe_scan_alias_flow_expression(expression, owner, trusted, binders, paths, fn_names, fn_indices, owners, caps)
+            _:
+                pass
+
+
+
+# The owner names, built BEFORE any view is taken (offsets into storage, in walk order), so
+# the views unsafe_collect_alias_flow stores in owners never see the storage grow.
+def unsafe_prebuild_alias_flow_names(declarations: darray[Ast::Decl], module_start: usize, module_length: usize, storage: mutable darray[u8]&, starts: mutable darray[usize]&, lengths: mutable darray[usize]&) -> void can[Abort.Panic, Memory.Allocate]:
+    for declaration in declarations |module_start, module_length, storage, starts, lengths|:
+        match declaration:
+            Decl.Module(module_name, body, line):
+                next_start: usize = unsafe_push_qualified_name_offsets(module_name, module_start, module_length, storage)
+                unsafe_prebuild_alias_flow_names(body, next_start, storage.count - next_start, storage, starts, lengths)
+            Decl.Scoped(body_scoped, line_scoped):
+                unsafe_prebuild_alias_flow_names(body_scoped, module_start, module_length, storage, starts, lengths)
+            Decl.Func(name, parameters, return_type, body_function, effects, decorators, line_function):
+                name_start: usize = unsafe_push_qualified_name_offsets(name, module_start, module_length, storage)
+                starts.push(name_start)
+                lengths.push(storage.count - name_start)
+            _:
+                pass
+
+
+def unsafe_collect_alias_flow(declarations: darray[Ast::Decl], name_storage: darray[u8]&, name_starts: darray[usize]&, name_lengths: darray[usize]&, name_cursor: mutable usize&, fn_names: darray[sview]&, fn_indices: darray[usize]&, owners: mutable darray[sview]&, caps: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
+    for declaration in declarations |name_storage, name_starts, name_lengths, name_cursor, fn_names, fn_indices, owners, caps|:
+        match declaration:
+            Decl.Module(module_name, body, line):
+                unsafe_collect_alias_flow(body, name_storage, name_starts, name_lengths, name_cursor, fn_names, fn_indices, owners, caps)
+            Decl.Scoped(body_scoped, line_scoped):
+                unsafe_collect_alias_flow(body_scoped, name_storage, name_starts, name_lengths, name_cursor, fn_names, fn_indices, owners, caps)
+            Decl.Func(name, parameters, return_type, body_function, effects, decorators, line_function):
+                binders: mutable darray[sview] = []
+                paths: mutable darray[Ast::Expr] = []
+                name_index: usize = name_cursor
+                qualified_owner: sview = bytes_view_range_ref(name_storage, name_starts[name_index], name_lengths[name_index])
+                name_cursor <- name_cursor + 1.usize()
+                unsafe_scan_alias_flow_statements(body_function, qualified_owner, false, &binders, &paths, fn_names, fn_indices, owners, caps)
+            _:
+                pass
+
+include "./elisac_emit_unsafe_aliases.elisa"

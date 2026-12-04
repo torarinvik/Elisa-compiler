@@ -38,7 +38,7 @@ compare the RUNTIME output of both compilers' products (`diffmin.py` minimizes a
   `ELISA_JOBS`, `ELISA_INTERNAL_JOBS`, ... A run is detached on the host; if the ssh session
   drops, `remote_gate.sh --host H --attach <run-id>` re-attaches.
 - **Gate aliases.** gen3, diag, internal (baseline from `test/fixtures/semantic_internal.baseline`),
-  escape, backend. Any other name runs `test/parity/<name>.sh`.
+  escape, backend. Any other name runs the script `<name>.sh` below `test/parity/`.
 - **Host-invalid rows.** `backend_native_smoke s1ir_module_triple` expects arm64.
   stage0's own native products segfault on Linux (exit 139): rows saying `stage0 exit=139`
   are the oracle's problem, not stage1's.

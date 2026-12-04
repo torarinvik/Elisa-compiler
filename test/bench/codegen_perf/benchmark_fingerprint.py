@@ -14,6 +14,8 @@ import sys
 import time
 from pathlib import Path
 
+from benchmark_sources import benchmark_stem
+
 
 def host_platform_profile(_context):
     host = platform.uname()
@@ -109,7 +111,7 @@ def comparator_toolchain_identity(_context):
 
 def benchmark_helper_hashes(_context):
     paths = (
-        _context['root'] / "scripts" / "bench_load_gate.py",
+        _context['root'] / "scripts" / "host_environment" / "bench_load_gate.py",
         _context['root'] / "scripts" / "platform.sh",
         _context['root'] / "scripts" / "stage1_provenance.py",
         _context['root'] / "scripts" / "elisac_stage1.sh",
@@ -186,7 +188,7 @@ def write_canonical_workload_fingerprint(_context, observed_results):
     workloads = []
     for bench in _context['benches']:
         source_hashes = {
-            suffix: hashlib.sha256((_context['source_dir'] / f"{bench}.{suffix}").read_bytes()).hexdigest()
+            suffix: hashlib.sha256(benchmark_stem(_context['source_dir'], bench).with_suffix(f".{suffix}").read_bytes()).hexdigest()
             for suffix in ("elisa", "c", "rs", "zig")
         }
         observed = observed_results[bench]

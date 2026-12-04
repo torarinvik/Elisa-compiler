@@ -15,7 +15,7 @@ The edit changes only the leaf's returned literal. Unchanged callers contain
 direct facts and therefore remain on the cold Global-authority body-walk path;
 do not report their matched records as skipped checker work.
 
-Run only after the candidate passes `test/parity/incremental_prior_key_index_gate.sh` and the compiler lane is available:
+Run only after the candidate passes `test/parity/incremental_compilation/control_scripts/incremental_prior_key_index_gate.sh` and the compiler lane is available:
 
 ```sh
 python3 test/bench/incremental_fact_lookup/paired.py PARENT_ROOT PARENT_BIN CANDIDATE_ROOT CANDIDATE_BIN /absolute/corpus /absolute/results --pairs 7

@@ -115,6 +115,11 @@ extern thread_row_in_block() -> i32
 block size, the block's index in the grid and the grid size, each with `.x`,
 `.y` and `.z` forms.
 
+Such an intrinsic exists only on the GPU. A build of the same source for any
+other target, such as a host object, stops with an error that names each
+`llvm.nvvm.` intrinsic it calls; `-emit llvm` still writes the calls as they
+are.
+
 ## Memory shared by a block
 
 A `global mutable` of type `BlockShared[T]` lives in block-shared memory:
@@ -138,7 +143,7 @@ The array's length can be a constant rather than a literal, such as
 ## Half precision
 
 A kernel may read and write buffers of `f16`, a 16-bit float
-([half precision](../language/half-precision.md)). `.f16()` becomes one
+([half precision](../language/numbers_and_platforms/half-precision.md)). `.f16()` becomes one
 `cvt.rn.f16.f32` instruction, which rounds to the nearest `f16`, ties to
 even; `.f32()` becomes `cvt.f32.f16`, and a store of an `f16` writes 16
 bits. From `-mcpu=sm_53` on, arithmetic on two `f16` values is `f16`

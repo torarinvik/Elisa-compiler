@@ -23,7 +23,7 @@ from pathlib import Path
 import os, random, shutil, signal, subprocess, sys, tempfile
 
 ROOT = os.environ["REPO_ROOT"]
-sys.path.insert(0, os.path.join(ROOT, "scripts"))
+sys.path.insert(0, os.path.join(ROOT, "scripts", "host_environment"))
 import elisa_platform
 WRAP = os.path.join(ROOT, "scripts/elisac_stage1.sh")
 MUTANTS_PER_SEED = int(os.environ.get("FUZZ_MUTANTS_PER_SEED", "4"))
@@ -71,7 +71,11 @@ REGRESSIONS = [
     # A mutator changed the valid `recover(count: mutable i64&)` parameter to
     # `recover(count: mutable&)`. Stage0 rejects the missing pointee type; stage1 must
     # reject the same cast-marker placeholder before backend type lowering can trap.
-    ("malformed_mutable_ref_annotation", open(os.path.join(ROOT, "test/repro/try_void_recovery_paths.elisa")).read().replace("def recover(count: mutable i64&)", "def recover(count: mutable&)")),
+    ("malformed_mutable_ref_annotation", open(os.path.join(ROOT, "test/repro/error_handling/try_expressions/try_void_recovery_paths.elisa")).read().replace("def recover(count: mutable i64&)", "def recover(count: mutable&)")),
+    # A host object of a program that calls an NVIDIA GPU's intrinsic: LLVM's code generator
+    # aborted the compiler on `llvm.nvvm.read.ptx.sreg.ntid.x` ("Cannot select"), found by the
+    # random sweep as ptx_kernel.elisa#3. The driver now refuses intrinsics of another target.
+    ("gpu_intrinsic_in_host_object", "@intrinsic(\"llvm.nvvm.read.ptx.sreg.ntid.x\")\nextern threads_per_block() -> i32\n\ndef main() -> i64:\n    return threads_per_block().i64()\n"),
     # A malformed extern return marker (`-> &?`) used to survive the Stage1 parser as a
     # void-looking extern.  A later call then asked LLVM for the ABI alignment of an invalid
     # return type and trapped in DataLayout::getABITypeAlign.  Stage1 must reject the header
@@ -203,11 +207,17 @@ def main():
     cases = [(name, text.encode()) for name, text in REGRESSIONS]
     # Generate the complete corpus in seed order before dispatching. Scheduling
     # must never change which bytes a given mutant label denotes.
-    for folder in ("test/repro", "test/fixtures/diagnostics"):
-        for seed in sorted((Path(ROOT) / folder).glob("*.elisa")):
-            data = seed.read_bytes()
-            for index in range(MUTANTS_PER_SEED):
-                cases.append((f"{seed.name}#{index}", mutate(data)))
+    # test/repro keeps its regression programs in topic folders, beside the suites of
+    # borrow_and_escape_suites/ (see test/repro/regression_programs.sh), and the diagnostics
+    # fixtures sit in topic folders too. Sorting each set by file name keeps the seed order,
+    # and so every mutant label, as it was when each set was a single folder.
+    regression_programs = sorted((seed for seed in (Path(ROOT) / "test/repro").rglob("*.elisa")
+                                  if "borrow_and_escape_suites" not in seed.parts), key=lambda seed: seed.name)
+    diagnostics = sorted((Path(ROOT) / "test/fixtures/diagnostics").rglob("*.elisa"), key=lambda seed: seed.name)
+    for seed in regression_programs + diagnostics:
+        data = seed.read_bytes()
+        for index in range(MUTANTS_PER_SEED):
+            cases.append((f"{seed.name}#{index}", mutate(data)))
     jobs = max(1, int(os.environ.get("ELISA_MALFORMED_JOBS") or os.environ.get("ELISA_JOBS") or "1"))
     items = ((index, name, data, work) for index, (name, data) in enumerate(cases))
     with ThreadPoolExecutor(max_workers=jobs) as pool:

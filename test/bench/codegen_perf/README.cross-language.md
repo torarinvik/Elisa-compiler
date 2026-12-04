@@ -20,6 +20,29 @@ BENCH_PROFILE=safe REPEAT=5 BUILD_REPEAT=5 \
   bash test/bench/codegen_perf/cross_language.sh build/codegen-perf-cross-language-safe
 ```
 
+## Files
+
+The runners (`cross_language.sh`, `paired_cross_language.sh` and the auxiliary `run.sh`) and
+the Python modules they import sit at the top of this folder. So do the checked kernels
+(`nested_conditional_scan`, `checked_nested_conditional_scan` and `recursive_checked_walk`),
+which pair an Elisa kernel with a C checker named `NAME_check.c`. The other files are grouped:
+
+| Folder | Contents |
+|---|---|
+| [`programs/dynamic_arrays/`](programs/dynamic_arrays/) | Benchmarks that fill, grow and sum dynamic arrays, in Elisa, C, Rust and Zig. |
+| [`programs/memory_layouts/`](programs/memory_layouts/) | Packed side tables read and written (Elisa, C, Rust and Zig), arrays of structs and arena allocation. |
+| [`programs/text_views/`](programs/text_views/) | Strings and text views (`sview`): building text, lookups that hit or miss, and reads next to a guard page. |
+| [`programs/compute_kernels/`](programs/compute_kernels/) | Matrix multiplication and a prime sieve (Elisa, C, Rust and Zig) and a match-driven interpreter loop. |
+| [`host_and_provenance_checks/`](host_and_provenance_checks/) | Small scripts `cross_language.sh` runs to qualify the host, hold the benchmark lock, and record and verify the toolchain, sources and timing samples. |
+| [`pointer_sum_codegen_review/`](pointer_sum_codegen_review/) | Notes from a review of the code generated for the pointer-walking sums. |
+
+A benchmark keeps all of its versions together under one name, such as
+`programs/dynamic_arrays/darray_sum.elisa`, `.c`, `.rs` and `.zig`. The runners find a
+benchmark's files by that name through `benchmark_sources.py`, so a new benchmark only needs
+its files placed in one of these folders.
+
+## How a run is built and measured
+
 `BENCH_PROFILE` accepts `fast` or `safe` and is recorded in `metadata.txt`. The fast profile
 uses Elisa `-foverflow=wrap`, Rust `-C overflow-checks=off`, and Zig `ReleaseFast`. The safe
 profile uses Elisa `-foverflow=trap`, Rust `-C overflow-checks=on`, and Zig `ReleaseSafe`.

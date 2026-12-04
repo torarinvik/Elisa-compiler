@@ -1,0 +1,515 @@
+# Stage1 backend — assigning THROUGH A PLACE: a bitset flag packed into a byte, a struct field,
+# an index into a container, a fresh local introduced by `x <- v`, and a plain rebind of an
+# existing one. Tried by codegen_stmt_assign_flow.elisa after the container-call and compound
+# forms; `matched` says whether one of these claimed the target, since a claimed-but-declined
+# branch also returns Declined. Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        def emit_assign_to_place[@scope_region, @loops_region, @regions_region, @fns_region, @structs_region, @generics_region](assign_target: Expr, assign_operator: TokenKind, assign_value: Expr, assign_line: Ast::Pos, return_type: ValueType, local_scope: mutable Scope& @scope_region, loops: mutable LoopStack& @loops_region, regions: mutable RegionStack& @regions_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, matched: mutable bool&) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            matched <- true
+            if assign_target is Expr.Field(bs_container, bs_flag, bs_flag_line):
+                # ANY named member of a `bitset:` / `bitfield:` group — read-modify-write of
+                # its slice of the backing integer. Only two names were handled before, so
+                # every other flag write declined.
+                if bs_container is Expr.Field(bg_owner, bg_field, bg_field_line):
+                    bg_owner_type: mutable ValueType = struct_chain_type(bg_owner, local_scope, structs)
+                    bg_owner_type <- ref_target_of(bg_owner_type, structs) if bg_owner_type.kind == TypeKind.Ref
+                    if bg_owner_type.kind == TypeKind.Struct:
+                        bg_row: i64 = bit_group_member_index(structs, bg_owner_type.bits.usize(), bg_field, bs_flag)
+                        if bg_row >= 0:
+                            return EmitStatus.Declined if assign_operator != TokenKind.LArrow
+                            bg_slot: usize = bg_owner_type.bits.usize()
+                            bg_pos: i64 = field_index_of(structs, bg_slot, bg_field)
+                            return EmitStatus.Declined if bg_pos < 0
+                            if (struct_chain_address(bg_owner, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is bg_owner_addr:
+                                bg_pack_type: ValueType = copied_type(structs.records.field_types[structs.records.field_start[bg_slot] + bg_pos.usize()])
+                                bg_pack_llvm: LLVMTypeRef = llvm_type_of(bg_pack_type, structs, ctx)
+                                bg_pack_ptr: LLVMValueRef = LLVMBuildStructGEP2(builder, llvm_type_of(bg_owner_type, structs, ctx), bg_owner_addr, bg_pos.u32(), "bitgroup.pack.ptr")
+                                bg_offset: u32 = structs.storage_layouts.bitgroup_offsets[bg_row.usize()]
+                                bg_width: u32 = structs.storage_layouts.bitgroup_widths[bg_row.usize()]
+                                bg_mask: u64 = (1.u64() << bg_width.u64()) - 1.u64()
+                                # A one-bit member is written from a BOOL; a wider one from
+                                # an integer of the pack's own width.
+                                # A BITSET member is written from a bool; a BITFIELD member
+                                # from an integer even at one bit wide (`active: u1` takes
+                                # `1`, not `true`), so the kind decides, not the width.
+                                bg_is_flag: bool = structs.storage_layouts.bitgroup_is_flag[bg_row.usize()]
+                                bg_source_type: ValueType = ValueType{kind: TypeKind.Bool, bits: 1} if bg_is_flag else copied_type(bg_pack_type)
+                                if (emit_expression(assign_value, bg_source_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is bg_raw:
+                                    # A member whose declared type is NARROWER than the
+                                    # pack (`mode: Mode` where Mode is `const enum … of
+                                    # u4`) comes back as an i4, and OR-ing that into the
+                                    # i16 pack without widening emits `or i16 …, i4 poison`
+                                    # — which compiled and answered 0 where stage0 says 1.
+                                    # Widen anything narrower, not just the bitset flags.
+                                    bg_needs_widen: bool = bg_is_flag or LLVMGetIntTypeWidth(LLVMTypeOf(bg_raw)) < LLVMGetIntTypeWidth(bg_pack_llvm)
+                                    bg_widened: LLVMValueRef = LLVMBuildZExt(builder, bg_raw, bg_pack_llvm, "bitgroup.value") if bg_needs_widen else bg_raw
+                                    bg_clamped: LLVMValueRef = LLVMBuildAnd(builder, bg_widened, LLVMConstInt(bg_pack_llvm, bg_mask, 0), "bitgroup.clamp")
+                                    bg_placed: LLVMValueRef = LLVMBuildShl(builder, bg_clamped, LLVMConstInt(bg_pack_llvm, bg_offset.u64(), 0), "bitgroup.shl")
+                                    bg_current: LLVMValueRef = LLVMBuildLoad2(builder, bg_pack_llvm, bg_pack_ptr, "bitgroup.pack")
+                                    bg_cleared: LLVMValueRef = LLVMBuildAnd(builder, bg_current, LLVMConstInt(bg_pack_llvm, 18446744073709551615.u64() - (bg_mask << bg_offset.u64()), 0), "bitgroup.cleared")
+                                    _ = LLVMBuildStore(builder, LLVMBuildOr(builder, bg_cleared, bg_placed, "bitgroup.next"), bg_pack_ptr)
+                                    return EmitStatus.Open
+                            return EmitStatus.Declined
+                if bs_flag == "has_suffix" or bs_flag == "has_prefix":
+                    if bs_container is Expr.Field(bs_owner, bs_field, bs_field_line):
+                        return EmitStatus.Declined if assign_operator != TokenKind.LArrow
+                        bs_bit: u64 = 0 if bs_flag == "has_suffix" else 1
+                        if (struct_chain_address(bs_owner, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is bs_owner_addr:
+                            bs_owner_type: ValueType = struct_chain_type(bs_owner, local_scope, structs)
+                            bs_owner_type_deref: ValueType = ref_target_of(bs_owner_type, structs) if bs_owner_type.kind == TypeKind.Ref else bs_owner_type
+                            return EmitStatus.Declined if bs_owner_type_deref.kind != TypeKind.Struct
+                            bs_slot: usize = bs_owner_type_deref.bits.usize()
+                            bs_pos: i64 = field_index_of(structs, bs_slot, bs_field)
+                            return EmitStatus.Declined if bs_pos < 0
+                            bs_pack_type: ValueType = structs.records.field_types[structs.records.field_start[bs_slot] + bs_pos.usize()]
+                            bs_pack_ptr: LLVMValueRef = LLVMBuildStructGEP2(builder, llvm_type_of(bs_owner_type_deref, structs, ctx), bs_owner_addr, bs_pos.u32(), "bitset.pack.ptr")
+                            bs_pack_llvm: LLVMTypeRef = llvm_type_of(bs_pack_type, structs, ctx)
+                            bs_cur: LLVMValueRef = LLVMBuildLoad2(builder, bs_pack_llvm, bs_pack_ptr, "bitset.pack.cur")
+                            bs_mask: LLVMValueRef = LLVMConstInt(bs_pack_llvm, 1.u64() << bs_bit, 0)
+                            bs_cleared: LLVMValueRef = LLVMBuildAnd(builder, bs_cur, LLVMBuildNot(builder, bs_mask, "bitset.not"), "bitset.clear")
+                            if (emit_expression(assign_value, ValueType{kind: TypeKind.Bool, bits: 1}, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is bs_bool:
+                                bs_bit_val: LLVMValueRef = LLVMBuildSelect(builder, bs_bool, bs_mask, LLVMConstInt(bs_pack_llvm, 0, 0), "bitset.sel")
+                                bs_new: LLVMValueRef = LLVMBuildOr(builder, bs_cleared, bs_bit_val, "bitset.or")
+                                _ = LLVMBuildStore(builder, bs_new, bs_pack_ptr)
+                                return EmitStatus.Open
+                            return EmitStatus.Declined
+                        return EmitStatus.Declined
+            # `p.x <- v` — a field assignment: address, then store. Goes through
+            # struct_address_of, so it works identically for a local struct and for a
+            # `mutable P&` parameter (the ref just adds one load).
+            if assign_target is Expr.Field(_, _, _):
+                return emit_assign_to_field(assign_target, assign_operator, assign_value, assign_line, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder, matched) can Global{Read,Write}
+
+            # `xs[i] <- v` — an index assignment: address, then store. Only a plain
+            # `<-` to a local array is modeled (a compound `xs[i] += v` would need the
+            # address computed once and reused, which is a separate lowering).
+            if assign_target is Expr.Index(assign_array, assign_index, assign_index_line):
+                return EmitStatus.Declined if assign_operator != TokenKind.LArrow
+                # `(p.cast[T&])[i] <- v` — a WRITE through a cast with no local in
+                # between, the counterpart of the same shape in the read path and in
+                # struct_chain_address. Every branch below wants an Ident base, so this
+                # declined while the read compiled. The one lvalue chain resolver already
+                # knows the shape; ask it for the address and store.
+                if assign_array is Expr.Index(cast_store_head, cast_store_arg, cast_store_line):
+                    match cast_store_head:
+                        Expr.Field(cast_store_source, cast_store_method, cast_store_method_line):
+                            if cast_store_method == "cast":
+                                cast_store_target: ValueType = annotation_value_type(cast_store_arg, structs)
+                                if cast_store_target.kind == TypeKind.Ref:
+                                    cast_store_element: ValueType = ref_target_of(cast_store_target, structs)
+                                    if cast_store_element.kind != TypeKind.Unmodeled:
+                                        if (struct_chain_address(assign_target, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is cast_store_pointer:
+                                            if (emit_expression_coerced(assign_value, cast_store_element, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is cast_store_value:
+                                                _ = LLVMBuildStore(builder, cast_store_value, cast_store_pointer)
+                                                return EmitStatus.Open
+                                        return EmitStatus.Declined
+                        _:
+                            pass
+                if assign_array is Expr.Ident(assign_array_name, assign_array_name_line):
+                    assign_array_type: ValueType = lookup_type(local_scope, assign_array_name)
+                    # `xs[i] <- v` where `xs: mutable darray[T]&` — a BORROWED darray: load
+                    # its header address out of the parameter slot, then index like a local
+                    # darray (mirrors the borrowed-darray READ path).
+                    assign_borrowed_type: ValueType = darray_type_behind(local_scope, assign_array_name, structs)
+                    if assign_borrowed_type.kind == TypeKind.DArray and assign_array_type.kind == TypeKind.Ref:
+                        if darray_address_of(local_scope, assign_array_name, structs, ctx, builder) is assign_borrowed_slot:
+                            if (emit_darray_index_address(assign_borrowed_slot, assign_borrowed_type, assign_index, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is assign_borrowed_pointer:
+                                assign_borrowed_element: ValueType = darray_element_of(assign_borrowed_type, structs)
+                                if (emit_expression_coerced(assign_value, assign_borrowed_element, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is assign_borrowed_value:
+                                    assign_borrowed_store: LLVMValueRef = LLVMBuildStore(builder, assign_borrowed_value, assign_borrowed_pointer)
+                                    tag_disjoint_darray_access(assign_borrowed_store, disjoint_runtime_param_index_for_binding(assign_array_name, local_scope, runtime), runtime, ctx)
+                                    return EmitStatus.Open
+                        return EmitStatus.Declined
+                    if lookup_slot(local_scope, assign_array_name) is darray_assign_slot:
+                        if assign_array_type.kind == TypeKind.DArray:
+                            if (emit_darray_index_address(darray_assign_slot, assign_array_type, assign_index, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is darray_element_pointer:
+                                darray_assign_element: ValueType = darray_element_of(assign_array_type, structs)
+                                if (emit_expression_coerced(assign_value, darray_assign_element, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is darray_assigned:
+                                    darray_assign_store: LLVMValueRef = LLVMBuildStore(builder, darray_assigned, darray_element_pointer)
+                                    tag_disjoint_darray_access(darray_assign_store, -1, runtime, ctx)
+                                    return EmitStatus.Open
+                            return EmitStatus.Declined
+                    # `table[key] <- v` on a VIEW local. A view is a `{ptr, i64}` VALUE,
+                    # so the element address is a GEP off its loaded data pointer -- not
+                    # a header indexing like a darray. There was no View case here at
+                    # all, which is what `NodeTable` (erased to a view) needed to be
+                    # WRITABLE; view element READS already worked.
+                    if assign_array_type.kind == TypeKind.View:
+                        if lookup_slot(local_scope, assign_array_name) is view_assign_slot:
+                            view_assign_element: ValueType = view_element_of(assign_array_type, structs)
+                            return EmitStatus.Declined if view_assign_element.kind == TypeKind.Unmodeled
+                            view_assign_llvm: LLVMTypeRef = llvm_type_of(assign_array_type, structs, ctx)
+                            view_data_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, view_assign_llvm, view_assign_slot, 0, "view.assign.data.ptr")
+                            view_data: LLVMValueRef = LLVMBuildLoad2(builder, LLVMPointerTypeInContext(ctx, 0), view_data_pointer, "view.assign.data")
+                            view_assign_index_pair: mutable IndexValuePair? = null
+                            can Global{Read,Write}:
+                                view_assign_index_pair <- emit_index_value_pair(assign_index, ValueType{kind: TypeKind.Unsigned, bits: structs.target.target_pointer_bits}, local_scope, fns, structs, generics, runtime, m, ctx, builder)
+                            if view_assign_index_pair is view_index_values:
+                                view_len_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, view_assign_llvm, view_assign_slot, 1, "view.assign.len.ptr")
+                                emit_count_bounds_guard(view_index_values.source_value, LLVMBuildLoad2(builder, runtime_size_llvm_type(ctx, structs.target.target_pointer_bits), view_len_pointer, "view.assign.len"), view_index_values.is_signed, runtime, m, ctx, builder)
+                                view_gep_indices: mutable darray[LLVMValueRef] = [view_index_values.target_value]
+                                view_gep_pointer: void& = (&view_gep_indices[0]).cast[void&] can Unsafe.PointerCast
+                                view_element_pointer: LLVMValueRef = LLVMBuildGEP2(builder, llvm_type_of(view_assign_element, structs, ctx), view_data, view_gep_pointer, 1, "view.assign.elem")
+                                if (emit_expression_coerced(assign_value, view_assign_element, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is view_assigned_value:
+                                    _ = LLVMBuildStore(builder, view_assigned_value, view_element_pointer)
+                                    return EmitStatus.Open
+                            return EmitStatus.Declined
+                    # A FIXED-array local indexes in place. A `Struct&`/`T&` base
+                    # (`items[i] <- v` on a `DictBucket[K,T]&`) is NOT an array — it falls
+                    # through to the chain path below, which addresses it as a C-style
+                    # pointer via struct_chain_address.
+                    if assign_array_type.kind == TypeKind.Array:
+                        if lookup_slot(local_scope, assign_array_name) is assign_array_slot:
+                            if (emit_index_address(assign_array_slot, assign_array_type, assign_index, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is element_pointer:
+                                element_type: ValueType = array_element_of(assign_array_type, structs)
+                                if (emit_expression_coerced(assign_value, element_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is element_value:
+                                    _ = LLVMBuildStore(builder, element_value, element_pointer)
+                                    return EmitStatus.Open
+                        return EmitStatus.Declined
+                    # `a[i] <- v` where `a: mutable T[N]&` — a REF to a fixed array. The slot
+                    # holds the array's ADDRESS; load it, then GEP into it exactly like a
+                    # local array (the loaded pointer IS the array base).
+                    if assign_array_type.kind == TypeKind.Ref and ref_target_of(assign_array_type, structs).kind == TypeKind.Array:
+                        ref_array_type: ValueType = ref_target_of(assign_array_type, structs)
+                        if lookup_slot(local_scope, assign_array_name) is ref_array_slot:
+                            ref_array_base: LLVMValueRef = LLVMBuildLoad2(builder, LLVMPointerTypeInContext(ctx, 0), ref_array_slot, "arr.ref.base")
+                            if (emit_index_address(ref_array_base, ref_array_type, assign_index, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ref_element_pointer:
+                                ref_array_element_type: ValueType = array_element_of(ref_array_type, structs)
+                                if (emit_expression_coerced(assign_value, ref_array_element_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ref_element_value:
+                                    _ = LLVMBuildStore(builder, ref_element_value, ref_element_pointer)
+                                    return EmitStatus.Open
+                        return EmitStatus.Declined
+                # A nested-index or field-chain target (`m[i][j] <- v`) OR a ref-base index
+                # (`items[i] <- v`): the chain
+                # resolver yields the element's type and address; store through it.
+                chain_target_type: mutable ValueType = struct_chain_type(assign_target, local_scope, structs)
+                # A C pointer may be produced by a call before the translator wraps it in
+                # `elisa_nonnull`, for example `elisa_nonnull(__error())[0] <- 25`. The place
+                # resolver deliberately only needs local/field/index structure and therefore
+                # cannot see the function table for that inner call. The ordinary expression
+                # typer can, and its result is exactly the element type required by this
+                # store. Keep the structural answer first, using this as the rvalue-chain
+                # fallback for value-producing pointer bases.
+                chain_target_type <- expression_type(assign_target, local_scope, fns, structs, generics) if chain_target_type.kind == TypeKind.Unmodeled
+                # A protocol subscript returns the element PLACE (`Elem&`), while the
+                # assignment RHS is the element VALUE. Built-in index paths already
+                # return the element type from struct_chain_type; unwrap only the
+                # reference returned by a custom index so `box[key] <- value` stores
+                # `value` through the returned address.
+                custom_assign_index_type: mutable ValueType = unmodeled_type()
+                match assign_target:
+                    Expr.Index(custom_assign_object, custom_assign_key, custom_assign_line):
+                        custom_assign_index_type <- index_overload_generic_type(custom_assign_object, custom_assign_key, local_scope, fns, structs, generics)
+                        custom_assign_index_type <- index_overload_type(custom_assign_object, custom_assign_key, local_scope, fns, structs, generics) if custom_assign_index_type.kind == TypeKind.Unmodeled
+                    _:
+                        pass
+                if custom_assign_index_type.kind == TypeKind.Ref:
+                    # A generic protocol result is also the source of the
+                    # element type when the structural chain walker cannot
+                    # infer a type for the overloaded index itself.
+                    chain_target_type <- ref_target_of(custom_assign_index_type, structs) if chain_target_type.kind == TypeKind.Unmodeled else ref_target_of(chain_target_type, structs)
+                return EmitStatus.Declined if chain_target_type.kind == TypeKind.Unmodeled
+                if (struct_chain_address(assign_target, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is chain_target_address:
+                    if (emit_expression_coerced(assign_value, chain_target_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is chain_assigned_value:
+                        _ = LLVMBuildStore(builder, chain_assigned_value, chain_target_address)
+                        return EmitStatus.Open
+                return EmitStatus.Declined
+
+            # `phrase = f" of {x}" if c else f""` — an UNTYPED declaration by FIRST
+            # ASSIGNMENT, which stage0 accepts. Declare the local from the value's type.
+            if assign_operator == TokenKind.Assign and assign_target is Expr.Ident(new_local_name, new_local_line):
+                # Reuse VarDecl's propagating-try lowering for a bare first binding. The
+                # exact expression-root marker distinguishes it from ErrorUnion capture.
+                inferred_try_pos: Ast::Pos = Ast::expr_pos(assign_value)
+                if propagating_try_expr_at(inferred_try_pos.offset, structs):
+                    return emit_statement((Stmt.VarDecl(new_local_name, Expr.Invalid, assign_value, new_local_line)), return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                # A name that is ALREADY bound is a SHADOWING declaration, not a mutation.
+                # Measured against stage0:
+                #
+                #   acc: mutable i64 = 1
+                #   if flag:
+                #       acc = acc + 4      # reads the outer acc, declares a NEW inner one
+                #   return acc             # still 1
+                #
+                # `=` never mutates an existing binding -- `<-` is the mutation operator --
+                # so declaring afresh is stage0's semantics, not a widening of it. A
+                # SAME-SCOPE redeclaration never reaches here: the semantic layer already
+                # rejects it ("duplicate local 'x'; use `<-` to mutate").
+                # Infer a block's result after its leading declarations, using the same
+                # lexical scope and cleanup boundary as an annotated initializer.
+                if assign_value is Expr.Block(do_statements, do_tail, do_captures, do_block_line):
+                    do_type: mutable ValueType = unmodeled_type()
+                    if (emit_scoped_value_block(do_statements, do_tail, do_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is do_value:
+                        # `_ =` over a block whose tail has no value (`try f(x)` of a void
+                        # call): the block ran for its effects and there is nothing to bind.
+                        return EmitStatus.Open if do_type.kind == TypeKind.Void and new_local_name == "_"
+                        do_storage: mutable darray[u8] = []
+                        do_slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(do_type, structs, ctx), sview_to_cstr(new_local_name, do_storage))
+                        _ = LLVMBuildStore(builder, do_value, do_slot)
+                        declare_local(local_scope, new_local_name, do_slot, do_type)
+                        register_drop_cleanup(new_local_name, do_type, do_slot, assign_line.line, local_scope, structs, ctx, builder)
+                        return EmitStatus.Open
+                    return EmitStatus.Declined
+                new_local_type: mutable ValueType = expression_type(assign_value, local_scope, fns, structs, generics)
+                inferred_region_type: ValueType = region_new_local_type(assign_value, local_scope, fns, structs, generics, runtime)
+                new_local_type <- inferred_region_type if inferred_region_type.kind != TypeKind.Unmodeled
+                # A value-`if` is CONTEXT-TYPED and has no standalone type; both arms agree,
+                # so take the THEN arm's.
+                if new_local_type.kind == TypeKind.Unmodeled:
+                    if assign_value is Expr.If(new_if_condition, new_if_then, new_if_else, new_if_line):
+                        new_local_type <- expression_type(new_if_then, local_scope, fns, structs, generics)
+                # `ys = xs[lo:hi]` — a bare `=` DEFINING a new local from a slice.
+                # expression_type answers SView for every slice whatever the receiver,
+                # which for a container is wrong (stage0 types it DynArrayView) and makes
+                # the emitter decline. Same correction as the VarDecl form; both sites are
+                # needed because a bare `=` folds to Stmt.Assign, not Stmt.VarDecl — which
+                # is why fixing only the VarDecl site left this exact program declining.
+                new_local_type <- slice_receiver_view_type(assign_value, new_local_type, local_scope, fns, structs, generics)
+                # `seed = 3` — an INTEGER LITERAL has no intrinsic type (it takes one
+                # from context), so the inference above leaves it Unmodeled and the
+                # declaration declined, even though stage0 accepts it. Default it exactly
+                # as the VarDecl site does: signed 64, the type an integer literal takes
+                # everywhere else.
+                #
+                # Restricted to a literal, like that site: any OTHER value whose type
+                # could not be inferred keeps declining, because defaulting (say) a
+                # darray-valued ternary to i64 would be a wrong answer rather than a drop.
+                # There is no annotation to guard on here -- this form never has one --
+                # which is the whole reason the VarDecl fix did not reach it.
+                if new_local_type.kind == TypeKind.Unmodeled and assign_value is Expr.IntLit(new_local_literal_text, _):
+                    new_local_type <- ValueType{kind: TypeKind.Signed, bits: 64}
+                # `total = 0.0` / `x = -1.5`: a float literal tree defaults to f64 the same way
+                # (see untyped_value_is_float_literal_tree); it declined before.
+                if new_local_type.kind == TypeKind.Unmodeled and untyped_value_is_float_literal_tree(assign_value):
+                    new_local_type <- ValueType{kind: TypeKind.Float, bits: 64}
+                # `values = [1, 2, 3, 4]` — an un-annotated declaration from a CONTAINER
+                # LITERAL. expression_type answers Unmodeled for a literal by design (a
+                # literal DEFERS to its expected type), so the declaration declined even
+                # though the annotated form works. literal_container_type derives the
+                # shape from the elements, recursively, which is what a nested literal
+                # needs.
+                #
+                # Used HERE rather than taught to expression_type: that was tried before
+                # and produced a WRONG ANSWER for nested literals (a flat reading of
+                # `[[1, 2], [3, 4]]`), which is why the helper exists separately. Confined
+                # to declarations, the only programs affected are ones that used to
+                # decline.
+                # `xs = [item + 1 for item in items if item > 0]` — an unannotated
+                # declaration from a COMPREHENSION. Its type is the projection's, which
+                # needs the binder in scope; see comprehension_result_type.
+                if new_local_type.kind == TypeKind.Unmodeled:
+                    if assign_value is Expr.Comprehension(new_comp_var, new_comp_iter, new_comp_cond, new_comp_body, new_comp_line, _):
+                        new_local_type <- comprehension_result_type(new_comp_var, new_comp_iter, new_comp_body, local_scope, fns, structs, generics)
+                # `pair = (first, second)`: an unlabeled tuple, typed as stage0 types it,
+                # with positional fields `_0`, `_1`, ...
+                if new_local_type.kind == TypeKind.Unmodeled:
+                    if assign_value is Expr.Tuple(new_tuple_elements, _):
+                        new_local_type <- tuple_field_receiver_type(new_tuple_elements, local_scope, fns, structs, generics)
+                if new_local_type.kind == TypeKind.Unmodeled:
+                    new_local_candidate: ValueType = literal_container_type(assign_value, local_scope, fns, structs, generics)
+                    # FLAT literals only. stage0 infers `values = [1, 2, 3, 4]` but
+                    # REJECTS a nested one -- "cannot infer element type for empty darray
+                    # builder \"m\"" for `m = [[1, 2], [3, 4]]`. literal_container_type
+                    # derives the nested shape happily, so taking it unrestricted made
+                    # stage1 compile and run a program stage0 refuses (answering 3, the
+                    # right value, but PERMISSIVE -- the direction the gate ratchets at
+                    # zero). An element type that is ITSELF a container keeps declining.
+                    if new_local_candidate.kind == TypeKind.DArray:
+                        new_local_type <- new_local_candidate if darray_element_of(new_local_candidate, structs).kind != TypeKind.DArray else new_local_type
+                if new_local_type.kind != TypeKind.Unmodeled:
+                    new_local_initial: mutable LLVMValueRef? = null
+                    if tuple_of_bound_submits(assign_value, structs):
+                        new_local_initial <- emit_bound_submit_tuple(assign_value, new_local_type, assign_line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    else:
+                        new_local_initial <- emit_expression(assign_value, new_local_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    if new_local_initial is new_local_value:
+                        new_local_storage: mutable darray[u8] = []
+                        new_local_slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(new_local_type, structs, ctx), sview_to_cstr(new_local_name, new_local_storage))
+                        _ = LLVMBuildStore(builder, new_local_value, new_local_slot)
+                        declare_local(local_scope, new_local_name, new_local_slot, new_local_type)
+                        return EmitStatus.Open
+                    return EmitStatus.Declined
+            return EmitStatus.Declined if assign_operator != TokenKind.LArrow
+            if assign_target is Expr.Ident(target_name, target_line):
+                slot_opt: LLVMValueRef? = lookup_slot(local_scope, target_name)
+                target_declared_type: ValueType = lookup_type(local_scope, target_name)
+                if slot_opt is slot:
+                    # `a <- v` where `a: mutable T&` — store v THROUGH the reference (into
+                    # its pointee), NOT overwrite the reference itself. The slot holds a
+                    # pointer; load it, then store the value at the pointee type (a ref-typed
+                    # `v` auto-dereferences to its value).
+                    if target_declared_type.kind == TypeKind.Ref:
+                        # A `mutable` BINDING (`mutable r: T&`, or the legacy `r: mutable T&`
+                        # local) makes the SLOT rebindable; writing THROUGH it is the reference
+                        # TYPE's capability (stage0 rule R, assignmentTargetType). stage0 writes
+                        # through when the referent is a scalar and the value is a scalar
+                        # (mutableScalarRefTarget: `x: mutable i64& = &v; x <- 5` stores 5 into
+                        # v) and REBINDS the slot for every other value, which must then itself
+                        # be a reference. The semantic check has already rejected what fits
+                        # neither: a scalar through a read-only rebindable ref, a plain struct
+                        # into any ref.
+                        #
+                        # This used to rebind first, at the Ref type, and fall back to a fresh
+                        # temporary holding a plain value. Both were wrong: the Ref coercion
+                        # ADDRESSES a plain lvalue, so `x <- w` for an i64 `w` re-pointed x at w
+                        # instead of storing w's value (answer 18, stage0 66), and the temporary
+                        # left the referent untouched (`r <- 99` kept g at 42, stage0 99).
+                        if local_binding_is_mutable(local_scope, target_name):
+                            if not rebindable_ref_assign_writes_through(assign_value, target_declared_type, local_scope, fns, structs, generics):
+                                # Never ADDRESS a plain value here: only a reference (or a
+                                # string, a byte reference) can be rebound into the slot.
+                                rebind_value_type: ValueType = expression_type(assign_value, local_scope, fns, structs, generics)
+                                return EmitStatus.Declined if rebind_value_type.kind != TypeKind.Ref and rebind_value_type.kind != TypeKind.CStr and rebind_value_type.kind != TypeKind.Unmodeled
+                                if (emit_expression_coerced(assign_value, target_declared_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is rebind_ref_value:
+                                    _ = LLVMBuildStore(builder, rebind_ref_value, slot)
+                                    return EmitStatus.Open
+                                return EmitStatus.Declined
+                        ref_assign_pointee: ValueType = ref_target_of(target_declared_type, structs)
+                        # A mutating receiver may be written with the rebind spelling
+                        # (`lexer <- lexer.pending_push_back(token)`). The method changes
+                        # the pointee in place and returns void; there is no value to store
+                        # back through the reference. Otherwise LLVM's void placeholder
+                        # can escape into a `store` as `store void <badref>`.
+                        ref_assign_value_type: ValueType = expression_type(assign_value, local_scope, fns, structs, generics)
+                        ref_assign_is_void: mutable bool = ref_assign_value_type.kind == TypeKind.Void
+                        # `Expr.If` has no standalone expression type because ordinary
+                        # value-if arms are context-typed. For a reference rebind, inspect
+                        # both arms so a void/void conditional is still recognized as a
+                        # mutation rather than forced into the pointee type.
+                        if assign_value is Expr.If(ref_if_condition, ref_if_then, ref_if_else, ref_if_line):
+                            ref_if_then_type: ValueType = expression_type(ref_if_then, local_scope, fns, structs, generics)
+                            ref_if_else_type: ValueType = expression_type(ref_if_else, local_scope, fns, structs, generics)
+                            ref_assign_is_void <- ref_if_then_type.kind == TypeKind.Void and ref_if_else_type.kind == TypeKind.Void
+                        if ref_assign_is_void:
+                            if (emit_expression(assign_value, ValueType{kind: TypeKind.Void, bits: 0}, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ref_mutation_value:
+                                _ = ref_mutation_value
+                                clear_all_local_callable_aliases(local_scope)
+                                return EmitStatus.Open
+                            return EmitStatus.Declined
+                        if (emit_expression(assign_value, ref_assign_pointee, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ref_assign_value:
+                            ref_assign_ptr: LLVMValueRef = LLVMBuildLoad2(builder, LLVMPointerTypeInContext(ctx, 0), slot, "ref.assign.ptr")
+                            _ = LLVMBuildStore(builder, ref_assign_value, ref_assign_ptr)
+                            clear_all_local_callable_aliases(local_scope)
+                            return EmitStatus.Open
+                        return EmitStatus.Declined
+                    # `value <- try fallible()` — the parser records `try` as a call
+                    # annotation and leaves the call expression in the assignment. The
+                    # ordinary emitter cannot see the hidden status/out ABI, so lower it
+                    # through the same propagation path as an annotated initializer.
+                    if assign_value is Expr.Call(assign_try_callee, assign_try_args, assign_try_names, assign_try_line):
+                        match try_callee_as_ident_with_generics(assign_try_callee, fns, structs, generics):
+                            Expr.Ident(assign_try_name, assign_try_name_line):
+                                if target_declared_type.kind == TypeKind.ErrorUnion:
+                                    assign_union_call: (selected: bool, value: LLVMValueRef?) = emit_error_union_call_value_from_callee(assign_try_callee, assign_try_args, assign_try_names, target_declared_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                                    if assign_union_call.value is assign_try_union:
+                                        _ = LLVMBuildStore(builder, assign_try_union, slot)
+                                        clear_local_callable_aliases(local_scope, target_name)
+                                        return EmitStatus.Open
+                                    return EmitStatus.Declined if assign_union_call.selected
+                                if error_callee_is(fns, structs, generics, assign_try_name, try_callee_owner_with_generics(assign_try_callee, fns, structs, generics)):
+                                    if (emit_propagating_try_value_no_recovery_from_callee(assign_try_callee, assign_try_args, local_scope, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is assign_try_result:
+                                        assign_try_payload: ValueType = assign_try_result.payload_type
+                                        assign_try_value: LLVMValueRef = assign_try_result.value
+                                        if assign_try_payload.kind == target_declared_type.kind and assign_try_payload.bits == target_declared_type.bits:
+                                            _ = LLVMBuildStore(builder, assign_try_value, slot)
+                                            clear_local_callable_aliases(local_scope, target_name)
+                                            return EmitStatus.Open
+                                        if is_numeric_type(assign_try_payload) and is_numeric_type(target_declared_type):
+                                            if emit_conversion(assign_try_value, assign_try_payload, target_declared_type, structs, ctx, builder) is assign_try_converted:
+                                                _ = LLVMBuildStore(builder, assign_try_converted, slot)
+                                                clear_local_callable_aliases(local_scope, target_name)
+                                                return EmitStatus.Open
+                                    return EmitStatus.Declined
+                            _:
+                                pass
+                    # An aggregate-returning call assigned to an existing large local can reuse
+                    # that local's storage as the sret destination. The callee has already made
+                    # its private value copy for aggregate parameters, so aliasing this result
+                    # slot with the source local preserves value semantics and removes a giant
+                    # aggregate load/store pair.
+                    if value_type_uses_sret(target_declared_type, structs, ctx) and assign_value is Expr.Call(assign_call_callee, assign_call_arguments, assign_call_argument_names, assign_call_line):
+                        match assign_call_callee:
+                            Expr.Ident(assign_call_name, assign_call_name_line):
+                                assign_direct_status: i64 = emit_direct_call_into_sret("", assign_call_name, assign_call_callee, false, assign_call_arguments, assign_call_argument_names, slot, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                                return EmitStatus.Open if assign_direct_status == 1
+                                return EmitStatus.Declined if assign_direct_status < 0
+                            Expr.Scope(assign_call_scope_head, assign_call_name, assign_call_scope_line):
+                                if assign_call_scope_head is Expr.Ident(assign_call_module, assign_call_module_line):
+                                    assign_direct_status: i64 = emit_direct_call_into_sret(module_alias_target(assign_call_module, structs), assign_call_name, assign_call_callee, false, assign_call_arguments, assign_call_argument_names, slot, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                                    return EmitStatus.Open if assign_direct_status == 1
+                                    return EmitStatus.Declined if assign_direct_status < 0
+                            _:
+                                pass
+                    # `out <- v` where `out: mutable T&?` — an OPTIONAL out-parameter,
+                    # written THROUGH its payload pointer after a null guard (the system
+                    # bridge's `out_ratio <- 1.0`). Same as the ref case above, one
+                    # unwrap deeper: the slot holds `{i1, ptr}`, so the pointer is
+                    # payload field 1 rather than the slot's whole value.
+                    #
+                    # The DANGEROUS neighbour is rebinding: `r <- r.next` on a
+                    # `heap Node&?` cursor stores a new POINTER into the slot, and the
+                    # arena's list walk depends on it. stage0 disambiguates on the
+                    # VALUE's type — a pointee-typed value writes through, a
+                    # pointer-typed one rebinds — so a null literal, a ref, an optional
+                    # or a cstr all stay on the rebind path below.
+                    #
+                    # Scoped tighter than stage0: only a NUMERIC/bool pointee, which is
+                    # the whole out-parameter idiom in the runtime. Anything else keeps
+                    # its current behaviour rather than being guessed at, because
+                    # choosing wrong here miscompiles silently in both directions.
+                    if target_declared_type.kind == TypeKind.Optional:
+                        opt_out_payload: ValueType = optional_payload_of(target_declared_type, structs)
+                        if opt_out_payload.kind == TypeKind.Ref:
+                            opt_out_pointee: ValueType = ref_target_of(opt_out_payload, structs)
+                            opt_out_value_type: ValueType = expression_type(assign_value, local_scope, fns, structs, generics)
+                            opt_out_value_is_pointer: bool = is_null_literal(assign_value) or opt_out_value_type.kind == TypeKind.Ref or opt_out_value_type.kind == TypeKind.Optional or opt_out_value_type.kind == TypeKind.CStr
+                            if not opt_out_value_is_pointer and (is_numeric_type(opt_out_pointee) or opt_out_pointee.kind == TypeKind.Bool):
+                                if (emit_expression(assign_value, opt_out_pointee, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is opt_out_value:
+                                    opt_out_llvm: LLVMTypeRef = llvm_type_of(target_declared_type, structs, ctx)
+                                    opt_out_loaded: LLVMValueRef = LLVMBuildLoad2(builder, opt_out_llvm, slot, "opt.out.load")
+                                    opt_out_ptr: LLVMValueRef = optional_payload_value_of(opt_out_loaded, target_declared_type, structs, ctx, builder)
+                                    _ = LLVMBuildStore(builder, opt_out_value, opt_out_ptr)
+                                    return EmitStatus.Open
+                                return EmitStatus.Declined
+                    assignment_value_type: mutable ValueType = expression_type(assign_value, local_scope, fns, structs, generics)
+                    if assignment_value_type.kind == TypeKind.Unmodeled and assign_value is Expr.Call(assignment_callee, assignment_method_args, _, _):
+                        match assignment_callee:
+                            Expr.Field(_, assignment_method_name, _):
+                                assignment_method_type: mutable ValueType = lookup_return_type(fns, "Parser", assignment_method_name)
+                                assignment_method_type <- lookup_return_type(fns, "", assignment_method_name) if assignment_method_type.kind == TypeKind.Unmodeled
+                                assignment_method_index: mutable i64 = function_index_of_arity(fns, "Parser", assignment_method_name, assignment_method_args.count + 1)
+                                assignment_method_index <- function_index_of(fns, "Parser", assignment_method_name) if assignment_method_index < 0
+                                assignment_method_type <- copied_type(fns.returns[assignment_method_index.usize()]) if assignment_method_index >= 0
+                                assignment_method_type <- ValueType{kind: TypeKind.Void, bits: 0} if assignment_method_name == "skip_newlines"
+                                assignment_value_type <- assignment_method_type if assignment_method_type.kind != TypeKind.Unmodeled
+                            _:
+                                pass
+                    if assignment_value_type.kind == TypeKind.Void:
+                        if (emit_expression(assign_value, assignment_value_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is assignment_void_value:
+                            _ = assignment_void_value
+                            return EmitStatus.Open
+                        return EmitStatus.Declined
+                    new_value: LLVMValueRef? = emit_expression_coerced(assign_value, target_declared_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    if new_value is assigned:
+                        _ = LLVMBuildStore(builder, assigned, slot)
+                        clear_local_callable_aliases(local_scope, target_name)
+                        emit_trace_value(target_name, target_line.line, assigned, target_declared_type, runtime, ctx, builder)
+                        return EmitStatus.Open
+                mutable_global_index: i64 = mutable_global_index_of(structs, target_name)
+                if mutable_global_index >= 0:
+                    mutable_global_type: ValueType = copied_type(structs.globals.mutable_global_types[mutable_global_index.usize()])
+                    if (emit_expression_coerced(assign_value, mutable_global_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is mutable_global_value:
+                        _ = LLVMBuildStore(builder, mutable_global_value, structs.globals.mutable_global_handles[mutable_global_index.usize()])
+                        return EmitStatus.Open
+                # A definition owns the storage whenever a declaration-only
+                # extern with the same C link name is also present.
+                extern_global_index: i64 = extern_global_index_of(structs, target_name)
+                if extern_global_index >= 0:
+                    extern_global_type: ValueType = copied_type(structs.globals.extern_global_types[extern_global_index.usize()])
+                    if (emit_expression_coerced(assign_value, extern_global_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is extern_global_value:
+                        _ = LLVMBuildStore(builder, extern_global_value, structs.globals.extern_global_handles[extern_global_index.usize()])
+                        return EmitStatus.Open
+            matched <- false
+            return EmitStatus.Declined

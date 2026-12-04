@@ -1,0 +1,264 @@
+include "./codegen_llvm_option_policy.elisa"
+
+"""
+The diagnostic handler `Backend::emit_to_file` installs while the code generator runs. Prints errors and warnings as
+LLVM's own handler would, and counts the errors in the 32-bit cell that
+`error_count` points to.
+"""
+def report_code_generator_diagnostic(info: void&, error_count: void&?) -> void can[Abort.Panic, Unsafe.PointerCast, Console]:
+    severity: i32 = LLVMGetDiagInfoSeverity(info)
+    return if severity > 1
+    description: cstr = LLVMGetDiagInfoDescription(info)
+    characters: u8& = description.cast[u8&] can Unsafe.PointerCast
+    label: sview = "error: " if severity == 0 else "warning: "
+    line: mutable darray[u8] = [label[index] for index in 0..<label.len]
+    for index in 0..<strlen(description) |line, characters|:
+        line.push(characters[index])
+    line.push(10)
+    line_start: void& = (&line[0]).cast[void&] can Unsafe.PointerCast
+    can Console:
+        _ = write(2, line_start, line.count)
+    LLVMDisposeMessage(description)
+    if severity == 0 and error_count is cell:
+        counter: mutable u32& = cell.cast[mutable u32&] can Unsafe.PointerCast
+        counter[0] <- counter[0] + 1
+
+extend Backend:
+    private:
+        const LLVM_INTERNAL_LINKAGE: u32 = 8
+        const LLVM_PTX_KERNEL_CALLING_CONVENTION: u32 = 71
+        const LLVM_AMD_GPU_KERNEL_CALLING_CONVENTION: u32 = 91
+
+    public:
+        def run_optimization(machine: void&, m: LLVMModuleRef, pipeline: sview) -> bool can[Abort.Panic, Memory.Allocate]:
+            pipeline_storage: mutable darray[u8] = []
+            options: LLVMPassBuilderOptionsRef = LLVMCreatePassBuilderOptions()
+            # Match stage0's pass-builder defaults. LLVM's C API otherwise leaves these
+            # policy switches at library defaults, which can silently disable the
+            # vectorizer/unroller even with the same `default<O*>` pipeline.
+            LLVMPassBuilderOptionsSetLoopInterleaving(options, 1)
+            LLVMPassBuilderOptionsSetLoopVectorization(options, 1)
+            LLVMPassBuilderOptionsSetSLPVectorization(options, 1)
+            LLVMPassBuilderOptionsSetLoopUnrolling(options, 1)
+            # LLVM's default AA stack, without scev-aa. JumpThreading queries alias
+            # analysis while its dominator tree is still being updated; scev-aa then
+            # walks instructions JumpThreading has just made unreachable, and their
+            # operand cycles grow ScalarEvolution's worklist until LLVM aborts.
+            aa_storage: mutable darray[u8] = []
+            LLVMPassBuilderOptionsSetAAPipeline(options, sview_to_cstr("scoped-noalias-aa,tbaa,basic-aa,globals-aa", aa_storage))
+            # stage0 optimizationInlinerThresholdO3: -O3 inlines up to cost 400 (LLVM default 250).
+            if pipeline == "default<O3>":
+                LLVMPassBuilderOptionsSetInlinerThreshold(options, 400)
+            # Install these process-global LLVM options before the first optimized module,
+            # regardless of its level. The aggressive unroll threshold is consumed only by
+            # O3, while the optional MachineLICM flag must not depend on whether an O1/O2 module
+            # happened to run before the first O3 module in this process.
+            can Global{Read,Write}:
+                if not llvm_codegen_options_installed:
+                    llvm_codegen_options_installed <- true
+                    flag_storage: mutable darray[u8] = []
+                    hoist_storage: mutable darray[u8] = []
+                    name_storage: mutable darray[u8] = []
+                    unroll_argv: mutable darray[cstr] = [sview_to_cstr("elisac", name_storage), sview_to_cstr("-unroll-threshold-aggressive=600", flag_storage)]
+                    argv_count: mutable i32 = 2
+                    if getenv("ELISA_LLVM_HOIST_CHEAP_INSTS") is hoist_flag and hoist_flag.cast[cstr] == "1":
+                        unroll_argv.push(sview_to_cstr("--hoist-cheap-insts", hoist_storage))
+                        argv_count <- 3
+                    unroll_argv_pointer: void& = (&unroll_argv[0]).cast[void&] can Unsafe.PointerCast
+                    LLVMParseCommandLineOptions(argv_count, unroll_argv_pointer, null)
+            can Global{Read,Write}:
+                configure_bounded_unroll()
+                configure_code_layout() if pipeline == "default<O3>"
+            # A helper that allocates nothing inlines without its region.
+            _ = elide_unused_auto_regions(m)
+            # Pair quotient and remainder before loop rotation separates their operands.
+            elide_bounded_division_sums(m) if pipeline == "default<O3>"
+            selected_pipeline: mutable sview = pipeline
+            selected_pipeline <- "function(mem2reg,div-rem-pairs),default<O1>" if pipeline == "default<O1>"
+            selected_pipeline <- "function(mem2reg,div-rem-pairs),default<O2>" if pipeline == "default<O2>"
+            selected_pipeline <- "function(mem2reg,div-rem-pairs),default<O3>" if pipeline == "default<O3>"
+            if pipeline == "default<O2>":
+                # Loop counters in registers first, so scalar evolution can count the trips.
+                promote_storage: mutable darray[u8] = []
+                promote_error: void&? = LLVMRunPasses(m, sview_to_cstr("function(mem2reg)", promote_storage), machine, options)
+                if promote_error is real_error:
+                    LLVMDisposePassBuilderOptions(options)
+                    LLVMConsumeError(real_error)
+                    return false
+                _ = (mark_private_array_loops(m) can Unsafe.PointerCast)
+            if pipeline == "default<O3>":
+                prefix_storage: mutable darray[u8] = []
+                prefix_error: void&? = LLVMRunPasses(m, sview_to_cstr("function(mem2reg)", prefix_storage), machine, options)
+                if prefix_error is real_error:
+                    LLVMDisposePassBuilderOptions(options)
+                    LLVMConsumeError(real_error)
+                    return false
+                if not pair_early_divisions(m, machine):
+                    fallback_storage: mutable darray[u8] = []
+                    fallback_error: void&? = LLVMRunPasses(m, sview_to_cstr("function(div-rem-pairs)", fallback_storage), machine, options)
+                    if fallback_error is real_error:
+                        LLVMDisposePassBuilderOptions(options)
+                        LLVMConsumeError(real_error)
+                        return false
+                fold_masked_split_multiplies(m)
+                elide_array_round_trips(m) can Unsafe.PointerCast
+                elide_scratch_prefix_initializers(m)
+                mark_compact_shift_loops(m) can[Unsafe.PointerCast, Unsafe.PointerArithmetic]
+                selected_pipeline <- "default<O3>"
+            pass_error: void&? = LLVMRunPasses(m, sview_to_cstr(selected_pipeline, pipeline_storage), machine, options)
+            LLVMDisposePassBuilderOptions(options)
+            if pass_error is real_error:
+                LLVMConsumeError(real_error)
+                return false
+            # Bounds checks of affine recurrences out of loops, once inlining has put the
+            # checks of small helpers in the loops that call them.
+            if pipeline == "default<O2>" or pipeline == "default<O3>":
+                _ = (version_affine_checks(m, machine) can Unsafe.PointerCast)
+            peel_small_validation_loops(m) if pipeline == "default<O3>"
+            if pipeline == "default<O3>":
+                cleanup_status: u32 = late_scalar_cleanup(m, machine) can Unsafe.PointerCast
+                if cleanup_status == 2:
+                    return false
+                if cleanup_status != 0:
+                    # Propagate facts exposed by late loop rewrites without rebuilding
+                    # the native helper library when pass-order policy changes.
+                    cleanup_options: LLVMPassBuilderOptionsRef = LLVMCreatePassBuilderOptions()
+                    cleanup_storage: mutable darray[u8] = []
+                    cleanup_pipeline: cstr = sview_to_cstr("function(sccp,instcombine<no-verify-fixpoint>,simplifycfg)", cleanup_storage) can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]
+                    cleanup_error: void&? = LLVMRunPasses(m, cleanup_pipeline, machine, cleanup_options)
+                    LLVMDisposePassBuilderOptions(cleanup_options)
+                    if cleanup_error is real_error:
+                        LLVMConsumeError(real_error)
+                        return false
+            if pipeline == "default<O3>" and (specialize_short_trips(m, machine) can Unsafe.PointerCast) == ShortTripLimit::FAILED:
+                return false
+            if pipeline == "default<O3>":
+                _ = (expand_small_fills(m) can Unsafe.PointerCast)
+            if pipeline == "default<O3>" and (pack_private_bool_arrays(m, machine) can Unsafe.PointerCast) == BoolArrayLimit::FAILED:
+                return false
+            if pipeline == "default<O3>":
+                _ = (fold_cssc_absolute_range_checks(m, machine) can Unsafe.PointerCast)
+                _ = (inline_small_recursive_functions(m, machine) can Unsafe.PointerCast)
+                # Applied after the module's last O3 cleanup, so CFG threading that a later
+                # loop canonicalization would undo is not undone.
+                _ = (thread_implied_loop_exits(m) can Unsafe.PointerCast)
+            if pipeline == "default<O3>":
+                # The last module passes before emission, which is where the trap exit edges
+                # must be added: stores that only the final cleanups sink into a shared exit
+                # block die first.
+                _ = (expand_bounded_copies(m) can Unsafe.PointerCast)
+                if module_targets_aarch64(m):
+                    _ = remove_exit_dead_stores(m)
+                _ = (connect_trap_exits(m) can Unsafe.PointerCast)
+                _ = (pool_floating_constants(m, machine) can Unsafe.PointerCast)
+            if pipeline == "default<O3>" and module_targets_aarch64(m):
+                order_bit_test_operands(m)
+                subtract_remainder_tests(m)
+            return true
+
+
+
+
+        # Artifact writers matching stage0's backend entry points. The module must already
+        # have been configured and emitted; these functions deliberately report the C API's
+        # status instead of hiding a failed write behind a partially-created artifact.
+        def write_bitcode(m: LLVMModuleRef, path: sview) -> bool can[Abort.Panic, Memory.Allocate]:
+            path_storage: mutable darray[u8] = []
+            return LLVMWriteBitcodeToFile(m, sview_to_cstr(path, path_storage)) == 0
+
+
+
+
+        def emit_object(machine: void&, m: LLVMModuleRef, path: cstr) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            # Take a NUL-terminated path (cstr), not sview: stage1 meta-compile does not
+            # lower the runtime `sview(cstr?,…)` constructor reliably, and the product
+            # driver already holds a terminated path buffer for gen2.
+            emit_to_file(machine, m, path, 1)
+
+        # Writes the target's textual assembly. For an NVIDIA target that text is PTX,
+        # the form the CUDA driver loads; the target cannot write object files.
+        def emit_assembly(machine: void&, m: LLVMModuleRef, path: cstr) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            emit_to_file(machine, m, path, 0)
+
+        """
+        Runs the code generator for `m` into `path`: assembly for file kind 0, an
+        object file for 1. The code generator reports some failures, such as an
+        intrinsic the target cannot lower, only as diagnostics and still returns
+        success, so this counts them and fails if there are any. A failed run
+        leaves no file behind.
+        """
+        def emit_to_file(machine: void&, m: LLVMModuleRef, path: cstr, file_kind: i32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            error_count: mutable u32 = 0
+            error_cell: void& = (&error_count).cast[void&] can Unsafe.PointerCast
+            handler: void& = report_code_generator_diagnostic.cast[void&] can Unsafe.PointerCast
+            LLVMContextSetDiagnosticHandler(LLVMGetModuleContext(m), handler, error_cell)
+            # LLVM reports a char** allocated with LLVM's allocator. Keep the out-cell
+            # ABI-shaped like the other LLVM C bindings and release the message even
+            # when emission fails; snapshot-cache misses can emit many shards.
+            error_storage: mutable void&? = null
+            error_slot: mutable u8&& = (&error_storage).cast[mutable u8&&] can Unsafe.PointerCast
+            error_pointer: void& = (&error_storage).cast[void&] can Unsafe.PointerCast
+            emit_status: i32 = LLVMTargetMachineEmitToFile(machine, m, path, file_kind, error_pointer)
+            LLVMContextSetDiagnosticHandler(LLVMGetModuleContext(m), null, null)
+            if error_storage is error_raw:
+                error_message: cstr = error_slot[0].cast[cstr] can Unsafe.PointerCast
+                LLVMDisposeMessage(error_message)
+            succeeded: bool = emit_status == 0 and error_count == 0
+            if not succeeded:
+                _ = unlink_backend(path)
+            return succeeded
+
+        """
+        Makes every definition except the kernel entry points local to the module. A
+        GPU module is loaded whole, so nothing else can be reached from outside, and
+        the PTX code generator rewrites only local names into ones PTX accepts: a
+        module function's name contains a dot, which PTX does not allow.
+        """
+        def keep_only_kernel_entries_visible(m: LLVMModuleRef) -> void can[Abort.Panic]:
+            function: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function is function_handle |function|:
+                if LLVMIsDeclaration(function_handle) == 0 and not function_is_kernel_entry(function_handle):
+                    LLVMSetLinkage(function_handle, LLVM_INTERNAL_LINKAGE)
+                function <- LLVMGetNextFunction(function_handle)
+            variable: mutable LLVMValueRef? = LLVMGetFirstGlobal(m)
+            while variable is variable_handle |variable|:
+                if LLVMIsDeclaration(variable_handle) == 0:
+                    LLVMSetLinkage(variable_handle, LLVM_INTERNAL_LINKAGE)
+                variable <- LLVMGetNextGlobal(variable_handle)
+
+        def function_is_kernel_entry(function: LLVMValueRef) -> bool:
+            convention: u32 = LLVMGetFunctionCallConv(function)
+            convention == LLVM_PTX_KERNEL_CALLING_CONVENTION or convention == LLVM_AMD_GPU_KERNEL_CALLING_CONVENTION
+
+        # True for LLVM's own intrinsics, which the target lowers without a definition.
+        def function_name_is_intrinsic(name: u8&, length: usize) -> bool can[Abort.Panic, Unsafe.PointerArithmetic]:
+            prefix: sview = "llvm."
+            return false if length < prefix.len
+            for prefix_index in 0..<prefix.len |name, prefix|:
+                return false if name[prefix_index] != prefix[prefix_index]
+            true
+
+        # Appends a line naming each function the module calls without defining it, and
+        # returns how many there are. PTX has no linker, so the CUDA driver refuses to load
+        # a module that still refers to the Elisa runtime or to any other outside function.
+        def describe_undefined_functions(m: LLVMModuleRef, names: mutable darray[u8]&) -> u32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerArithmetic]:
+            undefined: mutable u32 = 0
+            function: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function is handle |function, undefined, names|:
+                if LLVMIsDeclaration(handle) != 0 and LLVMGetFirstUse(handle) != null:
+                    length: mutable usize = 0.usize()
+                    name: u8& = LLVMGetValueName2(handle, &length)
+                    if not function_name_is_intrinsic(name, length):
+                        undefined <- undefined + 1
+                        for indent_index in 0..<("  ").len |names|:
+                            names.push(("  ")[indent_index])
+                        for name_index in 0..<length |names, name|:
+                            names.push(name[name_index])
+                        names.push(10)
+                function <- LLVMGetNextFunction(handle)
+            undefined
+
+include "./codegen_aggregate_copies.elisa"
+include "./codegen_gpu_targets.elisa"
+include "./codegen_parallel_emit.elisa"
+include "../module_emission/codegen_fault_report.elisa"

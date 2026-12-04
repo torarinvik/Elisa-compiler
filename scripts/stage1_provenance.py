@@ -15,7 +15,7 @@ from stage1_artifact_fingerprint import (file_stat_identity, valid_sha256, sha25
                                          digest_files, file_inventory, stat_inventory_digest, recorded_stage0_revision)
 from stage1_toolchain_fingerprint import (stage1_seed_link_recipe, normalize_linker_probe_argv,
                                           effective_developer_dir, selected_external_linker, llvm_toolchain_fingerprint,
-                                          llvm_release, installed_snapshot_toolchain)
+                                          toolchain_content_view, llvm_release, installed_snapshot_toolchain)
 
 
 SCHEMA = "elisa-stage1-provenance-v5"
@@ -23,16 +23,16 @@ SOURCE_DIRS = ("src", "elisacore_std")
 BUILD_RECIPES = (
     "scripts/platform.sh",
     "scripts/elisac_stage1.sh",
-    "scripts/stage1_object_cache.py",
-    "scripts/stage1_object_cache_files.py",
-    "scripts/stage1_object_cache_merger.py",
-    "scripts/stage1_shard_cache.py",
-    "scripts/stage1_shard_batch.py",
-    "scripts/stage1_shard_serialization.py",
+    "scripts/stage1_object_cache/stage1_object_cache.py",
+    "scripts/stage1_object_cache/stage1_object_cache_files.py",
+    "scripts/stage1_object_cache/stage1_object_cache_merger.py",
+    "scripts/stage1_shard_cache/stage1_shard_cache.py",
+    "scripts/stage1_shard_cache/stage1_shard_batch.py",
+    "scripts/stage1_shard_cache/stage1_shard_serialization.py",
     "scripts/elisac_stage1_seed.sh",
-    "scripts/elisac_stage1_seed_link.sh",
-    "scripts/wait_for_files.py",
-    "scripts/stage0_provenance.py",
+    "scripts/stage1_build_support/elisac_stage1_seed_link.sh",
+    "scripts/stage1_build_support/wait_for_files.py",
+    "scripts/stage1_build_support/stage0_provenance.py",
     "scripts/assert_stage0_fresh.sh",
     "scripts/assert_stage1_fresh.sh",
     "scripts/process_rss.sh",
@@ -93,19 +93,6 @@ def bootstrap_compiler_kind(path):
         f"cannot determine bootstrap compiler stage for {path}; use a Stage1 provenance "
         "manifest or set ELISA_STAGE1_SEED_BOOTSTRAP_KIND explicitly"
     )
-
-
-def toolchain_content_view(value):
-    if isinstance(value, dict):
-        stat_fields = {"size", "mtime_ns", "ctime_ns", "device", "inode"}
-        return {
-            key: toolchain_content_view(item)
-            for key, item in value.items()
-            if key not in stat_fields and key != "linker_probe_cache_key"
-        }
-    if isinstance(value, list):
-        return [toolchain_content_view(item) for item in value]
-    return value
 
 
 def selected_seed_bootstrap():

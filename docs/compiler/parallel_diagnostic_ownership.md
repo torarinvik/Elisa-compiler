@@ -35,7 +35,7 @@ Zero-result jobs skip allocation and indexing. Zero-length text becomes an empty
 view. Nonempty text is copied by its exact byte count, preserving embedded NULs.
 The serial path remains the existing ordered pass runner.
 
-`scripts/semantic_parallel_diagnostic_audit.py` checks all three constructors against the
+`scripts/semantic_parallel_audit/semantic_parallel_diagnostic_audit.py` checks all three constructors against the
 actual Diagnostic declaration, checks every textual field's backing/copy mapping,
 and verifies every other field is preserved. Adding a defaulted field without
 updating every transfer fails the audit.
@@ -71,7 +71,7 @@ ulimit -s unlimited
 clang -fno-builtin -c -o hooks.o hooks.c
 clang -no-pie -o probe-immutable probe-immutable.o hooks.o -lm -lpthread -ldl
 ./probe-immutable
-python3 scripts/semantic_parallel_diagnostic_audit.py
+python3 scripts/semantic_parallel_audit/semantic_parallel_diagnostic_audit.py
 ```
 
 The probe includes the runtime directly. Its private hooks.c was copied from

@@ -1,7 +1,7 @@
 // Generate the Stage1 lexer ranges from the Go Unicode tables used by Stage0.
 // Run from the compiler repository root:
 //
-//	go run test/parity/generate_lexer_unicode_ranges.go > src/lexer/lexer_unicode_ranges.elisa
+//	go run test/parity/generate_lexer_unicode_ranges.go > src/lexer/unicode/lexer_unicode_ranges.elisa
 //
 // For a parity corpus probing every non-ASCII Unicode scalar as an identifier
 // start and continuation (letters/digits should join names, other classes should not):

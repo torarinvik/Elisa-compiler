@@ -12,8 +12,8 @@
 #   --jobs N         total job cap (default: the host's cpu-cap column in hosts.local)
 #
 # Aliases: gen3=self_host_gen3_smoke diag=diagnostics_smoke internal=semantic_internal_diff
-#          escape=adversarial_escape_smoke backend=backend_native_smoke; any other name is a
-#          test/parity/<name>.sh script.
+#          escape=adversarial_escape_smoke backend=backend_native_smoke; any other name is the
+#          script <name>.sh below test/parity.
 #
 # What happens: both trees go over with `git archive` (worktrees share the object db, so any
 # commit in either repo works; uncommitted edits are NOT shipped, by design). On the host
@@ -85,8 +85,8 @@ wait $p0; wait $p1
 # bash reads a script lazily, so overwriting a shared copy under a running gate corrupts it
 # (seen: "syntax error near unexpected token fi" in a concurrent run).
 rssh "mkdir -p $R $W/bin && cat > $R/gate_body.sh" < "$HERE/gate_body.sh"
-rssh "cat > $R/compiler_rebuild_timeout.sh" < "$HERE/../../test/parity/compiler_rebuild_timeout.sh"
-rssh "cat > $R/compiler_rebuild_timeout.py" < "$HERE/../../test/parity/compiler_rebuild_timeout.py"
+rssh "cat > $R/compiler_rebuild_timeout.sh" < "$HERE/../../test/parity/shared/compiler_rebuild_timeout.sh"
+rssh "cat > $R/compiler_rebuild_timeout.py" < "$HERE/../../test/parity/shared/compiler_rebuild_timeout.py"
 rssh "cat > $R/host_invalid.txt" < "$HERE/host_invalid.txt"
 rssh "cat > $R/clang_shim && chmod 755 $R/clang_shim && cp $R/clang_shim $W/bin/.clang.$RUN && mv -f $W/bin/.clang.$RUN $W/bin/clang && for n in clang++ cc; do [ -e $W/bin/\$n ] || ln -s clang $W/bin/\$n; done" < "$HERE/clang_shim"
 echo "ship: $(( $(date +%s) - t0 ))s"

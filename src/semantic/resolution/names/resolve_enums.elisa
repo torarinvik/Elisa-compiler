@@ -1,0 +1,583 @@
+extend Semantic:
+    private:
+        # Whether a declared return type is void: absent (`def f():`) or the
+        # literal `void` name. Anything else (incl. `T?`, tuples, refs) requires a
+        # return value.
+        def return_type_is_void(return_type: Ast::Expr?) -> bool:
+            can Abort.Panic:
+                if return_type is declared_return_type:
+                    match declared_return_type:
+                        Expr.Ident(name, line):
+                            return name == "void"
+                        _:
+                            return false
+                return true
+
+
+        # The function NAME a `return CALLEE(...)` operand names, for the void-forwarding
+        # rule in check_returns. Stage0 accepts `return cleanup()` in a `-> void` function
+        # for a QUALIFIED callee (`Mod::cleanup()`) and an explicitly instantiated one
+        # (`cleanup[i64]()`) exactly as it does for a plain `cleanup()`; stage1 read only
+        # the plain shape and reported ReturnValueInVoid for the other two.
+        #
+        # A qualified name resolves on its LAST segment, and a generic one on its BASE --
+        # the same rule the backend's try_callee_as_ident_with_generics uses.
+        # That is sound here only because the caller still demands `direct_function_count
+        # == 1`: a name carried by more than one declaration is not accepted on a guess.
+        # Empty for any other callee shape (a field access, a call result, a `fn` value),
+        # which keeps those on the strict path.
+        def void_forwarded_callee_name(callee: Ast::Expr) -> sview:
+            can Abort.Panic:
+                match callee:
+                    Expr.Ident(vf_ident_name, vf_ident_pos):
+                        return vf_ident_name
+                    Expr.Scope(vf_scope_base, vf_scope_name, vf_scope_pos):
+                        return vf_scope_name
+                    Expr.Index(vf_index_object, vf_index_arg, vf_index_pos):
+                        match vf_index_object:
+                            Expr.Ident(vf_index_name, vf_index_name_pos):
+                                return vf_index_name
+                            _:
+                                return ""
+                    Expr.IndexN(vf_indexn_object, vf_indexn_args, vf_indexn_pos):
+                        match vf_indexn_object:
+                            Expr.Ident(vf_indexn_name, vf_indexn_name_pos):
+                                return vf_indexn_name
+                            _:
+                                return ""
+                    _:
+                        return ""
+
+
+        # The one Func named `name` whose declared arity range covers `argument_count`.
+        # Null when none or MORE than one does -- an overload set that argument count alone
+        # cannot separate is left to the strict path rather than resolved on a guess.
+        #
+        def unique_function_for_arity(table: SymbolTable&, name: sview, argument_count: u32) -> Semantic::Symbol?:
+            can Abort.Panic:
+                matches: mutable u32 = 0
+                chosen: mutable Semantic::Symbol? = null
+                cursor: mutable u32 = symbol_chain_head(table, name)
+                while cursor != 4294967295 |matches, chosen, cursor, table, name, argument_count|:
+                    candidate: Semantic::Symbol = table.symbols[cursor.usize()]
+                    if candidate.name == name and candidate.kind == SymbolKind.Func and candidate.arity_min <= argument_count and argument_count <= candidate.arity_max:
+                        matches <- matches + 1
+                        chosen <- candidate
+                    cursor <- table.symbol_name_next[cursor.usize()]
+                return chosen if matches == 1
+                return null
+
+
+        # Check every `return` against the declared return type: a value returned
+        # from a void function, or a bare `return` where a value is required.
+        # Recurses nested statement bodies but NOT expressions (a lambda's returns
+        # belong to the lambda's own signature).
+        def check_returns(statements: darray[Ast::Stmt], is_void: bool, function_name: sview @source, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements|table| -> table:
+                    match statement:
+                        Stmt.Return(value, line):
+                            if value is returned_value:
+                                # Stage0 permits forwarding a void call through `return`
+                                # in a void function (`return cleanup()`). It is control
+                                # flow sequencing, not a value return.
+                                returns_void_call: mutable bool = false
+                                match returned_value:
+                                    Expr.Call(callee, args, names, call_line):
+                                        callee_name: sview = void_forwarded_callee_name(callee)
+                                        if callee_name != "":
+                                            if find_symbol(table, callee_name) is callee_symbol:
+                                                returns_void_call <- direct_function_count(table, callee_name) == 1 and callee_symbol.kind == SymbolKind.Func and callee_symbol.return_type == "void"
+                                            # Not a uniquely-named function: try to single the
+                                            # callee out by ARGUMENT COUNT instead. Purely
+                                            # additive -- it can only turn this flag on.
+                                            if not returns_void_call:
+                                                if unique_function_for_arity(table, callee_name, args.count.u32()) is overload_symbol:
+                                                    returns_void_call <- overload_symbol.return_type == "void"
+                                    _:
+                                        pass
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ReturnValueInVoid, name: function_name, line: line.line, expected: "", actual: ""}) if is_void and not returns_void_call
+                                table
+                            else:
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.MissingReturnValue, name: function_name, line: line.line, expected: "", actual: ""}) if not is_void
+                                table
+                        Stmt.If(condition, then_body, else_body, line):
+                            table <- check_returns(then_body, is_void, function_name, table)
+                            table <- check_returns(else_body, is_void, function_name, table)
+                            table
+                        Stmt.While(condition, body, line):
+                            table <- check_returns(body, is_void, function_name, table)
+                            table
+                        Stmt.For(bind, variables, iterable, body, line):
+                            table <- check_returns(body, is_void, function_name, table)
+                            table
+                        Stmt.Block(kind, clause, binding, body, line):
+                            table <- check_returns(body, is_void, function_name, table)
+                            table
+                        Stmt.Match(scrutinee, arms, line):
+                            for arm in arms |table| -> table:
+                                table <- check_returns(arm.body, is_void, function_name, table)
+                        Stmt.Expr(expression, line):
+                            table
+                        Stmt.VarDecl(name, type_expression, value, line):
+                            table
+                        Stmt.Assign(target, operator, value, line):
+                            table
+                        Stmt.Contract(kind, expression, line):
+                            table
+                        Stmt.Invalid:
+                            table
+                        Stmt.Break(label, line):
+                            table
+                        Stmt.Continue(label, line):
+                            table
+
+
+        # Whether `name` is a declared enum type in the table.
+        def is_enum_name(table: SymbolTable&, name: sview) -> bool:
+            can Abort.Panic:
+                # Chain walk, not a whole-table scan (see name_known).
+                row: mutable u32 = symbol_chain_head(table, name)
+                while row != 4294967295 |row, table, name|:
+                    chain_symbol: Symbol& = &table.symbols[row.usize()]
+                    return true if chain_symbol.name == name and chain_symbol.kind == SymbolKind.Enum
+                    row <- table.symbol_name_next[row.usize()]
+                return false
+
+
+        # Registry index of `owner`'s variant `variant_name`, or -1 if not declared.
+        def enum_variant_index(table: SymbolTable&, owner: sview, variant_name: sview) -> int:
+            can Abort.Panic:
+                owner_module: (known: bool, name: sview) = bare_enum_module(owner, table)
+                return -1 if not owner_module.known
+                if table.enum_owner_next.count != table.enum_variant_owner.count:
+                    while variant_index < table.enum_variant_owner.count |variant_index: usize = 0|:
+                        return variant_index.int() if table.enum_variant_owner[variant_index] == owner and table.enum_variant_name[variant_index] == variant_name and table.enum_variant_module[variant_index] == owner_module.name
+                        variant_index <- variant_index + 1
+                else:
+                    # Preserve the full scan's first matching row while skipping other owners.
+                    variant_row: mutable u32 = enum_owner_chain_head(table, owner)
+                    while variant_row != SYMBOL_INDEX_ROW_NONE |variant_row, table, owner, variant_name, owner_module|:
+                        chain_index: usize = variant_row.usize()
+                        return chain_index.int() if table.enum_variant_owner[chain_index] == owner and table.enum_variant_name[chain_index] == variant_name and table.enum_variant_module[chain_index] == owner_module.name
+                        variant_row <- table.enum_owner_next[chain_index]
+                return -1
+
+
+        # Whether enum `owner` declares variant `variant_name`.
+        def enum_has_variant(table: SymbolTable&, owner: sview, variant_name: sview) -> bool:
+            can Abort.Panic:
+                return enum_variant_index(table, owner, variant_name) >= 0
+
+
+        # Whether `name` is an immutable `const` declaration (not a `global`).
+        def const_is_immutable(table: SymbolTable&, name: sview) -> bool:
+            can Abort.Panic:
+                return any const_name in table.immutable_const_names where const_name == name
+
+
+        # Whether struct `owner` has a KNOWN, closed field set recorded (>=1 named
+        # field, every member cleanly named). Only such structs are checkable.
+        def struct_is_registered(table: SymbolTable&, owner: sview) -> bool:
+            can Abort.Panic:
+                return struct_declares_fields(table, owner)
+
+
+        # Whether struct `owner` declares named field `field_name`.
+        def struct_has_field(table: SymbolTable&, owner: sview, field_name: sview) -> bool:
+            can Abort.Panic:
+                # The owner chain holds exactly OWNER's rows, ascending.
+                field_row: mutable u32 = struct_field_owner_head(table, owner)
+                while field_row != SYMBOL_INDEX_ROW_NONE |field_row|:
+                    field_index: usize = field_row.usize()
+                    return true if table.struct_field_owner[field_index] == owner and table.struct_field_name[field_index] == field_name
+                    field_row <- table.struct_field_owner_next[field_index]
+                return false
+
+
+        # The module recorded for field row `index`. Read defensively: struct_field_module
+        # is index-parallel with struct_field_owner, and a recording site that forgot to
+        # grow it would otherwise be an out-of-bounds read rather than a missing module.
+        def struct_field_module_at(table: SymbolTable&, index: usize) -> sview @source:
+            can Abort.Panic:
+                return "" if index >= table.struct_field_module.count
+                return table.struct_field_module[index]
+
+
+        # Which module's `owner` a name written HERE means: the enclosing module first, then
+        # a top-level struct, and only then whichever module declares it -- which is what a
+        # bare name meant before structs had modules at all, so nothing that checked before
+        # stops checking now.
+        #
+        # `scope_module` is the module the construction was written in.
+        def struct_owner_module_for(table: SymbolTable&, scope_module: sview, owner: sview) -> sview:
+            can Abort.Panic:
+                # Each scan walks the owner chain: exactly OWNER's rows, ascending.
+                if scope_module != "":
+                    own_row: mutable u32 = struct_field_owner_head(table, owner)
+                    while own_row != SYMBOL_INDEX_ROW_NONE |own_row|:
+                        own_index: usize = own_row.usize()
+                        return scope_module if table.struct_field_owner[own_index] == owner and struct_field_module_at(table, own_index) == scope_module
+                        own_row <- table.struct_field_owner_next[own_index]
+                top_row: mutable u32 = struct_field_owner_head(table, owner)
+                while top_row != SYMBOL_INDEX_ROW_NONE |top_row|:
+                    top_index: usize = top_row.usize()
+                    return "" if table.struct_field_owner[top_index] == owner and struct_field_module_at(table, top_index) == ""
+                    top_row <- table.struct_field_owner_next[top_index]
+                any_row: mutable u32 = struct_field_owner_head(table, owner)
+                while any_row != SYMBOL_INDEX_ROW_NONE |any_row|:
+                    any_index: usize = any_row.usize()
+                    return struct_field_module_at(table, any_index) if table.struct_field_owner[any_index] == owner
+                    any_row <- table.struct_field_owner_next[any_index]
+                return ""
+
+
+        # struct_has_field, restricted to one module's `owner`.
+        def struct_has_field_in(table: SymbolTable&, owner_module: sview, owner: sview, field_name: sview) -> bool:
+            can Abort.Panic:
+                field_row: mutable u32 = struct_field_owner_head(table, owner)
+                while field_row != SYMBOL_INDEX_ROW_NONE |field_row|:
+                    field_index: usize = field_row.usize()
+                    if table.struct_field_owner[field_index] == owner and table.struct_field_name[field_index] == field_name and struct_field_module_at(table, field_index) == owner_module:
+                        return true
+                    field_row <- table.struct_field_owner_next[field_index]
+                return false
+
+
+        # The bare struct name of a construction's type expression, or "" when it is
+        # not a plain identifier (generic `Box[T]`, qualified `Mod::Point`, …) — those
+        # bail out of the UnknownField check.
+        def construct_type_name(type_expression: Ast::Expr) -> sview:
+            return match type_expression:
+                Ast::Expr.Ident(name, _): name
+                _:                        sview("", 0, 0)
+
+
+        # Where an arm-level diagnostic should point: the arm HEAD token when the parser
+        # recorded one, else the `match` line. Arms synthesized by the desugars and by the
+        # backend carry a zero pos (ast_side_tables.elisa:185), and a diagnostic at line 0
+        # renders as a location no editor can open -- so degrade to line-only rather than to a
+        # wrong one. This is the same fallback check_unreachable_arms makes below; both
+        # arm-level checks now agree, and stage0 points both at the arm.
+        def arm_report_pos(arm: Ast::MatchArm&, fallback_line: u32) -> Ast::Pos:
+            can Abort.Panic:
+                return arm.pos if arm.pos.line != 0
+                return Ast::Pos{line: fallback_line, column: 0, offset: 0, end_line: fallback_line, end_column: 0, end_offset: 0}
+
+
+        # Check a match-arm pattern's variant paths against the enum registry. A
+        # Variant pattern's `path` is raw dotted text (`Color.Purple`); it is
+        # matched against each known enum by prefix (enum name + `.`) with the
+        # remainder compared to that enum's variants — no substring allocation.
+        # Qualified (`Mod::Enum.V`) and non-enum-headed paths are skipped.
+        def check_pattern_variants(pattern: Ast::Pattern, table: lmut SymbolTable, line: u32, pos: Ast::Pos) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match pattern:
+                    Pattern.Variant(path, fields):
+                        labeled: mutable bool = false
+                        for labeled_probe in fields |labeled|:
+                            labeled <- true if labeled_probe is Pattern.Field
+                        table <- check_named_variant_path(path, fields, table, pos) if labeled
+                        table <- check_variant_path(path, fields.count, table, line, pos) if not labeled
+                        for field in fields |table| -> table:
+                            table <- check_pattern_variants(field, table, line, pos)
+                    Pattern.Struct(struct_path, struct_fields):
+                        for struct_field in struct_fields |table| -> table:
+                            table <- check_pattern_variants(struct_field, table, line, pos)
+                    Pattern.Field(selector, inner):
+                        for inner_pattern in inner |table| -> table:
+                            table <- check_pattern_variants(inner_pattern, table, line, pos)
+                    Pattern.Tuple(elements):
+                        for element in elements |table| -> table:
+                            table <- check_pattern_variants(element, table, line, pos)
+                    Pattern.Rest(name):
+                        pass
+                    Pattern.Or(options):
+                        for option in options |table| -> table:
+                            table <- check_pattern_variants(option, table, line, pos)
+                    Pattern.Wildcard:
+                        pass
+                    Pattern.Literal(text):
+                        pass
+                    Pattern.Binding(binding_name):
+                        pass
+                    Pattern.Pin(binding_name):
+                        pass
+                    Pattern.TypeBind(bound_type, binder):
+                        pass
+                    Pattern.Range(lo, hi, inclusive):
+                        pass
+                    Pattern.As(as_name, inner):
+                        for inner_pattern in inner |table| -> table:
+                            table <- check_pattern_variants(inner_pattern, table, line, pos)
+                    Pattern.Other(text):
+                        pass
+
+
+        # Flag `match` arms that can never match because an earlier arm already covers
+        # every value they would: an exact-duplicate variant/literal, or any arm after a
+        # catch-all (`_` or a bare binding). Parity-matched to stage0's "unreachable
+        # because an earlier arm already matches it". SOUND SUBSET: a variant arm counts
+        # as a dominator only when its payload subpatterns are ALL irrefutable
+        # (`_`/binding), so `E.A(1)` vs `E.A(2)` — which match different payloads — is
+        # never falsely flagged. Or/Struct/Tuple/TypeBind arms are conservatively skipped
+        # (recorded neither as keys nor dominators), so they never produce a false finding.
+        def check_unreachable_arms(arms: darray[Ast::MatchArm], table: lmut SymbolTable, match_position: Ast::Pos) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match_line: u32 = match_position.line
+                # A statement `catch` lowers to this same `Stmt.Match`, tagged by a
+                # `__catch_match` marker at the `catch` token's exact position. Its arms are
+                # POSITIONAL, not alternatives: the first is the success arm and the
+                # `error` arms after it run on a different outcome entirely, so no arm of a
+                # catch ever dominates a later one. Measured against stage0: it accepts
+                # `catch f(x):` / `_:` / `error e:` with no diagnostic, while stage1 called
+                # the `_` a catch-all and rejected the `error` arm as unreachable -- a
+                # legal program stage1 refused to compile.
+                in_catch: mutable bool = false
+                catch_known: mutable bool = false
+                for arm_index in 0..<arms.count |arms, table, in_catch, catch_known, match_position, catchall = false, seen: darray[sview] = []|:
+                    arm: Ast::MatchArm = arms[arm_index]
+                    # Locate the finding at the ARM HEAD -- stage0 points at the head's
+                    # first token (`9:9-14` for `Shape.Circle(r)`), not at the body.
+                    # `MatchArm.pos` carries that span for a match EXPRESSION; a match
+                    # STATEMENT's arms reach this layer with it zeroed, so fall back to the
+                    # arm's first body statement, which is what this reported before the
+                    # span existed. Never report line 0.
+                    head_known: bool = arm.pos.line != 0
+                    fallback_line: u32 = statement_line(arm.body[0]) if arm.body.count > 0 else match_line
+                    arm_line: u32 = arm.pos.line if head_known else fallback_line
+                    arm_pos: Ast::Pos = arm.pos if head_known else Ast::Pos{line: fallback_line, column: 0, offset: 0, end_line: fallback_line, end_column: 0, end_offset: 0}
+                    # One dispatch, three outputs (is_catchall, dominance key, finding
+                    # text). A bare Binding is NOT a catch-all: `catch EXPR:` desugars to
+                    # the SAME Stmt.Match with a bare-binding success arm followed by
+                    # reachable error arms, so treating it as a dominator would falsely
+                    # flag those (subset of stage0; `_` is safe — catch never uses it for
+                    # the success arm). A Variant dominates only when its payload is
+                    # all-irrefutable. Or/Struct/Tuple/TypeBind arms are conservatively
+                    # keyless.
+                    #
+                    # A STATEMENT match assigning three locals, NOT the tuple-yielding
+                    # match-expression this used to be. Binding a MULTI-FIELD payload
+                    # (`Variant(path, fields)` — an sview beside a nested darray) inside a
+                    # tuple-valued match arm reached the flagging code EMPTY once the
+                    # compiler had rebuilt itself: `bin/elisac-stage1` reported `match arm
+                    # "Shape.Circle"` while `build/parse_report`, the same source compiled
+                    # by that binary, reported `match arm ""` and missed the duplicate
+                    # entirely, because an empty dominance key skips the `seen` scan. The
+                    # single-field arms (`Literal`) were unaffected, which is what points
+                    # at the payload shape rather than at this check's logic. Statement
+                    # matches over the same payloads are what every other pattern walker
+                    # here uses (check_pattern_variants), and they carry the fields
+                    # intact, so this shape is the one to keep.
+                    is_catchall: mutable bool = false
+                    key: mutable sview = sview("", 0, 0)
+                    text: mutable sview = sview("", 0, 0)
+                    match arm.pattern:
+                        Pattern.Wildcard:
+                            if not catch_known and arm_index + 1 < arms.count:
+                                in_catch <- any marker in table.protocol_annotations where marker.owner == "__catch_match" and marker.name == "__catch_match" and marker.line == match_position.line and marker.offset == match_position.offset and marker.module == table.current_module
+                                catch_known <- true
+                            is_catchall <- not in_catch
+                            text <- "_"
+                        Pattern.Binding(binding_name):
+                            text <- binding_name
+                        Pattern.Variant(path, fields):
+                            key <- path if all_fields_irrefutable(fields) else sview("", 0, 0)
+                            text <- path
+                        Pattern.Literal(literal_text):
+                            key <- literal_text
+                            text <- literal_text
+                        Pattern.Struct(struct_path, struct_fields):
+                            text <- struct_path
+                        Pattern.Field(selector, inner):
+                            text <- selector
+                        _:
+                            pass
+                    # docs/122 §5.1: a guarded arm can fail at runtime, so it never
+                    # dominates later arms (no catchall, no dominance key) — but it is
+                    # still flagged when an EARLIER arm already covers it.
+                    guarded: bool = match arm.guard:
+                        Expr.Invalid: false
+                        Expr.Absent: false
+                        _:            true
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UnreachableMatchArm, name: text, pos: arm_pos, line: arm_line, expected: "", actual: ""}) if catchall
+                    continue if catchall
+                    catchall <- true if is_catchall and not guarded
+                    continue if is_catchall
+                    # A view compared with the empty C string is empty exactly when its
+                    # recorded length is zero. Read the length directly to avoid routing this
+                    # hot match-arm check through the C-string strlen bridge.
+                    if key.len != 0:
+                        # docs/119 §3: "have we seen this key?" is a fold with early exit —
+                        # `break` yields the accumulator's current state.
+                        duplicate: bool =
+                            for seen_key in seen |found = false| -> found:
+                                if seen_key == key:
+                                    found <- true
+                                    break
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UnreachableMatchArm, name: text, pos: arm_pos, line: arm_line, expected: "", actual: ""}) if duplicate
+                        seen.push(key) if not duplicate and not guarded
+
+
+        # Whether every subpattern is irrefutable (so a variant arm carrying them matches
+        # its whole variant, dominating any later arm of that variant).
+        def all_fields_irrefutable(fields: darray[Ast::Pattern]) -> bool:
+            can Abort.Panic:
+                # Fold with early exit: `break` yields the accumulator's current state.
+                ok: bool =
+                    for field in fields |all_irrefutable = true| -> all_irrefutable:
+                        if not field_is_irrefutable(field):
+                            all_irrefutable <- false
+                            break
+                return ok
+
+
+        # A subpattern is irrefutable iff it matches every value: a `_` wildcard or a bare
+        # binding. Any literal/variant/struct/tuple/or/typebind can fail to match.
+        def field_is_irrefutable(pattern: Ast::Pattern) -> bool:
+            can Abort.Panic:
+                return match pattern:
+                    Pattern.Wildcard:               true
+                    Pattern.Binding(binding_name):  true
+                    Pattern.Field(selector, inner): all_fields_irrefutable(inner)
+                    _:                              false
+
+
+        # Whether `slice` equals `path`'s bytes starting at `offset` (caller guarantees
+        # `offset + len(slice)` is in bounds).
+        def sview_slice_equals(path: sview, offset: usize, slice: sview) -> bool:
+            can Abort.Panic:
+                for byte_index in 0..<slice.len:
+                    return false if path[offset + byte_index] != slice[byte_index]
+                return true
+
+
+        # Whether `path` is exactly `enum_name` + `.` + a nonempty tail.
+        def path_names_enum(path: sview, enum_name: sview) -> bool:
+            can Abort.Panic:
+                enum_name_length: usize = enum_name.len
+                return path.len > enum_name_length + 1 and path[enum_name_length] == '.' and sview_slice_equals(path, 0, enum_name)
+
+
+        # Registry index of `enum_name`'s variant whose name equals `path`'s tail after
+        # `enum_name.`, or -1 (no substring allocation).
+        def enum_tail_variant_index(table: SymbolTable&, enum_name: sview, path: sview) -> int:
+            can Abort.Panic:
+                tail_start: usize = enum_name.len + 1
+                tail_length: usize = path.len - tail_start
+                owner_module: (known: bool, name: sview) = bare_enum_module(enum_name, table)
+                return -1 if not owner_module.known
+                while variant_index < table.enum_variant_owner.count |variant_index: usize = 0|:
+                    return variant_index.int() if table.enum_variant_owner[variant_index] == enum_name and table.enum_variant_module[variant_index] == owner_module.name and (table.enum_variant_name[variant_index]).len == tail_length and sview_slice_equals(path, tail_start, table.enum_variant_name[variant_index])
+                    variant_index <- variant_index + 1
+                return -1
+
+
+        # Match `path` (raw `Enum.Variant` text) against the registry; flag when the
+        # head names a declared enum but the tail is not one of its variants, or
+        # when the pattern destructures a payload count differing from the
+        # declaration. `argument_count` = supplied subpattern count; 0 means a bare tag-only
+        # pattern (`Enum.Variant:`), which is legal for any arity and never flagged.
+        # `pos` is the ARM's extent and `line` the match's. They are kept apart on purpose:
+        # stage0 points the unknown-variant finding at the arm head (9:9-14 for an arm on line
+        # 9 of a match opened on line 6), so that one uses `pos`, while the arity finding has
+        # no measurement behind it yet and keeps reporting exactly where it always did.
+        def check_variant_path(path: sview @source, argument_count: usize, table: lmut SymbolTable, line: u32, pos: Ast::Pos) -> void:
+            can Memory.Allocate, Abort.Panic:
+                # Only Enum symbols can match; enum_symbol_rows lists them in row order, so
+                # the first match is the one the scan over every symbol found.
+                for enum_row in table.enum_symbol_rows |table|:
+                    symbol_name: sview = table.symbols[enum_row.usize()].name
+                    continue if not path_names_enum(path, symbol_name)
+                    # The head names this enum — resolve the tail against its variants.
+                    variant_index: int = enum_tail_variant_index(table, symbol_name, path)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UnknownVariant, name: path, pos: pos, line: pos.line, expected: symbol_name, actual: ""}) if variant_index < 0
+                    break if variant_index < 0
+                    slot: usize = variant_index.usize()
+                    common_count: mutable u32 = 0
+                    while common_index < table.enum_common_owners.count |common_index: usize = 0|:
+                        common_count <- table.enum_common_counts[common_index] if enum_common_metadata_matches(table, common_index, symbol_name)
+                        common_index <- common_index + 1
+                    pattern_arity: u32 = table.enum_variant_arity[slot] - common_count
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.VariantArity, name: table.enum_variant_name[slot], line: line, expected: symbol_name, actual: "", expected_count: pattern_arity, actual_count: argument_count.u32()}) if argument_count > 0 and argument_count.u32() != pattern_arity
+                    break
+
+        # Byte-order `left < right` over two names (stage0 sorts missing labels).
+        def named_pattern_name_less(left: sview, right: sview) -> bool:
+            can Abort.Panic:
+                left_count: usize = left.len.usize() if left.len > 0 else 0
+                right_count: usize = right.len.usize() if right.len > 0 else 0
+                for offset in 0..<left_count |left, right, right_count|:
+                    return true if offset >= right_count
+                    return left[offset] < right[offset] if left[offset] != right[offset]
+                return false if left_count >= right_count
+                return true
+
+        # docs/122 §5.7 named payload patterns, `Enum.Variant(field: p, _)`. The parser
+        # lowers every valid labeled pattern to positional fields, so a labeled field that
+        # reaches here is one the parser declined; report it with stage0's wording.
+        # `actual_count` selects the message: 0 mixed, 1 unknown field, 2 duplicate,
+        # 3 missing fields, 4 unnamed payloads.
+        def named_pattern_insert_position(sorted_names: darray[sview]&, name: sview) -> usize:
+            can Abort.Panic:
+                for position in 0..<sorted_names.count |sorted_names, name|:
+                    return position if named_pattern_name_less(name, sorted_names[position])
+                return sorted_names.count
+
+        def check_named_variant_path(path: sview @source, fields: darray[Ast::Pattern]&, table: lmut SymbolTable, pos: Ast::Pos) -> void:
+            can Memory.Allocate, Abort.Panic:
+                enum_row_count: usize = table.enum_symbol_rows.count
+                for enum_index in 0..<enum_row_count |table, fields|:
+                    symbol_name: sview = table.symbols[table.enum_symbol_rows[enum_index].usize()].name
+                    continue if not path_names_enum(path, symbol_name)
+                    variant_index: int = enum_tail_variant_index(table, symbol_name, path)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UnknownVariant, name: path, pos: pos, line: pos.line, expected: symbol_name, actual: ""}) if variant_index < 0
+                    break if variant_index < 0
+                    variant_name: sview = table.enum_variant_name[variant_index.usize()]
+                    payload_names: mutable darray[sview] = []
+                    for payload_row in 0..<table.enum_payload_owner.count |table, payload_names, symbol_name, variant_name|:
+                        payload_names.push(table.enum_payload_name[payload_row]) if table.enum_payload_owner[payload_row] == symbol_name and table.enum_payload_variant[payload_row] == variant_name
+                    rest: bool = fields.count > 0 and fields[fields.count - 1] is Pattern.Wildcard
+                    labeled_limit: usize = fields.count - 1 if rest else fields.count
+                    mixed: mutable bool = false
+                    for field_index in 0..<labeled_limit |mixed, fields|:
+                        mixed <- true if not (fields[field_index] is Pattern.Field)
+                    if mixed:
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NamedVariantPattern, name: variant_name, pos: pos, line: pos.line, expected: symbol_name, actual: "", actual_count: 0})
+                        break
+                    if payload_names.count == 0:
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NamedVariantPattern, name: variant_name, pos: pos, line: pos.line, expected: symbol_name, actual: "", actual_count: 4})
+                        break
+                    seen: mutable darray[bool] = []
+                    for seen_index in 0..<payload_names.count |seen|:
+                        seen.push(false)
+                    for field_index in 0..<labeled_limit |table, seen, fields, payload_names, symbol_name, variant_name, pos|:
+                        if fields[field_index] is Pattern.Field(label, label_inner):
+                            found: mutable usize = payload_names.count
+                            for name_index in 0..<payload_names.count |found, payload_names, label|:
+                                found <- name_index if found == payload_names.count and payload_names[name_index] == label
+                            if found == payload_names.count:
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NamedVariantPattern, name: variant_name, pos: pos, line: pos.line, expected: symbol_name, actual: "", detail: label, actual_count: 1})
+                            elif seen[found]:
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NamedVariantPattern, name: variant_name, pos: pos, line: pos.line, expected: symbol_name, actual: "", detail: label, actual_count: 2})
+                            else:
+                                seen[found] <- true
+                    break if rest
+                    missing: mutable darray[sview] = []
+                    for name_index in 0..<payload_names.count |missing, seen, payload_names|:
+                        continue if seen[name_index]
+                        insert_at: usize = named_pattern_insert_position(missing, payload_names[name_index])
+                        missing.push(payload_names[name_index])
+                        shift: mutable usize = missing.count - 1
+                        while shift > insert_at |shift, missing|:
+                            missing[shift] <- missing[shift - 1]
+                            shift <- shift - 1
+                        missing[insert_at] <- payload_names[name_index]
+                    if missing.count > 0:
+                        bytes: mutable darray[u8] = []
+                        for missing_index in 0..<missing.count |bytes, missing|:
+                            bytes.extend(", ") if missing_index > 0
+                            bytes.extend(missing[missing_index])
+                        joined: sview @source = intern_joined_text(bytes, table)
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NamedVariantPattern, name: variant_name, pos: pos, line: pos.line, expected: symbol_name, actual: "", detail: joined, actual_count: 3})
+                    break

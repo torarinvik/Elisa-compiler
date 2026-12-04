@@ -14,6 +14,8 @@ import sys
 import time
 from pathlib import Path
 
+from benchmark_sources import benchmark_stem
+
 
 def run_once(_context, binary):
     try:
@@ -68,7 +70,7 @@ def current_source_manifest(_context):
     sources = [_context['source_dir'] / "cross_language.sh", _context['source_dir'] / "process_counter.py"]
     for bench in _context['benches']:
         for suffix in ("elisa", "c", "rs", "zig"):
-            sources.append(_context['source_dir'] / f"{bench}.{suffix}")
+            sources.append(benchmark_stem(_context['source_dir'], bench).with_suffix(f".{suffix}"))
     for directory in (_context['root'] / "src", _context['root'] / "elisacore_std", _context['root'] / "scripts"):
         for source in directory.rglob("*"):
             if source.is_file() and source.suffix in (".elisa", ".elisai", ".c", ".h", ".sh", ".py"):

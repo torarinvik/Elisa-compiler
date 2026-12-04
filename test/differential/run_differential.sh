@@ -114,12 +114,14 @@ if [[ "${1:-}" == "--one" ]]; then
   exit 0
 fi
 
-source "$ROOT/test/parity/host_jobs.sh"
+source "$ROOT/test/parity/shared/host_jobs.sh"
 JOBS="${ELISA_DIFF_JOBS:-$(elisa_host_jobs)}"
 mkdir -p "$WORK/res"
 bash "$ROOT/scripts/write_profiler_hook_fallbacks.sh" > "$WORK/profiler_hooks.c"
 clang -c -o "$HOOKS" "$WORK/profiler_hooks.c" || { echo "unable to build the profiler hook fallbacks" >&2; exit 2; }
-find "$CASES" -maxdepth 1 -name '*.elisa' -print0 \
+# Cases sit in one topic folder each below cases/ (a case kept at the top of cases/ counts
+# too). Files one level deeper are helpers a case includes, never cases themselves.
+find "$CASES" -mindepth 1 -maxdepth 2 -name '*.elisa' -print0 \
   | xargs -0 -P "$JOBS" -n 1 env ELISACORE_BIN="$STAGE0" bash "$0" --one "$WORK"
 
 cat "$WORK/res"/r.* 2>/dev/null | sort -k2 > "$WORK/results.txt"

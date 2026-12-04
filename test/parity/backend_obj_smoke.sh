@@ -7,7 +7,7 @@
 # text through llc, which is the right harness for the 241 behavioural checks; this one
 # exists to prove the backend no longer NEEDS llc -- the capability DWARF and -Wperf are
 # blocked on, since both are invisible in IR text and -Wperf's check is post-optimization.
-source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/run_timeout.sh"
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/shared/run_timeout.sh"
 RUN() { elisa_run_timeout 20 "$@"; }
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -40,7 +40,7 @@ ELISACORE_ANALYSIS_BOOTSTRAP=0 "$ELISACORE_BIN" -emit obj -O2 -o "$BUILD/emit_ob
 # calls the profiler ABI unconditionally, so without them this link fails on
 # _elisa_profile_* -- and here the error went to /dev/null, so the gate only ever
 # said "could not link".
-source "$ROOT/test/parity/native_optional_hook_objects.sh"
+source "$ROOT/test/parity/shared/native_optional_hook_objects.sh"
 elisa_native_optional_hook_objects "$BUILD" "$ROOT"
 # NO runtime object here. emit_obj.elisa includes the whole backend, which brings the
 # elisacore_std definitions (scratch_arena, debug_trace_enabled, the bridge globals) with it —

@@ -1,6 +1,17 @@
 # Fuzz findings, round 1 (2026-10-03, stage0 a5be463e, stage1 50df0c9a)
 
-Repros are in `repros/`. stage0's verdict counts as a rejection if it rejects under `-Wstrict`. Execution checks run only stage1 products (built on Linux, at -O0 and -O2, with `guard.so`). Fixture rule: add a pad allocation after the owner, because the tail of an arena grows in place and hides stale reads.
+Each repro is a small Elisa program named in the tables below. They are grouped by the kind of
+hole they show:
+
+| Folder | What the repros show |
+|---|---|
+| [`view_escapes/`](view_escapes/) | Views that escape the storage they borrow: returned, stored through a setter, overlapping a mutable argument, or kept in a tuple whose owner is reassigned. |
+| [`growth_invalidation/`](growth_invalidation/) | References and views held across a container's growth, clear or drain. |
+| [`affine_moves/`](affine_moves/) | Values moved twice, or used after a move, through a match arm, a ternary or a closure. |
+| [`types_and_scopes/`](types_and_scopes/) | Type and scope holes: f-strings bound to views, unchecked extern arguments, block locals used after their block, duplicate regions, ignored effect rows and query binder names. |
+| [`crashes/`](crashes/) | Valid programs that crashed a compiler. |
+
+stage0's verdict counts as a rejection if it rejects under `-Wstrict`. Execution checks run only stage1 products (built on Linux, at -O0 and -O2, with `guard.so`). Fixture rule: add a pad allocation after the owner, because the tail of an arena grows in place and hides stale reads.
 
 ## S1: confirmed by execution
 | ID | Repro | stage0 | stage1 | Owner |
@@ -41,8 +52,10 @@ Tools: `pull.sh run2`, `triage.py`, `v.sh -x`, `m.sh`. To stop: `kill $(cat /roo
 
 ## Fixed in stage1 (branch claude/fuzz-stage1-holes-2vuytr)
 Every repro below is now rejected by stage1 with stage0's diagnostic. Each one is kept as a
-`fuzz_f*.pos.elisa` fixture in `test/fixtures/diagnostics/` (should fire), next to a
-`.neg.elisa` control (should stay silent).
+`fuzz_f*.pos.elisa` fixture (should fire), next to a `.neg.elisa` control (should stay silent),
+in the topic folder of `test/fixtures/diagnostics/` that matches its cause: for example F10 and
+F11 in `ownership/affine_moves_in_control_flow/`, and F4, F9 and F15 in
+`regions/region_blocks_and_qualifiers/`.
 
 | ID | Cause in stage1 | Fix |
 |---|---|---|
@@ -75,7 +88,7 @@ Fixed on branch claude/difffuzz-20261004 (fixtures live with the fix):
 - a function VALUE carried no effect row in stage1, so a `can[Global]`/`can[Memory]` function
   bound or passed where a plain `fn(...)` type is expected built and ran (stage0: `variable "g"
   expects fn(i64) -> i64, got fn(i64) -> i64 can[Global]`). Fixed 2026-10-05
-  (src/semantic/check_fn_value_effect_row.elisa; repros fn_value_effect_row_ignored*.elisa now
+  (src/semantic/effects/grants_and_permissions/check_fn_value_effect_row.elisa; repros fn_value_effect_row_ignored*.elisa now
   reject like stage0). Fixtures: diagnostics `fn_value_effect_row`, `fn_value_effect_row_arg`.
 
 Open (repros here):

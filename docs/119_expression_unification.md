@@ -1,8 +1,8 @@
 # Docs/119 — expression unification forms
 
 This is the stage1-facing specification for the expression forms covered by
-`test/parity/docs119_forms_smoke.sh` and the runtime checks in
-`test/parity/block_expressions_smoke.sh`. It records the syntax and semantic
+`test/parity/control_flow_and_patterns/blocks_and_bindings/docs119_forms_smoke.sh` and the runtime checks in
+`test/parity/control_flow_and_patterns/blocks_and_bindings/block_expressions_smoke.sh`. It records the syntax and semantic
 boundaries that the self-hosted frontend preserves.
 
 ## 1. One expression grammar
@@ -162,13 +162,13 @@ that `src/` plus `elisacore_std/` has no parse false positives.
 Run both the frontend checks and the compiled runtime checks:
 
 ```sh
-test/parity/docs119_forms_smoke.sh
-test/parity/block_expressions_smoke.sh
+test/parity/control_flow_and_patterns/blocks_and_bindings/docs119_forms_smoke.sh
+test/parity/control_flow_and_patterns/blocks_and_bindings/block_expressions_smoke.sh
 ```
 
-The implementation is in `src/parser/parser_core.elisa`,
-`src/parser/parser_stmt.elisa`, `src/parser/parser_stmt_control.elisa`, and
-`src/semantic/resolve_value_blocks.elisa`.
+The implementation is in `src/parser/core/parser_core.elisa`,
+`src/parser/statements/parser_stmt.elisa`, `src/parser/statements/parser_stmt_control.elisa`, and
+`src/semantic/resolution/control_flow/resolve_value_blocks.elisa`.
 
 ## Collection updates in `with`
 
@@ -217,14 +217,14 @@ once. It must have type `T`. Field defaults (`x: T = v`) never apply when a
 base is present. Unknown and duplicate fields are reported as for any literal.
 
 The form is pure sugar. Stage1's parser expands it while parsing
-(`src/parser/parser_struct_copy_base.elisa`) into the literal a user would
+(`src/parser/expressions/parser_struct_copy_base.elisa`) into the literal a user would
 write by hand: the written fields in source order, then `g: base.g` for each
 remaining field in declaration order. Semantic analysis, the backend, and
 tools that only parse therefore see an ordinary `Expr.Construct`, and
 ownership is exactly that of the hand-written literal. The base is kept in
 `File.struct_copy_bases` so semantic can check its type
-(`src/semantic/check_struct_copy_base.elisa`). Covered by
-`test/parity/struct_copy_base_smoke.sh`.
+(`src/semantic/type_checks/fields_and_indexing/check_struct_copy_base.elisa`). Covered by
+`test/parity/control_flow_and_patterns/blocks_and_bindings/struct_copy_base_smoke.sh`.
 
 ## Match arm values
 
@@ -255,5 +255,5 @@ only on a present payload; a bare `null` arm yields the empty optional. Without
 `non-exhaustive match expression over T?; …` is reported (docs/122 §4). The same
 shapes lower in statement position, and a value block yielding such a match is
 checked through its tail. Verified 2026-09-14 by
-`test/parity/block_expressions_smoke.sh` (stage0/stage1 runtime parity at O0/O2,
+`test/parity/control_flow_and_patterns/blocks_and_bindings/block_expressions_smoke.sh` (stage0/stage1 runtime parity at O0/O2,
 byte-identical rejection text).

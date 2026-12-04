@@ -9,8 +9,8 @@ because it sees every use site and never gets tired.
 
 This document fixes the invariant, maps the pieces stage1 already has onto it,
 and lays out the order of work. [memory-speed-automation.md](history/memory-speed-automation.md),
-[loop-scratch-memory.md](language/loop-scratch-memory.md) and
-[stable-base-darrays.md](language/stable-base-darrays.md) describe individual
+[loop-scratch-memory.md](language/memory_and_ownership/loop-scratch-memory.md) and
+[stable-base-darrays.md](language/memory_and_ownership/stable-base-darrays.md) describe individual
 optimizations in detail.
 
 ## The soundness invariant
@@ -69,7 +69,7 @@ Each fix restores the invariant at one decision point:
    same storage. The diagnostic text matches stage0 ("linear value ... must be
    moved explicitly").
 
-`test/parity/amm_placement_soundness_smoke.sh` runs each fixture at `-O0` and
+`test/parity/regions_and_memory/automatic_memory/amm_placement_soundness_smoke.sh` runs each fixture at `-O0` and
 `-O2` and compares the exit code with stage0's. The pre-fix binary fails 9 of
 the gate's checks.
 
@@ -126,8 +126,8 @@ clone on every call.
 
 **Cost.** One clone of each touched global per call of a mutating function.
 
-**Tests.** `test/parity/global_store_auto_region_smoke.sh` checks values.
-`test/parity/global_rehome_bounded_smoke.sh` checks that 1000 overwrites of
+**Tests.** `test/parity/regions_and_memory/escapes_and_growth/global_store_auto_region_smoke.sh` checks values.
+`test/parity/regions_and_memory/escapes_and_growth/global_rehome_bounded_smoke.sh` checks that 1000 overwrites of
 128 KiB stay under 32 MiB of peak RSS: the result is 3 MB, against 262 MB with
 the static region.
 

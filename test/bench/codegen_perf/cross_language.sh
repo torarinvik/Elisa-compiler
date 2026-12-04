@@ -71,6 +71,9 @@ esac
 
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd -- "$HERE/../../.." && pwd)"
+# The small host, lock and manifest scripts this runner calls sit in their own folder; the
+# benchmark programs sit below programs/, where benchmark_sources.py finds them by name.
+CHECKS="$HERE/host_and_provenance_checks"
 . "$ROOT/scripts/platform.sh"
 
 OUT="${1:-${OUTDIR:-$ROOT/build/codegen-perf-cross-language}}"
@@ -83,7 +86,7 @@ fi
 
 bind_timing_sample_provenance() {
   local scope="$1"
-  python3 "$HERE/timing_sample_provenance.py" "$OUT" "$scope"
+  python3 "$CHECKS/timing_sample_provenance.py" "$OUT" "$scope"
 }
 
 mark_incomplete_run() {
@@ -103,14 +106,14 @@ BENCH_LOCK_PATH="${ELISA_BENCH_LOCK_PATH:-/tmp/elisa-cross-language-benchmark.lo
 BENCH_LOCK_PID=""
 INHERITED_BENCH_LOCK_FD="${ELISA_BENCH_LOCK_FD:-}"
 if [[ -n "$INHERITED_BENCH_LOCK_FD" ]]; then
-  python3 "$HERE/inherited_benchmark_lock.py" "$INHERITED_BENCH_LOCK_FD" "$BENCH_LOCK_PATH"
+  python3 "$CHECKS/inherited_benchmark_lock.py" "$INHERITED_BENCH_LOCK_FD" "$BENCH_LOCK_PATH"
   [[ "$INHERITED_BENCH_LOCK_FD" =~ ^[0-9]+$ ]] || { echo "invalid inherited benchmark lock descriptor" >&2; exit 2; }
   eval "exec ${INHERITED_BENCH_LOCK_FD}>&-"
   unset ELISA_BENCH_LOCK_FD
 else
   BENCH_LOCK_READY="$OUT/.benchmark-lock-ready"
   mkfifo "$BENCH_LOCK_READY"
-  python3 "$HERE/hold_benchmark_lock.py" "$BENCH_LOCK_PATH" "$$" >"$BENCH_LOCK_READY" &
+  python3 "$CHECKS/hold_benchmark_lock.py" "$BENCH_LOCK_PATH" "$$" >"$BENCH_LOCK_READY" &
   BENCH_LOCK_PID=$!
   BENCH_LOCK_STATUS=""
   if ! IFS= read -r BENCH_LOCK_STATUS <"$BENCH_LOCK_READY"; then
@@ -129,8 +132,8 @@ else
 fi
 RUN_ID="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
 HOST_QUALIFICATION="$OUT/host_qualification.json"
-python3 "$HERE/qualify_benchmark_host.py" "$HOST_QUALIFICATION" "$(uname -s)"
-if ! python3 "$ROOT/scripts/bench_load_gate.py" preflight "$OUT" "$HOST_QUALIFICATION" "$(uname -s)" --require-live; then
+python3 "$CHECKS/qualify_benchmark_host.py" "$HOST_QUALIFICATION" "$(uname -s)"
+if ! python3 "$ROOT/scripts/host_environment/bench_load_gate.py" preflight "$OUT" "$HOST_QUALIFICATION" "$(uname -s)" --require-live; then
   exit 2
 fi
 REPEAT="${REPEAT:-5}"
@@ -245,15 +248,15 @@ if command -v rustup >/dev/null 2>&1; then
       ;;
   esac
 fi
-tool_sha256() { python3 "$HERE/hash_benchmark_tool.py" "$1"
+tool_sha256() { python3 "$CHECKS/hash_benchmark_tool.py" "$1"
 }
 
 write_tool_manifest() {
   local manifest="$1"
   shift
-  python3 "$HERE/write_benchmark_tool_manifest.py" "$manifest" "$@"
+  python3 "$CHECKS/write_benchmark_tool_manifest.py" "$manifest" "$@"
 }
-ELISA_LLVM_LIBRARY="$(python3 "$HERE/select_llvm_library.py" "$ELISA_BIN"
+ELISA_LLVM_LIBRARY="$(python3 "$CHECKS/select_llvm_library.py" "$ELISA_BIN"
 )"
 ELISA_LLVM_LIBRARY_REALPATH="unknown"
 ELISA_LLVM_STATIC_LIBS=()
@@ -285,7 +288,7 @@ case "$ELISA_LLVM_LIBRARY" in
     ELISA_LLVM_LIBRARY_REALPATH="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$ELISA_LLVM_LIBRARY")"
     ;;
 esac
-python3 "$HERE/verify_llvm_provenance.py" "$ELISA_BIN.provenance.json" "$LLVM_CONFIG" "$ELISA_LLVM_LIBRARY_REALPATH" "${#ELISA_LLVM_STATIC_LIBS[@]}" "${ELISA_LLVM_STATIC_LIBS[@]}"
+python3 "$CHECKS/verify_llvm_provenance.py" "$ELISA_BIN.provenance.json" "$LLVM_CONFIG" "$ELISA_LLVM_LIBRARY_REALPATH" "${#ELISA_LLVM_STATIC_LIBS[@]}" "${ELISA_LLVM_STATIC_LIBS[@]}"
 [[ -z "${ELISA_STAGE1_TRIPLE:-}" ]] || {
   echo "ELISA_STAGE1_TRIPLE is set; unset it so all variants target the host" >&2
   exit 2
@@ -320,16 +323,16 @@ if [[ "${#ELISA_LLVM_STATIC_LIBS[@]}" -gt 0 ]]; then
   toolchain_inputs+=("${ELISA_LLVM_STATIC_LIBS[@]}")
 fi
 write_tool_manifest "$OUT/toolchain.before.sha256" "${toolchain_inputs[@]}"
-python3 "$HERE/verify_toolchain_manifest.py" "$ELISA_BIN.provenance.json" "$OUT/toolchain.before.sha256"
+python3 "$CHECKS/verify_toolchain_manifest.py" "$ELISA_BIN.provenance.json" "$OUT/toolchain.before.sha256"
 
 write_source_manifest() {
-  python3 "$HERE/write_benchmark_source_manifest.py" "$HERE" "$ROOT" "${benches[@]}" >"$1"
+  python3 "$CHECKS/write_benchmark_source_manifest.py" "$HERE" "$ROOT" "${benches[@]}" >"$1"
 }
 
 # Pin the exact build inputs before compiling, then verify none changed before timings.
 write_source_manifest "$OUT/sources.before.sha256"
 for bench in "${benches[@]}"; do
-  src="$HERE/$bench"
+  src="$(python3 "$HERE/benchmark_sources.py" "$HERE" "$bench")" || exit 2
   bin_dir="$OUT/$bench"
   mkdir -p "$bin_dir"
 

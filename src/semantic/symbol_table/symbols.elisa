@@ -1,0 +1,533 @@
+include "./declaration_name_position_lookup.elisa"
+
+# Stage1 semantic layer — symbol collection (internal helpers, module-private).
+#
+# Walk the declaration tree (File.top_decls and each Module's body), collecting every
+# top-level and module-scoped declaration into a SymbolTable and flagging duplicates.
+# Each child list is a `darray` side-table on its node's payload (docs/76), so we walk
+# it directly with `match` — no flat store, no index ranges.
+
+extend Semantic:
+    private:
+
+
+        # Seed the table with language builtins and keyword-leaf identifiers that the parser
+        # surfaces as bare `Expr.Ident` leaves (`null`, `zeroed`, `sizeof`, `panic`, …) plus the
+        # few runtime externs the frontend calls unqualified. These are always in scope, so they
+        # must not count as unresolved references. `print` is not among them: the std defines it,
+        # and without the std a call to it names nothing, as in stage0.
+        def seed_builtins(table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table.resolver_name_surface.valid <- false
+                # Primitive type names resolve as value-constructor callees (`i64(x)`,
+                # `bool(f)` — the postfix-call/ctor cast form), so they seed too.
+                names: darray[sview] = ["null", "zeroed", "sizeof", "size_of", "alignof", "align_of", "offsetof", "offset_of", "panic", "raise", "error", "abort", "assert", "getenv", "arena_free", "runtime_strlen", "ctx_hash_value", "sview", "bytes_view_range", "bytes_view_range_ref", "__fstr", "readonly", "split_at", "chunks_exact", "reduce_sum", "clone", "copy", "zip_map", "dense_key", "node_table_fill", "rev", "i8", "i16", "i32", "i64", "int", "isize", "u8", "u16", "u32", "u64", "usize", "uintptr", "f16", "f32", "f64", "bool", "char", "cstr", "dstr"]
+                # Push directly into the caller-owned table: a `[... for builtin_name in names]`
+                # comprehension would build the rows in a short-lived auto-region, and
+                # extending the longer-lived table from it trips the region checker.
+                for builtin_name in names |table| -> table:
+                    builtin_row: usize = table.symbols.count
+                    table.symbols <- table.symbols.push(Symbol{id: DeclId{value: builtin_row.u32()}, name: builtin_name, kind: SymbolKind.Unknown, line: 0, arity_min: 0, arity_max: 0, return_type: sview("", 0, 0)})
+                    table <- index_name(table, builtin_name) can Global{Read,Write}
+                    table <- index_symbol(table, builtin_name, builtin_row) can Global{Read,Write}
+                # Stage0's analyzer_builtins.go installs these compiler-owned carrier
+                # structs before user declarations are analyzed. Register the same type
+                # identities here; field registries remain conservative until their
+                # structural metadata is ported, so this resolves names without inventing
+                # field facts. The affine subset feeds existing single-use checks.
+                # The builtin generic container TYPE names. They appear in type position
+                # (`v: darray[f64]`, handled by the type parser) but ALSO inside generic
+                # type-argument brackets that the resolver walks as value expressions
+                # (`clone[darray[f64]](a)`); seeding them as types lets `darray` resolve
+                # there instead of reporting "undefined identifier 'darray'".
+                builtin_structs: darray[sview] = ["ArenaFreeBlock", "Thread", "Task", "ThreadPool", "TaskGroup", "Mutex", "MutexGuard", "CondVar", "atomic", "Region", "Arena", "ArenaMark", "PackedStoreAllocResult", "PackedStoreIndexAllocResult", "StringView", "DynArray", "DynArrayView", "SplitView", "EnumerateView", "TreeKindFilteredView", "ChunksExactView", "TreeChildren", "TreeAttributeSeq", "NodeKey", "NodeTable", "DictBucket", "DynDict", "SetBucket", "DynSet", "darray", "dict", "set", "array", "view"]
+                for builtin_struct in builtin_structs |table| -> table:
+                    builtin_struct_row: usize = table.symbols.count
+                    table.symbols <- table.symbols.push(Symbol{id: DeclId{value: builtin_struct_row.u32()}, name: builtin_struct, kind: SymbolKind.Struct, line: 0, arity_min: 0, arity_max: 0, return_type: sview("", 0, 0)})
+                    table <- index_name(table, builtin_struct) can Global{Read,Write}
+                    table <- index_symbol(table, builtin_struct, builtin_struct_row) can Global{Read,Write}
+                affine_builtins: darray[sview] = ["Thread", "Task", "ThreadPool", "TaskGroup", "MutexGuard"]
+                for affine_builtin in affine_builtins |table| -> table:
+                    table.struct_affine_owner <- table.struct_affine_owner.push(affine_builtin)
+                    # Keep the module side table row-for-row aligned. Builtins are visible
+                    # everywhere, so their declaration module is the root module.
+                    table.struct_affine_module <- table.struct_affine_module.push(sview("", 0, 0))
+                table.builtin_symbol_count <- table.symbols.count
+
+
+
+
+        # Append a symbol into the (flat, whole-program) resolution index. Duplicate
+        # DIAGNOSTICS are NOT raised here — a flat index conflates overloads, reopened
+        # modules, and cross-module names; duplicate detection is done per-scope by
+        # check_scope_duplicates instead. This just makes every declared name resolvable.
+        def empty_symbol_position() -> Ast::Pos:
+            return Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
+
+        # The first `__lsp_func_name` row (in stream order) owned by `name` at
+        # `declaration_offset`. The offset chain runs newest row first, so the LAST match
+        # along it is the earliest row -- the one the former full scan returned.
+        def function_name_position(table: SymbolTable&, name: sview, declaration_offset: u32) -> Ast::Pos:
+            can Abort.Panic:
+                selected: mutable Ast::Pos = Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
+                row: mutable u32 = SYMBOL_INDEX_ROW_NONE
+                if table.function_name_annotation_heads.get(declaration_offset.u64()) is head:
+                    row <- head
+                while row != SYMBOL_INDEX_ROW_NONE |row, selected, table, name, declaration_offset|:
+                    annotation: Ast::EnumAnnotation = table.function_name_annotations[row.usize()]
+                    selected <- annotation.pos if annotation.owner == name and annotation.name == "__lsp_func_name" and annotation.offset == declaration_offset
+                    row <- table.function_name_annotation_next[row.usize()]
+                return selected
+
+        # Append a `__lsp_func_name` row to function_name_annotations and its offset chain.
+        def index_function_name_annotation(table: lmut SymbolTable, annotation: Ast::EnumAnnotation) -> void:
+            can Memory.Allocate, Abort.Panic:
+                row: usize = table.function_name_annotations.count
+                key: u64 = annotation.offset.u64()
+                previous: mutable u32 = SYMBOL_INDEX_ROW_NONE
+                if table.function_name_annotation_heads.get(key) is head:
+                    previous <- head
+                table.function_name_annotation_next <- table.function_name_annotation_next.push(previous)
+                table.function_name_annotation_heads <- table.function_name_annotation_heads.put(key, row.u32()) can Global{Read,Write}
+                table.function_name_annotations <- table.function_name_annotations.push(annotation)
+
+        def add_symbol(table: lmut SymbolTable, name: sview @source, kind: SymbolKind, line: u32, arity_min: u32 = 0, arity_max: u32 = 0, return_type: sview @source = "", return_type_id: u32 = 0, offset: u32 = 0, name_pos: Ast::Pos = empty_symbol_position(), is_const_enum: bool = false, opaque_extern_type: bool = false) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table.resolver_name_surface.valid <- false
+                new_symbol_row: usize = table.symbols.count
+                table.symbols <- table.symbols.push(Symbol{id: DeclId{value: new_symbol_row.u32()}, name: name, kind: kind, line: line, name_pos: name_pos, arity_min: arity_min, arity_max: arity_max, return_type: return_type, return_type_id: return_type_id, offset: offset, module_owner: table.current_module, is_const_enum: is_const_enum, opaque_extern_type: opaque_extern_type})
+                table.generic_owner_source_symbol_count <- table.generic_owner_source_symbol_count + 1 if line != 0 and (kind == SymbolKind.Func or kind == SymbolKind.Struct)
+                table.enum_symbol_rows <- table.enum_symbol_rows.push(new_symbol_row.u32()) if kind == SymbolKind.Enum
+                table.module_symbol_rows_expected <- table.module_symbol_rows_expected + 1 if kind == SymbolKind.Module
+                table.module_symbol_rows <- table.module_symbol_rows.push(new_symbol_row.u32()) if kind == SymbolKind.Module
+                table <- index_name(table, name) can Global{Read,Write}
+                table <- index_symbol(table, name, new_symbol_row) can Global{Read,Write}
+
+
+
+
+        # Count the statements in `statements`, recursing into nested blocks and match arms.
+        def count_statements(statements: darray[Ast::Stmt], table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table| -> table:
+                    table.statements <- table.statements + 1
+                    match statement:
+                        Stmt.If(condition, then_body, else_body, line):
+                            table <- count_statements(then_body, table)
+                            table <- count_statements(else_body, table)
+                        Stmt.While(condition, body, line):
+                            table <- count_statements(body, table)
+                        Stmt.For(bind, variables, iterable, body, line):
+                            table <- count_statements(body, table)
+                        Stmt.Block(kind, clause, binding, body, line):
+                            table <- count_statements(body, table)
+                        Stmt.Match(scrutinee, arms, line):
+                            for arm in arms |table| -> table:
+                                table <- count_statements(arm.body, table)
+                        # Leaf statements with no nested block. Explicit (no wildcard) so a new
+                        # Stmt variant forces a decision here rather than being silently uncounted.
+                        Stmt.Invalid:
+                            pass
+                        Stmt.Expr(expression, line):
+                            pass
+                        Stmt.Contract(kind, expression, line):
+                            pass
+                        Stmt.VarDecl(name, type_expression, value, line):
+                            pass
+                        Stmt.Assign(target, operator, value, line):
+                            pass
+                        Stmt.Return(value, line):
+                            pass
+                        Stmt.Break(label, line):
+                            pass
+                        Stmt.Continue(label, line):
+                            pass
+
+
+
+
+        def module_member_decl_name(declaration: Ast::Decl) -> sview @source:
+            ensure result == Ast::decl_name(declaration)
+            can Abort.Panic:
+                return Ast::decl_name(declaration)
+
+
+
+
+        def record_module_members(declarations: darray[Ast::Decl]&, owner: sview @source, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table|:
+                    member_name: sview @source = module_member_decl_name(declaration)
+                    table.module_member_owner <- table.module_member_owner.push(owner) if member_name != ""
+                    table.module_member_name <- table.module_member_name.push(member_name) if member_name != ""
+                    table <- index_member(table, member_name, table.module_member_name.count - 1) can Global{Read,Write} if member_name != ""
+                    match declaration:
+                        Decl.Scoped(body, line):
+                            table <- record_module_members(body, owner, table) can Global{Read,Write}
+
+
+                        _:
+                            pass
+
+
+        # `using Mod as M`: the alias is a module SYMBOL (semantic_api), but member lookup
+        # (`module_declares_member`) is keyed by the DECLARED owner, so `M::f` found no member
+        # and UndefinedModuleMember fired on a valid call (emit_iface/emit_unsafe parity on
+        # test/repro/modules_and_visibility/module_namespacing/module_alias, 2026-09-06). Mirror the target's member rows under the alias.
+        # The parser pairs the two rows by module, line, and offset. Only the alias
+        # Core kept in its analyzer-wide first-registration map may project members.
+        def register_using_alias_members(annotations: darray[Ast::EnumAnnotation]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for target_row in annotations |table|:
+                    continue if semantic_is_synthetic_unknown_import_marker(target_row) or target_row.name != "__using_alias_target"
+                    canonical_target: sview = semantic_import_alias_target_canonical_owner(target_row, table)
+                    continue if canonical_target == ""
+                    alias_name: mutable sview @source = ""
+                    alias_count: mutable usize = 0.usize()
+                    for alias_row in annotations |alias_name, alias_count|:
+                        if not semantic_is_synthetic_unknown_import_marker(alias_row) and alias_row.name == "__using_alias" and alias_row.module == target_row.module and alias_row.line == target_row.line and alias_row.offset == target_row.offset:
+                            alias_name <- alias_row.owner
+                            alias_count <- alias_count + 1.usize()
+                    continue if alias_name == "" or alias_count != 1.usize()
+                    member_count: usize = table.module_member_name.count
+                    for member_index in 0..<member_count |table|:
+                        continue if table.module_member_owner[member_index] != canonical_target
+                        member_name: sview @source = table.module_member_name[member_index]
+                        table.module_member_owner <- table.module_member_owner.push(alias_name)
+                        table.module_member_name <- table.module_member_name.push(member_name)
+                        table <- index_member(table, member_name, table.module_member_name.count - 1) can Global{Read,Write}
+
+
+
+        # Builtin type names pre-registered in stage0's type scope (analyzer_builtins.go).
+        # A user type declaration reusing one of these collides with the builtin, so stage0
+        # reports `duplicate type` at the user decl even though it is the FIRST user-level
+        # occurrence. The state markers (Local/Frozen/Joinable/Pending/Held) are the only
+        # plausibly-collidable names; the primitives are included for exact parity.
+        def is_builtin_type_name(name: sview) -> bool:
+            can Abort.Panic:
+                return match name:
+                    "void" | "bool" | "char" | "int" | "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize" | "uintptr" | "f16" | "f32" | "f64" | "Local" | "Frozen" | "Joinable" | "Pending" | "Held": true
+                    _: false
+
+
+
+
+        # Payload enums synthesized by function-local `state`/`start` live in parser-owned
+        # flat metadata (their hoisted Decl's nested field arrays do not survive the
+        # function-body parse region). Import any payload rows not already collected from
+        # an ordinary source enum, so constructor argument checks remain strongly typed.
+        def collect_payload_enum_metadata(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for enum_index in 0..<file.payload_enum_names.count |table| -> table:
+                    enum_name: sview = file.payload_enum_names[enum_index]
+                    variant_start: usize = file.payload_enum_variant_starts[enum_index]
+                    variant_count: usize = file.payload_enum_variant_counts[enum_index]
+                    for variant_offset in 0..<variant_count |table| -> table:
+                        variant_slot: usize = variant_start + variant_offset
+                        variant_name: sview = file.payload_enum_variant_names[variant_slot]
+                        field_start: usize = file.payload_enum_variant_field_starts[variant_slot]
+                        field_count: usize = file.payload_enum_variant_field_counts[variant_slot]
+                        for field_offset in 0..<field_count |table| -> table:
+                            field_name: sview = file.payload_enum_variant_field_names[field_start + field_offset]
+                            already_collected: mutable bool = false
+                            for row in 0..<table.enum_payload_owner.count |already_collected|:
+                                already_collected <- true if table.enum_payload_owner[row] == enum_name and table.enum_payload_variant[row] == variant_name and table.enum_payload_name[row] == field_name
+                            if not already_collected:
+                                table.enum_payload_owner <- table.enum_payload_owner.push(enum_name)
+                                table.enum_payload_module <- table.enum_payload_module.push("")
+                                table.enum_payload_variant <- table.enum_payload_variant.push(variant_name)
+                                table.enum_payload_name <- table.enum_payload_name.push(field_name)
+                                table.enum_payload_type <- table.enum_payload_type.push(bare_type_name_through_ref(file.payload_enum_variant_fields[field_start + field_offset]))
+                                table.enum_payload_type_id <- table.enum_payload_type_id.push(annotation_type_id(file.payload_enum_variant_fields[field_start + field_offset], table)) can Global{Read,Write}
+                                table.enum_payload_position <- table.enum_payload_position.push(field_offset.u32())
+
+
+
+        # Collect the declarations in `declarations` into `table`, recursing into module bodies. The
+        # element type is Decl, so the match handles exactly Decl's variants directly — no Node
+        # subtype-narrowing and no wildcard category arm.
+        def function_is_variadic(annotations: darray[Ast::EnumAnnotation]& , line: u32, owner_offset: u32) -> bool:
+            can Abort.Panic:
+                for annotation in annotations |line, owner_offset|:
+                    return true if annotation.owner == "__variadic" and annotation.line == line and annotation.offset == owner_offset
+                return false
+
+
+
+
+        def collect_range(declarations: darray[Ast::Decl], table: lmut SymbolTable, annotations: darray[Ast::EnumAnnotation]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                # Share the variadic subset across all nested declaration scopes.
+                # Other collection checks still require the full annotation table.
+                variadic_annotations: mutable darray[Ast::EnumAnnotation] = []
+                # declaration_name_position only ever matches `__lsp_decl_name` rows and takes the
+                # first in stream order; the filtered copy keeps that order without rescanning
+                # every annotation of the unit for each declaration.
+                decl_name_annotations: mutable darray[Ast::EnumAnnotation] = []
+                protocol_annotations: mutable darray[Ast::EnumAnnotation] = []
+                for annotation in annotations |variadic_annotations, decl_name_annotations, protocol_annotations, table|:
+                    variadic_annotations.push(annotation) if annotation.owner == "__variadic"
+                    decl_name_annotations.push(annotation) if annotation.owner == "__lsp_decl_name"
+                    protocol_annotations.push(annotation) if annotation.owner == "__protocol_decl"
+                    table <- index_function_name_annotation(table, annotation) can Global{Read,Write} if annotation.name == "__lsp_func_name"
+                table <- collect_append_only_holders(declarations, annotations, table)
+                table <- collect_range_with_variadics(declarations, table, annotations, variadic_annotations, decl_name_annotations, protocol_annotations) can Global{Read,Write}
+
+        def collect_range_with_variadics(declarations: darray[Ast::Decl], table: lmut SymbolTable, annotations: darray[Ast::EnumAnnotation]&, variadic_annotations: darray[Ast::EnumAnnotation]&, decl_name_annotations: darray[Ast::EnumAnnotation]&, protocol_annotations: darray[Ast::EnumAnnotation]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                # Duplicate detection is PER-SCOPE (this declaration list only); name resolution's
+                # global index is built separately by add_symbol below.
+                table <- check_scope_duplicates(declarations, protocol_annotations, table) can Global{Read,Write}
+                for declaration in declarations |table|:
+                    match declaration:
+                        Decl.Func(name, params, return_type, body, effects, decorators, line):
+                            # docs/119 §3: required-argument count is a pure fold.
+                            required: u32 =
+                                for parameter in params |required_count = 0| -> required_count:
+                                    required_count <- required_count + 1 if not parameter.has_default
+                            return_type_name: mutable sview = sview("", 0, 0)
+                            return_type_name <- bare_type_name(return_type_expr) if return_type is return_type_expr
+                            # Structural return TypeId (Phase C). Return-position
+                            # annotations read correctly (unlike param position —
+                            # see the KNOWN HOLE in intern_declared_types).
+                            return_id: mutable u32 = 0
+                            if return_type is structural_return_expr:
+                                return_id <- annotation_type_id(structural_return_expr, table) can Global{Read,Write}
+                            variadic: bool = function_is_variadic(variadic_annotations, line.line, line.offset)
+                            function_pos: Ast::Pos = function_name_position(table, name, line.offset)
+                            table <- table.add_symbol(name, SymbolKind.Func, line.line, required, 4294967295 if variadic else params.count.u32(), return_type_name, return_id, line.offset, function_pos) can Global{Read,Write}
+                            function_declaration_id: DeclId = table.symbols[table.symbols.count - 1].id
+                            while parameter_index < params.count |parameter_index: usize = 0|:
+                                new_param_row: usize = table.function_param_owner.count
+                                table.function_param_owner <- table.function_param_owner.push(name)
+                                table.function_param_declaration_id <- table.function_param_declaration_id.push(function_declaration_id)
+                                table.function_param_name <- table.function_param_name.push(params[parameter_index].name)
+                                fn_type_offset: u32 = match params[parameter_index].type_expression:
+                                    Expr.Lambda(_, _, fn_pos): fn_pos.offset
+                                    _: 0
+                                table.function_param_fn_type_offset <- table.function_param_fn_type_offset.push(fn_type_offset)
+                                table.function_param_has_default <- table.function_param_has_default.push(params[parameter_index].has_default)
+                                table.function_param_type <- table.function_param_type.push(bare_type_name(params[parameter_index].type_expression))
+                                table.function_param_type_id <- table.function_param_type_id.push(annotation_type_id(params[parameter_index].type_expression, table)) can Global{Read,Write}
+                                table.function_param_state_code <- table.function_param_state_code.push(aggregate_state_code_of(params[parameter_index].type_expression))
+                                table.function_param_mutable_ref <- table.function_param_mutable_ref.push(param_is_mutable_ref(params[parameter_index]))
+                                table <- index_function_param(table, name, new_param_row) can Global{Read,Write}
+                                parameter_index <- parameter_index + 1
+                            # Record this function's `lmut` parameter positions for the
+                            # call-site aliasing check. One row per lmut position; the
+                            # check itself poisons overloaded names (unique decls only).
+                            while lmut_param_index < params.count |lmut_param_index: usize = 0|:
+                                if type_is_lmut(params[lmut_param_index].type_expression):
+                                    lmut_param_row: usize = table.lmut_param_owner.count
+                                    lmut_param_key: u64 = name_hash(name)
+                                    table <- table.index_lmut_param(lmut_param_key, lmut_param_row) can Global{Read,Write}
+                                    table.lmut_param_owner <- table.lmut_param_owner.push(name)
+                                    table.lmut_param_pos <- table.lmut_param_pos.push(lmut_param_index.u32())
+                                lmut_param_index <- lmut_param_index + 1
+                            # Record this function's declared signature effect refs (one row
+                            # per `can[...]` entry), for call-site effect-requirement checking.
+                            while effect_index < effects.count |effect_index: usize = 0|:
+                                effect_ref: sview = effects[effect_index]
+                                table.function_effect_owner <- table.function_effect_owner.push(name)
+                                table.function_effect_name <- table.function_effect_name.push(effect_ref)
+                                table.function_effect_module <- table.function_effect_module.push(table.current_module)
+                                table <- index_effect_owner_rows(table) can Global{Read,Write}
+                                # `via` is provenance on the abstract effect, but the
+                                # concrete permission remains an independently checked
+                                # authority requirement. Keep both rows so callers cannot
+                                # satisfy `Writer via Console.Write` with Writer alone.
+                                via_ref: sview = effect_ref_via(effect_ref)
+                                if via_ref != "":
+                                    table.function_effect_owner <- table.function_effect_owner.push(name)
+                                    table.function_effect_name <- table.function_effect_name.push(via_ref)
+                                    table.function_effect_module <- table.function_effect_module.push(table.current_module)
+                                    table <- index_effect_owner_rows(table) can Global{Read,Write}
+                                effect_index <- effect_index + 1
+                            table <- count_statements(body, table)
+                        Decl.Struct(name, members, affinity, has_named_states, _, _, line):
+                            table <- table.add_symbol(name, SymbolKind.Struct, line.line, 0, 0, sview("", 0, 0), 0, line.offset, declaration_name_position(decl_name_annotations, name, line.offset, line.line)) can Global{Read,Write}
+                            table.typestate_struct_names <- table.typestate_struct_names.push(name) if has_named_states
+                            # Record affinity-disciplined ("linear"/"affine") structs — linear
+                            # handle types that cannot be dict keys or set elements.
+                            struct_affinity: sview = affinity
+                            struct_contains_affine: mutable bool = false
+                            # Duplicate field names within the struct (parity with stage0).
+                            private_types: mutable darray[Ast::Expr] = []
+                            seen_private: mutable darray[bool] = []
+                            seen_fields: mutable darray[sview @source] = []
+                            seen_regions: mutable darray[sview @source] = []
+                            seen_required: mutable darray[bool] = []
+                            seen_types: mutable darray[sview] = []
+                            seen_mutable: mutable darray[bool] = []
+                            seen_type_ids: mutable darray[u32] = []
+                            # An anonymous/positional member means the parser could not
+                            # fully model this struct's field set — leave it UNregistered
+                            # so UnknownField bails rather than flagging against a partial
+                            # set (sound: only cleanly-named structs get a closed set).
+                            has_anonymous: mutable bool = false
+                            for member in members |has_anonymous, struct_contains_affine, table|:
+                                # Skip anonymous/positional members (empty name) so two of them
+                                # never collide as a spurious duplicate.
+                                has_anonymous <- true if member.name == ""
+                                continue if member.name == ""
+                                member_head: sview = bare_type_name_through_ref(member.type_expression)
+                                # A REFERENCE field borrows the handle rather than holding it: stage0
+                                # accepts `Holder&`, `&holder` and a by-value `Holder` for `r: K&`.
+                                member_holds_affine: bool = member_head in {"Thread", "Task", "MutexGuard"} or struct_is_affine(table, member_head)
+                                struct_contains_affine <- true if member_holds_affine and not affine_annotation_is_ref(member.type_expression)
+                                duplicate_field: bool = any seen_field in seen_fields where seen_field == member.name
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DuplicateField, name: member.name, line: line.line, expected: name, actual: ""}) if duplicate_field
+                                private_types.push(member.type_expression) if not duplicate_field
+                                seen_private.push(member.is_private) if not duplicate_field
+                                seen_fields.push(member.name) if not duplicate_field
+                                seen_regions.push(member.region) if not duplicate_field
+                                seen_required.push(not member.omittable) if not duplicate_field
+                                # `layout(soa)`: the field is a COLUMN, so it types as a mutable
+                                # darray of the declared element -- the shape every column
+                                # operation (`.push`, `.reserve`, `.truncate`, `.count`) checks
+                                # against.
+                                member_is_column: bool = any soa_owner in table.soa_layout_owners where soa_owner == name
+                                seen_types.push("darray" if member_is_column else bare_type_name(member.type_expression)) if not duplicate_field
+                                seen_mutable.push(true if member_is_column else type_is_mutable(member.type_expression)) if not duplicate_field
+                                seen_type_ids.push(annotation_type_id(member.type_expression, table)) can Global{Read,Write} if not duplicate_field
+                            # A struct with a destructor is move-only (stage0: "linear value must be
+                            # moved explicitly"): an implicit copy would run `__drop__` twice. It
+                            # has no consume-before-exit obligation; scope exit is the drop.
+                            struct_has_drop: bool = resource_has_drop(declarations, name)
+                            # An `@append_only` store or a struct holding one: an induced
+                            # borrowable owner (symbols_append_only_affinity.elisa).
+                            holds_store: bool = any holder in table.append_only_holders where holder == name
+                            if struct_affinity != "" or struct_contains_affine or struct_has_drop or holds_store:
+                                table.struct_affine_owner <- table.struct_affine_owner.push(name)
+                                table.struct_affine_module <- table.struct_affine_module.push(table.current_module)
+                            table.struct_affine_container_owner <- table.struct_affine_container_owner.push(name) if struct_contains_affine and not holds_store
+                            if struct_affinity != "" or struct_has_drop or holds_store:
+                                table.struct_declared_affine_owner <- table.struct_declared_affine_owner.push(name)
+                                table.struct_declared_affine_module <- table.struct_declared_affine_module.push(table.current_module)
+                            # Record the named fields for UnknownField / MissingField
+                            # construction checks, but only when every member was cleanly
+                            # named (so the field set is known-complete).
+                            if not has_anonymous:
+                                while field_index < seen_fields.count |field_index: usize = 0|:
+                                    table.private_field_types <- table.private_field_types.push(private_types[field_index])
+                                    table.struct_field_private <- table.struct_field_private.push(seen_private[field_index])
+                                    struct_field_row: usize = table.struct_field_owner.count
+                                    struct_field_key: u64 = struct_field_pair_hash(name, seen_fields[field_index])
+                                    table <- table.index_struct_field(struct_field_key, struct_field_row) can Global{Read,Write}
+                                    table <- table.index_struct_field_owner(name, struct_field_row) can Global{Read,Write}
+                                    table.struct_field_owner <- table.struct_field_owner.push(name)
+                                    table.struct_field_module <- table.struct_field_module.push(table.current_module)
+                                    table.struct_field_name <- table.struct_field_name.push(seen_fields[field_index])
+                                    table.struct_field_required <- table.struct_field_required.push(seen_required[field_index])
+                                    table.struct_field_type <- table.struct_field_type.push(seen_types[field_index])
+                                    table.struct_field_mutable <- table.struct_field_mutable.push(seen_mutable[field_index])
+                                    table.struct_field_type_id <- table.struct_field_type_id.push(seen_type_ids[field_index])
+                                    table.struct_field_region <- table.struct_field_region.push(seen_regions[field_index])
+                                    field_index <- field_index + 1
+                        Decl.Enum(name, variants, enum_is_const, enum_storage, line):
+                            table <- table.add_symbol(name, SymbolKind.Enum, line.line, 0, 0, sview("", 0, 0), 0, line.offset, declaration_name_position(decl_name_annotations, name, line.offset, line.line), enum_is_const) can Global{Read,Write}
+                            table.const_enum_names <- table.const_enum_names.push(name) if enum_is_const
+                            seen_variants: mutable darray[sview] = []
+                            for variant in variants |table, seen_variants|:
+                                # Duplicate variant names within the enum (parity with stage0).
+                                duplicate_variant: bool = any seen_variant in seen_variants where seen_variant == variant.name
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DuplicateVariant, name: variant.name, line: line.line, expected: name, actual: ""}) if duplicate_variant
+                                seen_variants.push(variant.name) if not duplicate_variant
+                                variant_row: usize = table.enum_variant_owner.count
+                                table <- index_enum_variant_owner(table, name, variant_row) can Global{Read,Write}
+                                table.enum_variant_owner <- table.enum_variant_owner.push(name)
+                                table.enum_variant_name <- table.enum_variant_name.push(variant.name)
+                                table.enum_variant_module <- table.enum_variant_module.push(table.current_module)
+                                table.enum_variant_arity <- table.enum_variant_arity.push(variant.fields.count.u32())
+                                while payload_index < variant.field_names.count |payload_index: usize = 0|:
+                                    table.enum_payload_owner <- table.enum_payload_owner.push(name)
+                                    table.enum_payload_module <- table.enum_payload_module.push(table.current_module)
+                                    table.enum_payload_variant <- table.enum_payload_variant.push(variant.name)
+                                    table.enum_payload_name <- table.enum_payload_name.push(variant.field_names[payload_index])
+                                    table.enum_payload_type <- table.enum_payload_type.push(bare_type_name_through_ref(variant.fields[payload_index]))
+                                    table.enum_payload_type_id <- table.enum_payload_type_id.push(annotation_type_id(variant.fields[payload_index], table)) can Global{Read,Write}
+                                    table.enum_payload_position <- table.enum_payload_position.push(payload_index.u32())
+                                    payload_index <- payload_index + 1
+                        Decl.Const(name, type_expression, value, is_mutable, line):
+                            # Keep a structural type id on globals as well as functions.
+                            # The initializer checker needs to type a place such as
+                            # `&points[0]` when it validates a generated `with` binding;
+                            # without this row, globals disappeared from the structural
+                            # channel and a typed `with Other{...}` could accept a Point.
+                            table <- table.add_symbol(name, SymbolKind.Const, line.line, 0, 0, sview("", 0, 0), annotation_type_id(type_expression, table), line.offset, declaration_name_position(decl_name_annotations, name, line.offset, line.line)) can Global{Read,Write}
+                            table.immutable_const_names <- table.immutable_const_names.push(name) if not is_mutable
+                            table <- table.index_immutable_const_name(name, table.immutable_const_names.count - 1) can Global{Read,Write} if not is_mutable
+                            if not is_mutable:
+                                table.immutable_const_rows <- table.immutable_const_rows.push((table.symbols.count - 1).u32())
+                                table.immutable_const_values <- table.immutable_const_values.push(value)
+                            match value:
+                                Expr.IntLit(const_value, _):
+                                    const_int_row: usize = table.const_int_names.count
+                                    table <- table.index_const_int_name(name, const_int_row) can Global{Read,Write} if not is_mutable
+                                    table.const_int_names <- table.const_int_names.push(name) if not is_mutable
+                                    table.const_int_values <- table.const_int_values.push(const_value) if not is_mutable
+                                _:
+                                    pass
+                        Decl.Alias(name, target, line):
+                            table <- table.add_symbol(name, SymbolKind.Alias, line.line, 0, 0, sview("", 0, 0), 0, line.offset, declaration_name_position(decl_name_annotations, name, line.offset, line.line)) can Global{Read,Write}
+                            alias_id: DeclId = table.symbols[table.symbols.count - 1].id
+                            alias_row: usize = table.type_alias_declarations.count
+                            if alias_row > 0 and table.type_alias_declarations[alias_row - 1].declaration_id.value >= alias_id.value:
+                                table.type_alias_declarations_index_valid <- false
+                            table.type_alias_declarations <- table.type_alias_declarations.push(TypeAliasDeclaration{declaration_id: alias_id, target: target, module_owner: table.current_module, pos: line})
+                            # Retain the semantic target for tooling projections. A
+                            # bare alias is enough to resolve identity transitively;
+                            # non-bare targets remain represented by an empty target
+                            # rather than being guessed from their spelling.
+                            table.type_alias_name <- table.type_alias_name.push(name)
+                            table.type_alias_target <- table.type_alias_target.push(bare_type_name(target))
+                            table.type_alias_module <- table.type_alias_module.push(table.current_module)
+                        Decl.Law(name, predicate, line):
+                            table <- table.add_symbol(name, SymbolKind.Law, line.line, 0, 0, sview("", 0, 0), 0, line.offset, declaration_name_position(decl_name_annotations, name, line.offset, line.line)) can Global{Read,Write}
+                        Decl.Import(module_path, line):
+                            table <- table.add_symbol(module_path, SymbolKind.Import, line.line, 0, 0, sview("", 0, 0), 0, line.offset, declaration_name_position(decl_name_annotations, module_path, line.offset, line.line)) can Global{Read,Write}
+                        Decl.Extern(name, extern_params, arity, variadic, callable, extern_type, decorators, line):
+                            extern_kind: SymbolKind = SymbolKind.Func if callable else SymbolKind.Extern
+                            extern_min: u32 = arity if callable else 0
+                            extern_max: u32 = (4294967295 if variadic else arity) if callable else 0
+                            table <- table.add_symbol(name, extern_kind, line.line, extern_min, extern_max, sview("", 0, 0), 0, line.offset, declaration_name_position(decl_name_annotations, name, line.offset, line.line), false, not callable and extern_type == "") can Global{Read,Write}
+                        Decl.Module(name, body, line):
+                            table <- table.add_symbol(name, SymbolKind.Module, line.line, 0, 0, sview("", 0, 0), 0, line.offset, declaration_name_position(decl_name_annotations, name, line.offset, line.line)) can Global{Read,Write}
+                            table <- record_module_members(body, name, table) can Global{Read,Write}
+                            for member in body |table|:
+                                match member:
+                                    Decl.Struct(name: type_name, _):
+                                        table.qualified_type_module <- table.qualified_type_module.push(name)
+                                        table.qualified_type_name <- table.qualified_type_name.push(type_name)
+                                    Decl.Enum(name: type_name, _):
+                                        table.qualified_type_module <- table.qualified_type_module.push(name)
+                                        table.qualified_type_name <- table.qualified_type_name.push(type_name)
+                                    Decl.Alias(type_name, _, _):
+                                        table.qualified_type_module <- table.qualified_type_module.push(name)
+                                        table.qualified_type_name <- table.qualified_type_name.push(type_name)
+                                    Decl.Extern(name: type_name, _):
+                                        table.qualified_type_module <- table.qualified_type_module.push(name)
+                                        table.qualified_type_name <- table.qualified_type_name.push(type_name)
+                                    _:
+                                        pass
+                            # `current_module` while the body is collected, so a struct
+                            # declared here records the module it belongs to. Restored, so a
+                            # nested module leaves the outer one intact.
+                            outer_module: sview = table.current_module
+                            table.current_module <- name
+                            table <- collect_range_with_variadics(body, table, annotations, variadic_annotations, decl_name_annotations, protocol_annotations) can Global{Read,Write}
+                            table.current_module <- outer_module
+                        Decl.Scoped(body, line):
+                            # A static-if branch or impl body: an isolated scope. Register
+                            # its decls for resolution, but its own duplicate detection runs
+                            # in isolation, so same-name decls in sibling scopes (other
+                            # branches / other impls) never collide.
+                            table <- collect_range_with_variadics(body, table, annotations, variadic_annotations, decl_name_annotations, protocol_annotations) can Global{Read,Write}
+                        Decl.Invalid:
+                            pass
+
+include "./symbols_hash_index.elisa"
+include "./symbols_duplicates.elisa"
+include "./symbols_region_overload.elisa"
+include "./symbols_append_only_affinity.elisa"

@@ -45,7 +45,7 @@ They are read once per module, avoiding environment lookups in statement lowerin
 
 ## Measured results
 
-`test/parity/benchmark_memory_automation.sh COMPILER OUT` builds ordinary `-O2`
+`test/parity/regions_and_memory/automatic_memory/benchmark_memory_automation.sh COMPILER OUT` builds ordinary `-O2`
 executables using the same compiler, source and runtime, with only one optimization
 enabled in each candidate. An opaque C consumer prevents removal of the measured
 iterations. Outputs are checked against stage0's object-plus-link executable
@@ -66,7 +66,7 @@ faster in all 15 pairs. A separate compiler process consumed one CPU core during
 these measurements; these are workload-specific results under that background
 load, not quiet-host measurements or claims about application-wide speedups.
 
-`test/parity/profile_memory_automation.sh COMPILER OUT` independently captures
+`test/parity/regions_and_memory/automatic_memory/profile_memory_automation.sh COMPILER OUT` independently captures
 allocation behavior. All three repetitions per configuration completed with
 exit 0, no allocation-event loss, and usable lifetime evidence:
 

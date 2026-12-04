@@ -1,0 +1,482 @@
+# Stage1 parser — struct/enum/const declarations (`extend Parser: private:`). Covers
+# `struct`, `enum`, and `const` parsing, the layout/parent header probes, and the
+# recursive-enum side table. Continues parser_types_signature.elisa; split out to keep
+# each part file under 600 lines.
+
+extend Parser:
+    private:
+        const ENUM_REFINE_PARENT_ROW: u32 = 3900000008
+
+        def record_struct_decorator(parser: lmut Parser, decorator: Ast::Annotation, owner: sview @source, line: u32) -> void:
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: owner, name: decorator.name, line: line})
+            # The VALIDATION row: what was written, where, and with which arguments. The row
+            # above is keyed by the declaration's line and read by name, so it can answer
+            # "is this struct @c_bind?" but not "was @algin(8) a real annotation, and where
+            # was it written" — and stage0 reports an unknown annotation at the decorator's
+            # own name, which is the extent `pos` carries.
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: owner, name: "__struct_annotation", line: decorator.line, detail_name: decorator.name, arg_start: decorator.arg_start, arg_count: decorator.arg_count, pos: Ast::Pos{line: decorator.line, column: decorator.column, offset: 0, end_line: decorator.line, end_column: decorator.column + decorator.name.len.u32(), end_offset: 0}}) if decorator.line != 0
+            # Keep the concrete alignment value in the compact annotation side table.
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: owner, name: "__align", line: parse_int_literal_value(parser.annotation_args[decorator.arg_start.usize()]).u32()}) if decorator.name == "align" and decorator.arg_count > 0 and decorator.arg_start.usize() < parser.annotation_args.count
+            # `@c_bind` consumers recover the decorator's source line from this marker.
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: owner, name: "__c_bind_line", line: decorator.line}) if decorator.name == "c_bind"
+
+
+
+        def record_enum_decorator(parser: lmut Parser, decorator: Ast::Annotation, owner: sview @source, line: u32) -> void:
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: owner, name: decorator.name, line: line})
+            # The enum half of the validation row above.
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: owner, name: "__enum_annotation", line: decorator.line, detail_name: decorator.name, arg_start: decorator.arg_start, arg_count: decorator.arg_count, pos: Ast::Pos{line: decorator.line, column: decorator.column, offset: 0, end_line: decorator.line, end_column: decorator.column + decorator.name.len.u32(), end_offset: 0}}) if decorator.line != 0
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: owner, name: parser.annotation_args[decorator.arg_start.usize()], line: 3900000041, module: parser.current_module}) if decorator.name == "packed_profile" and decorator.arg_count > 0 and decorator.arg_start < parser.annotation_args.count.u32()
+
+
+
+        def struct_declaration(parser: lmut Parser) -> Ast::Decl?:
+            parser.pending_packed_decl <- false
+            token: Token = parser.cursor()
+            # Optional single-use discipline modifier (struct-only in stage0): `linear`
+            # = must be consumed exactly once before scope exit; `affine` = may be used
+            # at most once but silently dropped. Contextual keywords, so matched by
+            # text on the leading Ident before the `struct` keyword itself.
+            head: Token = parser.cursor()
+            head_is_ident: bool = parser.peek() == TokenKind.Ident
+            head_text: sview = Lexer::text_or_empty(head, parser.source, parser.source_length)
+            affinity: mutable sview = ""
+            affinity <- "linear" if head_is_ident and head_text == "linear"
+            affinity <- "affine" if head_is_ident and head_text == "affine"
+            parser <- parser.advance_if(affinity != "")
+
+            parser, _ <- parser.expect(TokenKind.Struct)
+            rebind name_token: Token, parser = parser.expect(TokenKind.Ident)
+            # Record this struct's decorators (owner=struct name) so the removed-annotation
+            # checks (e.g. `@c_bind_prefix`) can see them — mirrors enum_declaration.
+            struct_name_text: sview = Lexer::text_or_empty(name_token, parser.source, parser.source_length)
+            parser <- parser.record_lsp_declaration_name(struct_name_text, token, name_token, name_token)
+            for decorator_index in 0..<parser.pending_decorators.count |decorator_index, parser, struct_name_text, token|:
+                decorator: Ast::Annotation = parser.pending_decorators[decorator_index]
+                parser <- parser.record_struct_decorator(decorator, struct_name_text, token.line)
+            has_c_layout: bool = parser.header_has_c_layout()
+            has_soa_layout: bool = parser.header_has_soa_layout()
+            has_packed_layout: bool = parser.header_has_packed_layout()
+
+            # Typestate header `struct X[state A | B]:` — a `[` immediately followed by the
+            # contextual `state` keyword. Detected here (before the header is skipped) so
+            # `Decl.Struct.has_named_states` can be paired with the body's `derive` flag.
+            # A generic header `[T]` or refinement clause does not open with `state`.
+            has_named_states: bool = parser.peek() == TokenKind.LBracket and parser.position + 1 < parser.tokens.count and Lexer::text_or_empty(parser.tokens[parser.position + 1], parser.source, parser.source_length) == "state"
+            declared_states: mutable darray[sview @source] @source = []
+            if has_named_states:
+                declared_states <- parser.named_state_header_cases()
+                # A struct with named states takes its state as its one generic argument.
+                parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: Lexer::text_or_empty(name_token, parser.source, parser.source_length), name: "__struct_state_param", line: token.line, offset: token.start})
+            aggregate_arity: u32 = parser.aggregate_state_arity()
+
+            # A leading `[T, U]` (not `[state …]`) is a generic header: capture its param
+            # names before the balanced skipper discards the tokens.
+            parser <- parser.capture_struct_generic_params(token.line, token.start) if parser.peek() == TokenKind.LBracket and not has_named_states
+            parser <- parser.validate_layout_and_generic_header(true)
+            parser <- parser.skip_declaration_header_clauses(false)
+
+            name_text: sview = Lexer::text_or_empty(name_token, parser.source, parser.source_length)
+            parser <- parser.record_static_if_branch_rows("__nominal_type_static_branch", name_text, token)
+            parser.struct_names <- parser.struct_names.push(name_text)
+            # EVERY push to struct_names must push an owner in the same breath: the two are
+            # index-parallel, and so are struct_member_starts/counts. Desynchronising them
+            # is an out-of-bounds read, not a wrong answer.
+            parser.struct_owners <- parser.struct_owners.push(parser.current_module)
+            parser <- parser.record_metadata_static_branch_rows(StaticIfBranch::STRUCT_ROW_MARKER, name_text, parser.struct_names.count.u32() - 1, token.line, token.start)
+            parser <- parser.index_protocol_struct_name(name_text, parser.struct_names.count - 1.usize())
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: name_text, name: "__layout_c", line: token.line}) if has_c_layout
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: name_text, name: "__layout_soa", line: token.line, module: parser.current_module}) if has_soa_layout
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: name_text, name: "__layout_packed", line: token.line}) if has_packed_layout
+            machine over parser.enum_annotations for aggregate_index in 0..<aggregate_arity:
+                state Scan
+                start Scan
+
+                Scan, _:
+                    parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: name_text, name: "__aggregate_state", line: token.line})
+                    -> Scan
+            empty_members: darray[Ast::StructMember] @source = []
+            no_invariants: darray[Ast::Expr] @source = []
+            if parser.peek() != TokenKind.Colon:
+                parser.struct_member_starts <- parser.struct_member_starts.push(parser.struct_member_rows.count)
+                parser.struct_member_counts <- parser.struct_member_counts.push(0)
+                declaration: Ast::Decl = Ast::Decl.Struct(name_text, empty_members, affinity, has_named_states, false, no_invariants, Ast::pos_of_token(token))
+                parser.state_families <- parser.state_families.push(Ast::StateFamily{owner: name_text, module_name: parser.current_module, declaration_line: token.line, states: declared_states, affinity: affinity, has_derive: false, pos: Ast::pos_of_token(token)}) if has_named_states
+                parser <- parser.record_generic_struct_metadata(declaration, name_text, token.line)
+                return declaration
+
+            rebind members: darray[Ast::StructMember] @source, parser = parser.struct_member_block(name_text, token.line, token.start) can Global{Read,Write}
+            parser.struct_member_starts <- parser.struct_member_starts.push(parser.struct_member_rows.count)
+            parser.struct_member_counts <- parser.struct_member_counts.push(members.count)
+            machine over parser.struct_member_rows for member in members:
+                state Scan
+                start Scan
+
+                Scan, _:
+                    parser.struct_member_rows <- parser.struct_member_rows.push(member)
+                    -> Scan
+            # Drain the body-parse capture buffers (mirror of the `captured_effects`
+            # read pattern): both were reset at the start of `struct_member_block`.
+            has_derive: bool = parser.captured_has_derive
+            parser.state_families <- parser.state_families.push(Ast::StateFamily{owner: name_text, module_name: parser.current_module, declaration_line: token.line, states: declared_states, affinity: affinity, has_derive: has_derive, pos: Ast::pos_of_token(token)}) if has_named_states
+            invariants: mutable darray[Ast::Expr] @source = []
+            machine over invariants for inv in parser.captured_invariants:
+                state Scan
+                start Scan
+
+                Scan, _:
+                    invariants.push(inv)
+                    -> Scan
+
+            declaration: Ast::Decl = Ast::Decl.Struct(name_text, members, affinity, has_named_states, has_derive, invariants, Ast::pos_of_token(token))
+            parser <- parser.record_generic_struct_metadata(declaration, name_text, token.line)
+            return declaration
+
+
+
+
+        # The parent named by an enum header's `is Parent` clause (`enum Sub is Root`), or "" when
+        # absent. Peek-only scan up to the block colon / newline. A qualified `is Mod::Root` keeps
+        # only the leaf name (rare); the common single-ident form is the hierarchy parent.
+        def header_enum_parent(parser: Parser&) -> sview:
+            can Abort.Panic:
+                scan: mutable usize = 0
+                machine over scan while true:
+                    state Scan
+                    start Scan
+
+                    Scan, _ if parser.peek_at(scan) == TokenKind.Newline or parser.peek_at(scan) == TokenKind.Eof or parser.peek_at(scan) == TokenKind.Colon:
+                        break
+
+                    Scan, _ if parser.peek_at(scan) == TokenKind.Is and parser.peek_at(scan + 1) == TokenKind.Ident:
+                        return Lexer::text_or_empty(parser.tokens[parser.position + scan + 1], parser.source, parser.source_length)
+
+                    Scan, _:
+                        scan <- scan + 1
+                        -> Scan
+                return sview("", 0, 0)
+
+
+        # Absolute token index of the `is PARENT` identifier in the current header, or
+        # the token count when the header has no parent.
+        def header_enum_parent_index(parser: Parser&) -> usize:
+            can Abort.Panic:
+                scan: mutable usize = 0
+                machine over scan while true:
+                    state Scan
+                    start Scan
+
+                    Scan, _ if parser.peek_at(scan) == TokenKind.Newline or parser.peek_at(scan) == TokenKind.Eof or parser.peek_at(scan) == TokenKind.Colon:
+                        break
+
+                    Scan, _ if parser.peek_at(scan) == TokenKind.Is and parser.peek_at(scan + 1) == TokenKind.Ident:
+                        return parser.position + scan + 1.usize()
+
+                    Scan, _:
+                        scan <- scan + 1
+                        -> Scan
+                return parser.tokens.count
+
+
+        # The `is PARENT` chain as written (`Pack::Show`), or "" without a parent.
+        def header_enum_parent_chain_text(parser: Parser&) -> sview:
+            can Abort.Panic:
+                parent_index: usize = header_enum_parent_index(parser)
+                return sview("", 0, 0) if parent_index >= parser.tokens.count
+                end: usize = qualified_chain_end(parser, parent_index)
+                head_token: Token = parser.tokens[parent_index]
+                last_token: Token = parser.tokens[end]
+                return parser.span_view(head_token.start.usize(), last_token.start.usize() + last_token.length.usize())
+
+
+        # `protocol P is Pack.Show:` / `enum C is Pack.Parent:` -- the parent is a type
+        # path, so a `.` in it is a mis-spelled module separator.
+        def reject_dotted_header_parent(parser: lmut Parser) -> void:
+            can Memory.Allocate, Abort.Panic:
+                parent_index: usize = header_enum_parent_index(parser)
+                parser <- parser.reject_dotted_type_chain(parent_index) if parent_index < parser.tokens.count
+
+
+
+        def append_payload_enum_variant_metadata(parser: lmut Parser, variant_index: usize) -> void:
+            parser.payload_enum_variant_names <- parser.payload_enum_variant_names.push(parser.captured_enum_variant_names[variant_index])
+            field_start: usize = parser.captured_enum_variant_field_starts[variant_index]
+            field_count: usize = parser.captured_enum_variant_field_counts[variant_index]
+            parser.payload_enum_variant_field_starts <- parser.payload_enum_variant_field_starts.push(parser.payload_enum_variant_fields.count)
+            parser.payload_enum_variant_field_counts <- parser.payload_enum_variant_field_counts.push(field_count)
+            machine over parser.payload_enum_variant_fields for field_index in 0..<field_count:
+                state Scan
+                start Scan
+
+                Scan, _:
+                    parser.payload_enum_variant_fields <- parser.payload_enum_variant_fields.push(parser.captured_enum_variant_fields[field_start + field_index])
+                    parser.payload_enum_variant_field_names <- parser.payload_enum_variant_field_names.push(parser.captured_enum_variant_field_names[field_start + field_index])
+                    -> Scan
+
+
+
+        def record_metadata_static_branch_rows(parser: lmut Parser, marker_name: sview @source, name: sview @source, metadata_index: u32, declaration_line: u32, declaration_offset: u32) -> void:
+            can Abort.Panic, Memory.Allocate:
+                # Tie one row of a flat metadata table (`marker_name` says which; see
+                # StaticIfBranch) to the static-if rows enclosing its declaration. PyModule
+                # reads the enum rows before backend branch selection, and the backend
+                # leaves the rows of untaken branches out of its type registrations.
+                if parser.static_if_branch_rows.count.u32() != parser.static_if_depth:
+                    parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__static_if_branch", name: marker_name, detail_name: name, module: parser.current_module, line: declaration_line, offset: declaration_offset, identity_id: StaticIfBranch::UNKNOWN_BRANCH_ROW, arg_start: metadata_index})
+                    return
+                return if parser.static_if_branch_rows.count == 0
+                for branch_identity in parser.static_if_branch_rows |parser, marker_name, name, metadata_index, declaration_line, declaration_offset|:
+                    parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__static_if_branch", name: marker_name, detail_name: name, module: parser.current_module, line: declaration_line, offset: declaration_offset, identity_id: branch_identity, arg_start: metadata_index})
+
+
+
+        def record_enum_metadata(parser: lmut Parser, name: sview @source, storage_head: sview @source, is_const: bool, variants: darray[Ast::EnumVariant], declaration_line: u32, declaration_offset: u32, record_static_branch: bool = true) -> void:
+            has_payload: mutable bool = false
+            machine over has_payload for field_count in parser.captured_enum_variant_field_counts:
+                state Scan
+                start Scan
+
+                Scan, _ if field_count > 0:
+                    has_payload <- true
+                    -> Scan
+
+                Scan, _:
+                    -> Scan
+            if has_payload:
+                parser.payload_enum_names <- parser.payload_enum_names.push(name)
+                parser.payload_enum_owners <- parser.payload_enum_owners.push(parser.current_module)
+                parser.payload_enum_is_const <- parser.payload_enum_is_const.push(is_const)
+                parser.payload_enum_variant_starts <- parser.payload_enum_variant_starts.push(parser.payload_enum_variant_names.count)
+                parser.payload_enum_variant_counts <- parser.payload_enum_variant_counts.push(parser.captured_enum_variant_names.count)
+                machine over parser.payload_enum_variant_names for variant_index in 0..<parser.captured_enum_variant_names.count:
+                    state Scan
+                    start Scan
+
+                    Scan, _:
+                        parser <- parser.append_payload_enum_variant_metadata(variant_index)
+                        -> Scan
+                parser <- parser.record_metadata_static_branch_rows(StaticIfBranch::PAYLOAD_ENUM_ROW_MARKER, name, parser.payload_enum_names.count.u32() - 1, declaration_line, declaration_offset) if record_static_branch
+                return
+            parser.enum_decl_names <- parser.enum_decl_names.push(name)
+            parser.enum_decl_owners <- parser.enum_decl_owners.push(parser.current_module)
+            parser.enum_decl_storage_heads <- parser.enum_decl_storage_heads.push(storage_head)
+            parser.enum_decl_is_const <- parser.enum_decl_is_const.push(is_const)
+            parser.enum_decl_variant_starts <- parser.enum_decl_variant_starts.push(parser.enum_decl_variant_names.count)
+            parser.enum_decl_variant_counts <- parser.enum_decl_variant_counts.push(variants.count)
+            parser <- parser.record_metadata_static_branch_rows(StaticIfBranch::ENUM_ROW_MARKER, name, parser.enum_decl_names.count.u32() - 1, declaration_line, declaration_offset) if record_static_branch
+            # The VALUE each member compiles to: an explicit `= N` when present, otherwise
+            # one past the previous member (C/Elisa semantics), starting at 0. Recording only
+            # the NAME here is what made every member compile to its ordinal.
+            machine over parser.enum_decl_variant_names for variant in variants:
+                state Scan(running_value: i64)
+                start Scan(0)
+
+                Scan(running_value), _:
+                    declared_value: i64 = enum_variant_declared_value(variant, running_value)
+                    parser.enum_decl_variant_names <- parser.enum_decl_variant_names.push(variant.name)
+                    parser.enum_decl_variant_values <- parser.enum_decl_variant_values.push(declared_value)
+                    -> Scan(declared_value + 1)
+
+
+
+        # stage0 const-evaluates the member value (`A = -3`, `B = 1 << 4`, `C = (2 + 3)`).
+        # Reading only a bare IntLit made every other spelling silently take the running
+        # value, so `B = -3` compiled to 1 (difffuzz 2026-10-04).
+        def enum_variant_declared_value(variant: Ast::EnumVariant, fallback: i64) -> i64:
+            folded: (found: bool, value: i64) = enum_value_fold(variant.value_expr)
+            return folded.value if folded.found else fallback
+
+        # Integer constant folding over literals, parentheses, unary `-`/`~` and the binary
+        # arithmetic/bit operators. found=false for anything else, for a zero divisor, an
+        # out-of-range shift, or operands large enough to overflow the host i64.
+        def enum_value_fold(expression: Ast::Expr) -> (found: bool, value: i64):
+            match expression:
+                Expr.IntLit(literal_value, _):
+                    return (true, literal_value)
+                Expr.Paren(inner, _):
+                    return enum_value_fold(inner)
+                Expr.Unary(operator, operand, _):
+                    inner_value: (found: bool, value: i64) = enum_value_fold(operand)
+                    return (false, 0) if not inner_value.found
+                    return (true, 0 - inner_value.value) if operator == TokenKind.Minus and inner_value.value > -4611686018427387904
+                    return (true, ~inner_value.value) if operator == TokenKind.Tilde
+                    return (false, 0)
+                Expr.Binary(left, operator, right, _):
+                    left_value: (found: bool, value: i64) = enum_value_fold(left)
+                    right_value: (found: bool, value: i64) = enum_value_fold(right)
+                    return (false, 0) if not (left_value.found and right_value.found)
+                    a: i64 = left_value.value
+                    b: i64 = right_value.value
+                    small: bool = a > -1073741824 and a < 1073741824 and b > -1073741824 and b < 1073741824
+                    shift_ok: bool = b >= 0 and b < 63
+                    # Bound first: a bare `a | b` inside a tuple reads as the removed
+                    # `T | ErrorSet` return spelling to stage0's report build.
+                    bit_or: i64 = a | b
+                    return when operator:
+                        TokenKind.Plus -> (small, a + b if small else 0)
+                        TokenKind.Minus -> (small, a - b if small else 0)
+                        TokenKind.Star -> (small, a * b if small else 0)
+                        TokenKind.Slash -> (b != 0, a / b if b != 0 else 0)
+                        TokenKind.Percent -> (b != 0, a % b if b != 0 else 0)
+                        TokenKind.LShift -> (shift_ok and small and b < 32, a << b if shift_ok and small and b < 32 else 0)
+                        TokenKind.RShift -> (shift_ok, a >> b if shift_ok else 0)
+                        TokenKind.Ampersand -> (true, a & b)
+                        TokenKind.Pipe -> (true, bit_or)
+                        TokenKind.Caret -> (true, a ^ b)
+                        _ -> (false, 0)
+                _:
+                    return (false, 0)
+
+
+
+        def enum_declaration(parser: lmut Parser, is_const: bool) -> Ast::Decl?:
+            rebind token: Token, parser = parser.expect(TokenKind.Enum)
+            rebind name_token: Token, parser = parser.expect(TokenKind.Ident)
+            name_text: sview = Lexer::text_or_empty(name_token, parser.source, parser.source_length)
+            parser <- parser.record_lsp_declaration_name(name_text, token, name_token, name_token)
+            parser <- parser.record_static_if_branch_rows("__nominal_type_static_branch", name_text, token)
+            for decorator_index in 0..<parser.pending_decorators.count |decorator_index, parser, name_text, token|:
+                decorator: Ast::Annotation = parser.pending_decorators[decorator_index]
+                parser <- parser.record_enum_decorator(decorator, name_text, token.line)
+            # Record the enum's layout flags (soa/sparse) for the sparse-requires-soa check.
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: name_text, name: "__layout_soa", line: token.line, module: parser.current_module}) if parser.header_has_soa_layout()
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: name_text, name: "__layout_sparse", line: token.line, module: parser.current_module}) if parser.header_has_sparse_layout()
+            # Mark a DECLARED `packed enum` distinctly from one auto-promoted by
+            # record_recursive_enum: an auto-promoted recursive enum must not inherit the
+            # explicit store-clause requirement (stage0 accepts `match t:` on one).
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: name_text, name: "__declared_packed", line: token.line, module: parser.current_module}) if parser.pending_packed_decl
+            parser.packed_enum_names <- parser.packed_enum_names.push(name_text) if parser.pending_packed_decl
+            # The registry above is keyed by the BARE name, so a use spelled through its
+            # module path (`Outer::Right::Message.A(...)`) matched nothing and the store
+            # checks never fired on it. Record the qualified spelling for them to resolve.
+            qualified_name_text: sview @source = parser.qualify_nested_module_name(name_text)
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: qualified_name_text, name: "__packed_qualified", line: token.line, module: parser.current_module}) if parser.pending_packed_decl and parser.current_module != ""
+            parser.pending_packed_decl <- false
+            # Optional `of T` storage type (const enums declare an integer backing type).
+            # Captured before the generic header skip so the const-enum checks can read it.
+            storage_type: mutable Ast::Expr = (Ast::Expr.Invalid)
+            of_token: Token = parser.cursor()
+            has_of: bool = parser.peek() == TokenKind.Ident and Lexer::text_or_empty(of_token, parser.source, parser.source_length) == "of"
+            parser <- parser.advance_if(has_of)
+            has_storage_name: bool = has_of and parser.peek() == TokenKind.Ident
+            storage_name_token: Token = parser.cursor()
+            parser <- parser.advance_if(has_storage_name)
+            storage_type <- (Ast::Expr.Ident(Lexer::text_or_empty(storage_name_token, parser.source, parser.source_length), Ast::pos_of_token(storage_name_token))) if has_storage_name
+            parser <- parser.validate_layout_and_generic_header(false)
+            # Capture the `is Parent` hierarchy clause (skipped by the header skipper) so the
+            # exhaustiveness check can treat `enum Sub is Root` variants as covering `Root`.
+            enum_parent: sview = parser.header_enum_parent()
+            parser <- parser.reject_dotted_header_parent() if enum_parent != ""
+            if enum_parent != "":
+                parser.enum_parent_indices <- parser.enum_parent_indices.push(parser.enum_annotations.count)
+                parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: name_text, name: enum_parent, line: ENUM_REFINE_PARENT_ROW, module: parser.current_module})
+            parser <- parser.skip_declaration_header_clauses(true)
+
+            no_variants: darray[Ast::EnumVariant] @source = []
+            parser <- parser.record_recursive_enum(name_text, no_variants, false)
+            # `record_enum_metadata` reads `parser.captured_enum_variant_*`, which is only
+            # populated for THIS enum by `enum_variant_block` below. Calling it here — before
+            # the body is parsed — records whatever the PREVIOUS enum left in the capture
+            # buffers: for a payload enum with a body, that is a spurious duplicate metadata
+            # entry carrying the prior enum's variant slice, and it WINS registration (the
+            # backend's packed-enum registrar keeps the first entry per name). That misaligned
+            # every AST-refinement's variant table (`Stmt`/`Decl`/`Pattern` inherited the
+            # preceding enum's variants), so every `Decl.Func`/`Stmt.While`/… match in the
+            # self-hosted backend declined. A genuine no-body enum has no payload variants, so
+            # it needs no payload metadata; only record it on the early no-body return.
+            if parser.peek() != TokenKind.Colon:
+                parser <- parser.record_enum_metadata(name_text, Lexer::text_or_empty(storage_name_token, parser.source, parser.source_length) if has_storage_name else "", is_const, no_variants, token.line, token.start)
+                return (Ast::Decl.Enum(name_text, no_variants, is_const, storage_type, Ast::pos_of_token(token)))
+
+            # Inline empty body `enum Color: pass` — a memberless hierarchy root.
+            is_inline_pass: bool = parser.peek_at(1) == TokenKind.Pass
+            if is_inline_pass:
+                parser, _ <- parser.advance()                       # `:`
+                parser, _ <- parser.advance()                       # `pass`
+                parser <- parser.record_recursive_enum(name_text, no_variants, true)
+                return (Ast::Decl.Enum(name_text, no_variants, is_const, storage_type, Ast::pos_of_token(token)))
+            rebind variants: darray[Ast::EnumVariant] @source, parser = parser.enum_variant_block(name_text, enum_parent) can Global{Read,Write}
+            parser <- parser.record_recursive_enum(name_text, variants, false)
+            parser <- parser.record_enum_metadata(name_text, Lexer::text_or_empty(storage_name_token, parser.source, parser.source_length) if has_storage_name else "", is_const, variants, token.line, token.start)
+            parser.enum_common_owners <- parser.enum_common_owners.push(name_text) if parser.captured_enum_common_count > 0
+            parser.enum_common_modules <- parser.enum_common_modules.push(parser.current_module) if parser.captured_enum_common_count > 0
+            parser.enum_common_counts <- parser.enum_common_counts.push(parser.captured_enum_common_count) if parser.captured_enum_common_count > 0
+            return (Ast::Decl.Enum(name_text, variants, is_const, storage_type, Ast::pos_of_token(token)))
+
+
+
+
+        # Handles `const`/`global` value bindings plus the `const enum`/`const struct`/
+        # `const module` qualified forms. Both type and initializer are optional:
+        # `const X = 1`, `const X: T = 1`, and `global buf: T` all parse.
+        def const_declaration(parser: lmut Parser) -> Ast::Decl?:
+            can Abort.Panic, Memory.Allocate:
+                rebind token: Token, parser = parser.advance()          # consume `const` or `global`
+                # A plain `const` is immutable; a `global` (with or without `mutable`) may be
+                # written. Recorded so the resolver can reject `<-` on an immutable const.
+                is_global: bool = Lexer::text_or_empty(token, parser.source, parser.source_length) == "global"
+
+                # Qualified declarations: `const enum`, `const struct`, `const module`
+                # (and `const extend`, which routes to the same module reader).
+                current_token: Token = parser.cursor()
+                head_text: sview = Lexer::text_or_empty(current_token, parser.source, parser.source_length)
+                is_enum_form: bool = parser.peek() == TokenKind.Enum
+                is_struct_form: bool = parser.peek() == TokenKind.Struct
+                is_module_form: bool = parser.peek() == TokenKind.Ident and (head_text == "module" or head_text == "extend")
+                rebind qualified_declaration: Ast::Decl?, parser = parser.parse_qualified_const_decl(is_enum_form, is_struct_form, is_module_form) can Global{Read,Write}
+                return qualified_declaration if is_enum_form or is_struct_form or is_module_form
+
+                # `global mutable NAME: T = ...` — mutable globals. The `mutable` keyword is otherwise
+                # dropped (Decl.Const's 4th field is is_global, not is_mutable), so record mutable-ness
+                # in the annotation side-table (`{owner: NAME, name: "__global_mutable"}`) — a mutable
+                # global is NOT a compile-time constant (the const-fold prover must not fold it).
+                rebind accepted_global_mutable: bool, parser = parser.accept(TokenKind.Mutable)
+
+                rebind name_token: Token, parser = parser.expect(TokenKind.Ident)
+                parser <- parser.record_lsp_declaration_name(Lexer::text_or_empty(name_token, parser.source, parser.source_length), token, name_token, name_token)
+                parser <- parser.record_static_if_branch_rows("__const_static_branch", Lexer::text_or_empty(name_token, parser.source, parser.source_length), token) if not is_global
+                parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: Lexer::text_or_empty(name_token, parser.source, parser.source_length), name: "__global_mutable", module: parser.current_module, line: token.line, offset: token.start, pos: Ast::pos_of_token(token)}) if accepted_global_mutable
+
+                type_expression: mutable Ast::Expr = (Ast::Expr.Absent)
+                # A `global` MUST carry a type annotation. stage0 makes the colon mandatory — it
+                # reports a PARSE error on `global m = 11` ("expected :, got =") — while stage1
+                # treated it as the optional annotation a `const` has and accepted the program.
+                # An untyped global has no storage type to allocate, so this is not a stylistic
+                # rule: the backend would have to invent one.
+                parser, _ <- parser.expect(TokenKind.Colon) if is_global and parser.peek() != TokenKind.Colon
+                rebind accepted_colon: bool, parser = parser.accept(TokenKind.Colon)
+                # A global's declared type is parsed in the same type-annotation context as
+                # a local declaration. Without this, `global callback: fn(i32) -> void` sees
+                # `fn(...)` as an ordinary expression (the arrow is only recognized as a
+                # function-type marker while `in_type_annotation` is true), leaving the global
+                # untyped in the backend and preventing valid callback stores/loads.
+                previous_type_context: bool = parser.in_type_annotation
+                parser.in_type_annotation <- true if accepted_colon
+                if accepted_colon:
+                    parser <- parser.reject_positional_tuple_type_ahead()
+                    parser <- parser.reject_positional_tuple_type_argument()
+                rebind parsed_type_opt: Ast::Expr?, parser = parser.expression_if(accepted_colon) can Global{Read,Write}
+                parser.in_type_annotation <- previous_type_context
+                if parsed_type_opt is parsed_type:
+                    parser <- parser.reject_bare_type_marker(parsed_type, TokenKind.Newline)
+                    type_expression <- parsed_type
+
+                # A const's declared type can carry the same trailing region binding as a
+                # local or parameter (`const NAME: sview @source = ...`). Keep the selector
+                # in the region side table, then leave the initializer parser at `=`.
+                rebind accepted_region_at: bool, parser = parser.accept(TokenKind.At)
+                region_token: Token = parser.cursor()
+                has_region_name: bool = accepted_region_at and parser.peek() == TokenKind.Ident
+                parser <- parser.advance_when(has_region_name)
+                parser.local_region_annotations <- parser.local_region_annotations.push(Ast::LocalRegionAnnotation{name: Lexer::text_or_empty(name_token, parser.source, parser.source_length), type_expression: type_expression, region: Lexer::text_or_empty(region_token, parser.source, parser.source_length), line: name_token.line, owner_offset: name_token.start, end_line: 0}) if has_region_name
+
+                initializer: mutable Ast::Expr = (Ast::Expr.Invalid)
+                rebind accepted_assign: bool, parser = parser.accept(TokenKind.Assign)
+                rebind parsed_value_opt: Ast::Expr?, parser = parser.expression_if(accepted_assign) can Global{Read,Write}
+                if parsed_value_opt is parsed_value:
+                    initializer <- parsed_value
+
+                return (Ast::Decl.Const(Lexer::text_or_empty(name_token, parser.source, parser.source_length), type_expression, initializer, is_global, Ast::pos_of_token(token)))
+
+include "./parser_aggregate_layout.elisa"
+include "./parser_recursive_enum.elisa"

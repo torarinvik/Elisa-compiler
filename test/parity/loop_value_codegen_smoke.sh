@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
-# Loop values bound to a local (docs/119 §3; src/backend/codegen_loop_value_binding.elisa).
+# Loop values bound to a local (docs/119 §3; src/backend/statements/control_flow/codegen_loop_value_binding.elisa).
 #
-# test/fixtures/loop_value_pairs/NAME_scoped.elisa writes an accumulator loop as a value
+# test/fixtures/loops_and_comprehensions/loop_value_pairs/NAME_scoped.elisa writes an accumulator loop as a value
 # (`sum: usize =` NEWLINE `for … |sum: usize = 0| -> sum:`); NAME_mutable.elisa is the same
 # program with a `mutable` local and a statement loop. For every pair:
 #
@@ -15,7 +15,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 WRAPPER="$ROOT/scripts/elisac_stage1.sh"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
-PAIRS="$ROOT/test/fixtures/loop_value_pairs"
+PAIRS="$ROOT/test/fixtures/loops_and_comprehensions/loop_value_pairs"
 fail() { printf 'loop value codegen smoke FAILED: %s\n' "$1" >&2; exit 1; }
 [[ -x "$STAGE0" ]] || { echo "loop value codegen smoke: missing stage0 compiler: $STAGE0" >&2; exit 2; }
 command -v objdump >/dev/null 2>&1 || { echo "loop value codegen smoke: objdump is required" >&2; exit 2; }

@@ -18,7 +18,7 @@ EDIT_VALUES = (102, 203, 104, 205, 106)
 EDITS = {
     "body": ("src/driver/emit_edir/core_ir_artifacts.elisa",
              "CONSTANT_OPCODE, program.left, program.left_position", 2),
-    "binding": ("src/driver/pymodule/struct_py_to_c.elisa", "expects a writable, aligned,", 1),
+    "binding": ("src/driver/pymodule/value_conversion/struct_py_to_c.elisa", "expects a writable, aligned,", 1),
     "declaration": ("src/driver/emit_edir.elisa", "const PROGRAM_VERSION: u32 = 8", 1),
 }
 
@@ -71,7 +71,7 @@ def verify_binding(source, out, env, marker):
     artifact = out / marker
     artifact.mkdir()
     emit(source, env, "pymodule-so", artifact / "writable_record.so",
-         "test/repro/pymodule_writable_record.elisa")
+         "test/repro/python_modules/structs_and_buffers/pymodule_writable_record.elisa")
     probe = """from array import array
 from writable_record import update
 import sys

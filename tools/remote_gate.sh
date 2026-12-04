@@ -52,7 +52,7 @@ case "$PROFILE" in
   # validated on the host with only the checks it touches.
   *,*|*_smoke|*_diff|*_corpus)
     LIST="${PROFILE//,/ }"
-    for chk in $LIST; do [[ -f "$ROOT/test/parity/$chk.sh" ]] || { echo "no such check: $chk" >&2; exit 2; }; done ;;
+    for chk in $LIST; do [[ -n "$(find "$ROOT/test/parity" -type f -name "$chk.sh" -print -quit)" ]] || { echo "no such check: $chk" >&2; exit 2; }; done ;;
   *) echo "unknown profile $PROFILE (fast|full|gen3, or check1,check2,...)" >&2; exit 2 ;;
 esac
 # The remote script is passed on stdin with the three values substituted up front.

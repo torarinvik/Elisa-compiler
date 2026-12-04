@@ -155,15 +155,16 @@ refused.
 
 ## Half precision
 
-An `f16` ([half precision](../language/half-precision.md)) is Metal's
+An `f16` ([half precision](../language/numbers_and_platforms/half-precision.md)) is Metal's
 `half`, a buffer of them is a `device half *`, and `.f16()` is a conversion
 to `half`, which rounds to the nearest one, ties to even. A float literal
 takes the type of the float it meets, as everywhere in Elisa: beside an
-`f16`, assigned to one, passed for one or returned as one, it is written as
-the exact `half` it rounds to, such as `0.0999755859375h` for `0.1`.
-Anywhere else it is a `float`. In a program that uses `f16`, a float
-literal whose type the writer cannot tell from the declarations it reads is
-refused, since it might be either:
+`f16`, assigned to one, passed for one, returned as one or carried by a
+variant for one, it is written as the exact `half` it rounds to, such as
+`0.0999755859375h` for `0.1`. A `match` that is a value hands the type it
+meets to the value of each arm. Anywhere else it is a `float`. In a program
+that uses `f16`, a float literal whose type the writer cannot tell from the
+declarations it reads is refused, since it might be either:
 
 ```elisa
 limit = 0.5    # refused beside f16 values: give it a type, `limit: f16 = 0.5`
@@ -175,7 +176,9 @@ written with `auto`, so Metal's compiler gives it the type of its value.
 A name declared more than once in a function, such as an accumulator
 `|scale: f32 = 1.0|` in two loops, has the type its declarations agree on.
 Where they give it different types, or one has none, give the literal's
-other operand a name of its own.
+other operand a name of its own. A local declared inside a `match` arm
+counts as a declaration too, and so does a value an arm's pattern names,
+which has no declared type.
 
 ## Loading a kernel
 

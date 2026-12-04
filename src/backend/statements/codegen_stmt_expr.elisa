@@ -1,0 +1,210 @@
+# Stage1 backend — EXPRESSION STATEMENTS: a bare call, a ternary in statement position, `pass`,
+# and the container-mutating method calls that only make sense for their effect. Reached from
+# codegen_stmt_blocks_exprs.elisa after the prefix-block and contract forms.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        def emit_statement_expr[@scope_region, @loops_region, @regions_region, @fns_region, @structs_region, @generics_region](statement: Stmt, return_type: ValueType, local_scope: mutable Scope& @scope_region, loops: mutable LoopStack& @loops_region, regions: mutable RegionStack& @regions_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, handled: mutable bool&) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            # `requires PRED` / `ensure[s] PRED` — a design-by-contract check. stage0 lowers it
+            # to `if not PRED: <panic>`: evaluate the predicate and, on failure, abort. A
+            # provably-true predicate is optimized away (stage0's -O2 drops it entirely), so
+            # the success path costs nothing after the optimizer runs.
+            #
+            # `requires` (a PRECONDITION over the parameters) is checked HERE. `ensure` is a
+            # postcondition over `result`, which is not bound until the return -- so it is
+            # only RECORDED here and checked on every return path (emit_ensure_checks),
+            # which is where stage0 checks it too.
+            # The fail path calls libc `abort()` rather than reproducing stage0's
+            # printf+backtrace panic verbatim -- the SUCCESS path (predicate holds) is then
+            # bit-identical to stage0, and a FAILING contract aborts in both.
+            match statement:
+                Stmt.Contract(contract_kind, contract_pred, contract_line):
+                    declined_contract: EmitStatus = EmitStatus.Declined
+                    # `decreases` is a loop-variant termination obligation the frontend
+                    # discharges — NO runtime lowering, so skip it. (The std dict probe loops
+                    # carry `decreases`.)
+                    #
+                    # `invariant` is the same kind of obligation for a loop's every iteration,
+                    # and stage0 ERASES it: `-emit lowered` on a loop carrying one shows the
+                    # body without it, and the object it emits contains no check. stage1
+                    # declined the whole body instead ("contract statement"), which made the
+                    # annotation the verifier asks for impossible to write in compilable
+                    # source — and because a declined body that nothing calls is dropped
+                    # silently, that decline could read as a clean compile.
+                    return EmitStatus.Open if:
+                        contract_kind == "decreases" or contract_kind == "decreases*" or contract_kind == "invariant"
+                        # Frame declarations name allowed/preserved places, not
+                        # executable Boolean predicates. Their static/proof checks
+                        # remain separate; emitting them grants no runtime truth.
+                        contract_kind == "changes" or contract_kind == "preserves"
+                    # `ensure` is a POSTCONDITION: record it and check it at every return, where
+                    # `result` exists. Recording (rather than a pre-scan in emit_function_body)
+                    # keeps the clause's meaning lexical — a return placed BEFORE it is not
+                    # governed by it, which is also how stage0 reads the prologue.
+                    erase_contract: bool = not structs.contracts.checked_contracts or contract_calls_ghost(contract_pred, structs.contracts.ghost_functions, 0)
+                    if contract_kind == "ensure" or contract_kind == "ensures":
+                        structs.contracts.pending_ensures.push(contract_pred) if not erase_contract
+                        return EmitStatus.Open
+                    # `requires` (precondition) and `assert` both lower to a runtime check that
+                    # aborts on a false predicate — bit-identical to stage0 on the success path.
+                    return declined_contract if contract_kind != "requires" and contract_kind != "require" and contract_kind != "assert"
+                    # Use the condition emitter here rather than calling emit_expression
+                    # directly.  The semantic pass rejects non-bool predicates, but the
+                    # backend must defend the LLVM invariant independently: a malformed or
+                    # permissive compilation must never reach LLVMBuildCondBr with an i64,
+                    # pointer, or other non-i1 value.
+                    # stage0's labels: a `requires` statement is a PRECONDITION, `assert` is an
+                    # assertion. They read differently in a panic and the gate compares them.
+                    # An erased `assert p != null` still narrows `p`: the fact holds whether or not it is checked.
+                    if erase_contract:
+                        record_null_assert(contract_pred, structs)
+                        return EmitStatus.Open
+                    contract_label: cstr = "precondition failed" if contract_kind == "requires" or contract_kind == "require" else "assertion failed"
+                    contract_pos: Ast::Pos = Ast::expr_pos(contract_pred)
+                    if (emit_condition(contract_pred, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is contract_value:
+                        emit_contract_guard(contract_value, contract_label, contract_pos.line, contract_pos.column, structs.target.wasm_component_types_enabled, m, ctx, builder) can Global{Read,Write}
+                        # Past the guard the predicate HOLDS, so `assert p != null` narrows `p`
+                        # for the rest of the function -- stage0's rule, which the std dict
+                        # relies on to read `m.items` as a plain ref.
+                        record_null_assert(contract_pred, structs)
+                        return EmitStatus.Open
+                    return declined_contract
+
+                _:
+                    pass
+            # `raise MyErr.Bad` — parses to Call(Ident("raise"), [E.Variant]). It TERMINATES:
+            # store a zero into the error out-param (the success value is unused on the error
+            # path) and return the i32 code `ordinal + 1` (0 is reserved for success).
+            match statement:
+                Stmt.Expr(raise_stmt_expr, raise_stmt_line):
+                    match raise_stmt_expr:
+                        Expr.Call(raise_callee, raise_args, raise_arg_names, raise_call_line):
+                            match raise_callee:
+                                Expr.Ident(raise_name, raise_name_line):
+                                    if raise_name == "raise" and runtime.in_error_fn and raise_args.count == 1:
+                                        # Rethrow a fieldless error value bound by `error e:`.
+                                        # Its enum ordinal is zero-based; the ABI reserves zero
+                                        # for success. Require the enclosing error family.
+                                        if raise_args[0] is Expr.Ident(raise_local_name, raise_local_line):
+                                            raise_local_type: ValueType = lookup_type(local_scope, raise_local_name)
+                                            raise_local_family: sview = resolved_error_family(runtime.error_fn_family if runtime.error_fn_family != "" else line_error_set_name(structs.errors.error_fn_lines, structs.errors.error_fn_offsets, structs.errors.error_fn_set_names, runtime.error_fn_line, runtime.error_fn_offset), structs)
+                                            raise_source_family: mutable sview = ""
+                                            if raise_local_type.enum_id > 0 and raise_local_type.enum_id.usize() <= structs.const_enums.enum_names.count:
+                                                raise_enum_index: usize = raise_local_type.enum_id.usize() - 1
+                                                raise_enum_family: sview = structs.const_enums.enum_names[raise_enum_index]
+                                                raise_source_family <- raise_enum_family if enum_index_of(structs, raise_enum_family) == raise_enum_index.i64()
+                                            if raise_local_type.kind == TypeKind.PayloadEnum and raise_local_type.bits.usize() < structs.payload_enums.penum_names.count:
+                                                raise_payload_family: sview = structs.payload_enums.penum_names[raise_local_type.bits.usize()]
+                                                raise_source_family <- raise_payload_family if penum_index_of(structs, raise_payload_family) == raise_local_type.bits.i64()
+                                            if raise_source_family != "" and not error_set_has_payload(structs, raise_source_family):
+                                                if (emit_expression(raise_args[0], raise_local_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is raise_local_value:
+                                                    raise_local_code: mutable LLVMValueRef = raise_local_value
+                                                    if raise_local_type.kind == TypeKind.PayloadEnum:
+                                                        raise_local_code <- LLVMBuildAdd(builder, error_status_code(raise_local_value, ctx, builder), LLVMConstInt(LLVMInt32TypeInContext(ctx), 1, 0), "raise.enum.code")
+                                                    else:
+                                                        raise_local_ordinal: LLVMValueRef = LLVMBuildIntCast2(builder, raise_local_value, LLVMInt32TypeInContext(ctx), 0, "raise.ordinal")
+                                                        raise_local_code <- LLVMBuildAdd(builder, raise_local_ordinal, LLVMConstInt(LLVMInt32TypeInContext(ctx), 1, 0), "raise.code")
+                                                    if remap_error_status(raise_local_code, raise_source_family, raise_local_family, structs, ctx, builder) is raise_remapped_status:
+                                                        return EmitStatus.Declined if not (emit_deferred_actions(local_scope, false, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+                                                        (emit_region_unwind(regions, runtime, builder) can Global{Read,Write})
+                                                        _ = LLVMBuildRet(builder, raise_remapped_status)
+                                                        return EmitStatus.Terminated
+                                        # `raise E.Variant(a, b)` — a PAYLOAD-carrying variant, which parses
+                                        # as a Call rather than a dotted path, so ordinal_of_dotted_path_expr
+                                        # answered -1 and the whole raise declined. Its set returns the
+                                        # `%ErrSet__E` STRUCT: field 0 is the tag, and the variant's fields sit
+                                        # at `1 + (preceding variants' field counts) + i`, with every other
+                                        # variant's slot left undef (measured from stage0's IR).
+                                        match raise_args[0]:
+                                            Expr.Call(raise_payload_callee, raise_payload_args, raise_payload_names, raise_payload_line):
+                                                raise_set_name: mutable sview = runtime.error_fn_family if runtime.error_fn_family != "" else line_error_set_name(structs.errors.error_fn_lines, structs.errors.error_fn_offsets, structs.errors.error_fn_set_names, runtime.error_fn_line, runtime.error_fn_offset)
+                                                raise_set_name <- resolved_error_family(raise_set_name, structs)
+                                                if error_set_has_payload(structs, raise_set_name):
+                                                    raise_location: ErrorVariantLocation = error_variant_location_expr_at(raise_payload_callee, raise_set_name, Ast::expr_pos(raise_payload_callee).offset, structs)
+                                                    raise_set_index: mutable i64 = penum_index_of(structs, raise_set_name)
+                                                    raise_payload_ordinal: mutable i64 = raise_location.ordinal if error_set_key_is_composite(raise_set_name) else ordinal_of_dotted_path_expr_at(raise_payload_callee, Ast::expr_pos(raise_payload_callee).offset, structs)
+                                                    if raise_location.ordinal >= 0:
+                                                        raise_set_index <- raise_location.enum_index
+                                                        raise_payload_ordinal <- raise_location.ordinal
+                                                    if raise_set_index >= 0 and raise_payload_ordinal >= 0:
+                                                        raise_slot_base: usize = raise_location.field_base if raise_location.ordinal >= 0 else error_set_variant_field_base(structs, raise_set_index, raise_payload_ordinal.usize())
+                                                        raise_field_start: usize = structs.payload_enums.penum_field_type_start[structs.payload_enums.penum_variant_start[raise_set_index.usize()] + raise_payload_ordinal.usize()]
+                                                        raise_field_span: usize = structs.payload_enums.penum_field_type_count[structs.payload_enums.penum_variant_start[raise_set_index.usize()] + raise_payload_ordinal.usize()]
+                                                        if raise_payload_args.count == raise_field_span:
+                                                            return EmitStatus.Declined if not (emit_deferred_actions(local_scope, false, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+                                                            (emit_region_unwind(regions, runtime, builder) can Global{Read,Write})
+                                                            _ = LLVMBuildStore(builder, raise_zero_payload(return_type, structs, ctx), runtime.error_out)
+                                                            raise_set_llvm: LLVMTypeRef = error_set_llvm_type(structs, raise_set_name, ctx)
+                                                            raise_value: mutable LLVMValueRef = LLVMGetUndef(raise_set_llvm)
+                                                            raise_value <- LLVMBuildInsertValue(builder, raise_value, LLVMConstInt(LLVMInt32TypeInContext(ctx), (raise_payload_ordinal + 1).u64(), 0), 0, "errset.tag")
+                                                            raise_payload_declined: mutable bool = false
+                                                            for raise_payload_index in 0..<raise_field_span |raise_value, raise_payload_declined, raise_payload_args, raise_field_start, raise_slot_base, local_scope, fns, structs, generics, runtime, m, ctx, builder|:
+                                                                raise_field_type: ValueType = copied_type(structs.payload_enums.penum_field_types[raise_field_start + raise_payload_index])
+                                                                if (emit_expression(raise_payload_args[raise_payload_index], raise_field_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is raise_field_value:
+                                                                    raise_value <- LLVMBuildInsertValue(builder, raise_value, raise_field_value, (raise_slot_base + raise_payload_index).u32(), "errset.payload")
+                                                                else:
+                                                                    raise_payload_declined <- true
+                                                            return EmitStatus.Declined if raise_payload_declined
+                                                            _ = LLVMBuildRet(builder, raise_value)
+                                                            return EmitStatus.Terminated
+                                            _:
+                                                pass
+                                        raise_ordinal: mutable i64 = ordinal_of_dotted_path_expr_at(raise_args[0], Ast::expr_pos(raise_args[0]).offset, structs)
+                                        bare_set_name: mutable sview = runtime.error_fn_family if runtime.error_fn_family != "" else line_error_set_name(structs.errors.error_fn_lines, structs.errors.error_fn_offsets, structs.errors.error_fn_set_names, runtime.error_fn_line, runtime.error_fn_offset)
+                                        bare_set_name <- resolved_error_family(bare_set_name, structs)
+                                        bare_location: ErrorVariantLocation = error_variant_location_expr_at(raise_args[0], bare_set_name, Ast::expr_pos(raise_args[0]).offset, structs)
+                                        raise_ordinal <- bare_location.ordinal if error_set_key_is_composite(bare_set_name)
+                                        raise_ordinal <- bare_location.ordinal if bare_location.ordinal >= 0
+                                        if raise_ordinal >= 0:
+                                            # A `raise` is a function EXIT, so it unwinds `defer` exactly
+                                            # as `return` does. It did not, so a deferred block was simply
+                                            # dropped on the error path — the one path where cleanup
+                                            # matters most.
+                                            return EmitStatus.Declined if not (emit_deferred_actions(local_scope, false, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+                                            (emit_region_unwind(regions, runtime, builder) can Global{Read,Write})
+                                            # Zero the out-param payload so a later spurious read is
+                                            # deterministic (stage0 stores 0) — with the PAYLOAD's width:
+                                            # an i64 zero overran a bool/u8/i32 slot (raise_zero_payload).
+                                            _ = LLVMBuildStore(builder, raise_zero_payload(return_type, structs, ctx), runtime.error_out)
+                                            # A FIELDLESS variant of a set that has payloads elsewhere still
+                                            # returns the struct — the ABI is per-SET, not per-variant, so
+                                            # `raise BackendError.Other` must build `{ i32 2, undef, undef }`
+                                            # rather than a bare i32 the signature no longer declares.
+                                            if error_set_has_payload(structs, bare_set_name):
+                                                bare_set_llvm: LLVMTypeRef = error_set_llvm_type(structs, bare_set_name, ctx)
+                                                bare_value: LLVMValueRef = LLVMBuildInsertValue(builder, LLVMGetUndef(bare_set_llvm), LLVMConstInt(LLVMInt32TypeInContext(ctx), (raise_ordinal + 1).u64(), 0), 0, "errset.tag")
+                                                _ = LLVMBuildRet(builder, bare_value)
+                                                return EmitStatus.Terminated
+                                            _ = LLVMBuildRet(builder, LLVMConstInt(LLVMInt32TypeInContext(ctx), (raise_ordinal + 1).u64(), 0))
+                                            return EmitStatus.Terminated
+                                        # Any other error-set VALUE: a bound fault, a parameter, the
+                                        # result of a call or a conditional (codegen_raise_value.elisa).
+                                        raise_value_status: EmitStatus = emit_raise_error_value(raise_args[0], return_type, local_scope, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                                        return raise_value_status if raise_value_status != EmitStatus.Declined
+                                    # `panic(MESSAGE)` — REPORT, then abort. TERMINATES the block.
+                                    #
+                                    # This used to lower to a bare `abort()`, on the reasoning that the
+                                    # success path never reaches a panic so the difference was
+                                    # unobservable. It is observable at exactly the moment it matters:
+                                    # a stage0-compiled program prints
+                                    # `panic at FILE:LINE:COL: MESSAGE` and a backtrace, while a
+                                    # stage1-compiled one died in silence — no message, no location,
+                                    # just SIGABRT. `-emit test` is where it showed: stage0 replays the
+                                    # panic text under `[ STDOUT   ]` and stage1 had nothing to replay.
+                                    if raise_name == "panic":
+                                        emit_panic_report(raise_args, structs, runtime, m, ctx, builder, raise_call_line.line) can Global{Read,Write}
+                                        panic_abort_type: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(ctx), null, 0, 0)
+                                        panic_abort_fn: LLVMValueRef = declare_or_get_abort(m, panic_abort_type, structs.target.wasm_component_types_enabled)
+                                        _ = LLVMBuildCall2(builder, panic_abort_type, panic_abort_fn, null, 0, "")
+                                        _ = LLVMBuildUnreachable(builder)
+                                        return EmitStatus.Terminated
+                                _:
+                                    pass
+                        _:
+                            pass
+                _:
+                    pass
+            return emit_statement_expr_calls(statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder, handled) can Global{Read,Write}
+
+include "../error_handling/codegen_raise_value.elisa"

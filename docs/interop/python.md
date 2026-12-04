@@ -8,7 +8,7 @@ Install that interpreter's CPython development headers before building.
 ```sh
 mkdir -p build/python
 PYTHON_BIN=python3 scripts/elisac_stage1.sh -emit pymodule-so \
-    -o build/python/fastmath.so test/repro/pymodule_export.elisa
+    -o build/python/fastmath.so test/repro/python_modules/exports_and_names/pymodule_export.elisa
 PYTHONPATH=build/python python3 -c 'import fastmath; print(fastmath.add(20, 22))'
 ```
 

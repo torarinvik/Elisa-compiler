@@ -63,7 +63,7 @@ different edits in each series so that earlier whole-object results cannot be re
   `program.left` with five distinct integers. Each rebuilt compiler must
   change exactly the expected little-endian instruction operand.
 - Change the diagnostic produced for an incompatible writable numeric record
-  field in `src/driver/pymodule/struct_py_to_c.elisa`. Build the writable-record
+  field in `src/driver/pymodule/value_conversion/struct_py_to_c.elisa`. Build the writable-record
   fixture with each compiler, pass an empty list as its counter field and check
   that its Python TypeError contains that revision’s unique diagnostic.
 - Change `ElisaEDIR::Schema::PROGRAM_VERSION` to five distinct integers.
@@ -232,7 +232,7 @@ object merge took 54 ms.
 ### Cold operand scanner branch experiment
 
 Stage0 `056ae8ea` compiled a small O0 object that includes
-`src/backend/easm_text_scan.elisa` and `src/backend/easm_operand_scan.elisa`
+`src/backend/easm/easm_text_scan.elisa` and `src/backend/easm/easm_operand_scan.elisa`
 and returns the operand count for `movq (%rax), %rbx`. Each invocation used a
 fresh SMT cache, disabled the build cache and retained server, and wrote
 physical solver-check timings with `ELISA_SMT_RLIMIT_LOG`. The source path

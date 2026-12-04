@@ -202,7 +202,11 @@ def reconstruct(text):
 def main():
     exact = partial = 0
     missed, extra = collections.Counter(), collections.Counter()
-    sources = sorted((ROOT / "test/repro").glob("*.elisa")) + \
+    # The regression programs sit in topic folders below test/repro; the suites of
+    # borrow_and_escape_suites/ are not among them (see test/repro/regression_programs.sh).
+    regression_programs = (src for src in (ROOT / "test/repro").rglob("*.elisa")
+                           if "borrow_and_escape_suites" not in src.parts)
+    sources = sorted(regression_programs, key=lambda src: src.name) + \
         sorted((ROOT / "test/fixtures/ast").glob("*.elisa"))
     for src in sources:
         want = stage0_functions(src)

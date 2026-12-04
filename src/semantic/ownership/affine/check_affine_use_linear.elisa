@@ -1,0 +1,572 @@
+# Stage1 semantic — the affine-use walk and linear types (`extend Semantic:
+# private+public:`). Walks a body tracking which affine locals have been consumed,
+# collects the linear type names and the locals holding them, and `check_affine_use_flow`
+# drives the whole check. Continues check_affine_use.elisa; split out to keep each part
+# file under 600 lines.
+
+extend Semantic:
+    private:
+        def walk_affine_expression(expression: Ast::Expr, names: darray[sview @source]&, flags: darray[bool]&, consumed: mutable darray[sview]&, partial: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Unary(operator, operand, line):
+                        table <- walk_affine_expression(operand, names, flags, consumed, partial, table)
+                    Expr.Move(operand, line):
+                        root: sview = affine_root(operand)
+                        moved_again: bool = root != "" and affine_consumed(consumed, root)
+                        table <- report_affine_consumed(root, line.line, consumed, table)
+                        # A second move, refused above, still ends the value where it runs. A
+                        # value one branch moved and this move moves again is not also leaked
+                        # on the other branch's path: the program is refused once, at this
+                        # move, as stage0 refuses it.
+                        partial <- [held for held in partial if held != root] if moved_again
+                        consumed.push(root) if root != "" and affine_local(names, flags, root) and not affine_consumed(consumed, root)
+                    Expr.Ident(name, line):
+                        table <- report_affine_consumed(name, line.line, consumed, table)
+                        one_shot_used: sview = one_shot_capture_of(names, name)
+                        table <- one_shot_report("use", name, one_shot_used, line, table) if one_shot_used != ""
+                    # `x.field` reports on x itself. `f(move h).field` has no affine root of its
+                    # own, and the consumption is INSIDE the object — so descend there instead.
+                    # Without this, `sink(move h).i64()` recorded no consumption at all and a
+                    # second `sink(move h)` was accepted silently, while the identical code
+                    # without the postfix conversion was correctly rejected. That is also why
+                    # docs/127 D4 never fired: the fixture returns `fgetc(file).i64()`.
+                    # The two cases are exclusive, so nothing is reported twice.
+                    Expr.Field(object, field, line):
+                        field_object_root: sview = affine_root(object)
+                        table <- report_affine_consumed(field_object_root, line.line, consumed, table)
+                        table <- walk_affine_expression(object, names, flags, consumed, partial, table) if field_object_root == ""
+                    Expr.Index(object, index, line):
+                        index_object_root: sview = affine_root(object)
+                        table <- report_affine_consumed(index_object_root, line.line, consumed, table)
+                        table <- walk_affine_expression(object, names, flags, consumed, partial, table) if index_object_root == ""
+                        table <- walk_affine_expression(index, names, flags, consumed, partial, table)
+                    Expr.Call(callee, arguments, argument_names, line):
+                        for argument in arguments |table, consumed, partial| -> table:
+                            table <- walk_affine_expression(argument, names, flags, consumed, partial, table)
+                            taken: sview = implicitly_moved_local(argument, names, flags, table)
+                            consumed.push(taken) if taken != "" and not affine_consumed(consumed, taken)
+                        # Calling a one-shot closure local consumes it (check_affine_one_shot).
+                        one_shot_callee: sview = ident_name_of(callee)
+                        if one_shot_callee != "" and one_shot_capture_of(names, one_shot_callee) != "":
+                            table <- one_shot_report("call", one_shot_callee, "", line, table) if affine_consumed(consumed, one_shot_callee)
+                            consumed.push(one_shot_callee) if not affine_consumed(consumed, one_shot_callee)
+                        else:
+                            table <- walk_affine_expression(callee, names, flags, consumed, partial, table)
+                    # A lambda VALUE (a declaration's lambda is walked by one_shot_walk_bound).
+                    Expr.Lambda(lambda_params, lambda_body, lambda_line):
+                        unbound_moved: mutable darray[sview] = []
+                        table <- one_shot_walk_lambda(lambda_params, lambda_body, lambda_line, false, names, flags, consumed, unbound_moved, table)
+                    Expr.Construct(type_expression, fields, line) | Expr.RecordUpdate(type_expression, fields, line):
+                        for field in fields |table, consumed, partial| -> table:
+                            table <- walk_affine_expression(field.value, names, flags, consumed, partial, table)
+                    Expr.Array(elements, line) | Expr.Tuple(elements, line) | Expr.SetLit(elements, line):
+                        for element in elements |table, consumed, partial| -> table:
+                            table <- walk_affine_expression(element, names, flags, consumed, partial, table)
+                    Expr.Binary(left, operator, right, line):
+                        table <- walk_affine_expression(left, names, flags, consumed, partial, table)
+                        table <- walk_affine_expression(right, names, flags, consumed, partial, table) if operator != TokenKind.Is and operator != TokenKind.As
+                    Expr.Paren(inner, line):
+                        table <- walk_affine_expression(inner, names, flags, consumed, partial, table)
+                    # `await EXPR` / value-transparent blocks: walk the payload so a moved
+                    # task handle used after `task_group_add(..., move task)` is flagged.
+                    Expr.Block(statements, value, captures, line):
+                        table <- walk_affine_expression(value, names, flags, consumed, partial, table)
+                    # The iterable runs once; the filter and the element run once PER ELEMENT, so
+                    # `[move g for i in 0..<n]` moves the outer `g` n times (stage0 counts it
+                    # once). Walk them against a copy and report an outer local they consume, as
+                    # walk_affine_loop_body does for a statement loop.
+                    Expr.Comprehension(loop_variable, iterable, condition, body, comprehension_line, _):
+                        table <- walk_affine_expression(iterable, names, flags, consumed, partial, table)
+                        repeated: mutable darray[sview] = []
+                        repeated.extend(consumed)
+                        table <- walk_affine_expression(condition, names, flags, repeated, partial, table)
+                        table <- walk_affine_expression(body, names, flags, repeated, partial, table)
+                        for repeated_name in repeated |consumed, table| -> table:
+                            if repeated_name != loop_variable and not affine_consumed(consumed, repeated_name):
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: repeated_name, pos: comprehension_line, line: comprehension_line.line, expected: "loop", actual: ""})
+                                consumed.push(repeated_name)
+                    # A ternary / match EXPRESSION runs exactly one branch, so a value moved in
+                    # ANY branch is possibly consumed afterwards (stage0's join). Each branch is
+                    # walked from the same incoming state, so a move in one branch never reports
+                    # against a sibling; the union then flows on. These two arms were missing,
+                    # which let `take(move h) if c else 0` and a `match` arm's move be followed
+                    # by a second use of `h` (fuzz F10, F11). A value that only some of the
+                    # branches yielding a value consumed is partially consumed, as for `if`.
+                    Expr.If(condition, then_expression, else_expression, if_line):
+                        table <- walk_affine_expression(condition, names, flags, consumed, partial, table)
+                        joined: mutable darray[sview] = []
+                        branch_merged: mutable darray[sview] = []
+                        branch_merged_counts: mutable darray[usize] = []
+                        branches_going_on: mutable usize = 0
+                        branches: darray[Ast::Expr] = [then_expression, else_expression]
+                        for branch_index in 0..<branches.count |table, joined, partial, branch_merged, branch_merged_counts, branches_going_on| -> table:
+                            continue if not affine_conditional_branch_runs(condition, branch_index)
+                            branch: Ast::Expr = branches[branch_index]
+                            branch_consumed: mutable darray[sview] = []
+                            branch_consumed.extend(consumed)
+                            table <- walk_affine_expression(branch, names, flags, branch_consumed, partial, table)
+                            for branch_name in branch_consumed |joined|:
+                                joined.push(branch_name) if not affine_consumed(joined, branch_name)
+                            if not affine_expression_leaves(branch):
+                                branches_going_on <- branches_going_on + 1
+                                affine_count_branch_names(branch_consumed, consumed, branch_merged, branch_merged_counts)
+                        affine_record_partial_names(branch_merged, branch_merged_counts, branches_going_on, consumed, partial)
+                        for joined_name in joined |consumed|:
+                            consumed.push(joined_name) if not affine_consumed(consumed, joined_name)
+                    Expr.Match(scrutinee, arms, match_line):
+                        table <- walk_affine_expression(scrutinee, names, flags, consumed, partial, table)
+                        arm_joined: mutable darray[sview] = []
+                        arm_merged: mutable darray[sview] = []
+                        arm_merged_counts: mutable darray[usize] = []
+                        arms_going_on: mutable usize = 0
+                        for arm in arms |table, arm_joined, partial, arm_merged, arm_merged_counts, arms_going_on| -> table:
+                            arm_consumed: mutable darray[sview] = []
+                            arm_consumed.extend(consumed)
+                            table <- walk_affine_expression(arm.guard, names, flags, arm_consumed, partial, table)
+                            for arm_statement in arm.body |table, arm_consumed, partial| -> table:
+                                match arm_statement:
+                                    Stmt.Expr(arm_value, arm_value_pos):
+                                        table <- walk_affine_expression(arm_value, names, flags, arm_consumed, partial, table)
+                                    Stmt.VarDecl(arm_local, arm_local_type, arm_local_value, arm_local_pos):
+                                        table <- walk_affine_expression(arm_local_value, names, flags, arm_consumed, partial, table)
+                                    Stmt.Return(arm_returned, arm_return_pos):
+                                        table <- walk_affine_expression(returned_value, names, flags, arm_consumed, partial, table) if arm_returned is returned_value
+                                    _:
+                                        pass
+                            for arm_name in arm_consumed |arm_joined|:
+                                arm_joined.push(arm_name) if not affine_consumed(arm_joined, arm_name)
+                            if not affine_expression_arm_leaves(arm.body):
+                                arms_going_on <- arms_going_on + 1
+                                affine_count_branch_names(arm_consumed, consumed, arm_merged, arm_merged_counts)
+                        affine_record_partial_names(arm_merged, arm_merged_counts, arms_going_on, consumed, partial)
+                        for arm_joined_name in arm_joined |consumed|:
+                            consumed.push(arm_joined_name) if not affine_consumed(consumed, arm_joined_name)
+                    # `try X else ...` nested inside a larger expression: the guarded call runs;
+                    # a statement-level recovery is walked by walk_affine_statement_value.
+                    Expr.GetElse(guarded, recovery, get_else_line):
+                        table <- walk_affine_expression(guarded, names, flags, consumed, partial, table)
+                    # `try X else FALLBACK` is Refinement(fallback, guarded): the guarded call runs
+                    # first, and the fallback's moves happen on the error path.
+                    Expr.Refinement(fallback, guarded, refinement_line):
+                        table <- walk_affine_expression(guarded, names, flags, consumed, partial, table)
+                        table <- walk_affine_expression(fallback, names, flags, consumed, partial, table)
+                    _:
+                        pass
+
+
+        def walk_affine_statements(statements: darray[Ast::Stmt], current_module: sview @source, function_line: Ast::Pos, file: Ast::File&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, consumed: mutable darray[sview]&, partial: mutable darray[sview]&, broken: mutable darray[sview]&, continued: mutable darray[sview]&, in_scope: mutable darray[sview]&, leaked: mutable darray[sview]&, linear_types: darray[LinearDeclaration]&, consuming_fns: darray[sview]&, consuming_positions: darray[usize]&, try_lines: darray[u32]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                # Set once an `if` or `match` leaves on every path: what follows never runs, and
+                # Elisa-core owes nothing there, so it is not walked.
+                unreachable: mutable bool = false
+                for statement in statements |names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, unreachable, table| -> table:
+                    continue if unreachable
+                    match statement:
+                        Stmt.Break(_, _):
+                            # The state at a `break` skips the back edge but reaches the code after
+                            # the loop: the enclosing walk_affine_loop_body folds it in there.
+                            for broken_name in consumed |broken|:
+                                broken.push(broken_name) if not affine_consumed(broken, broken_name)
+                            # A `break` leaves the loop body's scope: a linear local declared in
+                            # it and still live here is dropped without being consumed.
+                            linear_exit_leaks(in_scope, consumed, leaked, true)
+                        Stmt.Continue(_, _):
+                            # The state at a `continue` skips the rest of the body (a reinitialization
+                            # after it does not happen on this path) and starts the next iteration.
+                            for continued_name in consumed |continued|:
+                                continued.push(continued_name) if not affine_consumed(continued, continued_name)
+                            linear_exit_leaks(in_scope, consumed, leaked, true)
+                        Stmt.VarDecl(name, type_expression, value, line):
+                            bound_moved: mutable darray[sview] = []
+                            if one_shot_value_is_lambda(value):
+                                table <- one_shot_walk_bound(value, names, flags, consumed, bound_moved, table)
+                            else:
+                                table <- walk_affine_statement_value(value, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                            try_exit_leaks(line, in_scope, consumed, leaked, try_lines)
+                            # A declaration binds a fresh value: an earlier binding's consumption
+                            # (say, in a sibling branch) says nothing about it.
+                            consumed <- [held for held in consumed if held != name]
+                            partial <- [held for held in partial if held != name]
+                            local_type: sview @source = affine_call_local_type(type_expression, value, names, local_types, local_type_ids, current_module, file.enum_annotations, function_line, line, table)
+                            local_type_id: mutable u32 = affine_call_type_expression_type_id(type_expression, current_module, line, function_line, file.enum_annotations, 0, table) if type_expression is not Expr.Absent else affine_call_argument_type_id(value, current_module, function_line, file.enum_annotations, names, local_types, local_type_ids, table)
+                            names.push(name)
+                            local_types.push(local_type)
+                            local_type_ids.push(local_type_id)
+                            flags.push(affine_type_expression(type_expression, table))
+                            in_scope.push(name) if linear_local_type(type_expression, value, current_module, linear_types, table) != ""
+                            one_shot_register(name, bound_moved, names, local_types, local_type_ids, flags)
+                        Stmt.Assign(target, operator, value, line):
+                            assign_bound_moved: mutable darray[sview] = []
+                            if operator == TokenKind.Assign and one_shot_value_is_lambda(value):
+                                table <- one_shot_walk_bound(value, names, flags, consumed, assign_bound_moved, table)
+                            else:
+                                table <- walk_affine_statement_value(value, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                            try_exit_leaks(line, in_scope, consumed, leaked, try_lines)
+                            # `o <- K{...}` RE-INITIALISES `o`: its consumption is discharged and a
+                            # later move is legal again, exactly as stage0 accepts.
+                            reinit_name: sview = ident_name_of(target)
+                            consumed <- [held for held in consumed if held != reinit_name] if operator == TokenKind.LArrow and reinit_name != ""
+                            partial <- [held for held in partial if held != reinit_name] if operator == TokenKind.LArrow and reinit_name != ""
+                            # An un-annotated `t = Ticket.new(...)` binds a fresh linear local (parsed
+                            # as Assign, not VarDecl); register it so a later `move t` is tracked.
+                            assign_name: sview = ident_name_of(target)
+                            assign_is_linear: bool = assign_name != "" and linear_local_type((Ast::Expr.Absent), value, current_module, linear_types, table) != ""
+                            has_call_binding: bool = any bound_name in names where bound_name == assign_name
+                            add_call_binding: bool = assign_name != "" and not has_call_binding and operator == TokenKind.Assign
+                            assign_local_type: sview @source = affine_call_local_type((Ast::Expr.Absent), value, names, local_types, local_type_ids, current_module, file.enum_annotations, function_line, line, table) if assign_is_linear or add_call_binding else ""
+                            assign_local_type_id: mutable u32 = affine_call_argument_type_id(value, current_module, function_line, file.enum_annotations, names, local_types, local_type_ids, table) if assign_is_linear or add_call_binding else 0
+                            names.push(assign_name) if assign_is_linear or add_call_binding
+                            local_types.push(assign_local_type) if assign_is_linear or add_call_binding
+                            flags.push(assign_is_linear) if assign_is_linear or add_call_binding
+                            in_scope.push(assign_name) if assign_is_linear
+                            local_type_ids.push(assign_local_type_id) if assign_is_linear or add_call_binding
+                            one_shot_register(assign_name, assign_bound_moved, names, local_types, local_type_ids, flags) if assign_name != ""
+                        Stmt.Expr(expression, line):
+                            table <- walk_affine_statement_value(expression, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                            try_exit_leaks(line, in_scope, consumed, leaked, try_lines)
+                            # `raise E.X` leaves the function like a `return`: every linear local
+                            # still live here is dropped on the error path.
+                            linear_exit_leaks(in_scope, consumed, leaked, false) if affine_is_raise(expression)
+                            # A consuming call `f(x)` (f drives x to a terminal typestate)
+                            # completes x's protocol — mark the linear-local argument consumed.
+                            match expression:
+                                Expr.Call(consume_callee, consume_args, consume_arg_names, consume_line):
+                                    consume_fn: sview = affine_call_function_name(consume_callee)
+                                    cc_probe: mutable usize = 0
+                                    while cc_probe < consuming_fns.count |cc_probe, consumed, consume_fn, consume_callee, consume_args, consume_arg_names, consuming_fns, consuming_positions, names, local_types, local_type_ids, flags, file, current_module, function_line, table|:
+                                        if consuming_fns[cc_probe] == consume_fn:
+                                            argument_index: usize = affine_call_postcondition_argument_index(current_module, file, consume_callee, consume_line, function_line, names, local_types, local_type_ids, consume_args, consume_arg_names, consuming_positions[cc_probe], table)
+                                            if argument_index < consume_args.count:
+                                                consume_root: sview = affine_root(consume_args[argument_index])
+                                                consumed.push(consume_root) if consume_root != "" and affine_local(names, flags, consume_root) and not affine_consumed(consumed, consume_root)
+                                        cc_probe <- cc_probe + 1
+                                _:
+                                    pass
+                        Stmt.Return(value, line):
+                            match value:
+                                returned:
+                                    table <- walk_affine_statement_value(returned, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                                    returned_root: sview = affine_root(returned)
+                                    consumed.push(returned_root) if returned_root != "" and affine_local(names, flags, returned_root) and not affine_consumed(consumed, returned_root)
+                                _:
+                                    pass
+                            # Every linear local in scope that this path has not consumed is
+                            # dropped by the `return` (the value's own moves count first).
+                            linear_exit_leaks(in_scope, consumed, leaked, false)
+                        Stmt.If(condition, then_body, else_body, line):
+                            table <- walk_affine_expression(condition, names, flags, consumed, partial, table)
+                            try_exit_leaks(line, in_scope, consumed, leaked, try_lines)
+                            then_consumed: mutable darray[sview] = []
+                            else_consumed: mutable darray[sview] = []
+                            then_consumed.extend(consumed)
+                            else_consumed.extend(consumed)
+                            if_scope_mark: usize = in_scope.count
+                            then_names_mark: usize = names.count
+                            then_types_mark: usize = local_types.count
+                            then_flags_mark: usize = flags.count
+                            then_bindings: mutable darray[sview @source] = []
+                            gather_truthy_condition_bindings(condition, table, then_bindings)
+                            for then_binding in then_bindings |names, local_types, local_type_ids, flags|:
+                                names.push(then_binding)
+                                local_types.push("__firm_scope_binder__")
+                                local_type_ids.push(0)
+                                flags.push(false)
+                            table <- walk_affine_statements(then_body, current_module, function_line, file, names, local_types, local_type_ids, flags, then_consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                            in_scope.truncate(if_scope_mark)
+                            names.truncate(then_names_mark)
+                            local_types.truncate(then_types_mark)
+                            local_type_ids.truncate(then_types_mark)
+                            flags.truncate(then_flags_mark)
+                            else_names_mark: usize = names.count
+                            else_types_mark: usize = local_types.count
+                            else_flags_mark: usize = flags.count
+                            table <- walk_affine_statements(else_body, current_module, function_line, file, names, local_types, local_type_ids, flags, else_consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                            in_scope.truncate(if_scope_mark)
+                            names.truncate(else_names_mark)
+                            local_types.truncate(else_types_mark)
+                            local_type_ids.truncate(else_types_mark)
+                            flags.truncate(else_flags_mark)
+                            # MAY-consumed, as stage0: a value either branch consumed is gone after the
+                            # `if` (a one-branch `sink(move t)` then `sink(move t)` is a double move). A
+                            # branch that always leaves (`return`/`break`) contributes nothing.
+                            then_exits: bool = affine_body_exits(then_body, file, current_module, table)
+                            else_exits: bool = affine_body_exits(else_body, file, current_module, table)
+                            if not (then_exits and else_exits):
+                                # MUST-consumed is what the scope-exit leak check needs: a value
+                                # newly consumed on one fall-through branch but not the other is
+                                # only PARTIALLY consumed (`if c: release(move g)` leaks g on the
+                                # else path). Recorded before the merge below widens `consumed`.
+                                for then_new in then_consumed |partial|:
+                                    partial.push(then_new) if not then_exits and not else_exits and affine_consumed(in_scope, then_new) and not affine_consumed(consumed, then_new) and not affine_consumed(else_consumed, then_new) and not affine_consumed(partial, then_new)
+                                for else_new in else_consumed |partial|:
+                                    partial.push(else_new) if not then_exits and not else_exits and affine_consumed(in_scope, else_new) and not affine_consumed(consumed, else_new) and not affine_consumed(then_consumed, else_new) and not affine_consumed(partial, else_new)
+                                # Both branch snapshots begin with the pre-if consumed state.
+                                # Add the names from every branch that can fall through; the
+                                # destination already retains all earlier consumptions, so no
+                                # destructive filter or temporary region-backed darray is needed.
+                                for then_name in then_consumed |consumed|:
+                                    consumed.push(then_name) if not then_exits and not affine_consumed(consumed, then_name)
+                                for else_name in else_consumed |consumed|:
+                                    consumed.push(else_name) if not else_exits and not affine_consumed(consumed, else_name)
+                            else:
+                                # Both branches leave, each having answered for its own linear
+                                # values, so nothing after the `if` runs.
+                                for leaving_name in then_consumed |consumed|:
+                                    consumed.push(leaving_name) if not affine_consumed(consumed, leaving_name)
+                                for leaving_name in else_consumed |consumed|:
+                                    consumed.push(leaving_name) if not affine_consumed(consumed, leaving_name)
+                                unreachable <- true
+                        Stmt.Block(kind, clause, binding, body, line):
+                            moved_root: sview = move_block_root(kind, body)
+                            block_scope_mark: usize = in_scope.count
+                            block_names_mark: usize = names.count
+                            block_types_mark: usize = local_types.count
+                            block_flags_mark: usize = flags.count
+                            if binding != "":
+                                names.push(binding)
+                                local_types.push("__firm_scope_binder__")
+                                local_type_ids.push(0)
+                                flags.push(false)
+                            table <- walk_affine_statements(body, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                            in_scope.truncate(block_scope_mark)
+                            consumed.push(moved_root) if moved_root != "" and affine_local(names, flags, moved_root) and not affine_consumed(consumed, moved_root)
+                            names.truncate(block_names_mark)
+                            local_types.truncate(block_types_mark)
+                            local_type_ids.truncate(block_types_mark)
+                            flags.truncate(block_flags_mark)
+                        Stmt.While(condition, body, line):
+                            table <- walk_affine_expression(condition, names, flags, consumed, partial, table)
+                            try_exit_leaks(line, in_scope, consumed, leaked, try_lines)
+                            while_names_mark: usize = names.count
+                            while_types_mark: usize = local_types.count
+                            while_flags_mark: usize = flags.count
+                            while_bindings: mutable darray[sview @source] = []
+                            gather_truthy_condition_bindings(condition, table, while_bindings)
+                            for while_binding in while_bindings |names, local_types, local_type_ids, flags|:
+                                names.push(while_binding)
+                                local_types.push("__firm_scope_binder__")
+                                local_type_ids.push(0)
+                                flags.push(false)
+                            no_loop_variables: darray[sview @source] = []
+                            table <- walk_affine_loop_body(body, current_module, function_line, file, no_loop_variables, (Ast::Expr.Absent), line, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                            names.truncate(while_names_mark)
+                            local_types.truncate(while_types_mark)
+                            local_type_ids.truncate(while_types_mark)
+                            flags.truncate(while_flags_mark)
+                        Stmt.For(bind, variables, iterable, body, line):
+                            table <- walk_affine_expression(iterable, names, flags, consumed, partial, table)
+                            try_exit_leaks(line, in_scope, consumed, leaked, try_lines)
+                            table <- walk_affine_loop_body(body, current_module, function_line, file, variables, iterable, line, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                        Stmt.Match(scrutinee, arms, line):
+                            matched_root: sview = affine_match_consumed_root(scrutinee, current_module, function_line, file.enum_annotations, names, local_type_ids, table)
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: matched_root, line: line.line, expected: "match", actual: ""}) if matched_root != "" and affine_consumed(consumed, matched_root)
+                            table <- walk_affine_expression(scrutinee, names, flags, consumed, partial, table)
+                            try_exit_leaks(line, in_scope, consumed, leaked, try_lines)
+                            # Each arm starts from the state before the `match` (arm B does not see arm
+                            # A's move); afterwards a value is consumed if any arm that falls through
+                            # consumed it.
+                            arms_merged: mutable darray[sview] = []
+                            # For each merged name, how many fall-through arms consumed it; one
+                            # consumed by fewer than all of them is only PARTIALLY consumed.
+                            arms_merged_counts: mutable darray[usize] = []
+                            falling_arms: mutable usize = 0
+                            # What any arm consumed, the arms that leave included.
+                            every_arm_consumed: mutable darray[sview] = []
+                            for arm in arms |table, consumed, partial, names, local_types, local_type_ids, flags, in_scope, arms_merged, arms_merged_counts, falling_arms, every_arm_consumed| -> table:
+                                arm_consumed: mutable darray[sview] = []
+                                arm_consumed.extend(consumed)
+                                arm_scope_mark: usize = in_scope.count
+                                arm_names_mark: usize = names.count
+                                arm_types_mark: usize = local_types.count
+                                arm_flags_mark: usize = flags.count
+                                affine_call_add_unknown_pattern_binders(arm.pattern, names, local_types, local_type_ids, flags)
+                                table <- walk_affine_expression(arm.guard, names, flags, arm_consumed, partial, table)
+                                table <- walk_affine_statements(arm.body, current_module, function_line, file, names, local_types, local_type_ids, flags, arm_consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                                in_scope.truncate(arm_scope_mark)
+                                names.truncate(arm_names_mark)
+                                local_types.truncate(arm_types_mark)
+                                local_type_ids.truncate(arm_types_mark)
+                                flags.truncate(arm_flags_mark)
+                                for arm_name in arm_consumed |every_arm_consumed|:
+                                    every_arm_consumed.push(arm_name) if not affine_consumed(every_arm_consumed, arm_name)
+                                if not affine_body_exits(arm.body, file, current_module, table):
+                                    falling_arms <- falling_arms + 1
+                                    affine_count_branch_names(arm_consumed, consumed, arms_merged, arms_merged_counts)
+                            # A `match` over literals with no `_` may run no arm at all: that path
+                            # goes on holding everything, so what the arms consumed is partial.
+                            falling_arms <- falling_arms + 1 if affine_match_falls_past(arms, affine_match_is_catch(file, line, current_module))
+                            affine_record_partial_names_in_scope(arms_merged, arms_merged_counts, falling_arms, consumed, in_scope, partial)
+                            if falling_arms > 0:
+                                # Add the union of the arms that fall through to the existing
+                                # consumed state; every arm snapshot began from that state.
+                                for arm_merged_name in arms_merged |consumed|:
+                                    consumed.push(arm_merged_name) if not affine_consumed(consumed, arm_merged_name)
+                            elif affine_match_leaves(arms, line, file, current_module, table):
+                                # An arm always runs and every arm leaves, each having answered for
+                                # its own linear values, so nothing after the `match` runs.
+                                for leaving_name in every_arm_consumed |consumed|:
+                                    consumed.push(leaving_name) if not affine_consumed(consumed, leaving_name)
+                                unreachable <- true
+                            consumed.push(matched_root) if matched_root != "" and affine_local(names, flags, matched_root) and not affine_consumed(consumed, matched_root)
+                        _:
+                            pass
+
+
+        # A statement value: a `try X else <return|raise|break|continue|err: BLOCK>` walks the
+        # guarded call, then its recovery as a branch taken on the error path; anything else
+        # goes to walk_affine_value_tail (value_tails.elisa), which walks the
+        # statements of the blocks and branches it ends in along with its value.
+        def walk_affine_statement_value(expression: Ast::Expr, current_module: sview @source, function_line: Ast::Pos, file: Ast::File&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, consumed: mutable darray[sview]&, partial: mutable darray[sview]&, broken: mutable darray[sview]&, continued: mutable darray[sview]&, in_scope: mutable darray[sview]&, leaked: mutable darray[sview]&, linear_types: darray[LinearDeclaration]&, consuming_fns: darray[sview]&, consuming_positions: darray[usize]&, try_lines: darray[u32]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                match expression:
+                    Expr.GetElse(guarded, recovery, get_else_line):
+                        table <- walk_affine_statement_value(guarded, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                        recovery_consumed: mutable darray[sview] = []
+                        recovery_consumed.extend(consumed)
+                        recovery_scope_mark: usize = in_scope.count
+                        recovery_names_mark: usize = names.count
+                        recovery_types_mark: usize = local_types.count
+                        recovery_flags_mark: usize = flags.count
+                        table <- walk_affine_statements(recovery, current_module, function_line, file, names, local_types, local_type_ids, flags, recovery_consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                        in_scope.truncate(recovery_scope_mark)
+                        names.truncate(recovery_names_mark)
+                        local_types.truncate(recovery_types_mark)
+                        local_type_ids.truncate(recovery_types_mark)
+                        flags.truncate(recovery_flags_mark)
+                        # A recovery that leaves (`return`, `raise`, `break`, `continue`) hands
+                        # nothing to the code after the statement; one that falls through is a
+                        # branch the success path skips: its moves are MAY-consumed and, being
+                        # on one path only, PARTIAL.
+                        if not affine_body_exits(recovery, file, current_module, table):
+                            for recovery_name in recovery_consumed |consumed, partial|:
+                                partial.push(recovery_name) if not affine_consumed(consumed, recovery_name) and not affine_consumed(partial, recovery_name)
+                                consumed.push(recovery_name) if not affine_consumed(consumed, recovery_name)
+                    _:
+                        value_names_mark: usize = names.count
+                        value_types_mark: usize = local_types.count
+                        value_flags_mark: usize = flags.count
+                        table <- walk_affine_value_tail(expression, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                        names.truncate(value_names_mark)
+                        local_types.truncate(value_types_mark)
+                        local_type_ids.truncate(value_types_mark)
+                        flags.truncate(value_flags_mark)
+
+        # A propagating `try` on the statement at `pos` leaves the function on error: every
+        # linear local live after the statement's value is walked is dropped there.
+        def try_exit_leaks(pos: Ast::Pos, in_scope: darray[sview]&, consumed: darray[sview]&, leaked: mutable darray[sview]&, try_lines: darray[u32]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                linear_exit_leaks(in_scope, consumed, leaked, false) if any try_line in try_lines where try_line == pos.line
+
+        def affine_is_raise(expression: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match expression:
+                    Expr.Call(raise_callee, raise_arguments, raise_argument_names, raise_line):
+                        match raise_callee:
+                            Expr.Ident(raise_name, raise_name_line):
+                                return raise_name == "raise"
+                            _:
+                                return false
+                    _:
+                        return false
+
+        # Records in `leaked` every linear local in `in_scope` that `consumed` does not hold:
+        # the ones a `return` (all of them) or a `break`/`continue` (those above the innermost
+        # loop sentinel "") drops at this point.
+        def linear_exit_leaks(in_scope: darray[sview]&, consumed: darray[sview]&, leaked: mutable darray[sview]&, loop_only: bool) -> void:
+            can Memory.Allocate, Abort.Panic:
+                stopped: mutable bool = false
+                for scan_offset in 0..<in_scope.count |stopped, leaked, in_scope, consumed, loop_only|:
+                    scope_index: usize = in_scope.count - (scan_offset + 1)
+                    scope_name: sview = in_scope[scope_index]
+                    step: SemanticLinearExitLeakPolicy::LinearExitScanStep = SemanticLinearExitLeakPolicy::scan_step(scope_name, stopped, loop_only, consumed, leaked)
+                    stopped <- step.stopped
+                    leaked.push(scope_name) if step.report
+
+        # Whether control never reaches the end of `statements`: it ends in `return`,
+        # `break` or `continue`, in an `if` whose branches both do, or in a `match` that
+        # always runs an arm and whose arms all do. After a `continue` the rest of the body
+        # does not run on that path, so it counts as leaving.
+        def affine_body_exits(statements: darray[Ast::Stmt]&, file: Ast::File&, current_module: sview, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if statements.count == 0
+                return match statements[statements.count - 1]:
+                    Stmt.Return(_, _): true
+                    Stmt.Break(_, _): true
+                    Stmt.Continue(_, _): true
+                    Stmt.Expr(exit_expression, _): affine_is_raise(exit_expression)
+                    Stmt.If(_, then_body, else_body, _): affine_body_exits(then_body, file, current_module, table) and affine_body_exits(else_body, file, current_module, table)
+                    Stmt.Block(body: block_body, _): affine_body_exits(block_body, file, current_module, table)
+                    Stmt.Match(_, arms, position): affine_match_leaves(arms, position, file, current_module, table)
+                    _: false
+
+        # A loop body runs once per iteration, so walk it against a copy of the state. An
+        # outer affine local still consumed when the iteration ends is consumed AGAIN by the
+        # next one (a double move: two `__drop__`s, two `fclose`s) unless the body always
+        # leaves the loop, and both compilers report it. What the body consumed stays
+        # consumed after the loop, as stage0 does (`while ...: sink(move t)` then `t.v`).
+        # Names the body or the loop header declares, at any depth, are per-iteration and
+        # never leak out.
+        def walk_affine_loop_body(body: darray[Ast::Stmt], current_module: sview @source, function_line: Ast::Pos, file: Ast::File&, loop_variables: darray[sview @source]&, loop_iterable: Ast::Expr, loop_pos: Ast::Pos, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, consumed: mutable darray[sview]&, partial: mutable darray[sview]&, broken: mutable darray[sview]&, continued: mutable darray[sview]&, in_scope: mutable darray[sview]&, leaked: mutable darray[sview]&, linear_types: darray[LinearDeclaration]&, consuming_fns: darray[sview]&, consuming_positions: darray[usize]&, try_lines: darray[u32]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                outer_count: usize = names.count
+                loop_type_ids: darray[u32] = affine_call_loop_variable_type_ids(loop_iterable, current_module, function_line, file.enum_annotations, loop_variables.count, names, local_type_ids, table)
+                loop_types: mutable darray[sview @source] = []
+                for loop_type_id in loop_type_ids |loop_types, table|:
+                    inferred: InferType = infer_from_type_id(loop_type_id, table)
+                    loop_types.push(stage0_value_spelling(inferred) if inferred.kind != SemTypeKind.Unknown else "__firm_scope_binder__")
+                loop_local_names: mutable darray[sview] = []
+                loop_local_lines: mutable darray[Ast::Pos] = []
+                collect_linear_locals(body, current_module, linear_types, table, loop_local_names, loop_local_lines)
+                for loop_variable_index in 0..<loop_variables.count |loop_variable_index, loop_types, loop_type_ids, loop_variables, names, local_types, local_type_ids, flags|:
+                    names.push(loop_variables[loop_variable_index])
+                    local_types.push(loop_types[loop_variable_index])
+                    local_type_ids.push(loop_type_ids[loop_variable_index])
+                    flags.push(false)
+                body_consumed: mutable darray[sview] = []
+                body_consumed.extend(consumed)
+                # States at this loop's own `break`s (a nested loop collects its own).
+                body_broken: mutable darray[sview] = []
+                body_continued: mutable darray[sview] = []
+                # The sentinel "" marks where this body's scope starts: `break`/`continue`
+                # leave only the linear locals above it.
+                loop_scope_mark: usize = in_scope.count
+                in_scope.push("")
+                table <- walk_affine_statements(body, current_module, function_line, file, names, local_types, local_type_ids, flags, body_consumed, partial, body_broken, body_continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                in_scope.truncate(loop_scope_mark)
+                body_exits: bool = affine_body_exits(body, file, current_module, table)
+                # After the loop a value is consumed if the fall-through end of the body (when
+                # it has one; `continue` paths merge into it) or any `break` consumed it. A body
+                # that always leaves by `return` contributes nothing to the code after the loop.
+                for consumed_name in body_consumed |consumed, table| -> table:
+                    declared_inside: mutable bool = affine_body_declares(body, consumed_name) or any local_name in loop_local_names where local_name == consumed_name
+                    declared_inside <- true if any loop_variable in loop_variables where loop_variable == consumed_name
+                    declared_inside <- true if not affine_bound_before(names, outer_count, consumed_name)
+                    if not declared_inside and not affine_consumed(consumed, consumed_name) and not body_exits:
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: consumed_name, pos: loop_pos, line: loop_pos.line, expected: "loop", actual: ""})
+                        consumed.push(consumed_name)
+                    # A linear local the body declares AND consumes was discharged within its
+                    # own iteration; record it so the scope-exit leak check (keyed by name over
+                    # the whole function) sees it. It is out of scope after the loop, so no
+                    # later use can observe this; one the body leaves unconsumed stays a leak.
+                    consumed.push(consumed_name) if declared_inside and not affine_consumed(consumed, consumed_name)
+                # A `continue` state is a second back edge: consumed there and live on entry is
+                # consumed again by the next iteration, and it also reaches the code after the
+                # loop when that iteration is the last.
+                for continued_name in body_continued |consumed, table| -> table:
+                    continued_inside: mutable bool = affine_body_declares(body, continued_name) or any local_name in loop_local_names where local_name == continued_name
+                    continued_inside <- true if any loop_variable in loop_variables where loop_variable == continued_name
+                    continued_inside <- true if not affine_bound_before(names, outer_count, continued_name)
+                    if not continued_inside and not affine_consumed(consumed, continued_name):
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: continued_name, pos: loop_pos, line: loop_pos.line, expected: "loop", actual: ""})
+                        consumed.push(continued_name)
+                    # Discharged within its own iteration on this path (see body_consumed).
+                    consumed.push(continued_name) if continued_inside and not affine_consumed(consumed, continued_name)
+                # A body-declared name consumed at a `break` was discharged in its iteration.
+                for broken_name in body_broken |consumed|:
+                    consumed.push(broken_name) if not affine_consumed(consumed, broken_name)
+                names.truncate(outer_count)
+                local_types.truncate(outer_count)
+                local_type_ids.truncate(outer_count)
+                flags.truncate(outer_count)
+

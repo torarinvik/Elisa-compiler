@@ -16,8 +16,8 @@ Targets (stage1 compiling itself, `src/driver/elisac.elisa`, ~253k lines after i
 | `-emit check` (lex + parse + full semantic gate, no codegen) | <= ~2 s (>= 100k lines/s) |
 | `-emit obj -O0`, parallel emit | <= ~20 s |
 | `-emit obj -O2` | no quadratic frontend; frontend small next to LLVM optimisation |
-| small file (`test/fixtures/captured_loop_ternary_neighbors.elisa`, `-O0`) | ~0.02 s |
-| `test/parity/preserves_filter_smoke.elisa`, `effect_law_filter_smoke.elisa` (`-O0`) | seconds |
+| small file (`test/fixtures/loops_and_comprehensions/captured_loop_ternary_neighbors.elisa`, `-O0`) | ~0.02 s |
+| `test/parity/semantic_analysis/semantic_pass_units/preserves_filter_smoke.elisa`, `effect_law_filter_smoke.elisa` (`-O0`) | seconds |
 
 Generated-code quality is never traded for compile speed.
 
@@ -75,7 +75,7 @@ Box timings are noisy (other agents share it): the same `-emit ast` run measured
 - `-emit ast` (self) is 2.1 s, of which read+lex+parse is 1.8 s. It was 20 s: a per-param
   scan to the end of the token stream (`emit_ast_param_grown_in_body`) and per-declaration
   scans of the whole enum-annotation table, now one set of sorted/filtered views
-  (`src/driver/elisac_emit_ast_marks.elisa`).
+  (`src/driver/ast_summary/elisac_emit_ast_marks.elisa`).
 
 ### Compile-time index scorecard (unmeasured)
 
@@ -482,7 +482,7 @@ Done:
 - stage1: store-capturing submit in codegen (codegen_submit_store_capture.elisa), 64 MB pool
   worker stacks, the parallel runner (semantic_parallel.elisa), the generated pass list
   (semantic_parallel_passes.elisa, 221 passes), and the audit/generator
-  scripts/semantic_parallel_gen.py (`--check/--write/--report`; run `--write` on main's
+  scripts/semantic_parallel_audit/semantic_parallel_gen.py (`--check/--write/--report`; run `--write` on main's
   sequential semantic_api.elisa).
 - The seed builds. Serial `-emit check` of the self-host unit works (~18.5 s).
 
