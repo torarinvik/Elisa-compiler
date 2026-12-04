@@ -608,10 +608,7 @@ protocol-state proof alone does not prove filesystem durability or OS behavior.
   every argument, declaration, assignment and return, read-only borrows that keep
   the state, values given away without `move`, linear values that must be used
   up, and transitions after reads, with Stage0's messages on both compilers. A
-  value given to a local, an assignment or a return needs `move` wherever it
-  names a linear local: directly, in parentheses, in a branch of a conditional
-  expression or as a value block's tail, also when the block declares that local
-  itself. A `match` or a conditional expression uses a linear value up only when every arm
+  `match` or a conditional expression uses a linear value up only when every arm
   or branch it can run does: a `match` that names every variant or ends in `_`,
   but not one over integers with no `_`, which may run no arm at all. An `if`
   whose branches each use the value up and return uses it up too; nothing after
