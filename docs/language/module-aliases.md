@@ -43,3 +43,8 @@ One module cannot give a single alias two different targets. Declaring
 applies whether the declarations are written directly or inside `static if` branches that
 are both taken. Declaring the same alias twice with the same target is allowed. An alias in
 a `static if` branch that is not taken is not declared at all.
+
+A qualified type is read the same way. `Views::Count` written inside a module is looked for
+inside that module first, then inside each module around it, then at the top of the file.
+Where none of them declares it, it is refused as `unknown type "Views::Count"`, and so is a
+type reached through an alias when the module the alias names does not declare it.
