@@ -18,3 +18,9 @@ The caller needs no capability: the function reads the system clock inside its o
 `can Time.Read:` block. It exists on macOS, Linux and FreeBSD (`clock_gettime` with
 `CLOCK_MONOTONIC`) and on Windows (`QueryPerformanceCounter`); a WebAssembly target
 has no definition of it.
+
+The file is new in this repository's copy of the standard library. Elisa-core's
+canonical copy, `compiler/runtime/elisacore_std/`, does not have it yet, so
+`scripts/check_runtime_drift.sh` reports it as drift until the file is copied there:
+the guard is meant to stay strict, and a file added here is finished only once
+Elisa-core has it too.
