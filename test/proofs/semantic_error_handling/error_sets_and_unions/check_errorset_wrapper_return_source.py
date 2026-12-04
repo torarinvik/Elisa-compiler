@@ -16,7 +16,7 @@ EWR = ROOT / "src/semantic/check_errorset_wrapper_return.elisa"
 TRY = ROOT / "src/semantic/error_handling/raise_and_try/check_try_fallible.elisa"
 PARSER = ROOT / "src/parser/declarations/parser_decl_module.elisa"
 FORMATTER = ROOT / "src/driver/formatter/emit_fmt_decl.elisa"
-VISIBILITY_ATOM = ROOT / "test/atoms/errorset_wrapper_return_visibility.elisa"
+VISIBILITY_ATOM = ROOT / "test/atoms/error_handling/errorset_wrapper_return_visibility.elisa"
 
 
 def function_source(path: Path, name: str) -> str:

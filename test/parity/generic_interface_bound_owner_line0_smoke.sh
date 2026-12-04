@@ -23,7 +23,7 @@ grep -Fq "$expected" <<< "$report" || {
     exit 1
 }
 
-qualified="$REPO_ROOT/test/differential/cases/impl_in_module.elisa"
+qualified="$REPO_ROOT/test/differential/cases/protocols_and_impls/impl_in_module.elisa"
 report="$("$RPT" < "$qualified")"
 grep -Fxq 'P 0' <<< "$report"
 grep -Fxq 'D 0' <<< "$report"

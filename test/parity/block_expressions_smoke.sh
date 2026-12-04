@@ -22,7 +22,7 @@ for fixture in ('block_optional_guard_match', 'block_expression_scope', 'block_e
         for level in ('-O0', '-O2'):
             artifact = f'{fixture}-stage{stage}-{level[1:]}'
             obj, exe = work / (artifact + '.o'), work / artifact
-            source = Path(root) / 'test/differential/cases' / (fixture + '.elisa')
+            source = Path(root) / 'test/differential/cases/block_expressions' / (fixture + '.elisa')
             subprocess.run([compiler, '-emit', 'obj', level, '-o', str(obj), str(source)], check=True, timeout=60)
             subprocess.run(['clang', *os.environ['ELISA_LD_DEAD_STRIP'].split(), *os.environ['ELISA_LINK_EXE_FLAGS'].split(), '-o', str(exe), str(obj), str(work/'hooks.o'), runtime], check=True)
             result = subprocess.run([str(exe)], capture_output=True, timeout=90)

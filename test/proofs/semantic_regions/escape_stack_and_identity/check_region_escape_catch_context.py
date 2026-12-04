@@ -144,7 +144,7 @@ if "region_escape_catch_context(table)" not in store_check:
 if "table.catch_context" in store_check:
     raise SystemExit("RegionEscape store checks read a nonexistent table catch-context field")
 
-atom = (ROOT / "test/atoms/catch_marker_identity.elisa").read_text()
+atom = (ROOT / "test/atoms/error_handling/catch_marker_identity.elisa").read_text()
 for probe in (
     "return 17 if region_escape_catch_marker_matches(at, region_context)",
     "return 18 if not region_escape_catch_marker_matches(at, region_context)",
@@ -176,7 +176,7 @@ for probe in (
     if probe not in atom:
         raise SystemExit(f"catch marker identity atom is missing RegionEscape probe {probe}")
 
-loop_atom = (ROOT / "test/atoms/region_loop_tail.elisa").read_text()
+loop_atom = (ROOT / "test/atoms/regions/region_loop_tail.elisa").read_text()
 if "return 21 if aborting_match_value.found" not in loop_atom:
     raise SystemExit("loop tail atom is missing the aborting-Match break reachability control")
 

@@ -24,7 +24,7 @@ for entry in helper:memory_speed_helper_reuse reserve:memory_speed_capacity stac
                 stack) export ELISA_DISABLE_MEMORY_STACK=0;;
             esac
         fi
-        "$PROFILER" profile "$ROOT/test/differential/cases/$fixture.elisa" -O2 --mode full \
+        "$PROFILER" profile "$ROOT/test/differential/cases/memory_speed/$fixture.elisa" -O2 --mode full \
             --max-capture-bytes 268435456 --repeat 3 --warmup 1 --format json --output "$OUT/$policy-$variant.json"
         python3 "$ROOT/../elisa-profiler/scripts/analyze-allocation-sites.py" "$OUT/$policy-$variant.json" --output "$OUT/$policy-$variant-sites.json"
     done

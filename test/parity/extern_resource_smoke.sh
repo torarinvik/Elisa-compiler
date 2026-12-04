@@ -18,7 +18,7 @@ from pathlib import Path
 import os, re, subprocess, sys
 stage0, stage1, work = sys.argv[1:]
 work = Path(work); root = Path(os.environ['ROOT'])
-source = root / 'test/differential/cases/extern_resource.elisa'
+source = root / 'test/differential/cases/foreign_interface/extern_resource.elisa'
 declares, codes = [], []
 for stage, compiler in enumerate((stage0, stage1)):
     ll = work / f'res{stage}.ll'

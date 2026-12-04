@@ -10,7 +10,7 @@ if [ ! -x "$ELISACORE_BIN" ] || [ ! -x "$LLVM_CONFIG" ]; then
     exit 1
 fi
 mkdir -p "$ROOT/build"
-if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_provenance_multilevel_smoke.o" "$ROOT/test/breadth/easm_provenance_multilevel_smoke.elisa" 2>"$ROOT/build/easm_provenance_multilevel_smoke.log"; then
+if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_provenance_multilevel_smoke.o" "$ROOT/test/breadth/easm/verification/easm_provenance_multilevel_smoke.elisa" 2>"$ROOT/build/easm_provenance_multilevel_smoke.log"; then
     echo "easm_provenance_multilevel_smoke FAILED: multilevel provenance API did not compile"
     rg -n "error:" "$ROOT/build/easm_provenance_multilevel_smoke.log" | tail -20
     exit 1

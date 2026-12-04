@@ -259,7 +259,7 @@ successors. (2) auto-promoted enums were over-rejected (`def make() -> Tree: ret
 Tree.Leaf(…)`): stage0's rule is that the SIGNATURE mentions the type; implemented in
 `check_packed_constructor_path` with `collect_type_identifiers`. (3) `-emit packed`
 classified every AoS common as side-table; now reports the real placement. Pinned by
-`test/differential/cases/packed_{declared_store_local,implicit_store_escape}.elisa`.
+`test/differential/cases/packed_stores_and_hierarchies/packed_{declared_store_local,implicit_store_escape}.elisa`.
 Memory: `packed-store-activation-and-adt-ergonomics`, `stage0-private-tmp-empty-object`.
 
 ### 3.3 PERMISSIVE gaps (stage1 accepts what stage0 rejects) — no gate sees these

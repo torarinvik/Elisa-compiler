@@ -16,7 +16,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 failed=0
 same=0
-for src in "$REPO_ROOT/test/breadth/easm_lockstep_parse_smoke.elisa" "$REPO_ROOT"/test/repro/*.elisa; do
+for src in "$REPO_ROOT/test/breadth/easm/parsing/easm_lockstep_parse_smoke.elisa" "$REPO_ROOT"/test/repro/*.elisa; do
     name="$(basename "$src" .elisa)"
     for mode in deps deps-json; do
         s0 -emit "$mode" "$src" </dev/null > "$WORK/$name.$mode.s0" 2>/dev/null || continue

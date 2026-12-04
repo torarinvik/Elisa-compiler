@@ -21,7 +21,7 @@ wall times are not used as the comparison because the restored analysis snapshot
 replayed different source deltas for the two versions.
 
 Both compiled self-host binaries linked and emitted the same 109-byte interface
-for `test/breadth/parallel_range_fixture.elisa` (SHA-256
+for `test/breadth/fixture_programs/parallel_range_fixture.elisa` (SHA-256
 `ad580dc7737ebf528a22917fc4e9ff7428f31e6f07c1ad9c7b336535591fefe9`). This
 qualifies the measured O0 phase gain and that semantic fixture only; it does not
 qualify all pass combinations, O3 output quality, edit-to-executable latency, or
@@ -165,7 +165,7 @@ also matched.
 After `fe66d2c3`, the commit hook rebuilt Core as binary SHA-256
 `00928e5510688dca9f2c6d9032ee346cf2f8ee3988508977abfca98d5fd577ba`. With
 `GOGC` and `GOMEMLIMIT` unset, that binary compiled
-`test/breadth/parallel_range_fixture.elisa` at O3 in 0.617 s, producing the
+`test/breadth/fixture_programs/parallel_range_fixture.elisa` at O3 in 0.617 s, producing the
 same object SHA-256 (`be9e456b68d90c9c7878d422d68e0bb549f92dc0c029b9af688d0c18ad30c865`)
 as the previous binary with explicit `GOGC=100` and `GOGC=300`; all three runs
 had zero diagnostics. This is an output-preservation smoke test, not full O3

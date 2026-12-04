@@ -28,7 +28,7 @@ BLOCKS = ROOT / "src/backend/statements/codegen_stmt_blocks_exprs.elisa"
 BLOCK_BINDING = ROOT / "src/backend/statements/codegen_stmt_binding_blocks.elisa"
 POSITIVE = HERE / "backend_decimal_separator.elisa"
 NEGATIVE = HERE / "backend_decimal_separator_rejected.elisa"
-INTEGRATION_CASE = ROOT / "test/differential/cases/backend_decimal_separator_pattern_capacity.elisa"
+INTEGRATION_CASE = ROOT / "test/differential/cases/strings_and_text_views/backend_decimal_separator_pattern_capacity.elisa"
 
 if not __debug__:
     raise SystemExit("run without Python -O")

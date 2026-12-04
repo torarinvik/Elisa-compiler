@@ -39,7 +39,7 @@ check() {
 
 for fixture in amm_optional_return_arena amm_stack_value_block_escape amm_address_of_growth_arena amm_drop_type_move \
         amm_generic_ref_growth amm_generic_two_arena_growth amm_generic_error_growth; do
-    source="$ROOT/test/differential/cases/$fixture.elisa"
+    source="$ROOT/test/differential/cases/automatic_memory/$fixture.elisa"
     oracle="$(run "$STAGE0" "$source" -O0 "$fixture-0")"
     [[ "$oracle" != reject ]] || { echo "FAIL $fixture: stage0 rejects the fixture" >&2; failures=$((failures + 1)); continue; }
     check "$fixture" "$source" "$oracle"

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import benchmark_fingerprint
 import benchmark_preflight
+from benchmark_sources import benchmark_stem
 
 out = Path(sys.argv[1])
 preflight_only = os.environ.pop("ELISA_BENCH_PREFLIGHT_ONLY", "0") == "1"
@@ -259,7 +260,7 @@ def run(args, log, deadline, bench, variant, phase, log_path, counter_context):
     return counter
 
 def sample_compile(bench, variant, sample, launch_order):
-    src = source_dir / bench
+    src = benchmark_stem(source_dir, bench)
     build_dir = out / bench
     log_path = log_root / bench / f"{variant}-object-{sample:02d}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -303,7 +304,7 @@ def sample_compile(bench, variant, sample, launch_order):
     )
 
 def sample_build(bench, variant, sample, launch_order):
-    src = source_dir / bench
+    src = benchmark_stem(source_dir, bench)
     build_dir = out / bench
     binary = build_dir / variant
     obj = build_dir / "elisa-build.o"

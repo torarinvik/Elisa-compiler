@@ -13,7 +13,7 @@ fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-effect-types.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 ELISA_STAGE1_BIN="$STAGE1" bash "$ROOT/scripts/elisac_stage1.sh" -O0 -emit obj \
-    -o "$WORK/check.o" "$ROOT/test/breadth/effect_type_reference.elisa" \
+    -o "$WORK/check.o" "$ROOT/test/breadth/fixture_programs/effect_type_reference.elisa" \
     >"$WORK/build.log" 2>&1 || {
     sed -n '1,100p' "$WORK/build.log" >&2
     exit 1

@@ -10,7 +10,7 @@ if [ ! -x "$ELISACORE_BIN" ] || [ ! -x "$LLVM_CONFIG" ]; then
     exit 1
 fi
 mkdir -p "$ROOT/build"
-if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_guest_overlay_desugar_smoke.o" "$ROOT/test/breadth/easm_guest_overlay_desugar_smoke.elisa" 2>"$ROOT/build/easm_guest_overlay_desugar_smoke.log"; then
+if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_guest_overlay_desugar_smoke.o" "$ROOT/test/breadth/easm/code_generation/easm_guest_overlay_desugar_smoke.elisa" 2>"$ROOT/build/easm_guest_overlay_desugar_smoke.log"; then
     echo "easm_guest_overlay_desugar_smoke FAILED: desugar API did not compile"
     sed -n '1,40p' "$ROOT/build/easm_guest_overlay_desugar_smoke.log"
     exit 1

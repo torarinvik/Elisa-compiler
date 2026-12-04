@@ -54,7 +54,7 @@ def totals(n: i64) -> (sum: i64, count: i64):
 
 The tuple uses the existing multi-value return representation; it introduces no
 heap wrapper. Non-tail bare tuple lines outside value blocks remain rejected.
-`test/differential/cases/tuple_function_tail.elisa` covers direct, branch, match,
+`test/differential/cases/block_expressions/tuple_function_tail.elisa` covers direct, branch, match,
 block and loop results, empty loops, and deferred cleanup. The block-expression
 parity gate runs it through both compilers at O0/O2 and compares optimized LLVM
 for implicit and explicit tuple returns.

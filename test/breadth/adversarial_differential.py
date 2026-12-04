@@ -45,7 +45,8 @@ for name in ("LIBRARY_PATH", "SDKROOT"):
     elif present == "":
         os.environ.pop(name, None)
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# The harness and the program generators live in adversarial_generators/ beside this file.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "adversarial_generators"))
 
 from adversarial_harness import main
 

@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 source "$REPO_ROOT/test/parity/build_parse_report.sh"
 for fixture in block_expression_scope block_expression_diverging; do
-    out="$("$RPT" < "$REPO_ROOT/test/differential/cases/$fixture.elisa")"
+    out="$("$RPT" < "$REPO_ROOT/test/differential/cases/block_expressions/$fixture.elisa")"
     grep -Fxq 'P 0' <<< "$out" && grep -Fxq 'D 0' <<< "$out" || {
         printf '%s failed:\n%s\n' "$fixture" "$out" >&2
         exit 1

@@ -20,7 +20,7 @@ clang -c -O2 -o "$PROFILE_OBJ" "$ROOT/test/parity/profile_hooks.c"
 
 EMITTER="${ELISA_EMIT_NATIVE:-$ROOT/build/emit_native}"
 REPO_ROOT="$ROOT" ELISA_EMIT_NATIVE="$EMITTER" ELISACORE_BIN="$ELISACORE_BIN" bash "$ROOT/test/parity/build_emit_native.sh"
-"$EMITTER" < "$ROOT/test/breadth/packed_aos_fixture.elisa" > "$BUILD/aos.ll"
+"$EMITTER" < "$ROOT/test/breadth/fixture_programs/packed_aos_fixture.elisa" > "$BUILD/aos.ll"
 grep -q 'declare ptr @ctx_aos_store_new(ptr, i64)' "$BUILD/aos.ll"
 grep -q 'declare.*@ctx_aos_store_alloc(ptr, ptr)' "$BUILD/aos.ll"
 # The runtime declares `ctx_aos_store_record(state, index: usize)`, so the index is

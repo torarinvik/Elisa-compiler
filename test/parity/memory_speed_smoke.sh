@@ -13,7 +13,7 @@ for fixture in memory_speed_helper_reuse memory_speed_capacity memory_speed_stac
     for stage in 0 1; do
         compiler="$STAGE0"
         [[ "$stage" == 0 ]] || compiler="$STAGE1"
-        "$compiler" -emit obj -O2 -o "$WORK/$fixture-$stage.o" "$ROOT/test/differential/cases/$fixture.elisa"
+        "$compiler" -emit obj -O2 -o "$WORK/$fixture-$stage.o" "$ROOT/test/differential/cases/memory_speed/$fixture.elisa"
         clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$fixture-$stage" "$WORK/$fixture-$stage.o" "$WORK/hooks.o" "$ROOT/build/runtime/elisacore_runtime.o"
         python3 - "$WORK/$fixture-$stage" "$WORK/output$stage" <<'PY'
 import subprocess,sys
@@ -23,7 +23,7 @@ open(sys.argv[2],'wb').write(p.stdout+b'\nSTDERR\n'+p.stderr)
 PY
     done
     cmp "$WORK/output0" "$WORK/output1"
-    "$STAGE1" -emit llvm -O0 -o "$WORK/$fixture.ll" "$ROOT/test/differential/cases/$fixture.elisa"
+    "$STAGE1" -emit llvm -O0 -o "$WORK/$fixture.ll" "$ROOT/test/differential/cases/memory_speed/$fixture.elisa"
     echo "$fixture: stage0/stage1 runtime PASS"
 done
 python3 - "$WORK" <<'PY'
@@ -54,7 +54,7 @@ assert '__memory_helper_scratch' not in (p/'memory_speed_generic_collision.ll').
 assert '__memory_helper_scratch' in (p/'memory_speed_helper_module.ll').read_text()
 print('memory speed positive, fallback and stack budget IR PASS')
 PY
-ELISA_DISABLE_MEMORY_SPEED=1 "$STAGE1" -emit llvm -O0 -o "$WORK/disabled.ll" "$ROOT/test/differential/cases/memory_speed_helper_reuse.elisa"
+ELISA_DISABLE_MEMORY_SPEED=1 "$STAGE1" -emit llvm -O0 -o "$WORK/disabled.ll" "$ROOT/test/differential/cases/memory_speed/memory_speed_helper_reuse.elisa"
 if rg -q '__memory_helper_scratch|memory.stack.buffer|memory.reserve.count' "$WORK/disabled.ll"; then
     echo 'memory-speed ablation did not restore the baseline' >&2
     exit 1

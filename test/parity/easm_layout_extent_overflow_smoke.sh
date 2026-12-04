@@ -50,7 +50,7 @@ for optimization in 0 2; do
     for source_name in easm_layout_extent_overflow_smoke easm_checked_decimal_parse_smoke; do
         fixture="$WORK/${source_name}-O${optimization}"
         fixture_log="$fixture.compile.log"
-        if ! elisa_run_timeout 300 "$STAGE1" -emit exe "-O${optimization}" -o "$fixture" "$ROOT/test/breadth/${source_name}.elisa" >"$fixture_log" 2>&1; then
+        if ! elisa_run_timeout 300 "$STAGE1" -emit exe "-O${optimization}" -o "$fixture" "$ROOT/test/breadth/easm/parsing/${source_name}.elisa" >"$fixture_log" 2>&1; then
             echo "easm layout extent overflow smoke: failed to compile $source_name at O$optimization" >&2
             cat "$fixture_log" >&2
             exit 1

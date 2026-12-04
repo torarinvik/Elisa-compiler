@@ -11,7 +11,7 @@ bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-borrowed-view.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-CASE="$ROOT/test/differential/cases/borrowed_view_locals.elisa"
+CASE="$ROOT/test/differential/cases/views_and_references/borrowed_view_locals.elisa"
 for compiler in "$STAGE0" "$STAGE1"; do
     "$compiler" -emit obj -O2 -o "$WORK/case.o" "$CASE" >"$WORK/compile.log" 2>&1 || { cat "$WORK/compile.log" >&2; exit 1; }
     clang $ELISA_LINK_EXE_FLAGS -o "$WORK/case" "$WORK/case.o" "${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}" >"$WORK/link.log" 2>&1 || { cat "$WORK/link.log" >&2; exit 1; }

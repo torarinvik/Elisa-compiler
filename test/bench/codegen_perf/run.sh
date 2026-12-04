@@ -27,14 +27,15 @@ BENCH_TIMEOUT_SECONDS="${BENCH_TIMEOUT_SECONDS:-900}"
 if [[ -n "${CALLGRIND:-}" ]]; then command -v valgrind >/dev/null || { echo "CALLGRIND=1 requires valgrind" >&2; exit 2; }; fi
 benches=("$@")
 if [[ ${#benches[@]} -eq 0 ]]; then
-  while IFS= read -r source; do benches+=("${source%.elisa}"); done < <(cd "$HERE" && printf '%s\n' *.elisa | sort)
+  # benchmark_sources.py lists the checked kernels at the top of this folder and the programs below programs/.
+  while IFS= read -r name; do benches+=("$name"); done < <(python3 "$HERE/benchmark_sources.py" "$HERE")
 fi
 [[ ${#benches[@]} -gt 0 ]] || { echo "no benchmark sources found" >&2; exit 2; }
 for benchmark in "${benches[@]}"; do
   [[ "$benchmark" =~ ^[A-Za-z0-9_]+$ ]] || { echo "invalid benchmark name: $benchmark" >&2; exit 2; }
-  [[ -f "$HERE/$benchmark.elisa" ]] || { echo "missing Elisa source: $HERE/$benchmark.elisa" >&2; exit 2; }
+  stem="$(python3 "$HERE/benchmark_sources.py" "$HERE" "$benchmark")" || { echo "missing Elisa source: $benchmark.elisa in $HERE" >&2; exit 2; }
   if [[ -z "${SKIP_C:-}" ]]; then
-    [[ -f "$HERE/$benchmark.c" ]] || { echo "missing C source: $HERE/$benchmark.c" >&2; exit 2; }
+    [[ -f "$stem.c" ]] || { echo "missing C source: $stem.c" >&2; exit 2; }
   fi
 done
 
@@ -301,7 +302,8 @@ PY
 printf '%-14s %-8s %10s %6s %14s\n' bench variant cpu_s rc instr
 TIMED_ADMISSION_PASSED=0
 for b in "${benches[@]}"; do
-  src="$HERE/$b.elisa"
+  stem="$(python3 "$HERE/benchmark_sources.py" "$HERE" "$b")"
+  src="$stem.elisa"
   load_gate "before builds for $b"
   if [[ -n "${S1_BIN:-}" ]]; then s1=("$S1_BIN" -emit obj); else s1=(bash "$ROOT/scripts/elisac_stage1.sh"); fi
   if ! "${s1[@]}" -O2 -o "$OUT/$b.s1.o" "$src" >"$OUT/$b.s1.log" 2>&1; then
@@ -320,7 +322,7 @@ for b in "${benches[@]}"; do
     # (Always with the runtime object: on Linux the clang shim ignores unresolved symbols,
     # so a runtime-less link "succeeds" and the program calls address 0.)
   fi
-  if [[ -z "${SKIP_C:-}" ]] && ! clang -O2 -o "$OUT/$b.c" "$HERE/$b.c" 2>"$OUT/$b.c.log"; then
+  if [[ -z "${SKIP_C:-}" ]] && ! clang -O2 -o "$OUT/$b.c" "$stem.c" 2>"$OUT/$b.c.log"; then
     echo "$b: C build failed (see $OUT/$b.c.log)" >&2; exit 2
   fi
   load_gate "after builds for $b"

@@ -111,7 +111,7 @@ for required in (
 ):
     if required not in header_parser:
         raise SystemExit(f"captured-loop proof relies on parser duplicate-capture rejection: {required}")
-count_sum_fixture = (ROOT / "test/bench/codegen_perf/darray_count_sum.elisa").read_text()
+count_sum_fixture = (ROOT / "test/bench/codegen_perf/programs/dynamic_arrays/darray_count_sum.elisa").read_text()
 if "s: mutable u64 = 12345" not in count_sum_fixture or "xs <- for i in 0..<4000000 |xs, s| -> xs:" not in count_sum_fixture:
     raise SystemExit("captured-loop freshness proof must retain the DArray plus scalar accumulator benchmark shape")
 
@@ -198,7 +198,7 @@ if "literal_capacity<-8ifliteral_capacity<8" not in array_literal or "literal_ca
 if "emit_darray_reserve(temporary,expected,literal_initial_capacity" not in array_literal:
     raise SystemExit("ordinary non-empty DArray literals must reserve their initial capacity")
 
-benchmark = (ROOT / "test/bench/codegen_perf/darray_count_sum.elisa").read_text()
+benchmark = (ROOT / "test/bench/codegen_perf/programs/dynamic_arrays/darray_count_sum.elisa").read_text()
 benchmark_tokens = (
     "xs: mutable darray[i64] = []",
     "xs.reserve(4000000)",

@@ -10,7 +10,7 @@ if [ ! -x "$ELISACORE_BIN" ] || [ ! -x "$LLVM_CONFIG" ]; then
     exit 1
 fi
 mkdir -p "$ROOT/build"
-if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_template_analysis_smoke.o" "$ROOT/test/breadth/easm_template_analysis_smoke.elisa" 2>"$ROOT/build/easm_template_analysis_smoke.log"; then
+if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_template_analysis_smoke.o" "$ROOT/test/breadth/easm/parsing/easm_template_analysis_smoke.elisa" 2>"$ROOT/build/easm_template_analysis_smoke.log"; then
     echo "easm_template_analysis_smoke FAILED: stage1 template verifier test did not compile"
     sed -n '1,20p' "$ROOT/build/easm_template_analysis_smoke.log"
     exit 1

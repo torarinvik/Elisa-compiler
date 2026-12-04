@@ -36,7 +36,7 @@ import os, re, subprocess, sys
 stage0, stage1, work = sys.argv[1:]
 work = Path(work); root = Path(os.environ['ROOT'])
 runtime = root / 'build/runtime/elisacore_runtime.o'
-source = root / 'test/differential/cases/extern_ensure.elisa'
+source = root / 'test/differential/cases/foreign_interface/extern_ensure.elisa'
 
 # 1. The guard is emitted once -- for the untrusted extern only -- and the declarations agree.
 guards, declares = [], []

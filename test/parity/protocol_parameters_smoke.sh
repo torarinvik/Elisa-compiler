@@ -15,7 +15,7 @@ for fixture in protocol_value_parameters protocol_parameter_in_module protocol_r
     for stage in 0 1; do
         compiler="$STAGE0"
         [[ "$stage" == 0 ]] || compiler="$STAGE1"
-        "$compiler" -emit obj -o "$WORK/values$stage.o" "$ROOT/test/differential/cases/$fixture.elisa"
+        "$compiler" -emit obj -o "$WORK/values$stage.o" "$ROOT/test/differential/cases/protocols_and_impls/$fixture.elisa"
         clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/values$stage" "$WORK/values$stage.o" "$WORK/hooks.o" "$ROOT/build/runtime/elisacore_runtime.o"
         "$WORK/values$stage" > "$WORK/output$stage"
         printf '%s: stage%s runtime PASS\n' "$fixture" "$stage"

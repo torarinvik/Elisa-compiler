@@ -11,7 +11,7 @@ PROGRESS_SOURCE = (ROOT / "src/semantic/contracts/termination/check_progress_saf
 TERMINATION_SOURCE = (ROOT / "src/semantic/resolution/control_flow/resolve_flow_termination.elisa").read_text()
 PARSER_EXPR = (ROOT / "src/parser/expressions/parser_expr.elisa").read_text() + (ROOT / "src/parser/expressions/parser_expr_keywords.elisa").read_text()
 PARSER_STMT = (ROOT / "src/parser/statements/parser_stmt_pattern_arms.elisa").read_text()
-ATOM = (ROOT / "test/atoms/catch_totality_offset_identity.elisa").read_text()
+ATOM = (ROOT / "test/atoms/error_handling/catch_totality_offset_identity.elisa").read_text()
 match = re.search(
     r"(?ms)^        def progress_catch_error_arms_total_at_offset\(.*?(?=^        def |^    public:|\Z)",
     SOURCE,

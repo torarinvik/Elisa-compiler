@@ -10,7 +10,7 @@ if [ ! -x "$ELISACORE_BIN" ] || [ ! -x "$LLVM_CONFIG" ]; then
     exit 1
 fi
 mkdir -p "$ROOT/build"
-if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_register_contract_smoke.o" "$ROOT/test/breadth/easm_register_contract_smoke.elisa" 2>"$ROOT/build/easm_register_contract_smoke.log"; then
+if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_register_contract_smoke.o" "$ROOT/test/breadth/easm/verification/easm_register_contract_smoke.elisa" 2>"$ROOT/build/easm_register_contract_smoke.log"; then
     echo "easm_register_contract_smoke FAILED: stage1 verifier test did not compile"
     sed -n '1,20p' "$ROOT/build/easm_register_contract_smoke.log"
     exit 1

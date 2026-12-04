@@ -18,7 +18,7 @@ from pathlib import Path
 import os, re, subprocess, sys
 stage0, stage1, work = sys.argv[1:]
 work = Path(work).resolve(); root = Path(os.environ['ROOT'])
-source = root / 'test/differential/cases/extern_view_split.elisa'
+source = root / 'test/differential/cases/foreign_interface/extern_view_split.elisa'
 declares = []
 for stage, compiler in enumerate((stage0, stage1)):
     ll = work / f'split{stage}.ll'
@@ -40,7 +40,7 @@ for stage, compiler in enumerate((stage0, stage1)):
 assert codes == [0, 0], codes
 print('extern_view_split: declarations byte-identical, runtime PASS', flush=True)
 # `@bounds`: the legacy prototype's (ptr, len) order, runtime, and stage0-identical rejections.
-source = root / 'test/differential/cases/extern_bounds.elisa'
+source = root / 'test/differential/cases/foreign_interface/extern_bounds.elisa'
 codes = []
 for stage, compiler in enumerate((stage0, stage1)):
     ll = work / f'bounds{stage}.ll'

@@ -70,7 +70,7 @@ for import_path in (
     if "catch_module_qualifier_alias_target(" in import_path or \
             "catch_module_path_matches_relative(import_module, raw_module, declaration_module)" not in import_path:
         raise SystemExit("ErrorSet imports must use their raw path qualified by the importer namespace")
-atom = (ROOT / "test/atoms/errorset_shadow_identity.elisa").read_text()
+atom = (ROOT / "test/atoms/error_handling/errorset_shadow_identity.elisa").read_text()
 for probe in (
     'return 14 if esh_is_error_set_visible(alias_import_rows, "Fault", "Consumer", 900, path_table)',
     'return 52 if not esh_is_error_set_visible(raw_import_rows, "Fault", "Consumer", 900, path_table)',
@@ -85,7 +85,7 @@ param_scope_lookup = function_source("errorset_param_for_scope", ERRORSET_PARAM)
 param_identity = function_source("errorset_param_at", ERRORSET_PARAM)
 param_candidate_collection = function_source("errorset_collect_candidates_from", ERRORSET_PARAM)
 param_import_order = function_source("errorset_import_precedes_call", ERRORSET_PARAM)
-param_identity_atom = (ROOT / "test/atoms/errorset_param_identity.elisa").read_text()
+param_identity_atom = (ROOT / "test/atoms/error_handling/errorset_param_identity.elisa").read_text()
 if not all(fragment in param_identity for fragment in (
         "function_offset: u32, function_module: sview",
         "annotation.line != function_line or annotation.module != function_module",

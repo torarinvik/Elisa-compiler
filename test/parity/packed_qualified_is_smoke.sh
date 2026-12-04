@@ -34,7 +34,7 @@ SEMANTIC_DIAGNOSTIC='is expects a variant of enum "Alpha.Node", got Beta.Leaf.Va
 for level in O0 O2; do
     for name in local_store_helper packed_qualified_is_sibling packed_qualified_is_module_collision; do
         source="$ROOT/test/repro/$name.elisa"
-        [[ "$name" != local_store_helper ]] || source="$ROOT/test/differential/cases/local_store_helper.elisa"
+        [[ "$name" != local_store_helper ]] || source="$ROOT/test/differential/cases/packed_stores_and_hierarchies/local_store_helper.elisa"
         for stage in 0 1; do
             compiler="$STAGE0"; [[ "$stage" == 0 ]] || compiler="$STAGE1"
             object="$WORK/$name-$level-$stage.o"

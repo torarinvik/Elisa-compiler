@@ -35,7 +35,7 @@ MEMORY = ROOT / "src/backend/easm/verification/easm_verify_memory.elisa"
 MEMORY_EFFECTS = ROOT / "src/backend/easm/verification/easm_verify_memory_effects.elisa"
 MEMSTATE = ROOT / "src/backend/easm/verification/easm_memstate_domain.elisa"
 LAYOUT_PARSER = ROOT / "src/backend/easm/easm_parse.elisa"
-INTEGRATION = ROOT / "test/breadth/easm_checked_decimal_parse_smoke.elisa"
+INTEGRATION = ROOT / "test/breadth/easm/parsing/easm_checked_decimal_parse_smoke.elisa"
 STDIN_DRIVER = ROOT / "test/breadth/easm_verify_stdin.elisa"
 ENFORCEMENT_TEST = ROOT / "scripts/assembly_verification/easm_enforcement_fuzz.py"
 

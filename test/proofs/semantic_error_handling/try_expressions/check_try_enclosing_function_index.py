@@ -322,7 +322,7 @@ inputs = list(dict.fromkeys([
     *PARSER_NOMINAL_SOURCES,
     ZERO_OFFSET_ENCLOSING_FIXTURE,
     SHARED_HELPERS / "parity_smoke_source.py", *parity_smoke_inputs(TRY_SMOKE),
-    ROOT / "test/atoms/try_fallback_source.elisa",
+    ROOT / "test/atoms/error_handling/try_fallback_source.elisa",
     ROOT / "test/repro/try_overload_private_same_named_module_types.elisa",
     ROOT / "test/parity/try_overload_private_same_named_module_types_smoke.sh",
     ROOT / "test/repro/try_overload_nominal_identity_controls.elisa",

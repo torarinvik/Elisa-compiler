@@ -53,9 +53,11 @@ with tempfile.TemporaryDirectory(prefix="elisa-compiler-atoms-") as work:
         started = time.perf_counter()
         unit = ROOT / ("src/backend/codegen.elisa" if atom == "backend" else "src/driver/elisac.elisa" if atom == "pymodule_struct_typedef" else "src/semantic/semantic.elisa")
         source, obj, binary = (work / f"{atom}{ext}" for ext in (".elisa", ".o", ""))
-        probe = f"test/atoms/compiler_{atom}.elisa" if atom in ("semantic", "backend") else f"test/atoms/{atom}.elisa"
+        probe_name = f"compiler_{atom}.elisa" if atom in ("semantic", "backend") else f"{atom}.elisa"
+        # Each probe sits in one topic folder below test/atoms, and its name occurs once there.
+        probe = next((ROOT / "test/atoms").glob(f"*/{probe_name}"))
         run([sys.executable, str(ROOT / "scripts/development_probes/compiler_atom_slice.py"), str(unit),
-             str(ROOT / probe), str(source)])
+             str(probe), str(source)])
         proof_mode = "-strict" if atom in ("pymodule_struct_typedef", "try_fallback_source", "authority_coverage", "authority_annotation_index", "iterator_alias_resolution", "lmut_scope", "loop_program_view", "type_region_suffix", "holder_view_depth", "holder_view_wrappers", "foreign_handle_flow", "holder_comprehension_alias", "try_fallible_entry", "type_path_alias", "destructured_store", "binding_alias_metadata", "module_alias_scope") else "-permissive"
         run([COMPILER, "-emit", "obj", proof_mode, "-O0", "-o", str(obj), str(source)], env=env)
         flags = ["-Wl,-dead_strip"] if sys.platform == "darwin" else ["-Wl,--gc-sections"]

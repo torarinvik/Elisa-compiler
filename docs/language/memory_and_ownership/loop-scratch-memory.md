@@ -193,7 +193,7 @@ is silent. For example:
 
 ```
 ELISA_EXPLAIN_MEMORY=1 bin/elisac-stage1 -emit obj -o /tmp/reduction.o \
-  test/differential/cases/loop_scratch_summary_reduction.elisa
+  test/differential/cases/loop_scratch_memory/loop_scratch_summary_reduction.elisa
 ```
 
 Across five complete elisa-profiler captures, the reduction case falls from

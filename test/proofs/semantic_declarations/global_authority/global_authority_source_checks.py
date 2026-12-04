@@ -81,7 +81,7 @@ def check_global_authority_source(
             "ga_refs_cover_at(allowed,allowed_scopes,allowed_offsets" not in impl_check or \
             "table.effect_canonical_row_offset[row]" not in impl_check:
         raise SystemExit("protocol effect conformance drops source offsets while comparing aliases")
-    alias_atom = (ROOT / "test/atoms/authority_coverage.elisa").read_text()
+    alias_atom = (ROOT / "test/atoms/names_types_and_declarations/authority_coverage.elisa").read_text()
     for probe in (
         'ga_ref_covers("P::Cap.Read", "Old::Cap.Read", 0, 0, &permission_aliases, 0, 125, 125)',
         'ga_ref_covers("P::Cap.Read", "Old::Cap.Read", 0, 0, &permission_aliases, 0, 150, 150)',

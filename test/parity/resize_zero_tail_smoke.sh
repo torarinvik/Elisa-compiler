@@ -11,7 +11,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/resize-zero-tail.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 for level in -O0 -O2; do
-    bash "$ROOT/scripts/elisac_stage1.sh" "$level" -o "$WORK/probe.o" "$ROOT/test/differential/cases/resize_zero_tail.elisa" >"$WORK/compile.log" 2>&1 \
+    bash "$ROOT/scripts/elisac_stage1.sh" "$level" -o "$WORK/probe.o" "$ROOT/test/differential/cases/collections_and_structs/resize_zero_tail.elisa" >"$WORK/compile.log" 2>&1 \
         || { echo "resize zero tail smoke FAIL: $level compile" >&2; cat "$WORK/compile.log" >&2; exit 1; }
     clang $ELISA_LINK_EXE_FLAGS -o "$WORK/probe" "$WORK/probe.o" "$ROOT/build/runtime/elisacore_runtime.o"
     status=0

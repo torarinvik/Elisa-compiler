@@ -24,7 +24,7 @@ import os, subprocess, sys
 stage0, stage1, work = sys.argv[1:]
 work = Path(work); root = Path(os.environ['ROOT'])
 runtime = root / 'build/runtime/elisacore_runtime.o'
-source = root / 'test/differential/cases/extern_enum.elisa'
+source = root / 'test/differential/cases/foreign_interface/extern_enum.elisa'
 
 def compile_errors(compiler, text, name):
     path = work / f'{name}.elisa'

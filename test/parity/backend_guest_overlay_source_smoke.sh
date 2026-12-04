@@ -16,7 +16,7 @@ if ! REPO_ROOT="$ROOT" bash "$ROOT/test/parity/build_emit_native.sh"; then
     exit 1
 fi
 IR="$ROOT/build/guest_overlay_source.ll"
-if ! cat "$ROOT/test/breadth/guest_overlay_source_smoke.elisa" | "$ROOT/build/emit_native" >"$IR" 2>"$ROOT/build/guest_overlay_source.err"; then
+if ! cat "$ROOT/test/breadth/easm/code_generation/guest_overlay_source_smoke.elisa" | "$ROOT/build/emit_native" >"$IR" 2>"$ROOT/build/guest_overlay_source.err"; then
     echo "backend_guest_overlay_source_smoke FAILED: emit returned non-zero"
     cat "$ROOT/build/guest_overlay_source.err"
     exit 1

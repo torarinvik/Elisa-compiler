@@ -11,7 +11,7 @@ if [ ! -x "$ELISACORE_BIN" ] || [ ! -x "$LLVM_CONFIG" ]; then
     exit 0
 fi
 mkdir -p "$ROOT/build"
-if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_enforcement_property_smoke.o" "$ROOT/test/breadth/easm_enforcement_property_smoke.elisa" 2>"$ROOT/build/easm_enforcement_property_smoke.log"; then
+if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_enforcement_property_smoke.o" "$ROOT/test/breadth/easm/verification/easm_enforcement_property_smoke.elisa" 2>"$ROOT/build/easm_enforcement_property_smoke.log"; then
     echo "easm_enforcement_property_smoke FAILED: did not compile"
     rg -n "error:" "$ROOT/build/easm_enforcement_property_smoke.log" | tail -20
     exit 1

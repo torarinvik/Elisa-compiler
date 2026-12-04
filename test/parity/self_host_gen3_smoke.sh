@@ -280,8 +280,8 @@ echo "self_host_gen3_smoke stage C OK: gen3.o == gen4.o byte-identical (FIXPOINT
 # a struct's LLVM type with exactly that test, so a wrong answer left the type null and
 # silently dropped the `sret` attribute from every function returning it: a different but
 # entirely self-consistent ABI, which is why the compiler still worked and only the
-# fixpoint noticed. Fixed in codegen_expr_binary_tail.elisa; test/differential/cases/
-# opaque_handle_identity.elisa pins the lowering.
+# fixpoint noticed. Fixed in codegen_expr_binary_tail.elisa;
+# test/differential/cases/foreign_interface/opaque_handle_identity.elisa pins the lowering.
 #
 # This stage makes the same class of bug fail EVERY run instead of one in ten. It needs a
 # stage1-BUILT compiler (the stage0-built seed never reproduced it) and an aggregate over

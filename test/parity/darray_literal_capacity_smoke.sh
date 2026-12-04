@@ -13,12 +13,12 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 for level in 0 2; do
     for compiler in "$STAGE0" "$STAGE1"; do
         for fixture in darray_literal_capacity_parity amm_return_after_arena_free; do
-            "$compiler" -emit obj "-O$level" -o "$WORK/case.o" "$ROOT/test/differential/cases/$fixture.elisa" >"$WORK/compile.log" 2>&1 || { cat "$WORK/compile.log" >&2; exit 1; }
+            "$compiler" -emit obj "-O$level" -o "$WORK/case.o" "$ROOT/test/differential/cases/automatic_memory/$fixture.elisa" >"$WORK/compile.log" 2>&1 || { cat "$WORK/compile.log" >&2; exit 1; }
             clang $ELISA_LINK_EXE_FLAGS -o "$WORK/case" "$WORK/case.o" "${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}" "$ROOT/test/parity/profile_hooks.c" >"$WORK/link.log" 2>&1 || { cat "$WORK/link.log" >&2; exit 1; }
             elisa_run_timeout 10 "$WORK/case" || { echo "$fixture failed at -O$level with $compiler" >&2; exit 1; }
         done
     done
 done
-"$STAGE1" -emit llvm -O0 -o "$WORK/stack.ll" "$ROOT/test/differential/cases/amm_return_after_arena_free.elisa"
+"$STAGE1" -emit llvm -O0 -o "$WORK/stack.ll" "$ROOT/test/differential/cases/automatic_memory/amm_return_after_arena_free.elisa"
 grep -q 'arena_init_stack_block' "$WORK/stack.ll" || { echo 'frame-block optimization was not exercised' >&2; exit 1; }
 echo 'darray literal capacity and frame-backed arena parity OK'

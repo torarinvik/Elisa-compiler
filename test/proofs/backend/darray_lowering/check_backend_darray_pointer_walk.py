@@ -27,7 +27,7 @@ LOWERING = ROOT / "src/backend/statements/control_flow/codegen_stmt_for_shapes.e
 ITERABLE_LOWERING = ROOT / "src/backend/statements/control_flow/codegen_stmt_for_shapes_iterable.elisa"
 TYPE_SIZES = ROOT / "src/backend/types/codegen_type_sizes.elisa"
 ABI_FACTS = ROOT / "src/backend/declarations/codegen_abi_facts.elisa"
-BENCHMARK = ROOT / "test/bench/codegen_perf/darray_sum.elisa"
+BENCHMARK = ROOT / "test/bench/codegen_perf/programs/dynamic_arrays/darray_sum.elisa"
 POSITIVE = HERE / "backend_darray_pointer_walk.elisa"
 NEGATIVE = HERE / "backend_darray_pointer_walk_rejected.elisa"
 

@@ -11,7 +11,7 @@ if [ ! -x "$ELISACORE_BIN" ] || [ ! -x "$LLVM_CONFIG" ]; then
 fi
 mkdir -p "$ROOT/build"
 if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_coq_memstate_fidelity_smoke.o" \
-    "$ROOT/test/breadth/easm_coq_memstate_fidelity_smoke.elisa" \
+    "$ROOT/test/breadth/easm/verification/easm_coq_memstate_fidelity_smoke.elisa" \
     2>"$ROOT/build/easm_coq_memstate_fidelity_smoke.log"; then
     echo "easm_coq_memstate_fidelity_smoke FAILED: lattice mirror did not compile"
     tail -30 "$ROOT/build/easm_coq_memstate_fidelity_smoke.log"

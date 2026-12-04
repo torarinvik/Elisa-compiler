@@ -40,7 +40,7 @@ for case in ('nested_module_const', 'nested_module_const_kinds', 'nested_module_
     codes = []
     for stage, compiler in enumerate((stage0, stage1)):
         obj, exe = work / f'{case}{stage}.o', work / f'{case}{stage}'
-        r = subprocess.run([compiler, '-emit', 'obj', '-O0', '-o', str(obj), str(root/'test/differential/cases'/f'{case}.elisa')], capture_output=True, timeout=60)
+        r = subprocess.run([compiler, '-emit', 'obj', '-O0', '-o', str(obj), str(root/'test/differential/cases/modules'/f'{case}.elisa')], capture_output=True, timeout=60)
         assert r.returncode == 0, (compiler, r.stderr)
         subprocess.run(['clang', *os.environ['ELISA_LD_DEAD_STRIP'].split(), *os.environ['ELISA_LINK_EXE_FLAGS'].split(), '-o', str(exe), str(obj), str(work/'hooks.o'), str(root/'build/runtime/elisacore_runtime.o')], check=True)
         codes.append(subprocess.run([str(exe)], timeout=90).returncode)

@@ -10,7 +10,7 @@ if [ ! -x "$ELISACORE_BIN" ] || [ ! -x "$LLVM_CONFIG" ]; then
     exit 1
 fi
 mkdir -p "$ROOT/build"
-if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_backend_api_smoke.o" "$ROOT/test/breadth/easm_backend_api_smoke.elisa" 2>"$ROOT/build/easm_backend_api_smoke.log"; then
+if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_backend_api_smoke.o" "$ROOT/test/breadth/easm/code_generation/easm_backend_api_smoke.elisa" 2>"$ROOT/build/easm_backend_api_smoke.log"; then
     echo "easm_backend_api_smoke FAILED: backend API did not compile"
     rg -n "error:" "$ROOT/build/easm_backend_api_smoke.log" | tail -20
     exit 1
