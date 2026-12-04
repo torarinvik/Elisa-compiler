@@ -123,6 +123,36 @@ compiler unrolls it in full. Every index into the array is then a constant,
 which lets the array stay in the thread's registers, as on [NVIDIA
 GPUs](nvidia.md#arrays-a-thread-holds).
 
+## Generic structs and functions
+
+A generic struct is a Metal template, and each type that uses it names its
+type arguments, so `Pair[f32]` is `Pair<float>`:
+
+```elisa
+struct Pair[T]:
+    first: T
+    second: T
+
+def larger[T](pair: Pair[T]) -> T:
+    pair.first if pair.first > pair.second else pair.second
+```
+
+```metal
+template <typename T>
+struct Pair {
+    T first;
+    T second;
+};
+```
+
+A generic function is a template too. A call that names its type
+arguments, `larger[u32](whole)`, is written with them, `larger<uint>(...)`.
+A call that names none leaves them to Metal's compiler, which works each
+one out from the arguments, so a type parameter that no parameter's type
+names, such as `Tag` of `def tagged[Tag](value: f32) -> f32`, must be named
+in the call. A parameter that is a value, such as `N` of `[N: usize]`, is
+refused.
+
 ## Half precision
 
 An `f16` ([half precision](../language/numbers_and_platforms/half-precision.md)) is Metal's
@@ -139,6 +169,9 @@ declarations it reads is refused, since it might be either:
 ```elisa
 limit = 0.5    # refused beside f16 values: give it a type, `limit: f16 = 0.5`
 ```
+
+A local declared without a type, `index = Gpu::thread_in_grid()`, is
+written with `auto`, so Metal's compiler gives it the type of its value.
 
 A name declared more than once in a function, such as an accumulator
 `|scale: f32 = 1.0|` in two loops, has the type its declarations agree on.
@@ -176,8 +209,10 @@ the example does.
 - A `match` arm that takes a struct or a tuple apart is refused, and so is
   a guard on an arm that names the values its variant carries. Values of an
   enum with carried values are told apart with `match`, not with `==`.
-- `Gpu::grid_barrier` and the standard library's atomic cells are not
-  written yet and are refused.
+- The standard library's atomic types, `AtomicCell[T]` and
+  `AtomicSlot[T]`, are refused, and so is any call that passes one, such as
+  `Gpu::grid_barrier`: their operations would be plain reads and writes in
+  Metal source, which race.
 - A kernel must not reach the Elisa runtime: allocation, `region` blocks,
   panics and console output have no GPU implementation. Overflow and bounds
   are not checked in Metal source.
@@ -185,4 +220,6 @@ the example does.
 - Each refusal names the file and line of the construct, as
   ``kernels.elisa:12: error: -emit msl cannot express the type `f64` ``, the
   included file's own name and line where the construct is written there.
+  A construct the writer meets twice, such as a kernel's parameter type, is
+  reported once.
 - A refused program leaves the output file empty.
