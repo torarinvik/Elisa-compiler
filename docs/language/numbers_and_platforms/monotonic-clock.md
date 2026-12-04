@@ -11,16 +11,14 @@ include "std:elisacore_runtime_prelude.elisa"
 include "std:elisacore_runtime_clock.elisa"
 
 def waited_too_long(started: u64, limit_microseconds: u64) -> bool:
-    monotonic_microseconds() - started > limit_microseconds
+    can Time.Read:
+        monotonic_microseconds() - started > limit_microseconds
 ```
 
-The caller needs no capability: the function reads the system clock inside its own
-`can Time.Read:` block. It exists on macOS, Linux and FreeBSD (`clock_gettime` with
+Reading the clock is the effect `Time.Read`. The function grants it around its own
+system calls, and, as with every local grant, the effect stays visible to its callers:
+wrap a call in `can Time.Read:` as above. Stage0 warns about a call without that grant
+(`requires can[Time] and has no explicit local effect grant`); Stage1 does not check it
+yet. The function exists on macOS, Linux and FreeBSD (`clock_gettime` with
 `CLOCK_MONOTONIC`) and on Windows (`QueryPerformanceCounter`); a WebAssembly target
 has no definition of it.
-
-The file is new in this repository's copy of the standard library. Elisa-core's
-canonical copy, `compiler/runtime/elisacore_std/`, does not have it yet, so
-`scripts/check_runtime_drift.sh` reports it as drift until the file is copied there:
-the guard is meant to stay strict, and a file added here is finished only once
-Elisa-core has it too.
