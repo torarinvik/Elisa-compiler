@@ -10,7 +10,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 fi
 
 # run_case <name> <elisa-source> <expected-exit-code>
-run_case() {
+# Runs in the case pool (backend_smoke_pool.sh); run_case_now does the work.
+run_case() { backend_case_spawn run_case_now "$@"; }
+run_case_now() {
     local name="$1" src="$2" want="$3"
     total=$((total + 1))
     local ll="$BUILD/case_$name.ll" obj="$BUILD/case_$name.o" exe="$BUILD/case_$name"

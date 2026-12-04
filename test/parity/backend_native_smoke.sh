@@ -78,10 +78,13 @@ pass=0
 total=0
 
 SMOKE_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# The cases run several at a time; see backend_smoke_pool.sh for what that keeps unchanged.
+source "$SMOKE_DIR/backend_and_llvm/native_backend_cases/backend_smoke_pool.sh"
 source "$SMOKE_DIR/backend_and_llvm/native_backend_cases/backend_smoke_behavior.sh"
 source "$SMOKE_DIR/backend_and_llvm/native_backend_cases/backend_smoke_ir.sh"
 source "$SMOKE_DIR/backend_and_llvm/native_backend_cases/backend_smoke_differential.sh"
 source "$SMOKE_DIR/backend_and_llvm/native_backend_cases/backend_smoke_declines.sh"
+backend_cases_drain
 
 if [ "$pass" -ne "$total" ]; then
     echo "backend_native_smoke FAILED: passed=$pass total=$total"

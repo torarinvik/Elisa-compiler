@@ -117,7 +117,7 @@ names by its earlier place directly in `test/parity/`.
 | [`modules_and_visibility/private_members/`](../../test/parity/modules_and_visibility/private_members/) | Private functions and fields: when a call or field access may see them. |
 | [`modules_and_visibility/static_branches/`](../../test/parity/modules_and_visibility/static_branches/) | `static if`, `static assert` and static error directives, and the names each branch sees. |
 | [`modules_and_visibility/names_and_imports/`](../../test/parity/modules_and_visibility/names_and_imports/) | Name lookup across modules: qualified names, imports, constants and enums. |
-| [`backend_and_llvm/native_backend_cases/`](../../test/parity/backend_and_llvm/native_backend_cases/) | The parts of `backend_native_smoke.sh` (behaviour, declines, differential, IR) and other native code generation checks. |
+| [`backend_and_llvm/native_backend_cases/`](../../test/parity/backend_and_llvm/native_backend_cases/) | The parts of `backend_native_smoke.sh` (behaviour, declines, differential, IR, and `backend_smoke_pool.sh`, which runs its cases several at a time with the same counts and log order) and other native code generation checks. |
 | [`backend_and_llvm/declines_and_verification/`](../../test/parity/backend_and_llvm/declines_and_verification/) | When the backend declines a program, and checks that its output passes LLVM's verifier and links natively. |
 | [`backend_and_llvm/table_unroll_pass/`](../../test/parity/backend_and_llvm/table_unroll_pass/) | Stage1's table-unroll LLVM pass and its probes. |
 | [`backend_and_llvm/llvm_pass_probes/`](../../test/parity/backend_and_llvm/llvm_pass_probes/) | Other Stage1 LLVM passes: split halves, remainder reduction, zero forwarding and constant global ranges. |

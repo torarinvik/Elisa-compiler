@@ -14,7 +14,9 @@ ELISA_NATIVE_ARCH="${ELISA_NATIVE_ARCH:-$("$LLVM_CONFIG" --host-target | cut -d-
 # with no `extern strlen` to measure it), assert instead that stage1 emits the same IR LINE
 # stage0 does. Weaker than a behavioral differential, so it is used only where behavior is
 # genuinely unobservable -- never as a substitute for one.
-ir_case() {
+# Runs in the case pool (backend_smoke_pool.sh); ir_case_now does the work.
+ir_case() { backend_case_spawn ir_case_now "$@"; }
+ir_case_now() {
     local name="$1" src="$2" pattern="$3"
     total=$((total + 1))
     local ll="$BUILD/ir_$name.ll" s0ll="$BUILD/ir_${name}_s0.ll"
@@ -67,7 +69,9 @@ ir_case extern_optional_ptr_return 'extern malloc(n: usize) -> mutable heap void
 #
 # The shape itself was still read out of stage0's SOURCE (llvm_autovec_verify.go), not
 # invented: `!llvm.loop !{<self>, !{"elisa.autovec.expected", pos, reason}}`.
-stage1_ir_case() {
+# Runs in the case pool (backend_smoke_pool.sh); stage1_ir_case_now does the work.
+stage1_ir_case() { backend_case_spawn stage1_ir_case_now "$@"; }
+stage1_ir_case_now() {
     local name="$1" src="$2" pattern="$3"
     total=$((total + 1))
     local ll="$BUILD/s1ir_$name.ll"
@@ -81,7 +85,9 @@ stage1_ir_case() {
     fi
 }
 
-stage1_ir_env_case() {
+# Runs in the case pool (backend_smoke_pool.sh); stage1_ir_env_case_now does the work.
+stage1_ir_env_case() { backend_case_spawn stage1_ir_env_case_now "$@"; }
+stage1_ir_env_case_now() {
     local name="$1" env_name="$2" env_value="$3" src="$4" pattern="$5"
     total=$((total + 1))
     local ll="$BUILD/s1ir_${name}.ll"
@@ -95,7 +101,9 @@ stage1_ir_env_case() {
     fi
 }
 
-stage1_ir_env_absent_case() {
+# Runs in the case pool (backend_smoke_pool.sh); stage1_ir_env_absent_case_now does the work.
+stage1_ir_env_absent_case() { backend_case_spawn stage1_ir_env_absent_case_now "$@"; }
+stage1_ir_env_absent_case_now() {
     local name="$1" env_name="$2" env_value="$3" src="$4" pattern="$5"
     total=$((total + 1))
     local ll="$BUILD/s1irabs_${name}.ll"
@@ -111,7 +119,9 @@ stage1_ir_env_absent_case() {
 
 # The ABSENCE assertion needs its own helper: `grep -E` has no negative lookahead (that is
 # PCRE), so "must not contain" cannot be spelled as a pattern.
-stage1_ir_absent_case() {
+# Runs in the case pool (backend_smoke_pool.sh); stage1_ir_absent_case_now does the work.
+stage1_ir_absent_case() { backend_case_spawn stage1_ir_absent_case_now "$@"; }
+stage1_ir_absent_case_now() {
     local name="$1" src="$2" pattern="$3"
     total=$((total + 1))
     local ll="$BUILD/s1irabs_$name.ll"
@@ -125,7 +135,9 @@ stage1_ir_absent_case() {
     fi
 }
 
-stage1_ir_env_file_absent_case() {
+# Runs in the case pool (backend_smoke_pool.sh); stage1_ir_env_file_absent_case_now does the work.
+stage1_ir_env_file_absent_case() { backend_case_spawn stage1_ir_env_file_absent_case_now "$@"; }
+stage1_ir_env_file_absent_case_now() {
     local name="$1" env_name="$2" env_value="$3" source_path="$4" pattern="$5"
     total=$((total + 1))
     local ll="$BUILD/s1irabs_${name}.ll"
@@ -215,6 +227,8 @@ stage1_ir_case darray_checked_reserve_bound 'def main() -> i64:\n    xs: mutable
 stage1_ir_case defer_function '@link_name(sink)\nextern sink(value: i64) -> void\n\ndef keep() -> i64:\n    value: i64 = 10\n    defer function:\n        sink(value)\n    return value\n\ndef main() -> i64:\n    return keep()\n' 'call void @sink\(i64.*\)'
 defer_pool_source='struct ThreadPool:\n    handle: void&?\n\ndef pool_new(threads: usize) -> ThreadPool:\n    return ThreadPool{handle: null}\n\ndef pool_shutdown(pool: ThreadPool&) -> void:\n    return\n\ndef observe(value: i64) -> void:\n    return\n\ndef keep() -> void:\n    pool workers(1):\n        defer block:\n            observe(7.i64())\n\ndef main() -> i64:\n    keep()\n    return 42\n'
 stage1_ir_case defer_block_pool "$defer_pool_source" 'call void @observe\(i64 7\)'
+# The check below reads the IR the case above wrote, so that case must have finished.
+backend_cases_drain
 total=$((total + 1))
 if awk '/call void @observe\(/ { observed = 1 } /call void @pool_shutdown\(/ && observed { ordered = 1 } END { exit !ordered }' "$BUILD/s1ir_defer_block_pool.ll"; then
     pass=$((pass + 1))
