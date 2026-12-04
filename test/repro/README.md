@@ -86,7 +86,7 @@ String views (`sview`) and C strings: their representation, lifetime and runtime
 | `comparison_and_runtime` | 11 | Comparing, clamping and indexing views, string escapes, and views without the standard library. |
 | `get_else_recovery` | 17 | Region-backed views produced by `get ... else` recovery paths. |
 | `region_taint_joins` | 14 | Whether a view still depends on a region after branches, loops and matches join. |
-| `relocation_and_region_ties` | 11 | Views invalidated when their backing array grows, views tied to call results, and unterminated optional casts. |
+| `relocation_and_region_ties` | 12 | Views invalidated when their backing array grows, views tied to call results, unterminated optional casts, and scalar casts stored beside views. |
 | `representation_safety` | 18 | Constructing views and C strings only from bounded, terminated memory. |
 
 ### `zeroed_initialization`
