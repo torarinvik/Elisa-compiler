@@ -404,3 +404,18 @@ def main() -> i64:
         holder.alias.value <- 2
     return 0
 CASE
+# A field of a generic receiver may hold a function: calling it still needs the grant.
+run_case generic_receiver_field_callback_negative 'requires can[Global]' <<'CASE'
+global mutable hot: i64 = 1
+def reader() -> i64:
+    can Global.Read:
+        return hot
+struct Holder[F]:
+    reader: F
+def run[T](holder: T) -> i64:
+    callback = holder.reader
+    return callback()
+def main() -> i64:
+    holder = Holder{reader: reader}
+    return run(holder)
+CASE
