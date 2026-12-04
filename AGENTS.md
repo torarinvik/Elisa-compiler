@@ -7,6 +7,9 @@
 - Do not commit temporary scripts or temporary documentation.
 - Apply a 5-second wall-clock timeout to every Stage0 or Stage1 compiler rebuild after edits but occasional 60 second time limit runs are allowed for debugging purposes, including rebuilds triggered by scripts and Git hooks. If a rebuild times out, profile and optimize it before retrying under the same limit. Measure incremental rebuilds after edits with existing compiler caches. 
 - Cold-cache builds are exempt from the 5-second limit and run under a 300 second guard instead: the first build or seed of a tree, and builds after a toolchain or bootstrap-compiler change or a cleared cache. `scripts/stage1_build_support/stage1_seed_deadline.py` decides which applies to a seed, Elisa-core's `compiler/scripts/rebuild_deadline.py` to a Stage0 build.
+- All documentation should strive to be as easy to understand as possible for people that are unfamiliar with the codebase and domain
+
+* Use expression based style that can be enforced by the compiler such as loop expressions and block expressions, first use comprehensions like array comprehensions(or any other collection comprehension eg. dict comprehension) or fold comprehension if it evaluates to a single value. When they aren't flexible enough use expression based loops that return a value for both while loops and for loops. If none of them makes sense because of practical reasons a loop that returns void is fine, but you should have a good reason to do so.
 
 * Use expression based style that can be enforced by the compiler such as loop expressions and block expressions
 * Use modules including submodules with good public/private hygiene
@@ -43,3 +46,25 @@
 * Use implicit return for last expressions in functions
 
 * Use implicit return for last expressions in functions
+
+* Always use views rather than pointers unless you have a valid reason to use pointers instead
+
+* Use Elisa's typestate feature whenever it can help to increase correctness.
+
+* Consider carefully whether variables or fields should be individual, tuples, or structs.
+
+* Use enums, const modules and algebraic data types with payloads to make the code safer, more organized and easier to reason about as long as it's zero overhead and doesn't decrease performance.
+
+* If you find yourself using ad-hoc methods or workarounds, implement a new language feature into the Elisa compiler.
+
+* Never "work around" a compiler bug, always fix the Elisa compiler first.
+
+* Never create a function in order to avoid creating a block assignment.
+
+* Whenever the Elisa standard library is lacking features, extend it
+
+* Is any Elisa language feature is half-baked, incomplete or would benefit from increased expressiveness work on the compiler to fix it.
+
+* The Elisa compiler has built in Protocols aka traits to handle basic needs, but whenever there's something lacking consider adding a new built in Protocol.
+
+* Use Elisa error unions for error handling
