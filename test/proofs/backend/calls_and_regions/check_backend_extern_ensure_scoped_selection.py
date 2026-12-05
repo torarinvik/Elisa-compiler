@@ -49,7 +49,11 @@ if not all(fragment in selection for fragment in (
 )):
     raise SystemExit("the shared selector must flatten only backend-selected static branches")
 
-emit_module = function_text(module, "emit_module_core")
+# emit_module_core runs the whole pipeline through emit_module_stages, which also
+# serves the `-emit ast` region report; the selection order lives there.
+if "emit_module_stages(file, m, ctx, builder, target_data, want_debug, want_trace, source_name, force_program, checked_contracts, &unused_report, false)" not in function_text(module, "emit_module_core"):
+    raise SystemExit("emit_module_core must run the full emit_module_stages pipeline")
+emit_module = function_text(module, "emit_module_stages")
 select_call = "top: mutable darray[Decl] = select_module_declarations(file, structs)"
 collect_call = "collect_extern_ensures(file, top, structs)"
 thread_call = "top <- lower_value_threading(file, top)"
