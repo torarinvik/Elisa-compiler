@@ -8,18 +8,24 @@
 # thread, and stage0 reports "cannot infer region parameter". Stage1 used to accept it and
 # allocate the growth into a per-call arena (SIGBUS at run time).
 #
+# Stage0 gives the callee that region parameter when the parameter's container is grown through
+# a field or index path at any depth (`p.names.bytes.push`, `p.rows[i].push`) outside an
+# `in …:` or user `region …:` block, or when the parameter is passed on to a callee whose own
+# parameter needs one (forwarding). Both rules are mirrored here, through every statement body
+# (loops, matches, conditionals), with stage0's growth methods.
+#
 # Decidable subset, chosen so it never fires where stage0 binds: the argument is a bare (or
 # `&`-taken) local declared in the caller with a non-ref struct type that owns no container
-# field; the caller is not inside an `in` block (perm/global ambient binds) and the callee takes
+# field; the call is not inside an `in` block (perm/global ambient binds) and the callee takes
 # no Arena& (self-threading). Everything else declines to stay silent.
 extend Semantic:
     private:
         def rpf_is_grow_method(method: sview) -> bool:
             return when method:
-                "push" | "push_back" | "insert" | "append" | "extend" | "resize" | "reserve" -> true
+                "push" | "extend" | "insert" | "resize" | "reserve" | "append" | "put" | "add" -> true
                 _ -> false
 
-        # Root identifier of a field chain `root.f1...fn` (n >= 1), else "".
+        # Root identifier of a field or index path `root.f1[i]...fn` (one step at least), else "".
         def rpf_field_chain_root(expression: Ast::Expr) -> sview:
             can Memory.Allocate, Abort.Panic:
                 match expression:
@@ -27,6 +33,10 @@ extend Semantic:
                         root: sview = ident_name_of(object)
                         return root if root != ""
                         return rpf_field_chain_root(object)
+                    Expr.Index(head, argument, index_line):
+                        root: sview = ident_name_of(head)
+                        return root if root != ""
+                        return rpf_field_chain_root(head)
                     Expr.Paren(inner, paren_line):
                         return rpf_field_chain_root(inner)
                     _:
@@ -48,35 +58,113 @@ extend Semantic:
                     _:
                         return false
 
-        # Whether PARAM is grown through a field chain anywhere in STATEMENTS; an `in` block
-        # makes the whole function decline (stage0 treats perm/global growth as needing no region).
+        # Whether PARAM is grown through a field chain anywhere in STATEMENTS. Growth inside an
+        # `in …:` or `region …:` block already has its allocation region supplied (stage0's
+        # ParamFieldContainerIsGrown does not descend there), so those bodies are skipped.
         def rpf_grows_stmts(statements: darray[Ast::Stmt], param: sview) -> bool:
             can Memory.Allocate, Abort.Panic:
                 for statement in statements:
                     match statement:
                         Stmt.Expr(expression, line):
                             return true if rpf_grows_through(expression, param)
+                        Stmt.VarDecl(name, type_expression, value, line):
+                            return true if rpf_grows_through(value, param)
+                        Stmt.Assign(target, operator, value, line):
+                            return true if rpf_grows_through(value, param)
+                        Stmt.Return(value, line):
+                            if value is returned:
+                                return true if rpf_grows_through(returned, param)
                         Stmt.Block(block_kind, clause, binding, block_body, block_line):
-                            return true if block_kind != "in" and rpf_grows_stmts(block_body, param)
+                            own_region: bool = block_kind == "in" or block_kind == "region"
+                            return true if not own_region and rpf_grows_stmts(block_body, param)
                         Stmt.If(condition, then_body, else_body, if_line):
                             return true if:
                                 rpf_grows_stmts(then_body, param)
                                 rpf_grows_stmts(else_body, param)
+                        Stmt.While(condition, loop_body, while_line):
+                            return true if rpf_grows_stmts(loop_body, param)
+                        Stmt.For(bind, variables, iterable, loop_body, for_line):
+                            return true if rpf_grows_stmts(loop_body, param)
+                        Stmt.Match(scrutinee, arms, match_line):
+                            return true if any arm in arms where rpf_grows_stmts(arm.body, param)
                         _:
                             pass
                 return false
 
-        def rpf_has_in_block(statements: darray[Ast::Stmt]) -> bool:
+        # The top_decls row of the one top-level function named NAME, or -1 when there is none
+        # or several (overloads and redeclarations decline).
+        def rpf_unique_function_row(functions: RpfFunctions&, name: sview) -> i64:
+            can Memory.Allocate, Abort.Panic:
+                matches: mutable u32 = 0
+                matched_row: mutable u32 = 0
+                chain_row: mutable u32 = head if functions.heads.get(name_hash(name)) is head else SYMBOL_INDEX_ROW_NONE
+                while chain_row != SYMBOL_INDEX_ROW_NONE |chain_row, matches, matched_row, functions, name|:
+                    if functions.names[chain_row.usize()] == name:
+                        matches <- matches + 1
+                        matched_row <- functions.decl_rows[chain_row.usize()]
+                    chain_row <- functions.next[chain_row.usize()]
+                return -1 if matches != 1
+                return matched_row.i64()
+
+        # Whether PARAMETER (a by-reference struct parameter of a function with BODY) needs an
+        # inferred region: its container is grown through a path, or it is forwarded to a callee
+        # parameter that needs one. DEPTH bounds the forwarding chain so cycles terminate.
+        def rpf_param_needs_region(file: Ast::File&, functions: RpfFunctions&, structs: NameSet&, body: darray[Ast::Stmt], parameter: sview, depth: u32) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if rpf_grows_stmts(body, parameter)
+                return false if depth > 8
+                return rpf_forwards_stmts(file, functions, structs, body, parameter, depth)
+
+        # Whether STATEMENTS pass PARAMETER (bare or `&`-taken) to a callee parameter that needs
+        # an inferred region. Same bodies as rpf_grows_stmts.
+        def rpf_forwards_stmts(file: Ast::File&, functions: RpfFunctions&, structs: NameSet&, statements: darray[Ast::Stmt], parameter: sview, depth: u32) -> bool:
             can Memory.Allocate, Abort.Panic:
                 for statement in statements:
                     match statement:
+                        Stmt.Expr(expression, line):
+                            return true if rpf_forwards_call(file, functions, structs, expression, parameter, depth)
                         Stmt.Block(block_kind, clause, binding, block_body, block_line):
-                            return true if block_kind == "in" or rpf_has_in_block(block_body)
+                            own_region: bool = block_kind == "in" or block_kind == "region"
+                            return true if not own_region and rpf_forwards_stmts(file, functions, structs, block_body, parameter, depth)
                         Stmt.If(condition, then_body, else_body, if_line):
-                            return true if rpf_has_in_block(then_body) or rpf_has_in_block(else_body)
+                            return true if:
+                                rpf_forwards_stmts(file, functions, structs, then_body, parameter, depth)
+                                rpf_forwards_stmts(file, functions, structs, else_body, parameter, depth)
+                        Stmt.While(condition, loop_body, while_line):
+                            return true if rpf_forwards_stmts(file, functions, structs, loop_body, parameter, depth)
+                        Stmt.For(bind, variables, iterable, loop_body, for_line):
+                            return true if rpf_forwards_stmts(file, functions, structs, loop_body, parameter, depth)
+                        Stmt.Match(scrutinee, arms, match_line):
+                            return true if any arm in arms where rpf_forwards_stmts(file, functions, structs, arm.body, parameter, depth)
                         _:
                             pass
                 return false
+
+        # Whether the call statement EXPRESSION hands PARAMETER to a callee parameter that needs
+        # an inferred region.
+        def rpf_forwards_call(file: Ast::File&, functions: RpfFunctions&, structs: NameSet&, expression: Ast::Expr, parameter: sview, depth: u32) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Call(callee, arguments, argument_names, call_line):
+                        callee_row: i64 = rpf_unique_function_row(functions, ident_name_of(callee))
+                        return false if callee_row < 0
+                        callee_decls: darray[Ast::Decl] = [file.top_decls[callee_row.usize()]]
+                        for declaration in callee_decls:
+                            match declaration:
+                                Decl.Func(function_name, parameters, return_type, function_body, effects, decorators, line):
+                                    if parameters.count == arguments.count:
+                                        for index in 0..<arguments.count:
+                                            passed: sview = ident_name_of(exclusivity_strip_address(arguments[index]).place)
+                                            if passed == parameter:
+                                                parameter_type: Ast::Expr = parameters[index].type_expression
+                                                head: sview = rpu_struct_head(parameter_type)
+                                                ref_struct: bool = type_marker_present_here(parameter_type, TokenKind.Ampersand) and head != "" and name_set_contains(structs, head)
+                                                return true if ref_struct and rpf_param_needs_region(file, functions, structs, function_body, parameters[index].name, depth + 1)
+                                _:
+                                    pass
+                        return false
+                    _:
+                        return false
 
         # Whether struct NAME owns a container field directly or through by-value struct fields
         # (structHasRegionlessContainerField). Unknown names and deep nesting answer TRUE, which
@@ -124,6 +212,26 @@ extend Semantic:
                             inner: sview = rpf_local_struct(block_body, local)
                             seen <- seen + 1 if inner != ""
                             found <- inner if inner != ""
+                        Stmt.If(condition, then_body, else_body, if_line):
+                            then_inner: sview = rpf_local_struct(then_body, local)
+                            else_inner: sview = rpf_local_struct(else_body, local)
+                            seen <- seen + 1 if then_inner != ""
+                            seen <- seen + 1 if else_inner != ""
+                            found <- then_inner if then_inner != ""
+                            found <- else_inner if else_inner != ""
+                        Stmt.While(condition, loop_body, while_line):
+                            inner: sview = rpf_local_struct(loop_body, local)
+                            seen <- seen + 1 if inner != ""
+                            found <- inner if inner != ""
+                        Stmt.For(bind, variables, iterable, loop_body, for_line):
+                            inner: sview = rpf_local_struct(loop_body, local)
+                            seen <- seen + 1 if inner != ""
+                            found <- inner if inner != ""
+                        Stmt.Match(scrutinee, arms, match_line):
+                            for arm in arms |found, seen, local|:
+                                inner: sview = rpf_local_struct(arm.body, local)
+                                seen <- seen + 1 if inner != ""
+                                found <- inner if inner != ""
                         _:
                             pass
                 return sview("", 0, 0) if seen != 1 else found
@@ -145,6 +253,13 @@ extend Semantic:
                         Stmt.If(condition, then_body, else_body, if_line):
                             table <- rpf_check_calls(file, functions, structs, then_body, body, params, ref_names, ref_places, table)
                             table <- rpf_check_calls(file, functions, structs, else_body, body, params, ref_names, ref_places, table)
+                        Stmt.While(condition, loop_body, while_line):
+                            table <- rpf_check_calls(file, functions, structs, loop_body, body, params, ref_names, ref_places, table)
+                        Stmt.For(bind, variables, iterable, loop_body, for_line):
+                            table <- rpf_check_calls(file, functions, structs, loop_body, body, params, ref_names, ref_places, table)
+                        Stmt.Match(scrutinee, arms, match_line):
+                            for arm in arms |table| -> table:
+                                table <- rpf_check_calls(file, functions, structs, arm.body, body, params, ref_names, ref_places, table)
                         _:
                             pass
 
@@ -181,32 +296,22 @@ extend Semantic:
 
         def rpf_check_one_call(file: Ast::File&, functions: RpfFunctions&, structs: NameSet&, callee_name: sview @source, arguments: darray[Ast::Expr]&, call_line: Ast::Pos, body: darray[Ast::Stmt], params: darray[Ast::ParamDecl]&, ref_names: darray[sview]&, ref_places: darray[Ast::Expr]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                matches: mutable u32 = 0
-                matched_row: mutable u32 = 0
-                chain_row: mutable u32 = head if functions.heads.get(name_hash(callee_name)) is head else SYMBOL_INDEX_ROW_NONE
-                while chain_row != SYMBOL_INDEX_ROW_NONE |chain_row, matches, matched_row, functions, callee_name|:
-                    if functions.names[chain_row.usize()] == callee_name:
-                        matches <- matches + 1
-                        matched_row <- functions.decl_rows[chain_row.usize()]
-                    chain_row <- functions.next[chain_row.usize()]
-                # Overloads / redeclarations decline.
-                return if matches != 1
-                # The one top-level declaration of that name (the former full scan matched
-                # exactly this row).
+                matched_row: i64 = rpf_unique_function_row(functions, callee_name)
+                return if matched_row < 0
                 matched_decls: darray[Ast::Decl] = [file.top_decls[matched_row.usize()]]
                 for declaration in matched_decls |table| -> table:
                     match declaration:
                         Decl.Func(function_name, parameters, return_type, function_body, effects, decorators, line):
                             if function_name == callee_name and parameters.count == arguments.count:
                                 arena_managed: bool = any parameter in parameters where rpu_struct_head(parameter.type_expression) == "Arena"
-                                if not arena_managed and not rpf_has_in_block(function_body):
+                                if not arena_managed:
                                     index: mutable usize = 0
                                     while index < parameters.count |index, table| -> table:
                                         parameter_type: Ast::Expr = parameters[index].type_expression
                                         parameter_name: sview = parameters[index].name
                                         head: sview = rpu_struct_head(parameter_type)
                                         ref_struct: bool = type_marker_present_here(parameter_type, TokenKind.Ampersand) and head != "" and name_set_contains(structs, head)
-                                        if ref_struct and rpf_grows_stmts(function_body, parameter_name):
+                                        if ref_struct and rpf_param_needs_region(file, functions, structs, function_body, parameter_name, 0):
                                             # A ref local `q: P& = &p` (declared once, never reassigned) stands for its
                                             # root; a field-place initializer resolves to "" and declines.
                                             resolved: (address: bool, place: Ast::Expr) = exclusivity_resolve_ref_local(exclusivity_strip_address(arguments[index]), ref_names, ref_places)

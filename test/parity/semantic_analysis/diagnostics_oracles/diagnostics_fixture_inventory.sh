@@ -32,6 +32,7 @@ NAMES=(
     error_handling/error_set_returns/raise_without_error_set
     regions/region_parameters/region_annotation_scalar
     regions/region_parameters/region_param_inference_failure
+    regions/region_parameters/region_param_ref_field_growth
     collections/darrays/fresh_shape_return_mismatch
     collections/darrays/fresh_shape_argument_mismatch
     regions/region_blocks_and_qualifiers/destroyed_region_use
