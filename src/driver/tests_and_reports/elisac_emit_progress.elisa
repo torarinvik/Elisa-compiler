@@ -1,223 +1,158 @@
-# `-emit progress` — stage0's progress/liveness report: per function, how many loops carry an
-# advance obligation and how many actually advance, with `trusted` blocks threaded through the
-# scan so a trusted loop is not counted against it.
-
-
-# `-emit progress` — stage0's progress/liveness report: per function, the loop obligations it
-# carries and whether each is discharged.
+# `-emit progress` — stage0's progress/liveness report: per function, the progress
+# obligations it carries and whether each is discharged, then every progress warning.
 #
-# Every rule below was measured against stage0, not inferred:
-#   * `obligations=Loop:N` counts WHILE loops only; a bounded `for i in 0..<3` contributes
-#     nothing, being finite by construction.
-#   * `evidence=progress` when EVERY while loop provably advances: the condition is
-#     `var OP bound` with OP in {<, <=, >, >=} (NOT `!=`, measured), and the loop body
-#     contains a TOP-LEVEL assignment moving `var` toward the bound (`n <- n + k` / `n += k`
-#     for `<`, the `-` forms for `>`). An increment nested inside an `if` does NOT count.
-#   * `evidence=unsafe-nonprogress` (and unsafe_nonprogress=true) inside
-#     `trusted Unsafe.NonProgress`; `trusted Unsafe.BlockMain` sets unsafe_block_main.
-#     A DECLARED `can[Unsafe.NonProgress]` does NOT — only the trusted form.
-#   * `@main_thread` sets main_thread.
-#   * a loop with no evidence emits a progress WARNING and bumps `warnings:`.
+# The loop rules live in progress_loop_obligations.elisa. The remaining columns:
+#   * `unsafe_nonprogress=true` when a `trusted Unsafe.NonProgress` block is in the body or
+#     a NonProgress grant covers one of its loops. A DECLARED `can[Unsafe.NonProgress]` on
+#     the signature does NOT count.
+#   * `trusted Unsafe.BlockMain` sets unsafe_block_main; `@main_thread` sets main_thread.
+#   * `evidence` is `progress`, `unsafe-nonprogress`, both joined by `+`, or `none`.
 #
-# `blocking` and `blocking_path` are emitted as false/none: they are false in ALL 56 corpus
-# fixtures, so there is no witness to derive their rule from. That is recorded rather than
-# guessed at — see the emit-mode-port-order memory.
+# `blocking` and `blocking_path` are emitted as false/none: they are false in ALL corpus
+# fixtures, so there is no witness to derive their rule from.
 
 
-include "./progress_direction.elisa"
-
-
-# Does this while-loop condition name a variable compared against a bound, and if so which
-# direction discharges it?
-def progress_condition_direction(condition: Ast::Expr, name: mutable sview&) -> ProgressDirection::Direction can[Abort.Panic, Memory.Allocate]:
-    can Abort.Panic, Memory.Allocate:
-        if condition is Expr.Binary(pc_left, pc_op, pc_right, pc_line):
-            if pc_left is Expr.Ident(pc_name, pc_name_line):
-                name <- pc_name
-                return ProgressDirection::from_comparison_operator(pc_op)
-        return ProgressDirection::Direction.NoDirection
-
-
-
-
-# The direction of a step shape accepted by Stage1's progress proof. The AST stores
-# literals as signed i64, so only a bare positive value is accepted; zero, i64.min, and
-# every other expression remain unproven.
-def progress_step_direction(expression: Ast::Expr) -> ProgressDirection::Direction:
-    if expression is Expr.IntLit(step_value, _):
-        return ProgressDirection::Direction.Increase if step_value > 0
-    return ProgressDirection::Direction.NoDirection
-
-
-
-
-# Does applying `step` with `operator` move toward the bound named by the condition?
-def progress_update_advances(direction: ProgressDirection::Direction, operator: Lexer::TokenKind, step: Ast::Expr, plus_operator: Lexer::TokenKind, minus_operator: Lexer::TokenKind) -> bool:
-    step_direction: ProgressDirection::Direction = progress_step_direction(step)
-    return ProgressDirection::advances_by_step(direction, operator, step_direction, plus_operator, minus_operator)
-
-
-
-
-# Does `statements` contain a TOP-LEVEL assignment moving `name` in `direction`?
-def progress_body_advances(statements: darray[Ast::Stmt], name: sview, direction: ProgressDirection::Direction) -> bool can[Abort.Panic, Memory.Allocate]:
-    can Abort.Panic, Memory.Allocate:
-        for statement in statements |name, direction|:
-            if statement is Stmt.Assign(pb_target, pb_operator, pb_value, pb_line):
-                # The assignment must target the loop variable itself.
-                pb_targets_name: mutable bool = false
-                if pb_target is Expr.Ident(pb_target_name, pb_target_line):
-                    pb_targets_name <- pb_target_name == name
-                continue if not pb_targets_name
-                # `n += k` / `n -= k`: require a statically known, nonzero step toward the bound.
-                return true if progress_update_advances(direction, pb_operator, pb_value, Lexer::TokenKind.PlusEq, Lexer::TokenKind.MinusEq)
-                # Only `<-` mutates the existing induction variable. `=` introduces a
-                # fresh shadow binding, and compound RHS expressions must not fall through
-                # and be reinterpreted as an explicit `n <- n +/- k` update.
-                continue if pb_operator != Lexer::TokenKind.LArrow
-                if pb_value is Expr.Binary(pv_left, pv_op, pv_right, pv_line):
-                    pv_is_same: mutable bool = false
-                    if pv_left is Expr.Ident(pv_name, pv_name_line):
-                        pv_is_same <- pv_name == name
-                    continue if not pv_is_same
-                    return true if progress_update_advances(direction, pv_op, pv_right, Lexer::TokenKind.Plus, Lexer::TokenKind.Minus)
-        return false
-
-
-
-
-# Count while loops and how many of them advance. `trusted` state is threaded so a loop
-# inside `trusted Unsafe.NonProgress` is credited to that instead.
-def progress_scan(statements: darray[Ast::Stmt], loops: mutable i64&, advancing: mutable i64&, in_nonprogress: bool, nonprogress_loops: mutable i64&, table: Semantic::SymbolTable&) -> void can[Abort.Panic, Memory.Allocate]:
-    can Abort.Panic, Memory.Allocate:
-        for statement in statements |loops, advancing, nonprogress_loops, in_nonprogress, table|:
-            match statement:
-                Stmt.While(ps_condition, ps_body, ps_line):
-                    loops <- loops + 1
-                    if in_nonprogress:
-                        nonprogress_loops <- nonprogress_loops + 1
-                    else:
-                        ps_name: mutable sview = ""
-                        ps_direction: ProgressDirection::Direction = progress_condition_direction(ps_condition, &ps_name)
-                        if Semantic::progress_has_evidence_block(ps_body, table) or (ps_direction != ProgressDirection::Direction.NoDirection and progress_body_advances(ps_body, ps_name, ps_direction)):
-                            advancing <- advancing + 1
-                    progress_scan(ps_body, loops, advancing, in_nonprogress, nonprogress_loops, table)
-                Stmt.If(pi_condition, pi_then, pi_else, pi_line):
-                    progress_scan(pi_then, loops, advancing, in_nonprogress, nonprogress_loops, table)
-                    progress_scan(pi_else, loops, advancing, in_nonprogress, nonprogress_loops, table)
-                Stmt.For(pf_bind, pf_vars, pf_iterable, pf_body, pf_line):
-                    progress_scan(pf_body, loops, advancing, in_nonprogress, nonprogress_loops, table)
-                Stmt.Block(pb_kind, pb_clause, pb_binding, pb_body, pb_line):
-                    pb_nonprogress: mutable bool = in_nonprogress
-                    if pb_kind == "trusted":
-                        for pb_grant in pb_clause |pb_nonprogress|:
-                            pb_nonprogress <- true if pb_grant == "Unsafe.NonProgress"
-                    progress_scan(pb_body, loops, advancing, pb_nonprogress, nonprogress_loops, table)
-                Stmt.Expr(pe_expression, pe_line):
-                    # A loop carrying a `|capture|` header lowers its BODY to a value block,
-                    # so `while i < 2 |i|:` is reached through an expression rather than
-                    # Stmt.While — the same lowering that hid subscripts from `-emit unsafe`.
-                    if pe_expression is Expr.Block(pe_stmts, pe_value, pe_captures, pe_block_line):
-                        progress_scan(pe_stmts, loops, advancing, in_nonprogress, nonprogress_loops, table)
-                _:
-                    pass
+include "./progress_loop_obligations.elisa"
+include "./progress_recursion.elisa"
 
 
 
 
 # Is a `trusted <permission>` block present anywhere in the body?
-def progress_has_trusted(statements: darray[Ast::Stmt], permission: sview) -> bool can[Abort.Panic, Memory.Allocate]:
+def progress_has_trusted(statements: darray[Ast::Stmt], permission: sview, taken_static_branches: darray[u32]&) -> bool can[Abort.Panic, Memory.Allocate]:
     can Abort.Panic, Memory.Allocate:
-        for statement in statements |permission|:
+        for statement in statements |permission, taken_static_branches|:
             if statement is Stmt.Block(pt_kind, pt_clause, pt_binding, pt_body, pt_line):
+                continue if pt_kind == "static" and not any taken_offset in taken_static_branches where taken_offset == pt_line.offset
                 if pt_kind == "trusted":
                     for pt_grant in pt_clause |permission|:
                         return true if pt_grant == permission
-                return true if progress_has_trusted(pt_body, permission)
+                return true if progress_has_trusted(pt_body, permission, taken_static_branches)
             if statement is Stmt.If(pt_cond, pt_then, pt_else, pt_if_line):
                 return true if:
-                    progress_has_trusted(pt_then, permission)
-                    progress_has_trusted(pt_else, permission)
+                    progress_has_trusted(pt_then, permission, taken_static_branches)
+                    progress_has_trusted(pt_else, permission, taken_static_branches)
             if statement is Stmt.While(pt_wcond, pt_wbody, pt_w_line):
-                return true if progress_has_trusted(pt_wbody, permission)
+                return true if progress_has_trusted(pt_wbody, permission, taken_static_branches)
             if statement is Stmt.For(pt_bind, pt_vars, pt_iter, pt_fbody, pt_f_line):
-                return true if progress_has_trusted(pt_fbody, permission)
+                return true if progress_has_trusted(pt_fbody, permission, taken_static_branches)
         return false
 
 
 
 
-# One function's summary line, and its warning count.
-def progress_emit_function(buffer: mutable darray[u8]&, name: sview, body: darray[Ast::Stmt], decorators: darray[Ast::Annotation]&, warnings: mutable i64&, table: Semantic::SymbolTable&) -> void can[Abort.Panic, Memory.Allocate]:
-    loops: mutable i64 = 0
-    advancing: mutable i64 = 0
-    nonprogress_loops: mutable i64 = 0
-    progress_scan(body, &loops, &advancing, false, &nonprogress_loops, table)
+# What one function's summary line reports, gathered in declaration order.
+module ProgressSummaries:
+    public:
+        struct FunctionFacts:
+            name: sview @source
+            loops: ProgressLoops::Findings
+            unsafe_block_main: bool
+            main_thread: bool
+
+
+        struct ReportedProgram:
+            functions: mutable darray[FunctionFacts]
+            loop_warnings: mutable darray[Ast::Pos]
+            graph: mutable ProgressRecursion::CallGraph
+
+
+        def empty_program() -> ReportedProgram can[Memory.Allocate]:
+            ReportedProgram{functions: [], loop_warnings: [], graph: ProgressRecursion::empty_graph()}
+
+
+        # A function shows progress evidence to the recursion check through its loops, its
+        # `can` grants, or a progress permission on its signature.
+        def signature_has_evidence(effects: darray[sview]) -> bool can[Abort.Panic]:
+            any effect in effects where effect == "Unsafe.NonProgress" or effect == "Unsafe.AssumeProgress" or effect == "Progress" or (effect.len > 9 and effect[0:9] == "Progress.")
+
+
+        # `progress`, `unsafe-nonprogress`, both, or `none`, spelled as Stage0 spells them.
+        def evidence_text(findings: ProgressLoops::Findings&) -> sview:
+            if findings.has_progress_evidence:
+                return "progress+unsafe-nonprogress" if findings.has_unsafe_nonprogress else "progress"
+            "unsafe-nonprogress" if findings.has_unsafe_nonprogress else "none"
+
+
+
+
+# Gather every function of the selected program. Functions inside a module are named
+# `Module.function` in recursion warnings, as Stage0 names them.
+def progress_collect_program(declarations: darray[Ast::Decl]&, module_name: sview, taken_static_branches: darray[u32]&, program: mutable ProgressSummaries::ReportedProgram&) -> void can[Abort.Panic, Memory.Allocate]:
+    for declaration in declarations |module_name, taken_static_branches, program|:
+        match declaration:
+            Decl.Module(inner_module_name, module_body, _):
+                progress_collect_program(module_body, inner_module_name, taken_static_branches, program)
+            Decl.Scoped(scoped_body, _):
+                progress_collect_program(scoped_body, module_name, taken_static_branches, program)
+            Decl.Func(function_name, _, _, function_body, function_effects, function_decorators, function_pos):
+                findings: mutable ProgressLoops::Findings = ProgressLoops::no_findings()
+                ProgressLoops::scan(function_body, ProgressLoops::outermost_scope(), &findings, &program.loop_warnings, taken_static_branches)
+                findings.has_unsafe_nonprogress <- true if progress_has_trusted(function_body, "Unsafe.NonProgress", taken_static_branches)
+                has_evidence: bool = findings.has_progress_evidence or findings.has_unsafe_nonprogress or ProgressSummaries::signature_has_evidence(function_effects)
+                ProgressRecursion::add_function(&program.graph, module_name, function_name, function_pos, has_evidence, function_body)
+                main_thread: bool = any decorator in function_decorators where decorator.name == "main_thread"
+                program.functions.push(ProgressSummaries::FunctionFacts{name: function_name, loops: findings, unsafe_block_main: progress_has_trusted(function_body, "Unsafe.BlockMain", taken_static_branches), main_thread: main_thread})
+            _:
+                pass
+
+
+
+
+# One function's summary line.
+def progress_render_function(buffer: mutable darray[u8]&, facts: ProgressSummaries::FunctionFacts&, on_cycle: bool) -> void can[Abort.Panic, Memory.Allocate]:
     emit_tokens_push_sview(buffer, "  ")
-    emit_tokens_push_sview(buffer, name)
+    emit_tokens_push_sview(buffer, facts.name)
     emit_tokens_push_sview(buffer, ": obligations=")
-    if loops == 0:
-        emit_tokens_push_sview(buffer, "none")
-    else:
+    if facts.loops.loops > 0:
         emit_tokens_push_sview(buffer, "Loop:")
-        append_decimal(buffer, loops.u32())
+        append_decimal(buffer, facts.loops.loops.u32())
+        emit_tokens_push_sview(buffer, ", ") if on_cycle
+    emit_tokens_push_sview(buffer, "Recursion:1") if on_cycle
+    emit_tokens_push_sview(buffer, "none") if facts.loops.loops == 0 and not on_cycle
     emit_tokens_push_sview(buffer, " evidence=")
-    if nonprogress_loops > 0:
-        emit_tokens_push_sview(buffer, "unsafe-nonprogress")
-    elif loops > 0 and advancing == loops:
-        emit_tokens_push_sview(buffer, "progress")
-    else:
-        emit_tokens_push_sview(buffer, "none")
-        # An undischarged loop obligation is what stage0 counts in `warnings:`.
-        warnings <- warnings + (loops - advancing)
+    emit_tokens_push_sview(buffer, ProgressSummaries::evidence_text(facts.loops))
     emit_tokens_push_sview(buffer, " unsafe_nonprogress=")
-    emit_tokens_push_sview(buffer, "true" if progress_has_trusted(body, "Unsafe.NonProgress") else "false")
-    # `blocking` / `blocking_path` are false/none in ALL 56 corpus fixtures, so there is no
-    # witness to derive their rule from — emitted as measured, not guessed.
+    emit_tokens_push_sview(buffer, "true" if facts.loops.has_unsafe_nonprogress else "false")
     emit_tokens_push_sview(buffer, " blocking=false unsafe_block_main=")
-    emit_tokens_push_sview(buffer, "true" if progress_has_trusted(body, "Unsafe.BlockMain") else "false")
+    emit_tokens_push_sview(buffer, "true" if facts.unsafe_block_main else "false")
     emit_tokens_push_sview(buffer, " main_thread=")
-    pm_main_thread: mutable bool = false
-    for pm_decorator in decorators |pm_main_thread|:
-        pm_main_thread <- true if pm_decorator.name == "main_thread"
-    emit_tokens_push_sview(buffer, "true" if pm_main_thread else "false")
+    emit_tokens_push_sview(buffer, "true" if facts.main_thread else "false")
     emit_tokens_push_sview(buffer, " blocking_path=none\n")
 
 
 
 
-def progress_collect_functions(declarations: darray[Ast::Decl]&, names: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
-    for declaration in declarations |names|:
-        if declaration is Decl.Module(pcf_m_name, pcf_m_body, pcf_m_line):
-            progress_collect_functions(pcf_m_body, names)
-            continue
-        if declaration is Decl.Scoped(pcf_s_body, pcf_s_line):
-            progress_collect_functions(pcf_s_body, names)
-            continue
-        if declaration is Decl.Func(pcf_name, pcf_params, pcf_ret, pcf_body, pcf_effects, pcf_decorators, pcf_line):
-            names.push(pcf_name)
-
-
-
-
-# Every function's summary, rendered into a flat pool with its name, so OVERLOADS (which
-# share a name) each get their own line — a name-keyed lookup collapsed them into one.
-def progress_render_all(declarations: darray[Ast::Decl]&, names: mutable darray[sview]&, starts: mutable darray[usize]&, stops: mutable darray[usize]&, pool: mutable darray[u8]&, warnings: mutable i64&, table: mutable Semantic::SymbolTable&) -> void can[Abort.Panic, Memory.Allocate]:
-    for declaration in declarations |names, starts, stops, pool, warnings, table|:
-        if declaration is Decl.Module(pra_m_name, pra_m_body, pra_m_line):
-            saved_module: sview @source = table.current_module
-            table.current_module <- pra_m_name
-            progress_render_all(pra_m_body, names, starts, stops, pool, warnings, table)
-            table.current_module <- saved_module
-            continue
-        if declaration is Decl.Scoped(pra_s_body, pra_s_line):
-            progress_render_all(pra_s_body, names, starts, stops, pool, warnings, table)
-            continue
-        if declaration is Decl.Func(pra_name, pra_params, pra_ret, pra_body, pra_effects, pra_decorators, pra_line):
-            names.push(pra_name)
-            starts.push(pool.count)
-            progress_emit_function(pool, pra_name, pra_body, pra_decorators, warnings, table)
-            stops.push(pool.count)
+# Every progress warning in Stage0's diagnostic shape,
+# `PATH:LINE:COLSTART-COLEND: warning: progress warning: ...`, sorted bytewise as Stage0
+# sorts its warnings. Returns how many there were.
+def progress_render_warnings(program: ProgressSummaries::ReportedProgram&, cycles: ProgressRecursion::Cycles&, buffer: mutable darray[u8]&) -> usize can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    warning_count: usize = program.loop_warnings.count + cycles.warning_nodes.count
+    return 0 if warning_count == 0
+    driver_line_map_refresh() can Global{Read,Write}
+    loop_message: darray[u8] = Semantic::diagnostic_message(Semantic::Diagnostic{kind: Semantic::DiagnosticKind.ProgressNoEvidence, name: "", line: 0, expected: "", actual: ""})
+    pool: mutable darray[u8] = []
+    starts: mutable darray[usize] = []
+    for position in program.loop_warnings |pool, starts, loop_message|:
+        starts.push(pool.count)
+        push_diagnostic_span(&pool, position.line, position) can Global.Read
+        emit_tokens_push_sview(&pool, " warning: ")
+        pool.extend(loop_message)
+    for cycle in 0..<cycles.warning_nodes.count |pool, starts, cycles, program|:
+        starts.push(pool.count)
+        position: Ast::Pos = program.graph.nodes[cycles.warning_nodes[cycle]].pos
+        push_diagnostic_span(&pool, position.line, position) can Global.Read
+        emit_tokens_push_sview(&pool, " warning: ")
+        cycle_names: sview = bytes_view_range(cycles.warning_text, cycles.warning_text_starts[cycle], cycles.warning_text_starts[cycle + 1] - cycles.warning_text_starts[cycle])
+        Semantic::append_progress_recursive_cycle_message(&pool, cycle_names)
+    starts.push(pool.count)
+    lines: darray[sview] = [bytes_view_range(pool, starts[row], starts[row + 1] - starts[row]) for row in 0..<warning_count]
+    emit_tokens_push_sview(buffer, "diagnostics:\n")
+    for row in ProgressNameOrder::rows(lines) |buffer, lines|:
+        emit_tokens_push_sview(buffer, "  ")
+        emit_tokens_push_sview(buffer, lines[row])
+        buffer.push(10)
+    warning_count
 
 
 
@@ -228,64 +163,24 @@ def emit_progress_report(file: Ast::File&) -> i64 can[Abort.Panic, Memory.Alloca
     # the declarations from the backend's target-aware selector, the one code generation
     # uses; walking `file.top_decls` reported every platform's copy of a function.
     selected_declarations: darray[Ast::Decl] = Backend::select_declarations_for_report(file)
-    names: mutable darray[sview] = []
-    progress_collect_functions(selected_declarations, &names)
-    # The summaries are rendered FIRST so `warnings:` can be counted from them, then the
-    # header is prepended — stage0 prints the count before the summaries that produce it.
-    summary_names: mutable darray[sview] = []
-    summary_starts: mutable darray[usize] = []
-    summary_stops: mutable darray[usize] = []
-    summary_pool: mutable darray[u8] = []
-    warnings: mutable i64 = 0
-    table: mutable Semantic::SymbolTable = Semantic::SymbolTable()
-    Semantic::prepare_progress_report(file, &table) can Global{Read,Write}
-    progress_render_all(selected_declarations, &summary_names, &summary_starts, &summary_stops, &summary_pool, &warnings, &table)
-
+    # A statement-level `static if` stays in the body; these offsets name its selected branches.
+    taken_static_branches: darray[u32] = Backend::selected_static_offsets_for_report(file)
+    program: mutable ProgressSummaries::ReportedProgram = ProgressSummaries::empty_program()
+    progress_collect_program(selected_declarations, "", taken_static_branches, &program)
+    cycles: ProgressRecursion::Cycles = ProgressRecursion::find_cycles(program.graph)
+    # Stage0 prints the warning count before the summaries, and the warnings after them.
+    warning_lines: mutable darray[u8] = []
+    warning_count: usize = progress_render_warnings(program, cycles, &warning_lines) can Global{Read,Write}
     buffer: mutable darray[u8] = []
     emit_tokens_push_sview(&buffer, "=== progress ===\nwarnings: ")
-    append_decimal(&buffer, warnings.u32())
+    append_decimal(&buffer, warning_count.u32())
     emit_tokens_push_sview(&buffer, "\nfunctions: ")
-    append_decimal(&buffer, names.count.u32())
+    append_decimal(&buffer, program.functions.count.u32())
     emit_tokens_push_sview(&buffer, "\n")
     # Stage0 prints the section header only when there is a summary under it.
-    emit_tokens_push_sview(&buffer, "function summaries:\n") if names.count > 0
-    # Alphabetical by name, STABLE for equal names so overloads keep declaration order. A
-    # bottom-up merge sort of the row indices that takes the right run only on a strictly
-    # smaller name gives the same order the old repeated minimum-selection did, which was
-    # cubic in the function count (it rescanned the emitted rows for every candidate).
-    order: mutable darray[usize] = []
-    scratch: mutable darray[usize] = []
-    for row in 0..<summary_names.count |order, scratch|:
-        order.push(row)
-        scratch.push(row)
-    width: mutable usize = 1
-    while width < order.count |width, order, scratch, summary_names|:
-        left: mutable usize = 0
-        while left < order.count |left, width, order, scratch, summary_names|:
-            middle: usize = left + width if left + width < order.count else order.count
-            right: usize = left + width + width if left + width + width < order.count else order.count
-            left_cursor: mutable usize = left
-            right_cursor: mutable usize = middle
-            out_cursor: mutable usize = left
-            while out_cursor < right |out_cursor, left_cursor, right_cursor, middle, right, order, scratch, summary_names|:
-                take_right: mutable bool = false
-                if right_cursor < right:
-                    if left_cursor >= middle:
-                        take_right <- true
-                    else:
-                        take_right <- unsafe_name_less(summary_names[order[right_cursor]], summary_names[order[left_cursor]])
-                if take_right:
-                    scratch[out_cursor] <- order[right_cursor]
-                    right_cursor <- right_cursor + 1
-                else:
-                    scratch[out_cursor] <- order[left_cursor]
-                    left_cursor <- left_cursor + 1
-                out_cursor <- out_cursor + 1
-            left <- right
-        for row in 0..<order.count |order, scratch|:
-            order[row] <- scratch[row]
-        width <- width + width
-    for best in order |buffer, summary_starts, summary_stops, summary_pool|:
-        for byte_index in summary_starts[best]..<summary_stops[best] |buffer, summary_pool|:
-            buffer.push(summary_pool[byte_index])
+    emit_tokens_push_sview(&buffer, "function summaries:\n") if program.functions.count > 0
+    names: darray[sview] = [facts.name for facts in program.functions]
+    for row in ProgressNameOrder::rows(names) |buffer, program, cycles|:
+        progress_render_function(&buffer, program.functions[row], cycles.on_cycle[row])
+    buffer.extend(warning_lines)
     return emit_tokens_flush(buffer)
