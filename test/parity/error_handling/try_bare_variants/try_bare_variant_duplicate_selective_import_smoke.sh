@@ -40,7 +40,7 @@ EOF
   printf 'Stage0 reported an unexpected diagnostic count:\n%s\n' "$stage0_output" >&2
   exit 1
 }
-grep -q 'cannot propagate Expected from a function returning Fault' <<< "$stage0_output" || {
+grep -q 'cannot propagate SetProvider.Expected from a function returning Fault' <<< "$stage0_output" || {
   printf 'Stage0 did not resolve the repeated import to SetProvider.Expected:\n%s\n' "$stage0_output" >&2
   exit 1
 }
