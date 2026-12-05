@@ -130,7 +130,7 @@ CASES = {
     ),
     "pointer arithmetic through tuple enum payload pattern": (
         "# strict\n"
-        "enum TuplePointerOffset:\n    Offset(pair: (u8&, usize))\n    Empty\n"
+        "enum TuplePointerOffset:\n    Offset(pair: (pointer: u8&, step: usize))\n    Empty\n"
         "def bad(value: TuplePointerOffset) -> i64:\n"
         "    match value:\n"
         "        TuplePointerOffset.Offset([pointer, step]):\n            pointer + step\n"
@@ -141,7 +141,7 @@ CASES = {
     ),
     "pointer arithmetic through tuple enum payload pattern exact grant": (
         "# strict\n"
-        "enum TuplePointerOffset:\n    Offset(pair: (u8&, usize))\n    Empty\n"
+        "enum TuplePointerOffset:\n    Offset(pair: (pointer: u8&, step: usize))\n    Empty\n"
         "def bad(value: TuplePointerOffset) -> i64:\n"
         "    match value:\n"
         "        TuplePointerOffset.Offset([pointer, step]):\n"
