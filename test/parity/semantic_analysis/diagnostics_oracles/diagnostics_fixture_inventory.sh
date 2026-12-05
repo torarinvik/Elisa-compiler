@@ -310,6 +310,7 @@ EXPECTS=(
     "raise requires the current function to return an error union"
     "region annotation \`@owner\` is only valid on a function return type; named values do not carry an independent region"
     "cannot be returned with a region-less type"
+    "cannot infer region parameter \"__rg_queue\" for call to \"relay\""
     "return type expects darray[i32, row], got darray[i32, shape_out#1]"
     "argument 2 to \"same\" expects darray[i32, pair], got darray[i32, shape_after#3]"
     "region dependency facts were invalidated by destroy of region \"scratch\""
