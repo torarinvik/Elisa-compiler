@@ -35,12 +35,13 @@ enum Control is Widget:
 global mutable active: Widget? = null
 
 def release() -> void:
-    if active is held:
-        held.pressed <- false
-    active <- null
+    can Global{Read,Write}:
+        if active is held:
+            held.pressed <- false
+        active <- null
 
 def main() -> i64:
-    can Memory.Allocate, Abort.Panic:
+    can Memory.Allocate, Abort.Panic, Global{Read,Write}:
         region ui(65536):
             w: Widget = Control.Button(pressed: true, size: 1.0)
             active <- w
@@ -79,12 +80,13 @@ enum Control is Widget:
 global mutable active: Widget? = null
 
 def release(root: Widget) -> void:
-    if active is held:
-        held.pressed <- false
-    active <- null
+    can Global{Read,Write}:
+        if active is held:
+            held.pressed <- false
+        active <- null
 
 def main() -> i64:
-    can Memory.Allocate, Abort.Panic:
+    can Memory.Allocate, Abort.Panic, Global{Read,Write}:
         region ui(65536):
             w: Widget = Control.Button(pressed: true, size: 1.0)
             active <- w

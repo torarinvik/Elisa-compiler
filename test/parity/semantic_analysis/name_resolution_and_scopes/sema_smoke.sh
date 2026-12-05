@@ -68,8 +68,9 @@ int main(void) {
 }
 EOF
 
-"$ELISACORE_BIN" -emit header -o "$WORK/sema_smoke.h" "$FIX" >/dev/null
-"$ELISACORE_BIN" -emit obj -permissive -O2 -o "$WORK/sema_smoke.o" "$FIX" >/dev/null
+source "$REPO_ROOT/test/parity/shared/stage0_resumable.sh"
+stage0_until_complete "$ELISACORE_BIN" -emit header -o "$WORK/sema_smoke.h" "$FIX" >/dev/null
+stage0_until_complete "$ELISACORE_BIN" -emit obj -permissive -O2 -o "$WORK/sema_smoke.o" "$FIX" >/dev/null
 
 # The OPTIONAL hooks a real link resolves to the compiler's weak fallbacks. These
 # links use -undefined,dynamic_lookup, which turns a missing one into a NULL
