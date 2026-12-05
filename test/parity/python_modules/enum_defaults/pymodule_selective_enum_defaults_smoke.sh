@@ -33,9 +33,7 @@ assert functions["qualified_target_alias"]["parameters"] == [{"name": "value", "
 assert functions["forward_alias_first"]["parameters"] == [{"name": "value", "type": "i64", "default": "86"}]
 assert functions["forward_alias_second"]["parameters"] == [{"name": "value", "type": "i64", "default": "85"}]
 assert functions["nested_alias_chain"]["parameters"] == [{"name": "value", "type": "i64", "default": "84"}]
-assert functions["alias_missing_enum_fallback"]["parameters"] == [{"name": "value", "type": "i64", "default": "11"}]
 assert functions["alias_nested_suffix"]["parameters"] == [{"name": "value", "type": "i64", "default": "90"}]
-assert functions["alias_missing_suffix_fallback"]["parameters"] == [{"name": "value", "type": "i64", "default": "89"}]
 assert functions["child_alias_fallback"]["parameters"] == [{"name": "value", "type": "i64", "default": "66"}]
 assert functions["nested_source_import"]["parameters"] == [{"name": "value", "type": "i64", "default": "58"}]
 assert functions["long_chained_alias"]["parameters"] == [{"name": "value", "type": "i64", "default": "71"}]
@@ -54,9 +52,7 @@ grep -Fq 'def qualified_target_alias(value: int = 83) -> int: ...' "$WORK/select
 grep -Fq 'def forward_alias_first(value: int = 86) -> int: ...' "$WORK/selective_enum_defaults.pyi"
 grep -Fq 'def forward_alias_second(value: int = 85) -> int: ...' "$WORK/selective_enum_defaults.pyi"
 grep -Fq 'def nested_alias_chain(value: int = 84) -> int: ...' "$WORK/selective_enum_defaults.pyi"
-grep -Fq 'def alias_missing_enum_fallback(value: int = 11) -> int: ...' "$WORK/selective_enum_defaults.pyi"
 grep -Fq 'def alias_nested_suffix(value: int = 90) -> int: ...' "$WORK/selective_enum_defaults.pyi"
-grep -Fq 'def alias_missing_suffix_fallback(value: int = 89) -> int: ...' "$WORK/selective_enum_defaults.pyi"
 grep -Fq 'def child_alias_fallback(value: int = 66) -> int: ...' "$WORK/selective_enum_defaults.pyi"
 grep -Fq 'def nested_source_import(value: int = 58) -> int: ...' "$WORK/selective_enum_defaults.pyi"
 grep -Fq 'def long_chained_alias(value: int = 71) -> int: ...' "$WORK/selective_enum_defaults.pyi"
@@ -137,12 +133,8 @@ assert module.forward_alias_second() == 85
 assert str(inspect.signature(module.forward_alias_second)) == "(value=85)"
 assert module.nested_alias_chain() == 84
 assert str(inspect.signature(module.nested_alias_chain)) == "(value=84)"
-assert module.alias_missing_enum_fallback() == 11
-assert str(inspect.signature(module.alias_missing_enum_fallback)) == "(value=11)"
 assert module.alias_nested_suffix() == 90
 assert str(inspect.signature(module.alias_nested_suffix)) == "(value=90)"
-assert module.alias_missing_suffix_fallback() == 89
-assert str(inspect.signature(module.alias_missing_suffix_fallback)) == "(value=89)"
 assert module.child_alias_fallback() == 66
 assert str(inspect.signature(module.child_alias_fallback)) == "(value=66)"
 assert module.nested_source_import() == 58
@@ -155,4 +147,18 @@ assert same_leaf.alias_wins() == 57
 assert str(inspect.signature(same_leaf.alias_wins)) == "(value=57)"
 PY
 
+
+# An alias in scope hides a same-named outer module: a name its target lacks is refused
+# rather than found further out, and no manifest is written.
+HIDDEN_SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_alias_hides_outer_module.elisa"
+if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
+    -o "$WORK/hidden.json" "$HIDDEN_SOURCE" >"$WORK/hidden.log" 2>&1; then
+    echo "a default reached past its alias into an outer module" >&2
+    exit 1
+fi
+[[ ! -s "$WORK/hidden.json" ]] || { echo "refused alias default left a manifest" >&2; exit 1; }
+for expected in 'undefined identifier "X.Mode"' 'undefined identifier "MissingEnumAlias.Mode"' \
+    'MissingSuffixAlias'; do
+    grep -Fq "$expected" "$WORK/hidden.log" || { cat "$WORK/hidden.log" >&2; exit 1; }
+done
 echo "pymodule selective enum defaults smoke OK"
