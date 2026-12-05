@@ -9,6 +9,16 @@ Elisa `int` is a signed pointer-sized integer, like `isize`. It is **not C `int`
 | `i32`, `u32` | 32 bits | 32 bits |
 | `i64`, `u64` | 64 bits | 64 bits |
 
+`int`, `isize` and `i64` are three separate types, even where they have the same
+width. The index of a range loop such as `for index in 0..<4` is an `int`
+whenever both ends of the range are plain numbers. If a range end has a declared
+type, the index takes that type instead: with `count: i64`, the index of
+`for index in 0..<count` is an `i64`.
+
+This matters for a user `__cast__` hook, which only applies to the exact type it
+names. A hook declared as `__cast__(value: i64) -> i64` runs for `count.i64()`
+but not for `index.i64()` when `index` is an `int`.
+
 Both compilers use these widths. Use explicit-width types for file formats,
 network protocols, or values that must have the same width across targets.
 On wasm32, generated JavaScript/TypeScript bindings expose `int` as `number`;

@@ -183,7 +183,7 @@ extend Backend:
                         return memory_unwrap(nested[0], structs)
             return statement
 
-        def memory_fill_bound(statement: Stmt, buffer: sview, scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> Expr? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def memory_fill_bound(statement: Stmt, buffer: sview, scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, heap_allocation_moves_first: bool) -> Expr? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return null if not memory_proof_charge(structs, 1 + scope.names.count)
             unwrapped: Stmt = memory_unwrap(statement, structs)
             return null if structs.memory.memory_proof_exhausted
@@ -215,8 +215,22 @@ extend Backend:
                                     inner: mutable Scope = memory_scope(scope, structs)
                                     inner.names.push(names[0])
                                     inner.types.push(ValueType{kind: TypeKind.Signed, bits: 64})
-                                    return high if memory_scalar(args[0], "", inner, fns, structs, generics, true)
+                                    strict: bool = heap_allocation_moves_first and not memory_first_push_cannot_trap(args[0], names[0])
+                                    return high if memory_scalar(args[0], "", inner, fns, structs, generics, strict)
             return null
+
+        # A reserve moves only the FIRST push argument after the heap allocation;
+        # every later one already ran after the first push allocated. The counter starts at 0, so
+        # `index + 1`, `index - 1`, `index * 2` (or the literal on the left) evaluate to a
+        # plain literal on that first trip and cannot trap there.
+        def memory_first_push_cannot_trap(argument: Expr, counter: sview) -> bool:
+            if argument is Expr.Binary(left, operator, right, _):
+                return false if operator != TokenKind.Plus and operator != TokenKind.Minus and operator != TokenKind.Star
+                if left is Expr.Ident(left_name, _) and right is Expr.IntLit(_, _):
+                    return left_name == counter
+                if left is Expr.IntLit(_, _) and right is Expr.Ident(right_name, _):
+                    return right_name == counter
+            false
 
         def memory_buffer_type(annotation: Expr) -> bool can[Abort.Panic]:
             kind: mutable Expr = annotation
@@ -228,7 +242,12 @@ extend Backend:
                     return name == "darray" and element_name == "i64"
             return false
 
-        def memory_buffer_bound(body: darray[Stmt]&, row: usize, scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> Expr? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        # `heap_allocation_moves_first` is true for an up-front reserve: a heap allocation,
+        # which can fail, then runs before the fill's first push argument, so that
+        # argument must not be able to trap or have effects. Stack storage is an entry
+        # alloca that cannot fail, and helper reuse keeps the helper's own statement
+        # order, so both prove with false.
+        def memory_buffer_bound(body: darray[Stmt]&, row: usize, scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, heap_allocation_moves_first: bool) -> Expr? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return null if not memory_proof_charge(structs, 1 + scope.names.count)
             if body[row] is Stmt.VarDecl(name, kind, value, pos):
                 return null if:
@@ -241,14 +260,14 @@ extend Backend:
                     start: mutable usize = row + 1
                     if elements.count == 0:
                         return null if start >= body.count
-                        if memory_fill_bound(body[start], name, scope, fns, structs, generics) is fill_bound:
+                        if memory_fill_bound(body[start], name, scope, fns, structs, generics, heap_allocation_moves_first) is fill_bound:
                             bound <- fill_bound
                             start <- start + 1
                         else:
                             return null
                     else:
                         for element in elements:
-                            return null if not memory_scalar(element, "", scope, fns, structs, generics, true)
+                            return null if not memory_scalar(element, "", scope, fns, structs, generics, heap_allocation_moves_first)
                     # Built in place (not via memory_scope) so the local records its region.
                     read_scope: mutable Scope = Scope{names: [], types: [], slots: [], pool_names: [], group_names: [], deferred: []}
                     if memory_proof_charge(structs, scope.names.count + scope.types.count):
@@ -272,7 +291,7 @@ extend Backend:
                 if not (block_tail is Expr.Invalid):
                     tail_scope: mutable Scope = memory_scope(scope, structs)
                     return 0 if not memory_scalar(block_tail, tail_buffer, tail_scope, fns, structs, generics)
-            if memory_buffer_bound(body, row, scope, fns, structs, generics) is bound:
+            if memory_buffer_bound(body, row, scope, fns, structs, generics, false) is bound:
                 if body[row] is Stmt.VarDecl(name, kind, value, pos):
                     if value is Expr.Array(elements, array_pos):
                         return 0 if not memory_proof_charge(structs, structs.memory.memory_stack_functions.count)
@@ -287,6 +306,8 @@ extend Backend:
                             stack_count == 0 and not structs.memory.memory_reserve_enabled
                             # Literal initialization only benefits here when placed on stack.
                             elements.count > 0 and stack_count == 0
+                            # The reserve's heap allocation runs ahead of the first push.
+                            stack_count == 0 and not (memory_buffer_bound(body, row, scope, fns, structs, generics, true) is reserve_bound)
                         empty: Stmt = Stmt.VarDecl(name, kind, Expr.Array([], array_pos), pos)
                         return -1 if (emit_statement(empty, return_type, scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) != EmitStatus.Open
                         if lookup_slot(scope, name) is slot:
@@ -413,7 +434,9 @@ extend Backend:
                                 helper_scope.types.push(parameter)
                                 bound_params.push(Stmt.VarDecl(parameter_name, Expr.Ident("i64", pos), args[index], pos))
                             return 0 if not memory_names_free(body, result_name, scope, structs)
-                            if memory_buffer_bound(body, 0, helper_scope, fns, structs, generics) is bound:
+                            # The inlined body runs in its own order inside the region; its buffer
+                            # declaration is placed later by memory_emit_buffer's own proof.
+                            if memory_buffer_bound(body, 0, helper_scope, fns, structs, generics, false) is bound:
                                 # A single final return is lowered to a scalar copy before reset.
                                 if body[body.count - 1] is Stmt.Return(return_value, return_pos):
                                     if return_value is expression:
@@ -428,7 +451,7 @@ extend Backend:
                                             not memory_read_body(inner, buffer_name, read_scope, false, fns, structs, generics)
                                             not memory_scalar(expression, buffer_name, read_scope, fns, structs, generics)
                                         # Require a counted fill, not an arbitrary second statement.
-                                        return 0 if not (memory_fill_bound(body[1], buffer_name, helper_scope, fns, structs, generics) is fill)
+                                        return 0 if not (memory_fill_bound(body[1], buffer_name, helper_scope, fns, structs, generics, false) is fill)
                                         output_kind: Expr = Expr.Unary(TokenKind.Mutable, Expr.Ident("i64", pos), pos)
                                         output: Stmt = Stmt.VarDecl(result_name, output_kind, Expr.IntLit(0, pos), pos)
                                         return -1 if (emit_statement(output, return_type, scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) != EmitStatus.Open
