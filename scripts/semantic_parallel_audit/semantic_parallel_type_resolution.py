@@ -201,6 +201,12 @@ def receiver_expression_type(_services,
 
     if re.fullmatch(r"[-+]?(?:\d+|0[xX][0-9A-Fa-f]+)", expression):
         return "i64"
+    if re.fullmatch(r"[A-Za-z_]\w*", expression):
+        iteration_type = _services['iteration_variable_type'](
+            expression, text, tables, table_field_types, aliases, structs, definitions
+        )
+        if iteration_type:
+            return iteration_type
     if re.fullmatch(r"[-+]?(?:\d+\.\d*|\d*\.\d+)(?:[eE][-+]?\d+)?", expression):
         return "f64"
     if re.fullmatch(r"'(?:\\.|[^'\\])'", expression):
@@ -286,3 +292,61 @@ def specialized_cast_definitions(_services, definitions, candidate):
                 subset[callee] = definitions[callee]
                 pending.extend(definitions[callee])
     return subset, nested_cast
+
+def iteration_variable_type(_services, 
+    name, text, tables, table_field_types, aliases, structs, definitions
+):
+    """Type NAME when every loop, comprehension or quantifier binding it agrees.
+
+    `for name in 0..<items.count`, `[... for name in low..high]` and
+    `any name in rows where ...` bind NAME to the range bound's integer type or to
+    the element type of a `darray`/`array` iterable. A binding whose iterable cannot
+    be typed, or bindings that disagree, leave NAME unknown.
+    """
+    binding = re.compile(r"\b(?:for|any|all)\s+" + re.escape(name) + r"\s+in\s+")
+    found = set()
+    for match in binding.finditer(text):
+        iterable = _services['iteration_iterable_text'](text, match.end())
+        found.add(_services['iterable_element_type'](
+            iterable, text, tables, table_field_types, aliases, structs, definitions
+        ))
+    return next(iter(found)) if len(found) == 1 else ""
+
+def iteration_iterable_text(_services, text, start):
+    """The iterable after `in`, up to its loop header, guard or closing bracket."""
+    depth = 0
+    for index in range(start, len(text)):
+        char = text[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            if depth == 0:
+                return text[start:index].strip()
+            depth -= 1
+        elif depth == 0 and (char in "|:\n" or re.match(r"\s(?:where|if)\b", text[index:index + 7])):
+            return text[start:index].strip()
+    return text[start:].strip()
+
+def iterable_element_type(_services, 
+    iterable, text, tables, table_field_types, aliases, structs, definitions
+):
+    """The element type of an integer range or a `darray`/`array` valued iterable."""
+    range_bounds = re.fullmatch(r"(.+?)\s*\.\.<?\s*(.+)", iterable)
+    if range_bounds:
+        bound_types = {
+            _services['receiver_expression_type'](
+                bound, text, tables, table_field_types, aliases, structs, definitions
+            )
+            for bound in range_bounds.groups()
+            if not re.fullmatch(r"[-+]?\d+", bound.strip())
+        } or {"i64"}
+        bound_type = next(iter(bound_types)) if len(bound_types) == 1 else ""
+        return bound_type if _services['is_builtin_scalar_type'](bound_type, aliases) else ""
+    iterable_type = _services['receiver_expression_type'](
+        iterable, text, tables, table_field_types, aliases, structs, definitions
+    )
+    container = re.sub(
+        r"^(?:(?:mutable|lmut|static|heap|stack)\s+)+", "", iterable_type.strip()
+    ).rstrip("&?").strip()
+    element = re.fullmatch(r"(?:\w+::)?(?:darray|array)\s*\[\s*([^\],]+?)\s*(?:,[^\]]*)?\]", container)
+    return element.group(1) if element else ""

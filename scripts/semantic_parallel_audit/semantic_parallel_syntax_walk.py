@@ -238,10 +238,10 @@ def receiver_before_call(_services, text, call_start):
                 if char != expected_open[-1]:
                     return None
                 expected_open.pop()
-            elif char == "[":
-                # The call is inside an unfinished index expression, such as
-                # `table.items[index.usize()]`; its receiver is `index`, not the
-                # table path to the left of the opening bracket.
+            else:
+                # The call is inside an unfinished group, index or argument list, such
+                # as `table.items[index.usize()]` or `(line.u64() << 32)`; its receiver
+                # is `index` or `line`, not the text left of the opening delimiter.
                 break
             # At depth zero this is the start of the receiver's grouped expression.
         elif not expected_open:

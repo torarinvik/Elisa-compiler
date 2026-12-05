@@ -313,6 +313,18 @@ def matching_cast_candidate_indexes(*args, **kwargs):
     return semantic_parallel_type_resolution.matching_cast_candidate_indexes(globals(), *args, **kwargs)
 
 
+def iteration_variable_type(*args, **kwargs):
+    return semantic_parallel_type_resolution.iteration_variable_type(globals(), *args, **kwargs)
+
+
+def iteration_iterable_text(*args, **kwargs):
+    return semantic_parallel_type_resolution.iteration_iterable_text(globals(), *args, **kwargs)
+
+
+def iterable_element_type(*args, **kwargs):
+    return semantic_parallel_type_resolution.iterable_element_type(globals(), *args, **kwargs)
+
+
 def receiver_expression_type(*args, **kwargs):
     return semantic_parallel_type_resolution.receiver_expression_type(globals(), *args, **kwargs)
 

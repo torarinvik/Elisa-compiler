@@ -16,6 +16,47 @@ class SemanticParallelCallsTests(unittest.TestCase):
             [("usize", "(cur)", [])],
         )
 
+    def test_method_receiver_stops_at_open_group(self):
+        self.assertEqual(
+            list(audit.call_sites("(line.u64() << 32)")),
+            [("u64", "line", [])],
+        )
+
+    def test_loop_bound_integer_casts_are_built_in(self):
+        info = analyze({
+            "rows_at": [definition(
+                "rows: darray[u32]&",
+                "def rows_at(rows: darray[u32]&) -> darray[u32]:\n"
+                "    [row.u32() for row in 0..<rows.count if rows[row] == 0]\n",
+            )],
+            "root": [definition(
+                "table: lmut SymbolTable, rows: darray[u32]&",
+                "def root(table: lmut SymbolTable, rows: darray[u32]&):\n"
+                "    found: bool = any row in rows_at(rows) where rows[row.usize()] == 1\n"
+                "    while index > 0 |index: usize = rows.count|:\n"
+                "        index <- index - 1\n"
+                "        return index.int() if found\n",
+            )],
+        })
+        self.assertTrue(audit.append_only(info, "root")[0], audit.append_only(info, "root"))
+
+    def test_untyped_or_conflicting_loop_variable_casts_fail_closed(self):
+        info = analyze({
+            "root": [definition(
+                "table: lmut SymbolTable, items: Opaque",
+                "def root(table: lmut SymbolTable, items: Opaque):\n"
+                "    for item in items:\n"
+                "        item.u32()\n"
+                "    for other in 0..<4:\n"
+                "        other.u32()\n"
+                "    for other in items:\n"
+                "        other.u32()\n",
+            )],
+        })
+        append_only, writes, _ = audit.append_only(info, "root")
+        self.assertFalse(append_only)
+        self.assertTrue({"unknown-receiver-call:u32"} <= set(writes), writes)
+
     def test_known_append_only_helper_accepts_whole_table_forwarding(self):
         info = analyze({
             "append_diagnostic": [definition(

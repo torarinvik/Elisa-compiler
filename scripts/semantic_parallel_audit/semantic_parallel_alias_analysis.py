@@ -365,6 +365,13 @@ def local_declaration_types(_services, text):
             r"^[ \t]*(\w+)[ \t]*:[ \t]*(.+?)[ \t]*(?:<-|=(?!=))", text, re.MULTILINE
         )
     }
+    # Loop-header accumulators, `for ... |name: type = start, ...| -> name:`, declare
+    # typed locals inside the header rather than at the start of a line.
+    for loop_header in re.finditer(r"^[ \t]*(?:for|while)\b[^\n|]*\|([^|\n]*)\|", text, re.MULTILINE):
+        for binding in _services['split_top_level_arguments'](loop_header.group(1)):
+            match = re.match(r"\s*(\w+)\s*:\s*(.+?)\s*=(?!=)", binding)
+            if match and match.group(1) not in local_types:
+                local_types[match.group(1)] = match.group(2).strip()
     header = _services['DEF_RE'].match(text)
     if header:
         for formal in _services['split_top_level_arguments'](header.group(3)):
