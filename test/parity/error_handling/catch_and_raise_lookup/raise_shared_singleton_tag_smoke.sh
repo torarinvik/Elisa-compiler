@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
+# A tag belongs to its family. docs/62 §4 defines an error set as a set of
+# (family, variant) pairs, so FileError.NotFound is not a member of AppError or
+# OneTagError even though both spell a NotFound variant. Both the `try` that
+# widens FileError into AppError and the `raise` of FileError.NotFound into
+# error[OneTagError.NotFound] must be rejected, as Stage0 does.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 export REPO_ROOT="$ROOT"
 source "$ROOT/test/parity/shared/build_parse_report.sh"
 fixture="$ROOT/test/repro/error_handling/error_union_resolution/raise_shared_singleton_tag.elisa"
-valid="$("$RPT" < "$fixture")"
-[[ "$valid" == *$'P 0\nD 0'* ]] || { printf 'shared singleton tag rejected:\n%s\n' "$valid" >&2; exit 1; }
-invalid="$(sed 's/raise FileError.NotFound/raise FileError.PermissionDenied/' "$fixture" | "$RPT")"
-grep -q 'raise cannot propagate tag' <<< "$invalid" || { printf 'different tag accepted:\n%s\n' "$invalid" >&2; exit 1; }
+report="$("$RPT" < "$fixture")"
+grep -q 'L16 cannot propagate FileError from a function returning AppError' <<< "$report" \
+    || { printf 'a FileError tag passed into AppError by its variant name:\n%s\n' "$report" >&2; exit 1; }
+grep -q 'L19 raise cannot propagate tag "FileError.NotFound"' <<< "$report" \
+    || { printf 'FileError.NotFound was raised into OneTagError by its variant name:\n%s\n' "$report" >&2; exit 1; }
 echo 'shared singleton error tag smoke OK'
