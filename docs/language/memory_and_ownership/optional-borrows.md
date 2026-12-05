@@ -27,6 +27,31 @@ def main() -> i32 can[Memory.Allocate]:
 `?&` is not a type suffix: write `&?` for an optional borrow (`T&?`, a reference that may be null)
 ```
 
+### A reference to an optional cell: `(T?)&`
+
+Sometimes you want the opposite: a reference that is always there, to a place that holds an
+optional value. Write it with parentheses, `(T?)&`. The parentheses make the order explicit:
+first `T?`, an optional `T`, then `&`, a borrow of it.
+
+```elisa
+struct Ledger:
+    count: i64
+
+global mutable ledger: Ledger? = null
+
+def maybe_count(value: Ledger&?) -> i64:     # the reference may be null
+    if value is present:
+        return present.count
+    return 0
+
+def cell_is_set(cell: (Ledger?)&) -> bool:   # the reference is never null; the value may be
+    return cell != null
+```
+
+`maybe_count` receives either a pointer to a `Ledger` or nothing. `cell_is_set` always
+receives a pointer, to storage such as the global `ledger` above, and that storage may hold no
+value.
+
 ## Using one
 
 An optional borrow is used only after narrowing. There is no implicit unwrap: `edges.count` on
