@@ -481,6 +481,10 @@ if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     echo "unsupported native pymodule target should be rejected before linking" >&2
     exit 1
 fi
-grep -Fq "native pymodule symbol missing from object" "$WORK/unsupported.log"
+# The backend refuses the partial object before the extension is linked, naming the body it
+# could not lower, and leaves no importable-but-broken module behind.
+grep -Fq "the object does not define: unsupported_literal@" "$WORK/unsupported.log"
+grep -Fq "no artifact was written" "$WORK/unsupported.log"
+[[ ! -e "$WORK/unsupported_target.cpython-314-darwin.so" ]]
 
 echo "pymodule errors smoke OK"
