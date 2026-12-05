@@ -14,8 +14,11 @@ trap 'rm -rf "$WORK"' EXIT
 "$WRAPPER" -emit obj -O0 -o "$WORK/capture-not-shadow.o" "$FIXTURES/mutual_decreases_capture_not_shadow.elisa"
 "$WRAPPER" -emit obj -O0 -o "$WORK/capture-reference-args.o" "$FIXTURES/mutual_decreases_capture_with_reference_args.elisa"
 "$WRAPPER" -emit obj -O0 -o "$WORK/module-qualified-call.o" "$FIXTURES/mutual_decreases_module_qualified_call.elisa"
+# A step above one is accepted when an early-return guard proves the unsigned
+# measure cannot wrap; the unguarded copy below must still be rejected.
+"$WRAPPER" -emit obj -O0 -o "$WORK/unsigned-multistep.o" "$FIXTURES/mutual_decreases_unsigned_multistep.elisa"
 
-for fixture in mutual_decreases_unchanged_edge mutual_decreases_wrong_parameter mutual_decreases_unsigned_multistep mutual_decreases_contract_unchanged; do
+for fixture in mutual_decreases_unchanged_edge mutual_decreases_wrong_parameter mutual_decreases_unsigned_multistep_unguarded mutual_decreases_contract_unchanged; do
     set +e
     output="$("$WRAPPER" -emit obj -O0 -o "$WORK/$fixture.o" "$FIXTURES/$fixture.elisa" 2>&1)"
     status=$?
@@ -27,4 +30,4 @@ for fixture in mutual_decreases_unchanged_edge mutual_decreases_wrong_parameter 
     fi
 done
 
-echo "mutual decreases smoke OK: valid edges accepted; unchanged and wrong-parameter edges rejected"
+echo "mutual decreases smoke OK: valid edges accepted; guarded multi-step accepted; unchanged, wrong-parameter and unguarded multi-step edges rejected"
