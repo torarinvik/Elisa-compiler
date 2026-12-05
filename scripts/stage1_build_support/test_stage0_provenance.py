@@ -77,6 +77,10 @@ class Stage0ProvenanceTests(unittest.TestCase):
                 stdout=json.dumps(environment),
                 stderr="",
             )
+        if args[1] == "list" and "-f" in args:
+            # The recipe's cold-cache query lists stale packages outside this module.
+            # None are stale here, so the build gets the five-second rebuild limit.
+            return stage0_provenance.subprocess.CompletedProcess(args, 0, stdout="", stderr="")
         if args[1] == "list":
             packages = [{
                 "ImportPath": "elisacore/src",
