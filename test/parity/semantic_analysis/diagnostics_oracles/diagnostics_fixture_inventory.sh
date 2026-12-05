@@ -280,6 +280,7 @@ NAMES=(
     collections/array_literals/zero_filled_array
     ownership/affine_moves_and_scopes/match_arm_move_tail
     types/casts/conversion_out_of_scope
+    types/named_and_structural_types/enum_member_as_scalar
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -558,5 +559,6 @@ EXPECTS=(
     'array literal expects 4 elements, got 1'
     'a bare `move` statement discards the moved value'
     'field access requires struct type, got u32'
+    'default argument expects i64, got Levels.Mode'
 )
 
