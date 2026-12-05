@@ -105,11 +105,16 @@ rm -f "$bridge_status_file"
 (( bridge_status == 0 )) || exit "$bridge_status"
 CXX_RUNTIME=-lc++
 [[ "$(uname -s)" == Linux ]] && CXX_RUNTIME=-lstdc++
-clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$OUT_DIR/elisac-stage1-gen2" "$OUT_DIR/elisac_stage1_gen2.o" "$RUNTIME_OBJ" "$OUT_DIR/llvm_bridge.o" -L"$LIBDIR" $ELISA_LLVM_LIBS "$CXX_RUNTIME" $ELISA_LINK_EXE_FLAGS -Wl,-rpath,"$LIBDIR" $ELISA_LD_STACK_512M
-echo "wrote $OUT_DIR/elisac-stage1-gen2"
+# gen2 gets an installed layout (bin/ beside elisacore_std/) so it trusts this checkout's
+# standard library exactly as gen1 does: see installed_layout.sh.
+source "$ROOT/scripts/stage1_build_support/installed_layout.sh"
+GEN2_PRODUCT="$(stage1_installed_product_path "$OUT_DIR" elisac-stage1-gen2)"
+clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$GEN2_PRODUCT" "$OUT_DIR/elisac_stage1_gen2.o" "$RUNTIME_OBJ" "$OUT_DIR/llvm_bridge.o" -L"$LIBDIR" $ELISA_LLVM_LIBS "$CXX_RUNTIME" $ELISA_LINK_EXE_FLAGS -Wl,-rpath,"$LIBDIR" $ELISA_LD_STACK_512M
+stage1_publish_installed_product "$OUT_DIR" elisac-stage1-gen2
+echo "wrote $GEN2_PRODUCT"
 # Fixture parity with gen2
 printf 'def main() -> i64:\n    return 42\n' >"$OUT_DIR/fix.elisa"
-export ELISA_STAGE1_BIN="$OUT_DIR/elisac-stage1-gen2"
+export ELISA_STAGE1_BIN="$GEN2_PRODUCT"
 bash "$ROOT/scripts/elisac_stage1.sh" -o "$OUT_DIR/fix.o" "$OUT_DIR/fix.elisa"
 clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$OUT_DIR/fix" "$OUT_DIR/fix.o" "$RUNTIME_OBJ"
 set +e
