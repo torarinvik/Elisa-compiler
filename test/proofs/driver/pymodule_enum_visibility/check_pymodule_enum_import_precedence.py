@@ -139,28 +139,33 @@ if not (
 ):
     raise SystemExit("nested wildcard fixture must put the nearer using first in source with distinct values")
 nested_smoke = (ROOT / "test/parity/python_modules/name_lookup/pymodule_inherited_wildcard_precedes_local_smoke.sh").read_text(encoding="utf-8")
-if '"default": "17"' not in nested_smoke:
-    raise SystemExit("nested wildcard smoke must assert the inherited parent candidate")
+if 'undefined identifier "Mode"' not in nested_smoke:
+    # Two wildcards supplying one name are ambiguous; neither the inherited nor the local
+    # import may win silently.
+    raise SystemExit("nested wildcard smoke must assert the ambiguity refusal")
 
 defaults_source = (ROOT / "src/driver/pymodule/default_arguments/defaults.elisa").read_text(encoding="utf-8")
 visible_alias = compact_function(defaults_source, "pymodule_default_visible_module_alias")
 if not (
     'annotation.name!="__using_alias"orannotation.owner!=name' in visible_alias
     and "pymodule_default_module_alias_branch_selection(file,index)" in visible_alias
-    and "pymodule_default_module_alias_registration_precedes(file,index,selected_index)" in visible_alias
+    and "pymodule_default_module_alias_nearer_or_precedes(file,index,selected_index)" in visible_alias
     and "return(selected_index,false)" in visible_alias
-    and "pymodule_default_alias_scope_matches" not in visible_alias
+    and "pymodule_default_alias_scope_matches(annotation.module,lexical_owner)" in visible_alias
 ):
-    raise SystemExit("module alias lookup must be global, branch-aware, and retain Core registration precedence")
+    # docs/language/types_and_control_flow/module-aliases.md: an alias "can be used in that
+    # module and in every module inside it", "cannot be used beside that module or above it",
+    # and the nearest declaring module's alias hides the others.
+    raise SystemExit("module alias lookup must be module-scoped, nearest-first and branch-aware")
 prior_alias = compact_function(defaults_source, "pymodule_default_visible_prior_module_alias")
 if not (
     "annotation.offset>=before_offset" in prior_alias
     and "pymodule_default_module_alias_branch_selection(file,index)" in prior_alias
-    and "pymodule_default_module_alias_registration_precedes(file,index,selected_index)" in prior_alias
-    and "pymodule_default_alias_scope_matches" not in prior_alias
+    and "pymodule_default_module_alias_nearer_or_precedes(file,index,selected_index)" in prior_alias
+    and "pymodule_default_alias_scope_matches(annotation.module,lexical_owner)" in prior_alias
     and "return(selected_index,false)" in prior_alias
 ):
-    raise SystemExit("alias target canonicalization must use the first active earlier global alias")
+    raise SystemExit("alias target canonicalization must use the nearest active earlier alias in scope")
 sibling_alias = (ROOT / "test/repro/python_modules/module_alias_lookup/pymodule_sibling_module_alias_qualifier.elisa").read_text(encoding="utf-8")
 if not all(fragment in sibling_alias for fragment in (
     "module AliasDecl:",
@@ -171,10 +176,11 @@ if not all(fragment in sibling_alias for fragment in (
     "module Caller:",
     "V::Mode.High",
 )):
-    raise SystemExit("sibling module-alias fixture must distinguish the global alias from the raw module")
+    raise SystemExit("sibling module-alias fixture must distinguish the out-of-scope alias from the raw module")
 sibling_smoke = (ROOT / "test/parity/python_modules/name_lookup/pymodule_sibling_module_alias_qualifier_smoke.sh").read_text(encoding="utf-8")
-if '"default": "41"' not in sibling_smoke:
-    raise SystemExit("sibling alias smoke must assert the aliased enum candidate")
+if '"default": "97"' not in sibling_smoke:
+    # The alias in AliasDecl cannot be used beside AliasDecl, so Caller's `V` is the root module.
+    raise SystemExit("sibling alias smoke must assert the root module, not the out-of-scope alias")
 
 # A same-named real module must not preempt a nearer `using Other as Mode`
 # alias when both modules declare the requested enum leaf.
@@ -193,13 +199,16 @@ if '"default": "57"' not in same_leaf_smoke or "alias_wins(value: int = 57)" not
     raise SystemExit("same-leaf alias smoke must assert the alias target's distinct enum value")
 qualifier_resolution = compact_function(DEFAULTS.read_text(encoding="utf-8") + DEFAULTS.with_name("enum_import_resolution.elisa").read_text(encoding="utf-8"), "pymodule_default_enum_qualifier_matches_owner")
 lexical_enum_check = qualifier_resolution.find("iflexical_enum_path_foundandpymodule_default_module_path_declares_enum")
-alias_target_check = qualifier_resolution.find("target_match.resolvedandtarget_match.contains_enum")
+alias_target_check = qualifier_resolution.find("returntarget_match.matchesandtarget_match.contains_enumiftarget_match.resolved")
 if not (
-    "alias_preempts_ancestor_module" not in qualifier_resolution
+    "alias_is_nearer" in qualifier_resolution
+    and "notalias_is_nearer" in qualifier_resolution
     and lexical_enum_check >= 0
     and alias_target_check > lexical_enum_check
 ):
-    raise SystemExit("qualified enum resolution must check lexical enum paths before module-alias rewrites")
+    # A lexical module path is tried first only when no alias declared in a nearer module
+    # carries the same name; the nearest declaration of the name wins either way.
+    raise SystemExit("qualified enum resolution must let a nearer alias hide an ancestor module")
 ancestor_alias = (ROOT / "test/repro/python_modules/module_alias_lookup/pymodule_nearer_alias_shadows_ancestor.elisa").read_text(encoding="utf-8")
 if not all(fragment in ancestor_alias for fragment in (
     "module Outer:",
@@ -212,8 +221,8 @@ if not all(fragment in ancestor_alias for fragment in (
 )):
     raise SystemExit("ancestor-alias fixture must distinguish lexical and rewritten module candidates")
 ancestor_alias_smoke = (ROOT / "test/parity/python_modules/name_lookup/pymodule_nearer_alias_shadows_ancestor_smoke.sh").read_text(encoding="utf-8")
-if '"default": "11"' not in ancestor_alias_smoke or "nearer_alias_wins(value: int = 11)" not in ancestor_alias_smoke:
-    raise SystemExit("ancestor lexical module must be the asserted candidate ahead of its nearer alias")
+if '"default": "73"' not in ancestor_alias_smoke or "nearer_alias_wins(value: int = 73)" not in ancestor_alias_smoke:
+    raise SystemExit("the nearer alias must be the asserted candidate ahead of the ancestor module")
 
 sibling_import = (ROOT / "test/repro/python_modules/enum_lookup/pymodule_sibling_selective_import_root_precedence.elisa").read_text(encoding="utf-8")
 if not all(fragment in sibling_import for fragment in (

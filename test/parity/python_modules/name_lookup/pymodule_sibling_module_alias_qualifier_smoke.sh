@@ -18,13 +18,13 @@ manifest = json.load(open(sys.argv[1], encoding="utf-8"))
 assert manifest["module"] == "sibling_module_alias_qualifier"
 functions = {row["name"]: row for row in manifest["functions"]}
 assert functions["sibling_alias"]["parameters"] == [
-    {"name": "value", "type": "i64", "default": "41"}
+    {"name": "value", "type": "i64", "default": "97"}
 ]
 PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi \
     -o "$WORK/sibling_module_alias_qualifier.pyi" "$SOURCE" >/dev/null
-grep -Fq 'def sibling_alias(value: int = 41) -> int: ...' \
+grep -Fq 'def sibling_alias(value: int = 97) -> int: ...' \
     "$WORK/sibling_module_alias_qualifier.pyi"
 python3 -m py_compile "$WORK/sibling_module_alias_qualifier.pyi"
 

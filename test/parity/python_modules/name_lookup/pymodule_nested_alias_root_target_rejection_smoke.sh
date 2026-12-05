@@ -7,20 +7,23 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_nested_alias_root_target_rejection.elisa"
 
-# `Left` is a root module, but the alias target is resolved under `LeftAlias`.
-# An unresolved `LeftAlias::Left` must not silently become the root `Left`.
-for emit_mode in obj pymodule; do
-    output="$WORK/unresolved.$emit_mode"
-    if bash "$ROOT/scripts/elisac_stage1.sh" -emit "$emit_mode" \
-        -o "$output" "$SOURCE" >"$WORK/unresolved.$emit_mode.log" 2>&1; then
-        echo "$emit_mode unexpectedly resolved the root module as a nested alias target" >&2
-        exit 1
-    fi
-    [[ ! -e "$output" ]] || { echo "$emit_mode rejection left an artifact" >&2; exit 1; }
-    grep -Fq 'undefined identifier "X.Mode"' "$WORK/unresolved.$emit_mode.log" || {
-        cat "$WORK/unresolved.$emit_mode.log" >&2
-        exit 1
-    }
-done
+# `using Left as X` sits inside `LeftAlias`. An alias target is read from the module the
+# alias is written in, nearest module first, and only when no enclosing module declares
+# `Left` does it name the top-level one (docs/language/types_and_control_flow/
+# module-aliases.md). LeftAlias declares no `Left`, so `X` is the top-level `Left` and
+# `X::Mode.High` is 2. Elisa-core resolves it the same way.
+bash "$ROOT/scripts/elisac_stage1.sh" -emit obj -o "$WORK/root_target.o" "$SOURCE" >/dev/null
+bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
+    -o "$WORK/root_target.json" "$SOURCE" >/dev/null
+python3 - "$WORK/root_target.json" <<'PY'
+import json
+import sys
 
-echo "pymodule nested alias root-target rejection smoke OK"
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+functions = {row["name"]: row for row in manifest["functions"]}
+assert functions["nested_root_target"]["parameters"] == [
+    {"name": "value", "type": "i64", "default": "2"}
+], functions["nested_root_target"]["parameters"]
+PY
+
+echo "pymodule nested alias root-target smoke OK"

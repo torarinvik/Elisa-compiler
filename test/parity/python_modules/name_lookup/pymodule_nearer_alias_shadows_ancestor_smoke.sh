@@ -16,13 +16,13 @@ import sys
 manifest = json.load(open(sys.argv[1], encoding="utf-8"))
 functions = {row["name"]: row for row in manifest["functions"]}
 assert functions["nearer_alias_wins"]["parameters"] == [
-    {"name": "value", "type": "i64", "default": "11"}
+    {"name": "value", "type": "i64", "default": "73"}
 ]
 PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi \
     -o "$WORK/manifest.pyi" "$SOURCE" >/dev/null
-grep -Fq 'def nearer_alias_wins(value: int = 11) -> int: ...' "$WORK/manifest.pyi"
+grep -Fq 'def nearer_alias_wins(value: int = 73) -> int: ...' "$WORK/manifest.pyi"
 python3 -m py_compile "$WORK/manifest.pyi"
 
 echo "pymodule ancestor lexical module precedes nearer alias smoke OK"

@@ -7,31 +7,24 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_alias_direct_static_branch_precedence.elisa"
 
-bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
-    -o "$WORK/alias_precedence.json" "$SOURCE" >/dev/null
-python3 - "$WORK/alias_precedence.json" <<'PY'
-import json
-import sys
+# Each alias below is given two targets in one module, which the alias rules refuse even
+# when the second declaration sits in a taken `static if` branch. Elisa-core refuses the same
+# three aliases. The Python module must not be produced with either target picked.
+if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
+    -o "$WORK/alias_precedence.json" "$SOURCE" >"$WORK/alias_precedence.log" 2>&1; then
+    echo "a module alias with two targets was accepted" >&2
+    exit 1
+fi
+# A refused report leaves its `-o` file empty, never a manifest.
+[[ ! -s "$WORK/alias_precedence.json" ]] || { echo "rejection left a manifest" >&2; exit 1; }
+for expected in \
+    'conflicting alias: "Maybe" already aliases module "FirstProvider", cannot also alias "SecondProvider"' \
+    'conflicting alias: "BranchPick" already aliases module "OuterBranchProvider", cannot also alias "NestedBranchProvider"' \
+    'conflicting alias: "SiblingBranchPick" already aliases module "FirstSiblingBranchProvider", cannot also alias "SecondSiblingBranchProvider"'; do
+    grep -Fq "$expected" "$WORK/alias_precedence.log" || {
+        cat "$WORK/alias_precedence.log" >&2
+        exit 1
+    }
+done
 
-manifest = json.load(open(sys.argv[1], encoding="utf-8"))
-functions = {row["name"]: row for row in manifest["functions"]}
-for name in (
-    "direct_alias_default",
-    "chained_alias_default",
-    "nested_branch_alias_cutoff_default",
-):
-    assert functions[name]["parameters"] == [
-        {"name": "value", "type": "i64", "default": "41"}
-    ], (name, functions[name]["parameters"])
-assert functions["nested_global_alias_default"]["parameters"] == [
-    {"name": "value", "type": "i64", "default": "73"}
-], functions["nested_global_alias_default"]["parameters"]
-assert functions["nested_branch_alias_default"]["parameters"] == [
-    {"name": "value", "type": "i64", "default": "85"}
-], functions["nested_branch_alias_default"]["parameters"]
-assert functions["sibling_branch_alias_default"]["parameters"] == [
-    {"name": "value", "type": "i64", "default": "86"}
-], functions["sibling_branch_alias_default"]["parameters"]
-PY
-
-echo "pymodule direct-over-static-branch alias precedence OK"
+echo "pymodule conflicting alias rejection OK"
