@@ -48,3 +48,23 @@ A qualified type is read the same way. `Views::Count` written inside a module is
 inside that module first, then inside each module around it, then at the top of the file.
 Where none of them declares it, it is refused as `unknown type "Views::Count"`, and so is a
 type reached through an alias when the module the alias names does not declare it.
+
+An import can go through an alias too. Because the alias is a second name for its module,
+`using Short` (bring in every public name) and `using Short::Count` (bring in one name)
+import from the module the alias names. The alias is looked up the same way as in any other
+use: the nearest module on the way out that declares it, and only where it is visible.
+
+```elisa
+module Storage:
+    module Views:
+        public:
+            const enum Mode of i64:
+                High = 3
+
+    using Views as Short
+    using Short::Mode
+
+    # `Mode` comes from Storage::Views, reached through the alias.
+    def level(value: i64 = Mode.High.i64()) -> i64:
+        value
+```
