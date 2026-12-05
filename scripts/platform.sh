@@ -180,10 +180,30 @@ _ep_py() { # $1 = version: Homebrew's on Darwin, else whatever PATH has, else pl
     else command -v "python$1" 2>/dev/null || command -v "python3${1#*[0-9]}" 2>/dev/null || echo "python$1"; fi
 }
 export ELISA_PYTHON314_BIN="${ELISA_PYTHON314_BIN:-$(_ep_py 3.14)}"
-export ELISA_PYTHON314_CONFIG="${ELISA_PYTHON314_CONFIG:-$(_ep_py 3.14-config)}"
+# The -config of an interpreter belongs next to that interpreter: a python3.X-config found
+# separately on PATH (a pyenv shim, another install) may describe a different Python or none.
+# Look beside the interpreter, then beside its resolved target, and only then search PATH.
+_ep_py_config() { # $1 = version, $2 = the interpreter chosen for it
+    local interpreter target
+    interpreter="$(command -v "$2" 2>/dev/null || true)"
+    if [[ -n "$interpreter" ]]; then
+        target="$(cd -- "$(dirname -- "$interpreter")" && pwd -P)/$(basename -- "$interpreter")"
+        while [[ -L "$target" ]]; do
+            local link; link="$(readlink -- "$target")"
+            [[ "$link" == /* ]] || link="$(dirname -- "$target")/$link"
+            target="$link"
+        done
+        local directory
+        for directory in "$(dirname -- "$interpreter")" "$(dirname -- "$target")"; do
+            if [[ -x "$directory/python$1-config" ]]; then echo "$directory/python$1-config"; return; fi
+        done
+    fi
+    _ep_py "$1-config"
+}
+export ELISA_PYTHON314_CONFIG="${ELISA_PYTHON314_CONFIG:-$(_ep_py_config 3.14 "$ELISA_PYTHON314_BIN")}"
 export ELISA_PYTHON312_BIN="${ELISA_PYTHON312_BIN:-$(_ep_py 3.12)}"
-export ELISA_PYTHON312_CONFIG="${ELISA_PYTHON312_CONFIG:-$(_ep_py 3.12-config)}"
-unset -f _ep_py
+export ELISA_PYTHON312_CONFIG="${ELISA_PYTHON312_CONFIG:-$(_ep_py_config 3.12 "$ELISA_PYTHON312_BIN")}"
+unset -f _ep_py _ep_py_config
 if [[ -z "${ELISA_TOOL_PYTHON:-}" ]]; then
     if [[ -x "$ELISA_PYTHON314_BIN" ]]; then ELISA_TOOL_PYTHON="$ELISA_PYTHON314_BIN"; else ELISA_TOOL_PYTHON=python3; fi
 fi
