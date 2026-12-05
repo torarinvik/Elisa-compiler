@@ -4,6 +4,11 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+# The Stage0 tree is ELISA_CORE, else the checkout that holds ELISACORE_BIN
+# (<core>/compiler/bin/elisac), else the Elisa-core checkout beside this repository.
+if [[ -z "${ELISA_CORE:-}" && -n "${ELISACORE_BIN:-}" && -x "$ELISACORE_BIN" ]]; then
+    ELISA_CORE="$(cd -- "$(dirname -- "$ELISACORE_BIN")/../.." && pwd)"
+fi
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 ORACLE_DIR="$ELISA_CORE/compiler"
 if [[ "${1:-}" == "--chunk" ]]; then

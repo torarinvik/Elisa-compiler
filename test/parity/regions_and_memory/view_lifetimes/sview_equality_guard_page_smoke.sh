@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
-BASELINE="${ELISA_SVIEW_BASELINE:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
+BASELINE="${ELISA_SVIEW_BASELINE:-${ELISACORE_BIN:-${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}/compiler/bin/elisac}}"
 CANDIDATE="${ELISA_SVIEW_CANDIDATE:-$ROOT/bin/elisac-stage1}"
 CLANG="${ELISA_CLANG:-$(command -v clang || true)}"
 FIXTURE="$ROOT/test/bench/codegen_perf/programs/text_views/sview_guard_page.elisa"

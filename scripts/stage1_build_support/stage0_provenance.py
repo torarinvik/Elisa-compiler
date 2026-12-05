@@ -12,7 +12,11 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 _DEFAULT_CORE = _HERE.parents[3] / "Go projects" / "Elisa-core"
-_CORE = Path(os.environ.get("ELISA_CORE") or _DEFAULT_CORE).expanduser().resolve()
+# ELISA_CORE names the Stage0 tree; failing that, the checkout holding ELISACORE_BIN
+# (<core>/compiler/bin/elisac); failing that, the Elisa-core checkout beside this one.
+_BINARY = os.environ.get("ELISACORE_BIN")
+_BINARY_CORE = Path(_BINARY).expanduser().resolve().parents[2] if _BINARY and Path(_BINARY).expanduser().is_file() else None
+_CORE = Path(os.environ.get("ELISA_CORE") or _BINARY_CORE or _DEFAULT_CORE).expanduser().resolve()
 _SOURCE = _CORE / "compiler" / "scripts" / "stage0_provenance.py"
 
 _spec = importlib.util.spec_from_file_location("_stage0_provenance_recipe", _SOURCE)
