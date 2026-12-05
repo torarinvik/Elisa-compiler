@@ -84,7 +84,7 @@ def main() -> i64:
             xs.push(7)
             xs.push(9)
             xs.push(11)
-            print("ok" if total(&xs) == 3.usize() else "bad")
+            print("ok" if total(&xs) == 3.usize() else "bad") can Global{Read,Write}
             return total(&xs).i64()
         destroy r
         return 0
