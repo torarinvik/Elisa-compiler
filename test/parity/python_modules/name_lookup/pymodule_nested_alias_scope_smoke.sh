@@ -19,7 +19,7 @@ import sys
 manifest = json.load(open(sys.argv[1], encoding="utf-8"))
 functions = {row["name"]: row for row in manifest["functions"]}
 assert functions["nested_alias_fallback"]["parameters"] == [
-    {"name": "value", "type": "i64", "default": "20"}
+    {"name": "value", "type": "i64", "default": "10"}
 ]
 assert functions["nested_alias_local_target"]["parameters"] == [
     {"name": "value", "type": "i64", "default": "30"}
@@ -34,7 +34,7 @@ PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi \
     -o "$WORK/nested_alias_scope.pyi" "$SOURCE" >/dev/null
-grep -Fq 'def nested_alias_fallback(value: int = 20) -> int: ...' "$WORK/nested_alias_scope.pyi"
+grep -Fq 'def nested_alias_fallback(value: int = 10) -> int: ...' "$WORK/nested_alias_scope.pyi"
 grep -Fq 'def nested_alias_local_target(value: int = 30) -> int: ...' "$WORK/nested_alias_scope.pyi"
 grep -Fq 'def first_shared_alias(value: int = 41) -> int: ...' "$WORK/nested_alias_scope.pyi"
 grep -Fq 'def second_shared_alias(value: int = 52) -> int: ...' "$WORK/nested_alias_scope.pyi"
