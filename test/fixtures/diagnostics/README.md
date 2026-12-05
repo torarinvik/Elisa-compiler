@@ -33,7 +33,7 @@ The first level is a compiler area, the second a topic inside it. Each area fold
 | `ownership/` | `affine_moves/`, `affine_moves_and_scopes/` (a branch a literal condition never runs, a local declared deep in a loop body, a match over part of an affine local), `affine_moves_in_control_flow/`, `affine_copies_and_borrows/`, `affine_containers/`, `linear_handles/`, `mutation_while_iterating/`, `task_submission/`, `thread_shareability/`, `value_threading/` (`lmut` and `<-` rebinding) |
 | `pattern_matching/` | `match_scrutinees_and_arms/`, `patterns/` (bindings, guards, struct and tuple patterns), `when_tables/` |
 | `references/` | `reference_arguments_and_values/`, `reference_authority_and_writes/` (read-only references and forged ones), `reference_capabilities/` (which references may write), `static_string_bindings/` |
-| `regions/` | `growth_inside_regions/`, `region_blocks_and_qualifiers/`, `region_parameter_container_returns/`, `region_parameters/`, `region_return_escapes/` |
+| `regions/` | `growth_inside_regions/`, `region_blocks_and_qualifiers/`, `region_parameter_container_returns/`, `region_parameters/`, `region_return_escapes/`, `region_store_escapes/` (values moved out of a region block) |
 | `storage_dependencies/` | `invalidation/` (references read after their storage grew or was replaced), `owned_returns/` (results that own their storage) |
 | `syntax/` | Forms the parser refuses: inline bodies, stray commas, removed spellings |
 | `types/` | `casts/`, `generic_argument_counts/` (how many generic or type arguments a struct takes), `literals/`, `named_and_structural_types/`, `optional_enum_payloads/`, `optionals_and_null/`, `string_spellings/`, `strings/`, `tuples/` |

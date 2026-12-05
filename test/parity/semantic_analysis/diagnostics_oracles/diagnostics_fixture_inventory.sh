@@ -255,6 +255,7 @@ NAMES=(
     ownership/mutation_while_iterating/mutate_while_iterating_field_chain
     ownership/mutation_while_iterating/mutate_while_iterating_enclosing_owner
     regions/region_blocks_and_qualifiers/auto_region_store_escape_nested
+    regions/region_store_escapes/region_count_field_escape
     ownership/mutation_while_iterating/iter_owner_callee
     ownership/mutation_while_iterating/iter_mutref_expression_contexts
     storage_dependencies/invalidation/storage_dependency_field_replacement
