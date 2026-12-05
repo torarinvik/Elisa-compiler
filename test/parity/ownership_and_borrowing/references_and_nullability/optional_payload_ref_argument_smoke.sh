@@ -31,7 +31,12 @@ rg -q 'call i64 @read_ledger\(ptr %present\)' "$WORK/payload.ll" || {
     echo "optional payload/ref smoke FAIL: guarded binder was not borrowed by address" >&2
     exit 1
 }
-rg -q 'call i64 @read_ledger\(ptr %unwrap\.opt\)' "$WORK/payload.ll" || {
+# Inside read_optional, the narrowed call must pass a value loaded from the parameter's
+# own slot (%value): the payload pointer itself, whatever SSA name it gets.
+narrowed_argument="$(awk '/^define .*@read_optional\(/,/^}/' "$WORK/payload.ll" \
+    | sed -nE 's/.*call i64 @read_ledger\(ptr (%[A-Za-z0-9_.]+)\).*/\1/p' | head -1)"
+[[ -n "$narrowed_argument" ]] && awk '/^define .*@read_optional\(/,/^}/' "$WORK/payload.ll" \
+    | rg -qF "  $narrowed_argument = load ptr, ptr %value," || {
     echo "optional payload/ref smoke FAIL: narrowed optional reference lost its payload pointer" >&2
     exit 1
 }
