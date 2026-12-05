@@ -109,21 +109,21 @@ grep -q 'try requires a fallible expression' <<< "$match_aborting_guard_ignores_
 }
 ! grep -q 'cannot propagate F from a function returning' <<< "$match_aborting_guard_ignores_unreachable_family"
 
-catch_raise_recovery_guard_keeps_match_arm_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef bad() -> i64 error[E]:\n    value = match true:\n        true if catch raise E.Bad:\n            success:\n                false\n            error problem:\n                true\n            : load_e()\n        false: 0\n    return try value\n' | "$RPT")
+catch_raise_recovery_guard_keeps_match_arm_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef bad(selector: i64) -> i64 error[E]:\n    value = match selector:\n        1 if catch raise E.Bad:\n            success:\n                false\n            error problem:\n                true\n        : load_e()\n        _: 0\n    return try value\n' | "$RPT")
 grep -q '^P 0$' <<< "$catch_raise_recovery_guard_keeps_match_arm_family"
 ! grep -q 'try requires a fallible expression' <<< "$catch_raise_recovery_guard_keeps_match_arm_family" || {
     echo "try_fallible FAILED: a Catch that recovers from raise was treated as an aborting Match guard: $catch_raise_recovery_guard_keeps_match_arm_family"
     exit 1
 }
 
-catch_raise_selected_if_recovery_guard_keeps_match_arm_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef bad() -> i64 error[E]:\n    value = match true:\n        true if catch (raise E.Bad if true else load_e()):\n            success:\n                false\n            error problem:\n                true\n            : load_e()\n        false: 0\n    return try value\n' | "$RPT")
+catch_raise_selected_if_recovery_guard_keeps_match_arm_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef bad(selector: i64) -> i64 error[E]:\n    value = match selector:\n        1 if catch (raise E.Bad if true else load_e()):\n            success:\n                false\n            error problem:\n                true\n        : load_e()\n        _: 0\n    return try value\n' | "$RPT")
 grep -q '^P 0$' <<< "$catch_raise_selected_if_recovery_guard_keeps_match_arm_family"
 ! grep -q 'try requires a fallible expression' <<< "$catch_raise_selected_if_recovery_guard_keeps_match_arm_family" || {
     echo "try_fallible FAILED: a Catch handler failed to recover from a statically selected raise branch: $catch_raise_selected_if_recovery_guard_keeps_match_arm_family"
     exit 1
 }
 
-catch_mixed_raise_panic_recovery_guard_keeps_match_arm_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef bad(flag: bool) -> i64 error[E] can[Abort.Panic]:\n    value = match true:\n        true if catch (raise E.Bad if flag else panic()):\n            success:\n                false\n            error problem:\n                true\n            : load_e()\n        false: 0\n    return try value\n' | "$RPT")
+catch_mixed_raise_panic_recovery_guard_keeps_match_arm_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef bad(flag: bool, selector: i64) -> i64 error[E] can[Abort.Panic]:\n    value = match selector:\n        1 if catch (raise E.Bad if flag else panic()):\n            success:\n                false\n            error problem:\n                true\n        : load_e()\n        _: 0\n    return try value\n' | "$RPT")
 grep -q '^P 0$' <<< "$catch_mixed_raise_panic_recovery_guard_keeps_match_arm_family"
 ! grep -q 'try requires a fallible expression' <<< "$catch_mixed_raise_panic_recovery_guard_keeps_match_arm_family" || {
     echo "try_fallible FAILED: Catch recovery lost the raise path when another guarded path panics: $catch_mixed_raise_panic_recovery_guard_keeps_match_arm_family"
