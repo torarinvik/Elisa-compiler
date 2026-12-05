@@ -162,7 +162,7 @@ def compatible() -> i64 error[ReturnFault]:
 
 def shadowed(callback: fn() -> i64 error[CallbackFault]) -> i64 error[ReturnFault]:
     if true:
-        callback = compatible
+        callback: fn() -> i64 error[ReturnFault] = compatible
         return try callback()
     return 0
 ELISA
