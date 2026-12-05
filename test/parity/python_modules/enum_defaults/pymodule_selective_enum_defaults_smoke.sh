@@ -102,6 +102,12 @@ PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/selective_enum_defaults.cpython-314-darwin.so" \
     "$SOURCE" >/dev/null
+for companion in alias_module_fallback:"$FALLBACK_SOURCE" alias_module_same_leaf:"$SAME_LEAF_SOURCE"; do
+    PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
+        bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
+        -o "$WORK/${companion%%:*}.cpython-314-darwin.so" \
+        "${companion#*:}" >/dev/null
+done
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import inspect
