@@ -21,8 +21,10 @@ Either one reads the file from the `elisacore_std` folder of the compiler that i
 does not exist is an error, like any other include that cannot be read. A relative path can
 never start with `@`, so the `@std/` spelling cannot change what an existing include means.
 
-Stage1 understands both prefixes. Stage0, the reference compiler written in Go, reads only
-plain paths, so a program that both compilers build includes the standard library by its
-relative path, as the programs under `test/differential/` do.
+Both compilers understand both prefixes. Stage1 reads its `elisacore_std` folder; Stage0, the
+reference compiler written in Go, reads its own copy in `compiler/runtime/elisacore_std`. The
+two copies are kept identical (`scripts/check_runtime_drift.sh`), so the same include names the
+same source in either compiler, though the paths a compiler reports, as with `-emit deps`,
+point into its own copy.
 
 Checked by `test/parity/driver_and_tooling/intermediate_formats_and_projects/std_include_prefix_smoke.sh`.
