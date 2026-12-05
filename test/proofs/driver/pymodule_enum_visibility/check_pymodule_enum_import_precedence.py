@@ -53,18 +53,11 @@ if 'return(false,false,"")' not in imports:
     raise SystemExit("a missing imported enum must fall through to the raw root candidate")
 
 import_target = compact_function(source, "pymodule_default_import_target_module_path")
-if any(token in import_target for token in (
-    "pymodule_default_visible_module_alias",
-    "pymodule_default_visible_module_identifier",
-    "pymodule_default_resolve_alias_target_path",
-)):
-    raise SystemExit("bare import source paths must preserve alias spelling like Core candidates")
-if not (
-    import_target.find("pymodule_default_append_text_bytes(bytes,lexical_owner)")
-    < import_target.find("pymodule_default_append_text_bytes(bytes,target)")
-    < import_target.find("returnpymodule_default_module_path_exists(file.top_decls,bytes)")
-):
-    raise SystemExit("import source candidate must qualify the raw spelling with its declaring module")
+# An alias gives a module a second name, so `using Alias` and `using Alias::Name` import
+# from the alias target, read nearest module first like any module path
+# (docs/language/types_and_control_flow/module-aliases.md).
+if "pymodule_default_resolve_alias_target_path(file,target,lexical_owner," not in import_target:
+    raise SystemExit("import sources must be read through visible aliases, nearest module first")
 
 enum_value = compact_function(source, "pymodule_default_enum_value")
 lexical = enum_value.find("whilecandidate_owner!=")
@@ -128,8 +121,8 @@ if not all(fragment in alias_sources for fragment in (
 )):
     raise SystemExit("selective/wildcard alias-source fixture must distinguish expanded and raw candidates")
 alias_smoke = (ROOT / "test/parity/python_modules/name_lookup/pymodule_alias_import_source_spelling_smoke.sh").read_text(encoding="utf-8")
-if '"default": "47"' not in alias_smoke or '"default": "67"' not in alias_smoke:
-    raise SystemExit("alias-source smoke must assert the raw-spelling root fallbacks")
+if '"default": "41"' not in alias_smoke or '"default": "61"' not in alias_smoke:
+    raise SystemExit("alias-source smoke must assert imports read from the alias targets")
 
 nested_wildcards = (ROOT / "test/repro/python_modules/enum_lookup/pymodule_inherited_wildcard_precedes_local.elisa").read_text(encoding="utf-8")
 if not (
