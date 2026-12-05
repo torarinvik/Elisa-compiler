@@ -40,7 +40,13 @@ done
 
 check "$FIXTURES/illegal.elisa"
 [[ "$status" -ne 0 ]] || fail "illegal.elisa must fail the check: $output"
-text="${output//"$FIXTURES/"/}"
+# Drop the fixture folder from every path in the output. A literal string replace: macOS's
+# bash 3.2 does not strip a quoted pattern in ${output//...}, and the folder may hold spaces.
+text="$(printf '%s\n' "$output" | awk -v prefix="$FIXTURES/" '{
+    line = ""
+    while ((at = index($0, prefix)) > 0) { line = line substr($0, 1, at - 1); $0 = substr($0, at + length(prefix)) }
+    print line $0
+}')"
 [[ "$text" == "$(cat "$FIXTURES/expected.txt")" ]] || fail "illegal.elisa output differs from expected.txt:
 $(diff "$FIXTURES/expected.txt" <(printf '%s\n' "$text") || true)"
 findings="$(grep -c '^illegal.elisa:' "$FIXTURES/expected.txt" || true)"
