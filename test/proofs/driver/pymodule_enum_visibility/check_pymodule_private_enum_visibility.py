@@ -150,17 +150,22 @@ if not all(fragment in alias_branch_state for fragment in (
             "left.offset<right.offset",
             "pymodule_default_alias_scope_matches(left.module,right.module)")):
     raise SystemExit("module aliases must skip inactive static arms and retain Core registration precedence")
-enum_branch_parser = compact_function(parser_aggregate, "record_enum_metadata_static_branch_rows")
+# One helper records the branch rows of every flat metadata table; StaticIfBranch names
+# each table's marker, and the enum table's marker is what PyModule matches on.
+static_if_branch = (ROOT / "src/parser/ast/static_if_branch.elisa").read_text(encoding="utf-8")
+enum_branch_parser = compact_function(parser_aggregate, "record_metadata_static_branch_rows")
 enum_metadata_parser = compact_function(parser_aggregate, "record_enum_metadata")
 if not all(fragment in enum_branch_parser for fragment in (
         'owner:"__static_if_branch"',
-        'name:"__enum_decl_static_branch"',
+        "name:marker_name",
         "arg_start:metadata_index",
         "identity_id:branch_identity",
         "parser.static_if_branch_rows.count.u32()!=parser.static_if_depth",
         "forbranch_identityinparser.static_if_branch_rows",
-        "identity_id:4294967295")) or \
-        "record_enum_metadata_static_branch_rows(name,parser.enum_decl_names.count.u32()-1,declaration_line,declaration_offset)ifrecord_static_branch" not in enum_metadata_parser:
+        "identity_id:StaticIfBranch::UNKNOWN_BRANCH_ROW")) or \
+        "constENUM_ROW_MARKER:sview=\"__enum_decl_static_branch\"" not in "".join(static_if_branch.split()) or \
+        "constUNKNOWN_BRANCH_ROW:u32=4294967295" not in "".join(static_if_branch.split()) or \
+        "parser<-parser.record_metadata_static_branch_rows(StaticIfBranch::ENUM_ROW_MARKER,name,parser.enum_decl_names.count.u32()-1,declaration_line,declaration_offset)ifrecord_static_branch" not in enum_metadata_parser:
     raise SystemExit("parser enum metadata must carry branch identity keyed to its declaration row")
 enum_declaration_parser = compact_function(parser_aggregate, "enum_declaration")
 if "no_variants,token.line,token.start" not in enum_declaration_parser or \
