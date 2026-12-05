@@ -80,16 +80,51 @@ def emit_ast_inferred_region_params(buffer: mutable darray[u8]&, tokens: darray[
 
 
 
-    # The explicit generic bracket on a function can coexist with an inferred region
-    # parameter: `def append_one[T](out: mutable darray[T]&, ...)` is printed by stage0 as
-    # `def append_one[T, @__rg_out](...)`. The ordinary inferred-region helper above emits a
-    # fresh bracket and therefore cannot insert into an already-emitted `[T]`; this variant
-    # renders the existing bracket up to its close, then appends the body-proven region names
-    # before writing the close. Returning whether an explicit bracket was present keeps the
-    # caller from emitting the ordinary helper a second time.
-def emit_ast_generic_segment_with_inferred(buffer: mutable darray[u8]&, tokens: darray[Lexer::Token]&, source: u8&, line: u32, offset: u32, statements: darray[Ast::Stmt]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+# The region parameters the backend infers for a function: one `@__rg_<parameter>` per
+# source parameter whose growth reaches the caller's memory. The facts come from the
+# backend's own region pre-pass (Backend::inferred_region_report), the same pass that
+# gives the compiled function its hidden region slots, so the summary cannot disagree
+# with code generation. The first name is preceded by OPENING, later ones by `, `.
+def emit_ast_backend_region_params(buffer: mutable darray[u8]&, position: Ast::Pos, parameters: darray[Ast::ParamDecl]&, report: Backend::InferredRegionReport&, regions: darray[Ast::LocalRegionAnnotation]&, opening: sview) -> void can[Abort.Panic, Memory.Allocate]:
+    _ = for parameter_index in 0..<parameters.count |emitted: mutable bool = false, buffer| -> emitted:
+        if emit_ast_parameter_region_inferred(report, regions, position, parameters[parameter_index].name, parameter_index):
+            emit_tokens_push_sview(buffer, ", " if emitted else opening)
+            emit_tokens_push_sview(buffer, "@__rg_")
+            emit_tokens_push_sview(buffer, parameters[parameter_index].name)
+            emitted <- true
+
+
+def emit_ast_has_backend_region_param(position: Ast::Pos, parameters: darray[Ast::ParamDecl]&, report: Backend::InferredRegionReport&, regions: darray[Ast::LocalRegionAnnotation]&) -> bool can[Abort.Panic]:
+    for parameter_index in 0..<parameters.count |position, report, regions, parameters|:
+        return true if emit_ast_parameter_region_inferred(report, regions, position, parameters[parameter_index].name, parameter_index)
+    false
+
+
+# An inferred region belongs to a REGION-LESS parameter (docs/75). A parameter written with
+# its own region (`rows: mutable darray[T]& @r`) already names the region it grows into.
+def emit_ast_parameter_region_inferred(report: Backend::InferredRegionReport&, regions: darray[Ast::LocalRegionAnnotation]&, position: Ast::Pos, name: sview, parameter_index: usize) -> bool can[Abort.Panic]:
+    return false if not Backend::inferred_region_parameter(report, position.line, position.offset, parameter_index)
+    not (any region in regions where region.name == name and region.line == position.line and region.owner_offset == position.offset)
+
+
+# Run the backend's module preparation and region pre-pass for the summary.
+def emit_ast_backend_region_report(file: Ast::File&) -> Backend::InferredRegionReport can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    context: LLVMContextRef = LLVMContextCreate()
+    module_handle: LLVMModuleRef = LLVMModuleCreateWithNameInContext("elisac_stage1_ast", context)
+    triple_storage: mutable darray[u8] = []
+    machine: void& = Backend::configure_module_target_for(module_handle, requested_target_triple(&triple_storage))
+    layout: LLVMTargetDataRef = LLVMCreateTargetDataLayout(machine)
+    builder: LLVMBuilderRef = LLVMCreateBuilderInContext(context)
+    Backend::inferred_region_report(file, module_handle, context, builder, layout) can Global{Read,Write}
+
+
+# An explicit generic bracket (`def append_one[T](out: mutable darray[T]&, ...)`) keeps its
+# source spelling, and stage0 appends the inferred region parameters inside it:
+# `def append_one[T, @__rg_out](...)`, `def target[@s, @__rg_young](...)`. Returns whether an
+# explicit bracket was present, so the caller does not print a second one.
+def emit_ast_generic_segment_with_inferred(buffer: mutable darray[u8]&, tokens: darray[Lexer::Token]&, source: u8&, position: Ast::Pos, parameters: darray[Ast::ParamDecl]&, report: Backend::InferredRegionReport&, file: Ast::File&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     can Abort.Panic, Memory.Allocate, Unsafe.PointerCast:
-        line_range: (found: bool, start: usize, stop: usize) = emit_ast_range_at(tokens, line, offset) can Global{Read,Write}
+        line_range: (found: bool, start: usize, stop: usize) = emit_ast_range_at(tokens, position.line, position.offset) can Global{Read,Write}
         return false if not line_range.found
         bracket_index: usize = line_range.start + 2
         return false if bracket_index >= line_range.stop or tokens[bracket_index].kind != Lexer::TokenKind.LBracket
@@ -105,67 +140,11 @@ def emit_ast_generic_segment_with_inferred(buffer: mutable darray[u8]&, tokens: 
             else:
                 close_index <- close_index + 1
         return false if close_index >= line_range.stop or tokens[close_index].kind != Lexer::TokenKind.RBracket
-        explicit_region_param: mutable bool = false
-        for explicit_probe in (bracket_index + 1)..<close_index |explicit_region_param, tokens|:
-            explicit_region_param <- true if tokens[explicit_probe].kind == Lexer::TokenKind.At
         # Exclude the existing close so inferred names can be inserted before it.
         emit_ast_render_tokens(buffer, tokens, source, bracket_index, close_index)
-        emit_tokens_push_sview(buffer, "]") if explicit_region_param
-        return true if explicit_region_param
-        emitted_any: mutable bool = false
-        paren_depth: mutable i64 = 0
-        segment_has_container: mutable bool = false
-        segment_has_amp: mutable bool = false
-        segment_explicit_region: mutable bool = false
-        segment_name: mutable sview = ""
-        segment_named: mutable bool = false
-        segment_darray: mutable bool = false
-        for param_index in line_range.start..<line_range.stop |paren_depth, segment_has_container, segment_has_amp, segment_explicit_region, segment_name, segment_named, segment_darray, emitted_any, buffer, tokens, source, line, statements|:
-            param_token: Lexer::Token = tokens[param_index]
-            if param_token.kind == Lexer::TokenKind.LParen or param_token.kind == Lexer::TokenKind.LBracket:
-                paren_depth <- paren_depth + 1
-            elif param_token.kind == Lexer::TokenKind.RParen or param_token.kind == Lexer::TokenKind.RBracket:
-                paren_depth <- paren_depth - 1
-                if paren_depth == 0 and segment_has_amp and segment_named and (emit_ast_param_needs_region(tokens, source, line, offset, segment_name, segment_has_container, segment_explicit_region) can Global{Read,Write}):
-                    emit_tokens_push_sview(buffer, ", ") if not emitted_any
-                    emit_tokens_push_sview(buffer, "@__rg_")
-                    emit_tokens_push_sview(buffer, segment_name)
-                    emitted_any <- true
-                if paren_depth == 0:
-                    segment_has_container <- false
-                    segment_has_amp <- false
-                    segment_explicit_region <- false
-                    segment_named <- false
-                    segment_darray <- false
-            elif paren_depth >= 1:
-                if param_token.kind == Lexer::TokenKind.Comma and paren_depth == 1:
-                    if segment_has_amp and segment_named and (emit_ast_param_needs_region(tokens, source, line, offset, segment_name, segment_has_container, segment_explicit_region) can Global{Read,Write}):
-                        emit_tokens_push_sview(buffer, ", ") if not emitted_any
-                        emit_tokens_push_sview(buffer, "@__rg_")
-                        emit_tokens_push_sview(buffer, segment_name)
-                        emitted_any <- true
-                    segment_has_container <- false
-                    segment_has_amp <- false
-                    segment_explicit_region <- false
-                    segment_named <- false
-                    segment_darray <- false
-                elif param_token.kind == Lexer::TokenKind.Comma and paren_depth >= 2 and segment_darray:
-                    segment_has_container <- false
-                elif param_token.kind == Lexer::TokenKind.Ident:
-                    param_text: sview = Lexer::text_or_empty(param_token, source, Lexer::token_stream_source_length(tokens))
-                    if not segment_named:
-                        segment_name <- param_text
-                        segment_named <- true
-                    if param_text == "darray" or param_text == "dict" or param_text == "set" or param_text == "dstr":
-                        segment_has_container <- true
-                        segment_darray <- param_text == "darray"
-                elif param_token.kind == Lexer::TokenKind.Ampersand:
-                    segment_has_amp <- true
-                elif param_token.kind == Lexer::TokenKind.At:
-                    segment_explicit_region <- true
+        emit_ast_backend_region_params(buffer, position, parameters, report, file.local_region_annotations, ", ")
         emit_tokens_push_sview(buffer, "]")
         return true
-
 
 
 
