@@ -38,6 +38,8 @@ comm -23 "$WORK/all.txt" "$WORK/recorded.txt" > "$WORK/unrecorded.txt"
 # rest exercise parser helper functions over synthetic trees or token streams. Every
 # other parser-package test must hit the recorder. Keep this explicit: a newly added
 # source-parsing test must not silently disappear from the differential denominator.
+# A source-parsing test that calls the parser directly instead of through the recorder
+# is listed separately, each with the Stage1 smoke that replays the same source.
 printf '%s\n' \
     TestAutoRegionFieldPlansConcurrentPublication \
     TestAutoRegionFieldPlansPreserveReachableNodes \
@@ -55,6 +57,7 @@ printf '%s\n' \
     TestMachineCallInMatchArmDrivesCapture \
     TestMachineCallInValueBlockStatementDrivesCapture \
     TestMachineDrivenRootInGetRecoveryIsCollected \
+    TestMachineElifTransitionLoweringPreservesContinuation \
     TestMachinePayloadPredicateWalksAggregate \
     TestMachineTransitionCopiesShadowingArmLocal \
     TestMachineTransitionLeavesArmLocalScopeBeforePayloadStore \
@@ -63,12 +66,18 @@ printf '%s\n' \
     TestSyntaxTraceTracksSpeculationEOFAndRecovery \
     TestUnbracketedPermissionRefsDoNotEstimateToEOF \
     > "$WORK/non_parser_tests.txt"
-if ! diff -u "$WORK/non_parser_tests.txt" "$WORK/unrecorded.txt" >/dev/null; then
+# Source-parsing tests that bypass the recorder, and the Stage1 smoke covering each:
+#   TestOptionalBorrowWrongSuffixOrderNamesTheFix  optional_borrow_smoke.sh (`T?&` diagnostic)
+printf '%s\n' \
+    TestOptionalBorrowWrongSuffixOrderNamesTheFix \
+    > "$WORK/unrecorded_parser_tests.txt"
+sort -u "$WORK/non_parser_tests.txt" "$WORK/unrecorded_parser_tests.txt" > "$WORK/expected_unrecorded.txt"
+if ! diff -u "$WORK/expected_unrecorded.txt" "$WORK/unrecorded.txt" >/dev/null; then
     echo "parser reference inventory FAILED: unrecorded parser tests changed:" >&2
-    diff -u "$WORK/non_parser_tests.txt" "$WORK/unrecorded.txt" >&2 || true
+    diff -u "$WORK/expected_unrecorded.txt" "$WORK/unrecorded.txt" >&2 || true
     exit 1
 fi
 
 recorded_test_count="$(wc -l < "$WORK/recorded.txt" | tr -d ' ')"
 case_count="$(wc -l < "$ORACLE" | tr -d ' ')"
-echo "parser reference inventory OK: $recorded_test_count/$test_count parsing tests recorded as $case_count cases across $source_count Go files (23 non-source-parser tests)" >&2
+echo "parser reference inventory OK: $recorded_test_count/$test_count parsing tests recorded as $case_count cases across $source_count Go files (24 non-source-parser tests, 1 recorder-bypassing parser test)" >&2
