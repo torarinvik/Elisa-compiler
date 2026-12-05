@@ -107,8 +107,8 @@ terminate_guarded_pid() {
     wait "$pid" 2>/dev/null || true
 }
 
-# Stage B/C feed the 11 MB flattened compiler through stdin. A shell pipeline cannot observe
-# the compiler child reliably, so keep these two self-hosting legs under the same RSS ceiling as
+# Stage A/D feed small programs through stdin. A shell pipeline cannot observe the
+# compiler child reliably, so keep these legs under the same RSS ceiling as
 # scripts/elisac_stage1.sh. This is an operational safety boundary, not a semantic fallback:
 # crossing it fails the smoke and leaves the compiler bug visible instead of freezing the host.
 run_guarded_request() {
@@ -194,27 +194,21 @@ guard when_string_columns \
 echo "self_host_gen3_smoke stage A OK: $a_pass/$a_total (fixed blockers still fixed)"
 
 # ---- Stage B: gen2 compiles the compiler itself ----
-# Compile the compiler source under the same strict local Global-grant checks as Stage A.
-# Flattened the same way scripts/elisac_stage1.sh does, so this is exactly the gen3 input.
-python3 - "$ROOT/src/driver/elisac.elisa" >"$WORK/flat.elisa" <<'PY' || fail "could not flatten the driver"
-import re, pathlib, sys
-path = pathlib.Path(sys.argv[1]).resolve()
-include_re = re.compile(r'^[ \t]*(?:#\s*)?include[ \t]+"([^"]+)"[ \t]*$')
-seen = set()
-def flatten(p, out):
-    ap = p.resolve()
-    if ap in seen: return
-    seen.add(ap)
-    for line in p.read_text(encoding="utf-8").splitlines(keepends=True):
-        m = include_re.match(line.rstrip("\n"))
-        if m: flatten(p.parent / m.group(1), out)
-        else: out.append(line)
-out = []; flatten(path, out); sys.stdout.write("".join(out))
-PY
-
-{ printf '%s\n' "$WORK/gen3.o"; cat "$WORK/flat.elisa"; } >"$WORK/gen3.request"
+# gen2 compiles the real driver source with its real `std:` includes, through the same
+# wrapper and driver include expansion that built gen2 from gen1 (self_host_gen2.sh) and
+# that the seed uses. A flattened copy is NOT the same program: it inlines a copy of the
+# concurrency runtime, whose task group functions the compiler rightly declines to trust
+# (docs/language/types_and_control_flow/structured_concurrency.md), so gen1 rejects that
+# input too. Each generation is selected through ELISA_STAGE1_BIN.
+DRIVER_SOURCE="$ROOT/src/driver/elisac.elisa"
+compile_compiler_with() {
+    local compiler="$1" object="$2" log="$3"
+    ELISA_STAGE1_BIN="$compiler" ELISA_STAGE1_CACHE=0 \
+      bash "$ROOT/test/parity/shared/compiler_rebuild_timeout.sh" --stage1-cold \
+      bash "$ROOT/scripts/elisac_stage1.sh" -o "$object" "$DRIVER_SOURCE" >"$log" 2>&1
+}
 rc=0
-bash "$ROOT/test/parity/shared/compiler_rebuild_timeout.sh" --stage1-cold "$GEN2" <"$WORK/gen3.request" >"$WORK/gen3.log" 2>&1 || rc=$?
+compile_compiler_with "$GEN2" "$WORK/gen3.o" "$WORK/gen3.log" || rc=$?
 
 [ "$rc" -eq "$BASELINE_GEN3_RC" ] \
   || fail "stage B exit $rc, baseline $BASELINE_GEN3_RC — bootstrap closure BROKE. Re-diagnose (lldb bt on the gen3 input); do not just re-baseline."
@@ -224,7 +218,7 @@ echo "self_host_gen3_smoke stage B OK: gen2 compiled the compiler into gen3 ($(w
 # ---- Stage C: the FIXPOINT — gen3 must reproduce itself exactly ----
 # Compiling is only half the claim. If gen2 and gen3 disagree about any emission, gen3's
 # own output differs from what built it, and the compiler is not a fixed point of itself.
-# gen4 is built from the SAME input file and the SAME output path as gen3, so a byte diff
+# gen4 is built from the SAME source and options as gen3, so a byte diff
 # here is a real semantic difference, not a path or timestamp artifact.
 LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 if [ ! -x "$LLVM_CONFIG" ]; then
@@ -241,9 +235,8 @@ clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/elisac-stage1-gen3" "
       -L"$LIBDIR" $ELISA_LLVM_LIBS "$CXX_RUNTIME" $ELISA_LINK_EXE_FLAGS -Wl,-rpath,"$LIBDIR" >"$WORK/gen3.link.log" 2>&1 \
   || fail "gen3 object did not link (see $WORK/gen3.link.log)"
 
-{ printf '%s\n' "$WORK/gen4.o"; cat "$WORK/flat.elisa"; } >"$WORK/gen4.request"
 rc4=0
-bash "$ROOT/test/parity/shared/compiler_rebuild_timeout.sh" --stage1-cold "$WORK/elisac-stage1-gen3" <"$WORK/gen4.request" >"$WORK/gen4.log" 2>&1 || rc4=$?
+compile_compiler_with "$WORK/elisac-stage1-gen3" "$WORK/gen4.o" "$WORK/gen4.log" || rc4=$?
 [ "$rc4" -eq 0 ] || fail "gen3 could not compile the compiler (exit $rc4) — gen2 and gen3 disagree"
 # A mismatch here has TWO very different causes and the old message named only one.
 # Either gen2 and gen3 genuinely disagree (a miscompile -- what this gate exists to
@@ -254,10 +247,8 @@ bash "$ROOT/test/parity/shared/compiler_rebuild_timeout.sh" --stage1-cold "$WORK
 # Deliberately no verdict: this prints the four sizes and lets the reader judge.
 if ! cmp -s "$WORK/gen3.o" "$WORK/gen4.o"; then
     echo "self_host_gen3_smoke: gen3.o != gen4.o; re-running both generations to see which one is unstable" >&2
-    { printf '%s\n' "$WORK/gen3.again.o"; cat "$WORK/flat.elisa"; } >"$WORK/again.request"
-    bash "$ROOT/test/parity/shared/compiler_rebuild_timeout.sh" --stage1-cold "$GEN2" <"$WORK/again.request" >"$WORK/gen3.again.log" 2>&1 || fail "gen3 repeat failed; investigate before retrying"
-    { printf '%s\n' "$WORK/gen4.again.o"; cat "$WORK/flat.elisa"; } >"$WORK/again4.request"
-    bash "$ROOT/test/parity/shared/compiler_rebuild_timeout.sh" --stage1-cold "$WORK/elisac-stage1-gen3" <"$WORK/again4.request" >"$WORK/gen4.again.log" 2>&1 || fail "gen4 repeat failed; investigate before retrying"
+    compile_compiler_with "$GEN2" "$WORK/gen3.again.o" "$WORK/gen3.again.log" || fail "gen3 repeat failed; investigate before retrying"
+    compile_compiler_with "$WORK/elisac-stage1-gen3" "$WORK/gen4.again.o" "$WORK/gen4.again.log" || fail "gen4 repeat failed; investigate before retrying"
     describe() { if [ -s "$1" ]; then printf '%s bytes' "$(wc -c <"$1" | tr -d ' ')"; else printf 'MISSING'; fi; }
     echo "  gen2 -> gen3.o        $(describe "$WORK/gen3.o")" >&2
     echo "  gen2 -> gen3.again.o  $(describe "$WORK/gen3.again.o")   (differs from gen3.o => gen2 is not reproducible)" >&2
