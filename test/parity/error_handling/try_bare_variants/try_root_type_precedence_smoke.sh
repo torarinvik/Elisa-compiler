@@ -27,10 +27,11 @@ stage1_output="$("$RPT" < "$FIXTURE")"
 stage1_rows="$(printf '%s\n' "$stage1_output" \
     | sed -E -n 's#^[[:space:]]*L([0-9]+) (.*)$#L\1 \2#p' \
     | LC_ALL=C sort)"
+# The invalid error set poisons source(); Elisa-core 722e709c stopped `try source()`
+# on line 17 from cascading into a second "try requires a fallible expression" error.
 expected_rows="$(cat <<'EOF'
 L13 error union expects an error set on the right-hand side, got <invalid>
 L13 unknown error set or variant "Clash"
-L17 try requires a fallible expression, got <invalid>
 EOF
 )"
 
@@ -38,8 +39,8 @@ EOF
   printf 'Stage0 root-type precedence diagnostics differ:\n%s\n%s\n' "$stage0_rows" "$stage0_output" >&2
   exit 1
 }
-[[ $(grep -c '^D 3$' <<< "$stage1_output") == 1 ]] || {
-  printf 'Stage1 root-type precedence smoke expected three type diagnostics:\n%s\n' "$stage1_output" >&2
+[[ $(grep -c '^D 2$' <<< "$stage1_output") == 1 ]] || {
+  printf 'Stage1 root-type precedence smoke expected two type diagnostics:\n%s\n' "$stage1_output" >&2
   exit 1
 }
 [[ "$stage1_rows" == "$expected_rows" ]] || {
