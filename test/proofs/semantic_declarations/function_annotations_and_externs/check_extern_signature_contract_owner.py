@@ -35,6 +35,7 @@ ordering = source("src/semantic/type_checks/operators/check_ordering_non_numeric
 poison = source("src/semantic/type_checks/operators/check_poisoned_operand.elisa")
 extern_contract = source("src/semantic/declarations/externs_and_exports/check_extern_contract.elisa")
 extern_resource = source("src/semantic/declarations/externs_and_exports/check_extern_resource.elisa")
+annotation_indexes = source("src/semantic/symbol_table/annotation_indexes.elisa")
 extern_bounds = source("src/semantic/declarations/externs_and_exports/check_extern_bounds.elisa")
 extern_header_probe = source("src/parser/declarations/externs_and_exports/parser_extern_header_probes.elisa")
 pipeline = read_semantic_declaration_source(ROOT / "src/semantic/semantic_api/full_pipeline.elisa")
@@ -84,8 +85,15 @@ presence = function_text(extern_contract, "extern_has_signature_contract")
 if 'annotation.name == "__extern_contract" and annotation.line == line and annotation.offset == offset' not in presence:
     raise SystemExit("strict-extern contract presence must require the exact owner marker")
 return_flag = function_text(extern_contract, "extern_return_flag")
-if "annotation.offset == offset" not in return_flag or "line.line, line.offset" not in extern_resource:
+if "annotation_rows_at(indexes, annotations, line, offset)" not in return_flag or "line.line, line.offset" not in extern_resource:
     raise SystemExit("extern return-pointer diagnostics must select the exact declaration marker")
+# The position lookup behind `extern_return_flag` must answer exactly the rows at
+# (line, offset): an injective position key, and an exact scan when the index is stale.
+position_rows = function_text(annotation_indexes, "annotation_rows_at")
+if "annotations[row].line == line and annotations[row].offset == offset" not in position_rows or "catch_marker_key(line, offset)" not in position_rows:
+    raise SystemExit("annotation position lookup must select rows by exact line and offset")
+if "(line.u64() << 32) | offset.u64()" not in function_text(annotation_indexes, "catch_marker_key"):
+    raise SystemExit("annotation position key must keep line and offset distinct")
 
 bounds_lookup = function_text(extern_bounds, "bounds_note")
 bounds_check = function_text(extern_bounds, "check_extern_bounds")
