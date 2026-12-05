@@ -237,6 +237,10 @@ seed_link_output="$(awk 'previous == "-o" { print; exit } { previous = $0 }' "$W
 [[ "$(basename "$seed_link_output")" == "elisac-stage1" ]]
 grep -Fx -- "$(dirname "$seed_link_output")/elisac_stage1_profile_hooks.c" "$WORK/clang.args" >/dev/null
 [[ ! -e "$(dirname "$seed_link_output")" ]]
+# The freshness check fingerprints the bootstrap compiler from ELISACORE_BIN, so it must
+# see the fixture's Stage0, not the one the caller (or run_all's s0cache) exported.
+ELISA_CORE="$WORK/core" \
+ELISACORE_BIN="$WORK/core/compiler/bin/elisac" \
 FAKE_LINKER="$WORK/ld" \
 FAKE_LLVM_BINDIR="$WORK" \
 FAKE_LLVM_LIBDIR="$WORK/lib" \
