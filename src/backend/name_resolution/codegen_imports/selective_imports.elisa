@@ -41,19 +41,65 @@ extend Backend:
             within: bool = prefix_length == import_scope.len or (import_scope[prefix_length] == 58 and import_scope[prefix_length + 1.usize()] == 58)
             return (prefix_length + 1.usize()).i64() if within else -1
 
+        # How near IMPORT_SCOPE the import source SOURCE resolves to OWNER, or -1. An alias gives a
+        # module a second name, so a source whose head is an alias visible from the import reads
+        # from the alias target, and that target is final: no other module of the same name is
+        # tried (docs/language/types_and_control_flow/module-aliases.md). Other sources are
+        # read nearest module first.
+        def import_source_rank(owner: sview, source: sview, import_scope: sview, structs: StructTable&) -> i64 can[Abort.Panic]:
+            head_end: usize = for position in 0..<source.len |end: mutable usize = source.len, done: mutable bool = false| -> end:
+                if not done and (source[position] == 58 or source[position] == 46):
+                    end <- position
+                    done <- true
+            alias: (found: bool, ambiguous: bool, target: sview @source, scope: sview @source, offset: u32) = module_alias_row_target(string_view_slice(source, 0, head_end.i64()), import_scope, 0, structs)
+            return import_owner_rank(owner, source, import_scope) if not alias.found
+            return -1 if alias.ambiguous or not module_alias_path_matches_owner(source, owner, import_scope, 0, structs)
+            (import_scope.len + 2.usize()).i64()
+
+        # The const enum row a wildcard or selective import visible from the current module
+        # gives NAME, or -1. The import declared in the module nearest the use wins; two
+        # imports in that module that give different enums leave the name unresolved.
+        def imported_enum_row(structs: StructTable&, name: sview) -> i64 can[Abort.Panic]:
+            current_owner: sview = structs.visibility.current_owner
+            selective_count: usize = structs.aliases.selective_import_names.count
+            import_count: usize = selective_count + structs.aliases.wildcard_import_scopes.count
+            nearest: (row: i64, scope_length: i64, ambiguous: bool) = for import_index in 0..<import_count |best: mutable (row: i64, scope_length: i64, ambiguous: bool) = (-1, -1, false)| -> best:
+                is_selective: bool = import_index < selective_count
+                continue if is_selective and structs.aliases.selective_import_names[import_index] != name
+                import_scope: sview = structs.aliases.selective_import_scopes[import_index] if is_selective else structs.aliases.wildcard_import_scopes[import_index - selective_count]
+                source: sview = structs.aliases.selective_import_sources[import_index] if is_selective else structs.aliases.wildcard_import_sources[import_index - selective_count]
+                continue if not module_is_within(current_owner, import_scope) or import_scope.len.i64() < best.scope_length
+                row: i64 = imported_enum_row_in(structs, name, source, import_scope)
+                continue if row < 0
+                if import_scope.len.i64() > best.scope_length:
+                    best <- (row, import_scope.len.i64(), false)
+                elif row != best.row:
+                    best <- (best.row, best.scope_length, true)
+            return -1 if nearest.ambiguous
+            nearest.row
+
+        # The const enum row NAME has in the module SOURCE names from IMPORT_SCOPE, or -1.
+        def imported_enum_row_in(structs: StructTable&, name: sview, source: sview, import_scope: sview) -> i64 can[Abort.Panic]:
+            enum_row: mutable i64 = name_chain_first(structs.const_enums.enum_name_buckets, structs.const_enums.enum_name_next, structs.const_enums.enum_names, name)
+            nearest: (row: i64, rank: i64) = while enum_row >= 0 |enum_row, best: mutable (row: i64, rank: i64) = (-1, -1)| -> best:
+                rank: i64 = import_source_rank(enum_owner_at(structs, enum_row.usize()), source, import_scope, structs)
+                best <- (enum_row, rank) if rank > best.rank
+                enum_row <- name_chain_next(structs.const_enums.enum_name_buckets, structs.const_enums.enum_name_next, structs.const_enums.enum_names, name, enum_row)
+            nearest.row
+
         # The row of NAME in the module SOURCE names from IMPORT_SCOPE: the nearest resolution wins,
         # and within that module a row that fits the call shape, else its first row, so typed
         # overload selection can still choose among the module's own overloads.
-        def imported_function_row(fns: FnTable&, name: sview, source: sview, import_scope: sview, arguments: darray[Expr]&, argument_names: darray[sview]&, has_receiver: bool) -> i64 can[Abort.Panic, Memory.Allocate]:
+        def imported_function_row(fns: FnTable&, structs: StructTable&, name: sview, source: sview, import_scope: sview, arguments: darray[Expr]&, argument_names: darray[sview]&, has_receiver: bool) -> i64 can[Abort.Panic, Memory.Allocate]:
             best_row: mutable i64 = -1
             best_rank: mutable i64 = -1
             best_fits: mutable bool = false
             index_cursor: mutable i64 = first_function_named(fns, name)
-            while index_cursor >= 0 |index_cursor, best_row, best_rank, best_fits, fns, name, source, import_scope, arguments, argument_names, has_receiver|:
+            while index_cursor >= 0 |index_cursor, best_row, best_rank, best_fits, fns, structs, name, source, import_scope, arguments, argument_names, has_receiver|:
                 index: usize = index_cursor.usize()
                 index_cursor <- next_function_named(fns, name, index_cursor)
                 continue if fns.names[index] != name
-                rank: i64 = import_owner_rank(fns.owners[index], source, import_scope)
+                rank: i64 = import_source_rank(fns.owners[index], source, import_scope, structs)
                 continue if rank < 0 or rank < best_rank
                 fits: bool = overload_candidate_matches_call_shape(index, arguments, argument_names, fns, has_receiver)
                 if rank > best_rank or (fits and not best_fits):
@@ -72,7 +118,7 @@ extend Backend:
                 continue if structs.aliases.selective_import_names[import_index] != name
                 import_scope: sview = structs.aliases.selective_import_scopes[import_index]
                 continue if not module_is_within(current_owner, import_scope) or import_scope.len.i64() <= best_scope_length
-                row: i64 = imported_function_row(fns, name, structs.aliases.selective_import_sources[import_index], import_scope, arguments, argument_names, has_receiver)
+                row: i64 = imported_function_row(fns, structs, name, structs.aliases.selective_import_sources[import_index], import_scope, arguments, argument_names, has_receiver)
                 if row >= 0:
                     best_row <- row
                     best_scope_length <- import_scope.len.i64()
@@ -86,7 +132,7 @@ extend Backend:
             best: mutable ValueType = unmodeled_type()
             enum_row: mutable i64 = name_chain_first(structs.const_enums.enum_name_buckets, structs.const_enums.enum_name_next, structs.const_enums.enum_names, name)
             while enum_row >= 0 |enum_row, best_rank, best, structs, name, source, import_scope|:
-                rank: i64 = import_owner_rank(enum_owner_at(structs, enum_row.usize()), source, import_scope)
+                rank: i64 = import_source_rank(enum_owner_at(structs, enum_row.usize()), source, import_scope, structs)
                 if rank > best_rank:
                     backing: ValueType = copied_type(structs.const_enums.enum_backings[enum_row.usize()])
                     best <- ValueType{kind: backing.kind, bits: backing.bits, enum_id: (enum_row + 1).u32()}
@@ -94,14 +140,14 @@ extend Backend:
                 enum_row <- name_chain_next(structs.const_enums.enum_name_buckets, structs.const_enums.enum_name_next, structs.const_enums.enum_names, name, enum_row)
             packed_row: mutable i64 = name_chain_first(structs.packed_enums.packed_name_buckets, structs.packed_enums.packed_name_next, structs.packed_enums.packed_names, name)
             while packed_row >= 0 |packed_row, best_rank, best, structs, name, source, import_scope|:
-                rank: i64 = import_owner_rank(packed_owner_at(structs, packed_row.usize()), source, import_scope)
+                rank: i64 = import_source_rank(packed_owner_at(structs, packed_row.usize()), source, import_scope, structs)
                 if rank > best_rank and structs.packed_enums.packed_variant_count[packed_row.usize()] > 0.usize():
                     best <- ValueType{kind: TypeKind.PackedEnum, bits: packed_row.u32()}
                     best_rank <- rank
                 packed_row <- name_chain_next(structs.packed_enums.packed_name_buckets, structs.packed_enums.packed_name_next, structs.packed_enums.packed_names, name, packed_row)
             payload_row: mutable i64 = name_chain_first(structs.payload_enums.penum_name_buckets, structs.payload_enums.penum_name_next, structs.payload_enums.penum_names, name)
             while payload_row >= 0 |payload_row, best_rank, best, structs, name, source, import_scope|:
-                rank: i64 = import_owner_rank(penum_owner_at(structs, payload_row.usize()), source, import_scope)
+                rank: i64 = import_source_rank(penum_owner_at(structs, payload_row.usize()), source, import_scope, structs)
                 if rank > best_rank and structs.payload_enums.penum_names[payload_row.usize()] == name:
                     best <- ValueType{kind: TypeKind.PayloadEnum, bits: payload_row.u32()}
                     best_rank <- rank
@@ -109,7 +155,7 @@ extend Backend:
             struct_row: mutable i64 = name_chain_first(structs.records.struct_name_buckets, structs.records.struct_name_next, structs.records.names, name)
             while struct_row >= 0 |struct_row, best_rank, best, structs, name, source, import_scope|:
                 owner: sview = structs.records.owners[struct_row.usize()] if struct_row.usize() < structs.records.owners.count else ""
-                rank: i64 = import_owner_rank(owner, source, import_scope)
+                rank: i64 = import_source_rank(owner, source, import_scope, structs)
                 if rank > best_rank:
                     best <- ValueType{kind: TypeKind.Struct, bits: struct_row.u32()}
                     best_rank <- rank
@@ -137,9 +183,12 @@ extend Backend:
         # Record every selective import whose enclosing static-if arms are all selected.
         def register_selected_imports(annotations: darray[Ast::EnumAnnotation]&, selected_rows: darray[u32]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
             blocked: mutable darray[u32] = []
-            for marker in annotations |blocked, selected_rows|:
+            blocked_wildcards: mutable darray[u32] = []
+            for marker in annotations |blocked, blocked_wildcards, selected_rows|:
                 if marker.owner == "__static_if_branch" and marker.name == "__from_member_static_branch" and not static_branch_is_taken(selected_rows, marker.identity_id):
                     blocked.push(marker.offset)
+                if marker.owner == "__static_if_branch" and marker.name == "__binding_wildcard_import_static_branch" and not static_branch_is_taken(selected_rows, marker.identity_id):
+                    blocked_wildcards.push(marker.offset)
             structs.aliases.selective_import_names <- structs.aliases.selective_import_names.truncate(0)
             structs.aliases.selective_import_scopes <- structs.aliases.selective_import_scopes.truncate(0)
             structs.aliases.selective_import_sources <- structs.aliases.selective_import_sources.truncate(0)
@@ -151,6 +200,12 @@ extend Backend:
                 structs.aliases.selective_import_names.push(member.name)
                 structs.aliases.selective_import_scopes.push(member.module)
                 structs.aliases.selective_import_sources.push(annotations[source_row].name)
+            structs.aliases.wildcard_import_scopes <- structs.aliases.wildcard_import_scopes.truncate(0)
+            structs.aliases.wildcard_import_sources <- structs.aliases.wildcard_import_sources.truncate(0)
+            for wildcard in annotations |structs, blocked_wildcards|:
+                continue if wildcard.name != "__binding_wildcard_import" or static_branch_is_taken(blocked_wildcards, wildcard.offset)
+                structs.aliases.wildcard_import_scopes.push(wildcard.module)
+                structs.aliases.wildcard_import_sources.push(wildcard.owner)
 
         # The function row an unqualified call names: a visible selective import first, as
         # Stage0 binds it, otherwise the unique owner by name or by call shape.
