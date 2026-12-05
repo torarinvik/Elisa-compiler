@@ -34,6 +34,7 @@ stage1_rows="$(printf '%s\n' "$stage1_output" \
 expected_rows="$(cat <<'EOF'
 L27
 L30
+L33
 L36
 L39
 L44
@@ -45,7 +46,7 @@ EOF
 [[ "$stage0_rows" == "$expected_rows" ]] || fail "Stage0 subset diagnostic lines changed:\n$stage0_rows"
 [[ "$stage0_diagnostic_count" == 16 ]] || fail "Stage0 reported $stage0_diagnostic_count diagnostics, expected 16 including three malformed-empty-subset recovery cascades"
 [[ $(grep -cF 'error[...] requires at least one qualified error tag' <<< "$stage0_output") -eq 3 ]] || fail "Stage0 did not report exactly the three primary empty-subset diagnostics:\n$stage0_output"
-grep -q '^D 10$' <<< "$stage1_output" || fail "Stage1 reported an unexpected diagnostic count:\n$stage1_output"
+grep -q '^D 11$' <<< "$stage1_output" || fail "Stage1 reported an unexpected diagnostic count:\n$stage1_output"
 [[ $(grep -cF 'error[...] requires at least one qualified error tag' <<< "$stage1_output") -eq 3 ]] || fail "Stage1 did not suppress secondary Try mismatches for malformed source and destination sets:\n$stage1_output"
 [[ "$stage1_rows" == "$expected_rows" ]] || fail "Stage1 subset diagnostic lines differ:\n$stage1_rows"
 

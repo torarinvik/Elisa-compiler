@@ -41,7 +41,7 @@ expected_rows='L29'
   printf 'Stage0 reported an unexpected Try diagnostic count:\n%s\n' "$stage0_output" >&2
   exit 1
 }
-grep -q 'cannot propagate Expected from a function returning Fault' <<< "$stage0_output" || {
+grep -q 'cannot propagate ProviderA.Expected from a function returning Fault' <<< "$stage0_output" || {
   printf 'Stage0 did not select ProviderA.Expected as the first imported family:\n%s\n' "$stage0_output" >&2
   exit 1
 }
@@ -53,7 +53,7 @@ grep -q 'cannot propagate Expected from a function returning Fault' <<< "$stage0
   printf 'Stage1 conflicting-import diagnostics differ:\n%s\n%s\n' "$stage1_rows" "$stage1_output" >&2
   exit 1
 }
-grep -q 'cannot propagate Expected from a function returning Fault' <<< "$stage1_output" || {
+grep -q 'cannot propagate ProviderA.Expected from a function returning Fault' <<< "$stage1_output" || {
   printf 'Stage1 did not select ProviderA.Expected as the first imported family:\n%s\n' "$stage1_output" >&2
   exit 1
 }

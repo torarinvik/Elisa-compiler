@@ -33,6 +33,7 @@ expected_stage0_rows="$(LC_ALL=C sort <<'EOF'
 L38
 L41
 L47
+L50
 L53
 L56
 L68
@@ -49,6 +50,7 @@ expected_stage1_rows="$(LC_ALL=C sort <<'EOF'
 L38
 L41
 L47
+L50
 L53
 L56
 L68
@@ -63,7 +65,7 @@ EOF
 )"
 
 [[ "$stage0_rows" == "$expected_stage0_rows" ]] || fail "Stage0 wrapper-return baseline changed: $stage0_rows"
-grep -q '^D 13$' <<< "$stage1_output" || fail "Stage1 reported an unexpected diagnostic count: $stage1_output"
+grep -q '^D 14$' <<< "$stage1_output" || fail "Stage1 reported an unexpected diagnostic count: $stage1_output"
 [[ "$stage1_rows" == "$expected_stage1_rows" ]] || fail "Stage1 wrapper-return coverage differs: $stage1_rows"
 [[ "$stage0_rows" == "$stage1_rows" ]] || fail "Stage0 and Stage1 disagree on wrapper-return diagnostics: Stage0 $stage0_rows; Stage1 $stage1_rows"
 
