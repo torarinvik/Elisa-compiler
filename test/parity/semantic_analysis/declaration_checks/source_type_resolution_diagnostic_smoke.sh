@@ -40,6 +40,10 @@ module_alias_s0_count="$(grep -cF 'unknown type' "$work/alias_cycle_module_owner
 module_alias_s1_count="$(grep -cF 'unknown type' "$work/alias_cycle_module_owner_control.s1" || true)"
 [ "$module_alias_s0_count" -eq 3 ] || fail "module alias-cycle Stage0 expected three diagnostics with acyclic North control, got $module_alias_s0_count"
 [ "$module_alias_s1_count" -eq 3 ] || fail "module alias-cycle Stage1 expected three diagnostics with acyclic North control, got $module_alias_s1_count"
-reject_both ambiguous_wildcard_type_import 'unknown identifier "Code"' 'undefined identifier "Code"'
+# Two wildcard imports supply `Code`, so it names neither: the parameter type is an
+# unknown type and the value spelling an undefined identifier, in both compilers.
+reject_both ambiguous_wildcard_type_import 'unknown type "Code"'
+grep -qF 'undefined identifier "Code"' "$work/ambiguous_wildcard_type_import.s0" || fail "ambiguous_wildcard_type_import Stage0 value diagnostic missing"
+grep -qF 'undefined identifier "Code"' "$work/ambiguous_wildcard_type_import.s1" || fail "ambiguous_wildcard_type_import Stage1 value diagnostic missing"
 accept_both single_wildcard_type_import_control
 echo 'source type resolution diagnostics OK: alias cycle and duplicate wildcard import fail semantically; unique import accepted'
