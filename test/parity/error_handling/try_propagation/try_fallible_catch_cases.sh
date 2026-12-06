@@ -270,7 +270,9 @@ lambda_numeric_shadow=$(printf 'error E:\n    Bad\ndef build() -> i64:\n    coun
 grep -q '^D 0$' <<< "$lambda_numeric_shadow"
 
 lambda_without_error_destination=$(printf 'error E:\n    Bad\ndef maybe() -> i64 error[E]:\n    return 1\ndef build() -> i64 error[E]:\n    callback = fn() -> i64 => try maybe()\n    return 0\n' | "$RPT")
-grep -q 'try without else requires an error union' <<< "$lambda_without_error_destination"
+# The lambda is the function a bare `try` propagates out of, and it returns plain i64,
+# so the refusal is the one a `def` returning i64 gets from both compilers.
+grep -q 'try without else requires the current function to return an error union' <<< "$lambda_without_error_destination"
 
 lambda_call_mismatch=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef maybe() -> i64 error[E]:\n    return 1\ndef build() -> i64 error[E]:\n    callback = fn() -> i64 error[F] => try maybe()\n    return 0\n' | "$RPT")
 grep -q 'cannot propagate E from a function returning F' <<< "$lambda_call_mismatch"
