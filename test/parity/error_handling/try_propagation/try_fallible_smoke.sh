@@ -103,7 +103,7 @@ first_class=$(printf 'error E:\n    Bad\n\ndef forward(value: i64 error[E]) -> i
 grep -q '^D 0$' <<< "$first_class"
 
 first_class_ambiguous_family=$(cat "$REPO_ROOT/test/repro/error_handling/try_function_identity/try_first_class_ambiguous_error_family.elisa" | "$RPT")
-grep -q '^D 1$' <<< "$first_class_ambiguous_family" && grep -q 'cannot propagate Fault from a function returning Fault' <<< "$first_class_ambiguous_family" || {
+grep -q '^D 1$' <<< "$first_class_ambiguous_family" && grep -q 'cannot propagate Caller.Fault from a function returning Provider.Fault' <<< "$first_class_ambiguous_family" || {
     echo "try_fallible FAILED: a first-class Fault from duplicate modules was accepted by a line-zero caller returning Provider::Fault: $first_class_ambiguous_family"
     exit 1
 }
