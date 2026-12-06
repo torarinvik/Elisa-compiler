@@ -49,7 +49,7 @@ grep -q '^D 1$' <<< "$stage1_output" || {
   printf 'Stage1 sibling imported-alias diagnostics differ:\n%s\n%s\n' "$stage1_rows" "$stage1_output" >&2
   exit 1
 }
-grep -q 'cannot propagate Expected from a function returning Fault' <<< "$stage1_output" || {
+grep -q 'cannot propagate Provider.Expected from a function returning Consumer.Fault' <<< "$stage1_output" || {
   printf 'Stage1 did not resolve AliasExpected to Provider.Expected:\n%s\n' "$stage1_output" >&2
   exit 1
 }

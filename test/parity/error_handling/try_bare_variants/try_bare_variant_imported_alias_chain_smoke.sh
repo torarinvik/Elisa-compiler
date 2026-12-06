@@ -49,7 +49,7 @@ grep -q '^D 1$' <<< "$stage1_output" || {
   printf 'Stage1 imported-alias-chain diagnostics differ:\n%s\n%s\n' "$stage1_rows" "$stage1_output" >&2
   exit 1
 }
-grep -q 'cannot propagate Expected from a function returning Other' <<< "$stage1_output" || {
+grep -q 'cannot propagate Provider.Expected from a function returning Consumer.Other' <<< "$stage1_output" || {
   printf 'Stage1 did not resolve AliasExpected through imported Base to Provider.Expected:\n%s\n' "$stage1_output" >&2
   exit 1
 }
