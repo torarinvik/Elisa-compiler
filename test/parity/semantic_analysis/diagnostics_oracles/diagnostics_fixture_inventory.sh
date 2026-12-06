@@ -534,7 +534,7 @@ EXPECTS=(
     "cannot mutate \"xs\" while it is being iterated: darray push of xs"
     "items\" while it is being iterated"
     "items\" while it is being iterated: reassignment of"
-    'value backed by a short-lived region escapes via store into longer-lived storage'
+    'value escapes its inferred region via store into longer-lived storage'
     'value in region "scratch" is stored into longer-lived region'
     'by mutable reference while "p.items" is being iterated: the callee may push/clear/replace it through "p"'
     'cannot pass "xs" by mutable reference while it is being iterated: the callee may push/clear/relocate its buffer'

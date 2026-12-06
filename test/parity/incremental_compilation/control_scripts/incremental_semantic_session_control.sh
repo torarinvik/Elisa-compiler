@@ -82,7 +82,7 @@ borrowed_source_output="$WORK/session-borrowed-source.ll"
 if "$STAGE1" -emit llvm -O0 -o "$borrowed_source_output" "$ROOT/test/repro/compiler_tooling/semantic_pass_probes/incremental_session_borrowed_source.neg.elisa" >"$WORK/session-borrowed-source.log" 2>&1; then
     fail "Stage1 accepted a request-borrowed view stored in the longer-lived session region"
 fi
-grep -Eq 'short-lived region escapes via store into longer-lived storage|stored into longer-lived region' "$WORK/session-borrowed-source.log" \
+grep -Eq 'escapes its inferred region via store into longer-lived storage|stored into longer-lived region' "$WORK/session-borrowed-source.log" \
     || fail "Stage1 rejected the borrowed-source control for an unrelated reason: $(tail -n 8 "$WORK/session-borrowed-source.log")"
 [[ ! -e "$borrowed_source_output" ]] || fail "Stage1 emitted LLVM for a rejected borrowed-source control"
 
@@ -95,7 +95,7 @@ nested_borrowed_output="$WORK/session-nested-borrowed-source.ll"
 if "$STAGE1" -emit llvm -O0 -o "$nested_borrowed_output" "$ROOT/test/repro/compiler_tooling/semantic_pass_probes/incremental_session_nested_borrowed_source.neg.elisa" >"$WORK/session-nested-borrowed-source.log" 2>&1; then
     fail "Stage1 accepted a request-borrowed view stored through nested fields into session storage"
 fi
-grep -Eq 'short-lived region escapes via store into longer-lived storage|stored into longer-lived region' "$WORK/session-nested-borrowed-source.log" \
+grep -Eq 'escapes its inferred region via store into longer-lived storage|stored into longer-lived region' "$WORK/session-nested-borrowed-source.log" \
     || fail "Stage1 rejected the nested borrowed-source control for an unrelated reason: $(tail -n 8 "$WORK/session-nested-borrowed-source.log")"
 [[ ! -e "$nested_borrowed_output" ]] || fail "Stage1 emitted LLVM for a rejected nested borrowed-source control"
 

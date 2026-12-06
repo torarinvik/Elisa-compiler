@@ -109,7 +109,7 @@ for name, source, want_escape in cases:
                             timeout=20, check=True)
     if not result.stdout.startswith("P 0\n"):
         raise SystemExit(f"{name}: parse failed:\n{result.stdout}")
-    found = "short-lived region escapes via store" in result.stdout
+    found = "inferred region via store" in result.stdout
     if found != want_escape:
         raise SystemExit(f"{name}: wrong escape diagnostic:\n{result.stdout}")
 # Two lambdas on one source line must use their own parameter metadata.
@@ -124,7 +124,7 @@ def f() -> void:
 """
 result = subprocess.run([reporter], input=same_line, text=True, capture_output=True,
                         timeout=20, check=True)
-if not result.stdout.startswith("P 0\n") or result.stdout.count("short-lived region escapes via store") != 2:
+if not result.stdout.startswith("P 0\n") or result.stdout.count("inferred region via store") != 2:
     raise SystemExit("same-line lambda metadata was mixed:\n" + result.stdout)
 print(f"holder view lambda scalar precision OK: {len(cases)} cases and same-line isolation")
 PY
