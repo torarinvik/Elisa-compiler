@@ -33,7 +33,7 @@ stage1_rows="$(printf '%s\n' "$stage1_output" \
     | LC_ALL=C sort)"
 grep -q '^D 1$' <<< "$stage1_output" || fail "Stage1 reported an unexpected diagnostic count:\n$stage1_output"
 [[ "$stage1_rows" == "$expected_rows" ]] || fail "Stage1 diagnostic lines differ:\n$stage1_output"
-grep -q 'cannot propagate Expected from a function returning Fault' <<< "$stage1_output" \
+grep -qF 'cannot propagate SetProvider.Expected from a function returning Consumer.Fault' <<< "$stage1_output" \
     || fail "Stage1 did not preserve the imported family identity:\n$stage1_output"
 
 echo "Try forward-import visibility smoke OK"
