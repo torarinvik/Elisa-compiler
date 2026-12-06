@@ -17,7 +17,7 @@ set -e
   exit 1
 }
 report="$("$RPT" < "$fixture")"
-[[ "$(printf '%s\n' "$report" | sed -n '/^D /p')" == 'D 1' && "$report" == *'L11 cannot propagate Fault from a function returning Fault'* ]] || {
+[[ "$(printf '%s\n' "$report" | sed -n '/^D /p')" == 'D 1' && "$report" == *'L11 cannot propagate A.Fault from a function returning B.Fault'* ]] || {
   printf 'Stage1 did not distinguish the callback error families:\n%s\n' "$report" >&2
   exit 1
 }

@@ -397,7 +397,8 @@ def check_callable_visibility_fixtures(
             "not ordering.known or ordering.left_precedes",
             "return true")) or not all(fragment in alias_order for fragment in (
             "-> (known: bool, left_precedes: bool)",
-            "return semantic_possible_import_alias_precedes(left, right, table)")) or "ewr_module_is_lexical_ancestor(marker.module, caller_module)" in unknown_alias_barrier:
+            "ordering: (known: bool, left_precedes: bool) = semantic_possible_import_alias_precedes(left, right, table)",
+            "(true, left_branch.identity < right_branch.identity)")) or "ewr_module_is_lexical_ancestor(marker.module, caller_module)" in unknown_alias_barrier:
         raise SystemExit("EWR must check only a possible alias head and retain the barrier only when its target may supply the call")
     for alias_rank_source in (binding_scope, inaccessible_binding_scope, function_source(EWR, "ewr_infallible_callable_scope"), ordinary_binding):
         if "ewr_qualified_module_rank(" not in alias_rank_source:

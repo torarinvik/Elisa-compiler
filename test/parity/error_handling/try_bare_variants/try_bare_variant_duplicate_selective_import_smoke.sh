@@ -52,7 +52,7 @@ grep -q '^D 1$' <<< "$stage1_output" || {
   printf 'Stage1 duplicate-import diagnostics differ:\n%s\n%s\n' "$stage1_rows" "$stage1_output" >&2
   exit 1
 }
-grep -q 'cannot propagate Expected from a function returning Fault' <<< "$stage1_output" || {
+grep -qF 'cannot propagate SetProvider.Expected from a function returning Fault' <<< "$stage1_output" || {
   printf 'Stage1 did not resolve the repeated import to SetProvider.Expected:\n%s\n' "$stage1_output" >&2
   exit 1
 }

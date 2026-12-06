@@ -54,10 +54,13 @@ module Client:
 from Other import E
 CASE
 )"
-if grep -q 'enum "E" has no variant "LocalTag"' <<< "$wildcard"; then
-    printf 'local wildcard enum did not outrank global import:\n%s\n' "$wildcard" >&2
+# A selective import outranks a wildcard import wherever each is written
+# (docs/language/types_and_control_flow/imports.md): the file-level `from Other import E`
+# wins over Client's `using Inner`, so `E.LocalTag` names a tag Other.E lacks.
+grep -q 'enum "E" has no variant "LocalTag"' <<< "$wildcard" || {
+    printf 'nested wildcard enum outranked a selective import:\n%s\n' "$wildcard" >&2
     exit 1
-fi
+}
 if grep -Eq 'L(36|47|58) raise cannot propagate' <<< "$report"; then
     printf 'error-set alias rejected its resolved family:\n%s\n' "$report" >&2
     exit 1

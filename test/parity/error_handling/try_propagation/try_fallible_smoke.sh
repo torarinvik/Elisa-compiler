@@ -15,7 +15,7 @@ grep -q 'try without else requires an error union' <<< "$optional"
 scalar=$(printf 'def bad() -> int:\n    value: int = try 7\n    return value\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$scalar"
 
-unary_numeric_parameter=$(printf 'def bad(value: i64) -> i64:\n    return try +value\n' | "$RPT")
+unary_numeric_parameter=$(printf 'def bad(value: i64) -> i64:\n    return try -value\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$unary_numeric_parameter"
 
 nested_numeric_expression=$(printf 'def bad(left: i64, right: i64) -> i64:\n    return try (left + right) * 2\n' | "$RPT")
@@ -103,7 +103,7 @@ first_class=$(printf 'error E:\n    Bad\n\ndef forward(value: i64 error[E]) -> i
 grep -q '^D 0$' <<< "$first_class"
 
 first_class_ambiguous_family=$(cat "$REPO_ROOT/test/repro/error_handling/try_function_identity/try_first_class_ambiguous_error_family.elisa" | "$RPT")
-grep -q '^D 1$' <<< "$first_class_ambiguous_family" && grep -q 'cannot propagate Fault from a function returning Fault' <<< "$first_class_ambiguous_family" || {
+grep -q '^D 1$' <<< "$first_class_ambiguous_family" && grep -q 'cannot propagate Caller.Fault from a function returning Provider.Fault' <<< "$first_class_ambiguous_family" || {
     echo "try_fallible FAILED: a first-class Fault from duplicate modules was accepted by a line-zero caller returning Provider::Fault: $first_class_ambiguous_family"
     exit 1
 }

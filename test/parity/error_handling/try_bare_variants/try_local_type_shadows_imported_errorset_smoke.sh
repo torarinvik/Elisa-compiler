@@ -38,11 +38,11 @@ stage1_rows="$(printf '%s\n' "$stage1_output" \
     | LC_ALL=C sort)"
 grep -q '^D 3$' <<< "$stage1_output" || fail "Stage1 reported an unexpected diagnostic count:\n$stage1_output"
 [[ "$stage1_rows" == "$expected_rows" ]] || fail "Stage1 diagnostic lines differ:\n$stage1_output"
-grep -q 'cannot propagate Expected from a function returning Other' <<< "$stage1_output" \
+grep -qF 'cannot propagate error[Fault.Expected] from a function returning Imported.Other' <<< "$stage1_output" \
     || fail "Stage1 lost the expected wrong-destination mismatch:\n$stage1_output"
-grep -q 'cannot propagate AliasExpected from a function returning Other' <<< "$stage1_output" \
+grep -qF 'cannot propagate error[Fault.AliasExpected] from a function returning AliasImported.Other' <<< "$stage1_output" \
     || fail "Stage1 lost the expected local-alias mismatch:\n$stage1_output"
-grep -q 'cannot propagate QualifiedExpectedAlias from a function returning Other' <<< "$stage1_output" \
+grep -qF 'cannot propagate QualifiedAliasProvider.QualifiedExpectedAlias from a function returning QualifiedAliasImported.Other' <<< "$stage1_output" \
     || fail "Stage1 lost the expected qualified alias-to-error-set mismatch:\n$stage1_output"
 
 echo "Try local-type/error-set shadow smoke OK"
