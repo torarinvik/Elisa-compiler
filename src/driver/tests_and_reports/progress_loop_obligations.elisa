@@ -1,0 +1,230 @@
+# The loop half of `-emit progress`: every `while` loop in a function body is an obligation
+# to show the loop makes progress, and this module decides which obligations are discharged.
+#
+# The rules are Stage0's (semantic/progress_safety.go). A loop is discharged when:
+#   * a `trusted` or `can` block granting Unsafe.NonProgress or Unsafe.AssumeProgress
+#     encloses it,
+#   * its body starts with a `decreases <measure>` clause (`decreases *` gives no measure),
+#   * it is a counting loop: `while v OP bound` with OP one of < <= > >=, whose top-level
+#     statements step `v` toward the bound by a positive literal and never reassign the
+#     bound or step `v` any other way, or
+#   * its body carries a progress grant such as `can Progress.Tick:`.
+# The first three are also the function's progress EVIDENCE; a NonProgress grant marks the
+# function as deliberately non-progressing instead.
+
+include "./progress_direction.elisa"
+
+
+module ProgressLoops:
+    public:
+        # Which progress grants enclose the statements being scanned.
+        struct GrantScope:
+            in_nonprogress: bool
+            in_assume_progress: bool
+
+
+        # What one function's loops add up to. The scan also collects the position of every
+        # loop that is not discharged, each of which is one progress warning.
+        struct Findings:
+            loops: mutable i64
+            has_progress_evidence: mutable bool
+            has_unsafe_nonprogress: mutable bool
+
+
+        def outermost_scope() -> GrantScope:
+            GrantScope{in_nonprogress: false, in_assume_progress: false}
+
+
+        def no_findings() -> Findings:
+            Findings{loops: 0, has_progress_evidence: false, has_unsafe_nonprogress: false}
+
+
+        # Walk `statements`, counting every `while` loop, nested ones included.
+        def scan(statements: darray[Ast::Stmt], scope: GrantScope, findings: mutable Findings&, undischarged: mutable darray[Ast::Pos]&, taken_static_branches: darray[u32]&) -> void can[Abort.Panic, Memory.Allocate]:
+            for statement in statements |scope, findings, undischarged, taken_static_branches|:
+                match statement:
+                    Stmt.While(loop_condition, loop_body, loop_pos):
+                        record_loop(loop_condition, loop_body, loop_pos, scope, findings, undischarged, taken_static_branches)
+                        scan(loop_body, scope, findings, undischarged, taken_static_branches)
+                    Stmt.If(_, then_body, else_body, _):
+                        scan(then_body, scope, findings, undischarged, taken_static_branches)
+                        scan(else_body, scope, findings, undischarged, taken_static_branches)
+                    Stmt.For(_, _, _, for_body, _):
+                        scan(for_body, scope, findings, undischarged, taken_static_branches)
+                    Stmt.Match(_, arms, _):
+                        for arm in arms |scope, findings, undischarged, taken_static_branches|:
+                            scan(arm.body, scope, findings, undischarged, taken_static_branches)
+                    Stmt.Block(block_kind, block_clause, _, block_body, block_pos):
+                        # Only the branch of a statement `static if` the target selects is
+                        # analysed, so only its loops are obligations.
+                        continue if is_unselected_static_branch(block_kind, block_pos, taken_static_branches)
+                        # A `can` grant is a permission the function uses, and Stage0 reads
+                        # the function's evidence from those. `trusted` grants are not.
+                        if block_kind == "can":
+                            findings.has_progress_evidence <- true if any grant in block_clause where grant_is_progress_evidence(grant)
+                            findings.has_unsafe_nonprogress <- true if any grant in block_clause where grant == "Unsafe.NonProgress"
+                        scan(block_body, scope_inside_block(scope, block_kind, block_clause), findings, undischarged, taken_static_branches)
+                    # Loops also sit inside expressions: a `|capture|` loop lowers its body to a
+                    # value block, `machine from` and `get ... else:` carry statement bodies.
+                    Stmt.Expr(statement_expression, _):
+                        scan_expression(statement_expression, scope, findings, undischarged, taken_static_branches)
+                    Stmt.VarDecl(_, _, declared_value, _):
+                        scan_expression(declared_value, scope, findings, undischarged, taken_static_branches)
+                    Stmt.Assign(_, _, assigned_value, _):
+                        scan_expression(assigned_value, scope, findings, undischarged, taken_static_branches)
+                    Stmt.Return(returned, _):
+                        if returned is returned_value:
+                            scan_expression(returned_value, scope, findings, undischarged, taken_static_branches)
+                    _:
+                        pass
+
+
+        # The statement bodies an expression carries, scanned like any other statements.
+        def scan_expression(expression: Ast::Expr, scope: GrantScope, findings: mutable Findings&, undischarged: mutable darray[Ast::Pos]&, taken_static_branches: darray[u32]&) -> void can[Abort.Panic, Memory.Allocate]:
+            match expression:
+                Expr.Block(block_statements, block_value, _, _):
+                    scan(block_statements, scope, findings, undischarged, taken_static_branches)
+                    scan_expression(block_value, scope, findings, undischarged, taken_static_branches)
+                Expr.GetElse(guarded, recovery, _):
+                    scan_expression(guarded, scope, findings, undischarged, taken_static_branches)
+                    scan(recovery, scope, findings, undischarged, taken_static_branches)
+                Expr.Match(scrutinee, arms, _):
+                    scan_expression(scrutinee, scope, findings, undischarged, taken_static_branches)
+                    for arm in arms |scope, findings, undischarged, taken_static_branches|:
+                        scan(arm.body, scope, findings, undischarged, taken_static_branches)
+                Expr.Catch(guarded, arms, _):
+                    scan_expression(guarded, scope, findings, undischarged, taken_static_branches)
+                    for arm in arms |scope, findings, undischarged, taken_static_branches|:
+                        scan(arm.body, scope, findings, undischarged, taken_static_branches)
+                Expr.If(if_condition, then_expression, else_expression, _):
+                    scan_expression(if_condition, scope, findings, undischarged, taken_static_branches)
+                    scan_expression(then_expression, scope, findings, undischarged, taken_static_branches)
+                    scan_expression(else_expression, scope, findings, undischarged, taken_static_branches)
+                Expr.Paren(inner, _):
+                    scan_expression(inner, scope, findings, undischarged, taken_static_branches)
+                Expr.Call(_, arguments, _, _):
+                    for argument in arguments |scope, findings, undischarged, taken_static_branches|:
+                        scan_expression(argument, scope, findings, undischarged, taken_static_branches)
+                Expr.Binary(left, _, right, _):
+                    scan_expression(left, scope, findings, undischarged, taken_static_branches)
+                    scan_expression(right, scope, findings, undischarged, taken_static_branches)
+                _:
+                    pass
+
+
+    private:
+        def record_loop(condition: Ast::Expr, body: darray[Ast::Stmt], pos: Ast::Pos, scope: GrantScope, findings: mutable Findings&, undischarged: mutable darray[Ast::Pos]&, taken_static_branches: darray[u32]&) -> void can[Abort.Panic, Memory.Allocate]:
+            findings.loops <- findings.loops + 1
+            findings.has_unsafe_nonprogress <- true if scope.in_nonprogress
+            findings.has_progress_evidence <- true if scope.in_assume_progress
+            proven: bool = has_leading_decreases(body) or is_counting_loop(condition, body)
+            findings.has_progress_evidence <- true if proven and not scope.in_nonprogress and not scope.in_assume_progress
+            discharged: bool = scope.in_nonprogress or scope.in_assume_progress or proven or body_has_progress_grant(body, taken_static_branches)
+            undischarged.push(pos) if not discharged
+
+
+        # A statement `static if` branch is a "static" block; the selected ones are listed by
+        # the offset of their position.
+        def is_unselected_static_branch(kind: sview, pos: Ast::Pos, taken_static_branches: darray[u32]&) -> bool can[Abort.Panic]:
+            return false if kind != "static"
+            not any taken_offset in taken_static_branches where taken_offset == pos.offset
+
+
+        # Progress.* and Unsafe.AssumeProgress are evidence that the code makes progress.
+        def grant_is_progress_evidence(grant: sview) -> bool can[Abort.Panic]:
+            return true if grant == "Progress" or grant == "Unsafe.AssumeProgress"
+            grant.len > 9 and grant[0:9] == "Progress."
+
+
+        # Does a `can` block anywhere in the loop body, nested statements included, grant
+        # progress evidence or Unsafe.NonProgress? Stage0 discharges the loop on any such
+        # grant its body uses, whichever path it sits on.
+        def body_has_progress_grant(statements: darray[Ast::Stmt], taken_static_branches: darray[u32]&) -> bool can[Abort.Panic]:
+            for statement in statements |taken_static_branches|:
+                match statement:
+                    Stmt.Block(block_kind, block_clause, _, block_body, block_pos):
+                        continue if is_unselected_static_branch(block_kind, block_pos, taken_static_branches)
+                        if block_kind == "can":
+                            return true if any grant in block_clause where grant_is_progress_evidence(grant) or grant == "Unsafe.NonProgress"
+                        return true if body_has_progress_grant(block_body, taken_static_branches)
+                    Stmt.While(_, loop_body, _):
+                        return true if body_has_progress_grant(loop_body, taken_static_branches)
+                    Stmt.If(_, then_body, else_body, _):
+                        return true if body_has_progress_grant(then_body, taken_static_branches) or body_has_progress_grant(else_body, taken_static_branches)
+                    Stmt.For(_, _, _, for_body, _):
+                        return true if body_has_progress_grant(for_body, taken_static_branches)
+                    Stmt.Match(_, arms, _):
+                        return true if any arm in arms where body_has_progress_grant(arm.body, taken_static_branches)
+                    Stmt.Expr(statement_expression, _):
+                        if statement_expression is Expr.Block(block_statements, _, _, _):
+                            return true if body_has_progress_grant(block_statements, taken_static_branches)
+                    _:
+                        pass
+            false
+
+
+        # A `trusted` or `can` block granting NonProgress or AssumeProgress covers every
+        # loop inside it.
+        def scope_inside_block(scope: GrantScope, kind: sview, clause: darray[sview]) -> GrantScope can[Abort.Panic]:
+            return scope if kind != "trusted" and kind != "can"
+            grants_nonprogress: bool = any grant in clause where grant == "Unsafe.NonProgress"
+            grants_assume_progress: bool = any grant in clause where grant == "Unsafe.AssumeProgress"
+            GrantScope{in_nonprogress: scope.in_nonprogress or grants_nonprogress, in_assume_progress: scope.in_assume_progress or grants_assume_progress}
+
+
+        # The loop's leading contract clauses include a `decreases` with a measure.
+        # `invariant` clauses may sit among them.
+        def has_leading_decreases(body: darray[Ast::Stmt]) -> bool can[Abort.Panic]:
+            for statement in body:
+                if statement is Stmt.Contract(contract_kind, _, _):
+                    return true if contract_kind == "decreases"
+                    continue if contract_kind == "invariant"
+                return false
+            false
+
+
+        def identifier_name(expression: Ast::Expr) -> sview:
+            if expression is Expr.Ident(name, _):
+                return name
+            ""
+
+
+        # The direction a positive literal step moves the variable it is added to.
+        def literal_step_direction(expression: Ast::Expr) -> ProgressDirection::Direction:
+            if expression is Expr.IntLit(step_value, _):
+                return ProgressDirection::Direction.Increase if step_value > 0
+            ProgressDirection::Direction.NoDirection
+
+
+        # Is `operator value` applied to `variable` a step toward the bound? `v <- v + c`
+        # and `v += c` move up, `v <- v - c` and `v -= c` move down, `c` a positive literal.
+        def is_monotone_step(operator: Lexer::TokenKind, value: Ast::Expr, variable: sview, direction: ProgressDirection::Direction) -> bool can[Abort.Panic]:
+            if operator == Lexer::TokenKind.LArrow:
+                if value is Expr.Binary(step_base, step_operator, step_amount, _):
+                    return false if identifier_name(step_base) != variable
+                    return ProgressDirection::advances_by_step(direction, step_operator, literal_step_direction(step_amount), Lexer::TokenKind.Plus, Lexer::TokenKind.Minus)
+                return false
+            ProgressDirection::advances_by_step(direction, operator, literal_step_direction(value), Lexer::TokenKind.PlusEq, Lexer::TokenKind.MinusEq)
+
+
+        # Stage0's counting-loop shape. Only the body's own statements count: a step nested
+        # in an `if` may not run. `=` defines a new binding rather than writing the old one.
+        def is_counting_loop(condition: Ast::Expr, body: darray[Ast::Stmt]) -> bool can[Abort.Panic]:
+            if condition is Expr.Binary(condition_left, condition_operator, condition_right, _):
+                variable: sview = identifier_name(condition_left)
+                return false if variable == ""
+                direction: ProgressDirection::Direction = ProgressDirection::from_comparison_operator(condition_operator)
+                return false if direction == ProgressDirection::Direction.NoDirection
+                bound: sview = identifier_name(condition_right)
+                has_step, disqualified = for statement in body |has_step: mutable bool = false, disqualified: mutable bool = false| -> (has_step, disqualified):
+                    if statement is Stmt.Assign(target, operator, value, _):
+                        continue if operator == Lexer::TokenKind.Assign
+                        target_name: sview = identifier_name(target)
+                        if target_name == variable:
+                            disqualified <- not is_monotone_step(operator, value, variable, direction)
+                            has_step <- true
+                        elif bound != "" and target_name == bound:
+                            disqualified <- true
+                    break if disqualified
+                return has_step and not disqualified
+            false

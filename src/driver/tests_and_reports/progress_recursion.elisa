@@ -1,0 +1,213 @@
+# The recursion half of `-emit progress`. Every function on a call cycle carries one
+# `Recursion` obligation, and a cycle in which no function shows progress evidence is one
+# progress warning. The rules are Stage0's (validateProgressRecursion in
+# semantic/progress_safety.go):
+#   * an edge runs from a function to the LAST declared function whose name its body calls
+#     as a bare name (see progress_direct_calls.elisa),
+#   * the cycles are the strongly connected components of that graph, found by Tarjan's
+#     algorithm over the functions in name order, so the warning lands on the same function,
+#   * a component is a cycle when it has two or more functions or one that calls itself.
+
+include "./progress_direct_calls.elisa"
+
+
+# A stable bytewise order of names, shared by the report's sorted sections.
+module ProgressNameOrder:
+    public:
+        # The row order that sorts `keys` bytewise, STABLE for equal keys so overloads keep
+        # their declaration order. A bottom-up merge sort of the row indices that takes the
+        # right run only on a strictly smaller key.
+        def rows(keys: darray[sview]&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            order: mutable darray[usize] = [row for row in 0..<keys.count]
+            scratch: mutable darray[usize] = [row for row in 0..<keys.count]
+            width: mutable usize = 1
+            while width < order.count |width, order, scratch, keys|:
+                left: mutable usize = 0
+                while left < order.count |left, width, order, scratch, keys|:
+                    middle: usize = left + width if left + width < order.count else order.count
+                    right: usize = left + width + width if left + width + width < order.count else order.count
+                    left_cursor: mutable usize = left
+                    right_cursor: mutable usize = middle
+                    out_cursor: mutable usize = left
+                    while out_cursor < right |out_cursor, left_cursor, right_cursor, middle, right, order, scratch, keys|:
+                        take_right: bool = right_cursor < right and (left_cursor >= middle or name_less(keys[order[right_cursor]], keys[order[left_cursor]]))
+                        if take_right:
+                            scratch[out_cursor] <- order[right_cursor]
+                            right_cursor <- right_cursor + 1
+                        else:
+                            scratch[out_cursor] <- order[left_cursor]
+                            left_cursor <- left_cursor + 1
+                        out_cursor <- out_cursor + 1
+                    left <- right
+                for row in 0..<order.count |order, scratch|:
+                    order[row] <- scratch[row]
+                width <- width + width
+            order
+
+
+        def name_less(left: sview, right: sview) -> bool can[Abort.Panic]:
+            limit: usize = left.len if left.len < right.len else right.len
+            for index in 0..<limit |left, right|:
+                return true if left[index] < right[index]
+                return false if left[index] > right[index]
+            left.len < right.len
+
+
+module ProgressRecursion:
+    public:
+        const NO_NODE: usize = 18446744073709551615
+
+
+        # One function, in declaration order. Its module-qualified name and the bare names
+        # it calls are stored in the graph's shared pools.
+        struct CallNode:
+            name: sview @source
+            qualified_start: usize
+            qualified_length: usize
+            pos: Ast::Pos
+            has_evidence: bool
+            calls_start: usize
+            calls_count: usize
+
+
+        struct CallGraph:
+            nodes: mutable darray[CallNode]
+            qualified_bytes: mutable darray[u8]
+            calls: mutable darray[sview @source]
+
+
+        # Which functions are on a cycle, and each cycle that has no progress evidence:
+        # the function the warning points at and the cycle's names joined by ` -> `.
+        struct Cycles:
+            on_cycle: mutable darray[bool]
+            warning_nodes: mutable darray[usize]
+            warning_text: mutable darray[u8]
+            warning_text_starts: mutable darray[usize]
+
+
+        def empty_graph() -> CallGraph can[Memory.Allocate]:
+            CallGraph{nodes: [], qualified_bytes: [], calls: []}
+
+
+        def add_function(graph: mutable CallGraph&, module_name: sview, name: sview @source, pos: Ast::Pos, has_evidence: bool, body: darray[Ast::Stmt]) -> void can[Abort.Panic, Memory.Allocate]:
+            qualified_start: usize = graph.qualified_bytes.count
+            if module_name.len > 0:
+                graph.qualified_bytes.extend(module_name)
+                graph.qualified_bytes.push(46)                          # '.'
+            graph.qualified_bytes.extend(name)
+            body_calls: mutable darray[sview @source] = []
+            ProgressDirectCalls::collect_statements(body, &body_calls)
+            calls_start: usize = graph.calls.count
+            graph.calls.extend(body_calls)
+            graph.nodes.push(CallNode{name: name, qualified_start: qualified_start, qualified_length: graph.qualified_bytes.count - qualified_start, pos: pos, has_evidence: has_evidence, calls_start: calls_start, calls_count: body_calls.count})
+
+
+        def find_cycles(graph: CallGraph&) -> Cycles can[Abort.Panic, Memory.Allocate]:
+            names: darray[sview] = [node.name for node in graph.nodes]
+            order: darray[usize] = ProgressNameOrder::rows(names)
+            rank: mutable darray[usize] = [0 for _ in graph.nodes]
+            for position in 0..<order.count |rank, order|:
+                rank[order[position]] <- position
+            edges: CallEdges = ordered_edges(graph, order, rank)
+            search: mutable ComponentSearch = ComponentSearch{index: [NO_NODE for _ in graph.nodes], low: [0 for _ in graph.nodes], on_stack: [false for _ in graph.nodes], visit_stack: [], next_index: 0, members: [], component_starts: []}
+            for position in 0..<order.count |search, edges|:
+                strong_connect(position, edges, &search) if search.index[position] == NO_NODE
+            search.component_starts.push(search.members.count)
+            cycles_from_components(graph, order, edges, search)
+
+
+    private:
+        # The call edges over name-order positions: for each position, the distinct
+        # positions it calls, ascending.
+        struct CallEdges:
+            targets: darray[usize]
+            starts: darray[usize]
+
+
+        # Tarjan's algorithm's working state. Components are stored flat in `members`.
+        struct ComponentSearch:
+            index: mutable darray[usize]
+            low: mutable darray[usize]
+            on_stack: mutable darray[bool]
+            visit_stack: mutable darray[usize]
+            next_index: mutable usize
+            members: mutable darray[usize]
+            component_starts: mutable darray[usize]
+
+
+        # The node a bare call name reaches: the last declared function of that name.
+        def call_target(graph: CallGraph&, call: sview) -> usize can[Abort.Panic]:
+            for node_index in 0..<graph.nodes.count |target: mutable usize = NO_NODE| -> target:
+                target <- node_index if graph.nodes[node_index].name == call
+
+
+        def ordered_edges(graph: CallGraph&, order: darray[usize]&, rank: darray[usize]&) -> CallEdges can[Abort.Panic, Memory.Allocate]:
+            targets: mutable darray[usize] = []
+            starts: mutable darray[usize] = []
+            for position in 0..<order.count |targets, starts, graph, order, rank|:
+                starts.push(targets.count)
+                node: CallNode = graph.nodes[order[position]]
+                calls_to: mutable darray[bool] = [false for _ in graph.nodes]
+                for call_index in node.calls_start..<(node.calls_start + node.calls_count) |calls_to, graph, rank|:
+                    target: usize = call_target(graph, graph.calls[call_index])
+                    if target != NO_NODE:
+                        calls_to[rank[target]] <- true
+                for target_position in 0..<calls_to.count |targets, calls_to|:
+                    targets.push(target_position) if calls_to[target_position]
+            starts.push(targets.count)
+            CallEdges{targets: targets, starts: starts}
+
+
+        def strong_connect(position: usize, edges: CallEdges&, search: mutable ComponentSearch&) -> void can[Abort.Panic, Memory.Allocate]:
+            search.index[position] <- search.next_index
+            search.low[position] <- search.next_index
+            search.next_index <- search.next_index + 1
+            search.visit_stack.push(position)
+            search.on_stack[position] <- true
+            for edge in edges.starts[position]..<edges.starts[position + 1] |edges, search, position|:
+                target: usize = edges.targets[edge]
+                if search.index[target] == NO_NODE:
+                    strong_connect(target, edges, search)
+                    search.low[position] <- search.low[target] if search.low[target] < search.low[position]
+                elif search.on_stack[target] and search.index[target] < search.low[position]:
+                    search.low[position] <- search.index[target]
+            return if search.low[position] != search.index[position]
+            search.component_starts.push(search.members.count)
+            while search.visit_stack.count > 0 |search, position|:
+                member: usize = search.visit_stack[search.visit_stack.count - 1]
+                search.visit_stack.truncate(search.visit_stack.count - 1)
+                search.on_stack[member] <- false
+                search.members.push(member)
+                break if member == position
+
+
+        def calls_itself(position: usize, edges: CallEdges&) -> bool can[Abort.Panic]:
+            for edge in edges.starts[position]..<edges.starts[position + 1] |edges, position|:
+                return true if edges.targets[edge] == position
+            false
+
+
+        def qualified_name(graph: CallGraph&, node_index: usize) -> sview can[Abort.Panic]:
+            node: CallNode = graph.nodes[node_index]
+            bytes_view_range(graph.qualified_bytes, node.qualified_start, node.qualified_length)
+
+
+        def cycles_from_components(graph: CallGraph&, order: darray[usize]&, edges: CallEdges&, search: ComponentSearch&) -> Cycles can[Abort.Panic, Memory.Allocate]:
+            cycles: mutable Cycles = Cycles{on_cycle: [false for _ in graph.nodes], warning_nodes: [], warning_text: [], warning_text_starts: []}
+            for component in 0..<(search.component_starts.count - 1) |cycles, graph, order, edges, search|:
+                first: usize = search.component_starts[component]
+                stop: usize = search.component_starts[component + 1]
+                continue if stop - first == 1 and not calls_itself(search.members[first], edges)
+                member_nodes: darray[usize] = [order[search.members[member]] for member in first..<stop]
+                for node_index in member_nodes |cycles|:
+                    cycles.on_cycle[node_index] <- true
+                continue if any node_index in member_nodes where graph.nodes[node_index].has_evidence
+                member_names: darray[sview] = [qualified_name(graph, node_index) for node_index in member_nodes]
+                cycles.warning_nodes.push(member_nodes[0])
+                cycles.warning_text_starts.push(cycles.warning_text.count)
+                sorted_rows: darray[usize] = ProgressNameOrder::rows(member_names)
+                for sorted_position in 0..<sorted_rows.count |cycles, member_names, sorted_rows|:
+                    cycles.warning_text.extend(" -> ") if sorted_position > 0
+                    cycles.warning_text.extend(member_names[sorted_rows[sorted_position]])
+            cycles.warning_text_starts.push(cycles.warning_text.count)
+            cycles
