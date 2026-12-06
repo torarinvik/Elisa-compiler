@@ -6,6 +6,31 @@ import re
 import sys
 
 
+def guarded_arm_statement(_services, line):
+    """Split a postfix-guarded arm `table <- f(...) if pass_id == N [and COND]` into N and the
+    arm's own statement, `table <- f(...) [if COND]`; None for any other line."""
+    match = re.fullmatch(r"([ \t]*table <- .*\)(?: can .*)?) if pass_id == (\d+)(?: and (.*))?[ \t]*",
+                         _services['strip_comments'](line))
+    if match is None:
+        return None
+    condition = match.group(3)
+    if condition is None:
+        return int(match.group(2)), match.group(1).strip()
+    if condition.startswith("(") and condition.endswith(")") and wraps_whole(condition):
+        condition = condition[1:-1]
+    return int(match.group(2)), "%s if %s" % (match.group(1).strip(), condition)
+
+
+def wraps_whole(text):
+    """True when the opening parenthesis of `text` closes only at its last character."""
+    depth = 0
+    for index, char in enumerate(text):
+        depth += 1 if char == "(" else -1 if char == ")" else 0
+        if depth == 0 and index < len(text) - 1:
+            return False
+    return True
+
+
 def parse_parallel_dispatch(_services, source):
     """Return dispatcher arms as (id, pass name, args, condition), plus structural errors."""
     lines = source.splitlines()
@@ -36,11 +61,15 @@ def parse_parallel_dispatch(_services, source):
             code = _services['strip_comments'](lines[index]).strip()
             if not _services['PAR_PASS_ARM_ANY_RE'].search(code):
                 continue
+            guarded = guarded_arm_statement(_services, lines[index])
+            if guarded is not None:
+                arms.append((index, -1, "if", guarded[0], guarded[1]))
+                continue
             match = _services['PAR_PASS_ARM_RE'].fullmatch(lines[index])
             if match is None:
                 errors.append("semantic_parallel_passes.elisa:%d: malformed pass_id arm" % (index + 1))
                 continue
-            arms.append((index, len(match.group(1)), match.group(2), int(match.group(3))))
+            arms.append((index, len(match.group(1)), match.group(2), int(match.group(3)), None))
 
         # The top-level wrapper has range checks and calls to the chunk helpers, but
         # no individual pass arms. Legacy generated files keep their arms directly
@@ -49,7 +78,7 @@ def parse_parallel_dispatch(_services, source):
             continue
 
         function_records = []
-        for arm_index, (line_index, arm_indent, arm_kind, pass_id) in enumerate(arms):
+        for arm_index, (line_index, arm_indent, arm_kind, pass_id, inline_statement) in enumerate(arms):
             # Accept the legacy chain and the shallow independent-if dispatcher.
             # All later arms in one function must use the same form; mixed shapes remain an error.
             expected_kind = "if" if arm_index == 0 or len(arms) < 2 else arms[1][2]
@@ -65,7 +94,9 @@ def parse_parallel_dispatch(_services, source):
             statement = None
             scope = ""
             body_index = line_index
-            if len(body) == 1 and body[0][1] > arm_indent:
+            if inline_statement is not None and not body:
+                body_index, statement = line_index, inline_statement
+            elif inline_statement is None and len(body) == 1 and body[0][1] > arm_indent:
                 body_index, _indent, statement = body[0]
             elif (
                 len(body) == 2

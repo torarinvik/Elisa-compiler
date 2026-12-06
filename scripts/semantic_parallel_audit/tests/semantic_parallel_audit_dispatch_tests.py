@@ -233,8 +233,8 @@ class SemanticParallelDispatchTests(unittest.TestCase):
             [],
         )
         broken = source.replace(
-            "if pass_id >= 24 and pass_id <= 47:",
-            "if pass_id >= 24 and pass_id <= 46:",
+            "if pass_id >= 24 and pass_id <= 47",
+            "if pass_id >= 24 and pass_id <= 46",
             1,
         )
         self.assertTrue(audit.parallel_dispatch_chunk_errors(broken, list(range(55))))

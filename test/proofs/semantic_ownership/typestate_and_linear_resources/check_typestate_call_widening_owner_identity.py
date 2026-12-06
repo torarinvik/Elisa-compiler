@@ -67,7 +67,7 @@ if compact(SOURCE).count("typestate_resolve_callable_owner(called,current_module
     raise SystemExit("each call site must resolve its owner once and match arguments against the full typestate parameter set")
 if source.count("continueifnottypestate_static_scope_may_be_active(file,scoped_line,current_module,table)") < 4:
     raise SystemExit("inactive static-if scopes must be excluded from struct, callable, extern, and body scans")
-if "ifkind==\"static\":continueifnottypestate_static_scope_may_be_active(file,line,current_module,table)" not in source or \
+if "continueifkind==\"static\"andnottypestate_static_scope_may_be_active(file,line,current_module,table)" not in source or \
         "pma_import_annotation_in_inactive_static_branch(annotation,table.protocol_annotations,file,table)" not in source or \
         "typestate_function_candidate_may_be_active(file,name,symbol,table)" not in source:
     raise SystemExit("inactive statement arms, imports, and function candidates must be filtered conservatively")
@@ -86,7 +86,7 @@ if not all(fragment in statement_walk for fragment in (
         "table<-typestate_widen_scan(arm.guard,",
         "table<-typestate_widen_statements(arm.body,",
         "Stmt.Contract(kind,expression,line):table<-typestate_widen_scan(expression,",
-        "Stmt.Block(kind,clause,binding,body,line):ifkind==\"static\":continueifnottypestate_static_scope_may_be_active(file,line,current_module,table)",
+        "Stmt.Block(kind,clause,binding,body,line):continueifkind==\"static\"andnottypestate_static_scope_may_be_active(file,line,current_module,table)",
 )):
     raise SystemExit("statement walker must scan every direct expression position and nested match arm")
 
