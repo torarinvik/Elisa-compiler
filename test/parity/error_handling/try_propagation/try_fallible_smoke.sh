@@ -15,7 +15,7 @@ grep -q 'try without else requires an error union' <<< "$optional"
 scalar=$(printf 'def bad() -> int:\n    value: int = try 7\n    return value\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$scalar"
 
-unary_numeric_parameter=$(printf 'def bad(value: i64) -> i64:\n    return try +value\n' | "$RPT")
+unary_numeric_parameter=$(printf 'def bad(value: i64) -> i64:\n    return try -value\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$unary_numeric_parameter"
 
 nested_numeric_expression=$(printf 'def bad(left: i64, right: i64) -> i64:\n    return try (left + right) * 2\n' | "$RPT")

@@ -24,12 +24,12 @@ grep -q "unary operator requires numeric operand" <<< "$out" || fail "minus-on-b
 out=$(printf 'def f(s: sview) -> i64:\n    x: i64 = ~s\n    return x\n' | "$RPT")
 grep -q "unary operator requires numeric operand" <<< "$out" || fail "tilde-on-string not flagged: $out"
 
-out=$(printf 'def f(b: bool) -> bool:\n    return +b\n' | "$RPT")
-grep -q "unary operator requires numeric operand" <<< "$out" || fail "plus-on-bool not flagged: $out"
-out=$(printf 'def f(n: i64) -> i64:\n    return +n\n' | "$RPT")
-grep -qE '^D 0$' <<< "$out" || fail "valid plus-on-int rejected: $out"
-out=$(printf 'def nothing() -> void:\n    pass\ndef f() -> void:\n    +nothing()\n' | "$RPT")
-grep -q "unary operator requires numeric operand" <<< "$out" || fail "plus-on-void not flagged: $out"
+# Elisa has no unary `+`: Stage0's expression grammar takes only - ~ ! & as prefix
+# operators, so `+x` is a parse error on every operand type, with Stage0's wording.
+for parameter_and_body in 'b: bool) -> bool:\n    return +b' 'n: i64) -> i64:\n    return +n'; do
+  out=$(printf "def f(${parameter_and_body}\\n" | "$RPT")
+  grep -q "unexpected token + in expression" <<< "$out" || fail "unary plus accepted: $out"
+done
 
 # 4. `not` on bool operand must NOT be flagged.
 out=$(printf 'def f(b: bool) -> bool:\n    return not b\n' | "$RPT")
@@ -51,4 +51,4 @@ while IFS= read -r f; do
 done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
 [ "$t" -eq 0 ] || fail "$t unary-operator false positives across frontend+stdlib"
 
-echo "unary-operator smoke OK: flags not on non-bool and unary +/-/~ on non-numeric, silent on bool/numeric, 0 FP across frontend+stdlib"
+echo "unary-operator smoke OK: flags not on non-bool and unary -/~ on non-numeric, refuses unary +, silent on bool/numeric, 0 FP across frontend+stdlib"
