@@ -83,8 +83,15 @@ def parallel_runtime_serial_guard_errors(_services, source):
                      if body_lines[candidate].strip()
                      and not body_lines[candidate].lstrip().startswith("#")), None)
 
-    gate = find_line(r"if not par_pass_is_append_only\(first\s*\+\s*offset\):")
-    gate_assignment = find_line(r"unsafe_pass\s*<-\s*true", gate + 1 if gate is not None else 0)
+    # The unsafe-pass gate is either a postfix guard on one line
+    # (`unsafe_pass <- true if not par_pass_is_append_only(first + offset)`) or a block `if`
+    # whose body sets the flag.
+    postfix_gate = find_line(r"unsafe_pass\s*<-\s*true\s+if\s+not\s+par_pass_is_append_only\(first\s*\+\s*offset\)\s*$")
+    if postfix_gate is not None:
+        gate = gate_assignment = postfix_gate
+    else:
+        gate = find_line(r"if not par_pass_is_append_only\(first\s*\+\s*offset\):")
+        gate_assignment = find_line(r"unsafe_pass\s*<-\s*true", gate + 1 if gate is not None else 0)
     gate_loop = next((index for index in range(gate - 1, -1, -1)
                       if re.search(r"for offset in 0\.\.<count:", body_lines[index])), None) if gate is not None else None
     serial = find_line(r"if count < 2 or shared_pool\.handle == null or unsafe_pass:")
@@ -105,12 +112,12 @@ def parallel_runtime_serial_guard_errors(_services, source):
         errors.append("semantic_parallel.elisa: unsafe pass IDs or batch-local job storage are not guarded by the serial dispatcher path")
     else:
         base_indent = line_indent(initialization)
-        ordered = initialization < gate_loop < gate < gate_assignment < serial < serial_loop < call < return_line < region < jobs < worker
+        ordered = initialization < gate_loop < gate <= gate_assignment < serial < serial_loop < call < return_line < region < jobs < worker
         expected_indents = {
             initialization: base_indent,
             gate_loop: base_indent,
             gate: base_indent + 4,
-            gate_assignment: base_indent + 8,
+            gate_assignment: base_indent + (4 if gate == gate_assignment else 8),
             serial: base_indent,
             serial_loop: base_indent + 4,
             call: base_indent + 8,
@@ -126,7 +133,7 @@ def parallel_runtime_serial_guard_errors(_services, source):
         elif any(next_code_line(parent) != child for parent, child in (
             (initialization, gate_loop),
             (gate_loop, gate),
-            (gate, gate_assignment),
+            *([] if gate == gate_assignment else [(gate, gate_assignment)]),
             (gate_assignment, serial),
             (serial, serial_loop),
             (serial_loop, call),

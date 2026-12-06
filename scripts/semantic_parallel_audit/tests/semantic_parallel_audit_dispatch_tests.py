@@ -53,13 +53,14 @@ class SemanticParallelDispatchTests(unittest.TestCase):
             "                for offset in 0..<count:\n",
             "            for offset in 0..<count:\n",
         )
+        self.assertNotEqual(dedented_fallback, runtime)
         self.assertTrue(audit.parallel_runtime_serial_guard_errors(dedented_fallback))
+        # The flag set under a condition unrelated to the pass's append-only status.
         sibling_mutation = runtime.replace(
-            "                    unsafe_pass <- true\n",
-            "                        pass\n"
-            "                if unrelated_condition:\n"
-            "                    unsafe_pass <- true\n",
+            "                    unsafe_pass <- true if not par_pass_is_append_only(first + offset)\n",
+            "                    unsafe_pass <- true if unrelated_condition\n",
         )
+        self.assertNotEqual(sibling_mutation, runtime)
         self.assertTrue(audit.parallel_runtime_serial_guard_errors(sibling_mutation))
 
     def test_generated_parallel_call_uses_explicit_lmut_update(self):
