@@ -38,7 +38,7 @@ The `elisac` command: its options, includes, diagnostics output, linking and the
 | Folder | Files | Responsible for |
 |---|---|---|
 | `ast_summary` | 11 | `-emit ast`: the one-line-per-declaration summary of the syntax tree that the parity tests compare with stage0, plus the token-kind sets it shares with the documentation emitter. |
-| `formatter` | 10 | `-emit fmt` and `-emit lowered`: turning the syntax tree back into canonical source text, with separate parts for declarations, statements, expressions and source-line probes. |
+| `formatter` | 11 | `-emit fmt` and `-emit lowered`: turning the syntax tree back into canonical source text, with separate parts for declarations, statements, expressions, the imports each module or `static if` branch holds, and source-line probes. |
 | `frontend_ir` | 11 | Reading and writing stage0's frontend IR bundle (`.elisair`, format v2): the reader with its bounds checks, and the writer for declarations, externs, statements, expressions, patterns and type positions. |
 | `frontend_ir/schema` | 13 | The fixed node, field and type IDs of frontend IR v2: the generated type table and the small, proof-checked encoding tables the writer uses for declarations, statements, expressions and patterns. |
 | `interface_and_unsafe_reports` | 11 | `-emit iface`, `-emit header`, `-emit c-bind-check`, `-emit c-archive` and `-emit unsafe`: a unit's public interface, its C header, binding check and archive bundle, and the audit of the unsafe capabilities it uses. |

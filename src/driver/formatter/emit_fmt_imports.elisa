@@ -1,0 +1,124 @@
+# `-emit fmt` — import lines (`using …`, `from … import …`) printed in the container they are
+# written in. The parser keeps imports only as annotation rows, not as declarations, so each
+# container printer (the whole file, a module body, a `static if` branch) asks for the rows
+# that lie inside its own source span and inside none of its child containers, and prints
+# them in source order among its children, as Stage0 prints its UsingDecl and ImportDecl.
+# It also says which `static if` branches continue a chain, which every container needs to
+# decide where blank lines go.
+
+extend FmtUnparse:
+    public:
+        # One import line: its shape (see fmt_import_line), what it names, and where it is.
+        struct FmtImportRow:
+            kind: u32
+            target: sview
+            extra: sview
+            line: u32
+            offset: u32
+
+        # A source span in byte offsets, both ends inclusive.
+        struct FmtSourceSpan:
+            first: u32
+            last: u32
+
+        # Every import row of the file, in parse order. Four shapes, all kept only as
+        # annotations: kind 0 `using M`, 1 `using M::member`, 2 `using M as A`,
+        # 3 `from M import a, b` (members joined by line when printed). Appended to ROWS.
+        def fmt_import_rows(annotations: darray[Ast::EnumAnnotation]&, rows: mutable darray[FmtImportRow]) -> darray[FmtImportRow]:
+            can Memory.Allocate, Abort.Panic:
+                # The rows go straight into the threaded parameter, which owns their storage.
+                for annotation in annotations:
+                    if annotation.name == "__using_alias_target":
+                        alias: sview = fmt_using_alias_name(annotations, annotation)
+                        rows.push(FmtImportRow{kind: 2, target: annotation.owner, extra: alias, line: annotation.line, offset: annotation.offset})
+                    elif annotation.name == "__using" and not fmt_using_is_aliased(annotations, annotation):
+                        rows.push(FmtImportRow{kind: 0, target: annotation.owner, extra: "", line: annotation.line, offset: annotation.offset})
+                    elif annotation.name == "__using_member":
+                        rows.push(FmtImportRow{kind: 1, target: annotation.owner, extra: annotation.module, line: annotation.line, offset: annotation.offset})
+                    elif annotation.name == "__from_decl":
+                        rows.push(FmtImportRow{kind: 3, target: annotation.owner, extra: "", line: annotation.line, offset: annotation.offset})
+                rows
+
+        # The alias name `using M as A` gives, from its `__using_alias` row at the same token.
+        def fmt_using_alias_name(annotations: darray[Ast::EnumAnnotation]&, target_row: Ast::EnumAnnotation) -> sview:
+            can Abort.Panic:
+                for probe in annotations |alias: mutable sview = ""| -> alias:
+                    alias <- probe.owner if probe.name == "__using_alias" and probe.module == target_row.module and probe.line == target_row.line and probe.offset == target_row.offset
+
+        # The byte span a module or `static if` branch covers: its header through the last
+        # token of its indented body. Other declarations cannot hold an import and have none.
+        def fmt_container_span(declaration: Ast::Decl, tokens: darray[Lexer::Token]&) -> FmtSourceSpan?:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                is_container: bool = match declaration:
+                    Decl.Module(_, _, _): true
+                    Decl.Scoped(_, _): true
+                    _: false
+                return null if not is_container
+                header: (found: bool, start: usize, stop: usize) = emit_ast_range_at(tokens, ast_decl_line(declaration), ast_decl_offset(declaration)) can Global{Read,Write}
+                return null if not header.found or header.stop == 0
+                # The header range stops at its `:`; the body begins after it.
+                after_header: usize = header.stop + 1 if header.stop < tokens.count and tokens[header.stop].kind == Lexer::TokenKind.Colon else header.stop
+                body_start: usize = for scan in after_header..<tokens.count |index: mutable usize = after_header| -> index:
+                    break if tokens[scan].kind != Lexer::TokenKind.Newline
+                    index <- scan + 1
+                header_span: FmtSourceSpan = FmtSourceSpan{first: tokens[header.start].start, last: tokens[header.stop - 1].start}
+                return header_span if body_start >= tokens.count or tokens[body_start].kind != Lexer::TokenKind.Indent
+                body_last: usize = for scan in body_start + 1..<tokens.count |depth: mutable usize = 1, last: mutable usize = body_start| -> last:
+                    if tokens[scan].kind == Lexer::TokenKind.Indent:
+                        depth <- depth + 1
+                    elif tokens[scan].kind == Lexer::TokenKind.Dedent:
+                        depth <- depth - 1
+                        break if depth == 0
+                    else:
+                        last <- scan
+                FmtSourceSpan{first: header_span.first, last: tokens[body_last].start}
+
+        # The rows written directly in a container spanning SPAN whose children are CHILDREN:
+        # inside the span and inside no child module or branch, in source order, appended to HELD.
+        def fmt_container_imports(rows: darray[FmtImportRow]&, children: darray[Ast::Decl]&, span: FmtSourceSpan, tokens: darray[Lexer::Token]&, held: mutable darray[FmtImportRow]) -> darray[FmtImportRow]:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                child_spans: darray[FmtSourceSpan] = for child in children |spans: mutable darray[FmtSourceSpan] = []| -> spans:
+                    if fmt_container_span(child, tokens) is child_span:
+                        spans.push(child_span)
+                # The rows go straight into the threaded parameter, which owns their storage.
+                for row in rows:
+                    continue if not fmt_span_holds(span, row.offset)
+                    continue if any child_span in child_spans where fmt_span_holds(child_span, row.offset)
+                    held.push(row)
+                held
+
+        # Whether OFFSET lies inside SPAN.
+        def fmt_span_holds(span: FmtSourceSpan, offset: u32) -> bool:
+            span.first <= offset and offset <= span.last
+
+        # The imports written directly in the module or `static if` branch DECLARATION whose
+        # members are CHILDREN, in source order, appended to HELD.
+        def fmt_scope_imports(declaration: Ast::Decl, children: darray[Ast::Decl]&, tokens: darray[Lexer::Token]&, annotations: darray[Ast::EnumAnnotation]&, held: mutable darray[FmtImportRow]) -> darray[FmtImportRow]:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return held if annotations.count == 0
+                if fmt_container_span(declaration, tokens) is span:
+                    all_rows: mutable darray[FmtImportRow] = []
+                    all_rows <- fmt_import_rows(annotations, all_rows)
+                    return fmt_container_imports(&all_rows, children, span, tokens, held)
+                held
+
+        # Whether DECLARATION is a `static if` branch, and whether it continues the chain before it
+        # (`static elif` / `static else`). Stage0 keeps a whole chain as one declaration and prints
+        # its branches with no blank line between them, while Stage1's parser gives each branch its
+        # own Scoped node. A fresh `static if` after a chain, or an `impl` body (the same node
+        # kind), starts a new declaration and keeps its blank line.
+        def fmt_static_branch_kind(declaration: Ast::Decl, tokens: darray[Lexer::Token]&) -> (is_static: bool, continues: bool):
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                if declaration is Decl.Scoped(branch_body, branch_position):
+                    branch_range: (found: bool, start: usize, stop: usize) = emit_ast_range_at(tokens, branch_position.line, branch_position.offset) can Global{Read,Write}
+                    if branch_range.found and tokens[branch_range.start].kind == Lexer::TokenKind.Static:
+                        second: usize = branch_range.start + 1
+                        continues: bool = second < tokens.count and (tokens[second].kind == Lexer::TokenKind.Elif or tokens[second].kind == Lexer::TokenKind.Else)
+                        return (true, continues)
+                (false, false)
+
+        # One import line at INDENT.
+        def fmt_import_row(buffer: mutable darray[u8]&, annotations: darray[Ast::EnumAnnotation]&, row: FmtImportRow, indent: i64) -> void:
+            can Memory.Allocate, Abort.Panic, Unsafe.PointerCast:
+                fmt_indent(buffer, indent)
+                fmt_import_line(buffer, annotations, row.kind, row.target, row.extra, row.line, row.offset)
