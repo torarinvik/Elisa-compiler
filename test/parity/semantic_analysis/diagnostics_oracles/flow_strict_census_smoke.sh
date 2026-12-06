@@ -19,7 +19,18 @@ export ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 
 target="$REPO_ROOT/test/breadth/parse_report.elisa"
+# The census needs one complete analysis per run. In Stage0's automatic mode a
+# large build can stop early ("build incomplete", exit 75) after saving a
+# checkpoint, before the flow lint runs, which reads as zero findings. Pin the
+# complete-analysis mode the parity gate uses, so the count is the same alone
+# and in the gate.
+export ELISACORE_ANALYSIS_BOOTSTRAP=0
 out=$("$ELISACORE_BIN" -emit obj -Wflow-strict -o /dev/null "$target" 2>&1)
+status=$?
+if [[ "$status" -eq 75 ]] || printf '%s\n' "$out" | grep -q 'build incomplete'; then
+	echo "flow-strict census INCONCLUSIVE: Stage0 stopped before a complete analysis (exit $status)"
+	exit 1
+fi
 
 # Guard against a false PASS on a broken build: a parse/type error aborts before the flow lint
 # runs, silently yielding 0 findings (the -permissive census trap). Any non-flow build error here
