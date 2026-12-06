@@ -48,7 +48,7 @@ def caller() -> void:
 def caller() -> void:
     value: mutable i64 = 0
     consume(&value, &value)
-''', 1, ('call "consume" passes "value"', 'overlapping memory')),
+''', 2, ('call "consume" passes "value"', 'overlapping memory', 'mutable alias requires can[Unsafe]')),
 )
 for name, source, expected_count, fragments in cases:
     result = subprocess.run([checker], input=source, capture_output=True, text=True, timeout=30)

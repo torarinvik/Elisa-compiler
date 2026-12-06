@@ -34,17 +34,17 @@ loop_msg='declared outside the loop is consumed on every iteration'
 run_case affine_move_in_for_loop pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_in_for_loop.pos.elisa" "$loop_msg"
 run_case affine_move_in_while_loop pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_in_while_loop.pos.elisa" "$loop_msg"
 run_case affine_move_in_loop_drop pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_in_loop_drop.pos.elisa" "$loop_msg"
-run_case affine_use_after_loop_move pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_use_after_loop_move.pos.elisa" 'linear handle value "t" cannot be used after ownership was consumed'
-run_case affine_use_in_loop_after_move pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_use_in_loop_after_move.pos.elisa" 'linear handle value "t" cannot be used after ownership was consumed'
+run_case affine_use_after_loop_move pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_use_after_loop_move.pos.elisa" 'linear value "t" cannot be used: usage facts were consumed by argument to call'
+run_case affine_use_in_loop_after_move pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_use_in_loop_after_move.pos.elisa" 'linear value "t" cannot be used: usage facts were consumed by argument to call'
 run_case affine_move_in_loop neg "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_in_loop.neg.elisa" "$loop_msg"
-run_case affine_move_in_loop neg "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_in_loop.neg.elisa" "after ownership was consumed"
+run_case affine_move_in_loop neg "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_in_loop.neg.elisa" "usage facts were consumed by argument to call"
 abs_pos="$FIXTURES/ownership/affine_moves_in_control_flow/affine_break_state.pos.elisa"
 abs_neg="$FIXTURES/ownership/affine_moves_in_control_flow/affine_break_state.neg.elisa"
-run_case affine_break_state pos "$abs_pos" 'L16 linear handle value "t" cannot be used after ownership was consumed'
+run_case affine_break_state pos "$abs_pos" 'L16 linear value "t" cannot be used: usage facts were consumed by argument to call'
 run_case affine_break_state pos "$abs_pos" "L21 linear handle value \"t\" $loop_msg"
-run_case affine_break_state pos "$abs_pos" 'L33 linear handle value "t" cannot be used after ownership was consumed'
+run_case affine_break_state pos "$abs_pos" 'L33 linear value "t" cannot be used: usage facts were consumed by argument to call'
 run_case affine_break_state neg "$abs_neg" "$loop_msg"
-run_case affine_break_state neg "$abs_neg" "after ownership was consumed"
+run_case affine_break_state neg "$abs_neg" "usage facts were consumed by argument to call"
 # Early exits (continue/break/return, also from a loop or a match arm) drop a live
 # linear local; matches stage0 (Elisa-core, exit-leak check) line for line.
 lel_pos="$FIXTURES/ownership/linear_handles/linear_exit_leak.pos.elisa"
@@ -66,8 +66,8 @@ run_case linear_error_exit_leak neg "$leel_neg" "must be consumed before scope e
 atr_pos="$FIXTURES/ownership/affine_moves_in_control_flow/affine_try_recovery.pos.elisa"
 atr_neg="$FIXTURES/ownership/affine_moves_in_control_flow/affine_try_recovery.neg.elisa"
 run_case affine_try_recovery pos "$atr_pos" 'L15 linear handle value "h" declared outside the loop is consumed on every iteration'
-run_case affine_try_recovery pos "$atr_pos" 'L24 linear handle value "h" cannot be used after ownership was consumed'
-run_case affine_try_recovery neg "$atr_neg" "after ownership was consumed"
+run_case affine_try_recovery pos "$atr_pos" 'L24 linear value "h" cannot be used: usage facts were consumed by argument to call'
+run_case affine_try_recovery neg "$atr_neg" "usage facts were consumed by argument to call"
 # A builtin darray method that writes its receiver (push/pop/extend/reserve/
 # clear/truncate/as_cstr) through a readonly `T&` or onto a non-`mutable` field;
 # matches stage0 line for line.
@@ -94,13 +94,13 @@ run_case darray_index_receiver neg "$FIXTURES/collections/darrays/darray_index_r
 acs_pos="$FIXTURES/ownership/affine_moves_in_control_flow/affine_continue_state.pos.elisa"
 acs_neg="$FIXTURES/ownership/affine_moves_in_control_flow/affine_continue_state.neg.elisa"
 run_case affine_continue_state neg "$acs_neg" "$loop_msg"
-run_case affine_continue_state neg "$acs_neg" "after ownership was consumed"
+run_case affine_continue_state neg "$acs_neg" "usage facts were consumed by argument to call"
 run_case affine_continue_state pos "$acs_pos" "L11 linear handle value \"h\" $loop_msg"
-run_case affine_continue_state pos "$acs_pos" 'L16 linear handle value "h" cannot be used after ownership was consumed'
-run_case affine_move_after_if_move pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_after_if_move.pos.elisa" 'linear handle value "t" cannot be used after ownership was consumed'
-run_case affine_use_after_if_else_move pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_use_after_if_else_move.pos.elisa" 'linear handle value "t" cannot be used after ownership was consumed'
+run_case affine_continue_state pos "$acs_pos" 'L16 linear value "h" cannot be used: usage facts were consumed by argument to call'
+run_case affine_move_after_if_move pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_after_if_move.pos.elisa" 'linear value "t" cannot be used: usage facts were consumed by argument to call'
+run_case affine_use_after_if_else_move pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_use_after_if_else_move.pos.elisa" 'linear value "t" cannot be used: usage facts were consumed by argument to call'
 run_case affine_move_conditional_in_loop pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_conditional_in_loop.pos.elisa" "$loop_msg"
-run_case affine_move_conditional neg "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_conditional.neg.elisa" "after ownership was consumed"
+run_case affine_move_conditional neg "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_conditional.neg.elisa" "usage facts were consumed by argument to call"
 run_case affine_move_conditional neg "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_conditional.neg.elisa" "$loop_msg"
 echo "-- captured_loop_checks --"
 cl_pos="$FIXTURES/ownership/affine_containers/captured_loop_checks.pos.elisa"
@@ -108,11 +108,11 @@ cl_neg="$FIXTURES/ownership/affine_containers/captured_loop_checks.neg.elisa"
 run_case captured_loop_checks pos "$cl_pos" 'linear value "t" must be moved explicitly before argument to call "sink"'
 run_case captured_loop_checks pos "$cl_pos" 'cannot mutate "xs" while it is being iterated'
 run_case captured_loop_checks pos "$cl_pos" 'linear value "k" must be consumed before scope exit'
-run_case captured_loop_checks pos "$cl_pos" 'linear handle value "u" cannot be used after ownership was consumed'
+run_case captured_loop_checks pos "$cl_pos" 'linear value "u" cannot be used: usage facts were consumed by argument to call'
 run_case captured_loop_checks neg "$cl_neg" "must be moved explicitly"
 run_case captured_loop_checks neg "$cl_neg" "while it is being iterated"
 run_case captured_loop_checks neg "$cl_neg" "must be consumed before scope exit"
-run_case captured_loop_checks neg "$cl_neg" "cannot be used after ownership was consumed"
+run_case captured_loop_checks neg "$cl_neg" "usage facts were consumed by argument to call"
 echo "-- linear_partial_consume --"
 lp_pos="$FIXTURES/ownership/linear_handles/linear_partial_consume.pos.elisa"
 lp_neg="$FIXTURES/ownership/linear_handles/linear_partial_consume.neg.elisa"
@@ -120,7 +120,7 @@ run_case linear_partial_consume pos "$lp_pos" 'linear value "g" must be consumed
 run_case linear_partial_consume pos "$lp_pos" 'linear value "h" must be consumed before scope exit'
 run_case linear_partial_consume pos "$lp_pos" 'linear value "m" must be consumed before scope exit'
 run_case linear_partial_consume neg "$lp_neg" "must be consumed before scope exit"
-run_case linear_partial_consume neg "$lp_neg" "cannot be used after ownership was consumed"
+run_case linear_partial_consume neg "$lp_neg" "usage facts were consumed by argument to call"
 echo "-- value_block_nested_loop --"
 vn_pos="$FIXTURES/control_flow/loop_values_and_function_tails/value_block_nested_loop.pos.elisa"
 vn_neg="$FIXTURES/control_flow/loop_values_and_function_tails/value_block_nested_loop.neg.elisa"

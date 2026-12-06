@@ -25,7 +25,7 @@ records = re.findall(r"^(\d+):(\d+): (.*)$", output, re.MULTILINE)
 if (result.returncode != 1 or "parse-errors=0" not in output.splitlines()
         or "diagnostics=2" not in output.splitlines()
         or [(kind, line) for kind, line, _ in records] != [("404", "7"), ("404", "8")]
-        or any("without Global.Write" not in message for _, _, message in records)):
+        or any("add can Global.Write" not in message for _, _, message in records)):
     raise SystemExit("void pointer return lost global write origin:\n" + output)
 print("native checker void pointer global return origin: ok")
 
@@ -53,6 +53,6 @@ records = re.findall(r"^(\d+):(\d+): (.*)$", output, re.MULTILINE)
 if (result.returncode != 1 or "parse-errors=0" not in output.splitlines()
         or "diagnostics=2" not in output.splitlines()
         or [(kind, line) for kind, line, _ in records] != [("404", "8"), ("404", "9")]
-        or any("without Global.Write" not in message for _, _, message in records)):
+        or any("add can Global.Write" not in message for _, _, message in records)):
     raise SystemExit("primitive-spelling alias lost global return origin:\n" + output)
 print("native checker primitive-spelling reference alias origin: ok")

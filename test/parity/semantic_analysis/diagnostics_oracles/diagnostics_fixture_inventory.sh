@@ -551,7 +551,7 @@ EXPECTS=(
     'declared outside the loop is consumed on every iteration'
     'must be consumed before scope exit'
     'linear value "g" must be consumed before scope exit'
-    'cannot be used after ownership was consumed'
+    'cannot be used: usage facts were consumed by argument to call'
     'unknown type "Mystery"'
     'expects 1 type arguments, got 2'
     'expects 0 generic arguments, got 1'
