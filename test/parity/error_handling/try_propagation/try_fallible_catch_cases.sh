@@ -289,7 +289,7 @@ grep -q '^D 0$' <<< "$shadow_after_try"
 branch_shadow_does_not_escape=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef mismatch(flag: bool, value: i64 error[E]) -> i64 error[F]:\n    if flag:\n        value = 7\n    return try value\n' | "$RPT")
 grep -q 'cannot propagate E from a function returning F' <<< "$branch_shadow_does_not_escape"
 
-pattern_shadow_does_not_escape_branch=$(printf 'def bad(subject: darray[i64]) -> i64:\n    value: i64 = 7\n    if subject is [value]:\n        pass\n    return try value\n' | "$RPT")
+pattern_shadow_does_not_escape_branch=$(printf 'def bad(subject: darray[i64]) -> i64:\n    value: i64 = 7\n    match subject:\n        [value]:\n            pass\n        _:\n            pass\n    return try value\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$pattern_shadow_does_not_escape_branch"
 
 first_class_mismatch=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\n\ndef mismatch(value: i64 error[E]) -> i64 error[F]:\n    return try value\n' | "$RPT")
@@ -310,13 +310,20 @@ grep -q 'try requires a fallible expression' <<< "$nonfallible_unary"
 shadowed_value=$(printf 'error E:\n    Bad\n\ndef bad(value: i64 error[E]) -> i64 error[E]:\n    if true:\n        value: i64 = 7\n        return try value\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$shadowed_value"
 
-truthy_pattern_shadow=$(printf 'error E:\n    Bad\n\ndef bad(value: i64 error[E]) -> i64 error[E]:\n    if value is [value]:\n        return try value\n    return 0\n' | "$RPT")
+# `is` takes tests, not list patterns (`[A | B]` after `is` lists alternatives), so the
+# binders here come from a list pattern in a match arm and an optional's `is` binding.
+truthy_pattern_shadow=$(printf 'error E:\n    Bad\n\ndef bad(value: i64 error[E], maybe: i64?) -> i64 error[E]:\n    if maybe is value:\n        return try value\n    return 0\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$truthy_pattern_shadow"
 
-and_rhs_pattern_shadow=$(printf 'error E:\n    Bad\n\ndef bad(value: i64 error[E]) -> bool error[E]:\n    if value is [value] and try value:\n        return true\n    return false\n' | "$RPT")
+bracketed_is_name=$(printf 'error E:\n    Bad\n\ndef bad(value: i64 error[E]) -> i64 error[E]:\n    if value is [value]:\n        return try value\n    return 0\n' | "$RPT")
+grep -q 'unknown type "value"' <<< "$bracketed_is_name"
+grep -q 'is target must be a variant, a named-state target, or a comparable value' <<< "$bracketed_is_name"
+! grep -q 'try requires a fallible expression' <<< "$bracketed_is_name"
+
+and_rhs_pattern_shadow=$(printf 'error E:\n    Bad\n\ndef bad(value: bool error[E], maybe: bool?) -> bool error[E]:\n    if maybe is value and try value:\n        return true\n    return false\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$and_rhs_pattern_shadow"
 
-pattern_shadow_does_not_escape=$(printf 'error E:\n    Bad\n\ndef forward(value: i64 error[E], subject: darray[i64]) -> i64 error[E]:\n    wrapped: i64 error[E] = value\n    if subject is [wrapped]:\n        pass\n    return try wrapped\n' | "$RPT")
+pattern_shadow_does_not_escape=$(printf 'error E:\n    Bad\n\ndef forward(value: i64 error[E], subject: darray[i64]) -> i64 error[E]:\n    wrapped: i64 error[E] = value\n    match subject:\n        [wrapped]:\n            pass\n        _:\n            pass\n    return try wrapped\n' | "$RPT")
 grep -q '^D 0$' <<< "$pattern_shadow_does_not_escape"
 
 nonfallible_unary=$(printf 'def bad() -> i64:\n    return try -7\n' | "$RPT")
