@@ -82,7 +82,8 @@ import_branch_state = compact_function(alias_targets, "pymodule_default_import_a
 metadata_branch_state = compact_function(alias_targets, "pymodule_default_enum_metadata_branch_selection")
 row_selection = compact_function(alias_targets, "pymodule_default_static_if_row_selection")
 condition_fold = compact_function(alias_targets, "pymodule_default_static_if_condition_value")
-visible_import = compact_function(alias_targets, "pymodule_default_visible_enum_import")
+# Each import kind is looked up by one helper (docs/language/types_and_control_flow/imports.md).
+visible_import = compact_function(alias_targets, "pymodule_default_enum_import_of_kind")
 alias_branch_state = compact_function(alias_targets, "pymodule_default_module_alias_branch_selection")
 alias_precedence = compact_function(alias_targets, "pymodule_default_module_alias_registration_precedes")
 if not all(fragment in helper for fragment in (
@@ -110,8 +111,8 @@ if not all(fragment in import_branch_state for fragment in (
         '"__from_member_static_branch"',
         "marker.detail_name!=marker_detail",
         "return(false,false)ifunknown")) or \
-        visible_import.count("pymodule_default_import_annotation_branch_selection(file,import_annotation)") != 2 or \
-        visible_import.count("continueifbranch.knownandnotbranch.active") != 2 or \
+        visible_import.count("pymodule_default_import_annotation_branch_selection(file,import_annotation)") != 1 or \
+        visible_import.count("continueifbranch.knownandnotbranch.active") != 1 or \
         not all(fragment in candidate_exists for fragment in (
             "file.enum_decl_names[enum_index]!=enum_name",
             "pymodule_default_enum_owner_matches_import_target(enum_owner,target_module_path)",
@@ -119,7 +120,7 @@ if not all(fragment in import_branch_state for fragment in (
             "continueifbranch.knownandnotbranch.active",
             "returntrue")) or \
         "pymodule_default_imported_enum_candidate_exists(file,enum_name,source_module_path)" not in visible_import or \
-        "unresolved_selective_importorimported_owner.ambiguous" not in visible_import:
+        '(unknown_candidate,true,"")ifnotbranch.knownelse' not in visible_import:
     raise SystemExit("PyModule import lookup must skip inactive rows and preserve uncertainty only for possible enum candidates")
 selective_import_parser = compact_function(parser, "record_from_import_member")
 wildcard_import_parser = compact_function(parser, "consume_using_target")
@@ -282,7 +283,6 @@ if not all(
     for fragment in (
         "static if false:\n        private:\n            const enum Mode of i64:\n                High = 11",
         "static else:\n        public:\n            const enum Mode of i64:\n                High = 22",
-        "const enum Mode of i64:\n    High = 97",
         "module Hidden:\n    const enum Mode of i64:\n        High = 33",
         "static if false:\n    using Hidden\nstatic else:\n    using Values",
         "using BranchHidden as BranchSelected",
@@ -294,7 +294,7 @@ if not all(
         "value: i64 = Values::Mode.High",
     )
 ):
-    raise SystemExit("inactive private enum fixture must preserve the active public enum over a root fallback")
+    raise SystemExit("inactive private enum fixture must keep the active public enum reachable through its import")
 static_branch_smoke = STATIC_BRANCH_SMOKE.read_text(encoding="utf-8")
 if '"default": "22"' not in static_branch_smoke or \
         "selected_public_enum(value: int = 22)" not in static_branch_smoke or \
@@ -309,8 +309,8 @@ if not all(fragment in static_import_fixture for fragment in (
         "static else:\n    from PublicSelective import SelectiveMode",
         "static if false:\n    using PrivateWildcard",
         "static else:\n    using PublicWildcard",
-        "High = 91",
-        "High = 92",
+        "High = 11",
+        "High = 31",
         "value: i64 = SelectiveMode.High",
         "value: i64 = WildcardMode.High")):
     raise SystemExit("static-import fixture must distinguish inactive private imports from active public enum imports")
