@@ -18,13 +18,13 @@ manifest = json.load(open(sys.argv[1], encoding="utf-8"))
 assert manifest["module"] == "sibling_selective_import_root_precedence"
 functions = {row["name"]: row for row in manifest["functions"]}
 assert functions["sibling_import"]["parameters"] == [
-    {"name": "value", "type": "i64", "default": "41"}
+    {"name": "value", "type": "i64", "default": "97"}
 ]
 PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi \
     -o "$WORK/sibling_selective_import_root_precedence.pyi" "$SOURCE" >/dev/null
-grep -Fq 'def sibling_import(value: int = 41) -> int: ...' \
+grep -Fq 'def sibling_import(value: int = 97) -> int: ...' \
     "$WORK/sibling_selective_import_root_precedence.pyi"
 python3 -m py_compile "$WORK/sibling_selective_import_root_precedence.pyi"
 

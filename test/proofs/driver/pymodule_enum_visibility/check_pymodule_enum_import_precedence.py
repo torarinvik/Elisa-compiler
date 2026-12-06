@@ -21,36 +21,19 @@ def compact_function(source: str, name: str) -> str:
 
 
 source = DEFAULTS.read_text(encoding="utf-8") + DEFAULTS.with_name("enum_import_resolution.elisa").read_text(encoding="utf-8")
+# docs/language/types_and_control_flow/imports.md: a selective import beats a wildcard
+# import, and two visible imports of one kind that disagree are ambiguous.
 imports = compact_function(source, "pymodule_default_visible_enum_import")
-priority_loop = imports.find("forimport_priorityin0..<2")
-wildcard_tier = imports.find('ifimport_priority==0:')
-scope_rank = imports.find("forimport_scope_rankin0..<(lexical_owner.len+1.usize())")
-wildcard_loop = imports.find("forimport_annotationinfile.enum_annotations", scope_rank)
-wildcard_scope_filter = imports.find("continueifnotpymodule_default_alias_scope_matches", wildcard_loop)
-wildcard_filter = imports.find('continueifimport_annotation.name!="__binding_wildcard_import"', wildcard_scope_filter)
-selective_tier = imports.find("else:", wildcard_filter)
-selective_loop = imports.find("forimport_annotationinfile.enum_annotations", selective_tier)
-selective_filter = imports.find('continueifimport_annotation.owner!="__from_member"orimport_annotation.name!=enum_name', selective_loop)
-scope_filter_after_selective = imports.find("pymodule_default_alias_scope_matches", selective_loop)
-selective_target = imports.find("imported_owner:(found:bool", selective_filter)
-selective_terminal = imports.find('return(false,false,"")', selective_target)
-if not (
-    priority_loop >= 0
-    and wildcard_tier > priority_loop
-    and scope_rank > wildcard_tier
-    and wildcard_loop > scope_rank
-    and wildcard_scope_filter > wildcard_loop
-    and wildcard_filter > wildcard_scope_filter
-    and selective_tier > wildcard_filter
-    and selective_loop > selective_tier
-    and selective_filter > selective_loop
-    and scope_filter_after_selective < 0
-    and selective_target > selective_filter
-    and selective_terminal > selective_target
-):
-    raise SystemExit("import lookup must scope-rank wildcard rows, search global selective aliases, and keep first-candidate fallback terminal")
-if 'return(false,false,"")' not in imports:
-    raise SystemExit("a missing imported enum must fall through to the raw root candidate")
+selective_first = imports.find("pymodule_default_enum_import_of_kind(file,enum_name,lexical_owner,true)")
+wildcard_second = imports.find("pymodule_default_enum_import_of_kind(file,enum_name,lexical_owner,false)")
+if not (0 <= selective_first < wildcard_second):
+    raise SystemExit("import lookup must try selective imports before wildcard imports")
+nearest = compact_function(source, "pymodule_default_enum_import_of_kind")
+if not all(fragment in nearest for fragment in (
+    "continueifnotpymodule_default_alias_scope_matches(import_annotation.module,lexical_owner)",
+    "best<-(true,true,best.owner)",
+)):
+    raise SystemExit("import lookup must be scoped and refuse two imports of one kind that disagree")
 
 import_target = compact_function(source, "pymodule_default_import_target_module_path")
 # An alias gives a module a second name, so `using Alias` and `using Alias::Name` import
@@ -63,27 +46,27 @@ enum_value = compact_function(source, "pymodule_default_enum_value")
 lexical = enum_value.find("whilecandidate_owner!=")
 visible_import = enum_value.find("visible_import:(found:bool")
 root_candidate = enum_value.find("top_level_member:(declared:bool")
-if not (lexical >= 0 and visible_import > lexical and root_candidate > visible_import):
-    raise SystemExit("enum default lookup order must be lexical, imported, then root")
+if not (lexical >= 0 and root_candidate > lexical and visible_import > root_candidate):
+    raise SystemExit("enum default lookup order must be the lexical chain, the top level, then imports")
 imported_member_success = enum_value.find("return(true,imported_member.value)ifimported_member.foundandnotimported_member.ambiguous")
 imported_member_failure = enum_value.find("return(false,0)", imported_member_success + 1)
-if not (imported_member_success >= 0 and imported_member_failure > imported_member_success and root_candidate > imported_member_failure):
-    raise SystemExit("a selected imported enum with a missing variant must fail closed before root fallback")
+if not (imported_member_success >= 0 and imported_member_failure > imported_member_success):
+    raise SystemExit("a selected imported enum with a missing variant must fail closed")
 
 fixtures = {
-    "selective-over-root": (
-        "test/repro/python_modules/enum_lookup/pymodule_selective_import_shadows_root.elisa",
+    "root-over-selective": (
+        "test/repro/python_modules/enum_lookup/pymodule_root_beats_selective_import.elisa",
         "High = 41",
         "High = 47",
         "using Values::ImportedMode",
-        '"default": "41"',
+        '"default": "47"',
     ),
-    "wildcard-over-selective": (
-        "test/repro/python_modules/enum_lookup/pymodule_wildcard_precedes_selective_default.elisa",
-        "High = 41",
-        "High = 73",
-        "using SelectiveValues::Mode\nusing WildcardValues",
-        '"default": "73"',
+    "top-level-beats-imported": (
+        "test/repro/python_modules/enum_lookup/pymodule_top_level_beats_imported_default.elisa",
+        "High = 43",
+        "High = 75",
+        "using WildcardValues\nusing SelectiveValues::Mode\nusing SelectiveValues::Level",
+        '"default": "43"',
     ),
     "missing-import-falls-through": (
         "test/repro/python_modules/enum_lookup/pymodule_missing_wildcard_enum_root_fallback.elisa",
@@ -97,7 +80,7 @@ for case, (relative, first, second, imports_text, expected) in fixtures.items():
     fixture = (ROOT / relative).read_text(encoding="utf-8")
     if not all(fragment in fixture for fragment in (first, second, imports_text)):
         raise SystemExit(f"{case} fixture lost its distinct source/import/root candidates")
-    smoke = (ROOT / "test/parity/python_modules/enum_defaults" / f"pymodule_{'selective_import_shadows_root' if case == 'selective-over-root' else 'wildcard_precedes_selective_default' if case == 'wildcard-over-selective' else 'missing_wildcard_enum_root_fallback'}_smoke.sh").read_text(encoding="utf-8")
+    smoke = (ROOT / "test/parity/python_modules/enum_defaults" / f"pymodule_{'root_beats_selective_import' if case == 'root-over-selective' else 'top_level_beats_imported_default' if case == 'top-level-beats-imported' else 'missing_wildcard_enum_root_fallback'}_smoke.sh").read_text(encoding="utf-8")
     if expected not in smoke:
         raise SystemExit(f"{case} smoke no longer asserts the chosen candidate")
 
@@ -121,8 +104,8 @@ if not all(fragment in alias_sources for fragment in (
 )):
     raise SystemExit("selective/wildcard alias-source fixture must distinguish expanded and raw candidates")
 alias_smoke = (ROOT / "test/parity/python_modules/name_lookup/pymodule_alias_import_source_spelling_smoke.sh").read_text(encoding="utf-8")
-if '"default": "41"' not in alias_smoke or '"default": "61"' not in alias_smoke:
-    raise SystemExit("alias-source smoke must assert imports read from the alias targets")
+if '"default": "47"' not in alias_smoke or '"default": "67"' not in alias_smoke:
+    raise SystemExit("alias-source smoke must assert that the top-level declarations beat the imports")
 
 nested_wildcards = (ROOT / "test/repro/python_modules/enum_lookup/pymodule_inherited_wildcard_precedes_local.elisa").read_text(encoding="utf-8")
 if not (
@@ -226,10 +209,10 @@ if not all(fragment in sibling_import for fragment in (
     "module Consumer:",
     "Mode.High",
 )):
-    raise SystemExit("sibling selective-import fixture must distinguish the global alias from root")
+    raise SystemExit("sibling selective-import fixture must distinguish the sibling's import from root")
 sibling_import_smoke = (ROOT / "test/parity/python_modules/name_lookup/pymodule_sibling_selective_import_root_precedence_smoke.sh").read_text(encoding="utf-8")
-if '"default": "41"' not in sibling_import_smoke:
-    raise SystemExit("sibling import smoke must assert the program-wide selective candidate")
+if '"default": "97"' not in sibling_import_smoke:
+    raise SystemExit("sibling import smoke must assert that a sibling's import is not visible")
 
 missing_selective = (ROOT / "test/repro/python_modules/enum_lookup/pymodule_missing_selective_enum_root_fallback.elisa").read_text(encoding="utf-8")
 if not all(fragment in missing_selective for fragment in (

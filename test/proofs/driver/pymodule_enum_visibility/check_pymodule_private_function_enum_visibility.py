@@ -46,11 +46,10 @@ fixture = FIXTURE.read_text(encoding="utf-8")
 if not all(part in fixture for part in (
     "private:\n        def Mode() -> i64:",
     "public:\n        const enum Mode of i64:\n            High = 11",
-    "const enum Mode of i64:\n    High = 97",
     "using Values",
     "Mode.High",
 )):
-    raise SystemExit("control must pair a private same-named function with a public imported enum and distinct root enum")
+    raise SystemExit("control must pair a private same-named function with a public imported enum")
 smoke = SMOKE.read_text(encoding="utf-8")
 if '"default": "11"' not in smoke:
     raise SystemExit("private-function control must retain the public imported enum candidate")
