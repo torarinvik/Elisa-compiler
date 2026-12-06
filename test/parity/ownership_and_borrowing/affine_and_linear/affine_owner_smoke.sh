@@ -73,7 +73,7 @@ qual_mod='module Access:\n    public:\n        affine struct Token:\n           
 qualified_copy=$(printf "${qual_mod}"'def main() -> i32:\n    first: mutable Access::Token = Access::acquire()\n    duplicate: mutable Access::Token = first\n    _ = Access::release(move duplicate)\n    _ = Access::release(move first)\n    0\n' | "$RPT")
 grep -Fq 'linear value "first" must be moved explicitly before move into local "duplicate"' <<< "$qualified_copy" || fail "qualified scalar-only affine copy accepted: $qualified_copy"
 qualified_reuse=$(printf "${qual_mod}"'def main() -> i32:\n    token: Access::Token = Access::acquire()\n    _ = Access::release(move token)\n    _ = Access::release(move token)\n    0\n' | "$RPT")
-grep -Fq 'linear handle value "token" cannot be used after ownership was consumed' <<< "$qualified_reuse" || fail "qualified affine use after move accepted: $qualified_reuse"
+grep -Fq 'linear value "token" cannot be used: usage facts were consumed by argument to call "release"' <<< "$qualified_reuse" || fail "qualified affine use after move accepted: $qualified_reuse"
 qualified_param=$(printf "${qual_mod}"'def bad(token: Access::Token) -> void:\n    duplicate: Access::Token = token\n    _ = Access::release(move duplicate)\n' | "$RPT")
 grep -Fq 'linear value "token" must be moved explicitly before move into local "duplicate"' <<< "$qualified_param" || fail "qualified affine parameter copy accepted: $qualified_param"
 qualified_generic=$(printf 'module AffineGenericModule:\n    public:\n        affine struct GenericOwner[T]:\n            value: T\ndef bad(owner: AffineGenericModule::GenericOwner[i64]) -> void:\n    duplicate: AffineGenericModule::GenericOwner[i64] = owner\n' | "$RPT")

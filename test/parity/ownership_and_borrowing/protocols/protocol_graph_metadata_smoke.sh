@@ -39,6 +39,6 @@ while IFS='|' read -r variant original replacement expected; do
 done <<'ROWS'
 wrong_state|release(move opened)|release(move initial)|expects ProtocolHandle[Open], got ProtocolHandle[Closed]
 invalid_transition|transition[Closed](move file)|transition[Open](move file)|consuming protocol transition is not valid here
-use_after_move|    closed: ProtocolHandle[Closed] = release(move opened)|    closed: ProtocolHandle[Closed] = release(move opened)\n    again: ProtocolHandle[Closed] = release(move opened)|cannot be used after ownership was consumed
+use_after_move|    closed: ProtocolHandle[Closed] = release(move opened)|    closed: ProtocolHandle[Closed] = release(move opened)\n    again: ProtocolHandle[Closed] = release(move opened)|cannot be used: usage facts were consumed by argument to call "release"
 ROWS
 echo 'Stage1 protocol metadata OK: states/edges, resolved declaration IDs, detached-metadata rejection, semantic-view preservation, typestate checks'
