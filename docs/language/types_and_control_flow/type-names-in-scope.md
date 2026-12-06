@@ -8,7 +8,8 @@ scope:
   and every module inside that one.
 
 Everywhere else the type is named through its module: `Schedule::Work`. A type declared at the
-top of the file is in scope everywhere.
+top of the file is in scope everywhere. When a declaration and an import both supply the same
+name, the declaration on the way out wins; [imports.md](imports.md) gives the full order.
 
 ```elisa
 module Schedule:
