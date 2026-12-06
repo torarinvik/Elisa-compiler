@@ -435,3 +435,36 @@ def main() -> i64:
     callback = factory()
     return 0
 CASE
+# An extern has no body to inspect, so its declared row is what a call needs.
+run_case extern_reader_ungranted 'call to "foreign_reader" requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
+extern foreign_reader() -> i64 can[Global.Read]
+def main() -> i64:
+    return foreign_reader()
+CASE
+run_case extern_writer_ungranted 'call to "foreign_writer" requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
+extern foreign_writer() -> void can[Global.Write]
+def main() -> void:
+    foreign_writer()
+CASE
+run_case extern_grouped_row_ungranted 'call to "foreign_both" requires can[Global] and has no explicit local effect grant; add can[Global{Read,Write}]' <<'CASE'
+extern foreign_both() -> i64 can[Global{Read,Write}]
+def main() -> i64:
+    return foreign_both()
+CASE
+run_case extern_mixed_row_ungranted 'call to "foreign_reader" requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
+extern foreign_reader() -> i64 can[Global.Read, Abort.Panic]
+def main() -> i64:
+    can Abort.Panic:
+        return foreign_reader()
+CASE
+run_case extern_reader_granted clean <<'CASE'
+extern foreign_reader() -> i64 can[Global.Read]
+def main() -> i64:
+    can Global.Read:
+        return foreign_reader()
+CASE
+run_case extern_without_row clean <<'CASE'
+extern foreign_pure() -> i64
+def main() -> i64:
+    return foreign_pure()
+CASE
