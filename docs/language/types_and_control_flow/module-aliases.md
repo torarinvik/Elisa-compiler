@@ -37,6 +37,13 @@ first, the same way any module path is. Inside `module Outer`, `using Mixed as M
 `Outer::Mixed` when Outer declares a module `Mixed`, even if the top of the file declares a
 `Mixed` too. Only when no enclosing module declares it does it name the top-level one.
 
+Where one module declares both an alias and a module of the same name, a path that starts
+with that name goes through the alias, if the alias is written before the path. Beside
+`module P` and `using Parent as P`, both `P::Inner::load()` and `using P::Inner as PI` that
+come after the alias mean `Parent::Inner`. A path written before the alias still names the
+module: in `using Second as First` followed by `using ForwardBase as Second`, `First` names
+the module `Second`.
+
 One module cannot give a single alias two different targets. Declaring
 `using Safe as Pick` and `using Wrong as Pick` in the same module is refused with
 `conflicting alias: "Pick" already aliases module "Safe", cannot also alias "Wrong"`. This
