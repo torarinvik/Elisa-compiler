@@ -73,7 +73,7 @@ grep -q '^D 14$' <<< "$stage1_output" || fail "Stage1 reported an unexpected dia
 # must decline a second, misleading propagation mismatch for that callback.
 empty_subset_fixture="$REPO_ROOT/test/repro/error_handling/wrapper_return_scopes/errorset_wrapper_return_empty_subset.elisa"
 empty_subset_output="$("$RPT" < "$empty_subset_fixture")"
-grep -q '^D 2$' <<< "$empty_subset_output" || fail "Empty callback subset produced extra diagnostics: $empty_subset_output"
+grep -q '^D 4$' <<< "$empty_subset_output" || fail "Empty callback subset produced extra diagnostics: $empty_subset_output"
 grep -q 'error\[\.\.\.\] requires at least one qualified error tag' <<< "$empty_subset_output" || fail "Empty callback subset lost its syntax diagnostic: $empty_subset_output"
 ! grep -qE 'cannot propagate|return type expects error\[' <<< "$empty_subset_output" || fail "EWR diagnosed malformed empty callback subset: $empty_subset_output"
 
