@@ -1,0 +1,209 @@
+# Ambient-region adoption, mirrored from stage0's inferRegionParamsForGrownContainerParamsIn.
+#
+# A function normally builds its locals in a region of its own that is freed when it returns.
+# Stage0 makes one exception. A function whose only writable reference parameter is a struct,
+# whose body grows a container field of that struct, and whose body stores a value built from
+# a body local into it, builds its locals in the caller's region (the parameter's) instead:
+#
+#     def handler(parser: mutable P&) -> void:
+#         buf: mutable darray[u8] = []           # built in parser's region
+#         captures: mutable darray[Prm] = []
+#         ok: bool = fill(captures, buf)          # captures[0] views buf
+#         parser.params.push(captures[0])        # buf outlives the call, so nothing dangles
+#
+# The handler-capture check reports no store into that parameter. Anything unclear keeps the
+# function's own region, so the check still reports.
+extend Semantic:
+    private:
+        # What one pass over a function body found about the adopting candidate parameter.
+        struct HceAdoptionScan:
+            # The body grows a container field reached through the parameter (`p.items.push(..)`).
+            grows_field: mutable bool
+            # The body stores a value built from a body local into storage reached through it.
+            stores_local: mutable bool
+
+        # The methods that grow a container, as stage0's containerGrowthMethods lists them.
+        def hce_is_growth_method(method: sview) -> bool:
+            method in {"push", "extend", "insert", "resize", "reserve", "append", "put", "add"}
+
+        # A reference the body can store through: `mutable T&`, `T mutable&` or `lmut T`.
+        def hce_writable_reference(parameter: Ast::ParamDecl&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                type_expression: Ast::Expr = parameter.type_expression
+                local_mutable: bool = type_marker_present_here(type_expression, TokenKind.Lmut)
+                referenced: bool = local_mutable or type_marker_present_here(type_expression, TokenKind.Ampersand)
+                writable: bool = local_mutable or parameter.is_mutable or type_marker_present_here(type_expression, TokenKind.Mutable)
+                referenced and writable
+
+        # Whether a local of this declared type (or, untyped, this initializer) may own storage
+        # in the function's region: a container, a struct or generic value, a tuple, or a
+        # literal or call result. Scalars, views and references own none.
+        def hce_local_may_own_storage(type_expression: Ast::Expr, value: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(operator, operand, unary_pos):
+                        return hce_local_may_own_storage(operand, Expr.Absent) if operator == TokenKind.Mutable
+                        return false
+                    Expr.Index(head, argument, index_pos):
+                        return true
+                    Expr.IndexN(head_n, arguments, index_n_pos):
+                        return true
+                    Expr.Tuple(elements, tuple_pos):
+                        return true
+                    Expr.Ident(name, ident_pos):
+                        return not (name in {"bool", "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize", "f32", "f64", "char", "sview", "cstr", "uintptr", "void"})
+                    Expr.Absent:
+                        return match oe_strip(value):
+                            Expr.Construct(construct_type, fields, construct_pos): true
+                            Expr.Array(array_elements, array_pos): true
+                            Expr.Comprehension(variable, iterable, condition, body, comprehension_pos, comprehension_kind): true
+                            Expr.Call(callee, call_arguments, argument_names, call_pos): true
+                            _: false
+                    _:
+                        return false
+
+        # The body locals (at any depth) that may own storage, appended to LOCALS. Loop
+        # variables and pattern bindings are not declarations, as in stage0.
+        def hce_storage_locals(statements: darray[Ast::Stmt], parameter: sview, locals: mutable darray[sview]) -> darray[sview]:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements:
+                    match statement:
+                        Stmt.VarDecl(name, type_expression, value, declaration_pos):
+                            locals.push(name) if name != parameter and hce_local_may_own_storage(type_expression, value)
+                        Stmt.Block(kind, clause, binding, block_body, block_pos):
+                            locals <- hce_storage_locals(block_body, parameter, locals)
+                        Stmt.If(condition, then_body, else_body, if_pos):
+                            locals <- hce_storage_locals(then_body, parameter, locals)
+                            locals <- hce_storage_locals(else_body, parameter, locals)
+                        Stmt.While(while_condition, while_body, while_pos):
+                            locals <- hce_storage_locals(while_body, parameter, locals)
+                        Stmt.For(bind, variables, iterable, for_body, for_pos):
+                            locals <- hce_storage_locals(for_body, parameter, locals)
+                        Stmt.Match(scrutinee, arms, match_pos):
+                            for arm in arms |locals|:
+                                locals <- hce_storage_locals(arm.body, parameter, locals)
+                        _:
+                            pass
+                locals
+
+        # Whether the expression names any of NAMES, through the shapes a stored value takes.
+        # An unlisted shape counts as no mention, which only withholds adoption.
+        def hce_mentions_any(expression: Ast::Expr, names: darray[sview]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Ident(name, ident_pos):
+                        return hce_contains(names, name)
+                    Expr.Field(object, field, field_pos):
+                        return hce_mentions_any(object, names)
+                    Expr.Index(index_object, index_value, index_pos):
+                        return hce_mentions_any(index_object, names) or hce_mentions_any(index_value, names)
+                    Expr.Call(callee, arguments, argument_names, call_pos):
+                        return hce_mentions_any(callee, names) or any argument in arguments where hce_mentions_any(argument, names)
+                    Expr.Binary(left, operator, right, binary_pos):
+                        return hce_mentions_any(left, names) or hce_mentions_any(right, names)
+                    Expr.Unary(unary_operator, operand, unary_pos):
+                        return hce_mentions_any(operand, names)
+                    Expr.Paren(inner, paren_pos):
+                        return hce_mentions_any(inner, names)
+                    Expr.Move(moved, move_pos):
+                        return hce_mentions_any(moved, names)
+                    Expr.Construct(construct_type, fields, construct_pos):
+                        return any field in fields where hce_mentions_any(field.value, names)
+                    Expr.Array(elements, array_pos):
+                        return any element in elements where hce_mentions_any(element, names)
+                    Expr.Tuple(tuple_elements, tuple_pos):
+                        return any element in tuple_elements where hce_mentions_any(element, names)
+                    _:
+                        return false
+
+        # Scans every call in the expression: a growth method on a field reached through the
+        # parameter, a method on such a receiver taking a local, or a call passing both the
+        # parameter and a local (the callee may store one into the other).
+        def hce_adoption_scan_expression(expression: Ast::Expr, parameter: sview, locals: darray[sview]&, scan: mutable HceAdoptionScan) -> HceAdoptionScan:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Call(callee, arguments, argument_names, call_pos):
+                        mentions_local: bool = any argument in arguments where hce_mentions_any(argument, locals)
+                        if callee is Expr.Field(receiver, method, method_pos):
+                            rooted: bool = auto_escape_place_root(receiver) == parameter
+                            scan.grows_field <- true if rooted and not (oe_strip(receiver) is Expr.Ident) and hce_is_growth_method(method)
+                            scan.stores_local <- true if rooted and mentions_local
+                            scan <- hce_adoption_scan_expression(receiver, parameter, locals, scan)
+                        parameter_names: darray[sview] = [parameter]
+                        scan.stores_local <- true if mentions_local and any argument in arguments where hce_mentions_any(argument, parameter_names)
+                        for argument in arguments |scan|:
+                            scan <- hce_adoption_scan_expression(argument, parameter, locals, scan)
+                    Expr.Field(object, field, field_pos):
+                        scan <- hce_adoption_scan_expression(object, parameter, locals, scan)
+                    Expr.Index(index_object, index_value, index_pos):
+                        scan <- hce_adoption_scan_expression(index_object, parameter, locals, scan)
+                        scan <- hce_adoption_scan_expression(index_value, parameter, locals, scan)
+                    Expr.Binary(left, operator, right, binary_pos):
+                        scan <- hce_adoption_scan_expression(left, parameter, locals, scan)
+                        scan <- hce_adoption_scan_expression(right, parameter, locals, scan)
+                    Expr.Unary(unary_operator, operand, unary_pos):
+                        scan <- hce_adoption_scan_expression(operand, parameter, locals, scan)
+                    Expr.Paren(inner, paren_pos):
+                        scan <- hce_adoption_scan_expression(inner, parameter, locals, scan)
+                    Expr.Construct(construct_type, fields, construct_pos):
+                        for field in fields |scan|:
+                            scan <- hce_adoption_scan_expression(field.value, parameter, locals, scan)
+                    _:
+                        pass
+                scan
+
+        # Scans every statement at any depth. A field assignment rooted at the parameter whose
+        # value names a local also stores one. A growth inside a user `region` or `in` block
+        # allocates in that block's region, so it does not count, as in stage0.
+        def hce_adoption_scan_statements(statements: darray[Ast::Stmt], parameter: sview, locals: darray[sview]&, scan: mutable HceAdoptionScan) -> HceAdoptionScan:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |scan|:
+                    match statement:
+                        Stmt.Expr(expression, expression_pos):
+                            scan <- hce_adoption_scan_expression(expression, parameter, locals, scan)
+                        Stmt.VarDecl(name, type_expression, value, declaration_pos):
+                            scan <- hce_adoption_scan_expression(value, parameter, locals, scan)
+                        Stmt.Assign(target, operator, value, assign_pos):
+                            field_target: bool = not (oe_strip(target) is Expr.Ident) and auto_escape_place_root(target) == parameter
+                            scan.stores_local <- true if field_target and hce_mentions_any(value, locals)
+                            scan <- hce_adoption_scan_expression(value, parameter, locals, scan)
+                        Stmt.Block(kind, clause, binding, block_body, block_pos):
+                            grown_before: bool = scan.grows_field
+                            scan <- hce_adoption_scan_statements(block_body, parameter, locals, scan)
+                            scan.grows_field <- grown_before if kind == "region" or kind == "in"
+                        Stmt.If(condition, then_body, else_body, if_pos):
+                            scan <- hce_adoption_scan_expression(condition, parameter, locals, scan)
+                            scan <- hce_adoption_scan_statements(then_body, parameter, locals, scan)
+                            scan <- hce_adoption_scan_statements(else_body, parameter, locals, scan)
+                        Stmt.While(while_condition, while_body, while_pos):
+                            scan <- hce_adoption_scan_expression(while_condition, parameter, locals, scan)
+                            scan <- hce_adoption_scan_statements(while_body, parameter, locals, scan)
+                        Stmt.For(bind, variables, iterable, for_body, for_pos):
+                            scan <- hce_adoption_scan_expression(iterable, parameter, locals, scan)
+                            scan <- hce_adoption_scan_statements(for_body, parameter, locals, scan)
+                        Stmt.Return(returned, return_pos):
+                            if returned is returned_value:
+                                scan <- hce_adoption_scan_expression(returned_value, parameter, locals, scan)
+                        Stmt.Match(scrutinee, arms, match_pos):
+                            scan <- hce_adoption_scan_expression(scrutinee, parameter, locals, scan)
+                            for arm in arms |scan|:
+                                scan <- hce_adoption_scan_statements(arm.body, parameter, locals, scan)
+                        _:
+                            pass
+                scan
+
+        # The parameter whose region this function's locals are built in, or "" when the
+        # function keeps a region of its own. REGION_BOUND: the function names a region or
+        # takes an Arena, so nothing is inferred for it.
+        def hce_adopting_parameter(parameters: darray[Ast::ParamDecl]&, body: darray[Ast::Stmt], region_bound: bool, f_struct: darray[sview]&) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                return "" if region_bound
+                writable_count: usize = count parameter in parameters where hce_writable_reference(parameter)
+                return "" if writable_count != 1
+                for parameter in parameters |adopting: mutable sview = ""| -> adopting:
+                    continue if not hce_writable_reference(parameter)
+                    continue if not hce_contains(f_struct, rpu_struct_head(parameter.type_expression))
+                    locals: darray[sview] = hce_storage_locals(body, parameter.name, [])
+                    continue if locals.count == 0
+                    scan: HceAdoptionScan = hce_adoption_scan_statements(body, parameter.name, locals, HceAdoptionScan{grows_field: false, stores_local: false})
+                    adopting <- parameter.name if scan.grows_field and scan.stores_local

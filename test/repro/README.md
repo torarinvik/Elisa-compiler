@@ -285,7 +285,7 @@ Accepted and rejected program suites for borrow, aliasing and escape rules porte
 | `grown_param_return/rejected/conditional_aliases` | 7 | Conditional aliases (`v = p.name if c else ...`) of a grown parameter returned by name. |
 | `grown_param_return/rejected/loops_and_rebinding` | 9 | Aliases of a grown parameter that are rebound in loops or through other locals before they are returned. |
 | `grown_param_return/rejected/returned_borrows` | 11 | Direct returns of a grown parameter, one of its fields, a slice or an element. |
-| `handler_capture_escape` | 28 | A local owner's storage reaching a parameter through a container a call fills: programs in `rejected/` must fail in both compilers, programs in `accepted/` must compile. |
+| `handler_capture_escape` | 29 | A local owner's storage reaching a parameter through a container a call fills: programs in `rejected/` must fail in both compilers, programs in `accepted/` must compile. |
 | `lmut_call_aliasing` | 6 | An `lmut` argument named again by another argument of the same call: `rejected/` and `accepted/`. |
 | `loop_element_read` | 14 | An element read inside a loop followed by a push that widens the container's element state: `rejected/` and `accepted/`. |
 | `param_store_escape` | 30 | A value carrying this frame's storage stored into parameter-owned storage through a local: `rejected/` and `accepted/`. |

@@ -17,6 +17,9 @@
 #
 # A callee that may adopt (a void grower) still taints the filled container from a local
 # owner argument, as stage0 merges every argument's element state (pr2/void2).
+# A handler that itself adopts (its only writable reference is the struct it stores into)
+# builds its locals in that parameter's region, so nothing stored there dangles
+# (src/semantic/regions/views/check_handler_capture_adoption.elisa).
 # Known, deliberately not covered: hc1p (stage0 lmut-alias rule).
 set -uo pipefail
 
