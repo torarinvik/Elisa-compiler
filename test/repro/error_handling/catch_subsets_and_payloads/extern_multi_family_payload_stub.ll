@@ -1,9 +1,11 @@
-; LLVM-level ABI stub for the compiler parity smoke. The C struct-returning counterpart
-; characterizes a separate native C ABI mismatch and must not be used as the parity oracle.
-define { i32, i32 } @external_probe(ptr %out_value, i64 %code) {
+; LLVM-level ABI stub for the compiler parity smoke. Both compilers declare an extern that
+; returns error[...] with the C ABI's coerced form of its { code: i32, payload: i32 } status:
+; one i64 whose low half is the tag code and whose high half is the payload. Return tag 2
+; (SecondError.Missing) with payload 41.
+define i64 @external_probe(ptr %out_value, i64 %code) {
 entry:
   store i64 0, ptr %out_value, align 8
-  %tag = insertvalue { i32, i32 } undef, i32 2, 0
-  %payload = insertvalue { i32, i32 } %tag, i32 41, 1
-  ret { i32, i32 } %payload
+  %payload = shl i64 41, 32
+  %status = or i64 %payload, 2
+  ret i64 %status
 }
