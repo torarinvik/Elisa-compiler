@@ -38,5 +38,5 @@ if fixture.count("#line 0 variant-alias-owner.elisa") != 2 or \
         "Some as pulse" not in fixture or "Empty as other" not in fixture or "pulse <- 1" not in fixture:
     raise SystemExit("regression must prevent a sibling same-line alias from shadowing the global write")
 if "variant_alias_owner_line_zero.elisa" not in smoke or \
-        "accesses a global mutable binding without Global.Write" not in smoke:
+        "mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write" not in smoke:
     raise SystemExit("smoke must require Global.Write for the unshadowed global")

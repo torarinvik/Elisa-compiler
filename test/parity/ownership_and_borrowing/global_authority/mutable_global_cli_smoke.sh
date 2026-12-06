@@ -50,16 +50,16 @@ check() {
 }
 
 check "$WORK/read.elisa"
-[[ "$status" -eq 1 && "$output" == *"accesses a global mutable binding without Global.Read"* ]] \
+[[ "$status" -eq 1 && "$output" == *"mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read"* ]] \
     || fail "default read must require Global.Read (exit $status): $output"
 
 check "$WORK/write.elisa"
-[[ "$status" -eq 1 && "$output" == *"accesses a global mutable binding without Global.Write"* ]] \
+[[ "$status" -eq 1 && "$output" == *"mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write"* ]] \
     || fail "default write must require Global.Write (exit $status): $output"
 
 check "$WORK/read_write.elisa"
-[[ "$status" -eq 1 && "$output" == *"accesses a global mutable binding without Global.Read"* \
-    && "$output" == *"accesses a global mutable binding without Global.Write"* ]] \
+[[ "$status" -eq 1 && "$output" == *"mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read"* \
+    && "$output" == *"mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write"* ]] \
     || fail "read-modify-write must require both grants (exit $status): $output"
 
 check "$WORK/granted.elisa"

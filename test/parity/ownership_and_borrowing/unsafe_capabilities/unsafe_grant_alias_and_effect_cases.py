@@ -300,6 +300,6 @@ CASES = {
         "global mutable hot: i64 = 0\n"
         "def bad() -> i64:\n    can Unsafe.MutableGlobal:\n        return hot\n"
         "def main() -> i64:\n    return 0\n",
-        "accesses a global mutable binding without Global.Read",
+        "mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read",
     ),
 }

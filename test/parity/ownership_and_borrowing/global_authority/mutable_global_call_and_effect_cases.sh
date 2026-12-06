@@ -1,4 +1,4 @@
-run_case explicit_global_arena 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case explicit_global_arena 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable arena: Arena = zeroed
 def grow(out: mutable darray[i32]&) -> void:
     can Global.Read:
@@ -22,7 +22,7 @@ def main() -> i64:
     value: i64 = 0
     return reader[i64](value)
 CASE
-run_case wrapped_inferred_ref 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case wrapped_inferred_ref 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     can Global.Read:
@@ -69,7 +69,7 @@ from Box import Item
 def main(item: Item) -> i64:
     return item.read()
 CASE
-run_case writable_cast 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case writable_cast 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     can Global.Read, Unsafe.PointerCast:
@@ -77,14 +77,14 @@ def main() -> i64:
         reference <- 2
     return 0
 CASE
-run_case default_reader 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case default_reader 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 global mutable hot: i64 = 1
 def reader(value: i64 = hot) -> i64:
     return value
 def main() -> i64:
     return reader()
 CASE
-run_case collection_mutation 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case collection_mutation 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable values: darray[i64] = []
 def main() -> i64:
     can Global.Read:
@@ -242,7 +242,7 @@ def reader(value: i64 = hot) -> i64:
 def main() -> i64:
     return reader() can Global.Read
 CASE
-run_case qualified_global_arena 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case qualified_global_arena 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 module Stores:
     global mutable arena: Arena = zeroed
 def grow(out: mutable darray[i32]&) -> void:
@@ -259,7 +259,7 @@ def grow(out: mutable darray[i32]&) -> void:
         in Stores::arena:
             out.push(1)
 CASE
-run_case aliased_global_arena 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case aliased_global_arena 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 module Stores:
     global mutable arena: Arena = zeroed
 using Stores as Storage
@@ -268,7 +268,7 @@ def grow(out: mutable darray[i32]&) -> void:
         in Storage::arena:
             out.push(1)
 CASE
-run_case scoped_alias_wrong_member 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case scoped_alias_wrong_member 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 0
 module ReadOnly:
     alias Access = Global.Read
@@ -346,7 +346,7 @@ def reader() -> i64:
 def main() -> i64:
     return reader() can ReadState, WriteState, Storage
 CASE
-run_case scoped_nested_alias_body_wrong_member 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case scoped_nested_alias_body_wrong_member 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 0
 module Writers:
     alias Member = Global.Read
