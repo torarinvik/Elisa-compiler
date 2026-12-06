@@ -26,6 +26,7 @@ source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
 ELISACORE_BIN="$ELISACORE_BIN" \
 ELISA_PARSE_REPORT="${ELISA_PARSE_REPORT:-$REPO_ROOT/build/parse_report}" \
 LINE_PARITY_FIXTURES="$FIXTURES" LINE_PARITY_BASELINE="$BASELINE" \
+STAGE1_BIN="$STAGE1_BIN" \
 ELISA_REPORT_PHYSICAL_LINES=1 \
 python3 - <<'PYEOF'
 import os, re, subprocess, sys
@@ -57,7 +58,26 @@ def stage0_rows(path):
         rows[(int(match.group(1)), message)] += 1
     return rows
 
+STAGE1_BIN = os.environ["STAGE1_BIN"]
+DRIVER_ROW = re.compile(r"^.*\.elisa:(\d+)(?::\d+(?:-\d+(?::\d+)?)?)?: (.*)$")
+
+# A fixture that includes a file (a concurrency fixture includes the runtime through `std:`)
+# is checked by the driver, which reads includes; parse_report reads one file on stdin.
+def stage1_driver_rows(path):
+    proc = subprocess.run([STAGE1_BIN, "-emit", "check", path],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    rows = Counter()
+    suffix = "/" + os.path.basename(path) + ":"
+    for raw in proc.stderr.decode("utf-8", "replace").splitlines():
+        match = DRIVER_ROW.match(raw)
+        if match and suffix in raw and not match.group(2).startswith(("warning: ", "note: ")):
+            rows[(int(match.group(1)), match.group(2))] += 1
+    return rows
+
 def stage1_rows(path):
+    with open(path, "rb") as handle:
+        if any(line.startswith(b"include ") for line in handle):
+            return stage1_driver_rows(path)
     with open(path, "rb") as handle:
         proc = subprocess.run([REPORT], stdin=handle,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)

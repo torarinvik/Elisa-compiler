@@ -26,7 +26,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 # path order (the baseline is sorted anyway).
 one_file() {
     local f="$1" report p diag relative_f
-    report=$("$RPT" < "$f")
+    report=$(stage1_report "$f")
     # Read the two `P <n>` / `D <n>` lines WITHOUT a pipe. `printf … | head -1` raced head's
     # exit: head closes the pipe after one line, printf takes SIGPIPE, and under `pipefail`
     # + `set -e` the worker died with no observation line — which the parallel sweep then
@@ -45,6 +45,8 @@ one_file() {
     relative_f="${f#"$ROOT"/}"
     printf '%s\t%s\t%s\n' "$relative_f" "$diag" "$p"
 }
+# A file that includes another is checked by the driver; see stage1_report.sh.
+source "$ROOT/test/parity/shared/stage1_report.sh"
 if [ "${1:-}" = "--one" ]; then
     exec </dev/null
     # mktemp names the worker's file: a name spelled from the scanned path can pass the
@@ -104,7 +106,7 @@ for d in "$@"; do
     # substring `_unused` — that would also swallow legitimate source like
     # check_unused_expression.elisa if this sweep is ever pointed at src/.
     find "${d%/}" -name '*.elisa' 2>/dev/null | grep -v '/_unused/' | grep -v '_unused\.elisa$' | tr '\n' '\0' \
-      | xargs -0 -P "$JOBS" -n 1 env RPT="$RPT" ROOT="$ROOT" bash "$0" --one "$obs_dir"
+      | xargs -0 -P "$JOBS" -n 1 env RPT="$RPT" ROOT="$ROOT" STAGE1_BIN="$STAGE1_BIN" bash "$0" --one "$obs_dir"
 done
 cat "$obs_dir"/observation.* 2>/dev/null | sort > "$obs_dir/all.tsv"
 rm -f "$obs_dir"/observation.*
