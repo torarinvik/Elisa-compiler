@@ -207,7 +207,9 @@ grep -q 'cannot propagate E from a function returning F' <<< "$match_fallible_bl
 block_expression_fallible_alias=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef load() -> i64 error[E]:\n    return 1\ndef mismatch() -> i64 error[F]:\n    value =\n        copied = load()\n        copied\n    return try value\n' | "$RPT")
 grep -q 'cannot propagate E from a function returning F' <<< "$block_expression_fallible_alias"
 
-fresh_guard_pattern_nonfallible=$(printf 'def bad(values: darray[i64]) -> i64:\n    result = item if values is [item] else 0\n    return try result\n' | "$RPT")
+# The binder comes from an optional's `is` binding: a bracketed `is [item]` lists alternative
+# tests (docs/18) and binds nothing.
+fresh_guard_pattern_nonfallible=$(printf 'def bad(maybe: i64?) -> i64:\n    result = item if maybe is item else 0\n    return try result\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$fresh_guard_pattern_nonfallible"
 
 fallback_alias_nonfallible=$(printf 'error E:\n    Bad\ndef load() -> i64 error[E]:\n    return 1\ndef bad() -> i64:\n    result = try load() else 0\n    return try result\n' | "$RPT")
@@ -217,11 +219,11 @@ match_pattern_binder_shadows_family=$(printf 'error E:\n    Bad\n\nerror F:\n   
 grep -q 'try requires a fallible expression' <<< "$match_pattern_binder_shadows_family"
 ! grep -q 'cannot propagate E from a function returning F' <<< "$match_pattern_binder_shadows_family"
 
-match_guard_pattern_shadows_family=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef mismatch(subject: darray[i64], value: i64 error[E]) -> i64 error[F]:\n    copied = value\n    result = match subject:\n        _ if subject is [copied]: copied\n        _: 0\n    return try result\n' | "$RPT")
+match_guard_pattern_shadows_family=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef mismatch(subject: i64?, value: i64 error[E]) -> i64 error[F]:\n    copied = value\n    result = match subject:\n        _ if subject is copied: copied\n        _: 0\n    return try result\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$match_guard_pattern_shadows_family"
 ! grep -q 'cannot propagate E from a function returning F' <<< "$match_guard_pattern_shadows_family"
 
-if_guard_pattern_shadows_family=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef mismatch(subject: darray[i64], value: i64 error[E]) -> i64 error[F]:\n    copied = value\n    result = copied if subject is [copied] else 0\n    return try result\n' | "$RPT")
+if_guard_pattern_shadows_family=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef mismatch(subject: i64?, value: i64 error[E]) -> i64 error[F]:\n    copied = value\n    result = copied if subject is copied else 0\n    return try result\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$if_guard_pattern_shadows_family"
 ! grep -q 'cannot propagate E from a function returning F' <<< "$if_guard_pattern_shadows_family"
 
