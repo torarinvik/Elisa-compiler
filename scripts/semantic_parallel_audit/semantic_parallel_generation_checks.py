@@ -199,10 +199,9 @@ extend Semantic:
     for chunk_index, chunk in enumerate(chunks):
         first, last = chunk[0][0], chunk[-1][0]
         condition = "pass_id <= %d" % last if first == 0 else "pass_id >= %d and pass_id <= %d" % (first, last)
-        body.append("                if %s:" % condition)
         body.append(
-            "                    table <- par_pass_call_chunk_%d(pass_id, file, loop_view, flags, table)"
-            % chunk_index
+            "                table <- par_pass_call_chunk_%d(pass_id, file, loop_view, flags, table) if %s"
+            % (chunk_index, condition)
         )
     for chunk_index, chunk in enumerate(chunks):
         body += ["",
@@ -215,16 +214,24 @@ extend Semantic:
             if suffix and flags:
                 suffix = re.sub(flag_names, r"flags.\1", suffix)
             # pass_id is immutable and IDs are unique. Each helper owns a bounded range.
-            body.append("                if pass_id == %d:" % pid)
-            call = "table <- %s(%s)%s" % (s["name"], args, (" " + suffix) if suffix else "")
             scope = s.get("scope", "")
             if scope:
+                body.append("                if pass_id == %d:" % pid)
                 body.append("                    %s:" % scope)
-                body.append("                        " + call)
+                body.append("                        table <- %s(%s)%s" % (s["name"], args, (" " + suffix) if suffix else ""))
             else:
-                body.append("                    " + call)
+                body.append("                " + guarded_pass_call(s["name"], args, suffix, pid))
     body.extend(["", _services['parallel_safety_gate_source'](pid for pid, _statement in calls)])
     return head + "\n".join(body) + "\n"
+
+def guarded_pass_call(name, args, suffix, pass_id):
+    """One dispatcher arm as a postfix-guarded update: the pass's own `if` joins the id test."""
+    guard = "pass_id == %d" % pass_id
+    if suffix.startswith("if "):
+        condition = suffix[3:].strip()
+        condition = "(%s)" % condition if " or " in condition else condition
+        return "table <- %s(%s) if %s and %s" % (name, args, guard, condition)
+    return "table <- %s(%s)%s if %s" % (name, args, (" " + suffix) if suffix else "", guard)
 
 def parallel_dispatch_chunk_errors(_services, source, expected_ids):
     """Verify chunk helpers and their range checks form an exact dispatch cover."""
@@ -280,33 +287,16 @@ def parallel_dispatch_chunk_errors(_services, source, expected_ids):
     actual_chunks = []
     for index in range(base + 1, end):
         code = _services['strip_comments'](lines[index])
-        condition = re.fullmatch(r"[ \t]*if pass_id <= (\d+):[ \t]*", code)
-        if condition is not None:
-            first, last = 0, int(condition.group(1))
-        else:
-            condition = re.fullmatch(
-                r"[ \t]*if pass_id >= (\d+) and pass_id <= (\d+):[ \t]*",
-                code,
-            )
-            if condition is None:
-                continue
-            first, last = int(condition.group(1)), int(condition.group(2))
-        indent = len(lines[index]) - len(lines[index].lstrip())
-        body = []
-        for body_index in range(index + 1, end):
-            line = lines[body_index]
-            code = _services['strip_comments'](line).strip()
-            if not code:
-                continue
-            if len(line) - len(line.lstrip()) <= indent:
-                break
-            body.append(code)
-        if len(body) != 1:
-            errors.append("semantic_parallel_passes.elisa:%d: chunk range must have exactly one dispatch call" % (index + 1))
+        condition = re.fullmatch(
+            r"[ \t]*(table <- par_pass_call_chunk_\d+\(.*\)) if pass_id (?:>= (\d+) and pass_id )?<= (\d+)[ \t]*",
+            code,
+        )
+        if condition is None:
             continue
+        first, last = int(condition.group(2) or 0), int(condition.group(3))
         call = re.fullmatch(
             r"table <- par_pass_call_chunk_(\d+)\(pass_id, file, loop_view, flags, table\)",
-            body[0],
+            condition.group(1).strip(),
         )
         if call is None:
             errors.append("semantic_parallel_passes.elisa:%d: chunk range has an unrecognized dispatch call" % (index + 1))
