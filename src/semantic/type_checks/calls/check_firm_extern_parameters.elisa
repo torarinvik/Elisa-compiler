@@ -1,0 +1,116 @@
+# The parameter types of extern declarations, as the firm-argument check reads them.
+#
+# Extern parameters live in the AST side table rather than the symbol table's
+# function-parameter chain. The firm-argument check still applies to them: without this
+# lookup, `extern draw_text(value: cstr)` accepted `bytes[0]` (u8), and the backend
+# converted that byte to an integer-to-pointer value instead of diagnosing the ABI
+# mismatch. Stage0 rejects the call before code generation.
+#
+# A side-table row keeps the head of the parameter's type in `type_name` and marks a
+# trailing `&` with `is_ref`, so `extern puts(text: u8&)` has the row ("u8", reference).
+# Both parts take part in every comparison below: read as a plain `u8`, that parameter
+# refused the C string every caller passes it.
+
+extend Semantic:
+    private:
+        # Where no same-named extern has a parameter at the position.
+        const NO_EXTERN_PARAMETER_ROW: usize = 18446744073709551615
+
+        # Every declaration of NAME is visited, so a REDECLARED extern can be detected rather
+        # than silently resolved to whichever one the walk happened to reach first. FOUND_ROW
+        # is the side-table row of the first declaration's parameter; CONFLICT is set when a
+        # later declaration spells that parameter differently.
+        def extern_parameter_row_scan(function_name: sview @source, position: usize, declarations: darray[Ast::Decl]& @source, extern_params: darray[Ast::ExternParam]& @source, table: SymbolTable&, found_row: mutable usize&, conflict: mutable bool&) -> void:
+            can Abort.Panic:
+                if table.firm_extern_next.count != declarations.count:
+                    for declaration in declarations |found_row, conflict|:
+                        if declaration is Decl.Extern(extern_name, param_start, arity, variadic, callable, return_type_name, decorators, extern_line):
+                            if extern_name == function_name and position < arity.usize():
+                                candidate_row: usize = param_start.usize() + position
+                                conflict <- true if found_row != NO_EXTERN_PARAMETER_ROW and not same_extern_parameter_type(extern_params[found_row], extern_params[candidate_row])
+                                found_row <- candidate_row if found_row == NO_EXTERN_PARAMETER_ROW
+                    return
+                row: mutable u32 = SYMBOL_INDEX_ROW_NONE
+                if table.firm_extern_heads.get(name_hash(function_name)) is head:
+                    row <- head
+                probes: mutable usize = 0
+                while row != SYMBOL_INDEX_ROW_NONE and probes < declarations.count |row, probes, declarations, extern_params, function_name, position, table, found_row, conflict|:
+                    return if row.usize() >= declarations.count
+                    if declarations[row.usize()] is Decl.Extern(extern_name, param_start, arity, variadic, callable, return_type_name, decorators, extern_line):
+                        if extern_name == function_name and position < arity.usize():
+                            candidate_row: usize = param_start.usize() + position
+                            conflict <- true if found_row != NO_EXTERN_PARAMETER_ROW and not same_extern_parameter_type(extern_params[found_row], extern_params[candidate_row])
+                            found_row <- candidate_row if found_row == NO_EXTERN_PARAMETER_ROW
+                    row <- table.firm_extern_next[row.usize()]
+                    probes <- probes + 1
+
+        def same_extern_parameter_type(first: Ast::ExternParam, second: Ast::ExternParam) -> bool:
+            first.type_name == second.type_name and first.is_ref == second.is_ref
+
+        # The side-table row of the parameter at POSITION, or NO_EXTERN_PARAMETER_ROW when no
+        # extern of the name has one or its declarations disagree.
+        #
+        # An extern declared TWICE with different parameter types is UNMODELED here, not
+        # resolved to the first declaration seen. Stage0 accepts a call that matches EITHER
+        # declaration, in either declaration order, so picking one and rejecting arguments
+        # that match the other is a false positive. Stage1's own src/backend/llvm_c.elisa
+        # declares `extern getenv(name: cstr)` while elisacore_std/debug_referee.elisa
+        # declares `extern getenv(name: u8&)`, and the self-host build includes both.
+        def extern_parameter_row_at_firm(function_name: sview @source, position: usize, declarations: darray[Ast::Decl]& @source, extern_params: darray[Ast::ExternParam]& @source, table: SymbolTable&) -> usize:
+            can Abort.Panic:
+                found_row: mutable usize = NO_EXTERN_PARAMETER_ROW
+                conflict: mutable bool = false
+                extern_parameter_row_scan(function_name, position, declarations, extern_params, table, found_row, conflict)
+                NO_EXTERN_PARAMETER_ROW if conflict else found_row
+
+        # The head of the extern parameter's type at POSITION, or "" when it is unmodelled.
+        def extern_parameter_type_at_firm(function_name: sview @source, position: usize, declarations: darray[Ast::Decl]& @source, extern_params: darray[Ast::ExternParam]& @source, table: SymbolTable&) -> sview @source:
+            can Abort.Panic:
+                row: usize = extern_parameter_row_at_firm(function_name, position, declarations, extern_params, table)
+                "" if row == NO_EXTERN_PARAMETER_ROW else extern_params[row].type_name
+
+        # Whether the extern parameter at POSITION is a reference (`T&`).
+        def extern_parameter_is_reference_at_firm(function_name: sview @source, position: usize, declarations: darray[Ast::Decl]& @source, extern_params: darray[Ast::ExternParam]& @source, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                row: usize = extern_parameter_row_at_firm(function_name, position, declarations, extern_params, table)
+                row != NO_EXTERN_PARAMETER_ROW and extern_params[row].is_ref
+
+        # Whether a firm argument can never be passed to this extern parameter. A reference
+        # parameter receives the address of its argument: a C string is the address of its
+        # first byte, so it fits `u8&` and no other reference, and no other string type fits
+        # a reference at all. Any other argument fits a reference to its own type.
+        def extern_parameter_never_fits(argument_type: InferType, parameter: Ast::ExternParam, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if parameter.type_name == ""
+                return firm_argument_never_fits(argument_type, parameter.type_name, table) if not parameter.is_ref
+                return parameter.type_name != "u8" if argument_type.kind == SemTypeKind.String and argument_type.name == "cstr"
+                return true if argument_type.kind == SemTypeKind.String
+                firm_argument_never_fits(argument_type, parameter.type_name, table)
+
+        # Whether at least one same-named extern overload can accept this firm argument at
+        # POSITION. Extern declarations are deliberately kept out of the function-parameter
+        # chain, so this walks every same-name overload in the existing hash chain. That is
+        # sound for ABI overloads such as runtime `puts(u8&)` beside LLVM `puts(cstr)` without
+        # rescanning every extern in the program at each call site.
+        # An unmodelled parameter spelling is compatible here: this check is a sound mismatch
+        # subset and must not reject a candidate whose full type structure is unavailable.
+        def extern_has_compatible_firm_parameter(function_name: sview @source, position: usize, argument_type: InferType, declarations: darray[Ast::Decl]& @source, extern_params: darray[Ast::ExternParam]& @source, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if table.firm_extern_next.count != declarations.count:
+                    for declaration in declarations:
+                        if declaration is Decl.Extern(extern_name, param_start, arity, variadic, callable, return_type_name, decorators, extern_line):
+                            if extern_name == function_name and position < arity.usize():
+                                return true if not extern_parameter_never_fits(argument_type, extern_params[param_start.usize() + position], table)
+                    return false
+                row: mutable u32 = SYMBOL_INDEX_ROW_NONE
+                if table.firm_extern_heads.get(name_hash(function_name)) is head:
+                    row <- head
+                probes: mutable usize = 0
+                while row != SYMBOL_INDEX_ROW_NONE and probes < declarations.count |row, probes, declarations, extern_params, function_name, position, argument_type, table|:
+                    return false if row.usize() >= declarations.count
+                    if declarations[row.usize()] is Decl.Extern(extern_name, param_start, arity, variadic, callable, return_type_name, decorators, extern_line):
+                        if extern_name == function_name and position < arity.usize():
+                            return true if not extern_parameter_never_fits(argument_type, extern_params[param_start.usize() + position], table)
+                    row <- table.firm_extern_next[row.usize()]
+                    probes <- probes + 1
+                false

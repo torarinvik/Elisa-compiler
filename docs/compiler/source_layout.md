@@ -119,7 +119,7 @@ Name resolution and every semantic check. `semantic.elisa` is the hub, and the e
 | `symbol_table` | 17 | The SymbolTable that every semantic pass reads and writes, the shared vocabulary stored in it (symbols, diagnostic kinds, binding identities, interned names), and the collection pass that fills it from the program's declarations. |
 | `type_checks` | 0 | Type compatibility checks that report values which can never fit where they are used. |
 | `type_checks/bindings_and_patterns` | 12 | Values bound to a declared type or matched against a pattern: struct and tuple mismatches, or-pattern bindings, string literal bindings and id newtypes. |
-| `type_checks/calls` | 18 | Call arguments and callees: argument types, named and forwarded arguments, overloads, UFCS method calls and calls on values that are not functions. |
+| `type_checks/calls` | 19 | Call arguments and callees: argument types (extern parameters included), named and forwarded arguments, overloads, UFCS method calls and calls on values that are not functions. |
 | `type_checks/collections` | 17 | Container literals and builtins: element, key and value types, array arity and shapes, set and dict key rules, and `clone` and `copy`. |
 | `type_checks/fields_and_indexing` | 11 | Field access, indexing and struct construction on values whose type cannot support them. |
 | `type_checks/integer_ranges` | 16 | Integer constants that do not fit their type: literal and cast overflow, impossible comparisons, negative indexes and const-enum value ranges. |
