@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # docs/122 §5.7 named variant patterns, `Enum.Variant(field: p, _)`, against stage0.
-# Runnable fixtures must exit with the same code under both compilers; each .neg fixture
-# must be rejected by both, with stage0's message text in stage1's output.
+# Runnable fixtures must exit with the same code under both compilers, fixtures without
+# `main` must be accepted by both, and each .neg fixture must be rejected by both, with
+# stage0's message text in stage1's output.
 #   STAGE1=<elisac-stage1> RUNTIME_OBJ=<elisacore_runtime.o> bash test/parity/control_flow_and_patterns/pattern_matching/named_variant_pattern_smoke.sh
 set -uo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -25,6 +26,13 @@ for src in "$DIR"/*.elisa "$REPO_ROOT/test/fixtures/loops_and_comprehensions/loo
 		# stage1 has no file positions to name the first duplicate with.
 		message="${message%% (first at*}"
 		grep -qF "$message" <<< "$s1_out" || fail "$name: stage1 lacks \"$message\": $s1_out"
+		continue
+	fi
+	# A fixture without `main` is a declarations-only program: both compilers must
+	# accept it, and there is nothing to link or run.
+	if ! grep -q '^def main' "$src"; then
+		"$ELISACORE_BIN" "$src" -emit obj -o "$WORK/s0.o" || fail "$name: stage0 rejected"
+		ELISA_ALLOW_STALE_STAGE1=1 "$STAGE1" "$src" -o "$WORK/s1.o" || fail "$name: stage1 rejected"
 		continue
 	fi
 	"$ELISACORE_BIN" "$src" -emit obj -o "$WORK/s0.o" && clang -o "$WORK/s0" "$WORK/s0.o" "$RUNTIME_OBJ" || { fail "$name: stage0 build"; continue; }
