@@ -16,13 +16,15 @@ CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-pgs-memo.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 source "$ROOT/test/parity/shared/native_optional_hook_objects.sh"
+# Stage0 may save an analysis checkpoint on this large program and ask for a rerun.
+source "$ROOT/test/parity/shared/stage0_resumable.sh"
 elisa_native_optional_hook_objects "$WORK" "$ROOT"
 LINK_OBJECTS=("${ELISA_OPTIONAL_HOOK_OBJECTS[@]}")
 if [[ -n "${ELISA_STAGE1_BIN:-}" ]]; then
     LINK_OBJECTS+=("$RUNTIME_OBJ")
 fi
 for opt in 0 2; do
-    "$COMPILER" -O"$opt" -emit obj -o "$WORK/control-$opt.o" \
+    stage0_until_complete "$COMPILER" -O"$opt" -emit obj -o "$WORK/control-$opt.o" \
         "$ROOT/test/parity/regions_and_memory/automatic_memory/param_growth_lookup_memo_control.elisa" >"$WORK/compile-$opt.log" 2>&1 || {
         cat "$WORK/compile-$opt.log" >&2; exit 1;
     }
