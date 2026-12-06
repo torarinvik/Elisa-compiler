@@ -65,7 +65,9 @@ for compiler in "$STAGE0" "$STAGE1"; do
         exit 1
     }
     ! rg -q '!elisa\.declined' "$WORK/named.ll" || { echo "typestate foundation: declined named-state body" >&2; exit 1; }
-    rg -q '^%ProtocolFile(__Open)? = type \{ i1 \}$' "$WORK/named.ll" || {
+    # Stage0 names a struct instance by a structural hash of its arguments
+    # (`%"ProtocolFile$generic_v1$<sha256>"`); Stage1 erases the state argument.
+    rg -q '^%(ProtocolFile(__Open)?|"ProtocolFile\$generic_v1\$[0-9a-f]{64}") = type \{ i1 \}$' "$WORK/named.ll" || {
         echo "typestate foundation: named state changed the single-bool struct layout" >&2
         exit 1
     }
