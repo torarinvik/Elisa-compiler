@@ -1,0 +1,125 @@
+"""
+A concurrency block needs the concurrency runtime.
+
+`nursery`, `pool NAME(count):` and `submit` are written as statements, but they run
+through functions of the standard library's concurrency runtime: a block makes its pool
+with `pool_new` (sized by `perf_cores` when a nursery names no worker count), a nursery collects its tasks in a group from `task_group_new` and joins
+them with `task_group_wait_all`, and each `submit` hands its call to `pool_submit1`, which
+a nursery also adds to its group with `task_group_add`. A program gets those functions by
+including `std:elisacore_runtime_concurrency.elisa`
+(docs/language/types_and_control_flow/structured_concurrency.md).
+
+Without the include, each function a block needs is reported where the block or the
+`submit` stands, as an undefined identifier, exactly as Stage0 reports it.
+"""
+extend Semantic:
+    private:
+        # The runtime functions a concurrency block calls, by the statement that calls them.
+        const module ConcurrencyRuntimeFunction:
+            POOL_NEW: sview = "pool_new"
+            DEFAULT_WORKERS: sview = "perf_cores"
+            GROUP_NEW: sview = "task_group_new"
+            GROUP_WAIT_ALL: sview = "task_group_wait_all"
+            GROUP_ADD: sview = "task_group_add"
+            POOL_SUBMIT: sview = "pool_submit1"
+
+        # The concurrency scope a statement sits in, which decides what its `submit` calls.
+        enum ConcurrencyScope:
+            Outside
+            Pool
+            Nursery
+
+        # The names of every function the program declares, its included files' too.
+        def concurrency_declared_functions(declarations: darray[Ast::Decl], names: mutable darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |names|:
+                    match declaration:
+                        Decl.Func(function_name, _, _, _, _, _, _):
+                            names.push(function_name)
+                        Decl.Module(_, module_body, _):
+                            concurrency_declared_functions(module_body, names)
+                        Decl.Scoped(scoped_body, _):
+                            concurrency_declared_functions(scoped_body, names)
+                        _:
+                            pass
+
+        # Reports `name` at `pos` unless the program declares a function by that name.
+        def report_missing_runtime_function(name: sview @source, pos: Ast::Pos, declared: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if not any declared_name in declared where declared_name == name:
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UndefinedName, name: name, pos: pos, line: pos.line, expected: "", actual: ""})
+
+        # Whether the `submit` at `pos` names its pool, as `submit[pool] work(arg)` does.
+        def submit_names_its_pool(annotations: darray[Ast::EnumAnnotation]&, pos: Ast::Pos) -> bool:
+            can Abort.Panic:
+                any annotation in annotations where annotation.name == "__submit_pool" and annotation.offset == pos.offset
+
+        # The functions one `submit` calls: `pool_submit1`, and `task_group_add` when the
+        # enclosing nursery collects the task.
+        def check_submit_runtime(expression: Ast::Expr, scope: ConcurrencyScope, annotations: darray[Ast::EnumAnnotation]&, declared: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Block(block_statements, _, _, submit_pos):
+                        if block_statements.count == 0 and thread_has_submit_marker(annotations, submit_pos):
+                            collected: bool = scope == ConcurrencyScope.Nursery and not submit_names_its_pool(annotations, submit_pos)
+                            table <- report_missing_runtime_function(ConcurrencyRuntimeFunction::GROUP_ADD, submit_pos, declared, table) if collected
+                            table <- report_missing_runtime_function(ConcurrencyRuntimeFunction::POOL_SUBMIT, submit_pos, declared, table)
+                    _:
+                        pass
+
+        # A concurrency block's own functions, then its body's, then the nursery's join.
+        def check_block_runtime(kind: sview, clause: darray[sview @source]&, body: darray[Ast::Stmt], pos: Ast::Pos, scope: ConcurrencyScope, annotations: darray[Ast::EnumAnnotation]&, declared: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                opens_nursery: bool = kind == "nursery"
+                borrows_pool: bool = opens_nursery and clause.count > 0 and clause[0] == "on"
+                if kind == "pool" or kind == "nursery":
+                    table <- report_missing_runtime_function(ConcurrencyRuntimeFunction::POOL_NEW, pos, declared, table) if not borrows_pool
+                    table <- report_missing_runtime_function(ConcurrencyRuntimeFunction::DEFAULT_WORKERS, pos, declared, table) if opens_nursery and clause.count == 0
+                    table <- report_missing_runtime_function(ConcurrencyRuntimeFunction::GROUP_NEW, pos, declared, table) if opens_nursery
+                body_scope: ConcurrencyScope = ConcurrencyScope.Nursery if opens_nursery else (ConcurrencyScope.Pool if kind == "pool" else scope)
+                table <- check_statements_runtime(body, body_scope, annotations, declared, table)
+                table <- report_missing_runtime_function(ConcurrencyRuntimeFunction::GROUP_WAIT_ALL, pos, declared, table) if opens_nursery
+
+        def check_statements_runtime(statements: darray[Ast::Stmt], scope: ConcurrencyScope, annotations: darray[Ast::EnumAnnotation]&, declared: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table| -> table:
+                    match statement:
+                        Stmt.Expr(expression, _):
+                            table <- check_submit_runtime(expression, scope, annotations, declared, table)
+                        Stmt.VarDecl(_, _, value, _):
+                            table <- check_submit_runtime(value, scope, annotations, declared, table)
+                        Stmt.Assign(_, _, value, _):
+                            table <- check_submit_runtime(value, scope, annotations, declared, table)
+                        Stmt.Block(kind, clause, _, body, pos):
+                            table <- check_block_runtime(kind, clause, body, pos, scope, annotations, declared, table)
+                        Stmt.If(_, then_body, else_body, _):
+                            table <- check_statements_runtime(then_body, scope, annotations, declared, table)
+                            table <- check_statements_runtime(else_body, scope, annotations, declared, table)
+                        Stmt.While(_, while_body, _):
+                            table <- check_statements_runtime(while_body, scope, annotations, declared, table)
+                        Stmt.For(_, _, _, for_body, _):
+                            table <- check_statements_runtime(for_body, scope, annotations, declared, table)
+                        Stmt.Match(_, arms, _):
+                            for arm in arms |table|:
+                                table <- check_statements_runtime(arm.body, scope, annotations, declared, table)
+                        _:
+                            pass
+
+        def check_declarations_runtime(declarations: darray[Ast::Decl], annotations: darray[Ast::EnumAnnotation]&, declared: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table| -> table:
+                    match declaration:
+                        Decl.Func(_, _, _, body, _, _, _):
+                            table <- check_statements_runtime(body, ConcurrencyScope.Outside, annotations, declared, table)
+                        Decl.Module(_, module_body, _):
+                            table <- check_declarations_runtime(module_body, annotations, declared, table)
+                        Decl.Scoped(scoped_body, _):
+                            table <- check_declarations_runtime(scoped_body, annotations, declared, table)
+                        _:
+                            pass
+
+    def check_concurrency_runtime(file: Ast::File&, checked: Ast::File&, table: lmut SymbolTable) -> void:
+        can Memory.Allocate, Abort.Panic:
+            declared: mutable darray[sview @source] = []
+            concurrency_declared_functions(file.top_decls, &declared)
+            table <- check_declarations_runtime(checked.top_decls, file.enum_annotations, declared, table)

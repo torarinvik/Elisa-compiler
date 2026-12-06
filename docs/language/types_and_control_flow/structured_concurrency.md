@@ -23,7 +23,9 @@ def visit_all(count: usize) -> void:
 The includes bring in the concurrency runtime that every block on this page
 needs; the later examples leave them out. Include it through `std:`: a copy of
 the standard library at another path is not trusted to join the block's tasks,
-and the block is declined. `workers` in `nursery workers(4):` is part of the
+and the block is declined. Without the include, the program is refused: each runtime function a
+block or a `submit` needs (`pool_new`, `task_group_new`, `pool_submit1`, ...) is reported as
+undefined where it stands, and the `Parallel` effect alias is unknown. `workers` in `nursery workers(4):` is part of the
 syntax, not a name: the nursery's pool has no name a program can spell, so the
 body may read a local called `workers`. Any other word after `nursery` does not
 open a nursery.

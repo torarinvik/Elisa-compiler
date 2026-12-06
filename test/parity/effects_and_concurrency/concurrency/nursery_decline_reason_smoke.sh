@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# A nursery the backend cannot lower must say why: the concurrency runtime is not
-# included. With the runtime included the same nursery compiles, even though its body
+# A nursery without the concurrency runtime is refused and says what is missing: the
+# runtime function that opens its pool is undefined, as stage0 reports it. With the runtime
+# included the same nursery compiles, even though its body
 # reads a parameter called `workers`: that word in the header is syntax, not the pool's name.
 set -euo pipefail
 
@@ -15,7 +16,7 @@ fail() { echo "nursery decline reason smoke FAIL: $1" >&2; exit 1; }
 expect_reason() {
     local name="$1" reason="$2"
     if "$STAGE1" -emit obj -o "$WORK/$name.o" "$WORK/$name.elisa" >"$WORK/$name.log" 2>&1; then
-        fail "$name compiled, but its nursery cannot be lowered"
+        fail "$name compiled without the runtime its nursery needs"
     fi
     grep -Fq "$reason" "$WORK/$name.log" || {
         cat "$WORK/$name.log" >&2
@@ -36,7 +37,7 @@ def visit_all(workers: usize) -> bool:
 ELISA
 
 cp "$WORK/visits.elisa" "$WORK/missing_runtime.elisa"
-expect_reason missing_runtime 'include "std:elisacore_runtime_concurrency.elisa"'
+expect_reason missing_runtime 'undefined identifier "pool_new"'
 
 {
     for unit in elisacore_runtime_concurrency elisacore_runtime_prelude collections elisacore_runtime_strings; do
