@@ -94,7 +94,7 @@ def main():
         good = (result.returncode == int(reports_write) and 'parse-errors=0' in output.splitlines()
                 and f'diagnostics={count}' in output.splitlines() and len(records) == count
                 and [line for _, line, _ in records] == expected_lines
-                and all(kind == '404' and 'without Global.Write' in message for kind, _, message in records))
+                and all(kind == '404' and 'add can Global.Write' in message for kind, _, message in records))
         if not good:
             raise SystemExit(f'{name}: changed return-summary result\n{output}')
         print(f'authority summary {name}: ok')

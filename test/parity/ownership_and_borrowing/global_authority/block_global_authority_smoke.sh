@@ -14,7 +14,7 @@ for case_name in read write choice diverging; do
     out="$("$RPT" < "$REPO_ROOT/test/repro/modules_and_visibility/global_authority/block_global_${case_name}_authority.elisa")"
     required=Global.Read
     [[ "$case_name" != write ]] || required=Global.Write
-    grep -q '^P 0$' <<< "$out" && grep -Fq "without $required" <<< "$out" || {
+    grep -q '^P 0$' <<< "$out" && grep -Fq "has no explicit local effect grant; add can $required" <<< "$out" || {
         printf 'global %s block was not diagnosed:\n%s\n' "$case_name" "$out" >&2
         exit 1
     }

@@ -12,5 +12,5 @@ def exists() -> bool:
     return item != null
 ELISA
 )"
-grep -q 'without Global.Read' <<< "$global_report" || { printf 'global binding read escaped its authority check:\n%s\n' "$global_report" >&2; exit 1; }
+grep -q 'mutable global read requires' <<< "$global_report" || { printf 'global binding read escaped its authority check:\n%s\n' "$global_report" >&2; exit 1; }
 echo 'local reference null comparison OK'
