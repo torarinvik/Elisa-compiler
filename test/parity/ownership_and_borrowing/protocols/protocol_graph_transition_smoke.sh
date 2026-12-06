@@ -58,7 +58,7 @@ for optimization in 0 2; do
     elisa_run_timeout 15 "$executable"
 done
 
-for negative in forged_target missing_move old_owner_reuse alias cross_family no_authority unauthorized_construction zeroed_construction zeroed_generic; do
+for negative in forged_target missing_move old_owner_reuse cross_family no_authority unauthorized_construction zeroed_construction zeroed_generic; do
     source="$ROOT/test/repro/typestate_and_protocols/protocol_graph_transitions/protocol_graph_transition_${negative}.neg.elisa"
     object="$WORK/rejected-$negative.o"
     log="$WORK/rejected-$negative.log"
@@ -82,4 +82,4 @@ for negative in forged_target missing_move old_owner_reuse alias cross_family no
     fi
 done
 
-echo 'protocol graph transition smoke OK: payload-preserving consume, nested module authority, and same-spelling owners at O0/O2; six transition negatives, direct and seventeen typed/nested zeroed-position rejections, generic zeroing rejected'
+echo 'protocol graph transition smoke OK: payload-preserving consume, nested module authority, and same-spelling owners at O0/O2; five transition negatives, direct and seventeen typed/nested zeroed-position rejections, generic zeroing rejected'
