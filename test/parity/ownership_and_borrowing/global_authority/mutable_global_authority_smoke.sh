@@ -32,7 +32,7 @@ run_case() {
         failed=$((failed+1))
     fi
     if printf '%s\n' "$output" | grep -q '^S '; then
-        if ! printf '%s\n' "$output" | awk -v expected="$expected" -v name="$name" '/^S /{severity=$2} /requires can\[Global\]|accesses a global mutable binding without Global\./{if(severity==1)global_error=1} /requires can\[Unsafe\]/{if(severity==1)unsafe_error=1} END{if((expected ~ /requires can\[Global\]/ || expected ~ /accesses a global mutable binding without Global\./) && name!="immutable_call_legacy_opt_in" && !global_error)exit 1; if(expected ~ /requires can\[Unsafe\]/ && !unsafe_error)exit 1}'; then
+        if ! printf '%s\n' "$output" | awk -v expected="$expected" -v name="$name" '/^S /{severity=$2} /requires can\[Global\]/{if(severity==1)global_error=1} /requires can\[Unsafe\]/{if(severity==1)unsafe_error=1} END{if((expected ~ /requires can\[Global\]/) && name!="immutable_call_legacy_opt_in" && !global_error)exit 1; if(expected ~ /requires can\[Unsafe\]/ && !unsafe_error)exit 1}'; then
             printf 'FAIL %s: mandatory effect diagnostic is not severity 1\n%s\n' "$name" "$output" >&2
             failed=$((failed+1))
         fi

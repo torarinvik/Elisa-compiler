@@ -3,7 +3,7 @@ global mutable hot: i64 = 1
 def main() -> i64:
     return hot can Global.Read
 CASE
-run_case inline_span_direct_sibling_negative 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case inline_span_direct_sibling_negative 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     return (hot can Global.Read) + hot
@@ -74,7 +74,7 @@ def main() -> i64:
     callback: fn()->i64 = helper
     return callback()
 CASE
-run_case grouped_signature_only 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case grouped_signature_only 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 1
 def update() -> i64 can[Global{Read,Write}]:
     hot <- hot + 1
@@ -194,12 +194,12 @@ def main() -> i64:
         pointer: i64& = (&local).cast[i64&]
         return pointer
 CASE
-run_case direct_read 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case direct_read 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     return hot
 CASE
-run_case direct_write 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case direct_write 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     hot <- 2
@@ -211,14 +211,14 @@ def main() -> i64:
     can Global.Read:
         return hot
 CASE
-run_case wrong_member 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case wrong_member 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     can Global.Read:
         hot <- 2
     return 0
 CASE
-run_case compound_read 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case compound_read 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     can Global.Write:
@@ -238,7 +238,7 @@ const frozen: i64 = 3
 def main() -> i64:
     return cold + frozen
 CASE
-run_case immutable_global_mutable_field_read 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case immutable_global_mutable_field_read 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 struct State:
     value: mutable i64
 global state: State = State{value: 1}
@@ -253,7 +253,7 @@ def main() -> i64:
     can Global.Read:
         return state.value
 CASE
-run_case immutable_global_field_uses_declaration_scope 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case immutable_global_field_uses_declaration_scope 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 module Owner:
     public:
         struct State:
@@ -273,7 +273,7 @@ global state: State = State{value: 1}
 def main() -> i64:
     return state.value
 CASE
-run_case immutable_global_mutable_field_write 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case immutable_global_mutable_field_write 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 struct State:
     value: mutable i64
 global state: State = State{value: 1}
@@ -290,7 +290,7 @@ def main() -> i64:
         state.value <- 2
     return 0
 CASE
-run_case immutable_global_mutable_field_compound_write_only 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case immutable_global_mutable_field_compound_write_only 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 struct State:
     value: mutable i64
 global state: State = State{value: 1}
@@ -299,7 +299,7 @@ def main() -> i64:
         state.value += 2
     return 0
 CASE
-run_case immutable_global_mutable_field_compound_read_only 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case immutable_global_mutable_field_compound_read_only 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 struct State:
     value: mutable i64
 global state: State = State{value: 1}
@@ -317,7 +317,7 @@ def main() -> i64:
         state.value += 2
     return 0
 CASE
-run_case immutable_global_nested_mutable_field_compound_write_only 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case immutable_global_nested_mutable_field_compound_write_only 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 struct Inner:
     value: mutable i64
 struct State:
@@ -328,7 +328,7 @@ def main() -> i64:
         state.inner.value += 2
     return 0
 CASE
-run_case immutable_global_parenthesized_mutable_field_read_missing 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case immutable_global_parenthesized_mutable_field_read_missing 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 struct State:
     value: (mutable i64)
 global state: State = State{value: 1}
@@ -343,7 +343,7 @@ def main() -> i64:
     can Global.Read:
         return state.value
 CASE
-run_case immutable_global_parenthesized_mutable_field_write_missing 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case immutable_global_parenthesized_mutable_field_write_missing 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 struct State:
     value: (mutable i64)
 global state: State = State{value: 1}
@@ -360,7 +360,7 @@ def main() -> i64:
         state.value <- 2
     return 0
 CASE
-run_case immutable_global_refined_mutable_field_read_missing 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case immutable_global_refined_mutable_field_read_missing 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 struct State:
     value: mutable i64 where value > 0
 global state: State = State{value: 1}
@@ -375,7 +375,7 @@ def main() -> i64:
     can Global.Read:
         return state.value
 CASE
-run_case immutable_global_refined_mutable_field_write_missing 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case immutable_global_refined_mutable_field_write_missing 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 struct State:
     value: mutable i64 where value > 0
 global state: State = State{value: 1}
@@ -392,7 +392,7 @@ def main() -> i64:
         state.value <- 2
     return 0
 CASE
-run_case immutable_global_reference_field_read_missing 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case immutable_global_reference_field_read_missing 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 struct Cell:
     value: mutable i64
 struct Holder:

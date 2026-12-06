@@ -167,7 +167,7 @@ for name, source, expected in cases:
     for line in result.stdout.splitlines():
         if line.startswith("S "):
             severity = int(line.split()[1])
-        elif ("requires can[Global]" in line or "accesses a global mutable binding without Global." in line) and "warning:" not in line:
+        elif ("requires can[Global]" in line) and "warning:" not in line:
             assert severity == 1, (name, "mandatory Global must be an error", result.stdout)
             messages.append(line)
     observed = set()
@@ -203,7 +203,7 @@ assert "global mutable-global authority analysis nesting exceeds the safe semant
     "deep statement body was not rejected by the bounded authority walk",
     nested_output,
 )
-assert "accesses a global mutable binding without Global." not in nested_output, (
+assert "mutable global read requires" not in nested_output and "mutable global write requires" not in nested_output, (
     "the local Global grants should cover every effect conservatively marked on truncation",
     nested_output,
 )

@@ -1,4 +1,4 @@
-run_case immutable_global_reference_field_write_missing 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case immutable_global_reference_field_write_missing 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 struct Cell:
     value: mutable i64
 struct Holder:
@@ -22,7 +22,7 @@ def main() -> i64:
         holder.alias.value <- 2
     return 0
 CASE
-run_case cross_module_reference_field_uses_declaration_scope 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case cross_module_reference_field_uses_declaration_scope 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 module Model:
     public:
         struct Cell:
@@ -42,7 +42,7 @@ module Consumer:
         can Global.Read:
             Owner::holder.alias.value <- 2
 CASE
-run_case inferred_cross_module_reference_field_local_missing 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case inferred_cross_module_reference_field_local_missing 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 module Model:
     public:
         struct Cell:
@@ -82,7 +82,7 @@ module Consumer:
             alias = Owner::holder.alias
             alias.value <- 2
 CASE
-run_case inferred_cross_module_call_reference_local_missing 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case inferred_cross_module_call_reference_local_missing 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 module Model:
     public:
         struct Cell:
@@ -116,7 +116,7 @@ module Consumer:
         can Global{Read,Write}:
             alias.value <- 2
 CASE
-run_case immutable_global_mutable_field_local_alias_write_missing 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case immutable_global_mutable_field_local_alias_write_missing 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 struct State:
     value: mutable i64
 global state: State = State{value: 1}
@@ -126,7 +126,7 @@ def main() -> i64:
         reference <- 2
     return 0
 CASE
-run_case immutable_global_mutable_field_local_alias_read_missing 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case immutable_global_mutable_field_local_alias_read_missing 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 struct State:
     value: mutable i64
 global state: State = State{value: 1}
@@ -159,20 +159,20 @@ def main() -> i64:
     hot: i64 = 7
     return hot
 CASE
-run_case initializer_before_binding 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case initializer_before_binding 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     hot: i64 = hot
     return hot
 CASE
-run_case shadow_scope_exit 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case shadow_scope_exit 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     block:
         hot: i64 = 2
     return hot
 CASE
-run_case qualified_read 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case qualified_read 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 module Box:
     public:
         global mutable hot: i64 = 1
@@ -191,7 +191,7 @@ def main() -> i64:
         qualified: void&? = Workers::work.cast[void&?]
         return 1 if direct == qualified and qualified != null else 0
 CASE
-run_case imported_read 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case imported_read 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 module Box:
     public:
         global mutable hot: i64 = 1
@@ -199,7 +199,7 @@ using Box::hot
 def main() -> i64:
     return hot
 CASE
-run_case alias_read 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case alias_read 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 module Box:
     public:
         global mutable hot: i64 = 1
@@ -207,7 +207,7 @@ using Box as B
 def main() -> i64:
     return B::hot
 CASE
-run_case alias_target_concrete_before_alias 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case alias_target_concrete_before_alias 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 module A:
     public:
         module Foo:
@@ -227,7 +227,7 @@ using A::Foo as F
 def main() -> i64:
     return F::Bar::hot
 CASE
-run_case chained_alias_read 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case chained_alias_read 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 module Outer:
     module Inner:
         public:
@@ -237,7 +237,7 @@ using First as Second
 def main() -> i64:
     return Second::Inner::hot
 CASE
-run_case chained_alias_from_import 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case chained_alias_from_import 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 module Outer:
     module Inner:
         public:
@@ -248,7 +248,7 @@ from Second::Inner import hot
 def main() -> i64:
     return hot
 CASE
-run_case chained_alias_wildcard_import 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case chained_alias_wildcard_import 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 module Outer:
     public:
         global mutable hot: i64 = 1
@@ -258,7 +258,7 @@ using Second
 def main() -> i64:
     return hot
 CASE
-run_case index_read 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case index_read 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 global mutable slots: array[i64, 4] = [0, 0, 0, 0]
 global mutable cursor: i64 = 0
 def main() -> i64:
@@ -274,7 +274,7 @@ def reader() -> i64:
 def main() -> i64:
     return reader()
 CASE
-run_case trusted_firewall 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case trusted_firewall 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 global mutable hot: i64 = 1
 def reader() -> i64:
     trusted Global.Read:
@@ -282,25 +282,25 @@ def reader() -> i64:
 def main() -> i64:
     return reader()
 CASE
-run_case empty_trusted 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case empty_trusted 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     trusted:
         return hot
 CASE
-run_case bracketed_wrong_member 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case bracketed_wrong_member 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     trusted [Global.Read]:
         hot <- 2
     return 0
 CASE
-run_case signature_is_not_local_authority 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case signature_is_not_local_authority 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64 can[Global.Read]:
     return hot
 CASE
-run_case mutable_reference 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case mutable_reference 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     can Global.Read:
@@ -308,7 +308,7 @@ def main() -> i64:
         reference <- 2
     return 0
 CASE
-run_case mutable_argument 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case mutable_argument 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 1
 def update(value: mutable i64&) -> void:
     value <- 2
@@ -317,7 +317,7 @@ def main() -> i64:
         update(&hot)
     return 0
 CASE
-run_case inferred_alias 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case inferred_alias 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 1
 def main() -> i64:
     can Global.Read:
@@ -332,7 +332,7 @@ def main() -> i64:
         reference: i64& = &hot
         return reference
 CASE
-run_case mutable_ref_return 'accesses a global mutable binding without Global.Write' <<'CASE'
+run_case mutable_ref_return 'mutable global write requires can[Global] and has no explicit local effect grant; add can Global.Write' <<'CASE'
 global mutable hot: i64 = 1
 def expose() -> mutable i64&:
     can Global.Read:
@@ -415,7 +415,7 @@ def choose(value: i64) -> i64:
 def main() -> i64:
     return choose(true)
 CASE
-run_case nested_module_import 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case nested_module_import 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 module Box:
     public:
         module Inner:
@@ -434,7 +434,7 @@ def apply(callback: fn() -> i64 can[Global.Read]) -> i64:
 def main() -> i64:
     return apply(reader)
 CASE
-run_case nested_module_qualified 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case nested_module_qualified 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 module Box:
     public:
         module Inner:
@@ -443,7 +443,7 @@ module Box:
 def main() -> i64:
     return Box::Inner::hot
 CASE
-run_case verbatim_module_qualified 'accesses a global mutable binding without Global.Read' <<'CASE'
+run_case verbatim_module_qualified 'mutable global read requires can[Global] and has no explicit local effect grant; add can Global.Read' <<'CASE'
 module Box::Inner:
     public:
         global mutable hot: i64 = 1
