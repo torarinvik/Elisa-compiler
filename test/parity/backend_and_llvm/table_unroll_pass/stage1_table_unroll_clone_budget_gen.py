@@ -24,7 +24,9 @@ elif kind=="constant":
 elif kind=="metadata":
     extra="!budget.node = !{!0}\n!0 = !{}\n"
 elif kind=="instruction_metadata":
-    extra=('define void @budget_instruction_metadata(i1 %c) {\n'
+    # Bounded profile metadata on another function stays within budget, so the trial runs.
+    extra=('declare void @budget_expect_attempt()\n'
+           'define void @budget_instruction_metadata(i1 %c) {\n'
            'entry:\n'
            '  br i1 %c, label %yes, label %no, !prof !0\n'
            'yes:\n  ret void\n'

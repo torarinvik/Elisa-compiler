@@ -120,7 +120,8 @@ assert before == after, 'graph budget decline modified the module'
 print('table unroll graph budget probe passed')
 PY
 
-# Oversized module owner/constant graphs and aliases decline without cloning.
+# Oversized module owner/constant graphs and aliases decline without cloning; the control
+# module and bounded instruction metadata run one trial that unrolls the positive loop.
 run "$STAGE1" -O0 -emit obj -o "$T/clone-budget-probe.o" "$ROOT/test/parity/backend_and_llvm/table_unroll_pass/stage1_table_unroll_clone_budget_probe.elisa"
 run "${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}" "$T/clone-budget-probe.o" "${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}" -L"$ELISA_LLVM_LIBDIR" $ELISA_LLVM_LIBS $ELISA_LINK_EXE_FLAGS -Wl,-rpath,"$ELISA_LLVM_LIBDIR" -o "$T/clone-budget-probe"
 for kind in control edges globals functions constant alias metadata instruction_metadata integer longname stringattr shuffle rangelist section_global section_function comdat comdat_function gc personality prefix prologue debug; do
@@ -136,7 +137,7 @@ import sys
 kind, before_path, after_path = sys.argv[1:]
 before = Path(before_path).read_text()
 after = Path(after_path).read_text()
-if kind == 'control':
+if kind in ('control', 'instruction_metadata'):
     def body(text):
         match = re.search(r'^define\b[^\n]*@positive\([^\n]*\).*?^}', text, re.M | re.S)
         assert match, 'control fixture lost positive loop'
