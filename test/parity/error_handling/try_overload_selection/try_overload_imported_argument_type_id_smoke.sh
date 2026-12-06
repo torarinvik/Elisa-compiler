@@ -35,7 +35,7 @@ stage1_rows="$(printf '%s\n' "$stage1_output" \
     | sed -E -n 's#^[[:space:]]*L([0-9]+) cannot propagate.*$#L\1#p' \
     | LC_ALL=C sort)"
 [[ "$stage1_rows" == "$expected_rows" ]] || fail "Stage1 missed the imported nested-call family mismatch: $stage1_output"
-grep -q 'cannot propagate BoolFault from a function returning IntegerFault' <<< "$stage1_output" \
+grep -q 'cannot propagate Consumer.BoolFault from a function returning Consumer.IntegerFault' <<< "$stage1_output" \
     || fail "Stage1 selected the wrong ErrorSet family: $stage1_output"
 
 echo "try imported argument TypeId smoke OK"

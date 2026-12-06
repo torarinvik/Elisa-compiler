@@ -26,7 +26,7 @@ grep -q '^D 4$' <<< "$stage1_output" || fail "Stage1 reported an unexpected diag
 for line in 30 34 37 41; do
     grep -Eq ":${line}:[0-9]+[^:]*: cannot propagate LibA\.GenericFault from a function returning App\.Destination" <<< "$stage0_output" \
         || fail "Stage0 missed the public generic family at line $line: $stage0_output"
-    grep -qF "L$line cannot propagate GenericFault from a function returning Destination" <<< "$stage1_output" \
+    grep -qF "L$line cannot propagate LibA.GenericFault from a function returning App.Destination" <<< "$stage1_output" \
         || fail "Stage1 missed the public generic family at line $line: $stage1_output"
 done
 if grep -qE 'is private to module|try requires a fallible expression' <<< "$stage0_output$stage1_output"; then
