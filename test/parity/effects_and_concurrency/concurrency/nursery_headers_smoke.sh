@@ -17,10 +17,9 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 fail() { echo "nursery headers smoke FAIL: $1" >&2; exit 1; }
 [[ -x "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" ]] || fail "stage1 unavailable"
 
-# Each compiler gets its own runtime in a two-line header, so both see the same lines.
+# Both compilers read the same program: `std:` names each compiler's own runtime.
 write_program() {
     cat >"$WORK/$1.body"
-    { printf 'include "%s/compiler/runtime/elisacore_std/elisacore_runtime.elisa"\n\n' "$ELISA_CORE"; cat "$WORK/$1.body"; } >"$WORK/$1.stage0.elisa"
     { printf 'include "std:elisacore_runtime_concurrency.elisa"\ninclude "std:elisacore_runtime_prelude.elisa"\n'; cat "$WORK/$1.body"; } >"$WORK/$1.elisa"
 }
 
@@ -58,14 +57,14 @@ def main() -> i32:
     0
 ELISA
 
-"$ELISACORE_BIN" -emit obj -o "$WORK/named_local.stage0.o" "$WORK/named_local.stage0.elisa" >"$WORK/named_local.stage0" 2>&1 || { cat "$WORK/named_local.stage0" >&2; fail "stage0 refused a nursery whose body reads a local called workers"; }
+"$ELISACORE_BIN" -emit obj -o "$WORK/named_local.stage0.o" "$WORK/named_local.elisa" >"$WORK/named_local.stage0" 2>&1 || { cat "$WORK/named_local.stage0" >&2; fail "stage0 refused a nursery whose body reads a local called workers"; }
 "$CLANG" -o "$WORK/named_local.stage0" "$WORK/named_local.stage0.o" -lpthread || fail "stage0's program does not link"
 "$WORK/named_local.stage0" || fail "stage0's program did not return 0"
 "$STAGE1" -emit exe -o "$WORK/named_local" "$WORK/named_local.elisa" >"$WORK/named_local.stage1" 2>&1 || { cat "$WORK/named_local.stage1" >&2; fail "stage1 refused a nursery whose body reads a local called workers"; }
 "$WORK/named_local" || fail "stage1's program did not return 0"
 echo "  workers: the body reads a local of that name, and the program runs on both compilers"
 
-"$ELISACORE_BIN" -emit obj -o "$WORK/other_word.stage0.o" "$WORK/other_word.stage0.elisa" >"$WORK/other_word.stage0" 2>&1 && fail "stage0 accepted nursery crew(count):"
+"$ELISACORE_BIN" -emit obj -o "$WORK/other_word.stage0.o" "$WORK/other_word.elisa" >"$WORK/other_word.stage0" 2>&1 && fail "stage0 accepted nursery crew(count):"
 "$STAGE1" -emit obj -o "$WORK/other_word.o" "$WORK/other_word.elisa" >"$WORK/other_word.stage1" 2>&1 && fail "stage1 accepted nursery crew(count):"
 stage0_error="$(first_error_of "$WORK/other_word.stage0")"
 stage1_error="$(first_error_of "$WORK/other_word.stage1")"

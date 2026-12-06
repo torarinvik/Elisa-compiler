@@ -15,10 +15,9 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 fail() { echo "nursery borrow race smoke FAIL: $1" >&2; exit 1; }
 [[ -x "$STAGE1" ]] || fail "stage1 unavailable"
 
-# Each compiler gets its own runtime in a two-line header, so both see the same lines.
+# Both compilers read the same program: `std:` names each compiler's own runtime.
 write_program() {
     cat >"$WORK/$1.body"
-    { printf 'include "%s/compiler/runtime/elisacore_std/elisacore_runtime.elisa"\n\n' "$ELISA_CORE"; cat "$WORK/$1.body"; } >"$WORK/$1.stage0.elisa"
     { printf 'include "std:elisacore_runtime_concurrency.elisa"\ninclude "std:elisacore_runtime_prelude.elisa"\n'; cat "$WORK/$1.body"; } >"$WORK/$1.elisa"
 }
 
@@ -91,7 +90,7 @@ errors_of() {
     grep -v 'warning:' "$1" | grep -E '^[^ ]+:[0-9]+:' | sed -E 's|^.*\.elisa:||' | sort
 }
 
-"$ELISACORE_BIN" -emit semantic "$WORK/races.stage0.elisa" >/dev/null 2>"$WORK/races.stage0" || true
+"$ELISACORE_BIN" -emit semantic "$WORK/races.elisa" >/dev/null 2>"$WORK/races.stage0" || true
 "$STAGE1" -emit obj -o "$WORK/races.o" "$WORK/races.elisa" >"$WORK/races.stage1" 2>&1 && fail "stage1 accepted writes that race with a worker"
 errors_of "$WORK/races.stage0" >"$WORK/races.stage0.errors"
 errors_of "$WORK/races.stage1" >"$WORK/races.stage1.errors"
@@ -99,7 +98,7 @@ errors_of "$WORK/races.stage1" >"$WORK/races.stage1.errors"
 diff -u "$WORK/races.stage0.errors" "$WORK/races.stage1.errors" >&2 || fail "the compilers report the races differently"
 echo "  races: both compilers report the same three writes"
 
-"$ELISACORE_BIN" -emit semantic "$WORK/borrows.stage0.elisa" >/dev/null 2>"$WORK/borrows.stage0" || { cat "$WORK/borrows.stage0" >&2; fail "stage0 refused the borrows"; }
+"$ELISACORE_BIN" -emit semantic "$WORK/borrows.elisa" >/dev/null 2>"$WORK/borrows.stage0" || { cat "$WORK/borrows.stage0" >&2; fail "stage0 refused the borrows"; }
 [[ -z "$(errors_of "$WORK/borrows.stage0")" ]] || { cat "$WORK/borrows.stage0" >&2; fail "stage0 reported an error for the borrows"; }
 "$STAGE1" -emit exe -o "$WORK/borrows" "$WORK/borrows.elisa" >"$WORK/borrows.stage1" 2>&1 || { cat "$WORK/borrows.stage1" >&2; fail "stage1 refused the borrows"; }
 "$WORK/borrows" || fail "the workers that borrow views did not compute the expected total"

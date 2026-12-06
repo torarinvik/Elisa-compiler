@@ -11,6 +11,7 @@ FIXTURES="${DIAGNOSTIC_DIFF_FIXTURES:-$REPO_ROOT/test/fixtures/diagnostics}"
 
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/stage1_report.sh"
 
 # Strips the LOCATION prefix and collapses runs of whitespace. Nothing else.
 #
@@ -46,8 +47,9 @@ normalize() {
 KNOWN_DIVERGENCES=()
 known_hit=()
 
+# stage1_report checks a fixture that includes a file with the driver (see stage1_report.sh).
 stage1_messages() {
-    "$REPO_ROOT/build/parse_report" < "$1" \
+    stage1_report "$1" \
         | awk '/^D [0-9]+$/{in_diag=1; next} in_diag && /^  L[0-9]+ /{sub(/^  L[0-9]+ /, ""); print}' \
         | normalize
 }
@@ -58,7 +60,9 @@ stage0_messages() {
     "$ELISACORE_BIN" -emit semantic "$1" >/dev/null 2>"$err"
     status=$?
     if [ "$status" -ne 0 ] || [ -s "$err" ]; then
-        grep -E ':[0-9]+:[0-9]+' "$err" | normalize
+        # -a: the lowered program stage0 prints here spells a nursery's generated names with
+        # a NUL byte, which would make grep call the report a binary file.
+        grep -aE ':[0-9]+:[0-9]+' "$err" | normalize
     fi
     rm -f "$err"
     return 0

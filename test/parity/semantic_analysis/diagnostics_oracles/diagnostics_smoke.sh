@@ -30,6 +30,7 @@ FIXTURES="$REPO_ROOT/test/fixtures/diagnostics"
 
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/stage1_report.sh"
 python3 "$REPO_ROOT/test/proofs/semantic_type_checks/laws_and_signature_contracts/check_signature_contract_owner_identity.py" || {
     echo "signature contract owner proof failed" >&2
     exit 1
@@ -114,7 +115,7 @@ run_case() {
     [[ -f "$file" ]] || { echo "  FAIL $name.$kind: missing fixture $file" >&2; failed=$((failed + 1)); return; }
 
     local out
-    out="$("$RPT" < "$file" 2>&1)"
+    out="$(stage1_report "$file")"
 
     if ! check_parses "$file" "$out"; then
         failed=$((failed + 1))
@@ -148,7 +149,7 @@ require_diagnostic_count() {
     local name="$1" file="$2" expect="$3" expected_count="$4"
     total=$((total + 1))
     local out actual
-    out="$("$RPT" < "$file" 2>&1)"
+    out="$(stage1_report "$file")"
     if ! check_parses "$file" "$out"; then
         failed=$((failed + 1))
         return
