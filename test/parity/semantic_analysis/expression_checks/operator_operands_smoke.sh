@@ -109,7 +109,7 @@ Path(sys.argv[1]).write_text(
 )
 PY
 out=$("$RPT" < "$deep_source")
-grep -q 'global mutable' <<< "$out" || fail "deep expression skipped a global read: $out"
+grep -q 'mutable global read requires' <<< "$out" || fail "deep expression skipped a global read: $out"
 python3 - "$deep_source" <<'PY'
 from pathlib import Path
 import sys
@@ -133,7 +133,7 @@ Path(sys.argv[1]).write_text(
 )
 PY
   out=$("$RPT" < "$deep_source")
-  grep -q 'global mutable' <<< "$out" || fail "deep conjunction skipped its $placement global read: $out"
+  grep -q 'mutable global read requires' <<< "$out" || fail "deep conjunction skipped its $placement global read: $out"
   grep -q 'nesting exceeds the safe semantic-analysis limit' <<< "$out" && fail "deep conjunction exceeded the authority walk limit: $out"
 done
 
