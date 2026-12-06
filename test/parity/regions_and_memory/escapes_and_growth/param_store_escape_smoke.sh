@@ -7,10 +7,11 @@
 #   diags.push(D{name: copies[0]})                  # stage0: stored into "__rg_diags"
 #
 # stage0's element-provenance rule (region_local_container_elements.go): a push merges the
-# pushed value's state; a comprehension over a local container, or a call result that received
-# one, takes that container's local region whatever its elements; a ternary merges branches.
-# stage1 accepted all of these (fp1n/psn/psn2/sfn/su5/su5n); it now mirrors the rule in
-# src/semantic/regions/views/check_handler_capture_escape.elisa.
+# pushed value's state; a comprehension over a local container takes that container's local
+# region whatever its elements; a call result that received a container holds that container's
+# elements, so a call over literal-only elements stores nothing local (accepted/call_result,
+# su5, ternary_call_result, reassigned_call_result); a ternary merges branches. stage1 mirrors
+# the rule in src/semantic/regions/views/check_handler_capture_escape.elisa.
 #
 #   1. every test/repro/borrow_and_escape_suites/param_store_escape/rejected/*.elisa is rejected by BOTH compilers with
 #      no object written, and stage1's error lines (path stripped) equal stage0's exactly;
