@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Direct Try lookup must resolve a sibling-installed alias to its namespaced target.
+# Direct Try lookup must resolve an import to its target in the module that installs it.
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -29,7 +29,7 @@ stage1_rows="$(printf '%s\n' "$stage1_output" \
     | sed -E -n 's#^[[:space:]]*L([0-9]+) cannot propagate.*$#L\1#p' \
     | LC_ALL=C sort)"
 expected_rows="$(cat <<'EOF'
-L21
+L17
 EOF
 )"
 

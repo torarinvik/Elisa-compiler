@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# A selective import from a sibling module follows Core's program-wide alias lookup.
+# A selective import is seen in its module and the modules inside it, where it wins over a
+# unique bare-variant reading of the same name.
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -28,7 +29,7 @@ stage1_rows="$(printf '%s\n' "$stage1_output" \
     | sed -E -n 's#^[[:space:]]*L([0-9]+) cannot propagate.*$#L\1#p' \
     | LC_ALL=C sort)"
 expected_rows="$(cat <<'EOF'
-L15
+L24
 EOF
 )"
 
@@ -57,4 +58,4 @@ grep -qF 'cannot propagate ImportSite.SetProvider.Expected from a function retur
   exit 1
 }
 
-printf 'bare-variant sibling selective-import smoke OK: Stage0 and Stage1 resolve the global alias consistently\n'
+printf 'bare-variant sibling selective-import smoke OK: Stage0 and Stage1 resolve the module-scoped import consistently\n'
