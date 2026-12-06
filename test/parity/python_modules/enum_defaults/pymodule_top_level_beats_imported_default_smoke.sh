@@ -5,24 +5,29 @@ set -euo pipefail
 ROOT=$(cd -- "$(dirname -- "$0")/../../../.." && pwd)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-SOURCE="$ROOT/test/repro/python_modules/enum_lookup/pymodule_wildcard_precedes_selective_default.elisa"
+SOURCE="$ROOT/test/repro/python_modules/enum_lookup/pymodule_top_level_beats_imported_default.elisa"
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
-    -o "$WORK/wildcard_precedes_selective_default.json" "$SOURCE" >/dev/null
-python3 - "$WORK/wildcard_precedes_selective_default.json" <<'PY'
+    -o "$WORK/top_level_beats_imported_default.json" "$SOURCE" >/dev/null
+python3 - "$WORK/top_level_beats_imported_default.json" <<'PY'
 import json
 import sys
 
 manifest = json.load(open(sys.argv[1], encoding="utf-8"))
-assert manifest["module"] == "wildcard_precedes_selective_default"
+assert manifest["module"] == "top_level_beats_imported_default"
 functions = {row["name"]: row for row in manifest["functions"]}
-assert functions["wildcard_beats_selective"]["parameters"] == [
-    {"name": "value", "type": "i64", "default": "73"}
+assert functions["top_level_beats_imports"]["parameters"] == [
+    {"name": "value", "type": "i64", "default": "97"}
+]
+assert functions["selective_beats_wildcard"]["parameters"] == [
+    {"name": "value", "type": "i64", "default": "43"}
 ]
 PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi \
-    -o "$WORK/wildcard_precedes_selective_default.pyi" "$SOURCE" >/dev/null
-grep -Fq 'def wildcard_beats_selective(value: int = 73) -> int: ...' \
-    "$WORK/wildcard_precedes_selective_default.pyi"
-python3 -m py_compile "$WORK/wildcard_precedes_selective_default.pyi"
+    -o "$WORK/top_level_beats_imported_default.pyi" "$SOURCE" >/dev/null
+grep -Fq 'def top_level_beats_imports(value: int = 97) -> int: ...' \
+    "$WORK/top_level_beats_imported_default.pyi"
+grep -Fq 'def selective_beats_wildcard(value: int = 43) -> int: ...' \
+    "$WORK/top_level_beats_imported_default.pyi"
+python3 -m py_compile "$WORK/top_level_beats_imported_default.pyi"

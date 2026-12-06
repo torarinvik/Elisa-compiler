@@ -18,18 +18,18 @@ manifest = json.load(open(sys.argv[1], encoding="utf-8"))
 assert manifest["module"] == "alias_import_source_spelling"
 functions = {row["name"]: row for row in manifest["functions"]}
 assert functions["selective_alias_source"]["parameters"] == [
-    {"name": "value", "type": "i64", "default": "41"}
+    {"name": "value", "type": "i64", "default": "47"}
 ]
 assert functions["wildcard_alias_source"]["parameters"] == [
-    {"name": "value", "type": "i64", "default": "61"}
+    {"name": "value", "type": "i64", "default": "67"}
 ]
 PY
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-pyi \
     -o "$WORK/alias_import_source_spelling.pyi" "$SOURCE" >/dev/null
-grep -Fq 'def selective_alias_source(value: int = 41) -> int: ...' \
+grep -Fq 'def selective_alias_source(value: int = 47) -> int: ...' \
     "$WORK/alias_import_source_spelling.pyi"
-grep -Fq 'def wildcard_alias_source(value: int = 61) -> int: ...' \
+grep -Fq 'def wildcard_alias_source(value: int = 67) -> int: ...' \
     "$WORK/alias_import_source_spelling.pyi"
 python3 -m py_compile "$WORK/alias_import_source_spelling.pyi"
 
