@@ -8,17 +8,12 @@
 #define MAP_ANONYMOUS MAP_ANON
 #endif
 
-typedef struct {
-    const uint8_t *data;
-    int64_t length;
-} SView;
+extern bool sview_equality_guard_probe(const uint8_t *left, size_t left_length,
+                                       const uint8_t *right, size_t right_length);
 
-extern bool sview_equality_guard_probe(SView left, SView right);
-
-static bool equal(const uint8_t *left, int64_t left_length,
-                  const uint8_t *right, int64_t right_length) {
-    return sview_equality_guard_probe((SView){left, left_length},
-                                      (SView){right, right_length});
+static bool equal(const uint8_t *left, size_t left_length,
+                  const uint8_t *right, size_t right_length) {
+    return sview_equality_guard_probe(left, left_length, right, right_length);
 }
 
 static uint8_t *guarded_page(size_t page_size) {
