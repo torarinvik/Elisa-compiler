@@ -15,11 +15,9 @@
 # Resolution demands a UNIQUE exact match, and this smoke pins both halves of that:
 #   1. two impls of one protocol on DISTINCT types dispatch to the right one — verified by
 #      the answer, not by "it compiled", because picking either would still compile;
-#   2. an AMBIGUOUS set still declines rather than guessing. stage1 models `char`, `int`,
-#      `i64` and `isize` as one ValueType, so `impl Str for char` and `impl Str for i64`
-#      are indistinguishable here; taking the first made `print(42)` print "*" (chr 42).
-#      A compiler that answers "*" is worse than one that refuses, so refusing is the
-#      contract until type arguments carry name-level identity.
+#   2. `char` and `i64` share a machine representation but are distinct types, so
+#      `impl Tagged for char` and `impl Tagged for i64` must each be chosen by the bound
+#      type, in either declaration order. Taking the first once made `print(42)` print "*".
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -78,36 +76,28 @@ if [ -n "${ELISACORE_BIN:-}" ] && [ -x "${ELISACORE_BIN:-}" ] && [ -x "$LLVM_CLA
     fi
 fi
 
-# --- 2. an ambiguous set must DECLINE, never guess ----------------------------------------
-# `char` and `i64` are one ValueType to this backend, so `T.tag_of(v)` below has two equally
-# good candidates. The unit must not build; if it does, the compiler picked one silently.
-cat >"$WORK/ambiguous.elisa" <<'EOF'
-protocol Tagged:
-    def tag_of(self: Self) -> i64
-
-impl Tagged for char:
-    def tag_of(self: char) -> i64:
-        return 1
-
-impl Tagged for i64:
-    def tag_of(self: i64) -> i64:
-        return 2
-
-def tag[T: Tagged](v: T) -> i64:
-    return T.tag_of(v)
-
-def main() -> i64:
-    a: i64 = 5
-    return tag(a)
-EOF
-if bash "$ROOT/scripts/elisac_stage1.sh" -emit exe -O2 -o "$WORK/ambiguous" "$WORK/ambiguous.elisa" >"$WORK/ambiguous.log" 2>&1; then
-    "$WORK/ambiguous" >/dev/null 2>&1 </dev/null; amb_rc=$?
-    fail "ambiguous dispatch silently resolved (exit $amb_rc); it must decline until type arguments carry names"
-fi
+# --- 2. same-representation impls dispatch by the bound type -----------------------------
+# `char` and `i64` lower to the same machine integer. The answer pins which impl ran for each
+# instantiation; both declaration orders are checked so taking the first impl cannot pass.
+char_impl=$'impl Tagged for char:\n    def tag_of(self: char) -> i64:\n        return 1\n'
+i64_impl=$'impl Tagged for i64:\n    def tag_of(self: i64) -> i64:\n        return 2\n'
+for order in char_first i64_first; do
+    if [ "$order" = char_first ]; then impls="$char_impl"$'\n'"$i64_impl"; else impls="$i64_impl"$'\n'"$char_impl"; fi
+    {
+        printf 'protocol Tagged:\n    def tag_of(self: Self) -> i64\n\n%s\n' "$impls"
+        printf 'def tag[T: Tagged](v: T) -> i64:\n    return T.tag_of(v)\n\n'
+        printf "def main() -> i64:\n    a: i64 = 5\n    c: char = 'x'\n    return tag(a) * 10 + tag(c)\n"
+    } >"$WORK/shared_repr_$order.elisa"
+    if bash "$ROOT/scripts/elisac_stage1.sh" -emit exe -O2 -o "$WORK/shared_repr_$order" "$WORK/shared_repr_$order.elisa" >"$WORK/shared_repr_$order.log" 2>&1; then
+        "$WORK/shared_repr_$order" >/dev/null 2>&1 </dev/null; shared_rc=$?
+        [ "$shared_rc" = 21 ] || fail "same-representation dispatch ($order): exit $shared_rc, want 21 (i64 -> 2, char -> 1)"
+    else
+        fail "same-representation dispatch ($order): stage1 declined ($(head -1 "$WORK/shared_repr_$order.log"))"
+    fi
+done
 
 # --- 3. the std still builds and prints ---------------------------------------------------
-# `print(42)` remains blocked by check 2's ambiguity (char/int/i64 all implement Str). What
-# must keep working is everything around it, so a regression here is visible immediately.
+# Printing through the std must keep working around the dispatch changes above.
 if [ -f "$STD/elisacore_runtime.elisa" ]; then
     cat >"$WORK/stdprint.elisa" <<EOF
 include "$STD/elisacore_runtime.elisa"
@@ -130,4 +120,4 @@ if [ "$failed" -gt 0 ]; then
     echo "protocol-static-dispatch FAILED: $failed failures"
     exit 1
 fi
-echo "protocol-static-dispatch OK: T.method(args) resolves by the bound type when unique, declines when ambiguous"
+echo "protocol-static-dispatch OK: T.method(args) resolves by the bound type, including impls on same-representation types"
