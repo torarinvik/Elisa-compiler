@@ -27,6 +27,14 @@ extend Semantic:
         struct HceMap:
             rows: mutable dict[u64, u32]
 
+        # What decides whether stage0's region check or its local-storage check reports a stored
+        # view-holding struct. `aggregates`: locals that are such structs, or containers of them.
+        # `callee_filled`: containers a callee filled from a NAMED local owner or container, and
+        # the locals read from them; stage0's region check keeps track of those elements.
+        struct HceStoreForms:
+            aggregates: mutable darray[sview]
+            callee_filled: mutable darray[sview]
+
         def hce_collect_functions(declarations: darray[Ast::Decl], fns: mutable darray[Ast::Decl]&, fn_index: mutable HceMap&) -> void:
             can Memory.Allocate, Abort.Panic:
                 for declaration in declarations |fns, fn_index|:
@@ -121,6 +129,12 @@ extend Semantic:
                     position <- position + 1
                 return false
 
+        # A struct type holding a view field: stage0's region check does not follow such a value
+        # through a local or into a field's container.
+        def hce_is_view_aggregate(type_expression: Ast::Expr, f_struct: darray[sview]&, f_name: darray[sview]&, f_type: darray[Ast::Expr]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return ident_name_of(type_expression) != "sview" and hce_element_holds_view(type_expression, f_struct, f_name, f_type)
+
         # A fill source carrying THIS frame's storage: a view, address or slice of a local owner,
         # or a bare local byte buffer (`darray[u8]`/`dstr`, which the callee can view). A bare
         # container of anything else passes only its elements (stage0 accepts x1-x4).
@@ -134,11 +148,11 @@ extend Semantic:
                         return hce_local_derived(stripped, owners)
 
         # A call that may fill a tracked view container from a local owner: taint the container.
-        def hce_record_fill(expression: Ast::Expr, views: darray[sview]&, owners: darray[sview]&, byte_owners: darray[sview]&, interior: darray[sview]&, tainted: mutable darray[sview]&, fns: darray[Ast::Decl]&, fn_index: HceMap&, annotations: darray[Ast::LocalRegionAnnotation]&) -> void:
+        def hce_record_fill(expression: Ast::Expr, views: darray[sview]&, owners: darray[sview]&, byte_owners: darray[sview]&, interior: darray[sview]&, tainted: mutable darray[sview]&, callee_filled: mutable darray[sview]&, fns: darray[Ast::Decl]&, fn_index: HceMap&, annotations: darray[Ast::LocalRegionAnnotation]&) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
                     Expr.Paren(inner, paren_pos):
-                        hce_record_fill(inner, views, owners, byte_owners, interior, tainted, fns, fn_index, annotations) can Global{Read,Write}
+                        hce_record_fill(inner, views, owners, byte_owners, interior, tainted, callee_filled, fns, fn_index, annotations) can Global{Read,Write}
                         return
                     Expr.Call(callee, arguments, argument_names, call_pos):
                         # Positional arguments carry an empty label; skip only genuinely named calls.
@@ -169,11 +183,11 @@ extend Semantic:
                                 # local owner taints it (pr2/void2); any other container argument
                                 # contributes only its elements, so taints only when tainted.
                                 index: mutable usize = 0
-                                while index < effective.count |tainted|:
+                                while index < effective.count |tainted, callee_filled|:
                                     filled: sview = ident_name_of(oe_strip(effective[index]))
                                     if hce_contains(views, filled) and param_is_mutable_ref(parameters[index]) and annotation_is_container(oe_strip(parameters[index].type_expression)):
                                         other: mutable usize = 0
-                                        while other < effective.count |tainted|:
+                                        while other < effective.count |tainted, callee_filled|:
                                             other_name: sview = ident_name_of(oe_strip(effective[other]))
                                             # A container whose elements own storage (a struct with a
                                             # container field) also takes the region of any local
@@ -182,6 +196,8 @@ extend Semantic:
                                             interior_source: bool = hce_contains(interior, filled) and (hce_contains(owners, other_name) or hce_contains(views, other_name))
                                             if other != index and (interior_source or hce_fill_source_local(effective[other], owners, byte_owners) or hce_contains(tainted, other_name)):
                                                 tainted.push(filled) if not hce_contains(tainted, filled)
+                                                named_source: bool = oe_strip(effective[other]) is Expr.Ident(_, _)
+                                                callee_filled.push(filled) if named_source and not hce_contains(callee_filled, filled)
                                             other <- other + 1
                                     index <- index + 1
                             _:
@@ -513,17 +529,20 @@ extend Semantic:
                         return 0
 
         # `P.….push(ELEMENT)` with P a parameter (and not a shadowing local).
-        def hce_check_push(expression: Ast::Expr, line: u32, params: darray[sview]&, locals: darray[sview]&, tainted: darray[sview]&, elements: darray[sview]&, owners: darray[sview]&, direct_views: darray[sview]&, interior: darray[sview]&, table: lmut SymbolTable) -> void:
+        def hce_check_push(expression: Ast::Expr, line: u32, params: darray[sview]&, locals: darray[sview]&, tainted: darray[sview]&, elements: darray[sview]&, owners: darray[sview]&, direct_views: darray[sview]&, interior: darray[sview]&, store_forms: HceStoreForms&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
                     Expr.Paren(inner, paren_pos):
-                        table <- hce_check_push(inner, line, params, locals, tainted, elements, owners, direct_views, interior, table)
+                        table <- hce_check_push(inner, line, params, locals, tainted, elements, owners, direct_views, interior, store_forms, table)
                     Expr.Call(callee, arguments, argument_names, call_pos):
                         match callee:
                             Expr.Field(object, method, method_pos):
                                 return if method != "push" or arguments.count != 1
                                 root: sview = auto_escape_place_root(object)
                                 return if not hce_contains(params, root) or hce_contains(locals, root)
+                                if hce_aggregate_store_is_local_borrow(object, arguments[0], store_forms):
+                                    table <- hce_report_local_borrow_push(arguments[0], line, tainted, elements, owners, direct_views, table)
+                                    return
                                 if hce_direct_view(arguments[0], owners) or hce_contains(direct_views, ident_name_of(arguments[0])):
                                     table <- hce_report_by_value(line, Ast::expr_pos(arguments[0]), root, table)
                                     return

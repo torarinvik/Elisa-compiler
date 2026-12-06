@@ -16,6 +16,62 @@ extend Semantic:
                         pass
                 return Expr.Absent
 
+        # stage0's region check follows a view-holding struct only as a literal pushed straight
+        # into a parameter's container. Pushed by a local's name, or into a container that is a
+        # field of a parameter, the region check stays silent and stage0's whole-body check of
+        # what the container keeps reports it as a reference to function-local storage.
+        def hce_aggregate_store_is_local_borrow(receiver: Ast::Expr, value: Ast::Expr, store_forms: HceStoreForms&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                pushed: Ast::Expr = oe_strip(value)
+                aggregate_value: bool = match pushed:
+                    Expr.Construct(type_expression, fields, construct_pos): true
+                    Expr.Ident(name, ident_pos): hce_contains(store_forms.aggregates, name)
+                    Expr.Index(object, index, index_pos): hce_contains(store_forms.aggregates, ident_name_of(oe_strip(object)))
+                    _: false
+                field_receiver: bool = not (oe_strip(receiver) is Expr.Ident(_, _))
+                return aggregate_value and (field_receiver or pushed is Expr.Ident(_, _)) and not hce_value_callee_filled(pushed, store_forms.callee_filled)
+
+        # Whether a value reads a callee-filled container or a local read from one: `name`,
+        # `name[i]`, or a struct literal with such a field.
+        def hce_value_callee_filled(value: Ast::Expr, callee_filled: darray[sview]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match oe_strip(value):
+                    Expr.Ident(name, ident_pos):
+                        return hce_contains(callee_filled, name)
+                    Expr.Index(object, index, index_pos):
+                        return hce_contains(callee_filled, ident_name_of(oe_strip(object)))
+                    Expr.Construct(type_expression, fields, construct_pos):
+                        return any field in fields where hce_value_callee_filled(field.value, callee_filled)
+                    _:
+                        return false
+
+        # `P.f <- P.f.push(value)` whose push hce_aggregate_store_is_local_borrow selects: the
+        # push check reports it, so the assignment's store check must not report it again.
+        def hce_assigned_push_is_local_borrow(value: Ast::Expr, store_forms: HceStoreForms&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match oe_strip(value):
+                    Expr.Call(Expr.Field(object, method, method_pos), arguments, argument_names, call_pos):
+                        return method == "push" and arguments.count == 1 and hce_aggregate_store_is_local_borrow(object, arguments[0], store_forms)
+                    _:
+                        return false
+
+        # The local-storage report for a push hce_aggregate_store_is_local_borrow selects, made only
+        # when the pushed value carries this frame's views. At a struct literal's type name, as
+        # stage0 reports it.
+        def hce_report_local_borrow_push(value: Ast::Expr, line: u32, tainted: darray[sview]&, elements: darray[sview]&, owners: darray[sview]&, direct_views: darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                pushed: Ast::Expr = oe_strip(value)
+                element_pos: Ast::Pos = hce_store_element_pos(value, tainted, elements, owners, direct_views)
+                carries_frame_view: bool = hce_direct_view(value, owners) or hce_contains(direct_views, ident_name_of(pushed)) or hce_aggregate_direct(value, owners, direct_views) != 0 or element_pos.end_column != 0 or element_pos.line != 0
+                return if not carries_frame_view
+                anchor: Ast::Pos = match pushed:
+                    Expr.Construct(type_expression, fields, construct_pos): Ast::expr_pos(type_expression)
+                    _: Ast::expr_pos(pushed)
+                duplicate: bool = any existing in table.diagnostics where existing.kind == DiagnosticKind.StoreRefToLocal and existing.pos.offset == anchor.offset and existing.pos.line == anchor.line
+                return if duplicate
+                table <- hce_drop_columnless_auto(line, table)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.StoreRefToLocal, name: "", pos: anchor, line: anchor.line, expected: "", actual: "", state_code: 1})
+
         # stage0 checks what a parameter's container keeps once the whole body is known: an
         # element of NAME read in this loop and pushed into a parameter's container holds the
         # frame views the loop adds to NAME later, so stage0 reports that push as keeping a
@@ -44,18 +100,20 @@ extend Semantic:
                         _:
                             pass
 
-        def hce_walk(body: darray[Ast::Stmt], params: darray[sview]&, locals: mutable darray[sview]&, views: mutable darray[sview]&, owners: mutable darray[sview]&, byte_owners: mutable darray[sview]&, tainted: mutable darray[sview @source]&, elements: mutable darray[sview]&, direct_views: mutable darray[sview]&, interior: mutable darray[sview]&, f_struct: darray[sview]&, f_name: darray[sview]&, f_type: darray[Ast::Expr]&, fns: darray[Ast::Decl]&, fn_index: HceMap&, annotations: darray[Ast::LocalRegionAnnotation]&, table: lmut SymbolTable) -> void:
+        def hce_walk(body: darray[Ast::Stmt], params: darray[sview]&, locals: mutable darray[sview]&, views: mutable darray[sview]&, owners: mutable darray[sview]&, byte_owners: mutable darray[sview]&, tainted: mutable darray[sview @source]&, elements: mutable darray[sview]&, direct_views: mutable darray[sview]&, interior: mutable darray[sview]&, store_forms: mutable HceStoreForms&, f_struct: darray[sview]&, f_name: darray[sview]&, f_type: darray[Ast::Expr]&, fns: darray[Ast::Decl]&, fn_index: HceMap&, annotations: darray[Ast::LocalRegionAnnotation]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                for statement in body |locals, views, owners, byte_owners, tainted, elements, direct_views, interior, table| -> table:
+                for statement in body |locals, views, owners, byte_owners, tainted, elements, direct_views, interior, store_forms, table| -> table:
                     match statement:
                         Stmt.VarDecl(name, type_expression, value, pos):
-                            hce_record_fill(value, views, owners, byte_owners, interior, tainted, fns, fn_index, annotations) can Global{Read,Write}
+                            hce_record_fill(value, views, owners, byte_owners, interior, tainted, store_forms.callee_filled, fns, fn_index, annotations) can Global{Read,Write}
                             hce_record_push(value, views, owners, params, tainted, elements)
-                            table <- hce_check_push(value, pos.line, params, locals, tainted, elements, owners, direct_views, interior, table)
+                            table <- hce_check_push(value, pos.line, params, locals, tainted, elements, owners, direct_views, interior, store_forms, table)
                             # A redeclaration starts clean (shadowing is legal).
                             hce_forget(tainted, name)
                             hce_forget(elements, name)
                             hce_forget(direct_views, name)
+                            hce_forget(store_forms.aggregates, name)
+                            hce_forget(store_forms.callee_filled, name)
                             direct_views.push(name) if hce_direct_view(value, owners)
                             derived: bool = hce_derived_tainted(value, views, owners, params, tainted, elements)
                             value_tainted: bool = hce_is_tainted(value, tainted, elements, owners)
@@ -76,20 +134,23 @@ extend Semantic:
                                 interior.push(name) if element_interior
                                 if annotation_is_container(stripped) and (element_interior or hce_element_holds_view(element_type, f_struct, f_name, f_type)):
                                     views.push(name)
+                                    store_forms.aggregates.push(name) if hce_is_view_aggregate(element_type, f_struct, f_name, f_type)
                                     tainted.push(name) if derived
                                 elif not annotation_is_container(stripped) and value_tainted and (head == "sview" or hce_element_holds_view(stripped, f_struct, f_name, f_type)):
                                     elements.push(name)
+                                    store_forms.aggregates.push(name) if hce_is_view_aggregate(stripped, f_struct, f_name, f_type)
+                                    store_forms.callee_filled.push(name) if hce_value_callee_filled(value, store_forms.callee_filled)
                                 owning_darray: bool = annotation_is_container(stripped) and ident_name_of(element_type) != "sview" and (ident_name_of(element_type) == "u8" or not annotation_is_scalar_darray(stripped))
                                 owners.push(name) if owning_darray or head == "dstr"
                                 byte_owners.push(name) if head == "dstr" or (annotation_is_container(stripped) and ident_name_of(element_type) == "u8")
                         Stmt.Expr(expression, pos):
-                            hce_record_fill(expression, views, owners, byte_owners, interior, tainted, fns, fn_index, annotations) can Global{Read,Write}
+                            hce_record_fill(expression, views, owners, byte_owners, interior, tainted, store_forms.callee_filled, fns, fn_index, annotations) can Global{Read,Write}
                             hce_record_push(expression, views, owners, params, tainted, elements)
-                            table <- hce_check_push(expression, pos.line, params, locals, tainted, elements, owners, direct_views, interior, table)
+                            table <- hce_check_push(expression, pos.line, params, locals, tainted, elements, owners, direct_views, interior, store_forms, table)
                         Stmt.Assign(target, operator, value, pos):
-                            hce_record_fill(value, views, owners, byte_owners, interior, tainted, fns, fn_index, annotations) can Global{Read,Write}
+                            hce_record_fill(value, views, owners, byte_owners, interior, tainted, store_forms.callee_filled, fns, fn_index, annotations) can Global{Read,Write}
                             hce_record_push(value, views, owners, params, tainted, elements)
-                            table <- hce_check_push(value, pos.line, params, locals, tainted, elements, owners, direct_views, interior, table)
+                            table <- hce_check_push(value, pos.line, params, locals, tainted, elements, owners, direct_views, interior, store_forms, table)
                             assigned: sview = ident_name_of(target)
                             if operator == TokenKind.LArrow and assigned != "" and hce_contains(locals, assigned) and not hce_contains(params, assigned):
                                 if hce_contains(views, assigned):
@@ -104,27 +165,29 @@ extend Semantic:
                                 # so a literal's fields count there; deeper places still check the
                                 # literal, not its fields.
                                 direct_indexed: bool = hce_is_param_index(target, params)
-                                if (direct_indexed or not hce_is_construct(value)) and ident_name_of(target) == "" and hce_contains(params, root) and not hce_contains(locals, root) and (element_pos.end_column != 0 or element_pos.line != 0):
+                                if (direct_indexed or not hce_is_construct(value)) and not hce_assigned_push_is_local_borrow(value, store_forms) and ident_name_of(target) == "" and hce_contains(params, root) and not hce_contains(locals, root) and (element_pos.end_column != 0 or element_pos.line != 0):
                                     table <- hce_report(pos.line, element_pos, root, direct_indexed and hce_construct_direct(value, owners, direct_views), table)
                         Stmt.For(bind, variables, iterable, for_body, pos):
                             loop_var: sview = variables[0] if variables.count == 1 else (bind if variables.count == 0 else "")
                             elements.push(loop_var) if loop_var != "" and hce_contains(tainted, ident_name_of(iterable))
                             interior.push(loop_var) if loop_var != "" and hce_contains(tainted, ident_name_of(iterable)) and hce_contains(interior, ident_name_of(iterable))
+                            store_forms.aggregates.push(loop_var) if loop_var != "" and hce_contains(tainted, ident_name_of(iterable)) and hce_contains(store_forms.aggregates, ident_name_of(iterable))
+                            store_forms.callee_filled.push(loop_var) if loop_var != "" and hce_contains(store_forms.callee_filled, ident_name_of(iterable))
                             for_before: usize = tainted.count
-                            table <- hce_walk(for_body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
+                            table <- hce_walk(for_body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, store_forms, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
                             table <- hce_check_loop_widening(for_body, tainted, for_before, params, locals, table) can Global{Read,Write}
                         Stmt.Block(kind, clause, binding, block_body, pos):
-                            table <- hce_walk(block_body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
+                            table <- hce_walk(block_body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, store_forms, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
                         Stmt.If(condition, then_body, else_body, pos):
-                            table <- hce_walk(then_body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
-                            table <- hce_walk(else_body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
+                            table <- hce_walk(then_body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, store_forms, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
+                            table <- hce_walk(else_body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, store_forms, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
                         Stmt.While(condition, while_body, pos):
                             while_before: usize = tainted.count
-                            table <- hce_walk(while_body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
+                            table <- hce_walk(while_body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, store_forms, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
                             table <- hce_check_loop_widening(while_body, tainted, while_before, params, locals, table) can Global{Read,Write}
                         Stmt.Match(scrutinee, arms, pos):
-                            for arm in arms |locals, views, owners, byte_owners, tainted, elements, direct_views, interior, table| -> table:
-                                table <- hce_walk(arm.body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
+                            for arm in arms |locals, views, owners, byte_owners, tainted, elements, direct_views, interior, store_forms, table| -> table:
+                                table <- hce_walk(arm.body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, store_forms, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
                         _:
                             pass
 
@@ -145,7 +208,8 @@ extend Semantic:
                             elements: mutable darray[sview] = []
                             direct_views: mutable darray[sview] = []
                             interior: mutable darray[sview] = []
-                            table <- hce_walk(body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
+                            store_forms: mutable HceStoreForms = HceStoreForms{aggregates: [], callee_filled: []}
+                            table <- hce_walk(body, params, locals, views, owners, byte_owners, tainted, elements, direct_views, interior, store_forms, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
                         Decl.Module(module_name, module_body, module_line):
                             table <- hce_check_declarations(module_body, f_struct, f_name, f_type, fns, fn_index, annotations, table) can Global{Read,Write}
                         Decl.Scoped(scoped_body, scoped_line):
