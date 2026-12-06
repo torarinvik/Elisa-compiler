@@ -65,7 +65,7 @@ if not all(fragment in region_arguments for fragment in (
 )) or not all(fragment in region_argument for fragment in (
     "annotation.owner_offset == owner_offset",
     "annotation.line == owner_line",
-    "annotation_index >= local_annotation_start",
+    "for annotation_index in local_annotation_start..<parser.local_region_annotations.count",
     "annotation.owner_offset < use_offset",
     "use_offset < annotation.end_offset",
 )):
