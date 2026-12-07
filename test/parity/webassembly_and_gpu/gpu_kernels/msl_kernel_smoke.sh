@@ -25,8 +25,9 @@
 # from the tuple the call returns. What
 # Metal cannot express must be refused once, at the file and line of the construct,
 # an included file's own name and line for a construct written there: among it
-# atomic cells and a call that passes one, and a call that leaves a type
-# argument no parameter names.
+# atomic cells and a call that passes one, a call that leaves a type
+# argument no parameter names, and a `break` or `continue` that leaves the
+# loops inside a labelled loop.
 # A buffer index that adds an unrolled counter to a base adds them in 64 bits, unless `-foverflow=wrap` asks for the wrap.
 # Where the machine has a Metal GPU and a Swift compiler, the GPU's own compiler
 # must accept the sources, the kernel's threads must share the memory when it
@@ -43,6 +44,7 @@ FOLDED_SOURCE="$ROOT/test/parity/fixtures/msl/folded_lengths.elisa"
 ATOMIC_REFUSED="$ROOT/test/parity/fixtures/msl/atomic_cell_refused.elisa"
 GENERIC_SOURCE="$ROOT/test/parity/fixtures/msl/generic_pair.elisa"
 GENERIC_REFUSED="$ROOT/test/parity/fixtures/msl/generic_call_refused.elisa"
+LABELS_REFUSED="$ROOT/test/parity/fixtures/msl/loop_labels_refused.elisa"
 VALUES_SOURCE="$ROOT/test/parity/fixtures/msl/generic_values.elisa"
 TUPLES_SOURCE="$ROOT/test/parity/fixtures/msl/named_tuples.elisa"
 GPU_FIXTURES="$ROOT/test/parity/fixtures/gpu"
@@ -246,6 +248,15 @@ fi
 grep -q "/generic_call_refused\\.elisa:13: error: -emit msl cannot express a call without type arguments to the generic function \`tagged\`$" "$WORK/generic_refused.log" || { cat "$WORK/generic_refused.log" >&2; fail "the call without its type argument was not refused at its line"; }
 [[ "$(grep -c 'error:' "$WORK/generic_refused.log")" == 1 ]] || { cat "$WORK/generic_refused.log" >&2; fail "more than the call without its type argument was refused"; }
 echo "  calls without their type arguments refused"
+
+# A `break` or `continue` that names a loop around the innermost one is refused at its line; one that names the innermost loop is a plain `break`.
+if "$STAGE1" -emit msl -o "$WORK/labels_refused.metal" "$LABELS_REFUSED" >"$WORK/labels_refused.log" 2>&1; then
+    fail "a break out of the loops inside a labelled loop was accepted"
+fi
+grep -q "/loop_labels_refused\\.elisa:10: error: -emit msl cannot express a \`break\` out of the loops inside the loop labelled \`'rows\`$" "$WORK/labels_refused.log" || { cat "$WORK/labels_refused.log" >&2; fail "the break out of the inner loop was not refused at its line"; }
+grep -q "/loop_labels_refused\\.elisa:11: error: -emit msl cannot express a \`continue\` out of the loops inside the loop labelled \`'rows\`$" "$WORK/labels_refused.log" || { cat "$WORK/labels_refused.log" >&2; fail "the continue out of the inner loop was not refused at its line"; }
+[[ "$(grep -c 'error:' "$WORK/labels_refused.log")" == 2 ]] || { cat "$WORK/labels_refused.log" >&2; fail "a break that names the innermost loop was refused"; }
+echo "  breaks out of inner loops refused"
 
 # Atomic cells, and a call that passes one, are refused at their lines, and the standard library's atomic operations are never written.
 if "$STAGE1" -emit msl -o "$WORK/atomic.metal" "$ATOMIC_REFUSED" >"$WORK/atomic.log" 2>&1; then

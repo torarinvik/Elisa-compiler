@@ -255,6 +255,10 @@ the example does.
 - A `match` arm that takes a struct or a tuple apart is refused, and so is
   a guard on an arm that names the values its variant carries. Values of an
   enum with carried values are told apart with `match`, not with `==`.
+- A `break` or `continue` that names a labelled loop around the innermost
+  one, as `break 'rows` from a loop inside `'rows`, is refused: Metal leaves
+  only the innermost loop and has no `goto`. One that names the innermost
+  loop is written as a plain `break` or `continue`.
 - The standard library's atomic types, `AtomicCell[T]` and
   `AtomicSlot[T]`, are refused, and so is any call that passes one, such as
   `Gpu::grid_barrier`: their operations would be plain reads and writes in
