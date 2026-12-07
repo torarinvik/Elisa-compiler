@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Module alias constructors and patterns must use the declaring enum's identity.
+# A module's type alias of a const enum names its variants, bare or qualified, though
+# another module declares an enum of the same name.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
@@ -13,7 +15,7 @@ compilers=("$STAGE1")
 [[ ! -x "$STAGE0" ]] || compilers+=("$STAGE0")
 for compiler in "${compilers[@]}"; do
     for level in 0 2; do
-        for repro in enum_module_alias_payload enum_module_alias_reference enum_module_alias_nested enum_module_alias_chained enum_module_nested_direct enum_module_nested_deep enum_module_ancestor_relative enum_module_ancestor_nearest enum_module_ancestor_deep enum_module_ancestor_mixed_type enum_module_ancestor_canonical_alias enum_module_ancestor_const_values enum_module_ancestor_packed enum_module_alias_scoped_type_collision; do
+        for repro in enum_module_alias_payload enum_module_alias_reference enum_module_alias_nested enum_module_alias_chained enum_module_nested_direct enum_module_nested_deep enum_module_ancestor_relative enum_module_ancestor_nearest enum_module_ancestor_deep enum_module_ancestor_mixed_type enum_module_ancestor_canonical_alias enum_module_ancestor_const_values enum_module_ancestor_packed enum_module_alias_scoped_type_collision enum_module_type_alias_variants; do
             "$compiler" -emit obj "-O$level" -o "$WORK/valid.o" "$ROOT/test/repro/enums_and_constants/enum_module_aliases/accepted/$repro.elisa"
             "${ELISA_CLANG:-clang}" -fno-builtin -o "$WORK/valid" "$WORK/valid.o" "$RUNTIME" "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c"
             set +e
@@ -59,4 +61,4 @@ for level in 0 2; do
         rg -q 'is a namespace; write' "$WORK/chained-dot-type.log" || { cat "$WORK/chained-dot-type.log" >&2; exit 1; }
     done
 done
-echo 'enum module alias smoke OK: declaration-specific payload tags, direct/alias construction, null variants, patterns and live reference extraction at O0/O2'
+echo 'enum module alias smoke OK: declaration-specific payload tags, direct/alias construction, null variants, patterns, type-alias variant heads and live reference extraction at O0/O2'
