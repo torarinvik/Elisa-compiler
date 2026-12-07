@@ -37,9 +37,10 @@ fi
 
 SIBLING_ALIAS_FIXTURE="$REPO_ROOT/test/repro/error_handling/error_set_parameters/errorset_param_local_alias_to_sibling_import.elisa"
 sibling_alias_report="$("$RPT" < "$SIBLING_ALIAS_FIXTURE")"
-sibling_alias_warnings="$(grep -c 'shadows the declared error set' <<< "$sibling_alias_report" || true)"
-if [[ "$sibling_alias_warnings" != 1 ]]; then
-  printf 'errorset sibling-import alias smoke failed; LocalFault should retain AliasFault ErrorSet identity:\n%s\n' "$sibling_alias_report" >&2
+# A sibling module's import does not reach Consumer, so the alias target is unknown
+# there and the errorset parameter shadows nothing (Stage0 reports the same).
+if ! grep -qx '  L17 unknown type "AliasFault"' <<< "$sibling_alias_report" || ! grep -qx 'D 1' <<< "$sibling_alias_report"; then
+  printf 'errorset sibling-import alias smoke failed; AliasFault must be unknown in Consumer:\n%s\n' "$sibling_alias_report" >&2
   exit 1
 fi
 
