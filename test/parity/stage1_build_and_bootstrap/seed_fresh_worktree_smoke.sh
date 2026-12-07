@@ -199,6 +199,8 @@ chmod +x "$WORK/clang++"
 # straight over build/runtime/elisacore_runtime.o, and the ~27 gates that link against the
 # runtime failed with `ld: unknown file type` for the rest of the run (2026-09-16).
 # Keep this stub seed's lock private; a real Stage1 seed on the host stays serialized.
+# The LLVM locations are pinned too: run_all exports the real ones from platform.sh, and a
+# seed that fingerprints them is stale against the freshness check below, which uses the stubs.
 seed() {
   FAKE_LLVM_LIBDIR="$WORK/lib" \
   FAKE_LLVM_BINDIR="$WORK" \
@@ -213,6 +215,10 @@ seed() {
   ELISACORE_BIN="$WORK/core/compiler/bin/elisac" \
   ELISA_STAGE1_BIN="$WORK/bin/elisac-stage1" \
   LLVM_CONFIG="$WORK/llvm-config" \
+  ELISA_LLVM_BIN_DIR="$WORK" \
+  ELISA_LLVM_LIBDIR="$WORK/lib" \
+  ELISA_LLVM_LIBS="-lLLVM" \
+  ELISA_LLVM_CXX="$WORK/clang++" \
   ELISA_CLANG="$WORK/clang" \
     bash "$WORK/scripts/elisac_stage1.sh" --seed >"$WORK/seed.log" 2>&1
 }
@@ -248,6 +254,7 @@ FAKE_LINKER="$WORK/ld" \
 FAKE_LLVM_BINDIR="$WORK" \
 FAKE_LLVM_LIBDIR="$WORK/lib" \
 LLVM_CONFIG="$WORK/llvm-config" \
+ELISA_LLVM_CXX="$WORK/clang++" \
 ELISA_CLANG="$WORK/clang" \
 ELISA_LLVM_BIN_DIR="$WORK" \
 ELISA_LLVM_LIBDIR="$WORK/lib" \
