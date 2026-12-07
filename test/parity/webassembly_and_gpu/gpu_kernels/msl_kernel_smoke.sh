@@ -18,7 +18,8 @@
 # function is a template, and a call writes the type arguments it names. A value
 # parameter `N: usize` is the template's value `ulong N`: an array's length, a
 # call's argument, and the bound of a loop over a held array that each instance
-# unrolls. A named
+# unrolls. A loop that unrolls and holds another such loop is written out as
+# copies of its body, guarded by its bound where a value parameter sets it. A named
 # tuple type is a struct of its fields, written once however many places name it,
 # a tuple literal is a brace initialiser, and a destructuring reads each target
 # from the tuple the call returns. What
@@ -26,6 +27,7 @@
 # an included file's own name and line for a construct written there: among it
 # atomic cells and a call that passes one, and a call that leaves a type
 # argument no parameter names.
+# A buffer index that adds an unrolled counter to a base adds them in 64 bits, unless `-foverflow=wrap` asks for the wrap.
 # Where the machine has a Metal GPU and a Swift compiler, the GPU's own compiler
 # must accept the sources, the kernel's threads must share the memory when it
 # runs, and the kernels that keep fixed-size arrays must scan their lines.
@@ -109,6 +111,8 @@ done
 grep -q '^array<float, 8> inputs = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};' "$WORK/fixed_array_local.metal" || fail "the fixed array local was not a Metal array with a brace initialiser"
 grep -q '^static array<float, 8> Ahead__loaded(' "$WORK/fixed_array_returned.metal" || fail "the function does not return a Metal array whose length is the constant's value"
 grep -q '^array<float, 8> inputs = Ahead__loaded(' "$WORK/fixed_array_returned.metal" || fail "the caller does not bind the array the function returns"
+# A buffer index whose sum does not end in the counter of a loop that unrolls keeps its 32 bits.
+grep -q '^inputs\[ahead\] = tape\[(line + ' "$WORK/fixed_array_local.metal" || fail "a strided index into a buffer is not summed in 32 bits"
 echo "  fixed-size arrays written"
 
 # `f32[LOADS * 2]`, `f32[WIDE]` for `WIDE = LOADS << 1`, and `f32[Sizes::BASE + 1]` are written with the lengths they fold to.
@@ -188,7 +192,10 @@ grep -q '^Pairs__larger<uint>(whole, elisa_launch);$' "$generic" || fail "a call
 echo "  generic structs and functions written as templates"
 
 # `summed[N: usize]` and `doubled[N: usize]` are templates over `ulong N`; `f32[N]` is `array<float, N>`; calls write
-# the value a literal, a constant or the caller's own parameter names; loops bounded by N or `2 * N` over held arrays unroll.
+# the value a literal, a constant or the caller's own parameter names; loops bounded by N or `2 * N` over held arrays unroll,
+# as do the loops of `paired`, which each carry an array named `held` of a different length. The loops of `crossed`
+# that hold loops which unroll are written out: one bounded by N as 32 guarded copies and a loop for the trips past
+# them, one bounded by constants as a copy for each of its two trips; the loops inside stay marked.
 values="$WORK/generic_values.metal"
 "$STAGE1" -Wnever-leak=strict -emit msl -o "$values" "$VALUES_SOURCE" >"$WORK/values.log" 2>&1 || {
     cat "$WORK/values.log" >&2
@@ -199,8 +206,24 @@ grep -q '^array<float, N> held = {};$' "$values" || fail "an array whose length 
 grep -q 'Windows__summed<4>(values, index, elisa_launch) + Windows__summed<8>(values, index, elisa_launch)' "$values" || fail "a call does not write the value its literal or constant names"
 grep -q 'Windows__doubled<2>(values, index, elisa_launch)' "$values" || fail "a call does not write the value of a second template"
 grep -q '^return (Windows__summed<N>(values, first, elisa_launch) + folded\[0\]);$' "$values" || fail "a call inside a template does not pass on its own value parameter"
-[[ "$(grep -c '^#pragma unroll$' "$values")" == 3 ]] || fail "the loops bounded by value parameters over held arrays are not all marked to unroll"
+[[ "$(grep -A1 '^#pragma unroll$' "$values" | grep -c '^for (.* item = ')" == 5 ]] || fail "the loops bounded by value parameters over held arrays are not all marked to unroll"
+grep -A1 '^const decltype((0) + (N)) step = 31;$' "$values" | grep -q '^if (step < (N)) {$' || fail "the loop bounded by N that holds a loop to unroll is not written out as guarded copies"
+grep -q '^for (decltype((0) + (N)) step = 0 + 32, elisa_end_step = N; step < elisa_end_step; ++step) {$' "$values" || fail "the trips past the guarded copies have no loop"
+grep -q '^const decltype((0) + (2)) part = 1;$' "$values" || fail "the loop over constants that holds a loop to unroll is not written out"
+! grep -q 'part = 2;' "$values" || fail "the loop over constants is written out past its last trip"
+marked="$(grep -A1 '^#pragma unroll$' "$values")"
+! grep -Eq ' (step|part) = ' <<<"$marked" || fail "a loop that is written out is still marked to unroll"
+[[ "$(grep -c '^for (.* column = 0, ' <<<"$marked")" == "$(grep -c '^for (.* column = 0, ' "$values")" ]] || fail "a loop inside a loop written out is not marked to unroll"
+grep -A2 '^array<float, 8> held = {};$' "$values" | grep -q '^#pragma unroll$' || fail "a loop over an array it carries, under a name another loop's array shares, is not marked to unroll"
 grep -A1 '^#pragma unroll$' "$values" | grep -q '^for (decltype((0) + ((2 \* N))) item = 0, elisa_end_item = (2 \* N); ' || fail "the loop bounded by arithmetic on a value parameter is not marked to unroll"
+# A buffer index that adds an unrolled counter to a base adds them in 64 bits, where overflow cannot wrap them;
+# `-foverflow=wrap` asks for the wrap, so there the sum keeps 32 bits.
+grep -q '^held\[item\] = values\[(ulong)(first) + (ulong)(((uint)(item)))\];$' "$values" || fail "a buffer index that adds an unrolled counter is not summed in 64 bits"
+"$STAGE1" -Wnever-leak=strict -foverflow=wrap -emit msl -o "$WORK/wrapped_values.metal" "$VALUES_SOURCE" >"$WORK/wrapped.log" 2>&1 || {
+    cat "$WORK/wrapped.log" >&2
+    fail "the functions with value parameters could not be written with -foverflow=wrap"
+}
+grep -q '^held\[item\] = values\[(first + ((uint)(item)))\];$' "$WORK/wrapped_values.metal" || fail "with -foverflow=wrap a buffer index does not keep its 32-bit sum"
 echo "  value parameters written as template values"
 
 # Named tuples, as an alias's type, a result, a local, a literal and a destructuring.

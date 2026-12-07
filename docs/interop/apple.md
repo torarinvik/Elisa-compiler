@@ -129,6 +129,23 @@ indexes such an array is marked the same way: the template does not know how oft
 instance does, and Metal's compiler unrolls it there. Keep such a value
 small, as the other targets unroll only loops of at most 32 runs.
 
+Metal's compiler leaves a marked loop a loop when it holds another loop, so
+the writer writes such a loop out itself: one copy of its body for each run,
+each in a scope of its own where the counter is a constant, and the loops
+inside stay marked. A loop bounded by a value parameter gets a copy for each
+of its first 32 runs, each taken only where its run is within the bound,
+which each instance settles as it compiles, and a loop after them takes any
+runs past those. A loop whose body holds a `break` or `continue` stays a
+marked loop.
+
+An index into a buffer that adds the counter of a loop that unrolls to a
+base, such as `values[row + step.u32()]`, adds the two in 64 bits. Overflow
+is an error in Elisa, not a wrap, and only a sum that cannot wrap lets
+Metal's compiler see that the unrolled reads at `row`, `row + 1`, `row + 2`
+and `row + 3` are neighbours in memory and join them into one wide read.
+Any other index keeps its 32 bits, which take fewer registers, and so does
+every index under `-foverflow=wrap`, which asks for the wrap.
+
 ## Generic structs and functions
 
 A generic struct is a Metal template, and each type that uses it names its
