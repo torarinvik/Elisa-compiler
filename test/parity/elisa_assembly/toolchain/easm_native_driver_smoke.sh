@@ -10,7 +10,8 @@ if [ ! -x "$ELISACORE_BIN" ] || [ ! -x "$LLVM_CONFIG" ]; then
     exit 1
 fi
 mkdir -p "$ROOT/build"
-if ! "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_native_driver.o" "$ROOT/test/breadth/easm_native_driver.elisa" 2>"$ROOT/build/easm_native_driver.log"; then
+source "$ROOT/test/parity/shared/stage0_resumable.sh"
+if ! stage0_until_complete "$ELISACORE_BIN" -emit obj -O2 -o "$ROOT/build/easm_native_driver.o" "$ROOT/test/breadth/easm_native_driver.elisa" 2>"$ROOT/build/easm_native_driver.log"; then
     echo "easm_native_driver_smoke FAILED: stage1 driver did not compile"
     sed -n '1,20p' "$ROOT/build/easm_native_driver.log"
     exit 1
