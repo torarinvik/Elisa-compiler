@@ -28,10 +28,15 @@ if any(atom not in ATOMS for atom in selected_atoms):
 
 
 def run(args, **kwargs):
-    try:
-        result = subprocess.run(args, capture_output=True, text=True, timeout=30, **kwargs)
-    except subprocess.TimeoutExpired:
-        raise SystemExit(f"30-second timeout: {args[0]}")
+    # Stage0 may save an analysis checkpoint and exit 75 ("rerun the same build to
+    # continue"); the same command then resumes from it.
+    while True:
+        try:
+            result = subprocess.run(args, capture_output=True, text=True, timeout=30, **kwargs)
+        except subprocess.TimeoutExpired:
+            raise SystemExit(f"30-second timeout: {args[0]}")
+        if result.returncode != 75 or args[0] != COMPILER:
+            break
     if result.returncode:
         output = result.stdout + result.stderr
         details = "\n".join(line for line in output.splitlines() if "warning:" not in line)
