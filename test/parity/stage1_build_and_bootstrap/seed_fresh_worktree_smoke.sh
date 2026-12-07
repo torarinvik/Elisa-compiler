@@ -209,6 +209,7 @@ seed() {
   FAKE_CLANG_ARGS="$WORK/clang.args" \
   FAKE_LINKER="$WORK/ld" \
   ELISA_CORE="$WORK/core" \
+  ELISA_STAGE0_SOURCE_ROOT="$WORK/core/compiler" \
   ELISACORE_BIN="$WORK/core/compiler/bin/elisac" \
   ELISA_STAGE1_BIN="$WORK/bin/elisac-stage1" \
   LLVM_CONFIG="$WORK/llvm-config" \
@@ -238,8 +239,10 @@ seed_link_output="$(awk 'previous == "-o" { print; exit } { previous = $0 }' "$W
 grep -Fx -- "$(dirname "$seed_link_output")/elisac_stage1_profile_hooks.c" "$WORK/clang.args" >/dev/null
 [[ ! -e "$(dirname "$seed_link_output")" ]]
 # The freshness check fingerprints the bootstrap compiler from ELISACORE_BIN, so it must
-# see the fixture's Stage0, not the one the caller (or run_all's s0cache) exported.
+# see the fixture's Stage0, and the fixture's sources, not the ones the caller (or
+# run_all, through ELISA_STAGE0_SOURCE_ROOT and its s0cache) exported.
 ELISA_CORE="$WORK/core" \
+ELISA_STAGE0_SOURCE_ROOT="$WORK/core/compiler" \
 ELISACORE_BIN="$WORK/core/compiler/bin/elisac" \
 FAKE_LINKER="$WORK/ld" \
 FAKE_LLVM_BINDIR="$WORK" \
