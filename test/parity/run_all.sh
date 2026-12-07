@@ -383,6 +383,7 @@ HEAVY_FIRST=(
   "$REPO_ROOT/test/parity/regions_and_memory/view_lifetimes/region_pool_release_lifetime_smoke.sh"
   "$REPO_ROOT/test/parity/runtime_library/collections/json_opaque_dom_smoke.sh"
   "$REPO_ROOT/test/parity/backend_and_llvm/declines_and_verification/no_partial_backend_output_smoke.sh"
+  "$REPO_ROOT/test/parity/backend_and_llvm/native_backend_cases/partitioned_emit_smoke.sh"
   "$REPO_ROOT/test/parity/shared/gate_runner/gate_cache_key_smoke.sh"
   "$REPO_ROOT/test/parity/stage1_build_and_bootstrap/s0cache_output_failure_smoke.sh"
   "$REPO_ROOT/test/parity/runtime_library/collections/dict_index_optional_type_smoke.sh"
