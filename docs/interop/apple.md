@@ -113,7 +113,9 @@ it is passed or returned, so it can be a local, a parameter or a function's
 result. Its length is a whole number the writer works out from integer
 literals and constants, with `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `&`, `|`
 and `^` between them, as in `f32[LOADS]` or `f32[LOADS * 2]`, and is
-written as that number. An array literal such as `[0.0, 0.0]` is written as a
+written as that number. Inside a generic function the length may also be
+one of its value parameters, as in `f32[N]`, and is written as that name,
+whose value each instance of the template fixes (see below). An array literal such as `[0.0, 0.0]` is written as a
 brace initialiser, `{0.0f, 0.0f}`, and each element takes the array's
 element type.
 
@@ -121,7 +123,28 @@ A counted loop with constant bounds that runs at most 32 times and indexes
 such an array with its counter is written after `#pragma unroll`, so Metal's
 compiler unrolls it in full. Every index into the array is then a constant,
 which lets the array stay in the thread's registers, as on [NVIDIA
-GPUs](nvidia.md#arrays-a-thread-holds).
+GPUs](nvidia.md#arrays-a-thread-holds). A loop from a constant up to a value
+parameter or arithmetic on it, `0..<N` or `0..<(2 * N)`, whose counter
+indexes such an array is marked the same way: the template does not know how often it runs, but each
+instance does, and Metal's compiler unrolls it there. Keep such a value
+small, as the other targets unroll only loops of at most 32 runs.
+
+Metal's compiler leaves a marked loop a loop when it holds another loop, so
+the writer writes such a loop out itself: one copy of its body for each run,
+each in a scope of its own where the counter is a constant, and the loops
+inside stay marked. A loop bounded by a value parameter gets a copy for each
+of its first 32 runs, each taken only where its run is within the bound,
+which each instance settles as it compiles, and a loop after them takes any
+runs past those. A loop whose body holds a `break` or `continue` stays a
+marked loop.
+
+An index into a buffer that adds the counter of a loop that unrolls to a
+base, such as `values[row + step.u32()]`, adds the two in 64 bits. Overflow
+is an error in Elisa, not a wrap, and only a sum that cannot wrap lets
+Metal's compiler see that the unrolled reads at `row`, `row + 1`, `row + 2`
+and `row + 3` are neighbours in memory and join them into one wide read.
+Any other index keeps its 32 bits, which take fewer registers, and so does
+every index under `-foverflow=wrap`, which asks for the wrap.
 
 ## Generic structs and functions
 
@@ -150,8 +173,31 @@ arguments, `larger[u32](whole)`, is written with them, `larger<uint>(...)`.
 A call that names none leaves them to Metal's compiler, which works each
 one out from the arguments, so a type parameter that no parameter's type
 names, such as `Tag` of `def tagged[Tag](value: f32) -> f32`, must be named
-in the call. A parameter that is a value, such as `N` of `[N: usize]`, is
-refused.
+in the call.
+
+A parameter that is a value, such as `N` of `[N: usize]`, is a value of the
+template, and a call names it as it names a type, with a whole number, a
+constant, or a value parameter of the template it is written in:
+
+```elisa
+def summed[N: usize](values: f32&, first: u32) -> f32:
+    held: mutable f32[N] = []
+    for item in 0..<N |held|:
+        held[item] <- values[first + item.u32()]
+    for item in 0..<N |total: f32 = 0.0| -> total:
+        total <- total + held[item]
+```
+
+```metal
+template <ulong N>
+static float summed(const device float * values, uint first, ElisaLaunch elisa_launch) {
+array<float, N> held = {};
+...
+```
+
+`summed[4](values, first)` is `summed<4>(values, first, ...)`, and
+`summed[N](values, first)` inside another template over `N` is
+`summed<N>(values, first, ...)`.
 
 ## Half precision
 

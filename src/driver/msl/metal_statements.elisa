@@ -4,6 +4,14 @@ its last expression, through the branches of a last `if`. A loop over a
 range counts in the type its bounds share, and reads its upper bound once;
 a short one whose counter indexes an array the thread holds is unrolled in
 full, by the rule every target follows (backend/range_indexing.elisa).
+Metal's compiler unrolls such a loop when it is marked, but not one that
+holds another, so the writer writes that one out itself, as a copy of its
+body for each trip, and leaves the loops inside marked. A template cannot
+tell how often a loop runs where a value parameter bounds it: a marked loop
+is unrolled by Metal's compiler in each instance, where the bound is fixed,
+and a loop written out has a copy for each of the first
+RangeUnroll::MOST_TRIPS trips, each run only below the bound, which each
+instance settles as it compiles.
 An assignment to `_` evaluates its value and drops it, `name = value`
 declares `name` with the type of its value, and `pass` is written as
 nothing. A condition is
@@ -54,8 +62,6 @@ extend MetalWriter:
                     text.extend("}\n")
                 Stmt.For(bind, variables, iterable, range_body, range_pos):
                     counted(text, writer, module_name, variables[0] if variables.count > 0 else bind, iterable, range_body)
-                    statements(text, writer, module_name, range_body, false)
-                    text.extend("}\n")
                 Stmt.Return(returned, return_pos):
                     text.extend("return")
                     if returned is returned_value:
@@ -188,34 +194,117 @@ extend MetalWriter:
                         typed(text, writer, module_name, value, literal_scalar(type_expression))
             text.extend(";\n")
 
-        # Opens a loop that counts `name` over the range `iterable`, asking Metal's compiler to unroll it in full where `body` follows the rule for that.
+        # Writes the loop that counts `name` over the range `iterable`: asks Metal's compiler to unroll it in full where `body` follows the rule for that, or writes it out where `body` also holds such a loop.
         def counted(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, name: sview, iterable: Ast::Expr, body: darray[Ast::Stmt]&) -> void can[Abort.Panic, Memory.Allocate]:
             if iterable is Expr.Binary(low, range_operator, high, range_pos):
                 if range_operator == Lexer::TokenKind.RangeLt or range_operator == Lexer::TokenKind.Range:
-                    text.extend("#pragma unroll\n") if unrolls_in_full(writer, module_name, name, low, high, range_operator == Lexer::TokenKind.Range, body)
-                    text.extend("for (decltype((")
-                    expression(text, writer, module_name, low)
-                    text.extend(") + (")
-                    expression(text, writer, module_name, high)
-                    text.extend(")) ")
-                    MetalNames::local(text, name)
-                    text.extend(" = ")
-                    expression(text, writer, module_name, low)
-                    text.extend(", elisa_end_")
-                    text.extend(name)
-                    text.extend(" = ")
-                    expression(text, writer, module_name, high)
-                    text.extend("; ")
-                    MetalNames::local(text, name)
-                    comparison: sview = " < elisa_end_" if range_operator == Lexer::TokenKind.RangeLt else " <= elisa_end_"
-                    text.extend(comparison)
-                    text.extend(name)
-                    text.extend("; ++")
-                    MetalNames::local(text, name)
-                    text.extend(") {\n")
+                    inclusive: bool = range_operator == Lexer::TokenKind.Range
+                    unrolled: bool = unrolls_in_full(writer, module_name, name, low, high, inclusive, body)
+                    if unrolled and holds_unrolled_loop(writer, module_name, body):
+                        written_out(text, writer, module_name, name, low, high, inclusive, body)
+                        return
+                    text.extend("#pragma unroll\n") if unrolled
+                    loop_head(text, writer, module_name, name, low, high, inclusive, 0)
+                    writer.unrolled.push(name) if unrolled
+                    statements(text, writer, module_name, body, false)
+                    if unrolled:
+                        writer.unrolled.pop()
+                    text.extend("}\n")
                     return
             problem(writer, "a loop over anything but a range", name)
             text.extend("{\n")
+            statements(text, writer, module_name, body, false)
+            text.extend("}\n")
+
+        # Opens the loop that counts `name` from `skipped` past `low` up to `high`, in the type the bounds share.
+        def loop_head(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, name: sview, low: Ast::Expr, high: Ast::Expr, inclusive: bool, skipped: i64) -> void can[Abort.Panic, Memory.Allocate]:
+            text.extend("for (")
+            counter_type(text, writer, module_name, low, high)
+            text.push(32)
+            MetalNames::local(text, name)
+            text.extend(" = ")
+            expression(text, writer, module_name, low)
+            if skipped > 0:
+                text.extend(" + ")
+                integer(text, skipped)
+            text.extend(", elisa_end_")
+            text.extend(name)
+            text.extend(" = ")
+            expression(text, writer, module_name, high)
+            text.extend("; ")
+            MetalNames::local(text, name)
+            comparison: sview = " <= elisa_end_" if inclusive else " < elisa_end_"
+            text.extend(comparison)
+            text.extend(name)
+            text.extend("; ++")
+            MetalNames::local(text, name)
+            text.extend(") {\n")
+
+        def counter_type(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, low: Ast::Expr, high: Ast::Expr) -> void can[Abort.Panic, Memory.Allocate]:
+            text.extend("decltype((")
+            expression(text, writer, module_name, low)
+            text.extend(") + (")
+            expression(text, writer, module_name, high)
+            text.extend("))")
+
+        """
+        Writes the loop that counts `name` from `low` up to `high` out as
+        copies of `body`, one for each trip, each in a scope of its own where
+        `name` is a constant. The body is written once and copied, so the
+        loops inside it are written once too. Where both bounds are constants
+        there is a copy for each trip. Where a template's value parameter
+        fixes `high`, there is a copy for each of the first
+        RangeUnroll::MOST_TRIPS trips, each run only where its trip is within
+        the bound, and a loop after them runs any trips past those.
+        """
+        def written_out(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, name: sview, low: Ast::Expr, high: Ast::Expr, inclusive: bool, body: darray[Ast::Stmt]&) -> void can[Abort.Panic, Memory.Allocate]:
+            copy: mutable darray[u8] = []
+            writer.unrolled.push(name)
+            statements(&copy, writer, module_name, body, false)
+            writer.unrolled.pop()
+            first: i64 = MetalProgram::fixed_length(writer.index, module_name, low)
+            last: i64 = MetalProgram::fixed_length(writer.index, module_name, high)
+            guarded: bool = last < 0
+            trips: i64 = RangeUnroll::MOST_TRIPS if guarded else last - first + (1 if inclusive else 0)
+            for trip in 0..<trips |text, writer, copy|:
+                text.extend("{\nconst ")
+                counter_type(text, writer, module_name, low, high)
+                text.push(32)
+                MetalNames::local(text, name)
+                text.extend(" = ")
+                integer(text, first + trip)
+                text.extend(";\n")
+                if guarded:
+                    text.extend("if (")
+                    MetalNames::local(text, name)
+                    bound: sview = " <= (" if inclusive else " < ("
+                    text.extend(bound)
+                    expression(text, writer, module_name, high)
+                    text.extend(")) {\n")
+                append(text, &copy)
+                text.extend("}\n") if guarded
+                text.extend("}\n")
+            if guarded:
+                loop_head(text, writer, module_name, name, low, high, inclusive, RangeUnroll::MOST_TRIPS)
+                append(text, &copy)
+                text.extend("}\n")
+
+        # Whether `body` holds a loop that unrolls in full, and no `break` or `continue`, which would leave a copy of the body rather than the loop.
+        def holds_unrolled_loop(writer: Writer&, module_name: sview, body: darray[Ast::Stmt]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            inner: mutable darray[Ast::Stmt] = []
+            RangeIndexing::inner_statements(body, inner)
+            for statement in inner |found: bool = false| -> found:
+                match statement:
+                    Stmt.Break(break_label, break_pos):
+                        return false
+                    Stmt.Continue(continue_label, continue_pos):
+                        return false
+                    Stmt.For(bind, variables, iterable, loop_body, loop_pos):
+                        if iterable is Expr.Binary(low, range_operator, high, range_pos):
+                            if range_operator == Lexer::TokenKind.RangeLt or range_operator == Lexer::TokenKind.Range:
+                                found <- found or unrolls_in_full(writer, module_name, variables[0] if variables.count > 0 else bind, low, high, range_operator == Lexer::TokenKind.Range, loop_body)
+                    _:
+                        pass
 
         """
         Whether the loop that counts `counter` from `low` up to `high` follows
@@ -223,20 +312,26 @@ extend MetalWriter:
         RangeUnroll::MOST_TRIPS times, and `body` indexes an array the thread
         holds with an index that names `counter`. A bound is read as a fixed
         array's length is (MetalProgram::fixed_length), such as `LOADS * 2`.
-        `inclusive` says the range includes `high`.
+        A loop from a constant up to arithmetic on value parameters of the
+        template being written is unrolled where its body indexes such an
+        array, since each instance of the template fixes its bound. `inclusive`
+        says the range includes `high`.
         """
         def unrolls_in_full(writer: Writer&, module_name: sview, counter: sview, low: Ast::Expr, high: Ast::Expr, inclusive: bool, body: darray[Ast::Stmt]&) -> bool can[Abort.Panic, Memory.Allocate]:
             return false if counter == "" or counter == "_"
             first: i64 = MetalProgram::fixed_length(writer.index, module_name, low)
             last: i64 = MetalProgram::fixed_length(writer.index, module_name, high)
-            return false if first < 0 or last < 0 or last > RangeUnroll::LARGEST_BOUND
+            fixed_in_instances: bool = first >= 0 and last < 0 and fixed_by_instance(writer, module_name, high)
+            return false if not fixed_in_instances and (first < 0 or last < 0 or last > RangeUnroll::LARGEST_BOUND)
             trips: i64 = last - first + (1 if inclusive else 0)
-            return false if trips <= 0 or trips > RangeUnroll::MOST_TRIPS
+            return false if not fixed_in_instances and (trips <= 0 or trips > RangeUnroll::MOST_TRIPS)
             names: mutable darray[sview] = []
             RangeIndexing::indexed_names(body, counter, names)
             any name in names where holds_array(writer, module_name, name)
 
-        # Whether `name` is a parameter or local of the function being written whose type is a fixed array, which the thread holds itself rather than in device memory.
+        # Whether `name` is a parameter or local of the function being written whose type is a fixed array, which the thread holds itself rather than in device memory. A name declared more than once is one where every declaration is such an array, as where several loops each carry an array of their own length under one name.
         def holds_array(writer: Writer&, module_name: sview, name: sview) -> bool can[Abort.Panic]:
-            return false if declarations_named(writer, name, "") == 0
+            declared: usize = declarations_named(writer, name, "")
+            return false if declared == 0
+            return true if declarations_named(writer, name, HELD_ARRAYS) == declared
             not (array_element(type_of_name(writer, module_name, name, 0).type_expression) is Expr.Absent)

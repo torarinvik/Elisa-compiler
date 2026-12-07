@@ -2,12 +2,15 @@
 The Metal source being written, in the parts it is put together from, and
 the types of the program in Metal's spelling. A reference to a buffer is a
 pointer into device memory; a fixed array `T[N]` is Metal's `array<T, N>`,
-whose length N is written as the whole number it folds to; a struct
-is written the first time a type names it, after the structs its own fields
-name; an enum is written as the integer type that backs it, or as its struct
-where a variant carries values. A generic struct `Pair[T]` is a template,
+whose length N is written as the whole number it folds to, or as the
+template's value parameter that it names; a struct is written the
+first time a type names it, after the structs its own fields name; an enum
+is written as the integer type that backs it, or as its struct where a
+variant carries values. A generic struct `Pair[T]` is a template,
 `template <typename T> struct Pair`, and `Pair[f32]` is `Pair<float>`. A
-type alias is the type it names. A tuple is a struct whose name spells its
+value parameter `N: usize` is the template's value `ulong N`, and a
+use writes its value where a type parameter's type would stand. A type alias
+is the type it names. A tuple is a struct whose name spells its
 fields' types and labels, so every place that writes the same tuple type
 writes the same struct. The standard library's atomic types are refused:
 their operations would be plain reads and writes that race in Metal source.
@@ -54,6 +57,10 @@ module MetalWriter:
             place: mutable Place
             # The names of the tuple structs written so far, each ended by a newline.
             tuple_names: mutable darray[u8]
+            # Whether integer arithmetic wraps where it overflows (`-foverflow=wrap`), rather than failing.
+            wraps: bool
+            # The counters of the loops being written that unroll, innermost last.
+            unrolled: mutable darray[sview]
 
         # A problem with the construct being written, at the line being written.
         def problem(writer: mutable Writer&, what: sview, name: sview) -> void can[Abort.Panic, Memory.Allocate]:
@@ -156,7 +163,7 @@ module MetalWriter:
                 enclosing_record: i64 = writer.place.record
                 writer.place.record <- position.i64()
                 definition: mutable darray[u8] = []
-                template_head(&definition, writer, entry.generics, record_name)
+                template_head(&definition, writer, entry.generics)
                 definition.extend("struct ")
                 MetalNames::declared(&definition, entry.module_name, record_name)
                 definition.extend(" {\n")
@@ -171,16 +178,74 @@ module MetalWriter:
                 writer.place.record <- enclosing_record
                 writer.place.line <- before
 
-        # Writes `template <typename T, ...>` before a generic struct or function `name`, and nothing before any other. A parameter that is a value rather than a type is refused.
-        def template_head(text: mutable darray[u8]&, writer: mutable Writer&, generics: MetalProgram::Generics, name: sview) -> void can[Abort.Panic, Memory.Allocate]:
+        # Writes `template <typename T, ulong N, ...>` before a generic struct or function, a value parameter with its type, and nothing before any other.
+        def template_head(text: mutable darray[u8]&, writer: mutable Writer&, generics: MetalProgram::Generics) -> void can[Abort.Panic, Memory.Allocate]:
             return if generics.count == 0
-            problem(writer, "a generic value parameter of", name) if generics.values > 0
             text.extend("template <")
             for number in 0..<generics.count |text, writer, generics|:
                 text.extend(", ") if number > 0
-                text.extend("typename ")
+                value_type_name: sview = MetalProgram::generic_value_type(writer.index, generics, number)
+                text.extend(value_type_name if value_type_name.len > 0 else "typename")
+                text.push(32)
                 MetalNames::local(text, MetalProgram::generic_name(writer.index, generics, number))
             text.extend(">\n")
+
+        """
+        Writes `<A, 4>` for the arguments a use of the generic declaration
+        `generics` describes names in brackets: a type for a type parameter,
+        and for a value parameter the whole number it folds to, or the value
+        parameter of the template being written that it names. Writes nothing
+        where it names none.
+        """
+        def template_arguments(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, generics: MetalProgram::Generics, arguments: darray[Ast::Expr]&) -> void can[Abort.Panic, Memory.Allocate]:
+            return if arguments.count == 0
+            text.push(60)
+            for position in 0..<arguments.count |text, writer, generics, arguments|:
+                text.extend(", ") if position > 0
+                value: bool = position < generics.count and MetalProgram::generic_value_type(writer.index, generics, position).len > 0
+                if not value:
+                    value_type(text, writer, module_name, arguments[position])
+                elif not template_value(text, writer, module_name, arguments[position]):
+                    problem(writer, "a value argument that is neither a constant integer nor a value parameter", "")
+            text.push(62)
+
+        """
+        Writes `length`, an array's length or a template's value argument: the
+        whole number it folds to, or the value parameter of the template being
+        written that it names, which each instance of the template fixes.
+        Returns false where it is neither.
+        """
+        def template_value(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, length: Ast::Expr) -> bool can[Abort.Panic, Memory.Allocate]:
+            folded: i64 = MetalProgram::fixed_length(writer.index, module_name, length)
+            if folded >= 0:
+                integer(text, folded)
+                return true
+            if length is Expr.Ident(length_name, name_pos):
+                if is_value_parameter(writer, length_name):
+                    MetalNames::local(text, length_name)
+                    return true
+            false
+
+        # Whether `length` is a whole number once each instance of the template being written fixes its value parameters: a constant length, a value parameter, or arithmetic on them.
+        def fixed_by_instance(writer: Writer&, module_name: sview, length: Ast::Expr) -> bool can[Abort.Panic]:
+            return true if MetalProgram::fixed_length(writer.index, module_name, length) >= 0
+            match length:
+                Expr.Ident(length_name, name_pos):
+                    return is_value_parameter(writer, length_name)
+                Expr.Paren(inner, inner_pos):
+                    return fixed_by_instance(writer, module_name, inner)
+                Expr.Binary(left, binary_operator, right, binary_pos):
+                    return fixed_by_instance(writer, module_name, left) and fixed_by_instance(writer, module_name, right)
+                _:
+                    pass
+            false
+
+        # Whether `name` is a value parameter of the struct being written, or, outside a struct, of the function being written.
+        def is_value_parameter(writer: Writer&, name: sview) -> bool can[Abort.Panic]:
+            if writer.place.record >= 0:
+                return MetalProgram::is_value_parameter(writer.index, writer.index.records[writer.place.record.usize()].generics, name)
+            return false if writer.typing.function < 0
+            MetalProgram::is_value_parameter(writer.index, writer.index.functions[writer.typing.function.usize()].generics, name)
 
         # Whether `type_expression` names `name` anywhere inside it, as `Pair[T]&` names `T`.
         def type_names(type_expression: Ast::Expr, name: sview) -> bool can[Abort.Panic]:
@@ -240,17 +305,17 @@ module MetalWriter:
                     return
             problem(writer, "a type of this shape", "")
 
-        # `T[N]` is Metal's `array<T, N>`, held in the thread's own memory and passed and returned by value. Its length is written as the integer it folds to.
+        # `T[N]` is Metal's `array<T, N>`, held in the thread's own memory and passed and returned by value. Its length is written as template_value writes it.
         def array_type(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, element_type: Ast::Expr, length: Ast::Expr) -> void can[Abort.Panic, Memory.Allocate]:
-            folded: i64 = MetalProgram::fixed_length(writer.index, module_name, length)
-            if folded < 0:
-                problem(writer, "a fixed array whose length is not a constant integer", "")
+            written: mutable darray[u8] = []
+            written.extend("array<")
+            value_type(&written, writer, module_name, element_type)
+            written.extend(", ")
+            if not template_value(&written, writer, module_name, length):
+                problem(writer, "a fixed array whose length is neither a constant integer nor a value parameter", "")
                 return
-            text.extend("array<")
-            value_type(text, writer, module_name, element_type)
-            text.extend(", ")
-            integer(text, folded)
-            text.push(62)
+            written.push(62)
+            append(text, &written)
 
         # `reference` is a reference type written `mutable T&`: a pointer through which the kernel writes.
         def mutable_pointer_type(text: mutable darray[u8]&, writer: mutable Writer&, module_name: sview, reference: Ast::Expr) -> void can[Abort.Panic, Memory.Allocate]:
@@ -360,9 +425,5 @@ module MetalWriter:
             return false if position < 0 or writer.index.records[position.usize()].generics.count == 0
             want_record(writer, position.usize())
             MetalNames::declared(text, writer.index.records[position.usize()].module_name, path.name)
-            text.push(60)
-            for argument_position in 0..<arguments.count |text, writer, arguments|:
-                text.extend(", ") if argument_position > 0
-                value_type(text, writer, module_name, arguments[argument_position])
-            text.push(62)
+            template_arguments(text, writer, module_name, writer.index.records[position.usize()].generics, arguments)
             true
