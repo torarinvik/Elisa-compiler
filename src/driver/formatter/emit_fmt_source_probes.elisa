@@ -38,8 +38,11 @@ extend FmtUnparse:
 
 
 
-        def fmt_can_is_postfixable(statement: Ast::Stmt, tokens: darray[Lexer::Token]&) -> bool:
+        def fmt_can_is_postfixable(statement: Ast::Stmt, tokens: darray[Lexer::Token]&, source: u8&) -> bool:
             can Memory.Allocate, Abort.Panic:
+                # stage0's formatInlineCanStmt keeps the block when the statement already
+                # holds a grant of its own (`return try (f() can E) else v`).
+                return false if (fmt_statement_holds_grant(statement, tokens, source) can Global{Read,Write})
                 if statement is Stmt.Expr(fmt_cp_expr, fmt_cp_line):
                     if fmt_cp_expr is Expr.Call(fmt_cp_callee, fmt_cp_args, fmt_cp_names, fmt_cp_cl):
                         if fmt_cp_callee is Expr.Ident(fmt_cp_name, fmt_cp_il):
@@ -58,6 +61,24 @@ extend FmtUnparse:
                 if statement is Stmt.Match(fmt_cp_scrut, fmt_cp_arms, fmt_cp_ml):
                     return fmt_line_starts_with_catch(tokens, fmt_cp_ml.line, fmt_cp_ml.offset) can Global{Read,Write}
                 return false
+
+
+
+        # Whether the tokens of STATEMENT, from its first token to the end of its logical
+        # line, hold a `can` grant.
+        def fmt_statement_holds_grant(statement: Ast::Stmt, tokens: darray[Lexer::Token]&, source: u8&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                position: Ast::Pos = Ast::stmt_pos(statement)
+                range: (found: bool, start: usize, stop: usize) = emit_ast_range_at(tokens, position.line, position.offset) can Global{Read,Write}
+                return false if not range.found
+                source_length: usize = Lexer::token_stream_source_length(tokens)
+                return while index < tokens.count |index: mutable usize = range.start, found: mutable bool = false| -> found:
+                    kind: Lexer::TokenKind = tokens[index].kind
+                    break if kind == Lexer::TokenKind.Newline or kind == Lexer::TokenKind.Dedent or kind == Lexer::TokenKind.Indent or kind == Lexer::TokenKind.Eof
+                    if kind == Lexer::TokenKind.Ident and Lexer::text_or_empty(tokens[index], source, source_length) == "can" and fmt_can_is_grant(tokens, source, index):
+                        found <- true
+                        break
+                    index <- index + 1
 
 
 
@@ -124,15 +145,11 @@ extend FmtUnparse:
                     stop <- stop + 1
                 can_index: mutable usize = 0
                 can_found: mutable bool = false
-                grant_stop: mutable usize = stop
                 depth: mutable i64 = 0
-                for probe in range.start..<stop |can_index, can_found, grant_stop, depth, tokens, source|:
+                for probe in range.start..<stop |can_index, can_found, depth, tokens, source|:
                     kind: Lexer::TokenKind = tokens[probe].kind
                     depth <- depth + 1 if kind == Lexer::TokenKind.LParen or kind == Lexer::TokenKind.LBracket
                     depth <- depth - 1 if kind == Lexer::TokenKind.RParen or kind == Lexer::TokenKind.RBracket
-                    # A depth-0 postfix `if` ends the grant span: the parser desugared it
-                    # into the enclosing block; the tail is not part of the clause.
-                    grant_stop <- probe if can_found and depth == 0 and kind == Lexer::TokenKind.If and probe < grant_stop
                     continue if can_found
                     continue if depth != 0 or kind != Lexer::TokenKind.Ident
                     if Lexer::text_or_empty(tokens[probe], source, Lexer::token_stream_source_length(tokens)) == "can" and fmt_can_is_grant(tokens, source, probe):
@@ -142,8 +159,71 @@ extend FmtUnparse:
                         can_index <- probe
                         can_found <- true
                 return if not can_found
+                # The grant runs from `can` to the end of the statement, which for a call
+                # spread over several lines (`f(\n    a,\n) can E`) is past LINE: scan
+                # forward instead of stopping at LINE's last token. A postfix `if` also ends
+                # it: the parser desugared the guard into the enclosing block.
+                statement_end: usize = while index < tokens.count |index: mutable usize = can_index + 1| -> index:
+                    kind: Lexer::TokenKind = tokens[index].kind
+                    break if kind == Lexer::TokenKind.Newline or kind == Lexer::TokenKind.Dedent or kind == Lexer::TokenKind.Indent or kind == Lexer::TokenKind.Eof or kind == Lexer::TokenKind.If
+                    index <- index + 1
                 fmt_push(buffer, " can ")
-                emit_permission_tokens(buffer, tokens, source, can_index + 1, grant_stop)
+                emit_permission_tokens(buffer, tokens, source, can_index + 1, statement_end)
+
+
+
+        # The index of the `(` that opens the group at POSITION, or tokens.count when the
+        # token there is not one. The tokens of one flat unit are ordered by source offset,
+        # so it is found by binary search; a token stream out of order simply finds none.
+        def fmt_group_open_index(tokens: darray[Lexer::Token]&, position: Ast::Pos) -> usize:
+            can Abort.Panic:
+                first_at_offset: usize = while low < high |low: mutable usize = 0, high: mutable usize = tokens.count| -> low:
+                    middle: usize = low + (high - low) / 2
+                    if tokens[middle].start < position.offset:
+                        low <- middle + 1
+                    else:
+                        high <- middle
+                # The zero-width INDENT that opens a block shares its offset with the block's
+                # first token, so a group opening a block's first statement sits after it.
+                open_index: usize = while index < tokens.count and tokens[index].start == position.offset and tokens[index].kind != Lexer::TokenKind.LParen |index: mutable usize = first_at_offset| -> index:
+                    index <- index + 1
+                return tokens.count if:
+                    open_index >= tokens.count
+                    tokens[open_index].start != position.offset
+                    tokens[open_index].line != position.line
+                    tokens[open_index].kind != Lexer::TokenKind.LParen
+                open_index
+
+        # Whether a `try` keyword stands right before the group at POSITION
+        # (`try (f() can E)`). The parser erases the keyword, so it is read from the tokens.
+        def fmt_group_has_try(tokens: darray[Lexer::Token]&, position: Ast::Pos) -> bool:
+            can Abort.Panic:
+                open_index: usize = fmt_group_open_index(tokens, position)
+                open_index < tokens.count and open_index > 0 and tokens[open_index - 1].kind == Lexer::TokenKind.Try
+
+        # A grant written inside a group, `(f() can E1, E2)`, prints inside the same pair, as
+        # stage0's grouped grant does. The parser keeps only the group and its `(` position,
+        # so the grant is read back from the tokens between that `(` and its matching `)`.
+        def fmt_render_group_grant(buffer: mutable darray[u8]&, tokens: darray[Lexer::Token]&, source: u8&, position: Ast::Pos) -> void:
+            can Memory.Allocate, Abort.Panic, Unsafe.PointerCast:
+                open_index: usize = fmt_group_open_index(tokens, position)
+                return if open_index == tokens.count
+                source_length: usize = Lexer::token_stream_source_length(tokens)
+                depth: mutable i64 = 0
+                can_index: mutable usize = tokens.count
+                close_index: mutable usize = tokens.count
+                for probe in open_index..<tokens.count |depth, can_index, close_index, tokens, source, source_length|:
+                    kind: Lexer::TokenKind = tokens[probe].kind
+                    depth <- depth + 1 if kind == Lexer::TokenKind.LParen or kind == Lexer::TokenKind.LBracket
+                    depth <- depth - 1 if kind == Lexer::TokenKind.RParen or kind == Lexer::TokenKind.RBracket
+                    if depth == 0:
+                        close_index <- probe
+                        break
+                    if depth == 1 and can_index == tokens.count and kind == Lexer::TokenKind.Ident:
+                        can_index <- probe if Lexer::text_or_empty(tokens[probe], source, source_length) == "can" and fmt_can_is_grant(tokens, source, probe)
+                return if can_index == tokens.count or close_index == tokens.count
+                fmt_push(buffer, " can ")
+                emit_permission_tokens(buffer, tokens, source, can_index + 1, close_index)
 
 
 
