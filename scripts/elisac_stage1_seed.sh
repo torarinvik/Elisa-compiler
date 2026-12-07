@@ -92,21 +92,44 @@ seed_build() {
   # for hosts that need a different shared filesystem.
   ELISA_SEED_GLOBAL_LOCK_DIR="${ELISA_STAGE1_GLOBAL_SEED_LOCK_DIR:-/tmp/elisac-stage1-global-seed.lock}"
   global_seed_lock="$ELISA_SEED_GLOBAL_LOCK_DIR"
-  if ! mkdir "$global_seed_lock" 2>/dev/null; then
+  # A seed that finds the host lock held waits for it by default: refusing at once left
+  # the old product in place, and a caller that went on to run checks tested it without
+  # saying so. ELISA_STAGE1_SEED_WAIT=0 restores the refusal (status 2).
+  # Record this seed as the local lock's owner first, so a seed of the same tree that
+  # arrives while this one waits sees a live owner rather than an unrecorded one.
+  printf '%s\n' "$$" >"$seed_lock/pid"
+  local seed_wait_announced=0 seed_unrecorded_polls=0
+  while ! mkdir "$global_seed_lock" 2>/dev/null; do
     global_seed_lock_pid=""
     if [[ -f "$global_seed_lock/pid" ]]; then
       global_seed_lock_pid="$(<"$global_seed_lock/pid")"
     fi
     if [[ -z "$global_seed_lock_pid" ]]; then
-      rmdir "$seed_lock" 2>/dev/null || true
-      echo "seed: global lock owner is not yet recorded; refusing to reclaim $global_seed_lock" >&2
-      exit 2
+      # The owner records itself right after creating the lock; allow it ten seconds.
+      seed_unrecorded_polls=$((seed_unrecorded_polls + 1))
+      if [[ "${ELISA_STAGE1_SEED_WAIT:-1}" == 0 || "$seed_unrecorded_polls" -gt 10 ]]; then
+        rm -f "$seed_lock/pid"
+        rmdir "$seed_lock" 2>/dev/null || true
+        echo "seed: global lock owner is not yet recorded; refusing to reclaim $global_seed_lock" >&2
+        exit 2
+      fi
+      sleep 1
+      continue
     fi
-    if [[ -n "$global_seed_lock_pid" ]] && kill -0 "$global_seed_lock_pid" 2>/dev/null; then
-      rm -f "$seed_lock/pid"
-      rmdir "$seed_lock" 2>/dev/null || true
-      echo "seed: another Elisa self-host seed is already running on this host (pid $global_seed_lock_pid); refusing concurrent high-memory build" >&2
-      exit 2
+    seed_unrecorded_polls=0
+    if kill -0 "$global_seed_lock_pid" 2>/dev/null; then
+      if [[ "${ELISA_STAGE1_SEED_WAIT:-1}" == 0 ]]; then
+        rm -f "$seed_lock/pid"
+        rmdir "$seed_lock" 2>/dev/null || true
+        echo "seed: another Elisa self-host seed is already running on this host (pid $global_seed_lock_pid); refusing concurrent high-memory build" >&2
+        exit 2
+      fi
+      if [[ "$seed_wait_announced" == 0 ]]; then
+        echo "seed: waiting for the Elisa self-host seed of pid $global_seed_lock_pid to finish (ELISA_STAGE1_SEED_WAIT=0 refuses instead)" >&2
+        seed_wait_announced=1
+      fi
+      sleep 5
+      continue
     fi
     rm -f "$global_seed_lock/pid"
     rmdir "$global_seed_lock" 2>/dev/null || {
@@ -115,13 +138,7 @@ seed_build() {
       echo "seed: could not acquire stale global lock $global_seed_lock" >&2
       exit 2
     }
-    mkdir "$global_seed_lock" || {
-      rm -f "$seed_lock/pid"
-      rmdir "$seed_lock" 2>/dev/null || true
-      echo "seed: could not acquire global lock $global_seed_lock" >&2
-      exit 2
-    }
-  fi
+  done
   printf '%s\n' "$$" >"$seed_lock/pid"
   printf '%s\n' "$$" >"$global_seed_lock/pid"
   # A seed stopped at its deadline is killed outright and removes nothing. Both seed locks
