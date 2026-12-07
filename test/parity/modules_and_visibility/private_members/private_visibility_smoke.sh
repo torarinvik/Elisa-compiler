@@ -64,6 +64,25 @@ def main() -> i64:
     return hidden()
 ELISA
 
+check_case section_type_alias reject <<'ELISA'
+module Provider:
+    private:
+        type Secret = i64
+
+def main() -> i64:
+    value: Provider::Secret = 3
+    return value
+ELISA
+
+check_case prefixed_type_alias reject <<'ELISA'
+module Provider:
+    private type Secret = i64
+
+def main() -> i64:
+    value: Provider::Secret = 3
+    return value
+ELISA
+
 check_case selective_public_collision accept <<'ELISA'
 module A:
     private:
