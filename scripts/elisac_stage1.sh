@@ -20,6 +20,7 @@
 #   elisac_stage1.sh -o out.o source.elisa
 #   elisac_stage1.sh -emit wasm -o demo.wasm source.elisa
 #   elisac_stage1.sh --seed          # seed build using the selected bootstrap compiler
+#   elisac_stage1.sh --rebuild       # seed build using a snapshot of this checkout's stage1 product
 #   elisac_stage1.sh --emit-driver   # only build the product binary (needs seed elisac)
 set -euo pipefail
 
@@ -32,6 +33,9 @@ if [[ "$(uname -s)" == Darwin && -z "${DEVELOPER_DIR:-}" && -d /Library/Develope
 fi
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "${1:-}" == "--rebuild" ]]; then
+  exec bash "$ROOT/scripts/stage1_build_support/stage1_rebuild.sh"
+fi
 BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 # `ELISA_STAGE1_BIN` is a product override, but callers commonly obtain it from
 # `command -v elisac-stage1`, which is the installed host wrapper rather than the
