@@ -73,11 +73,11 @@ if "candidate_path: mutable sview @source" not in captured_family:
 import_scope = function_source(EWR, "ewr_imported_callable_scope")
 wildcard_lookup = import_scope.find('binding.name == "__binding_wildcard_import"')
 wildcard_return = import_scope.find("return (true, scope_length) if visible")
-selective_lookup = import_scope.find("callable_program_selective_import_row(annotations, name, candidate_module)")
+selective_lookup = import_scope.find("callable_program_selective_import_row(annotations, name, candidate_module, caller_module)")
 if min(wildcard_lookup, wildcard_return, selective_lookup) < 0 or not (
     wildcard_lookup < wildcard_return < selective_lookup
 ):
-    raise SystemExit("EWR callable lookup must prefer the nearest lexical wildcard before program-wide selective aliases")
+    raise SystemExit("EWR callable lookup must prefer the nearest lexical wildcard before the caller's visible selective imports")
 
 callable_lookup = function_source(EWR, "ewr_infallible_callable_scope")
 import_projection = function_source(EWR, "ewr_import_scope_rows")

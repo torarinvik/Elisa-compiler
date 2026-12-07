@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# A sibling module's selective ErrorSet-alias import is visible program-wide in Core.
+# A sibling module's selective ErrorSet-alias import does not reach Origin: an import
+# counts only in its own module and the modules inside it (docs/language imports).
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -16,42 +17,31 @@ stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
 stage0_status=$?
 set -e
 [[ "$stage0_status" -ne 0 ]] || {
-  printf 'sibling imported-alias smoke expected one controlled Try mismatch:\n%s\n' "$stage0_output" >&2
+  printf 'Stage0 accepted an ErrorSet alias imported only by a sibling module:\n%s\n' "$stage0_output" >&2
   exit 1
 }
 
+# Both compilers report the alias as unknown where Origin names it, and nothing else.
 stage0_rows="$(printf '%s\n' "$stage0_output" \
-    | sed -E -n 's#^.*:([0-9]+):[0-9]+-[0-9]+: cannot propagate.*$#L\1#p' \
+    | sed -E -n 's#^.*:([0-9]+):[0-9]+-[0-9]+: unknown error set or variant "AliasExpected"$#L\1#p' \
     | LC_ALL=C sort)"
 stage1_output="$("$RPT" < "$FIXTURE")"
 stage1_rows="$(printf '%s\n' "$stage1_output" \
-    | sed -E -n 's#^[[:space:]]*L([0-9]+) cannot propagate.*$#L\1#p' \
+    | sed -E -n 's#^[[:space:]]*L([0-9]+) unknown error set or variant "AliasExpected"$#L\1#p' \
     | LC_ALL=C sort)"
-expected_rows='L25'
+expected_rows='L10'
 
 [[ "$stage0_rows" == "$expected_rows" ]] || {
   printf 'Stage0 sibling imported-alias diagnostics differ:\n%s\n%s\n' "$stage0_rows" "$stage0_output" >&2
-  exit 1
-}
-[[ $(grep -cF 'cannot propagate' <<< "$stage0_output") == 1 ]] || {
-  printf 'Stage0 reported an unexpected Try diagnostic count:\n%s\n' "$stage0_output" >&2
-  exit 1
-}
-grep -q 'cannot propagate Provider.Expected from a function returning Consumer.Fault' <<< "$stage0_output" || {
-  printf 'Stage0 did not resolve AliasExpected to Provider.Expected:\n%s\n' "$stage0_output" >&2
-  exit 1
-}
-grep -q '^D 1$' <<< "$stage1_output" || {
-  printf 'Stage1 reported an unexpected diagnostic count:\n%s\n' "$stage1_output" >&2
   exit 1
 }
 [[ "$stage1_rows" == "$expected_rows" ]] || {
   printf 'Stage1 sibling imported-alias diagnostics differ:\n%s\n%s\n' "$stage1_rows" "$stage1_output" >&2
   exit 1
 }
-grep -q 'cannot propagate Provider.Expected from a function returning Consumer.Fault' <<< "$stage1_output" || {
-  printf 'Stage1 did not resolve AliasExpected to Provider.Expected:\n%s\n' "$stage1_output" >&2
+if grep -qF 'cannot propagate' <<< "$stage0_output$stage1_output"; then
+  printf 'a compiler resolved the sibling-imported alias:\n%s\n%s\n' "$stage0_output" "$stage1_output" >&2
   exit 1
-}
+fi
 
-printf 'bare-variant sibling imported-alias smoke OK: Stage0 and Stage1 resolve the global alias consistently\n'
+printf 'bare-variant sibling imported-alias smoke OK: neither compiler lets a sibling import reach Origin\n'

@@ -13,15 +13,15 @@ def check_try_family_visibility(
             "current_module: sview @source" not in facts['generic_return_facts']:
         raise SystemExit("Try generic-return identity must keep its caller-guaranteed source-backed module through its annotation scan")
     if "scope_bound and not catch_module_is_ancestor(import_module, function_module)" not in facts['import_path_match']:
-        raise SystemExit("Try import path matching must distinguish lexical wildcard visibility from program-wide selective imports")
+        raise SystemExit("Try import path matching must distinguish lexical wildcard visibility from selective imports, which also count only in their own module")
     wildcard_scope_filter = 'import_row.module != scope_module or import_row.name != "__binding_wildcard_import"'
     if not all(fragment in facts['direct_import_visibility'] for fragment in (
             "try_error_alias_module_visible(annotations, declaration.module, function_module)",
             wildcard_scope_filter,
             'if scope_module == ""',
             'import_row.owner != "__from_member" or import_row.name != declaration.name',
-            "function_module, declaration.module, false)")) or facts['direct_import_visibility'].index('if scope_module == ""') < facts['direct_import_visibility'].index(wildcard_scope_filter):
-        raise SystemExit("Try direct ErrorSet lookup must search lexical wildcard imports before the first program-level selective import")
+            "function_module, declaration.module, true)")) or facts['direct_import_visibility'].index('if scope_module == ""') < facts['direct_import_visibility'].index(wildcard_scope_filter):
+        raise SystemExit("Try direct ErrorSet lookup must search lexical wildcard imports before the first visible selective import")
     direct_selective_start = facts['direct_import_visibility'].index('if scope_module == ""')
     direct_selective_member = facts['direct_import_visibility'].index('import_row.owner != "__from_member" or import_row.name != declaration.name', direct_selective_start)
     direct_selective_return = facts['direct_import_visibility'].index("return try_error_set_import_path_matches", direct_selective_member)
@@ -29,13 +29,13 @@ def check_try_family_visibility(
             wildcard_scope_filter,
             'if scope_module == ""',
             'import_row.owner != "__from_member" or import_row.name != name',
-            "function_module, declaration_module, false)")) or facts['alias_visibility'].index('if scope_module == ""') < facts['alias_visibility'].index(wildcard_scope_filter):
-        raise SystemExit("Try type-alias lookup must search lexical wildcard imports before the first program-level selective import")
+            "function_module, declaration_module, true)")) or facts['alias_visibility'].index('if scope_module == ""') < facts['alias_visibility'].index(wildcard_scope_filter):
+        raise SystemExit("Try type-alias lookup must search lexical wildcard imports before the first visible selective import")
     alias_selective_start = facts['alias_visibility'].index('if scope_module == ""')
     alias_selective_member = facts['alias_visibility'].index('import_row.owner != "__from_member" or import_row.name != name', alias_selective_start)
     alias_selective_return = facts['alias_visibility'].index("return try_error_set_import_path_matches", alias_selective_member)
     if direct_selective_return < direct_selective_member or alias_selective_return < alias_selective_member:
-        raise SystemExit("Try selective import lookup must stop at the first program-level alias target")
+        raise SystemExit("Try selective import lookup must stop at the first visible import target")
     for fixture_name, smoke_name in (
             ("try_bare_variant_sibling_selective_import.elisa", "try_bare_variant_sibling_selective_import_smoke.sh"),
             ("try_bare_variant_sibling_imported_alias.elisa", "try_bare_variant_sibling_imported_alias_smoke.sh"),
