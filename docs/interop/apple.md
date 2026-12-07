@@ -114,8 +114,10 @@ result. Its length is a whole number the writer works out from integer
 literals and constants, with `+`, `-`, `*`, `/`, `%`, `<<`, `>>`, `&`, `|`
 and `^` between them, as in `f32[LOADS]` or `f32[LOADS * 2]`, and is
 written as that number. Inside a generic function the length may also be
-one of its value parameters, as in `f32[N]`, and is written as that name,
-whose value each instance of the template fixes (see below). An array literal such as `[0.0, 0.0]` is written as a
+one of its value parameters, as in `f32[N]`, or `+`, `-`, `*`, `/` and `%`
+between them and such numbers, as in `f32[SIZE * FEATURES]`. It is then
+written as that arithmetic, `array<float, (SIZE * FEATURES)>`, whose value
+each instance of the template fixes (see below). An array literal such as `[0.0, 0.0]` is written as a
 brace initialiser, `{0.0f, 0.0f}`, and each element takes the array's
 element type.
 

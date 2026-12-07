@@ -197,7 +197,8 @@ echo "  generic structs and functions written as templates"
 # the value a literal, a constant or the caller's own parameter names; loops bounded by N or `2 * N` over held arrays unroll,
 # as do the loops of `paired`, which each carry an array named `held` of a different length. The loops of `crossed`
 # that hold loops which unroll are written out: one bounded by N as 32 guarded copies and a loop for the trips past
-# them, one bounded by constants as a copy for each of its two trips; the loops inside stay marked.
+# them, one bounded by constants as a copy for each of its two trips; the loops inside stay marked. The array of
+# `grouped` is `array<float, (SIZE * FEATURES)>`, arithmetic on two value parameters.
 values="$WORK/generic_values.metal"
 "$STAGE1" -Wnever-leak=strict -emit msl -o "$values" "$VALUES_SOURCE" >"$WORK/values.log" 2>&1 || {
     cat "$WORK/values.log" >&2
@@ -218,6 +219,8 @@ marked="$(grep -A1 '^#pragma unroll$' "$values")"
 [[ "$(grep -c '^for (.* column = 0, ' <<<"$marked")" == "$(grep -c '^for (.* column = 0, ' "$values")" ]] || fail "a loop inside a loop written out is not marked to unroll"
 grep -A2 '^array<float, 8> held = {};$' "$values" | grep -q '^#pragma unroll$' || fail "a loop over an array it carries, under a name another loop's array shares, is not marked to unroll"
 grep -A1 '^#pragma unroll$' "$values" | grep -q '^for (decltype((0) + ((2 \* N))) item = 0, elisa_end_item = (2 \* N); ' || fail "the loop bounded by arithmetic on a value parameter is not marked to unroll"
+grep -q '^array<float, (SIZE \* FEATURES)> kept = {};$' "$values" || fail "an array whose length is arithmetic on value parameters is not written with that arithmetic"
+grep -q 'Windows__grouped<2, 3>(values, index, elisa_launch)' "$values" || fail "a call does not write the values of two value parameters"
 # A buffer index that adds an unrolled counter to a base adds them in 64 bits, where overflow cannot wrap them;
 # `-foverflow=wrap` asks for the wrap, so there the sum keeps 32 bits.
 grep -q '^held\[item\] = values\[(ulong)(first) + (ulong)(((uint)(item)))\];$' "$values" || fail "a buffer index that adds an unrolled counter is not summed in 64 bits"
