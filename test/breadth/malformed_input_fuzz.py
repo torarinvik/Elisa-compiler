@@ -202,6 +202,23 @@ def check_case(case):
     return False
 
 
+COMPILER_SOURCES = Path(ROOT, "src").resolve()
+
+def includes_compiler_sources(seed, data):
+    """Whether the program includes the compiler's own sources to test its internals.
+
+    Its mutants leave those sources whole and mutate only the program's own lines, as the
+    mutants of every other program do, yet each would compile the compiler's semantic module
+    again: half a minute and several gigabytes per mutant, where other mutants take a fraction
+    of a second."""
+    for line in data.decode(errors="replace").splitlines():
+        if line.startswith('include "'):
+            target = (seed.parent / line.split('"')[1]).resolve()
+            if COMPILER_SOURCES in target.parents:
+                return True
+    return False
+
+
 def gate_shard():
     """The gate splits this sweep into shards that run as separate checks. ELISA_GATE_SHARD is
     "K/N" (K counts from 1): shard K checks every N-th program starting at the K-th, after the
@@ -226,8 +243,11 @@ def main():
     diagnostics = sorted((Path(ROOT) / "test/fixtures/diagnostics").rglob("*.elisa"), key=lambda seed: seed.name)
     for seed in regression_programs + diagnostics:
         data = seed.read_bytes()
-        for index in range(MUTANTS_PER_SEED):
-            cases.append((f"{seed.name}#{index}", mutate(data)))
+        mutants = [(f"{seed.name}#{index}", mutate(data)) for index in range(MUTANTS_PER_SEED)]
+        # The mutants of a program that includes the compiler's sources are drawn, so every
+        # other label keeps its bytes, but not checked.
+        if not includes_compiler_sources(seed, data):
+            cases.extend(mutants)
     shard_number, shard_count = gate_shard()
     jobs = max(1, int(os.environ.get("ELISA_MALFORMED_JOBS") or os.environ.get("ELISA_JOBS") or "1"))
     items = ((index, name, data, work) for index, (name, data) in enumerate(cases)
