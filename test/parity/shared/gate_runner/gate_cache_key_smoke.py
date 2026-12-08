@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check parity result caching against environment and tool replacement."""
+"""Check parity result caching against environment and tool replacement, and failure resume."""
 
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[4]
 RUN_ALL = ROOT / "test/parity/run_all.sh"
 CACHE_DIR = ROOT / "build/.gate-cache"
+TREE_HASH = ROOT / "test/parity/shared/gate_runner/gate_tree_hash.py"
+FINGERPRINT = ROOT / "scripts/host_environment/gate_toolchain_fingerprint.py"
 
 
 def bounded(command: list[str]) -> list[str]:
@@ -40,14 +42,85 @@ def run_check(result_dir: Path, name: str, check: Path, env: dict[str, str]) -> 
     return result.stdout
 
 
+def tree_hash(root: Path, core: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        bounded([sys.executable, str(TREE_HASH), str(root)]),
+        env=os.environ | {"ELISA_CORE": str(core)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def check_tree_links() -> None:
+    """A link to a file inside the tree is an input; other links disable the cache."""
+    core = Path(os.environ.get("ELISA_CORE") or ROOT / "../../Go projects/Elisa-core")
+    if tree_hash(ROOT, core).returncode:
+        raise AssertionError("this checkout cannot be fingerprinted, so every gate runs uncached")
+    with tempfile.TemporaryDirectory(prefix="elisa-gate-tree-smoke-") as temporary:
+        root = Path(temporary) / "tree"
+        fake_core = Path(temporary) / "core"
+        for top in ("test", "scripts", "elisacore_std", "src", "tools"):
+            (root / top).mkdir(parents=True)
+        for top in ("src", "test", "vendor", "runtime/elisacore_std"):
+            (fake_core / "compiler" / top).mkdir(parents=True)
+        for name in ("go.mod", "go.sum"):
+            (fake_core / "compiler" / name).write_text(name)
+        (root / "tools/a").write_text("a")
+        (root / "tools/b").write_text("b")
+        link = root / "tools/link"
+        link.symlink_to("a")
+        first = tree_hash(root, fake_core)
+        link.unlink()
+        link.symlink_to("b")
+        retargeted = tree_hash(root, fake_core)
+        link.unlink()
+        (Path(temporary) / "outside").write_text("outside")
+        link.symlink_to("../../outside")
+        leaving = tree_hash(root, fake_core)
+        link.unlink()
+        (root / "tools/directory").mkdir()
+        link.symlink_to("directory")
+        directory = tree_hash(root, fake_core)
+        if first.returncode or retargeted.returncode:
+            raise AssertionError("a link inside the tree disabled the result cache")
+        if first.stdout == retargeted.stdout:
+            raise AssertionError("retargeting a link left the tree hash unchanged")
+        if leaving.returncode == 0:
+            raise AssertionError("a link leaving the tree was fingerprinted")
+        # The walk does not follow directory links, so their contents are unseen: refuse.
+        if directory.returncode != 1 or directory.stderr:
+            raise AssertionError(f"a link to a directory did not cleanly disable the cache: {directory.stderr}")
+
+
+def fingerprint(env: dict[str, str]) -> str:
+    result = subprocess.run(
+        bounded([sys.executable, str(FINGERPRINT)]), env=env, capture_output=True, text=True, check=False
+    )
+    if result.returncode:
+        raise AssertionError(f"toolchain fingerprint failed: {result.stderr}")
+    return result.stdout.strip()
+
+
+def check_bookkeeping_env(env: dict[str, str], temp: Path) -> None:
+    """The gate's own bookkeeping variables must not rotate every key between runs."""
+    base = fingerprint(env)
+    bookkeeping = fingerprint(env | {"ELISA_S0_CACHE_STATS": str(temp / "stats"), "ELISA_GATE_RESUME": "1"})
+    if base != bookkeeping:
+        raise AssertionError("a per-run bookkeeping variable changed the toolchain fingerprint")
+    if base == fingerprint(env | {"ELISA_SOME_SETTING": "1"}):
+        raise AssertionError("an ordinary ELISA_ setting did not change the toolchain fingerprint")
+
+
 def main() -> None:
+    check_tree_links()
     with tempfile.TemporaryDirectory(prefix="elisa-gate-cache-smoke-") as temporary:
         temp = Path(temporary)
         # Fingerprint only the tools this synthetic check can use. Hashing the
         # full developer toolchain for each case competes with live gate jobs.
         tools = temp / "bin"
         tools.mkdir()
-        commands = ["bash", "dirname", "mkdir", "nice", "rm", "sed", "tail", "tr"]
+        commands = ["bash", "cat", "cp", "dirname", "head", "mkdir", "nice", "rm", "sed", "tail", "tr"]
         if sys.platform == "darwin":
             commands.append("otool")
         for command in commands:
@@ -61,13 +134,14 @@ def main() -> None:
             "ELISA_GATE_TREE_HASH": "fixed-test-tree",
             "ELISA_GATE_BINS_HASH": "fixed-test-binaries",
         }
+        check_bookkeeping_env(env, temp)
         result_dir = temp / "results"
         result_dir.mkdir()
         check = temp / "check.sh"
         check.write_text('#!/usr/bin/env bash\n"$Z3"\n')
         check.chmod(0o700)
-        names = (f"gate_env_{os.getpid()}", f"gate_binary_{os.getpid()}")
-        cache_files = [CACHE_DIR / name for name in names]
+        names = (f"gate_env_{os.getpid()}", f"gate_binary_{os.getpid()}", f"gate_resume_{os.getpid()}")
+        cache_files = [CACHE_DIR / f"{name}{suffix}" for name in names for suffix in ("", ".fail", ".fail.log")]
         try:
             first = run_check(result_dir, names[0], check, env | {"Z3": "/usr/bin/true"})
             repeated = run_check(result_dir, names[0], check, env | {"Z3": "/usr/bin/true"})
@@ -89,11 +163,32 @@ def main() -> None:
                 raise AssertionError("identical selected tool did not reuse the successful result")
             if "(cached)" in replaced_tool or "FAIL" not in replaced_tool:
                 raise AssertionError("in-place tool replacement reused a stale result")
+
+            failing = env | {"Z3": "/usr/bin/false"}
+            resume = {"ELISA_GATE_RESUME": "1"}
+            first_failure = run_check(result_dir, names[2], check, failing)
+            replayed = run_check(result_dir, names[2], check, failing | resume)
+            rerun = run_check(result_dir, names[2], check, failing)
+            if "FAIL" not in first_failure or "(cached failure)" in first_failure:
+                raise AssertionError("a first failure was not measured")
+            if "FAIL" not in replayed or "(cached failure)" not in replayed:
+                raise AssertionError("ELISA_GATE_RESUME=1 did not replay an unchanged failure")
+            if "(cached failure)" in rerun:
+                raise AssertionError("a failure was replayed without ELISA_GATE_RESUME=1")
+            result_file = result_dir / f"{names[2]}.result"
+            replayed = run_check(result_dir, names[2], check, failing | resume)
+            if not result_file.read_text().startswith("FAIL\t"):
+                raise AssertionError("a replayed failure did not record a FAIL result")
+            fixed = run_check(result_dir, names[2], check, env | {"Z3": "/usr/bin/true"} | resume)
+            if "FAIL" in fixed or "(cached" in fixed:
+                raise AssertionError("a changed input replayed a stale failure")
+            if (CACHE_DIR / f"{names[2]}.fail").exists():
+                raise AssertionError("a pass left its stale failure record behind")
         finally:
             for cache_file in cache_files:
                 cache_file.unlink(missing_ok=True)
 
-    print("gate_cache_key_smoke OK: unchanged inputs hit; environment and tool changes miss")
+    print("gate_cache_key_smoke OK: unchanged inputs hit; environment and tool changes miss; failures resume; tree links hash; bookkeeping variables keep keys")
 
 
 if __name__ == "__main__":

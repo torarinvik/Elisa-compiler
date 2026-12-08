@@ -21,6 +21,14 @@ def update_file(path):
             digest.update(chunk)
     h.update(digest.digest())
 
+# A committed symlink (tools/linux_shim/cc -> clang) is a tree input like a file: it is
+# hashed by its target text when it resolves to a regular file inside the hashed tree, whose
+# content the walk hashes anyway. A link leaving the tree cannot be fingerprinted.
+def link_inside(path, real_bases):
+    target = os.path.realpath(path)
+    return os.path.isfile(target) and any(
+        target == base or target.startswith(base + os.sep) for base in real_bases)
+
 bins = os.environ.get("ELISA_GATE_BINS_HASH", "")
 if bins:
     h.update(bins.encode())
@@ -57,6 +65,7 @@ else:
     core = os.path.abspath(os.environ.get("ELISA_CORE") or os.path.join(root, "../../Go projects/Elisa-core"))
     bases.extend(os.path.join(core, "compiler", top) for top in ("src", "test", "vendor"))
     bases.append(os.path.join(core, "compiler/runtime/elisacore_std"))
+    real_bases = [os.path.realpath(base) for base in bases]
     for name in ("go.mod", "go.sum"):
         try:
             update_file(os.path.join(core, "compiler", name))
@@ -83,6 +92,12 @@ else:
                 h.update(str(mode).encode()); h.update(b"\0")
             for name in sorted(filenames):
                 fp = os.path.join(dirpath, name)
+                if os.path.islink(fp):
+                    if not link_inside(fp, real_bases):
+                        raise SystemExit(1)
+                    h.update(fp.encode()); h.update(b"\0link\0")
+                    h.update(os.readlink(fp).encode("utf-8", "surrogateescape")); h.update(b"\0")
+                    continue
                 try:
                     update_file(fp)
                 except OSError:
