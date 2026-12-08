@@ -11,9 +11,12 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / "scripts" / "host_environment"))
+import elisa_platform  # host link flags: scripts/platform.sh
 COMPILER = os.environ.get("ELISACORE_BIN", str(ROOT / "../../Go projects/Elisa-core/compiler/bin/elisac"))
 LLVM_CONFIG = os.environ.get("LLVM_CONFIG") or shutil.which("llvm-config") or "/opt/homebrew/opt/llvm/bin/llvm-config"
 
@@ -41,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix="elisa-region-constant-") as directory:
          str(ROOT / "test/breadth/emit_native.elisa")], env=environment, cwd=ROOT)
     libdir = run([LLVM_CONFIG, "--libdir"]).strip()
     libs = shlex.split(run([LLVM_CONFIG, "--libs", "--system-libs"]))
-    run(["clang", "-Wl,-dead_strip", f"-L{libdir}", f"-Wl,-rpath,{libdir}",
+    run([elisa_platform.LLVM_CLANG, *elisa_platform.EXE_LINK, f"-L{libdir}", f"-Wl,-rpath,{libdir}",
          "-o", str(emitter), str(obj), str(hooks), *libs])
     retained_emitter = os.environ.get("ELISA_NATIVE_EMITTER_OUT")
     if retained_emitter:

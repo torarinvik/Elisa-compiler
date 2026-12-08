@@ -26,6 +26,10 @@
 #                            selected LLVM link recipe does not already provide it.
 #   ELISA_LD_ALLOW_UNDEFINED -Wl,-undefined,dynamic_lookup | -Wl,--unresolved-symbols=ignore-all
 #   ELISA_SHARED_MODULE_FLAGS  -bundle -undefined dynamic_lookup | -shared -fPIC
+#   ELISA_CXX_STDLIB         the C++ standard library a link with LLVM needs: -lstdc++ on Linux
+#                            (the distributions build LLVM against it), else -lc++
+#   ELISA_LD_SEARCH_PATHS_FIRST  -Wl,-search_paths_first on Darwin (resolve -l by directory
+#                            order, as GNU ld always does); empty elsewhere
 #   ELISA_BREW_BIN           /opt/homebrew/bin on Darwin when present, else empty
 #   ELISA_PYTHON314_BIN / ELISA_PYTHON314_CONFIG / ELISA_PYTHON312_BIN / ELISA_PYTHON312_CONFIG
 #   ELISA_TOOL_PYTHON        the interpreter that records and checks Stage1 provenance:
@@ -149,6 +153,10 @@ fi
 export ELISA_LLVM_LIBS
 unset _ep_llvm_bindir _ep_llvm_libdir
 
+export ELISA_CXX_STDLIB="-lc++"
+[[ "$ELISA_HOST_OS" == Linux ]] && ELISA_CXX_STDLIB="-lstdc++"
+export ELISA_LD_SEARCH_PATHS_FIRST=""
+[[ "$ELISA_HOST_OS" == Darwin ]] && ELISA_LD_SEARCH_PATHS_FIRST="-Wl,-search_paths_first"
 if [[ "$ELISA_HOST_OS" == Darwin ]]; then
     export ELISA_LD_DEAD_STRIP="-Wl,-dead_strip"
     export ELISA_LD_STACK_512M="-Wl,-stack_size,0x20000000"
