@@ -21,6 +21,7 @@
 # command line is using.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+. "$ROOT/scripts/platform.sh"
 PREFIX="${ELISAC_PREFIX:-${HOME}/.elisac}"
 MODE="snapshot"
 [[ "${1:-}" == "--link" ]] && MODE="link"
@@ -52,10 +53,11 @@ trap 'rm -rf "$STAGING"' EXIT
 mkdir -p "$STAGING/bin" "$STAGING/build/runtime"
 # Sources first, product LAST: the driver's staleness guard compares source
 # mtimes against the binary, and a copy that lands the other way round would
-# install a snapshot that refuses to run.
-cp -R "$ROOT/src" "$STAGING/src"
-cp -R "$ROOT/elisacore_std" "$STAGING/elisacore_std"
-cp -R "$ROOT/scripts" "$STAGING/scripts"
+# install a snapshot that refuses to run. The product is touched below as well,
+# since a cloned copy keeps the modification times of the originals.
+elisa_snapshot_tree "$ROOT/src" "$STAGING/src"
+elisa_snapshot_tree "$ROOT/elisacore_std" "$STAGING/elisacore_std"
+elisa_snapshot_tree "$ROOT/scripts" "$STAGING/scripts"
 cp "$ROOT/build/runtime/elisacore_runtime.o" "$STAGING/build/runtime/elisacore_runtime.o"
 cp "$ROOT/build/runtime/elisacore_runtime.o.inputs.sha256" "$STAGING/build/runtime/elisacore_runtime.o.inputs.sha256"
 cp "$ROOT/bin/elisac-stage1" "$STAGING/bin/elisac-stage1"

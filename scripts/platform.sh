@@ -43,6 +43,8 @@
 #                            the flags the self-hosted compiler reads its target predicates from
 #   elisa_archive_objects OUT OBJ...  Windows' stand-in for a relocatable (-r) merge
 #   elisa_sha256 [FILE...]   sha256sum-compatible output (stdin when no file)
+#   elisa_snapshot_file FROM TO / elisa_snapshot_tree FROM TO  a private copy of a file or a
+#                            folder, sharing storage where the file system can clone
 if [[ -z "${ELISA_PLATFORM_SOURCED:-}" ]]; then
 export ELISA_PLATFORM_SOURCED=1
 ELISA_HOST_OS="${ELISA_HOST_OS:-$(uname -s)}"
@@ -256,5 +258,15 @@ elisa_snapshot_file() {
         Darwin) cp -c "$1" "$2" 2>/dev/null || cp "$1" "$2" ;;
         Linux) cp --reflink=auto "$1" "$2" ;;
         *) cp "$1" "$2" ;;
+    esac
+}
+
+# Copies folder $1 to $2, which must not exist, as elisa_snapshot_file copies a file. A clone
+# keeps each file's modification time; a plain copy gives it the time of the copy.
+elisa_snapshot_tree() {
+    case "$ELISA_HOST_OS" in
+        Darwin) cp -cR "$1" "$2" ;;
+        Linux) cp -R --reflink=auto "$1" "$2" ;;
+        *) cp -R "$1" "$2" ;;
     esac
 }
