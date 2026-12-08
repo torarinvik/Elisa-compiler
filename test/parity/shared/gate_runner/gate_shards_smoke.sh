@@ -11,7 +11,8 @@
 # 3. gate_dispatch.py on one worker runs checks in order of their recorded time and estimates
 #    a shard never measured alone from its whole sweep.
 # 4. gate_dispatch.py with a memory budget starts a check only while the running checks'
-#    peaks leave room for it, and holds room back for the longest waiting check.
+#    peaks leave room for it, and starts a shorter check before a blocked longer one only
+#    when that leaves the longer one its memory.
 # 5. Under low available memory it stops the check started last and runs it again later.
 set -uo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -116,8 +117,9 @@ expected=$'long\nmiddle\nsweep [2/4]\nunmeasured\nshort'
 
 # 4. The dispatcher keeps the checks within their memory. With 10 GB allowed and three
 #    workers: `huge` (20 GB) starts because nothing else runs; while it runs nothing fits.
-#    Then `big1` (8 GB) runs, and the 8 GB `big2` needs is held for it, so `small` (1 GB)
-#    does not start beside big1 either; both start once big1 has finished.
+#    Then `big1` (8 GB) runs. `big2` (8 GB) does not fit beside it and waits for big1 to end;
+#    `small` (1 GB) fits in the 2 GB spare beside big1 and still leaves big2 its 8 GB when
+#    big1 ends, so it starts at once.
 memory_root="$WORK/memory_root"
 mkdir -p "$memory_root/test/parity" "$memory_root/build"
 cat > "$memory_root/test/parity/run_all.sh" <<'EOF'
@@ -140,8 +142,16 @@ env -u ELISA_JOBS ORDER_FILE="$WORK/memory_order" ELISA_GATE_MEMINFO="$WORK/memi
     ELISA_GATE_DISPATCH_SDKROOT_SET="" ELISA_GATE_DISPATCH_SDKROOT_VALUE="" \
     python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$memory_results" "$memory_root" 3 10485760 > /dev/null \
     || fail "gate_dispatch.py with a memory budget exited non-zero"
-expected=$'start huge\nend huge\nstart big1\nend big1\nstart big2\nstart small'
-[ "$(head -6 "$WORK/memory_order" 2>/dev/null)" == "$expected" ] \
+# Line numbers of each event; big1 and small start in the same pass, in either order.
+event_line() { grep -n -x "$1" "$WORK/memory_order" 2>/dev/null | head -1 | cut -d: -f1; }
+memory_order_ok=1
+[ "$(head -2 "$WORK/memory_order" 2>/dev/null)" == $'start huge\nend huge' ] || memory_order_ok=0
+for event in "start big1" "start small" "end big1" "start big2"; do [ -n "$(event_line "$event")" ] || memory_order_ok=0; done
+if [ "$memory_order_ok" -eq 1 ]; then
+    (( $(event_line "start small") < $(event_line "end big1") )) || memory_order_ok=0
+    (( $(event_line "start big2") > $(event_line "end big1") )) || memory_order_ok=0
+fi
+[ "$memory_order_ok" -eq 1 ] \
     || fail "memory admission order was: $(tr '\n' ',' < "$WORK/memory_order" 2>/dev/null)"
 
 # 5. When the host's available memory runs low, the dispatcher stops the job started last and

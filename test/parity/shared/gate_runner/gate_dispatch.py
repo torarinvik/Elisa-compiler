@@ -11,9 +11,11 @@ longer than UNMEASURED_SECONDS.
 MEMORY_KB, when given, is the memory the checks may use together. A job starts only while
 its expected peak and those of the running jobs fit in it (gate_check_memory.py); a running
 job counts the larger of its expected peak and the peak it has reached. When the longest
-waiting job does not fit, its peak is held back and shorter jobs start only in what remains,
-so memory freed by finishing jobs goes to the long pole first. A job too large to fit even
-alone starts when nothing else runs. The peak every job reached is recorded for the next run.
+waiting job does not fit, it gets a start time: when enough running jobs are expected to have
+ended, by their recorded times, to free its memory. A shorter job may start before it only if
+it fits now and either ends by that time or leaves the blocked job its memory then, so short
+jobs fill the host without delaying the long pole. A job too large to fit even alone starts
+when nothing else runs. The peak every job reached is recorded as it ends, for the next run.
 
 Estimates can be wrong, and one compile that keeps allocating can take a host's memory in
 seconds. On a host that reports its available memory (Linux), when that falls below
@@ -99,6 +101,10 @@ class Job:
     def reserved_kb(self):
         return max(self.expected_kb, self.peak_kb)
 
+    def expected_end(self, now):
+        """When this running job should end by its recorded time; a job past it, soon."""
+        return max(self.started + self.seconds, now + SAMPLE_SECONDS)
+
 
 def pool_jobs(result_dir, times, peaks):
     """A Job for every check record, in list order."""
@@ -111,21 +117,39 @@ def pool_jobs(result_dir, times, peaks):
     return jobs
 
 
+def blocked_start(blocked, running, memory_kb, now):
+    """When the job that does not fit can start, and the memory spare beside it then."""
+    free_kb = memory_kb - sum(job.reserved_kb() for job in running)
+    for job in sorted(running, key=lambda candidate: candidate.expected_end(now)):
+        free_kb += job.reserved_kb()
+        if free_kb >= blocked.expected_kb:
+            return job.expected_end(now), free_kb - blocked.expected_kb
+    return max(job.expected_end(now) for job in running), 0
+
+
 def admit(root, pending, running, workers, memory_kb):
-    """Start the waiting jobs that fit, longest first, holding memory back for the first that does not."""
+    """Start the waiting jobs that fit, longest first, backfilling around the first that does not."""
+    now = time.monotonic()
     in_use = sum(job.reserved_kb() for job in running)
-    held = 0
+    blocked = None
     for job in list(pending):
         if len(running) >= workers:
             return
-        fits = memory_kb is None or in_use + held + job.expected_kb <= memory_kb
-        if fits or not running:
-            job.start(root)
-            running.append(job)
-            pending.remove(job)
-            in_use += job.expected_kb
-        elif held == 0:
-            held = job.expected_kb
+        fits = memory_kb is None or in_use + job.expected_kb <= memory_kb
+        if blocked is None and not fits and running:
+            blocked = blocked_start(job, running, memory_kb, now)
+            continue
+        if blocked is not None:
+            start_time, spare_kb = blocked
+            ends_in_time = now + job.seconds <= start_time
+            if not fits or not (ends_in_time or job.expected_kb <= spare_kb):
+                continue
+            if not ends_in_time:
+                blocked = (start_time, spare_kb - job.expected_kb)
+        job.start(root)
+        running.append(job)
+        pending.remove(job)
+        in_use += job.expected_kb
 
 
 def relieve_memory(pending, running, trees, low_memory_kb):
@@ -157,7 +181,7 @@ def main():
             return 1
     # sorted() is stable, so checks with equal times keep the order run_all.sh listed them in.
     pending = sorted(jobs, key=lambda job: -job.seconds)
-    running, statuses, measured, busiest_kb = [], [], {}, 0
+    running, statuses, busiest_kb = [], [], 0
     total_kb = meminfo_kb("MemTotal")
     low_memory_kb = int(total_kb * LOW_MEMORY_FRACTION) if total_kb else None
     while pending or running:
@@ -165,7 +189,7 @@ def main():
             running.remove(job)
             statuses.append(job.process.returncode)
             if job.peak_kb:
-                measured[job.name] = job.peak_kb
+                write_peaks(root, {job.name: job.peak_kb})
             if job.process.returncode:
                 print(f"parity dispatcher: worker {job.name!r} exited {job.process.returncode}", file=sys.stderr)
         admit(root, pending, running, workers, memory_kb)
@@ -176,7 +200,6 @@ def main():
                 job.peak_kb = max(job.peak_kb, trees.get(job.process.pid, (0, []))[0])
             busiest_kb = max(busiest_kb, sum(kilobytes for kilobytes, _ in trees.values()))
             relieve_memory(pending, running, trees, low_memory_kb)
-    write_peaks(root, measured)
     if memory_kb is not None:
         print(f"dispatch: checks used at most {busiest_kb // 1048576} GB together "
               f"of the {memory_kb // 1048576} GB allowed")

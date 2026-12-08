@@ -21,8 +21,9 @@ import signal
 import subprocess
 
 # What a check never measured is assumed to need: about what a check that compiles small
-# programs at two or three at a time reaches.
-UNMEASURED_KB = 6 * 1024 * 1024
+# programs two or three at a time reaches. The committed table names the checks that need
+# much more, and the dispatcher's low-memory guard covers an estimate that is too low.
+UNMEASURED_KB = 2 * 1024 * 1024
 SHARD_NAME = re.compile(r"^(?P<base>.*) \[\d+/(?P<count>\d+)\]$")
 COMMITTED = "test/parity/shared/gate_runner/gate_memory.tsv"
 LIVE = "build/gate-memory.tsv"

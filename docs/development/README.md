@@ -115,10 +115,13 @@ memory each running check's processes hold, records each check's peak in
 `build/gate-memory.tsv`, and starts a check only while its expected peak and
 those of the running checks fit in nine tenths of the memory that was free when
 the checks began (`gate_check_memory.py`). A check it has never measured is
-expected to need 6 GB; the committed `gate_memory.tsv` holds measured peaks for
-a fresh host, such as a rented one. When the longest waiting check does not
-fit, its memory is held back and only shorter checks start in what remains, so
-the memory that finishing checks free goes to it first.
+expected to need 2 GB; the committed `gate_memory.tsv` holds measured peaks for
+a fresh host, such as a rented one, and each peak is recorded as its check ends.
+When the longest waiting check does not fit, the dispatcher works out when
+enough running checks will have ended, by their recorded times, to make room
+for it. Until then a shorter check starts only if it fits now and either ends
+by that time or still leaves the longer check its memory, so short checks keep
+the host busy without delaying the long ones.
 
 Checks can still use more memory than they did before, so on Linux the
 dispatcher also watches the memory the host has left. When less than 8% of it
