@@ -14,16 +14,25 @@ job counts the larger of its expected peak and the peak it has reached. When the
 waiting job does not fit, its peak is held back and shorter jobs start only in what remains,
 so memory freed by finishing jobs goes to the long pole first. A job too large to fit even
 alone starts when nothing else runs. The peak every job reached is recorded for the next run.
+
+Estimates can be wrong, and one compile that keeps allocating can take a host's memory in
+seconds. On a host that reports its available memory (Linux), when that falls below
+LOW_MEMORY_FRACTION of the total, the job started last is stopped, its processes killed, and
+queued again expecting the peak it had reached; the jobs that keep running then have the
+memory to finish. A job is stopped at most STOPS_PER_JOB times, and the only running job
+never is.
 """
 import os
 import subprocess
 import sys
 import time
 
-from gate_check_memory import SHARD_NAME, expected_kb, read_peaks, tree_resident_kb, write_peaks
+from gate_check_memory import SHARD_NAME, expected_kb, meminfo_kb, process_trees, read_peaks, stop_processes, write_peaks
 
 UNMEASURED_SECONDS = 60
 SAMPLE_SECONDS = 0.5
+LOW_MEMORY_FRACTION = 0.08
+STOPS_PER_JOB = 3
 
 
 def restore_linker_environment():
@@ -73,9 +82,19 @@ class Job:
         self.expected_kb = kilobytes
         self.process = None
         self.peak_kb = 0
+        self.started = 0.0
+        self.stops = 0
 
     def start(self, root):
         self.process = subprocess.Popen(["bash", os.path.join(root, "test/parity/run_all.sh"), "--exec-one", *self.args])
+        self.started = time.monotonic()
+
+    def stop_and_requeue(self, pids):
+        """Kill this job's processes and make it wait for the memory it reached."""
+        stop_processes(pids)
+        self.process.wait()
+        self.expected_kb = self.reserved_kb()
+        self.process, self.peak_kb, self.stops = None, 0, self.stops + 1
 
     def reserved_kb(self):
         return max(self.expected_kb, self.peak_kb)
@@ -109,6 +128,24 @@ def admit(root, pending, running, workers, memory_kb):
             held = job.expected_kb
 
 
+def relieve_memory(pending, running, trees, low_memory_kb):
+    """Stop the job started last while the host's available memory is below low_memory_kb."""
+    available_kb = meminfo_kb("MemAvailable") if low_memory_kb else None
+    if available_kb is None or available_kb >= low_memory_kb:
+        return
+    stoppable = [job for job in running if job.stops < STOPS_PER_JOB]
+    if len(running) < 2 or not stoppable:
+        return
+    job = max(stoppable, key=lambda candidate: candidate.started)
+    reached_kb = job.reserved_kb()
+    job.stop_and_requeue(trees.get(job.process.pid, (0, [job.process.pid]))[1])
+    running.remove(job)
+    pending.append(job)
+    pending.sort(key=lambda waiting: -waiting.seconds)
+    print(f"dispatch: {available_kb // 1048576} GB of memory left; stopped {job.name!r} "
+          f"at {reached_kb // 1048576} GB to run it again later", file=sys.stderr)
+
+
 def main():
     restore_linker_environment()
     result_dir, root, workers = sys.argv[1], sys.argv[2], int(sys.argv[3])
@@ -121,6 +158,8 @@ def main():
     # sorted() is stable, so checks with equal times keep the order run_all.sh listed them in.
     pending = sorted(jobs, key=lambda job: -job.seconds)
     running, statuses, measured, busiest_kb = [], [], {}, 0
+    total_kb = meminfo_kb("MemTotal")
+    low_memory_kb = int(total_kb * LOW_MEMORY_FRACTION) if total_kb else None
     while pending or running:
         for job in [job for job in running if job.process.poll() is not None]:
             running.remove(job)
@@ -132,10 +171,11 @@ def main():
         admit(root, pending, running, workers, memory_kb)
         if running:
             time.sleep(SAMPLE_SECONDS)
-            totals = tree_resident_kb([job.process.pid for job in running])
+            trees = process_trees([job.process.pid for job in running])
             for job in running:
-                job.peak_kb = max(job.peak_kb, totals.get(job.process.pid, 0))
-            busiest_kb = max(busiest_kb, sum(totals.values()))
+                job.peak_kb = max(job.peak_kb, trees.get(job.process.pid, (0, []))[0])
+            busiest_kb = max(busiest_kb, sum(kilobytes for kilobytes, _ in trees.values()))
+            relieve_memory(pending, running, trees, low_memory_kb)
     write_peaks(root, measured)
     if memory_kb is not None:
         print(f"dispatch: checks used at most {busiest_kb // 1048576} GB together "

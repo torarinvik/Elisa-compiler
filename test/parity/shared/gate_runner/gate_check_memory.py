@@ -17,6 +17,7 @@ figure errs high, which is the safe side for admission.
 """
 import os
 import re
+import signal
 import subprocess
 
 # What a check never measured is assumed to need: about what a check that compiles small
@@ -68,8 +69,8 @@ def expected_kb(name, peaks):
     return UNMEASURED_KB
 
 
-def tree_resident_kb(roots):
-    """{root pid: resident KB of it and every descendant} for the given root pids."""
+def process_trees(roots):
+    """{root pid: (resident KB, pids)} of each root and every descendant, parents first."""
     try:
         listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss="], capture_output=True,
                                  text=True, check=True).stdout
@@ -83,15 +84,38 @@ def tree_resident_kb(roots):
         pid, parent, kilobytes = (int(field) for field in fields)
         resident[pid] = kilobytes
         children.setdefault(parent, []).append(pid)
-    totals = {}
+    trees = {}
     for root in roots:
-        total, pending = 0, [root]
+        total, pids, pending = 0, [], [root]
         while pending:
-            pid = pending.pop()
+            pid = pending.pop(0)
             total += resident.get(pid, 0)
+            pids.append(pid)
             pending.extend(children.get(pid, ()))
-        totals[root] = total
-    return totals
+        trees[root] = (total, pids)
+    return trees
+
+
+def stop_processes(pids):
+    """Kill the processes, parents first, so none of them starts another."""
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def meminfo_kb(field):
+    """A /proc/meminfo figure in KB, or None where the host has no such file (macOS).
+    ELISA_GATE_MEMINFO names another file in the same format, for the dispatcher's own check."""
+    try:
+        with open(os.environ.get("ELISA_GATE_MEMINFO", "/proc/meminfo")) as meminfo:
+            for line in meminfo:
+                if line.startswith(field + ":"):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
 
 
 def write_peaks(root, measured):

@@ -12,6 +12,7 @@
 #    a shard never measured alone from its whole sweep.
 # 4. gate_dispatch.py with a memory budget starts a check only while the running checks'
 #    peaks leave room for it, and holds room back for the longest waiting check.
+# 5. Under low available memory it stops the check started last and runs it again later.
 set -uo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 WORK="$(mktemp -d)"
@@ -133,13 +134,37 @@ mkdir -p "$memory_results"
 for name in small big2 big1 huge; do
     printf '%s\0%s\0%s\0\0' "$memory_results" "$name" /bin/true >> "$memory_results/cmdlist"
 done
-env -u ELISA_JOBS ORDER_FILE="$WORK/memory_order" ELISA_GATE_DISPATCH_LIBRARY_PATH_SET="" ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="" \
+printf 'MemTotal:       104857600 kB\nMemAvailable:   94371840 kB\n' > "$WORK/meminfo_plenty"
+env -u ELISA_JOBS ORDER_FILE="$WORK/memory_order" ELISA_GATE_MEMINFO="$WORK/meminfo_plenty" \
+    ELISA_GATE_DISPATCH_LIBRARY_PATH_SET="" ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="" \
     ELISA_GATE_DISPATCH_SDKROOT_SET="" ELISA_GATE_DISPATCH_SDKROOT_VALUE="" \
     python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$memory_results" "$memory_root" 3 10485760 > /dev/null \
     || fail "gate_dispatch.py with a memory budget exited non-zero"
 expected=$'start huge\nend huge\nstart big1\nend big1\nstart big2\nstart small'
 [ "$(head -6 "$WORK/memory_order" 2>/dev/null)" == "$expected" ] \
     || fail "memory admission order was: $(tr '\n' ',' < "$WORK/memory_order" 2>/dev/null)"
+
+# 5. When the host's available memory runs low, the dispatcher stops the job started last and
+#    runs it again later, and every check still runs to its end. A fake /proc/meminfo keeps
+#    the memory low throughout, so each job is stopped up to its limit and then left to finish.
+low_results="$WORK/low_results"
+mkdir -p "$low_results"
+: > "$low_results/cmdlist"
+for name in first second; do
+    printf '%s\0%s\0%s\0\0' "$low_results" "$name" /bin/true >> "$low_results/cmdlist"
+done
+printf 'first\t100\nsecond\t50\n' > "$memory_root/build/gate-timings.tsv"
+: > "$memory_root/build/gate-memory.tsv"
+printf 'MemTotal:       104857600 kB\nMemAvailable:   1048576 kB\n' > "$WORK/meminfo_low"
+env -u ELISA_JOBS ORDER_FILE="$WORK/low_order" ELISA_GATE_MEMINFO="$WORK/meminfo_low" \
+    ELISA_GATE_DISPATCH_LIBRARY_PATH_SET="" ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="" \
+    ELISA_GATE_DISPATCH_SDKROOT_SET="" ELISA_GATE_DISPATCH_SDKROOT_VALUE="" \
+    python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$low_results" "$memory_root" 2 > /dev/null 2> "$WORK/low_stderr" \
+    || fail "gate_dispatch.py under low memory exited non-zero: $(cat "$WORK/low_stderr")"
+grep -q "stopped 'second'" "$WORK/low_stderr" \
+    || fail "the dispatcher did not stop the job started last under low memory: $(cat "$WORK/low_stderr")"
+grep -qx "end first" "$WORK/low_order" && grep -qx "end second" "$WORK/low_order" \
+    || fail "a check stopped under low memory never ran to its end: $(tr '\n' ',' < "$WORK/low_order" 2>/dev/null)"
 
 if [ "$failed" -ne 0 ]; then
     echo "gate_shards FAILED: $failed problems"

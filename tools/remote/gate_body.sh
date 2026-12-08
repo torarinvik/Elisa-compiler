@@ -172,7 +172,7 @@ run_gate() {
     export REPO_ROOT="$d" ELISA_CORE="$S0" ELISACORE_BIN="$S0BIN" ELISA_S0_REAL="$S0BIN"
     [[ -x "$d/tools/s0cache" ]] && export ELISACORE_BIN="$d/tools/s0cache"
     export ELISA_STAGE1_BIN="$d/bin/elisac-stage1" ELISA_RUNTIME_OBJ="$d/build/runtime/elisacore_runtime.o"
-    export TMPDIR="$d/build/tmp" HOME="$d/home" ELISA_STAGE1_MAX_RSS_KB="${ELISA_STAGE1_MAX_RSS_KB:-33554432}"
+    export TMPDIR="$d/build/tmp" HOME="$d/home" ELISA_STAGE1_MAX_RSS_KB="${ELISA_STAGE1_MAX_RSS_KB:-16777216}"
     export ELISA_JOBS=$per ELISA_GATE_JOBS=$per ELISA_INTERNAL_JOBS=$per \
       ELISA_DIAG_JOBS=$per ELISA_ACCEPT_JOBS=$per ELISA_CORPUS_JOBS=$per ELISA_LOCAL_JOBS=$per
     bash "$(gate_script . "$g")"
@@ -207,7 +207,10 @@ run_suite() {
     export REPO_ROOT="$work" ELISA_CORE="$S0"
     export ELISACORE_BIN="$S0BIN" ELISA_STAGE1_BIN="$work/bin/elisac-stage1"
     export ELISA_RUNTIME_OBJ="$work/build/runtime/elisacore_runtime.o"
-    export TMPDIR="$work/build/tmp" HOME="$work/home" ELISA_STAGE1_MAX_RSS_KB="${ELISA_STAGE1_MAX_RSS_KB:-33554432}"
+    # A compile of the gate stops at 16 GB, near twice what Stage1 compiling itself needs:
+    # with many checks at once, a few compiles that keep allocating up to a larger limit
+    # would take the whole host's memory.
+    export TMPDIR="$work/build/tmp" HOME="$work/home" ELISA_STAGE1_MAX_RSS_KB="${ELISA_STAGE1_MAX_RSS_KB:-16777216}"
     # The pool: what memory allows, at most this suite's share of the host. run_all.sh splits
     # each sweep into more shards on a wide pool and gives each check its share of the cores.
     source test/parity/shared/gate_runner/gate_memory_jobs.sh

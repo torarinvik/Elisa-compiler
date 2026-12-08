@@ -120,6 +120,13 @@ a fresh host, such as a rented one. When the longest waiting check does not
 fit, its memory is held back and only shorter checks start in what remains, so
 the memory that finishing checks free goes to it first.
 
+Checks can still use more memory than they did before, so on Linux the
+dispatcher also watches the memory the host has left. When less than 8% of it
+is available and two or more checks run, it stops the check that started last
+and runs it again later, expecting the memory it held when stopped; a check is
+stopped at most three times. On a remote gate each compile also stops at 16 GB
+(`ELISA_STAGE1_MAX_RSS_KB`), so a few runaway compiles cannot take the host.
+
 A check that runs its own programs in parallel gets the gate's fair share of
 the host, `ELISA_JOBS` (the host's cores divided by the pool, at least 2), and
 `GOMAXPROCS` is set to the same share so Stage0's own worker pools stay within
