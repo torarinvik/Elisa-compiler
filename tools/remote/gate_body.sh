@@ -67,12 +67,14 @@ echo "stage0 $s0: $(( $(stamp) - t ))s"
 
 # --- stage1 seed, once per (s1, s0, opt) --------------------------------------------------
 # A seed from Stage0 analyses the whole compiler on one core, leaving a many-core host idle
-# for many minutes. Once the host holds a product seeded for the same Stage0, LLVM and opt
-# level, a new revision is built with that product instead, as `elisac_stage1.sh --rebuild`
-# does on a workstation: its object emission runs on ELISA_STAGE1_JOBS processes. Every
-# product is installed under $W/stage1-snapshots/<seed key> while fresh, so a later build can
-# name it as its bootstrap; snapshots are kept, since a product checks that its bootstrap
-# still exists unchanged. ELISA_REMOTE_SEED_FROM_STAGE0=1 seeds from Stage0 regardless.
+# for many minutes. Once the host holds a product seeded for the same LLVM and opt level, a
+# new revision is built with that product instead, as `elisac_stage1.sh --rebuild` does on a
+# workstation: its object emission runs on ELISA_STAGE1_JOBS processes. Which Stage0 built
+# that product does not matter: the bootstrap only compiles the Stage1 sources, and Stage0's
+# part in the gate is the oracle, which is always the revision under test. Every product is
+# installed under $W/stage1-snapshots/<seed key> while fresh, so a later build can name it as
+# its bootstrap; snapshots are kept, since a product checks that its bootstrap still exists
+# unchanged. ELISA_REMOTE_SEED_FROM_STAGE0=1 seeds from Stage0 regardless.
 KEY="$s1-$s0-llvm-$LLVM_KEY$OPT"; SEED="$W/seed/$KEY"; SNAPSHOTS="$W/stage1-snapshots"
 t=$(stamp)
 (
@@ -91,7 +93,7 @@ t=$(stamp)
     # running it again resumes from there. Resume until it finishes, as elisac_stage1.sh does,
     # within ELISA_REMOTE_SEED_SECONDS (default three hours).
     export ELISA_STAGE1_SEED_TIMEOUT_WRAPPED=1
-    bootstrap="$(ls -td "$SNAPSHOTS"/*"-$s0-llvm-$LLVM_KEY$OPT"/stage1/bin/elisac-stage1 2>/dev/null | head -1)"
+    bootstrap="$(ls -td "$SNAPSHOTS"/*"-llvm-$LLVM_KEY$OPT"/stage1/bin/elisac-stage1 2>/dev/null | head -1)"
     if [[ -n "$bootstrap" && "${ELISA_REMOTE_SEED_FROM_STAGE0:-0}" != 1 ]]; then
       runtime="$(dirname "$bootstrap")/../build/runtime/elisacore_runtime.o"
       echo "seed: building with the Stage1 product $bootstrap"
