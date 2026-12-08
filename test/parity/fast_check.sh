@@ -15,7 +15,9 @@
 # 3. Runs them on the gate's pool (`run_all.sh --profile 'only:…'`), so a sweep's shards
 #    spread over the jobs and the Stage0 oracle answers come from its cache. A check whose
 #    last measured time is over ELISA_FAST_CHECK_MAX_SECONDS (default 120) is left to the
-#    full gate and listed; `--slow` runs those too.
+#    full gate and listed. Of each sweep it runs one shard, a different one on every run
+#    (ELISA_GATE_SWEEP_SAMPLE), so successive runs cover the whole sweep. `--slow` runs the
+#    slow checks and every shard too.
 # 4. Compares each check with build/fast-check/baseline (gate_compare.sh in
 #    test/parity/shared/gate_runner). A check that passed there and fails now is a NEW
 #    failure. For a check that fails in both, the lines of its log that appeared or went
@@ -128,8 +130,14 @@ fi
 mkdir -p "$STATE/baseline"
 run_output="$STATE/last-run.txt"
 gate_status=0
-ELISA_GATE_MAX_SECONDS="$max_seconds" bash test/parity/run_all.sh --profile "only:$selected" 2>&1 |
-  tee "$run_output" || gate_status=$?
+# The shard of each sweep this run checks: the next one after the last run's.
+sample=""
+if [[ -n "$max_seconds" ]]; then
+  sample=$(( $(cat "$STATE/sweep-sample" 2>/dev/null || echo 0) + 1 ))
+  echo "$sample" > "$STATE/sweep-sample"
+fi
+ELISA_GATE_MAX_SECONDS="$max_seconds" ELISA_GATE_SWEEP_SAMPLE="$sample" \
+  bash test/parity/run_all.sh --profile "only:$selected" 2>&1 | tee "$run_output" || gate_status=$?
 
 # ---------------------------------------------------------------- COMPARE
 compare_status=0

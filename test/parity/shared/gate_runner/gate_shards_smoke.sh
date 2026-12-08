@@ -15,7 +15,7 @@
 #    when that leaves the longer one its memory.
 # 5. Under low available memory it stops the check started last and runs it again later.
 # 6. A wide pool multiplies a sweep's declared split, but never past the cap the sweep declares
-#    (`# gate-shards: N, at most M`).
+#    (`# gate-shards: N, at most M`), and a sampled run (ELISA_GATE_SWEEP_SAMPLE) runs one shard.
 set -uo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 WORK="$(mktemp -d)"
@@ -196,6 +196,9 @@ shard_names() { # <shard scale> <sweep script>
     || fail "a wide pool split a sweep past its cap: $(shard_names 9 "$WORK/capped_sweep.sh" | tail -1)"
 [ "$(shard_names 1 "$WORK/capped_sweep.sh" | tail -1)" = "sweep [2/2]" ] \
     || fail "a capped sweep lost its declared split: $(shard_names 1 "$WORK/capped_sweep.sh" | tail -1)"
+# A sampled run pushes one shard of a sweep, picked by the sample number.
+[ "$(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 9 "$WORK/wide_sweep.sh" | tr '\n' ',')" = "sweep [3/18]," ] \
+    || fail "a sampled sweep did not run its one shard: $(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 9 "$WORK/wide_sweep.sh" | tr '\n' ',')"
 
 if [ "$failed" -ne 0 ]; then
     echo "gate_shards FAILED: $failed problems"
