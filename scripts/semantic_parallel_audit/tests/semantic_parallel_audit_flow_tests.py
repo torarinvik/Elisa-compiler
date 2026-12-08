@@ -414,3 +414,27 @@ class SemanticParallelFlowTests(unittest.TestCase):
         self.assertEqual(list(forked), list(serial))
         self.assertEqual(forked, serial)
         self.assertTrue(any(name.startswith("__cast__@") for name in serial))
+
+    def test_tree_analysis_is_reused_until_a_source_changes(self):
+        import tempfile
+        import semantic_parallel_analysis_cache as analysis_cache
+
+        with tempfile.TemporaryDirectory(prefix="audit-analysis-cache-") as root:
+            source = Path(root) / "src" / "one.elisa"
+            source.parent.mkdir()
+            source.write_text("def one() -> i64:\n    return 1\n")
+            analyses = []
+            services = {
+                "ROOT": root,
+                "elisa_files": lambda: [str(source)],
+                "parse_functions": lambda: (source.read_text(),),
+                "analyze": lambda text: analyses.append(text) or {"one": (set(), False, {text})},
+            }
+            first = analysis_cache.tree_analysis(services)
+            again = analysis_cache.tree_analysis(services)
+            self.assertEqual(again, first)
+            self.assertEqual(len(analyses), 1, "an unchanged tree was analysed again")
+            source.write_text("def one() -> i64:\n    return 2\n")
+            changed = analysis_cache.tree_analysis(services)
+            self.assertEqual(len(analyses), 2, "an edited tree reused the stored analysis")
+            self.assertNotEqual(changed, first)

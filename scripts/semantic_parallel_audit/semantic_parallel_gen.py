@@ -54,6 +54,7 @@ import semantic_parallel_effect_analysis
 import semantic_parallel_pipeline_generation
 import semantic_parallel_generation_checks
 import semantic_parallel_runtime_checks
+import semantic_parallel_analysis_cache
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SRC = os.path.join(ROOT, "src")
@@ -393,6 +394,10 @@ def analyze(*args, **kwargs):
     return semantic_parallel_effect_analysis.analyze(globals(), *args, **kwargs)
 
 
+def tree_analysis():
+    return semantic_parallel_analysis_cache.tree_analysis(globals())
+
+
 def closure_facts(*args, **kwargs):
     return semantic_parallel_pipeline_generation.closure_facts(globals(), *args, **kwargs)
 
@@ -491,14 +496,7 @@ def listed_passes(*args, **kwargs):
 
 def main(argv):
     mode = argv[1] if len(argv) > 1 else "--check"
-    (
-        defs, globals_, mutable_ref_globals, type_aliases, table_field_types,
-        struct_field_types, enum_variants,
-    ) = parse_functions()
-    info = analyze(
-        defs, globals_, mutable_ref_globals, type_aliases, table_field_types,
-        struct_field_types, enum_variants,
-    )
+    info = tree_analysis()
     if mode == "--check":
         bad = []
         bad.extend(generated_parallel_errors(info))

@@ -241,10 +241,7 @@ class SemanticParallelDispatchTests(unittest.TestCase):
         self.assertTrue(audit.parallel_dispatch_chunk_errors(broken, list(range(55))))
 
     def test_generated_chunk_dispatcher_write_round_trip_is_stable(self):
-        definitions, globals_, mutable_refs, aliases, table_fields, struct_fields, variants = audit.parse_functions()
-        info = audit.analyze(
-            definitions, globals_, mutable_refs, aliases, table_fields, struct_fields, variants
-        )
+        info = audit.tree_analysis()
         flat, flags, calls, runs = audit.emit(info)
         self.assertFalse(calls, "fixture expects a fully generated semantic pipeline")
         generated_counts = [
