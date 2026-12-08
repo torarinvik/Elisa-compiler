@@ -18,6 +18,8 @@
 #    (`# gate-shards: N, at most M`), and a sampled run (ELISA_GATE_SWEEP_SAMPLE) runs one shard,
 #    split into one smaller shard per pool worker that together hold what it holds.
 set -uo pipefail
+# A gate that runs this smoke may sample or scale its own sweeps; each case below sets what it tests.
+unset ELISA_GATE_SHARD ELISA_GATE_SHARD_SCALE ELISA_GATE_NO_SHARDS ELISA_GATE_SWEEP_SAMPLE
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
