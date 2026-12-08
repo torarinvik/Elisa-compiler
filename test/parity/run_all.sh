@@ -169,20 +169,35 @@ if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
       python3 "$REPO_ROOT/scripts/stage1_build_support/stage0_provenance.py" build --root "$ELISA_CORE/compiler" --binary "$S0_BUILD_TARGET" || {
       echo "error: could not build stage0 with current provenance" >&2; exit 2; }
   fi
+  # The three builds below are independent single-process compiles. The easm driver and
+  # emit_native are Stage0 compiles of programs that include compiler sources, and each needs
+  # several gigabytes, so they run at the same time only when free memory allows the gate a
+  # pool of 8 or more; a workstation builds them one after the other. Each builder publishes
+  # atomically, so a check that finds an artifact missing builds it itself.
+  source "$REPO_ROOT/test/parity/shared/gate_runner/gate_memory_jobs.sh"
+  build_easm_driver() { REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_easm_project_driver.sh" >/dev/null 2>&1; }
+  build_emit_native() { REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_emit_native.sh" >/dev/null 2>&1; }
+  if (( $(gate_jobs_by_memory) >= 8 )); then
+    build_easm_driver & easm_driver_build=$!
+    build_emit_native & emit_native_build=$!
+  else
+    build_easm_driver; build_emit_native
+    easm_driver_build="" emit_native_build=""
+  fi
   # The shared reporter is a STAGE1 artifact; using stage0 here would make every semantic
   # check below test the oracle instead of the product. build_parse_report.sh owns the same
   # freshness/atomic-publish logic used by the workers, so priming it here keeps the checks
   # race-free without silently replacing stage1 with stage0.
-  if ! (
+  parse_report_status=0
+  (
     export REPO_ROOT ELISA_STAGE1_BIN="$STAGE1_BIN" ELISA_RUNTIME_OBJ="$RUNTIME_OBJ"
     source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
-  ); then
+  ) || parse_report_status=$?
+  [[ -n "$easm_driver_build" ]] && { wait "$easm_driver_build" "$emit_native_build" || true; }
+  if [[ "$parse_report_status" -ne 0 ]]; then
     echo "error: could not prebuild stage1 parse_report — workers would each rebuild it and race" >&2
     exit 2
   fi
-  REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_easm_project_driver.sh" >/dev/null 2>&1 || true
-  # emit_native: twelve checks share build/emit_native; prime it once so none races (Phase T).
-  REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_emit_native.sh" >/dev/null 2>&1 || true
   export ELISA_GATE_PREBUILT=1
 fi
 # The stage0 ORACLE is memoised (tools/s0cache): an unchanged question gets its stored answer,
