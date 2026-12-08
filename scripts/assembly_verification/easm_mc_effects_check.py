@@ -9,7 +9,11 @@ import pathlib
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "host_environment"))
+import elisa_platform  # host link flags: scripts/platform.sh  # noqa: E402
 
 WITNESSES = {
     "movq": "movq %rax, %rbx", "movl": "movl %eax, %ecx", "lea": "leaq (%rax), %rbx",
@@ -77,7 +81,8 @@ def run(args: argparse.Namespace) -> int:
         source.write_text(MC_SOURCE, encoding="utf-8")
         flags = shlex.split(subprocess.check_output([llvm_config, "--cxxflags"], text=True))
         libdir = subprocess.check_output([llvm_config, "--libdir"], text=True).strip()
-        command = [cxx, *flags, str(source), "-o", str(binary), f"-L{libdir}", "-lLLVM", f"-Wl,-rpath,{libdir}"]
+        command = [cxx, *flags, str(source), "-o", str(binary), f"-L{libdir}", *elisa_platform.LLVM_LIBS,
+                   f"-Wl,-rpath,{libdir}"]
         probe = subprocess.run(command, check=False, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if probe.returncode != 0:
             raise RuntimeError(f"could not compile LLVM MC probe:\n{probe.stderr}")
