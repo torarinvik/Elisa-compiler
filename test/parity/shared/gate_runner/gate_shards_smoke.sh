@@ -2,8 +2,9 @@
 # The gate's sharding must not lose or repeat a program, and its dispatcher must start the
 # longest checks first.
 #
-# 1. For every shard count a sweep declares (`# gate-shards: N`), the N shards of
-#    regression_sweep together hold every program of the unsharded sweep exactly once.
+# 1. For every shard count a sweep declares (`# gate-shards: N`), and for four times that
+#    count (what a wide pool runs), the shards of regression_sweep together hold every
+#    program of the unsharded sweep exactly once.
 # 2. The shards of the malformed-input fuzz hold every mutant exactly once, unchanged.
 # 3. gate_dispatch.py on one worker runs checks in order of their recorded time, estimates a
 #    shard never measured alone from its whole sweep, and starts a lane by its members' total.
@@ -30,7 +31,7 @@ sweep_list() {
 ) | LC_ALL=C sort > "$WORK/whole"
 declared_counts="$(grep -rhoE '^# gate-shards: [0-9]+' "$REPO_ROOT/test/parity" | awk '{print $3}' | sort -u)"
 [ -n "$declared_counts" ] || fail "no sweep declares # gate-shards"
-for count in $declared_counts; do
+for count in $declared_counts $(for declared in $declared_counts; do echo $((declared * 4)); done); do
     : > "$WORK/union"
     for ((shard = 1; shard <= count; shard++)); do
         sweep_list "$shard/$count" >> "$WORK/union" || fail "shard $shard/$count did not run"

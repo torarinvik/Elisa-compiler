@@ -97,7 +97,9 @@ its own folder.
 A check that sweeps many independent programs can declare `# gate-shards: N`.
 `run_all.sh` then runs it as N checks named `NAME [K/N]`, each of which checks
 every N-th program, so one long sweep spreads over the worker pool instead of
-holding a single worker for the whole run. The shards together still check every
+holding a single worker for the whole run. On a wide pool each sweep is split
+further, the declared N times the job count divided by 8, so a many-core host
+still has more shards than workers. The shards together still check every
 program once. The dispatcher starts the checks in order of their last measured
 time, longest first, so no long check is left to start last.
 

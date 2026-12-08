@@ -346,8 +346,12 @@ push() { in_profile "$1" || return 0; JOB_NAMES+=("$1"); shift; JOB_CMDS+=("$(pr
 # its share through ELISA_GATE_SHARD (regression_sweep in test/repro/regression_programs.sh).
 # It runs as N checks, `NAME [K/N]`, so one long sweep no longer holds a single pool slot for
 # the whole gate: the N shards spread over the pool and each is cached on its own.
-# ELISA_GATE_NO_SHARDS=1 runs every sweep whole.
+# A wide pool splits each sweep further, N times GATE_JOBS / 8, so a many-core host still has
+# more shards than workers. ELISA_GATE_SHARD_SCALE sets that factor; ELISA_GATE_NO_SHARDS=1
+# runs every sweep whole.
 shard_checks=0
+shard_scale="${ELISA_GATE_SHARD_SCALE:-$(( GATE_JOBS / 8 ))}"
+(( shard_scale < 1 )) && shard_scale=1
 push_smoke() {
   local smoke="$1" name shard_count shard_number
   name="$(basename "$smoke")"
@@ -356,6 +360,7 @@ push_smoke() {
     push "$name" "$smoke"
     return 0
   fi
+  shard_count=$((shard_count * shard_scale))
   shard_checks=$((shard_checks + shard_count - 1))
   for ((shard_number = 1; shard_number <= shard_count; shard_number++)); do
     push "$name [$shard_number/$shard_count]" \
