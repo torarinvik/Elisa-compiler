@@ -32,15 +32,18 @@ reaches? It works in four steps:
 
 1. **Rebuild.** If `bin/elisac-stage1` is older than the sources, it rebuilds it
    with `scripts/elisac_stage1.sh --rebuild`. That rebuild compiles the compiler
-   with this checkout's previous Stage1 product, which takes minutes. Each of its
-   object emission processes optimises its own functions, so the rebuilt compiler
-   runs slightly slower than a seeded one (`ELISA_STAGE1_PARTITION_OPTIMIZE=0`
-   optimises the whole module instead). A seed from Stage0 takes much longer. A
-   checkout needs one seed before its first rebuild. The rebuild spends its first
-   half on one core, so the chosen checks that never run the Stage1 product (they
-   use only Stage0 or read the sources) run alongside it. Such a check says so on
-   a line of its own, `# gate-product: none`, and `fast_check_smoke.sh` fails if
-   the check or a helper it calls names the product.
+   with this checkout's previous Stage1 product. Each of its object emission
+   processes optimises its own functions, so the rebuilt compiler runs slightly
+   slower than a seeded one (`ELISA_STAGE1_PARTITION_OPTIMIZE=0` optimises the
+   whole module instead). Those processes keep their objects in
+   `build/stage1-part-cache` and reuse the ones an edit did not change
+   ([partition object cache](../compiler/partition_object_cache.md)). A seed
+   from Stage0 takes much longer. A checkout needs one seed before its first
+   rebuild. The rebuild spends its first half on one core, so the chosen checks
+   that never run the Stage1 product (they use only Stage0 or read the sources)
+   run alongside it. Such a check says so on a line of its own,
+   `# gate-product: none`, and `fast_check_smoke.sh` fails if the check or a
+   helper it calls names the product.
 2. **Choose checks.** It looks at the files you changed since the last commit
    (untracked files included). [`fast_check_areas.tsv`](../../test/parity/shared/gate_runner/fast_check_areas.tsv)
    maps each source folder to the checks that cover it; a formatter change, for
@@ -323,7 +326,7 @@ Everything else lives in a folder named after its job:
 | [`interop_packaging/`](../../scripts/interop_packaging/) | Packaging of compiled Elisa for other ecosystems: the Stage0 WebAssembly packager with its runtime cache, toolchain lookup, export-scanner client and JavaScript/TypeScript facade, the C archive bundler, and the Python stub (.pyi) generator. |
 | [`semantic_parallel_audit/`](../../scripts/semantic_parallel_audit/) | The audit and generator that decides which append-only semantic passes may run concurrently and writes the parallel pipeline, split into source scanning, syntax walking, type, alias, call and effect analysis, and generation checks. The effect analysis of a large program runs in chunks on `ELISA_JOBS` forked processes (else one per core) and merges them in definition order; its result for the source tree is kept in `build/semantic-parallel-audit/` until a source or the audit changes. |
 | [`semantic_parallel_audit/tests/`](../../scripts/semantic_parallel_audit/tests/) | Unit tests and shared test fixtures for the semantic parallel-pass audit and the pipeline-source reader it uses. |
-| [`stage1_build_support/`](../../scripts/stage1_build_support/) | Helpers behind the Stage1 build wrappers and their tests: seed linking, seed deadlines, the retained-analysis server, install snapshots, the Stage0 provenance alias, file waiting, and the second-generation self-host build (`self_host_gen2.sh`). |
+| [`stage1_build_support/`](../../scripts/stage1_build_support/) | Helpers behind the Stage1 build wrappers and their tests: seed linking, seed deadlines, the retained-analysis server, install snapshots, the rebuild (`stage1_rebuild.sh`) and its partition object cache (`stage1_part_cache.py`), the Stage0 provenance alias, file waiting, and the second-generation self-host build (`self_host_gen2.sh`). |
 | [`stage1_object_cache/`](../../scripts/stage1_object_cache/) | The opt-in Stage1 object cache (safe file access, merger fingerprints, publication and restore) and its unit tests. |
 | [`stage1_shard_cache/`](../../scripts/stage1_shard_cache/) | The Stage1 preoptimization shard cache (tickets, batch publication, atomic serialization) and its unit tests. |
 

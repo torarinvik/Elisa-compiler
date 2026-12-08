@@ -24,6 +24,10 @@
 #   ELISA_STAGE1_PARTITION_OPTIMIZE  1 (default) optimises each emission process's functions
 #                                 there, a faster build of a slightly slower product; 0
 #                                 optimises the whole module first, as a seed does
+#   ELISA_STAGE1_PART_CACHE_DIR   where partitions' objects are kept between rebuilds
+#                                 (default build/stage1-part-cache; empty turns the cache
+#                                 off). See docs/compiler/partition_object_cache.md.
+#   ELISA_STAGE1_PART_CACHE_MAX_MB  the cache's size after a rebuild prunes it (default 2048)
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/scripts/platform.sh"
@@ -94,7 +98,15 @@ fi
 snapshot_root="$(cd -- "$(dirname -- "$bootstrap")/.." && pwd)"
 runtime="$snapshot_root/build/runtime/elisacore_runtime.o"
 echo "rebuild: building with $bootstrap" >&2
+part_cache="${ELISA_STAGE1_PART_CACHE_DIR-$ROOT/build/stage1-part-cache}"
+part_cache_recipe=""
+if [[ -n "$part_cache" ]]; then
+  mkdir -p "$part_cache"
+  part_cache_recipe="$("$PYTHON" "$ROOT/scripts/stage1_build_support/stage1_part_cache.py" recipe "$snapshot_root")"
+fi
 status=0
+ELISA_STAGE1_PART_CACHE_DIR="$part_cache" \
+ELISA_STAGE1_PART_CACHE_RECIPE="$part_cache_recipe" \
 ELISACORE_BIN="$bootstrap" \
 ELISA_STAGE1_SEED_BOOTSTRAP_KIND=stage1 \
 ELISA_STAGE1_SEED_RUNTIME_OBJ="$runtime" \
@@ -106,3 +118,4 @@ ELISA_STAGE1_PARTITION_OPTIMIZE="${ELISA_STAGE1_PARTITION_OPTIMIZE:-1}" \
 (( status == 0 )) || exit "$status"
 snapshot_product
 prune_snapshots
+[[ -z "$part_cache" ]] || "$PYTHON" "$ROOT/scripts/stage1_build_support/stage1_part_cache.py" prune "$part_cache" "${ELISA_STAGE1_PART_CACHE_MAX_MB:-2048}"

@@ -1,0 +1,469 @@
+# Stage1 backend — the partition object cache of a partitioned, optimising object emission.
+# Part of `module Backend` (see codegen.elisa).
+"""
+With ELISA_STAGE1_PART_CACHE_DIR naming a folder, optimize_and_emit_object_parallel keeps the
+object of every partition it compiles in that folder, keyed by what decides the object, and
+takes it from there the next time the same partition comes up. A rebuild of the compiler after
+a small edit then optimises and emits only the partitions the edit reaches.
+
+For a partition to come up again unchanged, everything about it must stay put when the rest of
+the module changes, so a cached emission splits the module its own way:
+
+- Functions are cut into parts in module order at content-defined boundaries
+  (part_cache_owners): a part starts at a function chosen by a hash of its own name and its
+  size, so an edit moves at most the boundary at the function it changes. Part 0 holds no
+  function and defines the globals.
+- A partition holds only what its own functions reach (part_cache_clone, part_cache_trim), and
+  the local constants every partition may copy lose their names, which count in the order the
+  whole module made them. What is left depends only on the partition's functions and what they
+  reach.
+- Bridge names between partitions are made from symbol names, not module positions
+  (part_push_bridge_name).
+
+The key of a partition is the SHA-256 of a recipe and its bitcode with use-list order
+(ElisaLLVMModuleDigest), taken just before its pass pipeline runs. The recipe names the cache
+version, the pass pipeline, the target machine's triple, CPU and features, its relocation model
+and the pass options set from the environment, the LLVM version, and
+ELISA_STAGE1_PART_CACHE_RECIPE, which the caller sets to what else decides the objects: the code
+of the compiler doing the emission and the LLVM build it links.
+scripts/stage1_build_support/stage1_rebuild.sh does so.
+
+The partitions are dealt to ELISA_STAGE1_JOBS worker lanes through a pipe, largest first. The
+root of the lanes first gives the symbols that cross partitions their bridge names, once for all
+of them. A lane forks one process per partition, which copies the partition out of the module
+(part_cache_clone), restores its object or compiles and stores it, and exits. Copying costs in
+proportion to the partition; cutting a whole copy of the module down to it, as the uncached
+workers do, costs in proportion to the module, for every partition. A cache folder that cannot
+be written only means misses.
+"""
+
+include "../llvm_c_api/transforms/elisa_llvm_partition_modules.elisa"
+
+# Windows has no fork, so a cached emission never runs there; these keep it linking.
+static if ELISA_TARGET_OS_WINDOWS:
+    def part_pipe(descriptors: void&) -> i32:
+        -1
+    def part_link(existing_path: cstr, new_path: cstr) -> i32:
+        -1
+    def part_utimes(path: cstr, times: void&?) -> i32:
+        -1
+    def part_mkdir(path: cstr, mode: u32) -> i32:
+        -1
+static else:
+    @link_name("pipe")
+    extern part_pipe(descriptors: void&) -> i32
+    @link_name("link")
+    extern part_link(existing_path: cstr, new_path: cstr) -> i32
+    @link_name("utimes")
+    extern part_utimes(path: cstr, times: void&?) -> i32
+    # mode_t is 32 bits on Linux and 16 on macOS, which reads the low half.
+    @link_name("mkdir")
+    extern part_mkdir(path: cstr, mode: u32) -> i32
+@link_name("open")
+extern part_open(path: cstr, flags: i32, ...) -> i32
+@link_name("read")
+extern part_read(fd: i32, data: void&, count: usize) -> isize
+@link_name("rename")
+extern part_rename(old_path: cstr, new_path: cstr) -> i32
+@link_name("getpid")
+extern part_getpid() -> i32
+
+extend Backend:
+    private:
+        # Raise when a change to this file alters the objects a key names.
+        const PART_CACHE_VERSION: sview = "elisa-part-object-cache-1"
+        # Instructions a part holds on average: small enough that an edit recompiles a small
+        # share of a large module, large enough that a part's fork and code generator set-up
+        # stay a small share of its work.
+        const PART_CACHE_TARGET_WEIGHT: u64 = 20000
+        # Part numbers travel through the lanes' pipe as one byte each.
+        const PART_CACHE_MAX_PARTS: i64 = 255
+
+        struct PartObjectCache:
+            # NUL-terminated, without a trailing slash.
+            directory: darray[u8]
+            recipe: darray[u8]
+            # ELISA_STAGE1_TIMINGS is set: each partition reports a hit or a miss on stderr.
+            report: bool
+
+        # The cache ELISA_STAGE1_PART_CACHE_DIR names for an emission with PIPELINE on MACHINE,
+        # or null when it is unset or empty.
+        def part_object_cache(machine: void&, pipeline: sview) -> PartObjectCache? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            directory: mutable darray[u8] = []
+            if getenv("ELISA_STAGE1_PART_CACHE_DIR") is directory_text:
+                part_push_cstr(directory, directory_text.cast[cstr])
+            directory.pop() if directory.count > 1 and directory[directory.count - 1] == 47
+            return null if directory.count == 0
+            directory.push(0)
+            # An existing folder fails with EEXIST; one that cannot be made only means misses.
+            _ = part_mkdir((&directory[0]).cast[cstr], 493)
+            recipe: mutable darray[u8] = []
+            emit_tokens_push_sview_backend(recipe, PART_CACHE_VERSION)
+            recipe.push(10)
+            emit_tokens_push_sview_backend(recipe, pipeline)
+            recipe.push(10)
+            part_cache_push_machine_text(recipe, LLVMGetTargetMachineTriple(machine))
+            part_cache_push_machine_text(recipe, LLVMGetTargetMachineCPU(machine))
+            part_cache_push_machine_text(recipe, LLVMGetTargetMachineFeatureString(machine))
+            major: mutable u32 = 0
+            minor: mutable u32 = 0
+            patch: mutable u32 = 0
+            LLVMGetVersion(&major, &minor, &patch)
+            part_push_decimal(recipe, major.i64())
+            recipe.push(46)
+            part_push_decimal(recipe, minor.i64())
+            recipe.push(46)
+            part_push_decimal(recipe, patch.i64())
+            recipe.push(10)
+            part_cache_push_setting(recipe, "ELISA_STAGE1_PIC")
+            part_cache_push_setting(recipe, "ELISA_LLVM_HOIST_CHEAP_INSTS")
+            if getenv("ELISA_STAGE1_PART_CACHE_RECIPE") is caller_recipe:
+                part_push_cstr(recipe, caller_recipe.cast[cstr])
+            report: bool = true if getenv("ELISA_STAGE1_TIMINGS") is timings and timings.cast[cstr] != "" and timings.cast[cstr] != "0" else false
+            PartObjectCache{directory: directory, recipe: recipe, report: report}
+
+        # Append `NAME=value` and a newline for an environment setting that the target machine
+        # or the pass pipeline reads (codegen_target_machine.elisa, ..._output.elisa).
+        def part_cache_push_setting(recipe: mutable darray[u8]&, name: cstr) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            part_push_cstr(recipe, name)
+            recipe.push(61)
+            if getenv(name) is value:
+                part_push_cstr(recipe, value.cast[cstr])
+            recipe.push(10)
+
+        # Append an LLVM-allocated string and a newline, then release the string.
+        def part_cache_push_machine_text(recipe: mutable darray[u8]&, text: void&?) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if text is message:
+                part_push_cstr(recipe, message.cast[cstr])
+                LLVMDisposeMessage(message.cast[cstr])
+            recipe.push(10)
+
+        # HASH with every bit mixed into every other (MurmurHash3's 64-bit finaliser). An FNV
+        # hash of names that differ in their last characters, such as `step_1` and `step_2`,
+        # spreads its high bits unevenly, and part_cache_starts_part reads the high bits.
+        def part_cache_mixed_hash(hash: u64) -> u64:
+            first: u64 = (hash ^ (hash >> 33)) * 18397679294719823053
+            second: u64 = (first ^ (first >> 33)) * 14181476777654086739
+            second ^ (second >> 33)
+
+        # Whether the head function whose name hashes to NAME_HASH starts a new part, for a
+        # chain of CHAIN_WEIGHT instructions: with the chance CHAIN_WEIGHT out of
+        # PART_CACHE_TARGET_WEIGHT, decided by the hash alone.
+        def part_cache_starts_part(name_hash: u64, chain_weight: i64) -> bool:
+            return false if chain_weight <= 0
+            ((name_hash >> 32) * PART_CACHE_TARGET_WEIGHT) < (chain_weight.u64() << 32)
+
+        # Owner of every function for a cached emission (-1: not partitioned). Chains of single
+        # callers stay together as in part_grouped_owners, and the chain heads are cut into
+        # parts in module order where part_cache_starts_part says so, from part 1 on.
+        def part_cache_owners(m: LLVMModuleRef, heads: darray[u32]&, weights: darray[i64]&) -> darray[i64] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name_hashes: mutable darray[u64] = []
+            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function_opt is function |name_hashes, function_opt|:
+                name_length: mutable usize = 0
+                name: u8& = LLVMGetValueName2(function, &name_length)
+                name_hashes.push(part_cache_mixed_hash(part_cache_symbol_hash(name, name_length)))
+                function_opt <- LLVMGetNextFunction(function)
+            chain_weights: darray[i64] = for position in 0..<weights.count |chain_weights: mutable darray[i64] = [0 for _ in 0..<weights.count]| -> chain_weights:
+                chain_weights[heads[position]] <- chain_weights[heads[position]] + weights[position] if weights[position] > 0
+            head_owners: darray[i64] = for position in 0..<weights.count |head_owners: mutable darray[i64] = [], part: i64 = 0| -> head_owners:
+                if weights[position] >= 0 and heads[position].usize() == position:
+                    starts: bool = part == 0 or part_cache_starts_part(name_hashes[position], chain_weights[position])
+                    part <- part + 1 if starts and part < PART_CACHE_MAX_PARTS
+                    head_owners.push(part)
+                else:
+                    head_owners.push(-1)
+            owners: darray[i64] = for position in 0..<weights.count |owners: mutable darray[i64] = []| -> owners:
+                owners.push(head_owners[heads[position]] if weights[position] >= 0 else -1)
+            owners
+
+        # The cached emission's split of the module (see part_layout).
+        def part_cache_layout(m: LLVMModuleRef, weights: darray[i64]) -> PartLayout can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            positions: KeyTable = part_function_positions(m)
+            heads: darray[u32] = part_function_heads(m, &positions, &weights)
+            owners: darray[i64] = part_cache_owners(m, &heads, &weights)
+            shared: darray[bool] = part_shared_functions(m, &positions, &owners)
+            importable: darray[bool] = part_importable_functions(m, &positions, &owners, &weights, &shared)
+            PartLayout{foreign: PartForeignBodies.ImportCalledSmall, owners: owners, weights: weights, shared: shared, importable: importable}
+
+        # A global a partition may drop when none of its code uses it: a declaration, an
+        # import, or a local constant (each partition gets its own copy of those it may use).
+        def part_cache_global_removable(global_value: LLVMValueRef) -> bool:
+            return true if LLVMIsDeclaration(global_value) != 0
+            linkage: u32 = LLVMGetLinkage(global_value)
+            return true if linkage == PART_LINKAGE_AVAILABLE_EXTERNALLY
+            part_linkage_is_local(linkage) and LLVMIsGlobalConstant(global_value) != 0
+
+        # Remove from a restricted partition what its code does not use, to a fixed point,
+        # and take the names off the copied local constants left (see the file's comment).
+        def part_cache_trim(m: LLVMModuleRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            removed: mutable bool = true
+            while removed |removed|:
+                removed <- false
+                global_opt: mutable LLVMValueRef? = LLVMGetFirstGlobal(m)
+                while global_opt is global_value |removed, global_opt|:
+                    global_opt <- LLVMGetNextGlobal(global_value)
+                    if LLVMGetFirstUse(global_value) == null and part_cache_global_removable(global_value):
+                        LLVMDeleteGlobal(global_value)
+                        removed <- true
+            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function_opt is function |function_opt|:
+                function_opt <- LLVMGetNextFunction(function)
+                LLVMDeleteFunction(function) if LLVMIsDeclaration(function) != 0 and LLVMGetFirstUse(function) == null
+            global_opt: mutable LLVMValueRef? = LLVMGetFirstGlobal(m)
+            while global_opt is global_value |global_opt|:
+                LLVMSetValueName2(global_value, "", 0) if part_global_copied(global_value, PartForeignBodies.ImportCalledSmall)
+                global_opt <- LLVMGetNextGlobal(global_value)
+
+        # The cache entry of partition module M: `<directory>/<digest>.o`, NUL-terminated.
+        def part_cache_entry_path(m: LLVMModuleRef, cache: PartObjectCache&) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            digest: mutable darray[u8] = [0 for _ in 0..<65]
+            ElisaLLVMModuleDigest(m, (&cache.recipe[0]).cast[void&], cache.recipe.count, (&digest[0]).cast[void&])
+            entry: mutable darray[u8] = [cache.directory[index] for index in 0..<cache.directory.count - 1]
+            entry.push(47)
+            for index in 0..<64 |entry, digest|:
+                entry.push(digest[index])
+            emit_tokens_push_sview_backend(entry, ".o")
+            entry.push(0)
+            entry
+
+        # Copy the file at SOURCE to DESTINATION through a temporary file beside it, so
+        # DESTINATION is either whole or absent. Both paths are NUL-terminated.
+        def part_cache_copy(source: darray[u8]&, destination: darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            input: i32 = part_open((&source[0]).cast[cstr], 0)
+            return false if input < 0
+            temporary: mutable darray[u8] = [destination[index] for index in 0..<destination.count - 1]
+            emit_tokens_push_sview_backend(temporary, ".XXXXXX")
+            temporary.push(0)
+            output: i32 = part_mkstemp((&temporary[0]).cast[cstr])
+            if output < 0:
+                _ = part_close(input)
+                return false
+            buffer: mutable darray[u8] = [0 for _ in 0..<65536]
+            copied: mutable bool = true
+            while copied |copied, buffer|:
+                got: isize = part_read(input, (&buffer[0]).cast[void&], buffer.count)
+                break if got == 0
+                if got < 0:
+                    copied <- false
+                    break
+                written: mutable usize = 0
+                while written < got.usize() |written, copied, buffer|:
+                    typed_output: FileDescriptor = output.FileDescriptor()
+                    wrote: isize = part_write(typed_output, (&buffer[written]).cast[void&], got.usize() - written) can Console.Write
+                    if wrote <= 0:
+                        copied <- false
+                        break
+                    written <- written + wrote.usize()
+            _ = part_close(input)
+            copied <- false if part_close(output) != 0
+            copied <- false if copied and part_rename((&temporary[0]).cast[cstr], (&destination[0]).cast[cstr]) != 0
+            if not copied:
+                _ = unlink_backend((&temporary[0]).cast[cstr])
+            copied
+
+        # Put the object of ENTRY at PART_FILE when the cache holds it, and mark the entry as
+        # used for the folder's pruning.
+        def part_cache_restore(entry: darray[u8]&, part_file: darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            _ = unlink_backend((&part_file[0]).cast[cstr])
+            restored: bool = part_link((&entry[0]).cast[cstr], (&part_file[0]).cast[cstr]) == 0 or part_cache_copy(entry, part_file)
+            if restored:
+                _ = part_utimes((&entry[0]).cast[cstr], null)
+            restored
+
+        # Store the object at PART_FILE as ENTRY, whole or not at all; a failure only costs
+        # the next build a miss.
+        def part_cache_publish(entry: darray[u8]&, part_file: darray[u8]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            staged: mutable darray[u8] = [entry[index] for index in 0..<entry.count - 1]
+            staged.push(46)
+            part_push_decimal(staged, part_getpid().i64())
+            staged.push(0)
+            if part_link((&part_file[0]).cast[cstr], (&staged[0]).cast[cstr]) == 0:
+                if part_rename((&staged[0]).cast[cstr], (&entry[0]).cast[cstr]) != 0:
+                    _ = unlink_backend((&staged[0]).cast[cstr])
+            else:
+                _ = part_cache_copy(part_file, entry)
+
+        # Write `stage1-part-cache: part <part> hit|miss` to stderr.
+        def part_cache_report(part: i64, hit: bool) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            line: mutable darray[u8] = []
+            emit_tokens_push_sview_backend(line, "stage1-part-cache: part ")
+            part_push_decimal(line, part)
+            emit_tokens_push_sview_backend(line, " hit\n" if hit else " miss\n")
+            typed_error: FileDescriptor = 2.FileDescriptor()
+            _ = part_write(typed_error, (&line[0]).cast[void&], line.count) can Console.Write
+
+        # Give every symbol that crosses partitions its bridge name and hidden external
+        # linkage, as part_restrict_module does in each uncached worker. Runs once, in the
+        # root of the lanes, so that every partition copied afterwards agrees on the names.
+        def part_cache_externalize(m: LLVMModuleRef, layout: PartLayout&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            ordinal: mutable i64 = 0
+            global_opt: mutable LLVMValueRef? = LLVMGetFirstGlobal(m)
+            while global_opt is global_value |ordinal, global_opt, layout|:
+                part_externalize(global_value, ordinal) if part_global_defined_once(global_value, layout.foreign)
+                ordinal <- ordinal + 1
+                global_opt <- LLVMGetNextGlobal(global_value)
+            function_index: mutable usize = 0
+            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function_opt is function |ordinal, function_index, function_opt, layout|:
+                part_externalize(function, ordinal) if layout.owners[function_index] >= 0 and layout.shared[function_index]
+                ordinal <- ordinal + 1
+                function_index <- function_index + 1
+                function_opt <- LLVMGetNextFunction(function)
+
+        # What partition PART holds of global G (see ElisaPartitionDefinition): partition 0
+        # defines the globals the partitions share, the others may read the constants among
+        # them, and every partition copies the local constants it uses.
+        def part_cache_global_definition(global_value: LLVMValueRef, layout: PartLayout&, part: i64) -> ElisaPartitionDefinition:
+            return ElisaPartitionDefinition.Declare if LLVMIsDeclaration(global_value) != 0
+            return ElisaPartitionDefinition.Copy if part_global_copied(global_value, layout.foreign)
+            return ElisaPartitionDefinition.Import if LLVMGetLinkage(global_value) == PART_LINKAGE_AVAILABLE_EXTERNALLY
+            return ElisaPartitionDefinition.Define if part == 0 or not part_global_defined_once(global_value, layout.foreign)
+            ElisaPartitionDefinition.Import if LLVMIsGlobalConstant(global_value) != 0 else ElisaPartitionDefinition.Declare
+
+        # What partition PART holds of the function at POSITION: its own functions and those
+        # of no partition are defined, the small ones of other partitions it calls imported.
+        def part_cache_function_definition(function: LLVMValueRef, position: usize, layout: PartLayout&, part: i64) -> ElisaPartitionDefinition:
+            owner: i64 = layout.owners[position]
+            if owner < 0:
+                return ElisaPartitionDefinition.Declare if LLVMIsDeclaration(function) != 0
+                return ElisaPartitionDefinition.Import if LLVMGetLinkage(function) == PART_LINKAGE_AVAILABLE_EXTERNALLY
+                return ElisaPartitionDefinition.Define
+            return ElisaPartitionDefinition.Define if owner == part
+            ElisaPartitionDefinition.Import if layout.importable[position] else ElisaPartitionDefinition.Declare
+
+        # PART of M as a module of its own: what part_restrict_module and part_cache_trim would
+        # leave of M for PART, copied out of M instead of cut down from a whole copy of it, so
+        # it costs in proportion to the partition. Null when the copy failed.
+        def part_cache_clone(m: LLVMModuleRef, layout: PartLayout&, part: i64) -> LLVMModuleRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            globals: mutable darray[ElisaPartitionDefinition] = while global_opt is global_value |global_opt: mutable LLVMValueRef? = LLVMGetFirstGlobal(m), globals: mutable darray[ElisaPartitionDefinition] = []| -> globals:
+                globals.push(part_cache_global_definition(global_value, layout, part))
+                global_opt <- LLVMGetNextGlobal(global_value)
+            functions: mutable darray[ElisaPartitionDefinition] = while function_opt is function |function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m), functions: mutable darray[ElisaPartitionDefinition] = []| -> functions:
+                functions.push(part_cache_function_definition(function, functions.count, layout, part))
+                function_opt <- LLVMGetNextFunction(function)
+            global_count: usize = globals.count
+            function_count: usize = functions.count
+            # A spare element past each list, so that its first address exists when the module
+            # has no globals or no functions; the counts leave it out.
+            globals.push(ElisaPartitionDefinition.Declare)
+            functions.push(ElisaPartitionDefinition.Declare)
+            ElisaLLVMClonePartition(m, (&globals[0]).cast[void&], global_count, (&functions[0]).cast[void&], function_count)
+
+        # A cached partition's own work (runs in its forked process): copy PART out of M,
+        # restore its object or optimise, emit and store it. False when a step failed.
+        def part_cache_compile(machine: void&, m: LLVMModuleRef, path: cstr, layout: PartLayout&, part: i64, pipeline: sview, cache: PartObjectCache&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if part_cache_clone(m, layout, part) is partition:
+                part_prune_unused_imports(partition)
+                part_cache_trim(partition)
+                entry: darray[u8] = part_cache_entry_path(partition, cache)
+                part_file: darray[u8] = part_path(path, part)
+                hit: bool = part_cache_restore(entry, part_file)
+                part_cache_report(part, hit) if cache.report
+                return true if hit
+                optimized: mutable bool = false
+                can Global{Read,Write}:
+                    optimized <- run_optimization(machine, partition, pipeline)
+                return false if not optimized
+                part_drop_imports(partition)
+                return false if not emit_object(machine, partition, (&part_file[0]).cast[cstr])
+                part_cache_publish(entry, part_file)
+                return true
+            false
+
+        # One worker lane: take partition numbers from QUEUE until it is empty and compile each
+        # in a process of its own. False when one of them failed.
+        def part_cache_lane(machine: void&, m: LLVMModuleRef, path: cstr, layout: PartLayout&, queue: i32, pipeline: sview, cache: PartObjectCache&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            ok: mutable bool = true
+            number: mutable darray[u8] = [0]
+            while true |ok, number|:
+                break if part_read(queue, (&number[0]).cast[void&], 1) != 1
+                part: i64 = number[0].i64()
+                child: i32 = fork()
+                if child == 0:
+                    compiled: bool = (part_cache_compile(machine, m, path, layout, part, pipeline, cache) can Global{Read,Write})
+                    _exit(0 if compiled else 1)
+                if child < 0:
+                    ok <- false
+                else:
+                    status: mutable i32 = 0
+                    waited: i32 = waitpid(child, &status, 0)
+                    ok <- false if waited != child or status != 0
+            ok
+
+        # Runs in the forked root of the worker tree and never returns: give the symbols their
+        # bridge names, start LANES - 1 more lanes, work as one itself, and exit 0 only when
+        # every lane succeeded.
+        def part_cache_run_lanes(machine: void&, m: LLVMModuleRef, path: cstr, layout: PartLayout&, lanes: i64, queue: i32, pipeline: sview, cache: PartObjectCache&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            part_cache_externalize(m, layout)
+            kids: darray[i32] = for lane in 1..<lanes |kids: mutable darray[i32] = []| -> kids:
+                kid: i32 = fork()
+                if kid == 0:
+                    lane_ok: bool = (part_cache_lane(machine, m, path, layout, queue, pipeline, cache) can Global{Read,Write})
+                    _exit(0 if lane_ok else 1)
+                kids.push(kid)
+            ok: mutable bool = (part_cache_lane(machine, m, path, layout, queue, pipeline, cache) can Global{Read,Write})
+            for kid in kids |ok|:
+                if kid < 0:
+                    ok <- false
+                else:
+                    status: mutable i32 = 0
+                    waited: i32 = waitpid(kid, &status, 0)
+                    ok <- false if waited != kid or status != 0
+            _exit(0 if ok else 1)
+
+        # A pipe holding every partition number once, the heaviest first, with its writing
+        # end closed: a lane that reads nothing has no partition left. -1 when it failed.
+        def part_cache_queue(layout: PartLayout&, part_count: i64) -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            weighed: darray[i64] = for position in 0..<layout.owners.count |weighed: mutable darray[i64] = [0 for _ in 0..<part_count]| -> weighed:
+                owner: i64 = layout.owners[position]
+                weighed[owner.usize()] <- weighed[owner.usize()] + layout.weights[position] if owner >= 0 and layout.weights[position] > 0
+            taken: mutable darray[bool] = [false for _ in 0..<part_count]
+            order: darray[u8] = for _ in 0..<part_count |order: mutable darray[u8] = [], taken| -> order:
+                heaviest: i64 = for part in 0..<part_count |heaviest: i64 = -1| -> heaviest:
+                    heavier: bool = heaviest < 0 or weighed[part.usize()] > weighed[heaviest.usize()]
+                    heaviest <- part if not taken[part.usize()] and heavier
+                taken[heaviest.usize()] <- true
+                order.push(heaviest.u8())
+            descriptors: mutable darray[i32] = [0, 0]
+            return -1 if part_pipe((&descriptors[0]).cast[void&]) != 0
+            typed_writer: FileDescriptor = descriptors[1].FileDescriptor()
+            wrote: isize = part_write(typed_writer, (&order[0]).cast[void&], order.count) can Console.Write
+            _ = part_close(descriptors[1])
+            if wrote != order.count.isize():
+                _ = part_close(descriptors[0])
+                return -1
+            descriptors[0]
+
+    public:
+        # optimize_and_emit_object_parallel's cached form: split M over its cache's parts and
+        # compile them on JOBS lanes, from the cache where it can (see the file's comment).
+        # 0 = written, 4 = emission failed, 5 = the pass pipeline failed.
+        def part_cache_emit_object(machine: void&, m: LLVMModuleRef, path: cstr, jobs: i64, pipeline: sview, cache: PartObjectCache&) -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Global.Write, Blocking.IO]:
+            layout: PartLayout = part_cache_layout(m, part_function_weights(m))
+            part_count: i64 = for owner in layout.owners |part_count: i64 = 1| -> part_count:
+                part_count <- owner + 1 if owner + 1 > part_count
+            bridge_symbol_names: darray[u8] = part_module_bridge_symbol_names(m, &layout)
+            serial: bool = part_count < 3 or (bridge_symbol_names.count > 0 and part_module_has_inline_asm(m))
+            return (part_compile_serially(machine, m, path, pipeline) can Global{Read,Write}) if serial
+            inferred: mutable bool = false
+            can Global{Read,Write}:
+                inferred <- run_optimization(machine, m, "cgscc(function-attrs),rpo-function-attrs")
+            return 5 if not inferred
+            queue: i32 = part_cache_queue(&layout, part_count)
+            return (part_compile_serially(machine, m, path, pipeline) can Global{Read,Write}) if queue < 0
+            root_child: i32 = fork()
+            if root_child == 0:
+                _ = setpgid(0, 0)
+                part_cache_run_lanes(machine, m, path, &layout, jobs, queue, pipeline, cache) can Global{Read,Write}
+            _ = part_close(queue)
+            all_ok: mutable bool = root_child > 0
+            if root_child > 0:
+                _ = setpgid(root_child, root_child)
+                status: mutable i32 = 0
+                waited: i32 = waitpid(root_child, &status, 0)
+                all_ok <- waited == root_child and status == 0
+                if not all_ok:
+                    _ = kill_backend(0 - root_child, PART_SIGKILL)
+            can Global{Read,Write}:
+                return part_merge_parts(machine, m, path, part_count, all_ok, bridge_symbol_names, pipeline)

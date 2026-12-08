@@ -36,6 +36,10 @@ Generated-code quality is never traded for compile speed.
   then inlines only small functions of the others, so the product is slightly slower. The
   development rebuild (`scripts/elisac_stage1.sh --rebuild`) turns it on; seeds and every
   other build leave it off, and the product's provenance records which was used.
+- `ELISA_STAGE1_PART_CACHE_DIR=FOLDER` keeps the object of each partition of such a build in
+  FOLDER and reuses it when the partition comes up again unchanged, so a rebuild after a small
+  edit compiles only the partitions the edit reaches. The development rebuild uses
+  `build/stage1-part-cache`. See [partition_object_cache.md](compiler/partition_object_cache.md).
 - Script: run each workload once, serially, with `ulimit -s unlimited`,
   `ELISA_HOST_LINUX=1 ELISA_HOST_X86_64=1`.
 - Profiling: ptrace attach is blocked on the box; `valgrind --tool=callgrind` works, and so

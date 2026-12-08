@@ -25,6 +25,7 @@ sources=(
   "$backend/llvm_c_api/transforms/elisa_llvm_weak_values.cpp"
   "$backend/llvm_c_api/constants/elisa_llvm_constant_folding.cpp"
   "$backend/llvm_c_api/transforms/elisa_llvm_pass_pipelines.cpp"
+  "$backend/llvm_c_api/transforms/elisa_llvm_partition_modules.cpp"
 )
 export LC_ALL=C
 toolchain_inputs="$(
