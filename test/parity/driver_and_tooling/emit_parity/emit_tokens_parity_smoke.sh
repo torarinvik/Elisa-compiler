@@ -18,8 +18,11 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 same=0
 failed=0
+# gate-shards: 8 — the gate runs this sweep as 8 checks of an eighth of the programs each
+# (regression_sweep in test/repro/regression_programs.sh).
 source "$REPO_ROOT/test/repro/regression_programs.sh"
-for src in "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/lexer/machine_state_edge_cases.elisa; do
+regression_sweep "$REPO_ROOT"/test/fixtures/lexer/machine_state_edge_cases.elisa
+for src in "${SWEEP_PROGRAMS[@]}"; do
     grep -q '^include' "$src" && continue
     name="$(basename "$src" .elisa)"
     s0 -emit tokens "$src" </dev/null > "$WORK/$name.s0" 2>/dev/null || continue

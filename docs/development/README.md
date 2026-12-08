@@ -44,6 +44,13 @@ repository root, for example
 keeps the programs and tables only it uses (`.elisa`, `.ll`, `.c`, `.tsv`) in
 its own folder.
 
+A check that sweeps many independent programs can declare `# gate-shards: N`.
+`run_all.sh` then runs it as N checks named `NAME [K/N]`, each of which checks
+every N-th program, so one long sweep spreads over the worker pool instead of
+holding a single worker for the whole run. The shards together still check every
+program once. The dispatcher starts the checks in order of their last measured
+time, longest first, so no long check is left to start last.
+
 The top level keeps only `run_all.sh` and files that something outside the
 folder runs or reads by a fixed path:
 
@@ -71,7 +78,7 @@ names by its earlier place directly in `test/parity/`.
 | Folder | What its checks cover |
 | --- | --- |
 | [`shared/`](../../test/parity/shared/) | Shell and Python helpers that many checks source or import: finding the compilers, building the `parse_report` and `emit_native` helpers, time limits, job counts, the compiler rebuild time guard, and `compiler_freshness_bracket.sh`, which checks both compilers fresh once before and once after a check's many compiles instead of once per compile. |
-| [`shared/gate_runner/`](../../test/parity/shared/gate_runner/) | The parts of `run_all.sh` that dispatch checks, reuse results through tree and compiler hashes, and record each check's measured time (`gate_timings.tsv`), with their own checks. |
+| [`shared/gate_runner/`](../../test/parity/shared/gate_runner/) | The parts of `run_all.sh` that choose checks by profile (`gate_profiles.sh`), split sweeps into shards (`run_shard.sh`), dispatch checks longest first, reuse results through tree and compiler hashes, and record each check's measured time (`gate_timings.tsv`), with their own checks. |
 | [`lexer_and_parser/lexer/`](../../test/parity/lexer_and_parser/lexer/) | The self-hosted lexer: token parity with Stage0 (`run_parity.sh`, which CI runs), line maps, numeric suffixes and the lexer benchmark. |
 | [`lexer_and_parser/parser_ast_tests/`](../../test/parity/lexer_and_parser/parser_ast_tests/) | Elisa unit tests of the syntax trees the parser builds, run by `parser_ast_smoke.sh`. |
 | [`lexer_and_parser/parser_units/`](../../test/parity/lexer_and_parser/parser_units/) | Parser behaviour: recovery after errors, nesting limits, diagnostic columns, `using` order, and the parser linked behind a small C driver. |

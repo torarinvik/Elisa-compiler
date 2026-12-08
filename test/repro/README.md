@@ -40,7 +40,10 @@ Some smokes run every regression program, not only the ones they name: the `emit
 compare each Stage1 output mode with Stage0's, `llvm_verifier_smoke.sh` verifies the LLVM of each
 program, and `opt_pipeline_smoke.sh` checks that optimization never changes an answer. They get the
 list from [`regression_programs.sh`](regression_programs.sh), which returns every `.elisa` file
-below this folder except the suites in `borrow_and_escape_suites/`.
+below this folder except the suites in `borrow_and_escape_suites/`. Its `regression_sweep`
+function adds a sweep's own extra programs and keeps the gate's share of them: the gate runs
+each sweep as several shards (`# gate-shards: N` in the smoke), and shard K of N checks every
+N-th program starting at the K-th.
 `test/breadth/malformed_input_fuzz.py` and `test/parity/unsafe_permission_model_probe.py` read the
 same set. A new program therefore joins those sweeps automatically.
 

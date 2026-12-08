@@ -235,93 +235,11 @@ if [[ "${ELISA_GATE_NO_CACHE:-0}" != 1 ]]; then
 fi
 
 # ---------------------------------------------------------------- PROFILES
-# The full gate is ~11 minutes. That is the right cost before a COMMIT and the wrong cost
-# for a one-line iteration, so `--profile NAME` runs a targeted subset. Every profile prints
-# what it does NOT cover: a partial gate that reads like a full one is how a regression gets
-# waved through, and the whole point of this suite is that it must not cry wolf OR go quiet.
-#
-# Timings are MEASURED (see the slowest-checks table each run prints), not estimated.
-#
-# All timings below are MEASURED on this machine, not estimated. `fast` was 4m on its first
-# definition because resolve_smoke (130s) and scope_binding_smoke (66s) had been swept into
-# it — a profile called "fast" that is not fast will simply be avoided, so it was retrimmed.
-#
-#   emit       19s / 5 checks   the byte-parity emit oracles (tokens, ast, iface, fmt, deps)
-#   parser     24s / 8 checks   lexer + parser acceptance, and the token/ast oracles
-#   fast       44s / 16 checks  the emit oracles plus the genuinely cheap smokes
-#   semantic  257s / 11 checks  analyzer diffs, diagnostics corpus, breadth baseline
-#   backend     -  / codegen smokes + the gen3 fixpoint
-#   answers     -  / the differential corpus + driver acceptance
-#   easm        -  / the easm group (its own serial lane)
-#   quick     every check whose last MEASURED time is <= ELISA_GATE_QUICK_MAX seconds
-#             (default 120), plus any check never measured. Times come from
-#             build/gate-timings.tsv (rewritten by every run) and fall back to the committed
-#             test/parity/shared/gate_runner/gate_timings.tsv. On 2026-10-06 that kept 176 of 211 checks and cut
-#             ~9.5 h of serial time to ~25 min; what it skipped is printed first.
-#   full      everything. The ONLY profile a commit may rely on.
-#
-# `answers` deserves its name: those two checks are the only ones in the entire suite that
-# compare what the compiler COMPUTES rather than what it accepts. Every other profile can be
-# fully green while stage1 silently returns a different number — which is exactly how the
-# overload and const-enum wrong answers survived a 141-check gate and a byte-identical
-# fixpoint. Treat a green partial profile as "I have not broken the obvious things", never
-# as "this is correct".
+# `--profile NAME` runs a targeted subset of the checks; gate_profiles.sh lists the profiles
+# and what each one leaves out.
 GATE_PROFILE="${ELISA_GATE_PROFILE:-full}"
 if [[ "${1:-}" == "--profile" ]]; then GATE_PROFILE="$2"; shift 2; fi
-
-# name-glob patterns per profile; a check runs when its NAME matches any pattern
-profile_patterns() {
-  case "$1" in
-    fast)     echo 'emit_*_parity_smoke.sh unreachable_smoke.sh when_smoke.sh
-                    benchmark_expression_loops_smoke.sh
-                    match_*_smoke.sh struct_*_smoke.sh namespace_*_smoke.sh
-                    slice_*_smoke.sh assign_target_smoke.sh' ;;
-    answers)  echo 'behavioural* driver_acceptance_smoke.sh differential*' ;;
-    backend)  echo 'backend_*_smoke.sh lambda_body_source_region_smoke.sh catch_error_union_local_scope_smoke.sh error_union_subset_capture_smoke.sh extern_fallible_ensure_smoke.sh extern_unsupported_ensure_decline_smoke.sh self_host_gen3_smoke.sh opt_pipeline_smoke.sh
-                    array_*_smoke.sh slice_*_smoke.sh struct_*_smoke.sh' ;;
-    parser)   echo 'lexer* parser* return_guard_style_smoke.sh
-                    emit_tokens_parity_smoke.sh emit_ast_parity_smoke.sh' ;;
-    semantic) echo 'semantic* diagnostics* sema_smoke.sh resolve_smoke.sh internal-suite*
-                    diagnostic* unreachable_smoke.sh flow_strict_census_smoke.sh' ;;
-    emit)     echo 'emit_*_parity_smoke.sh' ;;
-    easm)     echo 'easm_*' ;;
-    *)        echo '*' ;;
-  esac
-}
-
-GATE_TIMINGS_LIVE="$REPO_ROOT/build/gate-timings.tsv"
-GATE_TIMINGS_SEED="$REPO_ROOT/test/parity/shared/gate_runner/gate_timings.tsv"
-QUICK_MAX="${ELISA_GATE_QUICK_MAX:-120}"
-QUICK_SKIPPED=()
-
-# The last measured seconds for check NAME, or "" when it was never measured.
-gate_recorded_time() {
-  local file found=""
-  for file in "$GATE_TIMINGS_LIVE" "$GATE_TIMINGS_SEED"; do
-    [[ -f "$file" ]] || continue
-    found="$(awk -F'\t' -v n="$1" '$1 == n {t = $2} END {print t}' "$file")"
-    [[ -n "$found" ]] && break
-  done
-  printf '%s' "$found"
-}
-
-# Does NAME belong to the active profile?
-in_profile() {
-  [[ "$GATE_PROFILE" == full ]] && return 0
-  if [[ "$GATE_PROFILE" == quick ]]; then
-    local measured
-    measured="$(gate_recorded_time "$1")"
-    [[ -z "$measured" || "$measured" -le "$QUICK_MAX" ]] && return 0
-    QUICK_SKIPPED+=("$(printf '%6ss  %s' "$measured" "$1")")
-    return 1
-  fi
-  local pat
-  for pat in $(profile_patterns "$GATE_PROFILE"); do
-    # shellcheck disable=SC2053
-    [[ "$1" == $pat ]] && return 0
-  done
-  return 1
-}
+source "$REPO_ROOT/test/parity/shared/gate_runner/gate_profiles.sh"
 
 pass=0
 fail=0
@@ -349,25 +267,23 @@ run_one() {
 # these are built and consumed with -0 throughout; word-splitting a joined string here is
 # what silently yielded an EMPTY corpus elsewhere in this suite.
 #
-# ORDERED LONGEST-FIRST from the measured profile. With a fixed pool, starting the long poles
-# last leaves workers idle at the tail. The order below is the 2026-09-06 box profile (927 s
-# wall against a 5620 s serial total); `self_host_gen3_smoke.sh` leads because it IS the
-# makespan — three sequential self-compiles, 636 s, 69 % of the wall — and it previously sat
-# NINTH in the dispatch list behind four short named checks, so on an 8-wide pool it could not
-# start until something else finished. Anything unlisted sorts after these.
+# ORDERED LONGEST-FIRST. With a fixed pool, starting the long poles last leaves workers idle
+# at the tail, so gate_dispatch.py starts the checks in order of their last measured time
+# (build/gate-timings.tsv, else the committed gate_timings.tsv). HEAVY_FIRST is the order for
+# checks that were never measured: the known long poles first, everything else after them.
 resultdir="$(mktemp -d)"
 
 HEAVY_FIRST=(
-  "$REPO_ROOT/test/parity/self_host_gen3_smoke.sh"       # 636s — the critical path
-  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/driver_acceptance_smoke.sh"    # 448s
-  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"        # 403s
-  "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/resolve_smoke.sh"              # 335s
-  "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/check_self_hostable.sh"        # 333s
-  "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/malformed_input_smoke.sh"      # 314s
-  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/cli_includes_smoke.sh"         # 303s
-  "$REPO_ROOT/test/parity/stage1_build_and_bootstrap/compile_time_smoke.sh"         # 224s
-  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/adversarial_differential_smoke.sh"  # 206s
-  "$REPO_ROOT/test/parity/backend_native_smoke.sh"       # 169s
+  "$REPO_ROOT/test/parity/self_host_gen3_smoke.sh"
+  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/driver_acceptance_smoke.sh"
+  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"
+  "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/resolve_smoke.sh"
+  "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/check_self_hostable.sh"
+  "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/malformed_input_smoke.sh"
+  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/cli_includes_smoke.sh"
+  "$REPO_ROOT/test/parity/stage1_build_and_bootstrap/compile_time_smoke.sh"
+  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/adversarial_differential_smoke.sh"
+  "$REPO_ROOT/test/parity/backend_native_smoke.sh"
   "$REPO_ROOT/test/parity/backend_and_llvm/packed_stores/packed_sparse_word_bounds_smoke.sh"
   "$REPO_ROOT/test/parity/backend_and_llvm/packed_stores/packed_dense_word_bounds_smoke.sh"
   "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/arena_alloc_size_overflow_smoke.sh"
@@ -387,7 +303,7 @@ HEAVY_FIRST=(
   "$REPO_ROOT/test/parity/shared/gate_runner/gate_cache_key_smoke.sh"
   "$REPO_ROOT/test/parity/stage1_build_and_bootstrap/s0cache_output_failure_smoke.sh"
   "$REPO_ROOT/test/parity/runtime_library/collections/dict_index_optional_type_smoke.sh"
-  "$REPO_ROOT/test/parity/control_flow_and_patterns/loops_and_comprehensions/loop_smoke.sh"                 # 121s
+  "$REPO_ROOT/test/parity/control_flow_and_patterns/loops_and_comprehensions/loop_smoke.sh"
   "$REPO_ROOT/test/parity/backend_and_llvm/extern_abi/extern_view_abi_smoke.sh"
   "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/scope_binding_smoke.sh"
   "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_internal_diff.sh"
@@ -397,6 +313,27 @@ HEAVY_FIRST=(
 declare -a JOB_NAMES JOB_CMDS
 push() { in_profile "$1" || return 0; JOB_NAMES+=("$1"); shift; JOB_CMDS+=("$(printf '%s\037' "$@")"); }
 
+# SHARDS. A smoke that sweeps many independent programs declares `# gate-shards: N` and picks
+# its share through ELISA_GATE_SHARD (regression_sweep in test/repro/regression_programs.sh).
+# It runs as N checks, `NAME [K/N]`, so one long sweep no longer holds a single pool slot for
+# the whole gate: the N shards spread over the pool and each is cached on its own.
+# ELISA_GATE_NO_SHARDS=1 runs every sweep whole.
+shard_checks=0
+push_smoke() {
+  local smoke="$1" name shard_count shard_number
+  name="$(basename "$smoke")"
+  shard_count="$(sed -n -E 's/^# gate-shards: ([0-9]+).*/\1/p' "$smoke" | head -1)"
+  if [[ -z "$shard_count" || "$shard_count" -le 1 || "${ELISA_GATE_NO_SHARDS:-0}" == 1 ]]; then
+    push "$name" "$smoke"
+    return 0
+  fi
+  shard_checks=$((shard_checks + shard_count - 1))
+  for ((shard_number = 1; shard_number <= shard_count; shard_number++)); do
+    push "$name [$shard_number/$shard_count]" \
+      "$REPO_ROOT/test/parity/shared/gate_runner/run_shard.sh" "$shard_number/$shard_count" "$smoke"
+  done
+}
+
 push "behavioural differential corpus (ratchet)" "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"
 # The file COUNT used to be in this label and rotted every time the frontend was split into
 # more part files; what the check actually asserts is the zero, so only the zero is named.
@@ -404,7 +341,7 @@ push "self-hostable (0 unresolved across the frontend)" "$REPO_ROOT/test/parity/
 # The heavy smokes go in FIRST (see HEAVY_FIRST): a short named check ahead of them occupies
 # a pool slot that a long pole needs at t=0.
 for h in "${HEAVY_FIRST[@]}"; do
-  [[ "$h" == *_smoke.sh && -f "$h" ]] && push "$(basename "$h")" "$h"
+  [[ "$h" == *_smoke.sh && -f "$h" ]] && push_smoke "$h"
 done
 push "runtime drift guard (elisacore_std in sync)" "$REPO_ROOT/scripts/check_runtime_drift.sh"
 push "seeded stress (module-private state, both compilers, executed)" "$REPO_ROOT/test/stress/run_stress.sh"
@@ -445,11 +382,12 @@ for smoke in "${parity_smokes[@]}"; do
     parser_reference_inventory_smoke.sh|semantic_reference_inventory_smoke.sh)
         in_profile "$(basename "$smoke")" && serial_lane+=("$smoke"); continue ;;
   esac
-  push "$(basename "$smoke")" "$smoke"
+  push_smoke "$smoke"
 done
 
 # The serial lane, as one job: each member still gets its own result file and timing, so the
-# report is identical to running them individually — only the CONCURRENCY differs.
+# report is identical to running them individually — only the CONCURRENCY differs. Each lane
+# also lists its members' names (*_lane.names), so the dispatcher can start it by its total time.
 # The go-test ORACLE lane: these four each invoke stage0's Go test suite to produce their
 # oracle, sharing its build cache and fixed *_PARITY_OUT files. They run in sequence with
 # each other, but concurrently with everything else.
@@ -461,6 +399,7 @@ if [[ ${#oracle_lane[@]} -gt 0 ]]; then
     for i in "${!oracle_lane[@]}"; do
       in_profile "${oracle_names[$i]}" || continue
       oracle_checks=$((oracle_checks + 1))
+      printf '%s\n' "${oracle_names[$i]}" >> "$resultdir/oracle_lane.names"
       printf 'bash %q --exec-one %q %q %q || lane_status=1\n' "$REPO_ROOT/test/parity/run_all.sh" "$resultdir" "${oracle_names[$i]}" "${oracle_lane[$i]}"
     done
     printf 'exit "$lane_status"\n'
@@ -473,6 +412,7 @@ if [[ ${#serial_lane[@]} -gt 0 ]]; then
   {
     printf '#!/usr/bin/env bash\nlane_status=0\n'
     for m in "${serial_lane[@]}"; do
+      basename "$m" >> "$resultdir/serial_lane.names"
       printf 'bash %q --exec-one %q %q %q || lane_status=1\n' "$REPO_ROOT/test/parity/run_all.sh" "$resultdir" "$(basename "$m")" "$m"
     done
     printf 'exit "$lane_status"\n'
@@ -482,7 +422,7 @@ fi
 
 # Count CHECKS, not pool jobs: the two serial lanes are one job each but many checks.
 total_checks=$(( ${#JOB_NAMES[@]} + ${#serial_lane[@]} + oracle_checks ))
-TOTAL_AVAILABLE=$(( ${#parity_smokes[@]} + 11 ))
+TOTAL_AVAILABLE=$(( ${#parity_smokes[@]} + 11 + shard_checks ))
 if [[ "$GATE_PROFILE" == full ]]; then
   echo "stage1 parity gate — ${total_checks} checks, ${GATE_JOBS} at a time (2 serial lanes):"
 else
