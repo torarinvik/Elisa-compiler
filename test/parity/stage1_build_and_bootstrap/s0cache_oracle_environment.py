@@ -17,6 +17,7 @@ wrapper = pathlib.Path(sys.argv[1])
 harness = {
     "ELISA_GATE_SHARD": "3/8", "ELISA_GATE_TREE_HASH": "tree", "ELISA_JOBS": "5",
     "ELISA_INTERNAL_JOBS": "2", "ELISA_NPROC": "80", "ELISA_REMOTE_ROOT": "/remote",
+    "ELISA_FAST_CHECK_MAX_SECONDS": "100000",
 }
 
 with tempfile.TemporaryDirectory(prefix="s0cache-oracle-environment-") as temp:
