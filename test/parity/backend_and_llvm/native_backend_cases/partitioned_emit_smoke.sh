@@ -71,7 +71,7 @@ for optimization in 0 1; do
     }
     "$NM" --defined-only --format=posix "$object" | awk '{ name = $1; sub(/^_/, "", name); if (index(name, "elisa.part.") == 1) print }' > "$object.bridges"
     [[ -s "$object.bridges" ]] || { echo "partitioned emit smoke: -O$optimization object has no bridge symbols; it was not emitted in partitions" >&2; exit 1; }
-    awk '$1 ~ /^_?elisa\.part\.[0-9]+\..*step_7$/' "$object.bridges" | grep -q . || {
+    awk '$1 ~ /^_?elisa\.part\.n\..*step_7$/' "$object.bridges" | grep -q . || {
         echo "partitioned emit smoke: -O$optimization bridge symbols lost their source names:" >&2
         head -5 "$object.bridges" >&2
         exit 1
