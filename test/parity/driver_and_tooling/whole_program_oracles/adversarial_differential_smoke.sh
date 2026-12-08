@@ -13,7 +13,11 @@
 # O2_MISMATCH / O2_DECLINE: every program that agrees at -O0 is compiled again through the real
 # `default<O2>` pipeline and re-run, because optimisation must never change an answer and a
 # miscompile that only appears optimised is invisible to every other check here (the missing
-# module datalayout was exactly that shape). ~2m40s.
+# module datalayout was exactly that shape).
+#
+# gate-shards: 8 — the gate runs this check as 8 checks (more on a wide pool), each over its
+# share of the generated programs; every ratcheted bucket is held at zero, so each shard's
+# verdict is exact.
 set -uo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 [ -x "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" ] || { echo "adversarial_differential FAIL: no stage1 binary" >&2; exit 1; }

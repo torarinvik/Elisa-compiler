@@ -174,6 +174,18 @@ def classify_program(item):
 
 
 
+def gate_shard():
+    """(K, N) from ELISA_GATE_SHARD, `K/N` with 1 <= K <= N; (1, 1) when it is unset."""
+    value = os.environ.get("ELISA_GATE_SHARD", "1/1")
+    try:
+        number, count = (int(part) for part in value.split("/"))
+    except ValueError:
+        number = count = 0
+    if not 1 <= number <= count:
+        sys.exit(f"adversarial: ELISA_GATE_SHARD must be K/N with 1 <= K <= N, got {value!r}")
+    return number, count
+
+
 def main(generators):
     only = sys.argv[1] if len(sys.argv) > 1 else None
     results = {"MATCH": [], "MISMATCH": [], "O2_MISMATCH": [], "O2_DECLINE": [], "DECLINE": [], "PERMISSIVE": [], "TIMEOUT": [], "SKIP": []}
@@ -194,6 +206,16 @@ def main(generators):
         except (OSError, ValueError):
             pass
     items = [(name, src, work) for name, src in progs]
+    # The gate may run this sweep as shards (test/parity/shared/gate_runner/gate_shard.sh):
+    # shard K of N keeps the K-th program of every N. Every bucket ratcheted below is held at
+    # zero, so each shard's verdict is exact for its programs.
+    shard_number, shard_count = gate_shard()
+    items = [item for index, item in enumerate(items) if index % shard_count == shard_number - 1]
+    if shard_count > 1:
+        print(f"adversarial: shard {shard_number}/{shard_count}, {len(items)} of {len(progs)} programs")
+        if not items:
+            print("adversarial: this shard holds no program; nothing to check")
+            return 0
     if jobs > 1 and len(items) > 1:
         with multiprocessing.Pool(processes=jobs) as pool:
             rows = list(pool.imap_unordered(classify_program, items))
@@ -208,7 +230,7 @@ def main(generators):
                 continue
             extra = f"  stage0={rc0} stage1={rc1}" if rc0 is not None else ""
             print(f"  {k:9s} {name}{extra}")
-    print(f"\nadversarial: {len(progs)} programs — "
+    print(f"\nadversarial: {len(items)} programs — "
           f"{len(results['MATCH'])} match, {len(results['MISMATCH'])} MISMATCH, "
           f"{len(results['O2_MISMATCH'])} O2_MISMATCH, {len(results['O2_DECLINE'])} O2_DECLINE, "
           f"{len(results['DECLINE'])} declined, "
