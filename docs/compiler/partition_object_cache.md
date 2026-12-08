@@ -56,6 +56,12 @@ changes few partitions:
   size (`part_cache_starts_part`). An edit moves at most the boundary at the function it
   changes. Cutting the module into N equal shares instead would move every boundary after the
   edit.
+- **No partition grows large.** A partition aims at about 20,000 instructions. When the hashes
+  choose no boundary for a long stretch, a partition is also cut before the function that would
+  take it past 40,000, so that an edit never recompiles a large partition. Such a cut depends
+  on the size since the last boundary, so an edit can move it, but only up to the next
+  boundary the hashes choose. A function that calls a chain of helpers only it calls stays in
+  one partition with them, however large, so that they can be inlined.
 - **A partition holds only what it uses.** It is copied out of the module with just the
   declarations, constants and imported bodies its functions reach (`part_cache_clone`,
   `part_cache_trim`), and the local constants it copies lose their names, which count up in the

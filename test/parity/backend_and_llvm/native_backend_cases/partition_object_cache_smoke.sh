@@ -7,6 +7,8 @@
 # 2. After an edit to one function's body, a warm build compiles only the partitions the edit
 #    reaches, and writes the object that a build with an empty cache writes.
 # 3. The program built from the cache behaves as the one emitted serially.
+# 4. No partition holds more than 40,000 instructions (PART_CACHE_MAX_WEIGHT): the program's
+#    functions call no helper of their own, so every partition can be cut that small.
 #
 # It also runs the unit tests of the rebuild's side of the cache (stage1_part_cache.py).
 set -euo pipefail
@@ -79,6 +81,12 @@ parts="$(wc -l < "$WORK/cold.o.log" | tr -d ' ')"
     exit 1
 }
 (( $(count miss "$WORK/cold.o.log") == parts )) || { echo "partition object cache smoke: a cold build hit" >&2; exit 1; }
+heaviest="$(sed -E 's/.*, ([0-9]+) instructions.*/\1/' "$WORK/cold.o.log" | sort -n | tail -1)"
+(( heaviest <= 40000 )) || {
+    echo "partition object cache smoke: a partition holds $heaviest instructions, more than 40,000" >&2
+    cat "$WORK/cold.o.log" >&2
+    exit 1
+}
 
 build "$WORK/cache" "$WORK/warm.o" "$WORK/wide.elisa"
 (( $(count hit "$WORK/warm.o.log") == parts )) || {
