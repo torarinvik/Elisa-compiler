@@ -241,6 +241,10 @@ export ELISA_JOBS="${ELISA_JOBS:-$_fair}"
 # Stage0 is a Go program whose worker pools follow GOMAXPROCS, which defaults to every core;
 # each check's compilers get the same share as its harness.
 export GOMAXPROCS="${GOMAXPROCS:-$ELISA_JOBS}"
+# Stage0 splits object emission over as many workers as GOMAXPROCS unless told a count, and
+# the Stage0 answer cache (tools/s0cache) keeps an object only for a count it is told. One
+# fixed count lets an unchanged program's object be served from the cache in the next run.
+export ELISACORE_CODEGEN_JOBS="${ELISACORE_CODEGEN_JOBS:-2}"
 
 # The tree content hash is taken ONCE here, pre-dispatch, on a quiesced tree — checks that
 # create and delete scratch files inside test/ mid-run otherwise make every
