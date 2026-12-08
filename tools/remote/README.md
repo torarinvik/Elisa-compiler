@@ -13,7 +13,7 @@ These optional remote tools require an explicitly configured, currently verified
 | file | role |
 |---|---|
 | `setup_host.sh` | latest stable LLVM from apt.llvm.org (or an explicit LLVM config/major), the z3 5.4.1 release binary, Go 1.27.4, Node 26.14.0 (the WebAssembly checks run under it) and ripgrep 16.0.0 (many checks search sources with it) (each download checked against its pinned SHA-256 digest), the clang shim |
-| `remote_gate.sh` | ships committed trees (`git archive`), builds stage0 per rev, seeds per (s1, s0, opt), runs gates in parallel, prints a summary, then compares each suite with the host's baseline in `build/remote-runs/baselines/` and fails only on a new failure (`ELISA_REMOTE_ACCEPT=1` moves the baseline) |
+| `remote_gate.sh` | ships committed trees (`git archive`), builds stage0 per rev, seeds per (s1, s0, seed kind), runs gates in parallel, prints a summary, then compares each suite with the host's baseline in `build/remote-runs/baselines/` and fails only on a new failure (`ELISA_REMOTE_ACCEPT=1` moves the baseline) |
 | `gate_body.sh` | the host half of `remote_gate.sh` (shipped on every run) |
 | `host_invalid.txt` | `<gate> <row>` rows the host cannot honour: reported SKIP-HOST, not FAIL |
 | `hosts.sh`, `hosts.local(.sample)` | host registry; `hosts.local` is gitignored because addresses are ephemeral |
@@ -27,7 +27,7 @@ compare the RUNTIME output of both compilers' products (`diffmin.py` minimizes a
 ## Rules the scripts encode
 
 - **Shared boxes.** Everything lives in `/root/elisa` (`bin/` with the shim, z3, node, rg and
-  llvm-config; `go/`; `node/`; `src/s0-<rev>`, `src/s1-<rev>`; `seed/<s1>-<s0><opt>`; `runs/<id>`;
+  llvm-config; `go/`; `node/`; `src/s0-<rev>`, `src/s1-<rev>`; `seed/<s1>-<s0>-llvm-<version><opt>`; `runs/<id>`;
   `cache/`). Nothing touches `/usr/local/bin`, the default `clang`, update-alternatives or a
   global PATH; our toolchain is on PATH only inside our scripts.
 - **z3 >= 5.** apt's 4.8.12 makes contract-bearing compiles ~25x slower; the gate refuses it.
@@ -48,6 +48,11 @@ compare the RUNTIME output of both compilers' products (`diffmin.py` minimizes a
   cache and measured check times. The pool is what memory allows, at most the host's share;
   `run_all.sh` gives each check its share of the remaining cores and splits each sweep into
   more shards on a wide pool.
+- **Fast seeds by default.** `--seed fast` builds the compiler under test at -O2 with each
+  object emission process optimising its own functions, as `elisac_stage1.sh --rebuild` does,
+  so the seed uses the host's cores instead of one; the compiler it builds runs slightly
+  slower. `--seed release` optimises the whole module at `--opt` (-O3), the way a release is
+  built; gate a fold into the mains with it. Both kinds use the same work tree.
 - **Parallel gates.** Each gate runs in its own copy of the seeded tree; the core budget
   is the host's free cores at dispatch (`nproc - loadavg`), split across gates and passed as
   `ELISA_JOBS`, `ELISA_INTERNAL_JOBS`, ... A run is detached on the host; if the ssh session

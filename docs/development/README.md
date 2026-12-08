@@ -83,6 +83,9 @@ It compares the result with that host's baseline the way the fast check does,
 so a suite that already has failing checks still says whether this change broke
 anything, and its exit status is 1 only for a new failure. The first run on a
 host records the baseline; `ELISA_REMOTE_ACCEPT=1` makes a run the new baseline.
+By default the host builds the compiler under test the quick way, at -O2 with
+the optimisation spread over its cores; before folding into the mains, run the
+suite once with `--seed release`, which builds it at -O3 as a release is built.
 
 Keep formal fixtures under [`test/`](../../test/); the inputs the tests compile
 live in [`test/fixtures/`](../../test/fixtures/README.md), grouped by the feature

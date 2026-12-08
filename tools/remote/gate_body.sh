@@ -75,7 +75,16 @@ echo "stage0 $s0: $(( $(stamp) - t ))s"
 # installed under $W/stage1-snapshots/<seed key> while fresh, so a later build can name it as
 # its bootstrap; snapshots are kept, since a product checks that its bootstrap still exists
 # unchanged. ELISA_REMOTE_SEED_FROM_STAGE0=1 seeds from Stage0 regardless.
-KEY="$s1-$s0-llvm-$LLVM_KEY$OPT"; SEED="$W/seed/$KEY"; SNAPSHOTS="$W/stage1-snapshots"
+# ELISA_REMOTE_SEED=fast (remote_gate.sh --seed fast, the default) builds at -O2 with each
+# object emission process optimising its own functions, as a workstation rebuild does: the
+# seed takes a fraction of the time, and the compiler under test runs slightly slower.
+# ELISA_REMOTE_SEED=release optimises the whole module at $OPT, as a release does.
+case "${ELISA_REMOTE_SEED:-fast}" in
+  fast) SEED_OPT=-O2; SEED_PARTITIONED=1; SEED_SUFFIX=-partitioned ;;
+  release) SEED_OPT="$OPT"; SEED_PARTITIONED=0; SEED_SUFFIX="" ;;
+  *) echo "gate_body: ELISA_REMOTE_SEED must be fast or release"; exit 2 ;;
+esac
+KEY="$s1-$s0-llvm-$LLVM_KEY$SEED_OPT$SEED_SUFFIX"; SEED="$W/seed/$KEY"; SNAPSHOTS="$W/stage1-snapshots"
 t=$(stamp)
 (
   flock 9
@@ -83,7 +92,8 @@ t=$(stamp)
     rm -rf "$SEED" && cp -a "$W/src/s1-$s1" "$SEED" && cd "$SEED" || exit 1
     export REPO_ROOT="$SEED" ELISA_CORE="$S0" ELISACORE_BIN="$S0BIN" \
       ELISA_STAGE1_BIN="$SEED/bin/elisac-stage1" ELISA_RUNTIME_OBJ="$SEED/build/runtime/elisacore_runtime.o" \
-      ELISA_STAGE1_SEED_OPT_LEVEL="$OPT" ELISA_STAGE1_GLOBAL_SEED_LOCK_DIR="$W/locks/seed-global-$KEY" \
+      ELISA_STAGE1_SEED_OPT_LEVEL="$SEED_OPT" ELISA_STAGE1_PARTITION_OPTIMIZE="$SEED_PARTITIONED" \
+      ELISA_STAGE1_GLOBAL_SEED_LOCK_DIR="$W/locks/seed-global-$KEY" \
       TMPDIR="$SEED/build/tmp" ELISA_STAGE1_SEED_MAX_RSS_KB="${ELISA_STAGE1_SEED_MAX_RSS_KB:-33554432}"
     # Linux seeds can exceed the Mac-sized 4 GB guard. Configure this limit for
     # the verified host's available memory; the remote default is 32 GB.
@@ -93,7 +103,8 @@ t=$(stamp)
     # running it again resumes from there. Resume until it finishes, as elisac_stage1.sh does,
     # within ELISA_REMOTE_SEED_SECONDS (default three hours).
     export ELISA_STAGE1_SEED_TIMEOUT_WRAPPED=1
-    bootstrap="$(ls -td "$SNAPSHOTS"/*"-llvm-$LLVM_KEY$OPT"/stage1/bin/elisac-stage1 2>/dev/null | head -1)"
+    # Any product for this LLVM can build the sources; the newest is the closest to them.
+    bootstrap="$(ls -td "$SNAPSHOTS"/*"-llvm-$LLVM_KEY"-O*/stage1/bin/elisac-stage1 2>/dev/null | head -1)"
     if [[ -n "$bootstrap" && "${ELISA_REMOTE_SEED_FROM_STAGE0:-0}" != 1 ]]; then
       runtime="$(dirname "$bootstrap")/../build/runtime/elisacore_runtime.o"
       echo "seed: building with the Stage1 product $bootstrap"

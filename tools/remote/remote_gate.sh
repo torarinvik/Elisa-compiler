@@ -8,7 +8,12 @@
 #   --s1-repo PATH   repo/worktree holding <s1-rev> (default: this repo)
 #   --s0-repo PATH   stage0 repo (default: "$HOME/Documents/Coding Projects/Go projects/Elisa-core")
 #   --s0-rev REV     stage0 revision (default: main of --s0-repo)
-#   --opt -O0..-O3   seed opt level (default -O3, the repo default)
+#   --seed fast      build the compiler under test at -O2, each object emission process
+#                    optimising its own functions (the default): minutes faster to build,
+#                    slightly slower to run
+#   --seed release   optimise the whole module at --opt, as a release does; gate a fold
+#                    into the mains with this seed
+#   --opt -O0..-O3   opt level of a release seed (default -O3, the repo default)
 #   --jobs N         total job cap (default: the host's cpu-cap column in hosts.local)
 #
 # Aliases: gen3=self_host_gen3_smoke diag=diagnostics_smoke internal=semantic_internal_diff
@@ -27,7 +32,7 @@
 # What happens: both trees go over with `git archive` (worktrees share the object db, so any
 # commit in either repo works; uncommitted edits travel only as a WORKTREE snapshot). On the host
 # (/root/elisa only; the box may be shared): stage0 is built once per rev, stage1 is seeded
-# once per (s1 rev, s0 rev, opt), then every gate runs IN PARALLEL in its own copy of the
+# once per (s1 rev, s0 rev, seed), then every gate runs IN PARALLEL in its own copy of the
 # seeded tree. Output: a per-gate summary; rows the host cannot honour (host_invalid.txt) are
 # reported SKIP-HOST, not FAIL. Logs stay in /root/elisa/runs/<run-id>/ on the host and are
 # copied to build/remote-runs/<run-id>/ here while attached.
@@ -43,7 +48,7 @@ set -euo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/hosts.sh"
 HOST=""; S1_REPO="$(cd "$HERE/../.." && pwd)"
-S0_REPO="$HOME/Documents/Coding Projects/Go projects/Elisa-core"; S0_REV=main; OPT=-O3; JOBS=0; ATTACH=""
+S0_REPO="$HOME/Documents/Coding Projects/Go projects/Elisa-core"; S0_REV=main; OPT=-O3; SEED=fast; JOBS=0; ATTACH=""
 args=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -52,12 +57,14 @@ while [[ $# -gt 0 ]]; do
     --s0-repo) S0_REPO="$2"; shift 2 ;;
     --s0-rev) S0_REV="$2"; shift 2 ;;
     --opt) OPT="$2"; shift 2 ;;
+    --seed) SEED="$2"; shift 2 ;;
     --jobs) JOBS="$2"; shift 2 ;;
     --attach) ATTACH="$2"; shift 2 ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 0 ;;
     *) args+=("$1"); shift ;;
   esac
 done
+[[ "$SEED" == fast || "$SEED" == release ]] || { echo "remote_gate: --seed must be fast or release" >&2; exit 2; }
 [[ -n "$HOST" ]] || { echo "remote_gate: --host required (aliases: $(host_aliases | tr '\n' ' '))" >&2; exit 2; }
 host_ssh_args "$HOST"
 [[ "$JOBS" -gt 0 ]] 2>/dev/null || JOBS=$HOST_CPU_CAP
@@ -169,7 +176,7 @@ done
 s1=${S1_REV:0:12}; s0=${S0_REV:0:12}
 RUN="$(date +%Y%m%d-%H%M%S)-$s1-$$"
 R="$W/runs/$RUN"
-echo "remote_gate: host=$HOST s1=$s1 s0=$s0 opt=$OPT gates=${GATES[*]} run=$RUN"
+echo "remote_gate: host=$HOST s1=$s1 s0=$s0 seed=$SEED opt=$OPT gates=${GATES[*]} run=$RUN"
 t0=$(date +%s)
 # Concurrent runs from several agents share the host: a tree is unpacked into a private
 # .part.<run> dir and published by rename under a per-tree flock, so a reader never sees a
@@ -224,7 +231,7 @@ echo "ship: $(( $(date +%s) - t0 ))s"
 # Quoted for the host's shell: a suite's globs must reach gate_body.sh unexpanded.
 # The run is niced, so the host's sshd still answers while the gate keeps every core busy:
 # an overloaded host otherwise times out during the SSH handshake and cannot be reached.
-rssh "cd $R && nohup setsid -f nice -n 10 bash $R/gate_body.sh $s1 $s0 $OPT $JOBS $(printf '%q ' "${GATES[@]}") > out 2>&1 < /dev/null"
+rssh "cd $R && ELISA_REMOTE_SEED=$SEED nohup setsid -f nice -n 10 bash $R/gate_body.sh $s1 $s0 $OPT $JOBS $(printf '%q ' "${GATES[@]}") > out 2>&1 < /dev/null"
 # A dropped connection loses nothing on a live host: re-attach with --attach $RUN.
 follow "$RUN"
 finish_run "$RUN"
