@@ -400,7 +400,7 @@ push "lexer parity (stage1 == stage0)" "$REPO_ROOT/test/parity/lexer_and_parser/
 # pool beside everything else.
 push "parser acceptance parity (stage1 == stage0)" "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/parser_acceptance_diff.sh"
 push "semantic acceptance parity (stage1 == stage0)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_acceptance_diff.sh"
-push "diagnostics message parity (stage1 covers stage0)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostics_diff.sh"
+push_sweep "diagnostics message parity (stage1 covers stage0)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostics_diff.sh"
 push "internal-suite differential (ratchet)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_internal_diff.sh"
 push "parse-error message parity (ratchet)" "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/parse_error_message_diff.sh"
 # Each area folder of test/fixtures/diagnostics carries its own diagnostic_counts.baseline.tsv.

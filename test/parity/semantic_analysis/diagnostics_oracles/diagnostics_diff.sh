@@ -68,10 +68,15 @@ stage0_messages() {
     return 0
 }
 
-# PARALLEL (Phase T, 2026-09-06): each fixture is two independent compiler runs, so they
-# fan out under `xargs -P` (ELISA_DIAG_JOBS, default = core count) by re-entering this script
-# as `--one <work> <fixture>`. A worker writes its mismatch blocks plus one trailing
-# `#failed N` / `#known <msg>` line per fixture; the parent reduces in fixture order.
+# PARALLEL: each fixture is two independent compiler runs, so they fan out under `xargs -P`
+# (ELISA_DIAG_JOBS, else the gate's fair share ELISA_JOBS, else the core count) by
+# re-entering this script as `--one <work> <fixture>`. A worker writes its mismatch blocks
+# plus one trailing `#failed N` / `#known <msg>` line per fixture; the parent reduces in
+# fixture order.
+#
+# gate-shards: 8 — the gate runs this check as 8 checks (more on a wide pool), each over its
+# share of the fixtures (test/parity/shared/gate_runner/gate_shard.sh). Every stage0 message
+# must be matched in every shard, so the verdict is exact per shard.
 one_fixture() {
     local fixture="$1" s0 s1 expected actual found is_known known failed=0
     s0="$(stage0_messages "$fixture")"
@@ -113,10 +118,21 @@ fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
-JOBS="${ELISA_DIAG_JOBS:-$(elisa_host_jobs)}"
+JOBS="${ELISA_DIAG_JOBS:-${ELISA_JOBS:-$(elisa_host_jobs)}}"
 # The fixtures sit in topic folders below $FIXTURES; their file names are unique, so each
-# worker's result file is named after the fixture alone.
-find "$FIXTURES" -name '*.elisa' -print0 \
+# worker's result file is named after the fixture alone. This run checks its shard of them.
+source "$REPO_ROOT/test/parity/shared/gate_runner/gate_shard.sh"
+if ! gate_shard_is_whole && [ "${#KNOWN_DIVERGENCES[@]}" -gt 0 ]; then
+    # A known divergence that stopped diverging is found only by a run over every fixture.
+    echo "diagnostics diff: KNOWN_DIVERGENCES needs the whole sweep; run it unsharded" >&2
+    exit 2
+fi
+find "$FIXTURES" -name '*.elisa' | LC_ALL=C sort | gate_shard_lines > "$WORK/fixtures"
+fixture_count="$(find "$FIXTURES" -name '*.elisa' | wc -l | tr -d '[:space:]')"
+if [ "$fixture_count" -gt 0 ] && [ ! -s "$WORK/fixtures" ]; then
+    gate_shard_nothing_to_do "diagnostics diff" "$fixture_count"
+fi
+tr '\n' '\0' < "$WORK/fixtures" \
   | xargs -0 -P "$JOBS" -n 1 env ELISACORE_BIN="$ELISACORE_BIN" ELISA_CORE="$ELISA_CORE" bash "$0" --one "$WORK"
 
 failed=0
@@ -131,7 +147,7 @@ while IFS= read -r fixture <&3; do
     while IFS= read -r kn; do known_hit+=("${kn#\#known }"); done <<EOF
 $(grep '^#known ' "$out")
 EOF
-done 3< <(find "$FIXTURES" -name '*.elisa' | sort)
+done 3< "$WORK/fixtures"
 
 if [ "$failed" -ne 0 ]; then
     echo "diagnostics diff FAILED: $failed stage0 diagnostic(s) missing or changed" >&2
