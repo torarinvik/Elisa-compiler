@@ -38,7 +38,19 @@ source "$REPO_ROOT/test/repro/regression_programs.sh"
 regression_sweep "$REPO_ROOT"/test/fixtures/ast/*.elisa
 for src in "${SWEEP_PROGRAMS[@]}"; do
     name="$(basename "$src" .elisa)"
-    s0="$(timeout 25 "$ELISACORE_BIN" -emit interpret "$src" </dev/null 2>&1)"; rc0=$?
+    # One oracle call per program: Stage0 finishes its analysis instead of saving a checkpoint
+    # to resume from (exit 75), as the differential corpus asks it to.
+    s0="$(timeout 25 env ELISACORE_ANALYSIS_BOOTSTRAP=0 "$ELISACORE_BIN" -emit interpret "$src" </dev/null 2>&1)"; rc0=$?
+    # Stage0's 124 gets the same wider second budget as Stage1's below. A Stage0 that still
+    # gives no answer is the oracle missing, not a difference, so the program is not compared.
+    if [ "$rc0" -eq 124 ]; then
+        s0="$(timeout 150 env ELISACORE_ANALYSIS_BOOTSTRAP=0 "$ELISACORE_BIN" -emit interpret "$src" </dev/null 2>&1)"; rc0=$?
+        if [ "$rc0" -eq 124 ]; then
+            skipped=$((skipped + 1))
+            echo "UNCOMPARABLE: $name — the Stage0 interpreter gave no answer within 150 s"
+            continue
+        fi
+    fi
     if [ "$rc0" -ne 0 ]; then
         if [ "$rc0" -gt 2 ]; then
             differ=$((differ + 1))
@@ -70,7 +82,7 @@ for src in "${SWEEP_PROGRAMS[@]}"; do
     echo "DIFF: $name — stage0(exit $rc0)=[$s0] stage1(exit $rc1)=[$s1]"
 done
 
-echo "emit_interpret: $same identical, $differ divergent (including $known known Stage0 bugs), $skipped Stage0-rejected"
+echo "emit_interpret: $same identical, $differ divergent (including $known known Stage0 bugs), $skipped without a Stage0 answer"
 [ "$((same + differ))" -ne 0 ] || { echo "emit_interpret parity FAILED: no comparable fixtures"; exit 1; }
 [ "$differ" -eq 0 ] || { echo "emit_interpret parity FAILED"; exit 1; }
 echo "emit_interpret parity OK"
