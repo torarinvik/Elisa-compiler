@@ -2,7 +2,8 @@
 
 Stage0 keys its analysis cache on its ELISA variables, so a per-run statistics file or a per-check
 job share reaching it would make every run analyse from scratch. A compile request, answered or
-passed through, must reach the oracle without them; a request that runs a program keeps them.
+passed through, and a test run must reach the oracle without them; a request that links and runs
+a program keeps them.
 
 usage: s0cache_oracle_environment.py PATH_TO_S0CACHE
 """
@@ -55,8 +56,10 @@ with tempfile.TemporaryDirectory(prefix="s0cache-oracle-environment-") as temp:
         names = oracle_saw(*arguments)
         assert not names & harness_names, f"{arguments} passed {sorted(names & harness_names)}"
         assert "ELISA_SMT_RLIMIT" in names, f"{arguments} dropped a variable Stage0 reads"
-    # A test run executes the program, which may read anything: its environment is unchanged.
     names = oracle_saw("-emit", "test")
-    assert harness_names <= names, f"a test run lost {sorted(harness_names - names)}"
+    assert not names & harness_names, f"a test run passed {sorted(names & harness_names)}"
+    # Running an arbitrary program, which may read anything, keeps the environment unchanged.
+    names = oracle_saw("-emit", "exe", "-run")
+    assert harness_names <= names, f"a run lost {sorted(harness_names - names)}"
 
 print("s0cache keeps the gate's bookkeeping out of Stage0's compiles")
