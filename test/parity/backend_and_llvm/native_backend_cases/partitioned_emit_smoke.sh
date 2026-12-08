@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Partitioned object emission (ELISA_STAGE1_JOBS > 1) at -O0 and -O1: the merged object must
-# keep the `elisa.part.*` bridge symbols, every one of them local, and the program must behave
-# as the serially emitted one does. A merge that fails to localize the bridges falls back to a
-# serial re-emit, whose object has no bridge symbols at all, so this also catches the fallback.
+# keep the `elisa.part.*` bridge symbols, every one of them local and carrying its source name,
+# and the program must behave as the serially emitted one does. A merge that fails to localize
+# the bridges falls back to a serial re-emit, whose object has no bridge symbols at all, so this
+# also catches the fallback.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -70,6 +71,11 @@ for optimization in 0 1; do
     }
     "$NM" --defined-only --format=posix "$object" | awk '{ name = $1; sub(/^_/, "", name); if (index(name, "elisa.part.") == 1) print }' > "$object.bridges"
     [[ -s "$object.bridges" ]] || { echo "partitioned emit smoke: -O$optimization object has no bridge symbols; it was not emitted in partitions" >&2; exit 1; }
+    awk '$1 ~ /^_?elisa\.part\.[0-9]+\..*step_7$/' "$object.bridges" | grep -q . || {
+        echo "partitioned emit smoke: -O$optimization bridge symbols lost their source names:" >&2
+        head -5 "$object.bridges" >&2
+        exit 1
+    }
     if awk '$2 ~ /^[A-Z]$/' "$object.bridges" | grep -q .; then
         echo "partitioned emit smoke: -O$optimization object exports bridge symbols:" >&2
         awk '$2 ~ /^[A-Z]$/' "$object.bridges" >&2
