@@ -144,6 +144,7 @@ echo "seed $KEY: $(( $(stamp) - t ))s"
     sleep 13
   done
 ) > "$RUNDIR/cpu.log" 2>/dev/null &
+sampler_pid=$!
 # Container quotas can be lower than the visible CPU count and shared by sessions.
 # The cap is a hard job count: JOBS = this host's agreed share (hosts.local column 4).
 # The gate phase of every run on the host is serialized on one lock, so concurrent runs from
@@ -233,7 +234,7 @@ run_suite() {
   echo "  done $g rc=$(cat "$RUNDIR/$label.rc") $(cat "$RUNDIR/$label.secs")s"
 }
 
-pids=()
+gate_pids=()
 running=0
 for g in "${GATES[@]}"; do
   label="$(gate_label "$g")"
@@ -241,9 +242,12 @@ for g in "${GATES[@]}"; do
     echo "missing test/parity/**/$g.sh" > "$RUNDIR/$label.log"; echo 127 > "$RUNDIR/$label.rc"; echo 0 > "$RUNDIR/$label.secs"; continue
   fi
   if (( running >= slots )); then wait -n; running=$((running - 1)); fi
-  run_gate "$g" & running=$((running + 1))
+  run_gate "$g" & gate_pids+=($!); running=$((running + 1))
 done
-wait
+# Wait for the gates alone: the sampler runs until the rc file exists, which finish writes
+# after the summary, so a bare `wait` would wait for it forever.
+(( ${#gate_pids[@]} )) && wait "${gate_pids[@]}"
+kill "$sampler_pid" 2>/dev/null; wait "$sampler_pid" 2>/dev/null
 exec 8>&-
 
 # --- summary -----------------------------------------------------------------------------
