@@ -19,8 +19,9 @@ if [[ -x "$EASM_PROJECT_DRIVER" ]]; then
   for _epd_input in "$REPO_ROOT/test/breadth/easm_project_driver.elisa" "$ELISACORE_BIN"; do
     [[ -e "$_epd_input" && "$_epd_input" -nt "$EASM_PROJECT_DRIVER" ]] && _epd_fresh=""
   done
-  # The driver imports compiler sources, so any of them changing makes it stale.
-  if [[ -n "$_epd_fresh" ]] && find "$REPO_ROOT/src" -name '*.elisa' -newer "$EASM_PROJECT_DRIVER" -print -quit | grep -q .; then
+  # The driver includes compiler sources, so any of those changing makes it stale.
+  source "$REPO_ROOT/test/parity/shared/closure_freshness.sh"
+  if [[ -n "$_epd_fresh" ]] && newer_than_closure "$EASM_PROJECT_DRIVER" "$REPO_ROOT/test/breadth/easm_project_driver.elisa"; then
     _epd_fresh=""
   fi
 fi

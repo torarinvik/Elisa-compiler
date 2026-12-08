@@ -22,10 +22,11 @@ if [[ -x "$EMIT_NATIVE" ]]; then
   for _en_src in "$REPO_ROOT/test/breadth/emit_native.elisa" "$ELISACORE_BIN" "$REPO_ROOT/scripts/write_profiler_hook_fallbacks.sh" "$REPO_ROOT/scripts/build_stage1_llvm_bridge.sh"; do
     [[ -e "$_en_src" && "$_en_src" -nt "$EMIT_NATIVE" ]] && _en_fresh=""
   done
-  # emit_native imports the backend directly. Its source dependency is the complete
-  # compiler tree, not just the small driver fixture; otherwise a backend fix leaves
+  # emit_native includes the backend directly. Its source dependency is everything the
+  # small driver fixture includes, and the bridge's C sources; otherwise a backend fix leaves
   # the cached stage1 emitter silently generating pre-fix IR.
-  if [[ -n "$_en_fresh" ]] && find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -type f -newer "$EMIT_NATIVE" -print -quit | grep -q .; then
+  source "$REPO_ROOT/test/parity/shared/closure_freshness.sh"
+  if [[ -n "$_en_fresh" ]] && newer_than_closure "$EMIT_NATIVE" "$REPO_ROOT/test/breadth/emit_native.elisa"; then
     _en_fresh=""
   fi
 fi
