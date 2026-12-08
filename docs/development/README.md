@@ -44,7 +44,9 @@ reaches? It works in four steps:
 3. **Run.** It runs those checks through `run_all.sh --profile 'only:…'`, on the
    same worker pool and with the same caches as the full suite. Stage0's answers
    come from its cache, so after the first run in a checkout a check costs only
-   Stage1's share.
+   Stage1's share. A check whose last measured time is over two minutes
+   (`ELISA_FAST_CHECK_MAX_SECONDS`, default 120) is left to the full suite, and
+   the run lists it first, so the fast check answers in minutes.
 4. **Compare.** It compares each check with a baseline kept in
    `build/fast-check/baseline`. A check that passed there and fails now is
    reported as a **new failure**. For a check that was already failing, it
@@ -60,6 +62,7 @@ The exit status is 1 when something got worse, and 0 otherwise. Useful options:
 | `--for PATH` | Choose checks for PATH instead of for the changed files (repeatable). |
 | `--since REF` | Use the files changed since REF, for example `HEAD~3`. |
 | `--also PATTERN` | Also run the checks whose name matches the glob PATTERN. |
+| `--slow` | Also run the chosen checks that take longer than the time limit. |
 | `--accept` | Make this run's results the new baseline, for example after committing a fix. |
 
 A green fast check means the change broke nothing it reaches. It is not a

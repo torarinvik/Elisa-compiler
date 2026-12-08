@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The fix loop's compiler check: is the compiler still right where this change reaches?
 #
-#   test/parity/fast_check.sh [--since REF | --for PATH...] [--also PATTERN]... [--list] [--accept]
+#   test/parity/fast_check.sh [--since REF | --for PATH...] [--also PATTERN]... [--slow] [--list] [--accept]
 #
 # 1. Rebuilds bin/elisac-stage1 with `scripts/elisac_stage1.sh --rebuild` when the product is
 #    stale against the sources. A rebuild bootstraps from this checkout's previous product,
@@ -13,13 +13,15 @@
 #    test/repro also runs the sweeps over them. The core checks in that table always run.
 #    `--also PATTERN` adds the checks whose name matches the glob PATTERN.
 # 3. Runs them on the gate's pool (`run_all.sh --profile 'only:…'`), so a sweep's shards
-#    spread over the jobs and the Stage0 oracle answers come from its cache.
-# 4. Compares each check with build/fast-check/baseline. A check that passed there and fails
-#    now is a NEW failure. For a check that fails in both, the lines of its log that appeared
-#    or went away are printed, so one more differing fixture shows up even inside a check
-#    that was already red. A check seen for the first time records its result as its
-#    baseline. `--accept` makes this run's results the baseline, for instance after a fix
-#    is committed.
+#    spread over the jobs and the Stage0 oracle answers come from its cache. A check whose
+#    last measured time is over ELISA_FAST_CHECK_MAX_SECONDS (default 120) is left to the
+#    full gate and listed; `--slow` runs those too.
+# 4. Compares each check with build/fast-check/baseline (gate_compare.sh in
+#    test/parity/shared/gate_runner). A check that passed there and fails now is a NEW
+#    failure. For a check that fails in both, the lines of its log that appeared or went
+#    away are printed, so one more differing fixture shows up even inside a check that was
+#    already red. A check seen for the first time records its result as its baseline.
+#    `--accept` makes this run's results the baseline, for instance after a fix is committed.
 #
 # The exit status is 1 when a check fails that passed in the baseline or a failing check
 # shows new failure lines, else 0. `--list` prints the chosen checks and stops.
@@ -39,15 +41,17 @@ since=HEAD
 given_files=()
 extra_patterns=()
 list_only=0
-accept=0
+accept_flag=""
+max_seconds="${ELISA_FAST_CHECK_MAX_SECONDS:-120}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --since) since="$2"; shift 2 ;;
     --for) given_files+=("$2"); shift 2 ;;
     --also) extra_patterns+=("$2"); shift 2 ;;
+    --slow) max_seconds=""; shift ;;
     --list) list_only=1; shift ;;
-    --accept) accept=1; shift ;;
-    *) echo "usage: $0 [--since REF | --for PATH...] [--also PATTERN]... [--list] [--accept]" >&2
+    --accept) accept_flag=--accept; shift ;;
+    *) echo "usage: $0 [--since REF | --for PATH...] [--also PATTERN]... [--slow] [--list] [--accept]" >&2
        exit 2 ;;
   esac
 done
@@ -124,67 +128,12 @@ fi
 mkdir -p "$STATE/baseline"
 run_output="$STATE/last-run.txt"
 gate_status=0
-bash test/parity/run_all.sh --profile "only:$selected" 2>&1 | tee "$run_output" || gate_status=$?
+ELISA_GATE_MAX_SECONDS="$max_seconds" bash test/parity/run_all.sh --profile "only:$selected" 2>&1 |
+  tee "$run_output" || gate_status=$?
 
 # ---------------------------------------------------------------- COMPARE
-# A log line with what varies between identical runs replaced: paths, times, generated names.
-# A failure log starts with its gate row, `FAIL<tab>SECONDS<tab>NAME`, whose seconds vary too.
-normalize_log() {
-  sed -E -e "s#$(printf '%s' "$REPO_ROOT" | sed 's/[.[\*^$#]/\\&/g')#<repo>#g" \
-    -e 's/^(ok|FAIL)	[0-9]+	/\1	<time>	/' \
-    -e 's#/(private/)?(var/folders|tmp)/[^ :]*#<temporary>#g' \
-    -e 's/[0-9]+(\.[0-9]+)?(ms|s)\b/<time>/g' -e 's/__auto_[0-9]+/__auto_N/g' \
-    -e 's/0x[0-9a-f]{6,}/<address>/g' "$1" | LC_ALL=C sort -u
-}
-file_name_of() { printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_'; }
-
-new_failures=0 fixed=0 changed=0 same=0 recorded=0
-report=""
-# The live rows of run_all.sh: `  ok      0s  NAME` or `  FAIL   12s  NAME (cached …)`.
-while IFS=$'\t' read -r status name; do
-  file="$(file_name_of "$name")"
-  current="$STATE/current.$file.lines"
-  : > "$current"
-  [[ "$status" == FAIL && -f build/gate-failures/$file.log ]] && normalize_log "build/gate-failures/$file.log" > "$current"
-  if [[ ! -f "$STATE/baseline/$file.status" ]]; then
-    recorded=$((recorded + 1))
-    report+="  baseline     $name: $status"$'\n'
-    printf '%s\n' "$status" > "$STATE/baseline/$file.status"
-    mv "$current" "$STATE/baseline/$file.lines"
-    continue
-  fi
-  before="$(<"$STATE/baseline/$file.status")"
-  if [[ "$before" == ok && "$status" == FAIL ]]; then
-    new_failures=$((new_failures + 1))
-    report+="  NEW FAILURE  $name"$'\n'"$(sed -n '1,12s/^/      /p' "$current")"$'\n'
-  elif [[ "$before" == FAIL && "$status" == ok ]]; then
-    fixed=$((fixed + 1))
-    report+="  fixed        $name"$'\n'
-  elif [[ "$status" == FAIL ]]; then
-    appeared="$(comm -13 "$STATE/baseline/$file.lines" "$current")"
-    gone="$(comm -23 "$STATE/baseline/$file.lines" "$current")"
-    if [[ -n "$appeared" ]]; then
-      changed=$((changed + 1))
-      report+="  NEW LINES    $name"$'\n'"$(head -12 <<< "$appeared" | sed 's/^/      + /')"$'\n'
-    else
-      same=$((same + 1))
-    fi
-    [[ -n "$gone" ]] && report+="  lines gone   $name"$'\n'"$(head -6 <<< "$gone" | sed 's/^/      - /')"$'\n'
-  fi
-  if [[ "$accept" == 1 ]]; then
-    printf '%s\n' "$status" > "$STATE/baseline/$file.status"
-    mv "$current" "$STATE/baseline/$file.lines"
-  else
-    rm -f "$current"
-  fi
-done < <(sed -n -E 's/^  (ok|FAIL) +[0-9]+s  (.*)$/\1\t\2/p' "$run_output" |
-         sed -E 's/ \(cached( failure)?\)$//')
-
-echo "----------------------------------------"
-echo "fast check against $STATE/baseline:"
-printf '%s' "$report"
-echo "  $new_failures new failures, $changed failing checks with new lines, $fixed fixed," \
-     "$same failing as before, $recorded recorded as baseline"
-[[ "$accept" == 1 ]] && echo "  this run is now the baseline"
+compare_status=0
+bash test/parity/shared/gate_runner/gate_compare.sh "$STATE/baseline" "$run_output" \
+  build/gate-failures "$REPO_ROOT" ${accept_flag:+"$accept_flag"} || compare_status=$?
 [[ "$gate_status" -gt 1 ]] && { echo "fast check: run_all.sh stopped with status $gate_status" >&2; exit "$gate_status"; }
-[[ $((new_failures + changed)) -eq 0 ]]
+exit "$compare_status"

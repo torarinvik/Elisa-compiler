@@ -29,6 +29,10 @@
 #             runs that sweep's shards on the pool with both caches.
 #   full      everything. The ONLY profile a commit may rely on.
 #
+# ELISA_GATE_MAX_SECONDS caps any profile the way ELISA_GATE_QUICK_MAX caps `quick`: a check
+# whose last measured time is over that many seconds is left out, and the run lists it first.
+# test/parity/fast_check.sh sets it so the fix loop answers in minutes.
+#
 # `answers` deserves its name: those two checks are the only ones in the entire suite that
 # compare what the compiler COMPUTES rather than what it accepts. Every other profile can be
 # fully green while stage1 silently returns a different number — which is exactly how the
@@ -60,7 +64,10 @@ profile_patterns() {
 GATE_TIMINGS_LIVE="$REPO_ROOT/build/gate-timings.tsv"
 GATE_TIMINGS_SEED="$REPO_ROOT/test/parity/shared/gate_runner/gate_timings.tsv"
 QUICK_MAX="${ELISA_GATE_QUICK_MAX:-120}"
-QUICK_SKIPPED=()
+GATE_MAX_SECONDS="${ELISA_GATE_MAX_SECONDS:-}"
+[[ "$GATE_PROFILE" == quick ]] && GATE_MAX_SECONDS="$QUICK_MAX"
+# `SECONDS  NAME` for each check left out for its measured time.
+SLOW_SKIPPED=()
 
 # The last measured seconds for check NAME, or "" when it was never measured. A shard
 # `BASE [K/N]` that was never measured on its own is estimated as BASE's time divided by N.
@@ -91,14 +98,18 @@ gate_check_base_name() {
 
 # Does NAME belong to the active profile?
 in_profile() {
-  [[ "$GATE_PROFILE" == full ]] && return 0
-  if [[ "$GATE_PROFILE" == quick ]]; then
-    local measured
-    measured="$(gate_recorded_time "$1")"
-    [[ -z "$measured" || "$measured" -le "$QUICK_MAX" ]] && return 0
-    QUICK_SKIPPED+=("$(printf '%6ss  %s' "$measured" "$1")")
-    return 1
-  fi
+  profile_names "$1" || return 1
+  [[ -z "$GATE_MAX_SECONDS" ]] && return 0
+  local measured
+  measured="$(gate_recorded_time "$1")"
+  [[ -z "$measured" || "$measured" -le "$GATE_MAX_SECONDS" ]] && return 0
+  SLOW_SKIPPED+=("$(printf '%6ss  %s' "$measured" "$1")")
+  return 1
+}
+
+# Does the active profile name NAME, whatever its measured time?
+profile_names() {
+  [[ "$GATE_PROFILE" == full || "$GATE_PROFILE" == quick ]] && return 0
   local pat base_name patterns
   base_name="$(gate_check_base_name "$1")"
   # The patterns are globs over check names, not over files: split them without expanding.

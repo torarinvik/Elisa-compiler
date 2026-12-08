@@ -24,8 +24,11 @@ mkdir -p "$baseline"
 
 # A log line with what varies between identical runs replaced: paths, times, generated names.
 # A failure log starts with its gate row, `FAIL<tab>SECONDS<tab>NAME`, whose seconds vary too.
+# The lines naming which Stage0 binary a check used depend on how it was called, not on what
+# it found, so they are left out.
 normalize_log() {
-  sed -E -e "s#$(printf '%s' "$repo_root" | sed 's/[.[\*^$#]/\\&/g')#<repo>#g" \
+  sed -E -e '/^(using pinned elisac|Stage0 provenance is current): /d' \
+    -e "s#$(printf '%s' "$repo_root" | sed 's/[.[\*^$#]/\\&/g')#<repo>#g" \
     -e 's/^(ok|FAIL)	[0-9]+	/\1	<time>	/' \
     -e 's#/(private/)?(var/folders|tmp)/[^ :]*#<temporary>#g' \
     -e 's/[0-9]+(\.[0-9]+)?(ms|s)\b/<time>/g' -e 's/__auto_[0-9]+/__auto_N/g' \

@@ -432,9 +432,9 @@ if [[ "$GATE_PROFILE" == full ]]; then
 else
   echo "stage1 parity gate [PROFILE: $GATE_PROFILE] — ${total_checks} of ${available_checks} checks, ${GATE_JOBS} at a time:"
 fi
-if [[ ${#QUICK_SKIPPED[@]} -gt 0 ]]; then
-  echo "  quick: SKIPPING ${#QUICK_SKIPPED[@]} checks measured over ${QUICK_MAX}s (run --profile full before committing):"
-  printf '%s\n' "${QUICK_SKIPPED[@]}" | sort -rn | sed 's/^/   /'
+if [[ ${#SLOW_SKIPPED[@]} -gt 0 ]]; then
+  echo "  SKIPPING ${#SLOW_SKIPPED[@]} checks measured over ${GATE_MAX_SECONDS}s (run --profile full before committing):"
+  printf '%s\n' "${SLOW_SKIPPED[@]}" | sort -rn | sed 's/^/   /'
 fi
 
 # One NUL-delimited record per check: resultdir, name, then the command words. Records are
@@ -535,7 +535,7 @@ if [[ $fail -eq 0 ]]; then
     echo "stage1 parity gate [$GATE_PROFILE] OK: $pass checks passed — PARTIAL, not a commit gate"
     case "$GATE_PROFILE" in
       quick)
-        echo "  NOT covered: the ${#QUICK_SKIPPED[@]} slow checks listed at the top (among them" >&2
+        echo "  NOT covered: the ${#SLOW_SKIPPED[@]} slow checks listed at the top (among them" >&2
         echo "  usually the differential corpus and driver acceptance). Run --profile full" >&2
         echo "  before committing." >&2 ;;
       fast|parser|semantic|emit|easm)
