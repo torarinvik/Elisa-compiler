@@ -68,6 +68,14 @@ background while you go on with the next fix. When you add a source folder or a
 check that a folder's changes should run, add a row to the table;
 `fast_check_smoke.sh` fails when a row names a check that no longer exists.
 
+The full suite runs fastest on a many-core Linux host:
+`tools/remote/remote_gate.sh --host H WORKTREE full` ships the checkout as it is
+on disk and runs the suite there (see [`tools/remote`](../../tools/remote/README.md)).
+It compares the result with that host's baseline the way the fast check does,
+so a suite that already has failing checks still says whether this change broke
+anything, and its exit status is 1 only for a new failure. The first run on a
+host records the baseline; `ELISA_REMOTE_ACCEPT=1` makes a run the new baseline.
+
 Keep formal fixtures under [`test/`](../../test/); the inputs the tests compile
 live in [`test/fixtures/`](../../test/fixtures/README.md), grouped by the feature
 they exercise. The regression programs in [`test/repro/`](../../test/repro/README.md)

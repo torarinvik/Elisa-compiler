@@ -31,6 +31,14 @@
 # seeded tree. Output: a per-gate summary; rows the host cannot honour (host_invalid.txt) are
 # reported SKIP-HOST, not FAIL. Logs stay in /root/elisa/runs/<run-id>/ on the host and are
 # copied to build/remote-runs/<run-id>/ here while attached.
+#
+# Each suite is then compared with the baseline of that suite on that host,
+# build/remote-runs/baselines/<host>-<suite>, by test/parity/shared/gate_runner/gate_compare.sh:
+# a check that passed there and fails now is a NEW failure, and a check that was already
+# failing shows the failure lines it gained. The first run of a suite on a host records the
+# baseline; ELISA_REMOTE_ACCEPT=1 makes a run's results the new baseline. When suites ran, the
+# exit status is that comparison's: 1 for any new failure, else 0, even if checks that were
+# already failing still fail.
 set -euo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/hosts.sh"
@@ -46,7 +54,7 @@ while [[ $# -gt 0 ]]; do
     --opt) OPT="$2"; shift 2 ;;
     --jobs) JOBS="$2"; shift 2 ;;
     --attach) ATTACH="$2"; shift 2 ;;
-    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 0 ;;
     *) args+=("$1"); shift ;;
   esac
 done
@@ -92,9 +100,37 @@ follow() {  # run-id: block (no polling) until the detached run exits, mirroring
   mirror "$1"
   echo "remote_gate: logs copied to $MIRROR_ROOT/$1"
 }
+# compare_suites RUN-ID: compares each suite of the run with its baseline; prints `none` when
+# the run had no suite, else succeeds only when no suite gained a failure.
+compare_suites() {
+  local log label work status=0 found=0
+  for log in "$MIRROR_ROOT/$1"/suite_*.log; do
+    [[ -f "$log" ]] || continue
+    found=1
+    label="$(basename "$log" .log)"
+    # The suite's first line names the work tree its logs refer to.
+    work="$(sed -n -E 's/^suite .* checks at a time in (.*)$/\1/p' "$log" | head -1)"
+    bash "$HERE/../../test/parity/shared/gate_runner/gate_compare.sh" \
+      "$MIRROR_ROOT/baselines/$HOST-$label" "$log" "$MIRROR_ROOT/$1/$label/build/gate-failures" \
+      "${work:-$W/work}" ${ELISA_REMOTE_ACCEPT:+--accept} || status=1
+  done
+  (( found )) || echo none
+  return "$status"
+}
+# finish_run RUN-ID: the run's exit status, by the comparison when it ran suites.
+finish_run() {
+  local rc compared status=0
+  rc=$(rssh "cat $W/runs/$1/rc 2>/dev/null || echo 3" | tail -1)
+  echo "remote_gate: total $(( $(date +%s) - t0 ))s rc=$rc (logs: $HOST:$W/runs/$1/)"
+  compared="$(compare_suites "$1")" || status=1
+  printf '%s\n' "$compared" | grep -vx none || true
+  if [[ "$compared" == none || "$rc" == 2 || "$rc" == 3 ]]; then exit "$rc"; fi
+  exit "$status"
+}
+t0=$(date +%s)
 if [[ -n "$ATTACH" ]]; then
   follow "$ATTACH"
-  exit "$(rssh "cat $W/runs/$ATTACH/rc 2>/dev/null || echo 3" | tail -1)"
+  finish_run "$ATTACH"
 fi
 [[ ${#args[@]} -ge 2 ]] || { echo "usage: remote_gate.sh --host H <s1-rev> <gate>..." >&2; exit 2; }
 # A commit holding REPO's working tree, built in a private copy of its index. It takes the
@@ -191,6 +227,4 @@ echo "ship: $(( $(date +%s) - t0 ))s"
 rssh "cd $R && nohup setsid -f nice -n 10 bash $R/gate_body.sh $s1 $s0 $OPT $JOBS $(printf '%q ' "${GATES[@]}") > out 2>&1 < /dev/null"
 # A dropped connection loses nothing on a live host: re-attach with --attach $RUN.
 follow "$RUN"
-rc=$(rssh "cat $R/rc 2>/dev/null || echo 3" | tail -1)
-echo "remote_gate: total $(( $(date +%s) - t0 ))s rc=$rc (logs: $HOST:$R/)"
-exit "$rc"
+finish_run "$RUN"
