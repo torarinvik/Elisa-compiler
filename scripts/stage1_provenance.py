@@ -173,6 +173,8 @@ def seed_configuration_fingerprint(previous=None, exact=False):
             "bootstrap_compiler": bootstrap,
             "bootstrap_kind": bootstrap_kind,
             "optimization_level": optimization_level,
+            # Whether each emission process optimised only its own functions.
+            "partition_optimize": os.environ.get("ELISA_STAGE1_PARTITION_OPTIMIZE") == "1",
             "bootstrap_runtime_object": runtime_artifact,
             "bootstrap_runtime_expected_sha256": expected_runtime_sha or None,
             "bootstrap_runtime_link_mode": "static-object" if runtime_artifact else "none",

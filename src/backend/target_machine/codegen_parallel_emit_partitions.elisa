@@ -105,51 +105,11 @@ extend Backend:
                     prefix <- prefix + weight
             owners
 
-        # Rewrite the module into partition `part` of `jobs` (runs in the forked child).
-        def part_restrict_module(m: LLVMModuleRef, owners: darray[i64]&, part: i64, strip: bool) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            ordinal: mutable i64 = 0
-            global_opt: mutable LLVMValueRef? = LLVMGetFirstGlobal(m)
-            while global_opt is global_value |ordinal, global_opt, part|:
-                if part_global_owned(global_value):
-                    part_externalize(global_value, ordinal)
-                    if part != 0:
-                        elisa_part_clear_initializer(global_value, null)
-                        LLVMSetLinkage(global_value, PART_LINKAGE_EXTERNAL)
-                ordinal <- ordinal + 1
-                global_opt <- LLVMGetNextGlobal(global_value)
-            function_index: mutable usize = 0
-            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
-            while function_opt is function |ordinal, function_index, function_opt, owners, part|:
-                owner: i64 = owners[function_index]
-                if owner >= 0:
-                    part_externalize(function, ordinal)
-                    # Unoptimised: another partition's function stays a body the code
-                    # generator skips (MachineFunctionPass never runs on available_externally
-                    # functions); erasing it instead touched every page of the module in every
-                    # child (copy-on-write) and was most of each worker's time. An optimising
-                    # target machine still runs its IR-level passes (CodeGenPrepare, LSR, ...)
-                    # over every body, so there the body is erased.
-                    if owner != part:
-                        if strip:
-                            part_strip_body(function)
-                        else:
-                            LLVMSetLinkage(function, PART_LINKAGE_AVAILABLE_EXTERNALLY)
-                ordinal <- ordinal + 1
-                function_index <- function_index + 1
-                function_opt <- LLVMGetNextFunction(function)
-            alias_opt: mutable LLVMValueRef? = LLVMGetFirstGlobalAlias(m)
-            while alias_opt is alias |alias_opt|:
-                aliasee: LLVMValueRef = LLVMAliasGetAliasee(alias)
-                if LLVMIsDeclaration(aliasee) != 0 or LLVMGetLinkage(aliasee) == PART_LINKAGE_AVAILABLE_EXTERNALLY:
-                    LLVMReplaceAllUsesWith(alias, aliasee)
-                    LLVMSetLinkage(alias, PART_LINKAGE_PRIVATE)
-                alias_opt <- LLVMGetNextGlobalAlias(alias)
-
         # Runs in a forked child and never returns: serve parts [first, stop). While more than
-        # one part is left, fork a child for the upper half and keep the lower; then emit
+        # one part is left, fork a child for the upper half and keep the lower; then compile
         # the one remaining part and wait for every child this process forked. The exit
         # status is 0 only when this part and every part below it in the tree were written.
-        def part_fork_range(machine: void&, m: LLVMModuleRef, path: cstr, owners: darray[i64]&, first: i64, stop: i64, strip: bool) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def part_fork_range(machine: void&, m: LLVMModuleRef, path: cstr, layout: PartLayout&, first: i64, stop: i64, pipeline: sview) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             low: mutable i64 = first
             high: mutable i64 = stop
             kids: mutable darray[i32] = []
@@ -162,9 +122,7 @@ extend Backend:
                 else:
                     kids.push(kid)
                     high <- middle
-            part_restrict_module(m, owners, low, strip)
-            child_path: darray[u8] = part_path(path, low)
-            ok: mutable bool = emit_object(machine, m, (&child_path[0]).cast[cstr])
+            ok: mutable bool = (part_compile(machine, m, path, layout, low, pipeline) can Global{Read,Write})
             for kid in kids |ok|:
                 if kid < 0:
                     ok <- false
@@ -327,11 +285,22 @@ extend Backend:
 
         # Emit `m` to `path` with `jobs` forked code generators; serial when jobs <= 1.
         # The module is unchanged in the parent.
-        # OPTIMIZED: `machine` was configured above -O0 (see part_restrict_module).
+        # OPTIMIZED: `machine` was configured above -O0 (see PartForeignBodies).
         def emit_object_parallel(machine: void&, m: LLVMModuleRef, path: cstr, requested_jobs: i64, optimized: bool) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Global.Write, Blocking.IO]:
             can Global{Read,Write}:
-                status: i64 = emit_object_parallel_status(machine, m, path, requested_jobs, false, optimized)
+                foreign: PartForeignBodies = PartForeignBodies.Strip if optimized else PartForeignBodies.Keep
+                status: i64 = emit_object_parallel_status(machine, m, path, requested_jobs, false, foreign, "")
                 return status == 0
+
+        # Run the pass PIPELINE over a verified module and emit it to `path`, both spread over
+        # `jobs` forked workers: each optimises only the functions it owns, plus the small
+        # functions of other workers that they call, so the pipeline's time divides by the
+        # workers too. Serial when jobs <= 1. The parent's module gains only the function
+        # attributes inferred before the fork.
+        # 0 = written, 4 = emission failed, 5 = the pass pipeline failed.
+        def optimize_and_emit_object_parallel(machine: void&, m: LLVMModuleRef, path: cstr, requested_jobs: i64, pipeline: sview) -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Global.Write, Blocking.IO]:
+            can Global{Read,Write}:
+                return emit_object_parallel_status(machine, m, path, requested_jobs, false, PartForeignBodies.ImportCalledSmall, pipeline)
 
         # emit_object_parallel for a module NOT yet verified: the LLVM verifier runs first,
         # before any worker forks (overlapping it with the workers let rejected IR reach
@@ -341,13 +310,24 @@ extend Backend:
         # emission verifies first, exactly as before.
         def emit_object_parallel_verifying(machine: void&, m: LLVMModuleRef, path: cstr, requested_jobs: i64) -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Global.Write, Blocking.IO]:
             can Global{Read,Write}:
-                return emit_object_parallel_status(machine, m, path, requested_jobs, true, false)
+                return emit_object_parallel_status(machine, m, path, requested_jobs, true, PartForeignBodies.Keep, "")
 
-        def emit_object_parallel_status(machine: void&, m: LLVMModuleRef, path: cstr, requested_jobs: i64, verify: bool, optimized: bool) -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Global.Write, Blocking.IO]:
+    private:
+        # One process optimises the whole module when PIPELINE names a pass pipeline, then
+        # writes it: 0 = written, 4 = emission failed, 5 = the pass pipeline failed.
+        def part_compile_serially(machine: void&, m: LLVMModuleRef, path: cstr, pipeline: sview) -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if pipeline.len > 0:
+                optimized: mutable bool = false
+                can Global{Read,Write}:
+                    optimized <- run_optimization(machine, m, pipeline)
+                return 5 if not optimized
+            return 0 if emit_object(machine, m, path)
+            4
+
+        def emit_object_parallel_status(machine: void&, m: LLVMModuleRef, path: cstr, requested_jobs: i64, verify: bool, foreign: PartForeignBodies, pipeline: sview) -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Global.Write, Blocking.IO]:
             jobs: mutable i64 = requested_jobs
             weights: mutable darray[i64] = []
             total: mutable i64 = 0
-            bridge_symbol_names: mutable darray[u8] = []
             if requested_jobs > 1:
                 if part_module_has_reserved_symbol_prefix(m):
                     jobs <- 1
@@ -355,18 +335,22 @@ extend Backend:
                     weights <- part_function_weights(m)
                     total <- part_total_weight(weights)
                     jobs <- part_effective_jobs(total, requested_jobs)
-                    if jobs > 1:
-                        bridge_symbol_names <- part_module_bridge_symbol_names(m)
-                        if bridge_symbol_names.count > 0 and part_module_has_inline_asm(m):
-                            jobs <- 1
-                            bridge_symbol_names.clear()
             # Verify before any worker forks: instruction selection over IR the verifier rejects
             # can crash or hang LLVM, and a hung worker would block the waitpid below.
             return 2 if verify and LLVMVerifyModule(m, PART_VERIFY_PRINT_MESSAGE, null) != 0
-            if jobs <= 1:
-                return 0 if emit_object(machine, m, path)
-                return 4
-            owners: darray[i64] = part_function_owners(weights, total, jobs)
+            return (part_compile_serially(machine, m, path, pipeline) can Global{Read,Write}) if jobs <= 1
+            layout: PartLayout = part_layout(m, weights, total, jobs, foreign)
+            bridge_symbol_names: darray[u8] = part_module_bridge_symbol_names(m, &layout)
+            # Inline assembly may name a local symbol that the partitioning renames.
+            return (part_compile_serially(machine, m, path, pipeline) can Global{Read,Write}) if bridge_symbol_names.count > 0 and part_module_has_inline_asm(m)
+            # A worker sees the functions of other workers as declarations. Infer their
+            # attributes (memory effects, nounwind, nocapture, ...) over the whole module
+            # first, so each worker's optimiser knows them as a whole-module build would.
+            if pipeline.len > 0:
+                inferred: mutable bool = false
+                can Global{Read,Write}:
+                    inferred <- run_optimization(machine, m, "cgscc(function-attrs),rpo-function-attrs")
+                return 5 if not inferred
             # The workers are forked as a tree (part_fork_range): a fork of the whole compiler
             # copies its page tables (~65 ms for the self-host unit), so 32 forks in a row
             # from the parent put ~2 s before the last worker started.
@@ -376,7 +360,7 @@ extend Backend:
             # orphans of a dead mid-tree worker included, before the part files are unlinked.
             if root_child == 0:
                 _ = setpgid(0, 0)
-                part_fork_range(machine, m, path, owners, 0, jobs, optimized)
+                part_fork_range(machine, m, path, &layout, 0, jobs, pipeline) can Global{Read,Write}
             if root_child > 0:
                 _ = setpgid(root_child, root_child)
             children.push(root_child)
@@ -425,10 +409,10 @@ extend Backend:
                 # The helper removes a failed or partially localized merged object.
                 # Re-emit the original module serially so a missing tool or mismatch
                 # cannot expose external bridge symbols to another translation unit.
-                if emit_object(machine, m, path):
-                    return 0
-                _ = unlink_backend(path)
-                return 4
+                serial_status: i64 = part_compile_serially(machine, m, path, pipeline) can Global{Read,Write}
+                if serial_status != 0:
+                    _ = unlink_backend(path)
+                return serial_status
             return 0
 
 @link_name("system")

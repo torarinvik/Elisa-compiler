@@ -21,6 +21,9 @@
 #
 #   ELISA_STAGE1_SEED_OPT_LEVEL   optimisation of the product (default -O1)
 #   ELISA_STAGE1_JOBS             object emission processes (default half the cores)
+#   ELISA_STAGE1_PARTITION_OPTIMIZE  1 (default) optimises each emission process's functions
+#                                 there, a faster build of a slightly slower product; 0
+#                                 optimises the whole module first, as a seed does
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/scripts/platform.sh"
@@ -98,6 +101,7 @@ ELISA_STAGE1_SEED_RUNTIME_OBJ="$runtime" \
 ELISA_STAGE1_SEED_RUNTIME_SHA256="$(file_sha256 "$runtime")" \
 ELISA_STAGE1_SEED_OPT_LEVEL="${ELISA_STAGE1_SEED_OPT_LEVEL:--O1}" \
 ELISA_STAGE1_JOBS="${ELISA_STAGE1_JOBS:-$(( ELISA_NPROC > 1 ? ELISA_NPROC / 2 : 1 ))}" \
+ELISA_STAGE1_PARTITION_OPTIMIZE="${ELISA_STAGE1_PARTITION_OPTIMIZE:-1}" \
   bash "$ROOT/scripts/elisac_stage1.sh" --seed || status=$?
 (( status == 0 )) || exit "$status"
 snapshot_product

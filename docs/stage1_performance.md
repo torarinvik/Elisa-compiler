@@ -31,6 +31,11 @@ Generated-code quality is never traded for compile speed.
   link. Unset, a mark is one global load and a branch.
 - `-emit check` stops after the semantic gate.
 - `ELISA_STAGE1_JOBS=32` for object builds (parallel per-function-partition emission).
+- `ELISA_STAGE1_PARTITION_OPTIMIZE=1` makes a partitioned -O1 or -O2 object build optimise
+  each partition in its own emission process instead of the whole module first. A partition
+  then inlines only small functions of the others, so the product is slightly slower. The
+  development rebuild (`scripts/elisac_stage1.sh --rebuild`) turns it on; seeds and every
+  other build leave it off, and the product's provenance records which was used.
 - Script: run each workload once, serially, with `ulimit -s unlimited`,
   `ELISA_HOST_LINUX=1 ELISA_HOST_X86_64=1`.
 - Profiling: ptrace attach is blocked on the box; `valgrind --tool=callgrind` works, and so
@@ -71,7 +76,7 @@ Box timings are noisy (other agents share it): the same `-emit ast` run measured
   `*_index_of` linear lookups are the next visible items), verify 0.8, emit ~5.
 - `-O2` 134 s: LLVM's module O2 pipeline is 93 s, single-threaded. Splitting it per
   partition would change inlining across partitions, i.e. generated code, so it is not
-  done.
+  done by default; only the development rebuild opts in (`ELISA_STAGE1_PARTITION_OPTIMIZE`).
 - `-emit ast` (self) is 2.1 s, of which read+lex+parse is 1.8 s. It was 20 s: a per-param
   scan to the end of the token stream (`emit_ast_param_grown_in_body`) and per-declaration
   scans of the whole enum-annotation table, now one set of sorted/filtered views
