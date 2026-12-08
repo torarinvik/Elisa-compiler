@@ -12,6 +12,11 @@
 #
 # Each side prints one line:
 #   ok 2 types=<n> nodes=<n> root=<n> source=<name>
+#
+# gate-shards: 8 — the gate runs this sweep as 8 checks of an eighth of the programs each
+# (gate_shard.sh in test/parity/shared/gate_runner). The few programs that include the
+# compiler's own sources are far slower to compile than the rest, and the round-robin split
+# spreads them over the shards.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -21,8 +26,12 @@ CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 # so in any worktree whose stage0 lives elsewhere the check failed instantly with
 # "No such file or directory" — a configuration miss wearing the costume of a real failure.
 EC="${ELISAC:-${ELISACORE_BIN:-$CORE/compiler/bin/elisac}}"
-BUILD="$ROOT/build/ir_interop"
-mkdir -p "$BUILD"
+source "$ROOT/test/parity/shared/gate_runner/gate_shard.sh"
+gate_shard_parse
+# Shards run at the same time, so each builds its readers and writes its bundles in a
+# directory of its own.
+BUILD="$(mktemp -d "${TMPDIR:-/tmp}/ir_interop.XXXXXX")"
+trap 'rm -rf "$BUILD"' EXIT INT TERM HUP
 
 if [[ ! -d "$CORE/compiler/src/frontendir" ]]; then
     echo "FAIL: stage0 checkout not found at $CORE (set ELISA_CORE)" >&2
@@ -82,7 +91,14 @@ check_one() {
 
 while IFS= read -r -d '' source; do
     check_one "$source"
-done < <(find "$ROOT/test/repro" "$ROOT/test/fixtures" -name "*.elisa" -print0 2>/dev/null)
+done < <(find "$ROOT/test/repro" "$ROOT/test/fixtures" -name "*.elisa" -print0 2>/dev/null |
+    LC_ALL=C sort -z | gate_shard_paths)
 
-echo "ir schema interop: pass=$pass fail=$fail skipped=$skip"
-[[ $fail -eq 0 && $pass -gt 0 ]] || exit 1
+echo "ir schema interop: shard $GATE_SHARD_NUMBER/$GATE_SHARD_COUNT pass=$pass fail=$fail skipped=$skip"
+(( fail == 0 )) || exit 1
+# The whole sweep must read at least one bundle. A single shard may hold only programs that
+# Stage0 rejects, which proves nothing either way.
+if gate_shard_is_whole && (( pass == 0 )); then
+    exit 1
+fi
+exit 0
