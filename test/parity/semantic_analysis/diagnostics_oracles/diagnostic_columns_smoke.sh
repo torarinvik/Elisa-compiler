@@ -16,8 +16,13 @@
 #
 # PENDING is reported, not tolerated silently: the count is the remaining work, and it is
 # printed on every run so it cannot quietly stop shrinking.
+#
+# gate-shards: 8 — each fixture is two compiles, so the gate runs this sweep as 8 checks of an
+# eighth of the fixtures each (gate_shard.sh in test/parity/shared/gate_runner).
 set -uo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/gate_runner/gate_shard.sh"
+gate_shard_parse
 BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$BIN" || exit $?
 EC="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
@@ -66,9 +71,9 @@ while IFS= read -r fixture <&3; do
     rest="${counts#* }"
     pending=$((pending + ${rest%% *}))
     diverged=$((diverged + ${rest##* }))
-done 3< <(find "$FIXTURES" -name '*.elisa' | sort)
+done 3< <(find "$FIXTURES" -name '*.elisa' | LC_ALL=C sort | gate_shard_lines)
 
-echo "diagnostic_columns_smoke: $fixtures fixtures — $agree agreeing, $pending pending (line only), $diverged diverged"
+echo "diagnostic_columns_smoke: shard $GATE_SHARD_NUMBER/$GATE_SHARD_COUNT, $fixtures fixtures — $agree agreeing, $pending pending (line only), $diverged diverged"
 if [ "$diverged" -ne 0 ]; then
     echo "diagnostic_columns_smoke FAILED: $diverged diagnostics report a column that is not stage0's." >&2
     echo "  A wrong column is worse than none — fix the span at its source, do not drop it." >&2
