@@ -19,6 +19,11 @@ def link_inside(path, real_bases):
         target == base or target.startswith(base + os.sep) for base in real_bases)
 real_bases = [os.path.realpath(base) for base in bases]
 for base in bases:
+    if not os.path.lexists(base):
+        # A folder this checkout does not have, such as an Elisa-core without vendor/,
+        # is an input like any other: hash its absence instead of refusing the cache.
+        h.update(base.encode()); h.update(b"\0absent\0")
+        continue
     if os.path.islink(base) or not os.path.isdir(base):
         raise SystemExit(1)
     h.update(base.encode()); h.update(b"\0dir\0")

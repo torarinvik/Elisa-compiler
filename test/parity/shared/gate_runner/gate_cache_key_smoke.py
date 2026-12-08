@@ -53,7 +53,8 @@ def tree_hash(root: Path, core: Path) -> subprocess.CompletedProcess[str]:
 
 
 def check_tree_links() -> None:
-    """A link to a file inside the tree is an input; other links disable the cache."""
+    """A link to a file inside the tree is an input; other links disable the cache. A folder
+    the checkout lacks is hashed as absent."""
     core = Path(os.environ.get("ELISA_CORE") or ROOT / "../../Go projects/Elisa-core")
     if tree_hash(ROOT, core).returncode:
         raise AssertionError("this checkout cannot be fingerprinted, so every gate runs uncached")
@@ -66,6 +67,14 @@ def check_tree_links() -> None:
             (fake_core / "compiler" / top).mkdir(parents=True)
         for name in ("go.mod", "go.sum"):
             (fake_core / "compiler" / name).write_text(name)
+        with_vendor = tree_hash(root, fake_core)
+        (fake_core / "compiler/vendor").rmdir()
+        without_vendor = tree_hash(root, fake_core)
+        (fake_core / "compiler/vendor").mkdir()
+        if without_vendor.returncode:
+            raise AssertionError("an Elisa-core without vendor/ disabled the result cache")
+        if with_vendor.stdout == without_vendor.stdout:
+            raise AssertionError("removing vendor/ left the tree hash unchanged")
         (root / "tools/a").write_text("a")
         (root / "tools/b").write_text("b")
         link = root / "tools/link"
