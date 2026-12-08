@@ -18,6 +18,56 @@ Some tests also need host tools such as Z3, Node.js, or CPython development
 headers. The [CI workflow](../../.github/workflows/parity.yml) documents the
 toolchain used for the hosted lexer and code generation checks.
 
+### While you iterate: the fast check
+
+The full suite takes hours, and most of it does not concern any one change.
+While you work on a fix, run the fast check instead:
+
+```sh
+test/parity/fast_check.sh
+```
+
+It answers one question quickly: is the compiler still right where this change
+reaches? It works in four steps:
+
+1. **Rebuild.** If `bin/elisac-stage1` is older than the sources, it rebuilds it
+   with `scripts/elisac_stage1.sh --rebuild`. That rebuild compiles the compiler
+   with this checkout's previous Stage1 product, which takes minutes. A seed from
+   Stage0 takes much longer. A checkout needs one seed before its first rebuild.
+2. **Choose checks.** It looks at the files you changed since the last commit
+   (untracked files included). [`fast_check_areas.tsv`](../../test/parity/shared/gate_runner/fast_check_areas.tsv)
+   maps each source folder to the checks that cover it; a formatter change, for
+   example, runs the `fmt` parity checks. A changed test file runs the smokes
+   beside it and the smokes that name it or its folder. A small core set always
+   runs: lexer, parser and semantic acceptance parity, the token and AST oracles,
+   and the product smoke.
+3. **Run.** It runs those checks through `run_all.sh --profile 'only:…'`, on the
+   same worker pool and with the same caches as the full suite. Stage0's answers
+   come from its cache, so after the first run in a checkout a check costs only
+   Stage1's share.
+4. **Compare.** It compares each check with a baseline kept in
+   `build/fast-check/baseline`. A check that passed there and fails now is
+   reported as a **new failure**. For a check that was already failing, it
+   prints the lines of the log that appeared or went away, so one more
+   differing fixture still shows inside a check that was already red. The first
+   time a check runs, its result becomes its baseline.
+
+The exit status is 1 when something got worse, and 0 otherwise. Useful options:
+
+| Option | What it does |
+| --- | --- |
+| `--list` | Print the checks it would run, and stop. |
+| `--for PATH` | Choose checks for PATH instead of for the changed files (repeatable). |
+| `--since REF` | Use the files changed since REF, for example `HEAD~3`. |
+| `--also PATTERN` | Also run the checks whose name matches the glob PATTERN. |
+| `--accept` | Make this run's results the new baseline, for example after committing a fix. |
+
+A green fast check means the change broke nothing it reaches. It is not a
+commit gate: run the full suite (`--profile full`) before merging, in the
+background while you go on with the next fix. When you add a source folder or a
+check that a folder's changes should run, add a row to the table;
+`fast_check_smoke.sh` fails when a row names a check that no longer exists.
+
 Keep formal fixtures under [`test/`](../../test/); the inputs the tests compile
 live in [`test/fixtures/`](../../test/fixtures/README.md), grouped by the feature
 they exercise. The regression programs in [`test/repro/`](../../test/repro/README.md)
@@ -54,7 +104,8 @@ time, longest first, so no long check is left to start last.
 The top level keeps only `run_all.sh` and files that something outside the
 folder runs or reads by a fixed path:
 
-- `stage1_product_smoke.sh`, which the README and this page tell you to run;
+- `stage1_product_smoke.sh` and `fast_check.sh`, which the README and this page
+  tell you to run;
 - `self_host_gen3_smoke.sh`, `runtime_object_freshness_smoke.sh`,
   `backend_obj_smoke.sh`, `opt_pipeline_smoke.sh`, `memory_speed_smoke.sh`,
   `profile_hooks.c` and the programs `disjoint_opt_in_smoke.elisa`,
