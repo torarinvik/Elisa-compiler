@@ -22,18 +22,39 @@ WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 # has to be spelled out: a pattern that only allowed `COL-COL` silently DROPPED 7 of stage0's
 # sentences, so those cases were scored against an empty stage0 reading.
 readings() { { grep -E '^[^:]*:[0-9]+(:[0-9]+(-[0-9]+(:[0-9]+)?)?)?: ' "$1" || true; } | { grep -vE ': (warning|note): ' || true; } | sed -E 's#^[^:]*:([0-9]+)(:[0-9]+(-[0-9]+(:[0-9]+)?)?)?: #\1|#' | sort -u; }
-agree=0; total=0
+# Compares the two compilers on case N: writes case_N.verdict (agree or differ), and for a
+# disagreement case_N.report with both readings.
+compare_case() {
+    local case="$WORK/case_$1"
+    "$STAGE0" -emit obj -o "$case.s0.o" "$case.elisa" > "$case.s0.err" 2>&1 || true
+    "$STAGE1" -emit obj -o "$case.s1.o" "$case.elisa" > "$case.s1.err" 2>&1 || true
+    if [[ "$(readings "$case.s0.err")" == "$(readings "$case.s1.err")" ]]; then
+        echo agree > "$case.verdict"
+    else
+        echo differ > "$case.verdict"
+        { echo "--- $(<"$case.name")"; echo "stage0:"; readings "$case.s0.err" | sed 's/^/  /'
+          echo "stage1:"; readings "$case.s1.err" | sed 's/^/  /'; } > "$case.report"
+    fi
+}
+# Every rejected source is written out first (oracle names carry `/` for subtests, so a case is
+# named by its number), then compared on the check's share of the host's cores.
+total=0
 while IFS=$'\t' read -r name expected_errors notices encoded; do
     [[ "$expected_errors" -gt 0 ]] || continue
-    total=$((total + 1)); src="$WORK/case_$total.elisa"   # oracle names carry `/` (subtests)
-    printf '%s' "$encoded" | openssl base64 -d -A > "$src"
-    "$STAGE0" -emit obj -o "$WORK/s0.o" "$src" > "$WORK/s0.err" 2>&1 || true
-    "$STAGE1" -emit obj -o "$WORK/s1.o" "$src" > "$WORK/s1.err" 2>&1 || true
-    if [[ "$(readings "$WORK/s0.err")" == "$(readings "$WORK/s1.err")" ]]; then agree=$((agree + 1))
-    elif [[ "${ELISA_PARSE_ERROR_VERBOSE:-0}" != 0 ]]; then
-        echo "--- $name"; echo "stage0:"; readings "$WORK/s0.err" | sed 's/^/  /'; echo "stage1:"; readings "$WORK/s1.err" | sed 's/^/  /'
-    fi
+    total=$((total + 1))
+    printf '%s' "$encoded" | openssl base64 -d -A > "$WORK/case_$total.elisa"
+    printf '%s\n' "$name" > "$WORK/case_$total.name"
 done < "$WORK/oracle.tsv"
+source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
+export WORK STAGE0 STAGE1
+export -f readings compare_case
+(( total == 0 )) || seq 1 "$total" | xargs -P "$(elisa_host_jobs)" -n 1 bash -c 'compare_case "$1"' compare_case
+agree=0
+for (( case_number = 1; case_number <= total; case_number++ )); do
+    if [[ "$(<"$WORK/case_$case_number.verdict")" == agree ]]; then agree=$((agree + 1))
+    elif [[ "${ELISA_PARSE_ERROR_VERBOSE:-0}" != 0 ]]; then cat "$WORK/case_$case_number.report"
+    fi
+done
 baseline="$(tr -d '[:space:]' < "$BASELINE" 2>/dev/null || echo 0)"
 echo "parse_error_message_diff: $total rejected sources, $agree agree line+message (ratchet >= $baseline)"
 if [[ "$agree" -lt "$baseline" ]]; then echo "parse_error_message_diff FAILED: $agree agreeing is below the ratchet $baseline" >&2; exit 1; fi
