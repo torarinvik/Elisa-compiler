@@ -25,10 +25,14 @@ TOOL_NAMES = (
     "opt", "otool", "python", "python3", "rustc", "sed", "shasum", "strip",
     "timeout", "wasm-ld", "wasmtime", "z3",
 )
+# Variables that steer the gate's own bookkeeping (cache use, log capture, statistics
+# files) and cannot change what a check computes.
 INTERNAL_ENV = {
     "ELISA_GATE_TOOLCHAIN_HASH",
     "ELISA_GATE_NO_CACHE",
     "ELISA_GATE_LOG_DIR",
+    "ELISA_GATE_RESUME",
+    "ELISA_S0_CACHE_STATS",
 }
 MACHO_MAGICS = {
     b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",

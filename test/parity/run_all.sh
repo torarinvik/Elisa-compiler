@@ -14,11 +14,16 @@ set -uo pipefail
 # oracle, the runtime object, shared generated helpers, and a content/mode walk of test/,
 # scripts/, src/, tools/, and the compiler source inputs used by direct Go tests.
 #
-# ONLY SUCCESSES ARE CACHED. A failure re-runs every time: the common painful case is
-# re-running the full gate after fixing one red check, and with this cache that run
-# re-executes exactly the previously-failing checks and green-stamps the rest from cache.
-# A cached row is printed as "ok  (cached)" so a stamped run is never mistaken for a
-# measured one. ELISA_GATE_NO_CACHE=1 bypasses; the cache lives in build/ and is ignored.
+# By default a failure re-runs every time: the common painful case is re-running the full
+# gate after fixing one red check, and with this cache that run re-executes exactly the
+# previously-failing checks and green-stamps the rest from cache. A cached row is printed as
+# "ok  (cached)" so a stamped run is never mistaken for a measured one.
+# A failure is recorded too, with its full log (<name>.fail, <name>.fail.log). ELISA_GATE_RESUME=1
+# replays a failure whose key is unchanged instead of re-running it, for resuming an
+# interrupted gate whose known failures are slow; such a row reads "FAIL (cached failure)".
+# A replayed failure stays a failure, so resuming can shorten a red gate but never make it
+# green; a flaky failure needs a run without it. ELISA_GATE_NO_CACHE=1 bypasses both; the
+# cache lives in build/ and is ignored.
 gate_cache_key() {
   # $1 = check name, $2 = repo root, remaining arguments = exact command. Portable SHA-256 via python.
   #
@@ -57,6 +62,16 @@ if [[ "${1:-}" == "--exec-one" ]]; then
       printf '  %-4s %4ds  %s (cached)\n' "ok" 0 "$_name"
       exit 0
     fi
+    if [[ "${ELISA_GATE_RESUME:-0}" == 1 && -f "$_cachefile.fail" ]] &&
+       [[ "$(head -1 "$_cachefile.fail")" == "$_key" ]]; then
+      # 0 s, like a cached pass: the timings table keeps the last measured time.
+      { printf 'FAIL\t0\t%s\n' "$_name"
+        tail -n +3 "$_cachefile.fail"
+        printf '       (cached failure, not re-run: ELISA_GATE_RESUME=1; log %s)\n' "$_cachefile.fail.log"
+      } > "$_rd/$(printf '%s' "$_name" | tr -c 'A-Za-z0-9_.-' '_').result"
+      printf '  %-4s %4ds  %s (cached failure)\n' "FAIL" 0 "$_name"
+      exit 0
+    fi
   fi
   _t0=$SECONDS
   # The gen3 fixpoint is three SERIAL self-compiles and the gate's critical path; every other
@@ -68,14 +83,19 @@ if [[ "${1:-}" == "--exec-one" ]]; then
   fi
   if "${_command[@]}" >"$_log" 2>&1; then _st=ok; else _st=FAIL; fi
   _el=$((SECONDS - _t0))
-  if [[ "$_st" == ok && -n "$_cachefile" ]]; then
-    mkdir -p "$_cachedir" && printf '%s' "$_key" > "$_cachefile"
-  elif [[ -n "$_cachefile" ]]; then
-    rm -f "$_cachefile"
-  fi
+  _result="$_rd/$(printf '%s' "$_name" | tr -c 'A-Za-z0-9_.-' '_').result"
   { printf '%s\t%s\t%s\n' "$_st" "$_el" "$_name"
     [[ "$_st" == FAIL ]] && tail -3 "$_log" | sed 's/^/       /'
-  } > "$_rd/$(printf '%s' "$_name" | tr -c 'A-Za-z0-9_.-' '_').result"
+  } > "$_result"
+  if [[ "$_st" == ok && -n "$_cachefile" ]]; then
+    mkdir -p "$_cachedir" && printf '%s' "$_key" > "$_cachefile"
+    rm -f "$_cachefile.fail" "$_cachefile.fail.log"
+  elif [[ -n "$_cachefile" ]]; then
+    # Key, then the result row and its tail, so a replay prints what the run printed.
+    rm -f "$_cachefile"
+    mkdir -p "$_cachedir" && cp "$_log" "$_cachefile.fail.log" &&
+      { printf '%s\n' "$_key"; cat "$_result"; } > "$_cachefile.fail"
+  fi
   # Live progress. One short printf per check is written atomically, so concurrent workers
   # do not interleave mid-line.
   printf '  %-4s %4ds  %s\n' "$_st" "$_el" "$_name"
@@ -214,12 +234,17 @@ else
   # A tree we cannot fully fingerprint must never produce cache hits. Keep the
   # parity checks running and bypass their result cache instead of trusting a
   # partial identity.
+  echo "result cache off for this run: the tree has an input gate_tree_hash.py cannot fingerprint" >&2
   export ELISA_GATE_NO_CACHE=1
   unset ELISA_GATE_TREE_HASH
 fi
 
 # One content hash of the selected product binaries and shared helpers for the whole run.
-export ELISA_GATE_BINS_HASH="$(python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_bins_hash.py" "$REPO_ROOT")"
+if ! ELISA_GATE_BINS_HASH="$(python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_bins_hash.py" "$REPO_ROOT")"; then
+  echo "result cache off for this run: a product or shared helper named in gate_bins_hash.py is missing" >&2
+  export ELISA_GATE_NO_CACHE=1
+fi
+export ELISA_GATE_BINS_HASH
 
 # Hash the external execution environment, tool binaries and their direct shared
 # libraries once for the worker pool. If any selected input cannot be inspected,
@@ -229,6 +254,7 @@ if [[ "${ELISA_GATE_NO_CACHE:-0}" != 1 ]]; then
       && [[ "$_toolchain_hash" =~ ^[0-9a-f]{64}$ ]]; then
     export ELISA_GATE_TOOLCHAIN_HASH="$_toolchain_hash"
   else
+    echo "result cache off for this run: the toolchain fingerprint failed" >&2
     export ELISA_GATE_NO_CACHE=1
     unset ELISA_GATE_TOOLCHAIN_HASH
   fi
@@ -542,4 +568,7 @@ if [[ $fail -eq 0 ]]; then
 fi
 echo "stage1 parity gate FAILED: $fail of $((pass + fail)) checks failed:"
 printf '  - %s\n' "${failed_names[@]}"
+if [[ "${ELISA_GATE_RESUME:-0}" == 1 ]]; then
+  echo "  (ELISA_GATE_RESUME=1: rows marked 'cached failure' were replayed, not re-run)"
+fi
 exit 1

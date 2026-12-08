@@ -37,6 +37,11 @@ compare the RUNTIME output of both compilers' products (`diffmin.py` minimizes a
   is the host's free cores at dispatch (`nproc - loadavg`), split across gates and passed as
   `ELISA_JOBS`, `ELISA_INTERNAL_JOBS`, ... A run is detached on the host; if the ssh session
   drops, `remote_gate.sh --host H --attach <run-id>` re-attaches.
+- **Logs leave the host as they come.** While attached, the run's `out`, per-gate logs,
+  rc files and each gate's `build/gate-failures` are copied every minute to
+  `build/remote-runs/<run-id>/` in the local checkout (`ELISA_REMOTE_MIRROR_SECS`), so a
+  host that vanishes keeps nothing the Mac has not already seen. Result-cache entries stay
+  on the host: their keys name the run directory, so another run could not reuse them.
 - **Gate aliases.** gen3, diag, internal (baseline from `test/fixtures/semantic_internal.baseline`),
   escape, backend. Any other name runs the script `<name>.sh` below `test/parity/`.
 - **Host-invalid rows.** `backend_native_smoke s1ir_module_triple` expects arm64.

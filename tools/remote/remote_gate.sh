@@ -20,7 +20,8 @@
 # (/root/elisa only; the box may be shared): stage0 is built once per rev, stage1 is seeded
 # once per (s1 rev, s0 rev, opt), then every gate runs IN PARALLEL in its own copy of the
 # seeded tree. Output: a per-gate summary; rows the host cannot honour (host_invalid.txt) are
-# reported SKIP-HOST, not FAIL. Logs stay in /root/elisa/runs/<run-id>/ on the host.
+# reported SKIP-HOST, not FAIL. Logs stay in /root/elisa/runs/<run-id>/ on the host and are
+# copied to build/remote-runs/<run-id>/ here while attached.
 set -euo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 source "$HERE/hosts.sh"
@@ -44,8 +45,25 @@ done
 host_ssh_args "$HOST"
 [[ "$JOBS" -gt 0 ]] 2>/dev/null || JOBS=$HOST_CPU_CAP
 W=/root/elisa
+# A host can vanish mid-run and take its logs with it. While attached, copy the run's logs,
+# rc files and each gate's build/gate-failures to build/remote-runs/<run-id>/ in this
+# checkout, every ELISA_REMOTE_MIRROR_SECS (default 60) and once more when the run ends.
+MIRROR_ROOT="$(cd "$HERE/../.." && pwd)/build/remote-runs"
+mirror() {  # run-id
+  mkdir -p "$MIRROR_ROOT/$1"
+  rssh "cd $W/runs/$1 && tar -cf - \$(ls -d out rc *.log *.rc *.secs */build/gate-failures 2>/dev/null)" |
+    tar -xf - -C "$MIRROR_ROOT/$1" 2>/dev/null || true
+}
+follow() {  # run-id: block (no polling) until the detached run exits, mirroring as it goes
+  ( while sleep "${ELISA_REMOTE_MIRROR_SECS:-60}"; do mirror "$1"; done ) & local mirror_pid=$!
+  # gate_body writes the pid file itself; wait for it rather than race it.
+  rssh "for i in \$(seq 50); do [ -s $W/runs/$1/pid ] && break; sleep 0.2; done; tail -n +1 --pid=\$(cat $W/runs/$1/pid) -f $W/runs/$1/out" || true
+  kill "$mirror_pid" 2>/dev/null || true; wait "$mirror_pid" 2>/dev/null || true
+  mirror "$1"
+  echo "remote_gate: logs copied to $MIRROR_ROOT/$1"
+}
 if [[ -n "$ATTACH" ]]; then
-  rssh "tail -n +1 --pid=\$(cat $W/runs/$ATTACH/pid) -f $W/runs/$ATTACH/out" || true
+  follow "$ATTACH"
   exit "$(rssh "cat $W/runs/$ATTACH/rc 2>/dev/null || echo 3" | tail -1)"
 fi
 [[ ${#args[@]} -ge 2 ]] || { echo "usage: remote_gate.sh --host H <s1-rev> <gate>..." >&2; exit 2; }
@@ -91,10 +109,8 @@ rssh "cat > $R/host_invalid.txt" < "$HERE/host_invalid.txt"
 rssh "cat > $R/clang_shim && chmod 755 $R/clang_shim && cp $R/clang_shim $W/bin/.clang.$RUN && mv -f $W/bin/.clang.$RUN $W/bin/clang && for n in clang++ cc; do [ -e $W/bin/\$n ] || ln -s clang $W/bin/\$n; done" < "$HERE/clang_shim"
 echo "ship: $(( $(date +%s) - t0 ))s"
 rssh "cd $R && nohup setsid -f bash $R/gate_body.sh $s1 $s0 $OPT $JOBS ${GATES[*]} > out 2>&1 < /dev/null"
-# Block (no polling) until the detached run exits; a dropped connection loses nothing:
-# re-attach with --attach $RUN.
-# (gate_body writes the pid file itself; wait for it rather than race it.)
-rssh "for i in \$(seq 50); do [ -s $R/pid ] && break; sleep 0.2; done; tail -n +1 --pid=\$(cat $R/pid) -f $R/out" || true
+# A dropped connection loses nothing on a live host: re-attach with --attach $RUN.
+follow "$RUN"
 rc=$(rssh "cat $R/rc 2>/dev/null || echo 3" | tail -1)
 echo "remote_gate: total $(( $(date +%s) - t0 ))s rc=$rc (logs: $HOST:$R/)"
 exit "$rc"
