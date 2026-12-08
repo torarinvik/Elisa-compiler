@@ -25,9 +25,10 @@ readings() { { grep -E '^[^:]*:[0-9]+(:[0-9]+(-[0-9]+(:[0-9]+)?)?)?: ' "$1" || t
 # Compares the two compilers on case N: writes case_N.verdict (agree or differ), and for a
 # disagreement case_N.report with both readings.
 compare_case() {
-    local case="$WORK/case_$1"
-    "$STAGE0" -emit obj -o "$case.s0.o" "$case.elisa" > "$case.s0.err" 2>&1 || true
-    "$STAGE1" -emit obj -o "$case.s1.o" "$case.elisa" > "$case.s1.err" 2>&1 || true
+    local case="$WORK/case_$1" source
+    source="$(<"$case.source")"
+    "$STAGE0" -emit obj -o "$case.s0.o" "$source" > "$case.s0.err" 2>&1 || true
+    "$STAGE1" -emit obj -o "$case.s1.o" "$source" > "$case.s1.err" 2>&1 || true
     if [[ "$(readings "$case.s0.err")" == "$(readings "$case.s1.err")" ]]; then
         echo agree > "$case.verdict"
     else
@@ -36,15 +37,35 @@ compare_case() {
           echo "stage1:"; readings "$case.s1.err" | sed 's/^/  /'; } > "$case.report"
     fi
 }
-# Every rejected source is written out first (oracle names carry `/` for subtests, so a case is
-# named by its number), then compared on the check's share of the host's cores.
-total=0
-while IFS=$'\t' read -r name expected_errors notices encoded; do
-    [[ "$expected_errors" -gt 0 ]] || continue
-    total=$((total + 1))
-    printf '%s' "$encoded" | openssl base64 -d -A > "$WORK/case_$total.elisa"
-    printf '%s\n' "$name" > "$WORK/case_$total.name"
-done < "$WORK/oracle.tsv"
+# Every rejected source is written out first, then compared on the check's share of the host's
+# cores. A source lives in build/parse-error-cases under the hash of its text, the same path in
+# every run, so the Stage0 answer cache, which keys an object compile by its source's path,
+# answers it again; a case is numbered (oracle names carry `/` for subtests).
+CASES="$REPO_ROOT/build/parse-error-cases"
+mkdir -p "$CASES"
+total="$(python3 - "$WORK/oracle.tsv" "$CASES" "$WORK" <<'WRITE_CASES'
+import base64, hashlib, os, sys
+oracle, cases, work = sys.argv[1:]
+total = 0
+for line in open(oracle, encoding="utf-8"):
+    name, expected_errors, _, encoded = line.rstrip("\n").split("\t", 3)
+    if int(expected_errors) <= 0:
+        continue
+    total += 1
+    source = base64.b64decode(encoded)
+    path = os.path.join(cases, hashlib.sha256(source).hexdigest() + ".elisa")
+    if not os.path.exists(path):
+        temporary = f"{path}.{os.getpid()}"
+        with open(temporary, "wb") as written:
+            written.write(source)
+        os.replace(temporary, path)
+    with open(os.path.join(work, f"case_{total}.name"), "w") as written:
+        written.write(name + "\n")
+    with open(os.path.join(work, f"case_{total}.source"), "w") as written:
+        written.write(path)
+print(total)
+WRITE_CASES
+)"
 source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
 export WORK STAGE0 STAGE1
 export -f readings compare_case
