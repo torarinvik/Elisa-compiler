@@ -379,3 +379,38 @@ class SemanticParallelFlowTests(unittest.TestCase):
         })
 
         self.assertFalse(audit.append_only(info, "root")[0])
+
+    def test_forked_chunks_match_one_process(self):
+        # Definitions whose effects differ, with user casts selected from several chunks.
+        definitions = {
+            "__cast__": [
+                definition("value: Mode", "def __cast__(value: Mode) -> u64:\n"
+                           "    global_calls <- global_calls + 1\n    return 1\n"),
+                definition("value: u32", "def __cast__(value: u32) -> usize:\n    return 0\n"),
+            ],
+        }
+        bodies = (
+            "    table.diagnostics <- table.diagnostics.push(Diagnostic{})\n",
+            "    table.duplicates <- table.duplicates + 1\n",
+            "    converted: u64 = table.mode.u64()\n",
+            "    converted: usize = table.duplicates.usize()\n",
+            "    helper_{previous}(table)\n",
+        )
+        for index in range(40):
+            name = f"helper_{index}"
+            body = bodies[index % len(bodies)].replace("{previous}", str(max(index - 1, 0)))
+            definitions[name] = [definition(
+                "table: lmut SymbolTable", f"def {name}(table: lmut SymbolTable):\n" + body)]
+        fields = dict(TABLE_FIELD_TYPES, mode="Mode")
+
+        def run(processes):
+            return audit.analyze(
+                dict(definitions), {"global_calls"}, set(), {}, fields, {"SymbolKind": [[]]}, {},
+                _processes=processes,
+            )
+
+        serial = run(1)
+        forked = run(3)
+        self.assertEqual(list(forked), list(serial))
+        self.assertEqual(forked, serial)
+        self.assertTrue(any(name.startswith("__cast__@") for name in serial))

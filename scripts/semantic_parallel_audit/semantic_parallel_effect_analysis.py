@@ -1,21 +1,89 @@
-"""Effect analysis for the semantic parallel-pass audit."""
+"""Effect analysis for the semantic parallel-pass audit.
+
+Each definition is analysed on its own, from its body and the whole-program tables, so a
+large program is analysed in contiguous chunks of definitions on forked worker processes
+(ELISA_JOBS of them, else one per core). The chunks are merged in definition order, which
+gives exactly the result of one process going through every definition in turn.
+"""
 import collections
 from functools import lru_cache
+import multiprocessing
 import os
 import re
 import sys
 
+# Below this many definitions, starting worker processes costs more than it saves.
+PROCESS_THRESHOLD = 1024
+# Chunks per worker, so a chunk of slow definitions does not leave the other workers idle.
+CHUNKS_PER_WORKER = 8
+# What forked workers read: the arguments of the analyze call that started them.
+_FORKED_ANALYSIS = None
 
-def analyze(_services, 
+
+def analyze(_services,
     defs, globals_, mutable_ref_globals, type_aliases, table_field_types, struct_field_types,
-    enum_variants=None, _build_cast_nodes=True,
+    enum_variants=None, _build_cast_nodes=True, _processes=None,
 ):
-    """Per definition name: (writes, reads_diagnostics, callees)."""
+    """Per definition name: (writes, reads_diagnostics, callees).
+
+    `_processes` overrides the worker count; 1 analyses every definition in this process.
+    """
+    arguments = (
+        _services, defs, globals_, mutable_ref_globals, type_aliases, table_field_types,
+        struct_field_types, enum_variants or {}, _build_cast_nodes,
+    )
+    names = list(defs)
+    processes = _processes if _processes is not None else analysis_process_count(len(names))
+    if processes > 1:
+        info, cast_node_names = _analyze_in_processes(arguments, names, processes)
+    else:
+        info, cast_node_names = _analyze_definitions(arguments, names)
+    cast_candidates = defs.get("__cast__", ())
+    cast_nodes = {node: cast_candidates[int(node.rsplit("@", 1)[1])] for node in cast_node_names}
+    return _analyze_cast_nodes(arguments, info, cast_nodes)
+
+
+def analysis_process_count(definition_count):
+    """Worker processes for a program of `definition_count` definitions."""
+    if definition_count < PROCESS_THRESHOLD or "fork" not in multiprocessing.get_all_start_methods():
+        return 1
+    jobs = os.environ.get("ELISA_JOBS", "")
+    return max(1, int(jobs) if jobs.isdigit() else (os.cpu_count() or 1))
+
+
+def _analyze_in_processes(arguments, names, processes):
+    """`_analyze_definitions` over contiguous chunks of `names` on forked workers."""
+    global _FORKED_ANALYSIS
+    chunk_count = min(len(names), processes * CHUNKS_PER_WORKER)
+    bounds = [(len(names) * index // chunk_count, len(names) * (index + 1) // chunk_count)
+              for index in range(chunk_count)]
+    _FORKED_ANALYSIS = (arguments, names)
+    try:
+        with multiprocessing.get_context("fork").Pool(processes) as pool:
+            chunks = pool.map(_analyze_forked_chunk, bounds, chunksize=1)
+    finally:
+        _FORKED_ANALYSIS = None
+    info, cast_node_names = {}, {}
+    for chunk_info, chunk_cast_nodes in chunks:
+        info.update(chunk_info)
+        cast_node_names.update(dict.fromkeys(chunk_cast_nodes))
+    return info, list(cast_node_names)
+
+
+def _analyze_forked_chunk(bounds):
+    arguments, names = _FORKED_ANALYSIS
+    return _analyze_definitions(arguments, names[bounds[0]:bounds[1]])
+
+
+def _analyze_definitions(arguments, names):
+    """Effects of each named definition, and the cast nodes their calls select, in order."""
+    (_services, defs, globals_, mutable_ref_globals, type_aliases, table_field_types,
+     struct_field_types, enum_variants, _build_cast_nodes) = arguments
     glob_re = re.compile(r"\b(" + "|".join(sorted(map(re.escape, globals_))) + r")\b") if globals_ else None
     info = {}
     cast_nodes = {}
-    enum_variants = enum_variants or {}
-    for name, bodies in defs.items():
+    for name in names:
+        bodies = defs[name]
         writes, reads_diag, callees = set(), False, set()
         for d in bodies:
             text, code_text = _services['audit_normalize_field_dots'](_services['strip_comments']("".join(d["body"])))
@@ -502,6 +570,13 @@ def analyze(_services,
                                 for name in _services['argument_global_names'](argument, globals_, global_aliases)
                             )
         info[name] = (writes, reads_diag, callees)
+    return info, list(cast_nodes)
+
+
+def _analyze_cast_nodes(arguments, info, cast_nodes):
+    """Adds to `info` the effects of each user cast selected by a call site."""
+    (_services, defs, globals_, mutable_ref_globals, type_aliases, table_field_types,
+     struct_field_types, enum_variants, _build_cast_nodes) = arguments
     if _build_cast_nodes:
         for node, candidate in cast_nodes.items():
             specialized_defs, nested_cast = _services['specialized_cast_definitions'](defs, candidate)
