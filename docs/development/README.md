@@ -94,14 +94,27 @@ repository root, for example
 keeps the programs and tables only it uses (`.elisa`, `.ll`, `.c`, `.tsv`) in
 its own folder.
 
-A check that sweeps many independent programs can declare `# gate-shards: N`.
-`run_all.sh` then runs it as N checks named `NAME [K/N]`, each of which checks
-every N-th program, so one long sweep spreads over the worker pool instead of
-holding a single worker for the whole run. On a wide pool each sweep is split
-further, the declared N times the job count divided by 8, so a many-core host
-still has more shards than workers. The shards together still check every
-program once. The dispatcher starts the checks in order of their last measured
-time, longest first, so no long check is left to start last.
+Every check runs as one job on a shared pool of workers; no check waits for
+another. A check that sweeps many independent programs can declare
+`# gate-shards: N`, a smoke or a named check alike. `run_all.sh` then runs it as
+N checks named `NAME [K/N]`, so one long sweep spreads over the worker pool
+instead of holding a single worker for the whole run. Shard K reads its share
+from `ELISA_GATE_SHARD` through
+[`gate_shard.sh`](../../test/parity/shared/gate_runner/gate_shard.sh), which
+deals out the sweep's programs, the K-th of every N, so the shards together
+still check every program once. On a wide pool each sweep is split further, the
+declared N times the job count divided by 8, so a many-core host still has more
+shards than workers; a shard left with no program passes. Shard a check only
+when its verdict holds program by program: a check that compares a total
+against a baseline count needs every program in one run. The dispatcher starts
+the checks in order of their last measured time, longest first, so no long
+check is left to start last.
+
+A check that runs its own programs in parallel gets the gate's fair share of
+the host, `ELISA_JOBS` (the host's cores divided by the pool, at least 2), and
+`GOMAXPROCS` is set to the same share so Stage0's own worker pools stay within
+it. A long check is made faster by splitting it into shards, not by giving it
+more processes.
 
 The top level keeps only `run_all.sh` and files that something outside the
 folder runs or reads by a fixed path:
@@ -131,7 +144,7 @@ names by its earlier place directly in `test/parity/`.
 | Folder | What its checks cover |
 | --- | --- |
 | [`shared/`](../../test/parity/shared/) | Shell and Python helpers that many checks source or import: finding the compilers, building the `parse_report` and `emit_native` helpers, time limits, job counts, the compiler rebuild time guard, and `compiler_freshness_bracket.sh`, which checks both compilers fresh once before and once after a check's many compiles instead of once per compile. |
-| [`shared/gate_runner/`](../../test/parity/shared/gate_runner/) | The parts of `run_all.sh` that choose checks by profile (`gate_profiles.sh`), split sweeps into shards (`run_shard.sh`), dispatch checks longest first, reuse results through tree and compiler hashes, and record each check's measured time (`gate_timings.tsv`), with their own checks. |
+| [`shared/gate_runner/`](../../test/parity/shared/gate_runner/) | The parts of `run_all.sh` that choose checks by profile (`gate_profiles.sh`), split sweeps into shards (`run_shard.sh`, `gate_shard.sh`), dispatch checks longest first, reuse results through tree and compiler hashes, and record each check's measured time (`gate_timings.tsv`), with their own checks. |
 | [`lexer_and_parser/lexer/`](../../test/parity/lexer_and_parser/lexer/) | The self-hosted lexer: token parity with Stage0 (`run_parity.sh`, which CI runs), line maps, numeric suffixes and the lexer benchmark. |
 | [`lexer_and_parser/parser_ast_tests/`](../../test/parity/lexer_and_parser/parser_ast_tests/) | Elisa unit tests of the syntax trees the parser builds, run by `parser_ast_smoke.sh`. |
 | [`lexer_and_parser/parser_units/`](../../test/parity/lexer_and_parser/parser_units/) | Parser behaviour: recovery after errors, nesting limits, diagnostic columns, `using` order, and the parser linked behind a small C driver. |
