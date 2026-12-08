@@ -31,7 +31,11 @@
 #
 # ELISA_GATE_MAX_SECONDS caps any profile the way ELISA_GATE_QUICK_MAX caps `quick`: a check
 # whose last measured time is over that many seconds is left out, and the run lists it first.
-# test/parity/fast_check.sh sets it so the fix loop answers in minutes.
+# test/parity/fast_check.sh sets it so the fix loop answers in minutes. ELISA_GATE_SKIP_TIMINGS
+# names the table that cap reads instead of the gate's, and the run records its times there
+# too: the fast check keeps its own, so a check is left out only for what it took the last
+# time the fast check ran it (after an edit, with the caches the fix loop has), and a check
+# it never ran runs once. A cold full gate's times say nothing about that.
 #
 # `answers` deserves its name: those two checks are the only ones in the entire suite that
 # compare what the compiler COMPUTES rather than what it accepts. Every other profile can be
@@ -65,18 +69,23 @@ GATE_TIMINGS_LIVE="$REPO_ROOT/build/gate-timings.tsv"
 GATE_TIMINGS_SEED="$REPO_ROOT/test/parity/shared/gate_runner/gate_timings.tsv"
 QUICK_MAX="${ELISA_GATE_QUICK_MAX:-120}"
 GATE_MAX_SECONDS="${ELISA_GATE_MAX_SECONDS:-}"
+GATE_SKIP_TIMINGS="${ELISA_GATE_SKIP_TIMINGS:-}"
 [[ "$GATE_PROFILE" == quick ]] && GATE_MAX_SECONDS="$QUICK_MAX"
 # `SECONDS  NAME` for each check left out for its measured time.
 SLOW_SKIPPED=()
 
 # The last measured seconds for check NAME, or "" when it was never measured. A shard
 # `BASE [K/N]` that was never measured on its own is estimated as BASE's time divided by N.
+# The TABLEs are read in order, the first that knows NAME answering; by default the gate's
+# live times, then the committed ones.
 gate_recorded_time() {
   local file found="" name="$1" shard_count=1
+  shift
+  (( $# > 0 )) || set -- "$GATE_TIMINGS_LIVE" "$GATE_TIMINGS_SEED"
   if [[ "$name" =~ ^(.*)\ \[[0-9]+/([0-9]+)\]$ ]]; then
     shard_count="${BASH_REMATCH[2]}"
   fi
-  for file in "$GATE_TIMINGS_LIVE" "$GATE_TIMINGS_SEED"; do
+  for file in "$@"; do
     [[ -f "$file" ]] || continue
     found="$(awk -F'\t' -v n="$name" -v base="${name% \[*}" -v count="$shard_count" '
       $1 == n {exact = $2}
@@ -101,7 +110,7 @@ in_profile() {
   profile_names "$1" || return 1
   [[ -z "$GATE_MAX_SECONDS" ]] && return 0
   local measured
-  measured="$(gate_recorded_time "$1")"
+  measured="$(gate_recorded_time "$1" ${GATE_SKIP_TIMINGS:+"$GATE_SKIP_TIMINGS"})"
   [[ -z "$measured" || "$measured" -le "$GATE_MAX_SECONDS" ]] && return 0
   SLOW_SKIPPED+=("$(printf '%6ss  %s' "$measured" "$1")")
   return 1

@@ -535,6 +535,9 @@ rm -f /tmp/stage1_gate.$$.log
 # 0 s; that is not a measurement, so it keeps its previous time.
 mkdir -p "$(dirname "$GATE_TIMINGS_LIVE")"
 python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_timings.py" "$GATE_TIMINGS_LIVE" "$timings_file"
+if [[ -n "$GATE_SKIP_TIMINGS" ]]; then
+  python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_timings.py" "$GATE_SKIP_TIMINGS" "$timings_file"
+fi
 if [[ -z "${ELISA_GATE_QUIET:-}" ]]; then
   echo "----------------------------------------"
   echo "slowest checks (seconds):"

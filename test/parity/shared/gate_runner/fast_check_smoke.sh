@@ -62,4 +62,31 @@ expect test/repro/error_handling/catch_aliases_and_branches/catch_binder_shadows
   catch_binder_shadows_name_smoke.sh emit_fmt_parity_smoke.sh opt_pipeline_smoke.sh
 expect_not test/repro/error_handling/catch_aliases_and_branches/catch_binder_shadows_name.elisa sema_smoke.sh
 
-echo "fast_check_smoke: OK ($patterns_checked table globs name checks; selection cases pass)"
+# The time cap reads the fast check's own table when it has one. A check the gate measured
+# cold at 500 s but the fast check ran in 40 s runs; one the fast check never ran runs once;
+# one the fast check itself saw take 300 s is left out. Without the table, the gate decides.
+timing_root="$(mktemp -d)"
+trap 'rm -rf "$timing_root"' EXIT
+mkdir -p "$timing_root/build"
+printf 'quick after edits\t500\nnever in a fast check\t500\nslow everywhere\t500\n' \
+  > "$timing_root/build/gate-timings.tsv"
+printf 'quick after edits\t40\nslow everywhere\t300\n' > "$timing_root/fast-timings.tsv"
+# The checks of PROFILE that a 120 s cap keeps, one per line, reading SKIP_TABLE if given.
+kept_checks() {
+  (
+    set +f
+    REPO_ROOT="$timing_root" GATE_PROFILE='only:*' ELISA_GATE_MAX_SECONDS=120 \
+      ELISA_GATE_SKIP_TIMINGS="$1"
+    # shellcheck source=gate_profiles.sh
+    source "$ROOT/test/parity/shared/gate_runner/gate_profiles.sh"
+    for name in 'quick after edits' 'never in a fast check' 'slow everywhere'; do
+      in_profile "$name" && echo "$name"
+    done
+    true
+  )
+}
+[[ "$(kept_checks "$timing_root/fast-timings.tsv" | tr '\n' ,)" == 'quick after edits,never in a fast check,' ]] ||
+  fail "the fast check's times did not decide: $(kept_checks "$timing_root/fast-timings.tsv" | tr '\n' ,)"
+[[ -z "$(kept_checks "")" ]] || fail "without its own table the gate's times did not decide: $(kept_checks "" | tr '\n' ,)"
+
+echo "fast_check_smoke: OK ($patterns_checked table globs name checks; selection and time-cap cases pass)"

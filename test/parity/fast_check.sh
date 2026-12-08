@@ -13,9 +13,11 @@
 #    test/repro also runs the sweeps over them. The core checks in that table always run.
 #    `--also PATTERN` adds the checks whose name matches the glob PATTERN.
 # 3. Runs them on the gate's pool (`run_all.sh --profile 'only:…'`), so a sweep's shards
-#    spread over the jobs and the Stage0 oracle answers come from its cache. A check whose
-#    last measured time is over ELISA_FAST_CHECK_MAX_SECONDS (default 120) is left to the
-#    full gate and listed. Of each sweep it runs one shard, a different one on every run
+#    spread over the jobs and the Stage0 oracle answers come from its cache. A check that
+#    took over ELISA_FAST_CHECK_MAX_SECONDS (default 120) the last time a fast check ran it
+#    is left to the full gate and listed; build/fast-check/timings.tsv keeps those times, so
+#    a check the fast check never ran runs once, whatever a cold full gate measured for it.
+#    Of each sweep it runs one shard, a different one on every run
 #    (ELISA_GATE_SWEEP_SAMPLE), so successive runs cover the whole sweep; the shard is split
 #    into one smaller shard per pool worker, so they share it. `--slow` runs the slow checks
 #    and every shard too.
@@ -138,6 +140,7 @@ if [[ -n "$max_seconds" ]]; then
   echo "$sample" > "$STATE/sweep-sample"
 fi
 ELISA_GATE_MAX_SECONDS="$max_seconds" ELISA_GATE_SWEEP_SAMPLE="$sample" \
+ELISA_GATE_SKIP_TIMINGS="$STATE/timings.tsv" \
   bash test/parity/run_all.sh --profile "only:$selected" 2>&1 | tee "$run_output" || gate_status=$?
 
 # ---------------------------------------------------------------- COMPARE

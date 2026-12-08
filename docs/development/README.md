@@ -47,9 +47,12 @@ reaches? It works in four steps:
 3. **Run.** It runs those checks through `run_all.sh --profile 'only:…'`, on the
    same worker pool and with the same caches as the full suite. Stage0's answers
    come from its cache, so after the first run in a checkout a check costs only
-   Stage1's share. A check whose last measured time is over two minutes
-   (`ELISA_FAST_CHECK_MAX_SECONDS`, default 120) is left to the full suite, and
-   the run lists it first. Of each sweep over many programs it runs one shard, a
+   Stage1's share. A check that took over two minutes
+   (`ELISA_FAST_CHECK_MAX_SECONDS`, default 120) the last time a fast check ran
+   it is left to the full suite, and the run lists it first. Those times are the
+   fast check's own (`build/fast-check/timings.tsv`): a check takes far longer in
+   a cold full run than after an edit, when Stage0 re-checks only what changed,
+   so a check the fast check never ran runs once to find out. Of each sweep over many programs it runs one shard, a
    different one on every run, so a few runs in a row cover the whole sweep, and
    it splits that shard so every worker takes a part. That way the fast check
    answers in minutes.
