@@ -82,6 +82,24 @@ with patch.dict(os.environ, {"ELISACORE_BIN": "/tools/s0cache", "ELISA_S0_REAL":
 with patch.dict(os.environ, {"ELISACORE_BIN": "/tools/s0cache"}, clear=True):
     assert stage1_provenance.selected_seed_bootstrap() == "/tools/s0cache"
 
+# The parity gate's Stage0 oracle is not the bootstrap of a product rebuilt by Stage1, so it
+# must not make that product stale; explicit seed variables and Stage1 oracles still count.
+rebuilt = {"seed_configuration": {"bootstrap_kind": "stage1"}}
+with patch.object(stage1_provenance, "bootstrap_compiler_kind", lambda _path: "stage0"):
+    with patch.dict(os.environ, {"ELISACORE_BIN": "/core/elisac"}, clear=True):
+        assert stage1_provenance.stage0_oracle_is_not_bootstrap(rebuilt)
+        assert not stage1_provenance.stage0_oracle_is_not_bootstrap({"seed_configuration": {"bootstrap_kind": "stage0"}})
+        assert not stage1_provenance.stage0_oracle_is_not_bootstrap({})
+        with patch.dict(os.environ, {"ELISA_STAGE1_SEED_BOOTSTRAP_KIND": "stage1"}):
+            assert not stage1_provenance.stage0_oracle_is_not_bootstrap(rebuilt)
+        with patch.dict(os.environ, {"ELISA_STAGE1_SEED_BOOTSTRAP_BIN": "/core/elisac"}):
+            assert not stage1_provenance.stage0_oracle_is_not_bootstrap(rebuilt)
+    with patch.dict(os.environ, {}, clear=True):
+        assert not stage1_provenance.stage0_oracle_is_not_bootstrap(rebuilt)
+with patch.object(stage1_provenance, "bootstrap_compiler_kind", lambda _path: "stage1"):
+    with patch.dict(os.environ, {"ELISACORE_BIN": "/snapshot/elisac-stage1"}, clear=True):
+        assert not stage1_provenance.stage0_oracle_is_not_bootstrap(rebuilt)
+
 original_revision = stage1_provenance.source_revision
 original_toolchain_fingerprint = stage1_provenance.llvm_toolchain_fingerprint
 stage1_provenance.source_revision = lambda _root: "test-revision"

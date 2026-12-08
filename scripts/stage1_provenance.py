@@ -108,6 +108,21 @@ def selected_seed_bootstrap():
     return oracle
 
 
+def stage0_oracle_is_not_bootstrap(recorded):
+    """A Stage0 in ELISACORE_BIN is the gate's oracle, not the bootstrap of a `--rebuild` product."""
+    configuration = (recorded if isinstance(recorded, dict) else {}).get("seed_configuration")
+    explicit = ("ELISA_STAGE1_SEED_BOOTSTRAP_BIN", "ELISA_STAGE1_SEED_STAGE0_BIN", "BOOTSTRAP_BIN",
+                "STAGE0_BIN", "ELISA_STAGE1_SEED_BOOTSTRAP_KIND")
+    oracle = selected_seed_bootstrap()
+    if (not isinstance(configuration, dict) or configuration.get("bootstrap_kind") != "stage1"
+            or not oracle or any(os.environ.get(name) for name in explicit)):
+        return False
+    try:
+        return bootstrap_compiler_kind(oracle) == "stage0"
+    except RuntimeError:
+        return False
+
+
 def seed_configuration_fingerprint(previous=None, exact=False):
     previous = previous if isinstance(previous, dict) else {}
     previous_bootstrap = previous.get("bootstrap_compiler")
@@ -449,15 +464,20 @@ def check(root, binary, exact=False):
         # A snapshot installed by install_stage1.sh is checked against what it runs with;
         # check-exact still compares it with the whole toolchain that seeded it.
         installed = recorded.get("installed_snapshot") is True and not exact
-        current = snapshot(
-            root,
-            binary,
-            recorded.get("llvm_toolchain"),
-            exact_toolchain=exact,
-            previous_inputs=recorded,
-            exact_content=exact,
-            installed_snapshot=installed,
-        )
+        oracle = os.environ.pop("ELISACORE_BIN") if stage0_oracle_is_not_bootstrap(recorded) else None
+        try:
+            current = snapshot(
+                root,
+                binary,
+                recorded.get("llvm_toolchain"),
+                exact_toolchain=exact,
+                previous_inputs=recorded,
+                exact_content=exact,
+                installed_snapshot=installed,
+            )
+        finally:
+            if oracle is not None:
+                os.environ["ELISACORE_BIN"] = oracle
     except (OSError, json.JSONDecodeError, RuntimeError) as error:
         print(f"stage1 provenance cannot be verified: {error}", file=sys.stderr)
         return 2
