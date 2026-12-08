@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/process_rss.sh"  # resident memory of a running program
 # BEHAVIOURAL differential: compile a corpus of real programs with BOTH compilers, RUN
 # both, and require the same exit code.
 #
@@ -110,6 +111,11 @@ LONG_TIMEOUT="${ELISA_CORPUS_LONG_TIMEOUT:-$((180 * CORPUS_TIMEOUT_SCALE))}"
 # is an expiry. Each helper leaves the outcome in BOUNDED_STATUS: the program's own exit code,
 # or EXPIRED, which no exit code can equal.
 EXPIRED=1000
+# A program a compiler got wrong can allocate in a loop and take the host's memory within
+# seconds, so every corpus program runs within ELISA_CORPUS_RUN_MAX_RSS_KB of resident memory
+# (default 4 GB). A run stopped there ends as OVER_MEMORY, which no exit code can equal either.
+OVER_MEMORY=1001
+RUN_MAX_RSS_KB="${ELISA_CORPUS_RUN_MAX_RSS_KB:-4194304}"
 BOUNDED_STATUS=0
 bounded() {
     local budget="$1" started=$SECONDS status
@@ -119,9 +125,48 @@ bounded() {
     if [ "$status" -eq 124 ] && [ $((SECONDS - started)) -ge "$budget" ]; then status=$EXPIRED; fi
     BOUNDED_STATUS=$status
 }
+# Runs a compiled program for at most $1 seconds and RUN_MAX_RSS_KB of resident memory, and
+# leaves its exit code, EXPIRED or OVER_MEMORY in BOUNDED_STATUS. The program is watched the
+# way the Stage1 driver's memory guard watches a compile: polls that back off from 2 ms to
+# 50 ms, without forking on Linux (scripts/process_rss.sh).
+bounded_program() {
+    local budget="$1" started=$SECONDS pid poll_us=2000 verdict=""
+    shift
+    "$@" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        process_observe "$pid"
+        [[ "$PROCESS_STATE" == Z ]] && break
+        if [[ -n "$PROCESS_RSS_KB" && "$PROCESS_RSS_KB" -gt "$RUN_MAX_RSS_KB" ]]; then
+            verdict=$OVER_MEMORY
+        elif (( SECONDS - started >= budget )); then
+            verdict=$EXPIRED
+        fi
+        if [[ -n "$verdict" ]]; then
+            kill -KILL "$pid" 2>/dev/null
+            wait "$pid" 2>/dev/null
+            BOUNDED_STATUS=$verdict
+            return
+        fi
+        process_us_to_seconds "$poll_us"
+        process_sleep "$PROCESS_SECONDS"
+        poll_us=$(( poll_us * 2 ))
+        (( poll_us > 50000 )) && poll_us=50000
+    done
+    wait "$pid"
+    BOUNDED_STATUS=$?
+}
+# A run's outcome as a report shows it.
+outcome_label() {
+    case "$1" in
+        "$EXPIRED") echo timeout ;;
+        "$OVER_MEMORY") echo over-memory ;;
+        *) echo "$1" ;;
+    esac
+}
 RUN() {
-    bounded "$RUN_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null
-    if [ "$BOUNDED_STATUS" -eq "$EXPIRED" ]; then bounded "$RUN_RETRY_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null; fi
+    bounded_program "$RUN_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null
+    if [ "$BOUNDED_STATUS" -eq "$EXPIRED" ]; then bounded_program "$RUN_RETRY_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null; fi
 }
 # Last resort for a program that expired BOTH budgets while the other compiler answered: on a
 # host running several gates at once the thread/pool fixtures need more than 30 s of wall for
@@ -129,7 +174,7 @@ RUN() {
 # — a fabricated MISMATCH (8 of them in one loaded run, none on a quiet host). A real runaway
 # expires this budget too and is still reported.
 RUN_LONG() {
-    bounded "$LONG_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null
+    bounded_program "$LONG_TIMEOUT" "$@" >/dev/null 2>&1 </dev/null
 }
 COMPILE_TIMEOUT=$((60 * CORPUS_TIMEOUT_SCALE))
 # …and the same rule for COMPILING. A compile that expires is not a DECLINE — the classifier
@@ -306,6 +351,11 @@ one_program() {
         printf 'TIMEOUT\t%s\tstage0 run; executable=%s\n' "$name" "$work/s0"
         return 0
     fi
+    # The oracle's own program outgrowing the limit leaves nothing to compare with.
+    if [ "$s0_rc" -eq "$OVER_MEMORY" ]; then
+        printf 'SKIP\t%s\tstage0 run used over %s KB; executable=%s\n' "$name" "$RUN_MAX_RSS_KB" "$work/s0"
+        return 0
+    fi
     # ---- stage1. A compile or link failure is the ACCEPTANCE gap, not a wrong answer:
     # a declined function is dropped, so the link fails with an undefined symbol.
     COMPILE_LOG="$work/stage1.compile.log"
@@ -354,14 +404,14 @@ one_program() {
             printf 'INTERMITTENT\t%s\t(stage0 %s, stage1 %s/%s)\n' "$name" "$s0_rc" "$s1_rc" "$s1_rc2"; return 0
         fi
         if [ "$s1_rc" != "$s1_rc2" ]; then
-            printf 'MISMATCH\t%s\t%s\n' "$name" "$(printf '%-44s stage0=%-4s stage1=%s/%s (INTERMITTENT)  %s' "$name" "$s0_rc" "$s1_rc" "$s1_rc2" "$src")"; return 0
+            printf 'MISMATCH\t%s\t%s\n' "$name" "$(printf '%-44s stage0=%-4s stage1=%s/%s (INTERMITTENT)  %s' "$name" "$s0_rc" "$(outcome_label "$s1_rc")" "$(outcome_label "$s1_rc2")" "$src")"; return 0
         fi
         s0_rc=$s0_rc2; s1_rc=$s1_rc2
     fi
     if [ "$s0_rc" -eq "$s1_rc" ]; then
         printf 'MATCH\t%s\t\n' "$name"
     else
-        printf 'MISMATCH\t%s\t%s\n' "$name" "$(printf '%-44s stage0=%-4s stage1=%-4s  %s' "$name" "$s0_rc" "$s1_rc" "$src")"
+        printf 'MISMATCH\t%s\t%s\n' "$name" "$(printf '%-44s stage0=%-4s stage1=%-4s  %s' "$name" "$s0_rc" "$(outcome_label "$s1_rc")" "$src")"
     fi
 }
 
