@@ -41,8 +41,9 @@ reaches? It works in four steps:
    from Stage0 takes much longer. A checkout needs one seed before its first
    rebuild. The rebuild spends its first half on one core, so the chosen checks
    that never run the Stage1 product (they use only Stage0 or read the sources)
-   run alongside it. Such a check says so on a line of its own,
-   `# gate-product: none`, and `fast_check_smoke.sh` fails if the check or a
+   run alongside it, at a lower priority, so they use the cores the rebuild
+   leaves idle instead of slowing it down. Such a check says so on a line of its
+   own, `# gate-product: none`, and `fast_check_smoke.sh` fails if the check or a
    helper it calls names the product.
 2. **Choose checks.** It looks at the files you changed since the last commit
    (untracked files included). [`fast_check_areas.tsv`](../../test/parity/shared/gate_runner/fast_check_areas.tsv)

@@ -135,15 +135,19 @@ if [[ -n "$max_seconds" ]]; then
   sample=$(( $(cat "$STATE/sweep-sample" 2>/dev/null || echo 0) + 1 ))
   echo "$sample" > "$STATE/sweep-sample"
 fi
-# run_checks PHASE: the chosen checks of product PHASE (ELISA_GATE_PRODUCT_PHASE in run_all.sh).
+# run_checks PHASE [NICENESS]: the chosen checks of product PHASE (ELISA_GATE_PRODUCT_PHASE in
+# run_all.sh), NICENESS lower in priority than this script.
 run_checks() {
   ELISA_GATE_PRODUCT_PHASE="$1" ELISA_GATE_MAX_SECONDS="$max_seconds" ELISA_GATE_SWEEP_SAMPLE="$sample" \
   ELISA_GATE_SKIP_TIMINGS="$STATE/timings.tsv" \
-    bash test/parity/run_all.sh --profile "only:$selected" 2>&1
+    nice -n "${2:-0}" bash test/parity/run_all.sh --profile "only:$selected" 2>&1
 }
 # A stale product is rebuilt, and the chosen checks that never run it (`# gate-product: none`)
 # run meanwhile on a pool of their own, ELISA_FAST_CHECK_EARLY_JOBS wide (default 2): the
-# rebuild spends its first half on one core. The other checks run once the product is new.
+# rebuild spends its first half on one core. They run at a lower priority
+# (ELISA_FAST_CHECK_EARLY_NICENESS, default 10), so they take the cores the rebuild leaves
+# idle rather than slowing the rebuild every other check waits for. The other checks run
+# once the product is new.
 phase=""
 before_product=""
 before_output="$STATE/before-product.txt"
@@ -154,7 +158,7 @@ if ! bash scripts/assert_stage1_fresh.sh "$REPO_ROOT/bin/elisac-stage1" 2>/dev/n
   # Its own process group, so a failed rebuild stops the whole early run, workers included.
   set -m
   ELISA_GATE_JOBS="${ELISA_FAST_CHECK_EARLY_JOBS:-2}" ELISA_GATE_FAILURE_DIR="$before_failures" \
-    run_checks before > "$before_output" &
+    run_checks before "${ELISA_FAST_CHECK_EARLY_NICENESS:-10}" > "$before_output" &
   before_product=$!
   set +m
   trap '[[ -n "$before_product" ]] && kill -- "-$before_product" 2>/dev/null' EXIT
