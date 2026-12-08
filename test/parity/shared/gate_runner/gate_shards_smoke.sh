@@ -16,6 +16,8 @@
 # 5. Under low available memory it stops the check started last and runs it again later.
 # 6. A wide pool multiplies a sweep's declared split, but never past the cap the sweep declares
 #    (`# gate-shards: N, at most M`), and a sampled run (ELISA_GATE_SWEEP_SAMPLE) runs one shard.
+# 7. On a host whose available memory has room to spare, checks whose expected peaks exceed the
+#    budget still start together.
 set -uo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 WORK="$(mktemp -d)"
@@ -117,8 +119,10 @@ expected=$'long\nmiddle\nsweep [2/4]\nunmeasured\nshort'
 [ "$(cat "$WORK/order" 2>/dev/null)" == "$expected" ] \
     || fail "dispatch order was: $(tr '\n' ',' < "$WORK/order" 2>/dev/null)"
 
-# 4. The dispatcher keeps the checks within their memory. With 10 GB allowed and three
-#    workers: `huge` (20 GB) starts because nothing else runs; while it runs nothing fits.
+# 4. The dispatcher keeps the checks within their memory. With 10 GB allowed, three workers
+#    and a host whose available memory leaves no room beyond its spare (so admission goes by
+#    the expected peaks alone): `huge` (20 GB) starts because nothing else runs; while it
+#    runs nothing fits.
 #    Then `big1` (8 GB) runs. `big2` (8 GB) does not fit beside it and waits for big1 to end;
 #    `small` (1 GB) fits in the 2 GB spare beside big1 and still leaves big2 its 8 GB when
 #    big1 ends, so it starts at once.
@@ -138,8 +142,8 @@ mkdir -p "$memory_results"
 for name in small big2 big1 huge; do
     printf '%s\0%s\0%s\0\0' "$memory_results" "$name" /bin/true >> "$memory_results/cmdlist"
 done
-printf 'MemTotal:       104857600 kB\nMemAvailable:   94371840 kB\n' > "$WORK/meminfo_plenty"
-env -u ELISA_JOBS ORDER_FILE="$WORK/memory_order" ELISA_GATE_MEMINFO="$WORK/meminfo_plenty" \
+printf 'MemTotal:       104857600 kB\nMemAvailable:   20971520 kB\n' > "$WORK/meminfo_tight"
+env -u ELISA_JOBS ORDER_FILE="$WORK/memory_order" ELISA_GATE_MEMINFO="$WORK/meminfo_tight" \
     ELISA_GATE_DISPATCH_LIBRARY_PATH_SET="" ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="" \
     ELISA_GATE_DISPATCH_SDKROOT_SET="" ELISA_GATE_DISPATCH_SDKROOT_VALUE="" \
     python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$memory_results" "$memory_root" 3 10485760 > /dev/null \
@@ -199,6 +203,26 @@ shard_names() { # <shard scale> <sweep script>
 # A sampled run pushes one shard of a sweep, picked by the sample number.
 [ "$(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 9 "$WORK/wide_sweep.sh" | tr '\n' ',')" = "sweep [3/18]," ] \
     || fail "a sampled sweep did not run its one shard: $(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 9 "$WORK/wide_sweep.sh" | tr '\n' ',')"
+
+# 7. On a host with memory to spare, the same checks start together although their expected
+#    peaks exceed the 10 GB allowed: the available memory holds each and still leaves the
+#    spare free.
+printf 'MemTotal:       104857600 kB\nMemAvailable:   94371840 kB\n' > "$WORK/meminfo_plenty"
+printf 'huge\t1000\nbig1\t900\nbig2\t800\nsmall\t10\n' > "$memory_root/build/gate-timings.tsv"
+printf 'huge\t20971520\t1\nbig1\t8388608\t1\nbig2\t8388608\t1\nsmall\t1048576\t1\n' > "$memory_root/build/gate-memory.tsv"
+live_results="$WORK/live_results"
+mkdir -p "$live_results"
+: > "$live_results/cmdlist"
+for name in small big2 big1 huge; do
+    printf '%s\0%s\0%s\0\0' "$live_results" "$name" /bin/true >> "$live_results/cmdlist"
+done
+env -u ELISA_JOBS ORDER_FILE="$WORK/live_order" ELISA_GATE_MEMINFO="$WORK/meminfo_plenty" \
+    ELISA_GATE_DISPATCH_LIBRARY_PATH_SET="" ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="" \
+    ELISA_GATE_DISPATCH_SDKROOT_SET="" ELISA_GATE_DISPATCH_SDKROOT_VALUE="" \
+    python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$live_results" "$memory_root" 3 10485760 > /dev/null \
+    || fail "gate_dispatch.py on a host with memory to spare exited non-zero"
+[ "$(head -3 "$WORK/live_order" 2>/dev/null | LC_ALL=C sort | tr '\n' ',')" == "start big1,start big2,start huge," ] \
+    || fail "the checks did not start together on a host with memory to spare: $(tr '\n' ',' < "$WORK/live_order" 2>/dev/null)"
 
 if [ "$failed" -ne 0 ]; then
     echo "gate_shards FAILED: $failed problems"

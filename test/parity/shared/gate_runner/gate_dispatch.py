@@ -17,6 +17,12 @@ it fits now and either ends by that time or leaves the blocked job its memory th
 jobs fill the host without delaying the long pole. A job too large to fit even alone starts
 when nothing else runs. The peak every job reached is recorded as it ends, for the next run.
 
+A running job holds its expected peak for its whole run but reaches it only for moments, so
+on a host that reports its available memory (Linux) a waiting job also starts when the memory
+available now holds its expected peak and still leaves LIVE_SPARE_FRACTION of the total free.
+One job with a large recorded peak then no longer leaves the host idle. This stops for
+LIVE_PAUSE_SECONDS after the low-memory guard below has stopped a job.
+
 Estimates can be wrong, and one compile that keeps allocating can take a host's memory in
 seconds. On a host that reports its available memory (Linux), when that falls below
 LOW_MEMORY_FRACTION of the total, the job started last is stopped, its processes killed, and
@@ -35,6 +41,8 @@ UNMEASURED_SECONDS = 60
 SAMPLE_SECONDS = 0.5
 LOW_MEMORY_FRACTION = 0.08
 STOPS_PER_JOB = 3
+LIVE_SPARE_FRACTION = 0.25
+LIVE_PAUSE_SECONDS = 60
 
 
 def restore_linker_environment():
@@ -127,8 +135,9 @@ def blocked_start(blocked, running, memory_kb, now):
     return max(job.expected_end(now) for job in running), 0
 
 
-def admit(root, pending, running, workers, memory_kb):
-    """Start the waiting jobs that fit, longest first, backfilling around the first that does not."""
+def admit(root, pending, running, workers, memory_kb, live_kb=None):
+    """Start the waiting jobs that fit, longest first, backfilling around the first that does not.
+    live_kb, when given, is the memory available now beyond the spare the host keeps free."""
     now = time.monotonic()
     in_use = sum(job.reserved_kb() for job in running)
     blocked = None
@@ -136,6 +145,7 @@ def admit(root, pending, running, workers, memory_kb):
         if len(running) >= workers:
             return
         fits = memory_kb is None or in_use + job.expected_kb <= memory_kb
+        fits = fits or (live_kb is not None and job.expected_kb <= live_kb)
         if blocked is None and not fits and running:
             blocked = blocked_start(job, running, memory_kb, now)
             continue
@@ -150,16 +160,19 @@ def admit(root, pending, running, workers, memory_kb):
         running.append(job)
         pending.remove(job)
         in_use += job.expected_kb
+        if live_kb is not None:
+            live_kb -= job.expected_kb
 
 
 def relieve_memory(pending, running, trees, low_memory_kb):
-    """Stop the job started last while the host's available memory is below low_memory_kb."""
+    """Stop the job started last while the host's available memory is below low_memory_kb;
+    True when it stopped one."""
     available_kb = meminfo_kb("MemAvailable") if low_memory_kb else None
     if available_kb is None or available_kb >= low_memory_kb:
-        return
+        return False
     stoppable = [job for job in running if job.stops < STOPS_PER_JOB]
     if len(running) < 2 or not stoppable:
-        return
+        return False
     job = max(stoppable, key=lambda candidate: candidate.started)
     reached_kb = job.reserved_kb()
     job.stop_and_requeue(trees.get(job.process.pid, (0, [job.process.pid]))[1])
@@ -168,6 +181,16 @@ def relieve_memory(pending, running, trees, low_memory_kb):
     pending.sort(key=lambda waiting: -waiting.seconds)
     print(f"dispatch: {available_kb // 1048576} GB of memory left; stopped {job.name!r} "
           f"at {reached_kb // 1048576} GB to run it again later", file=sys.stderr)
+    return True
+
+
+def live_room_kb(memory_kb, total_kb, last_stop):
+    """The memory available now beyond the spare kept free, or None when admission goes by
+    the expected peaks alone: no memory budget, no available-memory figure, or a recent stop."""
+    if memory_kb is None or not total_kb or time.monotonic() - last_stop < LIVE_PAUSE_SECONDS:
+        return None
+    available_kb = meminfo_kb("MemAvailable")
+    return None if available_kb is None else available_kb - int(total_kb * LIVE_SPARE_FRACTION)
 
 
 def main():
@@ -184,6 +207,7 @@ def main():
     running, statuses, busiest_kb = [], [], 0
     total_kb = meminfo_kb("MemTotal")
     low_memory_kb = int(total_kb * LOW_MEMORY_FRACTION) if total_kb else None
+    last_stop = -LIVE_PAUSE_SECONDS
     while pending or running:
         for job in [job for job in running if job.process.poll() is not None]:
             running.remove(job)
@@ -192,14 +216,15 @@ def main():
                 write_peaks(root, {job.name: job.peak_kb})
             if job.process.returncode:
                 print(f"parity dispatcher: worker {job.name!r} exited {job.process.returncode}", file=sys.stderr)
-        admit(root, pending, running, workers, memory_kb)
+        admit(root, pending, running, workers, memory_kb, live_room_kb(memory_kb, total_kb, last_stop))
         if running:
             time.sleep(SAMPLE_SECONDS)
             trees = process_trees([job.process.pid for job in running])
             for job in running:
                 job.peak_kb = max(job.peak_kb, trees.get(job.process.pid, (0, []))[0])
             busiest_kb = max(busiest_kb, sum(kilobytes for kilobytes, _ in trees.values()))
-            relieve_memory(pending, running, trees, low_memory_kb)
+            if relieve_memory(pending, running, trees, low_memory_kb):
+                last_stop = time.monotonic()
     if memory_kb is not None:
         print(f"dispatch: checks used at most {busiest_kb // 1048576} GB together "
               f"of the {memory_kb // 1048576} GB allowed")

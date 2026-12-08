@@ -136,7 +136,12 @@ When the longest waiting check does not fit, the dispatcher works out when
 enough running checks will have ended, by their recorded times, to make room
 for it. Until then a shorter check starts only if it fits now and either ends
 by that time or still leaves the longer check its memory, so short checks keep
-the host busy without delaying the long ones.
+the host busy without delaying the long ones. A check reaches its peak only for
+moments, so on Linux a waiting check also starts when the memory available right
+then holds its expected peak and still leaves a quarter of the host's memory
+free. One check with a large recorded peak then cannot leave the host idle. The
+dispatcher stops doing this for a minute after the guard below has stopped a
+check.
 
 Checks can still use more memory than they did before, so on Linux the
 dispatcher also watches the memory the host has left. When less than 8% of it
@@ -144,6 +149,9 @@ is available and two or more checks run, it stops the check that started last
 and runs it again later, expecting the memory it held when stopped; a check is
 stopped at most three times. On a remote gate each compile also stops at 16 GB
 (`ELISA_STAGE1_MAX_RSS_KB`), so a few runaway compiles cannot take the host.
+The behavioural differential corpus stops each program it runs at 4 GB
+(`ELISA_CORPUS_RUN_MAX_RSS_KB`) and reports a Stage1 program stopped there as
+a mismatch, since a wrongly compiled program can allocate in a loop.
 Stage0 normally lets its heap grow far past its live data to save collection
 time; the gate gives each Stage0 process a soft limit of 4 GiB (`GOMEMLIMIT`),
 which halves the memory of its large compiles for a little more CPU.
