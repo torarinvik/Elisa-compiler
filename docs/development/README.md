@@ -126,6 +126,9 @@ is available and two or more checks run, it stops the check that started last
 and runs it again later, expecting the memory it held when stopped; a check is
 stopped at most three times. On a remote gate each compile also stops at 16 GB
 (`ELISA_STAGE1_MAX_RSS_KB`), so a few runaway compiles cannot take the host.
+Stage0 normally lets its heap grow far past its live data to save collection
+time; the gate gives each Stage0 process a soft limit of 4 GiB (`GOMEMLIMIT`),
+which halves the memory of its large compiles for a little more CPU.
 
 A check that runs its own programs in parallel gets the gate's fair share of
 the host, `ELISA_JOBS` (the host's cores divided by the pool, at least 2), and

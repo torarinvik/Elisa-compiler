@@ -453,6 +453,11 @@ export ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="${LIBRARY_PATH-}"
 export ELISA_GATE_DISPATCH_SDKROOT_SET="${SDKROOT+x}"
 export ELISA_GATE_DISPATCH_SDKROOT_VALUE="${SDKROOT-}"
 dispatch_status=0
+# Stage0 lets its heap grow many times past its live data to spend less time collecting, which
+# suits one large compile but not dozens at once. A soft limit of 4 GiB per Stage0 process
+# halves the peak of a large check's compiles for about a tenth more CPU, so more checks fit in
+# memory. A GOMEMLIMIT already set wins.
+export GOMEMLIMIT="${GOMEMLIMIT:-4GiB}"
 # Measured now, after the prebuilds above have exited: the checks' memory budget.
 GATE_MEMORY_KB="$(gate_memory_budget_kb)"
 "$ELISA_TOOL_PYTHON" "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$resultdir" "$REPO_ROOT" "$GATE_JOBS" $GATE_MEMORY_KB || dispatch_status=$?
