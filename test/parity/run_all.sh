@@ -453,7 +453,9 @@ export ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="${LIBRARY_PATH-}"
 export ELISA_GATE_DISPATCH_SDKROOT_SET="${SDKROOT+x}"
 export ELISA_GATE_DISPATCH_SDKROOT_VALUE="${SDKROOT-}"
 dispatch_status=0
-"$ELISA_TOOL_PYTHON" "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$resultdir" "$REPO_ROOT" "$GATE_JOBS" || dispatch_status=$?
+# Measured now, after the prebuilds above have exited: the checks' memory budget.
+GATE_MEMORY_KB="$(gate_memory_budget_kb)"
+"$ELISA_TOOL_PYTHON" "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$resultdir" "$REPO_ROOT" "$GATE_JOBS" $GATE_MEMORY_KB || dispatch_status=$?
 unset ELISA_GATE_DISPATCH_LIBRARY_PATH_SET ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE
 unset ELISA_GATE_DISPATCH_SDKROOT_SET ELISA_GATE_DISPATCH_SDKROOT_VALUE
 

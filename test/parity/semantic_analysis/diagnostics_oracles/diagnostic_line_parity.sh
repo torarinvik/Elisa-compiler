@@ -115,7 +115,8 @@ def compare(path):
 # The fixtures sit in topic folders below FIXTURES.
 paths = sorted(os.path.join(folder, name)
                for folder, _, names in os.walk(FIXTURES) for name in names if name.endswith(".elisa"))
-workers = min(8, (os.cpu_count() or 4))
+# The gate gives this check its share of the host in ELISA_JOBS; run alone it uses up to 8.
+workers = max(1, int(os.environ.get("ELISA_JOBS") or min(8, os.cpu_count() or 4)))
 total = agree = 0
 all_defects = []
 with ThreadPoolExecutor(max_workers=workers) as pool:

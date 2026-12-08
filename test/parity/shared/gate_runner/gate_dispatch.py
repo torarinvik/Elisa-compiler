@@ -1,21 +1,29 @@
-"""Run the gate's checks on a pool of workers, longest first.
+"""Run the gate's checks on a pool of workers, longest first, within the host's memory.
 
-gate_dispatch.py RESULT_DIR REPO_ROOT JOBS
+gate_dispatch.py RESULT_DIR REPO_ROOT JOBS [MEMORY_KB]
 
 RESULT_DIR/cmdlist holds one record per check (result directory, name, command words).
-Every check is one pool job. Jobs start in order of their last measured time,
-longest first, so the long poles never wait behind short checks while the pool drains; a job
-never measured keeps its place in the list after every job measured longer than
-UNMEASURED_SECONDS.
+Every check is one pool job, and at most JOBS run at once. Jobs start in order of their
+last measured time, longest first, so the long poles never wait behind short checks while
+the pool drains; a job never measured keeps its place in the list after every job measured
+longer than UNMEASURED_SECONDS.
+
+MEMORY_KB, when given, is the memory the checks may use together. A job starts only while
+its expected peak and those of the running jobs fit in it (gate_check_memory.py); a running
+job counts the larger of its expected peak and the peak it has reached. When the longest
+waiting job does not fit, its peak is held back and shorter jobs start only in what remains,
+so memory freed by finishing jobs goes to the long pole first. A job too large to fit even
+alone starts when nothing else runs. The peak every job reached is recorded for the next run.
 """
 import os
-import re
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+import time
+
+from gate_check_memory import SHARD_NAME, expected_kb, read_peaks, tree_resident_kb, write_peaks
 
 UNMEASURED_SECONDS = 60
-SHARD_NAME = re.compile(r"^(?P<base>.*) \[\d+/(?P<count>\d+)\]$")
+SAMPLE_SECONDS = 0.5
 
 
 def restore_linker_environment():
@@ -55,36 +63,83 @@ def expected_seconds(name, times):
     return UNMEASURED_SECONDS
 
 
-def run_check(root, record):
-    args = [a.decode() for a in record.split(b"\0") if a != b""]
-    if len(args) < 3:
-        print("parity dispatcher: invalid check record", file=sys.stderr)
-        return 1
-    result = subprocess.run(["bash", os.path.join(root, "test/parity/run_all.sh"), "--exec-one", *args])
-    if result.returncode:
-        print(f"parity dispatcher: worker {args[1]!r} exited {result.returncode}", file=sys.stderr)
-    return result.returncode
+class Job:
+    """One check: its command words, what it is expected to take, and its run so far."""
+
+    def __init__(self, args, seconds, kilobytes):
+        self.args = args
+        self.name = args[1] if len(args) > 1 else ""
+        self.seconds = seconds
+        self.expected_kb = kilobytes
+        self.process = None
+        self.peak_kb = 0
+
+    def start(self, root):
+        self.process = subprocess.Popen(["bash", os.path.join(root, "test/parity/run_all.sh"), "--exec-one", *self.args])
+
+    def reserved_kb(self):
+        return max(self.expected_kb, self.peak_kb)
 
 
-def pool_jobs(result_dir, root, times):
-    """(expected seconds, job) for every check record, in list order."""
+def pool_jobs(result_dir, times, peaks):
+    """A Job for every check record, in list order."""
     blob = open(os.path.join(result_dir, "cmdlist"), "rb").read()
     jobs = []
     for record in (r for r in blob.split(b"\0\0") if r.strip(b"\0")):
-        fields = [field for field in record.split(b"\0") if field != b""]
-        name = fields[1].decode() if len(fields) > 1 else ""
-        jobs.append((expected_seconds(name, times), lambda r=record: run_check(root, r)))
+        args = [field.decode() for field in record.split(b"\0") if field != b""]
+        name = args[1] if len(args) > 1 else ""
+        jobs.append(Job(args, expected_seconds(name, times), expected_kb(name, peaks)))
     return jobs
+
+
+def admit(root, pending, running, workers, memory_kb):
+    """Start the waiting jobs that fit, longest first, holding memory back for the first that does not."""
+    in_use = sum(job.reserved_kb() for job in running)
+    held = 0
+    for job in list(pending):
+        if len(running) >= workers:
+            return
+        fits = memory_kb is None or in_use + held + job.expected_kb <= memory_kb
+        if fits or not running:
+            job.start(root)
+            running.append(job)
+            pending.remove(job)
+            in_use += job.expected_kb
+        elif held == 0:
+            held = job.expected_kb
 
 
 def main():
     restore_linker_environment()
     result_dir, root, workers = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    jobs = pool_jobs(result_dir, root, read_timings(root))
+    memory_kb = int(sys.argv[4]) if len(sys.argv) > 4 and sys.argv[4].isdigit() else None
+    jobs = pool_jobs(result_dir, read_timings(root), read_peaks(root))
+    for job in jobs:
+        if len(job.args) < 3:
+            print("parity dispatcher: invalid check record", file=sys.stderr)
+            return 1
     # sorted() is stable, so checks with equal times keep the order run_all.sh listed them in.
-    ordered = sorted(jobs, key=lambda job: -job[0])
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        statuses = [future.result() for future in [pool.submit(job) for _, job in ordered]]
+    pending = sorted(jobs, key=lambda job: -job.seconds)
+    running, statuses, measured, busiest_kb = [], [], {}, 0
+    while pending or running:
+        for job in [job for job in running if job.process.poll() is not None]:
+            running.remove(job)
+            statuses.append(job.process.returncode)
+            if job.peak_kb:
+                measured[job.name] = job.peak_kb
+            if job.process.returncode:
+                print(f"parity dispatcher: worker {job.name!r} exited {job.process.returncode}", file=sys.stderr)
+        admit(root, pending, running, workers, memory_kb)
+        if running:
+            time.sleep(SAMPLE_SECONDS)
+            totals = tree_resident_kb([job.process.pid for job in running])
+            for job in running:
+                job.peak_kb = max(job.peak_kb, totals.get(job.process.pid, 0))
+            busiest_kb = max(busiest_kb, sum(totals.values()))
+    write_peaks(root, measured)
+    if memory_kb is not None:
+        print(f"dispatch: checks used at most {busiest_kb // 1048576} GB together "
+              f"of the {memory_kb // 1048576} GB allowed")
     return 1 if any(statuses) else 0
 
 

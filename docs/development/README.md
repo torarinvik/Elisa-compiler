@@ -110,6 +110,16 @@ against a baseline count needs every program in one run. The dispatcher starts
 the checks in order of their last measured time, longest first, so no long
 check is left to start last.
 
+The dispatcher also keeps the checks within the host's memory. It measures the
+memory each running check's processes hold, records each check's peak in
+`build/gate-memory.tsv`, and starts a check only while its expected peak and
+those of the running checks fit in nine tenths of the memory that was free when
+the checks began (`gate_check_memory.py`). A check it has never measured is
+expected to need 6 GB; the committed `gate_memory.tsv` holds measured peaks for
+a fresh host, such as a rented one. When the longest waiting check does not
+fit, its memory is held back and only shorter checks start in what remains, so
+the memory that finishing checks free goes to it first.
+
 A check that runs its own programs in parallel gets the gate's fair share of
 the host, `ELISA_JOBS` (the host's cores divided by the pool, at least 2), and
 `GOMAXPROCS` is set to the same share so Stage0's own worker pools stay within
@@ -144,7 +154,7 @@ names by its earlier place directly in `test/parity/`.
 | Folder | What its checks cover |
 | --- | --- |
 | [`shared/`](../../test/parity/shared/) | Shell and Python helpers that many checks source or import: finding the compilers, building the `parse_report` and `emit_native` helpers, time limits, job counts, the compiler rebuild time guard, and `compiler_freshness_bracket.sh`, which checks both compilers fresh once before and once after a check's many compiles instead of once per compile. |
-| [`shared/gate_runner/`](../../test/parity/shared/gate_runner/) | The parts of `run_all.sh` that choose checks by profile (`gate_profiles.sh`), split sweeps into shards (`run_shard.sh`, `gate_shard.sh`), dispatch checks longest first, reuse results through tree and compiler hashes, and record each check's measured time (`gate_timings.tsv`), with their own checks. |
+| [`shared/gate_runner/`](../../test/parity/shared/gate_runner/) | The parts of `run_all.sh` that choose checks by profile (`gate_profiles.sh`), split sweeps into shards (`run_shard.sh`, `gate_shard.sh`), dispatch checks longest first within the host's memory (`gate_dispatch.py`, `gate_check_memory.py`), reuse results through tree and compiler hashes, and record each check's measured time and memory peak (`gate_timings.tsv`, `gate_memory.tsv`), with their own checks. |
 | [`lexer_and_parser/lexer/`](../../test/parity/lexer_and_parser/lexer/) | The self-hosted lexer: token parity with Stage0 (`run_parity.sh`, which CI runs), line maps, numeric suffixes and the lexer benchmark. |
 | [`lexer_and_parser/parser_ast_tests/`](../../test/parity/lexer_and_parser/parser_ast_tests/) | Elisa unit tests of the syntax trees the parser builds, run by `parser_ast_smoke.sh`. |
 | [`lexer_and_parser/parser_units/`](../../test/parity/lexer_and_parser/parser_units/) | Parser behaviour: recovery after errors, nesting limits, diagnostic columns, `using` order, and the parser linked behind a small C driver. |

@@ -55,12 +55,13 @@ host_ssh_args "$HOST"
 [[ "$JOBS" -gt 0 ]] 2>/dev/null || JOBS=$HOST_CPU_CAP
 W=/root/elisa
 # A host can vanish mid-run and take its logs with it. While attached, copy the run's logs,
-# rc files and each gate's build/gate-failures to build/remote-runs/<run-id>/ in this
-# checkout, every ELISA_REMOTE_MIRROR_SECS (default 60) and once more when the run ends.
+# rc files and each gate's build/gate-failures, gate-timings.tsv and gate-memory.tsv to
+# build/remote-runs/<run-id>/ in this checkout, every ELISA_REMOTE_MIRROR_SECS (default 60)
+# and once more when the run ends.
 MIRROR_ROOT="$(cd "$HERE/../.." && pwd)/build/remote-runs"
 mirror() {  # run-id
   mkdir -p "$MIRROR_ROOT/$1"
-  rssh "cd $W/runs/$1 && tar -cf - \$(ls -d out rc *.log *.rc *.secs */build/gate-failures 2>/dev/null)" |
+  rssh "cd $W/runs/$1 && tar -cf - \$(ls -d out rc *.log *.rc *.secs */build/gate-failures */build/gate-*.tsv 2>/dev/null)" |
     tar -xf - -C "$MIRROR_ROOT/$1" 2>/dev/null || true
 }
 # A rented host's SSH proxy sometimes drops a connection while the run carries on in its own
@@ -185,7 +186,9 @@ rssh "cat > $R/host_invalid.txt" < "$HERE/host_invalid.txt"
 rssh "cat > $R/clang_shim && chmod 755 $R/clang_shim && cp $R/clang_shim $W/bin/.clang.$RUN && mv -f $W/bin/.clang.$RUN $W/bin/clang && for n in clang++ cc; do [ -e $W/bin/\$n ] || ln -s clang $W/bin/\$n; done" < "$HERE/clang_shim"
 echo "ship: $(( $(date +%s) - t0 ))s"
 # Quoted for the host's shell: a suite's globs must reach gate_body.sh unexpanded.
-rssh "cd $R && nohup setsid -f bash $R/gate_body.sh $s1 $s0 $OPT $JOBS $(printf '%q ' "${GATES[@]}") > out 2>&1 < /dev/null"
+# The run is niced, so the host's sshd still answers while the gate keeps every core busy:
+# an overloaded host otherwise times out during the SSH handshake and cannot be reached.
+rssh "cd $R && nohup setsid -f nice -n 10 bash $R/gate_body.sh $s1 $s0 $OPT $JOBS $(printf '%q ' "${GATES[@]}") > out 2>&1 < /dev/null"
 # A dropped connection loses nothing on a live host: re-attach with --attach $RUN.
 follow "$RUN"
 rc=$(rssh "cat $R/rc 2>/dev/null || echo 3" | tail -1)

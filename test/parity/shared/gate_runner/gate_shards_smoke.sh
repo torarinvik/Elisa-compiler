@@ -10,6 +10,8 @@
 # 2. The shards of the malformed-input fuzz hold every mutant exactly once, unchanged.
 # 3. gate_dispatch.py on one worker runs checks in order of their recorded time and estimates
 #    a shard never measured alone from its whole sweep.
+# 4. gate_dispatch.py with a memory budget starts a check only while the running checks'
+#    peaks leave room for it, and holds room back for the longest waiting check.
 set -uo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 WORK="$(mktemp -d)"
@@ -111,8 +113,36 @@ expected=$'long\nmiddle\nsweep [2/4]\nunmeasured\nshort'
 [ "$(cat "$WORK/order" 2>/dev/null)" == "$expected" ] \
     || fail "dispatch order was: $(tr '\n' ',' < "$WORK/order" 2>/dev/null)"
 
+# 4. The dispatcher keeps the checks within their memory. With 10 GB allowed and three
+#    workers: `huge` (20 GB) starts because nothing else runs; while it runs nothing fits.
+#    Then `big1` (8 GB) runs, and the 8 GB `big2` needs is held for it, so `small` (1 GB)
+#    does not start beside big1 either; both start once big1 has finished.
+memory_root="$WORK/memory_root"
+mkdir -p "$memory_root/test/parity" "$memory_root/build"
+cat > "$memory_root/test/parity/run_all.sh" <<'EOF'
+# Stand-in for --exec-one: record when the check starts and ends.
+printf 'start %s\n' "$3" >> "$ORDER_FILE"
+sleep 1
+printf 'end %s\n' "$3" >> "$ORDER_FILE"
+EOF
+printf 'huge\t1000\nbig1\t900\nbig2\t800\nsmall\t10\n' > "$memory_root/build/gate-timings.tsv"
+printf 'huge\t20971520\t1\nbig1\t8388608\t1\nbig2\t8388608\t1\nsmall\t1048576\t1\n' > "$memory_root/build/gate-memory.tsv"
+memory_results="$WORK/memory_results"
+mkdir -p "$memory_results"
+: > "$memory_results/cmdlist"
+for name in small big2 big1 huge; do
+    printf '%s\0%s\0%s\0\0' "$memory_results" "$name" /bin/true >> "$memory_results/cmdlist"
+done
+env -u ELISA_JOBS ORDER_FILE="$WORK/memory_order" ELISA_GATE_DISPATCH_LIBRARY_PATH_SET="" ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="" \
+    ELISA_GATE_DISPATCH_SDKROOT_SET="" ELISA_GATE_DISPATCH_SDKROOT_VALUE="" \
+    python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$memory_results" "$memory_root" 3 10485760 > /dev/null \
+    || fail "gate_dispatch.py with a memory budget exited non-zero"
+expected=$'start huge\nend huge\nstart big1\nend big1\nstart big2\nstart small'
+[ "$(head -6 "$WORK/memory_order" 2>/dev/null)" == "$expected" ] \
+    || fail "memory admission order was: $(tr '\n' ',' < "$WORK/memory_order" 2>/dev/null)"
+
 if [ "$failed" -ne 0 ]; then
     echo "gate_shards FAILED: $failed problems"
     exit 1
 fi
-echo "gate_shards OK: shards partition every sweep, and the longest checks start first"
+echo "gate_shards OK: shards partition every sweep, and the longest checks start first within the memory allowed"

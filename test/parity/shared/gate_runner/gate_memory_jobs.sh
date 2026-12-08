@@ -1,5 +1,6 @@
-gate_jobs_by_memory() {
-    local free_kb="" gb
+# The memory the host has free for the gate, in KB; empty when the host does not say.
+gate_free_memory_kb() {
+    local free_kb=""
     case "$(uname -s)" in
         Darwin)
             # memory_pressure's free percentage, not vm_stat: free+inactive pages
@@ -22,6 +23,29 @@ gate_jobs_by_memory() {
             free_kb="$(awk '/MemAvailable/ {print $2}' /proc/meminfo 2>/dev/null)"
             ;;
     esac
+    printf '%s' "$free_kb"
+}
+
+# The memory the gate's checks may use together, in KB: nine tenths of what is free, the
+# rest left for the dispatcher, the shell and the host. ELISA_GATE_MEMORY_KB overrides it.
+gate_memory_budget_kb() {
+    if [[ -n "${ELISA_GATE_MEMORY_KB:-}" ]]; then
+        printf '%s' "$ELISA_GATE_MEMORY_KB"
+        return
+    fi
+    local free_kb
+    free_kb="$(gate_free_memory_kb)"
+    if [[ -n "$free_kb" ]]; then
+        printf '%s' $((free_kb / 10 * 9))
+    fi
+}
+
+# How many checks run at once: one per 3 GB free, at most one per core. The dispatcher also
+# admits each check by the peak it is expected to reach (gate_check_memory.py), so large
+# checks run fewer at a time than this.
+gate_jobs_by_memory() {
+    local free_kb gb
+    free_kb="$(gate_free_memory_kb)"
     # Unknown host: keep the historical default rather than guessing.
     [[ -z "$free_kb" ]] && { echo 6; return; }
     gb=$((free_kb / 1048576))

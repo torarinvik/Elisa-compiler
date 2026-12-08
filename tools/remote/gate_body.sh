@@ -124,15 +124,24 @@ fi
 echo "seed $KEY: $(( $(stamp) - t ))s"
 
 # --- gates, in parallel ------------------------------------------------------------------
-# cpu.log, every 15 s while the gates run: seconds since they started, the load average and
-# the percentage of CPU time in use, so a run shows how much of the host it kept busy. The
-# Mac copies it with the other logs.
+# cpu.log, every 15 s while the gates run, so a run shows how much of the host it kept busy
+# and with what. One line per sample: the seconds since the gates started, the load average,
+# the processes running or ready to run and those blocked on I/O, the percentages of CPU time
+# spent in programs, in the kernel, idle, waiting for I/O and taken by other guests of the
+# host, and the GB of memory available. threads.log, at the same times: the commands with the
+# most threads running or ready to run (`count command`), which names what crowds an
+# overloaded host. The Mac copies both with the other logs.
 (
   started=$(stamp)
+  echo "seconds load runnable blocked user% kernel% idle% iowait% stolen% available_GB"
   while [[ ! -f "$RUNDIR/rc" ]]; do
-    printf '%s %s %s\n' "$(( $(stamp) - started ))" "$(cut -d' ' -f1 /proc/loadavg)" \
-      "$(vmstat 1 2 | tail -1 | awk '{print 100 - $15}')"
-    sleep 14
+    elapsed=$(( $(stamp) - started ))
+    printf '%s %s %s %s\n' "$elapsed" "$(cut -d' ' -f1 /proc/loadavg)" \
+      "$(vmstat 1 2 | tail -1 | awk '{print $1, $2, $13, $14, $15, $16, $17}')" \
+      "$(awk '/MemAvailable/ {print int($2 / 1048576)}' /proc/meminfo)"
+    printf '%s %s\n' "$elapsed" "$(ps -eLo stat=,comm= | awk '$1 ~ /^R/ {count[$2]++} END {for (c in count) print count[c], c}' |
+      sort -rn | head -8 | awk '{printf "%s %s, ", $1, $2}')" >> "$RUNDIR/threads.log"
+    sleep 13
   done
 ) > "$RUNDIR/cpu.log" 2>/dev/null &
 # Container quotas can be lower than the visible CPU count and shared by sessions.
@@ -185,11 +194,11 @@ run_suite() {
     flock 9
     kept="$W/work/.kept-$key"
     rm -rf "$kept" && mkdir -p "$kept"
-    for path in build/.gate-cache build/gate-timings.tsv; do
+    for path in build/.gate-cache build/gate-timings.tsv build/gate-memory.tsv; do
       [[ -e "$work/$path" ]] && mv "$work/$path" "$kept/$(basename "$path")"
     done
     rm -rf "$work" && cp -a "$SEED" "$work" && rm -f "$work/.seeded" || exit 2
-    for path in build/.gate-cache build/gate-timings.tsv; do
+    for path in build/.gate-cache build/gate-timings.tsv build/gate-memory.tsv; do
       [[ -e "$kept/$(basename "$path")" ]] && mv "$kept/$(basename "$path")" "$work/$path"
     done
     rm -rf "$kept"
@@ -206,10 +215,15 @@ run_suite() {
     export ELISA_GATE_JOBS="$jobs"
     echo "suite $profile: $jobs checks at a time in $work"
     status=0; bash test/parity/run_all.sh --profile "$profile" || status=$?
-    # The mirror copies <label>/build/gate-failures to the Mac.
+    # The mirror copies <label>/build/gate-failures, and the checks' measured times and memory
+    # peaks for test/parity/shared/gate_runner/gate_{timings,memory}.tsv, to the Mac.
+    mkdir -p "$RUNDIR/$label/build"
     if [[ -d build/gate-failures ]]; then
-      mkdir -p "$RUNDIR/$label/build" && cp -a build/gate-failures "$RUNDIR/$label/build/"
+      cp -a build/gate-failures "$RUNDIR/$label/build/"
     fi
+    for measured in build/gate-timings.tsv build/gate-memory.tsv; do
+      [[ -f "$measured" ]] && cp "$measured" "$RUNDIR/$label/build/"
+    done
     exit "$status"
   ) 9>"$W/locks/work-$key.lock" > "$RUNDIR/$label.log" 2>&1
   echo $? > "$RUNDIR/$label.rc"; echo $(( $(stamp) - s )) > "$RUNDIR/$label.secs"
