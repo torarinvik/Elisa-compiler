@@ -236,6 +236,9 @@ source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
 _host_w="$(elisa_host_jobs)"
 _fair=$(( (_host_w + GATE_JOBS - 1) / GATE_JOBS )); (( _fair < 2 )) && _fair=2
 export ELISA_JOBS="${ELISA_JOBS:-$_fair}"
+# Stage0 is a Go program whose worker pools follow GOMAXPROCS, which defaults to every core;
+# each check's compilers get the same share as its harness.
+export GOMAXPROCS="${GOMAXPROCS:-$ELISA_JOBS}"
 
 # The tree content hash is taken ONCE here, pre-dispatch, on a quiesced tree — checks that
 # create and delete scratch files inside test/ mid-run otherwise make every
