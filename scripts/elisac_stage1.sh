@@ -20,6 +20,7 @@
 #   elisac_stage1.sh -o out.o source.elisa
 #   elisac_stage1.sh -emit wasm -o demo.wasm source.elisa
 #   elisac_stage1.sh --seed          # seed build using the selected bootstrap compiler
+#   elisac_stage1.sh --rebuild       # seed build using a snapshot of this checkout's stage1 product
 #   elisac_stage1.sh --emit-driver   # only build the product binary (needs seed elisac)
 set -euo pipefail
 
@@ -32,6 +33,9 @@ if [[ "$(uname -s)" == Darwin && -z "${DEVELOPER_DIR:-}" && -d /Library/Develope
 fi
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "${1:-}" == "--rebuild" ]]; then
+  exec bash "$ROOT/scripts/stage1_build_support/stage1_rebuild.sh"
+fi
 BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 # `ELISA_STAGE1_BIN` is a product override, but callers commonly obtain it from
 # `command -v elisac-stage1`, which is the installed host wrapper rather than the
@@ -119,6 +123,19 @@ if [[ "${1:-}" == "--seed" && "${ELISA_STAGE1_SEED_TIMEOUT_WRAPPED:-0}" != "1" &
   # developer-script invocations get the deadline of stage1_seed_deadline.py:
   # five seconds after edits, an hour from cold caches.
   export ELISA_STAGE1_SEED_TIMEOUT_WRAPPED=1
+  # The deadline bounds the build, not the wait for another seed's turn: wait for the host
+  # lock first. The seed waits again if another one takes the lock in between.
+  seed_host_lock="${ELISA_STAGE1_GLOBAL_SEED_LOCK_DIR:-/tmp/elisac-stage1-global-seed.lock}"
+  seed_host_lock_announced=0
+  while [[ "${ELISA_STAGE1_SEED_WAIT:-1}" != 0 && -f "$seed_host_lock/pid" ]]; do
+    seed_host_lock_pid="$(<"$seed_host_lock/pid")" || break
+    [[ "$seed_host_lock_pid" =~ ^[1-9][0-9]*$ ]] && kill -0 "$seed_host_lock_pid" 2>/dev/null || break
+    if [[ "$seed_host_lock_announced" == 0 ]]; then
+      echo "seed: waiting for the Elisa self-host seed of pid $seed_host_lock_pid to finish (ELISA_STAGE1_SEED_WAIT=0 refuses instead)" >&2
+      seed_host_lock_announced=1
+    fi
+    sleep 5
+  done
   seed_deadline="$("$ELISA_TOOL_PYTHON" "$ROOT/scripts/stage1_build_support/stage1_seed_deadline.py" "$BIN" "$BOOTSTRAP_BIN" "$LLVM_CONFIG")" ||
     seed_deadline=5
   if [[ "$seed_deadline" -le 5 ]]; then

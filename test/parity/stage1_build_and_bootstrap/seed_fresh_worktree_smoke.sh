@@ -294,4 +294,32 @@ for file in "$product" "$product.provenance.json" "$runtime" "$runtime.inputs.sh
   cmp "$file" "$file.last-good"
 done
 [[ ! -e "$WORK/build/.elisac-stage1-seed.lock" ]]
+# While another seed holds the host lock, ELISA_STAGE1_SEED_WAIT=0 refuses with status 2.
+# By default the seed waits, says whom it waits for, and builds once that seed is gone.
+global_lock="$WORK/tmp/elisac-stage1-global-seed.lock"
+mkdir "$global_lock"
+sleep 60 &
+holder=$!
+printf '%s\n' "$holder" > "$global_lock/pid"
+if ELISA_STAGE1_SEED_WAIT=0 seed; then
+  echo 'seed ran beside another seed' >&2
+  exit 1
+fi
+grep -F "another Elisa self-host seed is already running on this host (pid $holder)" "$WORK/seed.log" >/dev/null
+[[ ! -e "$WORK/build/.elisac-stage1-seed.lock" ]]
+seed &
+waiter=$!
+for _ in $(seq 100); do
+  grep -qF "seed: waiting for the Elisa self-host seed of pid $holder" "$WORK/seed.log" && break
+  sleep 0.1
+done
+grep -F "seed: waiting for the Elisa self-host seed of pid $holder" "$WORK/seed.log" >/dev/null
+kill "$holder"
+wait "$holder" 2>/dev/null || true
+if ! wait "$waiter"; then
+  cat "$WORK/seed.log" >&2
+  exit 1
+fi
+grep -F "seed: building Stage1 product with stage0 bootstrap compiler" "$WORK/seed.log" >/dev/null
+[[ ! -e "$global_lock" ]]
 echo "seed_fresh_worktree_smoke OK"

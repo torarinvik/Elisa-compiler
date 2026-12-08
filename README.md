@@ -75,6 +75,8 @@ scripts/elisac_stage1.sh --seed
 
 Adjust `ELISA_CORE` if your Elisa-core checkout lives elsewhere. Set `LLVM_CONFIG` to the path of your chosen `llvm-config` if the wrapper picks up a different LLVM installation.
 
+After editing the compiler, `scripts/elisac_stage1.sh --rebuild` builds the new product with a snapshot of the last one instead of Stage0. It takes about a quarter of a Stage0 seed's memory and, at its default `-O1`, gives a product that compiles faster than a Stage0-seeded one. Unset `ELISACORE_BIN` before using a rebuilt product; the wrapper otherwise checks it against that compiler and calls it stale. When sources change in a way the last product cannot compile, seed with Stage0 again.
+
 ### Compile and run
 
 The included [Hello, Elisa example](examples/hello.elisa) uses `extern` to declare the C function `puts`. The indented body of `main` prints a line and returns zero to indicate success.

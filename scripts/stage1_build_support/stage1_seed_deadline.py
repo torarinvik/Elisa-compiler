@@ -4,8 +4,9 @@
 A seed after edits reuses what the last seed of this tree left behind: the proven SMT
 obligations, kept per bootstrap compiler, and the optimized object partitions, kept per LLVM
 release and optimization level. A seed starts from cold caches when this tree has no earlier
-seed, when the bootstrap compiler, LLVM release or optimization level differs from that seed's,
-or when the SMT proof cache is gone. Such a seed may take many minutes, so it runs under a
+seed, when the bootstrap compiler is a stage1 product (which keeps none of these caches), when the
+bootstrap compiler, LLVM release or optimization level differs from that seed's, or when the SMT
+proof cache is gone. Such a seed may take many minutes, so it runs under a
 one-hour guard against hangs instead of the five-second limit.
 
 Prints the deadline in seconds, and says on standard error why a seed counts as cold.
@@ -42,6 +43,9 @@ def cold_reason(product, bootstrap, llvm_config):
         record = None
     if not isinstance(record, dict):
         return "this tree has no earlier seed"
+    # The caches above belong to Stage0; a stage1 bootstrap analyses and optimizes anew.
+    if os.environ.get("ELISA_STAGE1_SEED_BOOTSTRAP_KIND") == "stage1":
+        return "a stage1 bootstrap keeps no seed caches"
     configuration = record.get("seed_configuration") or {}
     recorded_bootstrap = configuration.get("bootstrap_compiler") or {}
     current_bootstrap = fingerprint_artifact(bootstrap, recorded_bootstrap, description="bootstrap compiler")
