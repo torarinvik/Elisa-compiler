@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds and runs each ownership probe, which includes the compiler's own semantic sources.
 #
-# gate-shards: 4 — every probe is a whole-compiler build, so the gate runs the probe list as
-# 4 checks of a quarter of the probes each (gate_shard.sh in test/parity/shared/gate_runner).
+# gate-shards: 4, at most 8 — every probe is a whole-compiler build, so the gate runs the probe
+# list as 4 checks of a quarter of the probes each, and a wide pool as one check per probe
+# (gate_shard.sh in test/parity/shared/gate_runner).
 # Probes named on the command line all run.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"

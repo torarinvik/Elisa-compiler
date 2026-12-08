@@ -14,6 +14,8 @@
 #    peaks leave room for it, and starts a shorter check before a blocked longer one only
 #    when that leaves the longer one its memory.
 # 5. Under low available memory it stops the check started last and runs it again later.
+# 6. A wide pool multiplies a sweep's declared split, but never past the cap the sweep declares
+#    (`# gate-shards: N, at most M`).
 set -uo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 WORK="$(mktemp -d)"
@@ -175,6 +177,25 @@ grep -q "stopped 'second'" "$WORK/low_stderr" \
     || fail "the dispatcher did not stop the job started last under low memory: $(cat "$WORK/low_stderr")"
 grep -qx "end first" "$WORK/low_order" && grep -qx "end second" "$WORK/low_order" \
     || fail "a check stopped under low memory never ran to its end: $(tr '\n' ',' < "$WORK/low_order" 2>/dev/null)"
+
+# 6. push_sweep, taken from run_all.sh, names the shards a sweep runs as.
+sed -n '/^push_sweep() {/,/^}/p' "$REPO_ROOT/test/parity/run_all.sh" > "$WORK/push_sweep.sh"
+printf '# gate-shards: 2\n' > "$WORK/wide_sweep.sh"
+printf '# gate-shards: 2, at most 3 — a sweep of three items\n' > "$WORK/capped_sweep.sh"
+shard_names() { # <shard scale> <sweep script>
+    (
+        push() { printf '%s\n' "$1"; }
+        shard_scale="$1"
+        source "$WORK/push_sweep.sh"
+        push_sweep sweep "$2"
+    )
+}
+[ "$(shard_names 9 "$WORK/wide_sweep.sh" | tail -1)" = "sweep [18/18]" ] \
+    || fail "a wide pool did not multiply a declared split: $(shard_names 9 "$WORK/wide_sweep.sh" | tail -1)"
+[ "$(shard_names 9 "$WORK/capped_sweep.sh" | tail -1)" = "sweep [3/3]" ] \
+    || fail "a wide pool split a sweep past its cap: $(shard_names 9 "$WORK/capped_sweep.sh" | tail -1)"
+[ "$(shard_names 1 "$WORK/capped_sweep.sh" | tail -1)" = "sweep [2/2]" ] \
+    || fail "a capped sweep lost its declared split: $(shard_names 1 "$WORK/capped_sweep.sh" | tail -1)"
 
 if [ "$failed" -ne 0 ]; then
     echo "gate_shards FAILED: $failed problems"

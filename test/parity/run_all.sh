@@ -367,18 +367,21 @@ push() {
 # the whole gate: the N shards spread over the pool and each is cached on its own.
 # A wide pool splits each sweep further, N times GATE_JOBS / 8, so a many-core host still has
 # more shards than workers. ELISA_GATE_SHARD_SCALE sets that factor; ELISA_GATE_NO_SHARDS=1
-# runs every sweep whole.
+# runs every sweep whole. A sweep of a few items caps the split, `# gate-shards: N, at most M`,
+# so a wide pool does not deal it into shards that hold nothing.
 shard_scale="${ELISA_GATE_SHARD_SCALE:-$(( GATE_JOBS / 8 ))}"
 (( shard_scale < 1 )) && shard_scale=1
 # push_sweep NAME SCRIPT: one check, or its shards when SCRIPT declares `# gate-shards: N`.
 push_sweep() {
-  local name="$1" script="$2" shard_count shard_number
+  local name="$1" script="$2" shard_count shard_limit shard_number
   shard_count="$(sed -n -E 's/^# gate-shards: ([0-9]+).*/\1/p' "$script" | head -1)"
   if [[ -z "$shard_count" || "$shard_count" -le 1 || "${ELISA_GATE_NO_SHARDS:-0}" == 1 ]]; then
     push "$name" "$script"
     return 0
   fi
   shard_count=$((shard_count * shard_scale))
+  shard_limit="$(sed -n -E 's/^# gate-shards: [0-9]+, at most ([0-9]+).*/\1/p' "$script" | head -1)"
+  [[ -n "$shard_limit" ]] && (( shard_count > shard_limit )) && shard_count="$shard_limit"
   for ((shard_number = 1; shard_number <= shard_count; shard_number++)); do
     push "$name [$shard_number/$shard_count]" \
       "$REPO_ROOT/test/parity/shared/gate_runner/run_shard.sh" "$shard_number/$shard_count" "$script"

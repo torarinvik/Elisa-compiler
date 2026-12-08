@@ -104,7 +104,9 @@ from `ELISA_GATE_SHARD` through
 deals out the sweep's programs, the K-th of every N, so the shards together
 still check every program once. On a wide pool each sweep is split further, the
 declared N times the job count divided by 8, so a many-core host still has more
-shards than workers; a shard left with no program passes. Shard a check only
+shards than workers; a shard left with no program passes. A sweep of only a few
+programs caps that split with `# gate-shards: N, at most M`, so a wide pool runs
+it as no more than M shards. Shard a check only
 when its verdict holds program by program: a check that compares a total
 against a baseline count needs every program in one run. The dispatcher starts
 the checks in order of their last measured time, longest first, so no long
