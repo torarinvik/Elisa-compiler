@@ -23,6 +23,10 @@
 #             build/gate-timings.tsv (rewritten by every run) and fall back to the committed
 #             test/parity/shared/gate_runner/gate_timings.tsv. On 2026-10-06 that kept 176 of 211 checks and cut
 #             ~9.5 h of serial time to ~25 min; what it skipped is printed first.
+#   only:PAT  the checks whose name matches the glob PAT (several separated by spaces; a `?`
+#             matches the spaces inside a named check). test/parity/fast_check.sh runs the
+#             checks a change reaches this way: `--profile 'only:emit_fmt_parity_smoke.sh'`
+#             runs that sweep's shards on the pool with both caches.
 #   full      everything. The ONLY profile a commit may rely on.
 #
 # `answers` deserves its name: those two checks are the only ones in the entire suite that
@@ -48,6 +52,7 @@ profile_patterns() {
                     diagnostic* unreachable_smoke.sh flow_strict_census_smoke.sh' ;;
     emit)     echo 'emit_*_parity_smoke.sh' ;;
     easm)     echo 'easm_*' ;;
+    only:*)   echo "${1#only:}" ;;
     *)        echo '*' ;;
   esac
 }
@@ -94,9 +99,13 @@ in_profile() {
     QUICK_SKIPPED+=("$(printf '%6ss  %s' "$measured" "$1")")
     return 1
   fi
-  local pat base_name
+  local pat base_name patterns
   base_name="$(gate_check_base_name "$1")"
-  for pat in $(profile_patterns "$GATE_PROFILE"); do
+  # The patterns are globs over check names, not over files: split them without expanding.
+  set -f
+  patterns=($(profile_patterns "$GATE_PROFILE"))
+  set +f
+  for pat in "${patterns[@]}"; do
     # shellcheck disable=SC2053
     [[ "$base_name" == $pat ]] && return 0
   done
