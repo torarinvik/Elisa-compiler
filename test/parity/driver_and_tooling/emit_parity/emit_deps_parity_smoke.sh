@@ -26,8 +26,11 @@ as_stage1_std() {
 
 failed=0
 same=0
+# gate-shards: 8 — the gate runs this sweep as 8 checks of an eighth of the programs each
+# (regression_sweep in test/repro/regression_programs.sh).
 source "$REPO_ROOT/test/repro/regression_programs.sh"
-for src in "$REPO_ROOT/test/breadth/easm/parsing/easm_lockstep_parse_smoke.elisa" "${REGRESSION_PROGRAMS[@]}"; do
+regression_sweep "$REPO_ROOT/test/breadth/easm/parsing/easm_lockstep_parse_smoke.elisa"
+for src in "${SWEEP_PROGRAMS[@]}"; do
     name="$(basename "$src" .elisa)"
     for mode in deps deps-json; do
         s0 -emit "$mode" "$src" </dev/null > "$WORK/$name.$mode.s0" 2>/dev/null || continue

@@ -202,6 +202,16 @@ def check_case(case):
     return False
 
 
+def gate_shard():
+    """The gate splits this sweep into shards that run as separate checks. ELISA_GATE_SHARD is
+    "K/N" (K counts from 1): shard K checks every N-th program starting at the K-th, after the
+    whole corpus is generated, so every mutant keeps its label and bytes in every shard."""
+    shard = os.environ.get("ELISA_GATE_SHARD", "1/1")
+    number, _, count = shard.partition("/")
+    if not (number.isdigit() and count.isdigit() and 1 <= int(number) <= int(count)):
+        raise SystemExit(f"malformed_input_fuzz: ELISA_GATE_SHARD must be K/N with 1 <= K <= N, got {shard!r}")
+    return int(number), int(count)
+
 def main():
     work = tempfile.mkdtemp()
     cases = [(name, text.encode()) for name, text in REGRESSIONS]
@@ -218,13 +228,17 @@ def main():
         data = seed.read_bytes()
         for index in range(MUTANTS_PER_SEED):
             cases.append((f"{seed.name}#{index}", mutate(data)))
+    shard_number, shard_count = gate_shard()
     jobs = max(1, int(os.environ.get("ELISA_MALFORMED_JOBS") or os.environ.get("ELISA_JOBS") or "1"))
-    items = ((index, name, data, work) for index, (name, data) in enumerate(cases))
+    items = ((index, name, data, work) for index, (name, data) in enumerate(cases)
+             if index % shard_count == shard_number - 1)
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         failures = sum(pool.map(check_case, items))
     if not failures:
         Path(work).rmdir()
-    print(f"malformed input: {len(cases)} programs, {failures} abnormal exits or IR verification failures")
+    checked = len(range(shard_number - 1, len(cases), shard_count))
+    shard = f" (shard {shard_number}/{shard_count} of {len(cases)})" if shard_count > 1 else ""
+    print(f"malformed input: {checked} programs{shard}, {failures} abnormal exits or IR verification failures")
     return 1 if failures else 0
 
 if __name__ == "__main__":

@@ -31,8 +31,11 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 checked=0
 failed=0
+# gate-shards: 8 — the gate runs this sweep as 8 checks of an eighth of the programs each
+# (regression_sweep in test/repro/regression_programs.sh).
 source "$ROOT/test/repro/regression_programs.sh"
-for src in "${REGRESSION_PROGRAMS[@]}"; do
+regression_sweep
+for src in "${SWEEP_PROGRAMS[@]}"; do
     name="$(basename "$src" .elisa)"
     if ! bash "$ROOT/scripts/elisac_stage1.sh" -emit llvm -o "$WORK/$name.ll" "$src" >/dev/null 2>&1; then
         # A fixture stage1 declines is not this smoke's business — the decline census owns that.

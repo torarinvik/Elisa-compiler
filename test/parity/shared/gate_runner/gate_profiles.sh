@@ -1,0 +1,104 @@
+# shellcheck shell=bash
+# Gate profiles and recorded check times, sourced by test/parity/run_all.sh after it has read
+# GATE_PROFILE. Needs REPO_ROOT.
+#
+# The full gate is the right cost before a COMMIT and the wrong cost for a one-line
+# iteration, so `--profile NAME` runs a targeted subset. Every profile prints what it does NOT
+# cover: a partial gate that reads like a full one is how a regression gets waved through, and
+# the whole point of this suite is that it must not cry wolf OR go quiet. Keep `fast` to
+# genuinely cheap checks: a profile called "fast" that is not fast will simply be avoided.
+#
+# A sharded check (see push_smoke in run_all.sh) belongs to a profile when its whole check
+# does: `emit_fmt_parity_smoke.sh [3/8]` matches the patterns as `emit_fmt_parity_smoke.sh`.
+#
+#   emit       19s / 5 checks   the byte-parity emit oracles (tokens, ast, iface, fmt, deps)
+#   parser     24s / 8 checks   lexer + parser acceptance, and the token/ast oracles
+#   fast       44s / 16 checks  the emit oracles plus the genuinely cheap smokes
+#   semantic  257s / 11 checks  analyzer diffs, diagnostics corpus, breadth baseline
+#   backend     -  / codegen smokes + the gen3 fixpoint
+#   answers     -  / the differential corpus + driver acceptance
+#   easm        -  / the easm group (its own serial lane)
+#   quick     every check whose last MEASURED time is <= ELISA_GATE_QUICK_MAX seconds
+#             (default 120), plus any check never measured. Times come from
+#             build/gate-timings.tsv (rewritten by every run) and fall back to the committed
+#             test/parity/shared/gate_runner/gate_timings.tsv. On 2026-10-06 that kept 176 of 211 checks and cut
+#             ~9.5 h of serial time to ~25 min; what it skipped is printed first.
+#   full      everything. The ONLY profile a commit may rely on.
+#
+# `answers` deserves its name: those two checks are the only ones in the entire suite that
+# compare what the compiler COMPUTES rather than what it accepts. Every other profile can be
+# fully green while stage1 silently returns a different number — which is exactly how the
+# overload and const-enum wrong answers survived a 141-check gate and a byte-identical
+# fixpoint. Treat a green partial profile as "I have not broken the obvious things", never
+# as "this is correct".
+
+# name-glob patterns per profile; a check runs when its NAME matches any pattern
+profile_patterns() {
+  case "$1" in
+    fast)     echo 'emit_*_parity_smoke.sh unreachable_smoke.sh when_smoke.sh
+                    benchmark_expression_loops_smoke.sh
+                    match_*_smoke.sh struct_*_smoke.sh namespace_*_smoke.sh
+                    slice_*_smoke.sh assign_target_smoke.sh' ;;
+    answers)  echo 'behavioural* driver_acceptance_smoke.sh differential*' ;;
+    backend)  echo 'backend_*_smoke.sh lambda_body_source_region_smoke.sh catch_error_union_local_scope_smoke.sh error_union_subset_capture_smoke.sh extern_fallible_ensure_smoke.sh extern_unsupported_ensure_decline_smoke.sh self_host_gen3_smoke.sh opt_pipeline_smoke.sh
+                    array_*_smoke.sh slice_*_smoke.sh struct_*_smoke.sh' ;;
+    parser)   echo 'lexer* parser* return_guard_style_smoke.sh
+                    emit_tokens_parity_smoke.sh emit_ast_parity_smoke.sh' ;;
+    semantic) echo 'semantic* diagnostics* sema_smoke.sh resolve_smoke.sh internal-suite*
+                    diagnostic* unreachable_smoke.sh flow_strict_census_smoke.sh' ;;
+    emit)     echo 'emit_*_parity_smoke.sh' ;;
+    easm)     echo 'easm_*' ;;
+    *)        echo '*' ;;
+  esac
+}
+
+GATE_TIMINGS_LIVE="$REPO_ROOT/build/gate-timings.tsv"
+GATE_TIMINGS_SEED="$REPO_ROOT/test/parity/shared/gate_runner/gate_timings.tsv"
+QUICK_MAX="${ELISA_GATE_QUICK_MAX:-120}"
+QUICK_SKIPPED=()
+
+# The last measured seconds for check NAME, or "" when it was never measured. A shard
+# `BASE [K/N]` that was never measured on its own is estimated as BASE's time divided by N.
+gate_recorded_time() {
+  local file found="" name="$1" shard_count=1
+  if [[ "$name" =~ ^(.*)\ \[[0-9]+/([0-9]+)\]$ ]]; then
+    shard_count="${BASH_REMATCH[2]}"
+  fi
+  for file in "$GATE_TIMINGS_LIVE" "$GATE_TIMINGS_SEED"; do
+    [[ -f "$file" ]] || continue
+    found="$(awk -F'\t' -v n="$name" -v base="${name% \[*}" -v count="$shard_count" '
+      $1 == n {exact = $2}
+      count > 1 && $1 == base {whole = int(($2 + count - 1) / count)}
+      END {print (exact != "" ? exact : whole)}' "$file")"
+    [[ -n "$found" ]] && break
+  done
+  printf '%s' "$found"
+}
+
+# NAME without a shard suffix: `emit_fmt_parity_smoke.sh [3/8]` is `emit_fmt_parity_smoke.sh`.
+gate_check_base_name() {
+  if [[ "$1" =~ ^(.*)\ \[[0-9]+/[0-9]+\]$ ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+# Does NAME belong to the active profile?
+in_profile() {
+  [[ "$GATE_PROFILE" == full ]] && return 0
+  if [[ "$GATE_PROFILE" == quick ]]; then
+    local measured
+    measured="$(gate_recorded_time "$1")"
+    [[ -z "$measured" || "$measured" -le "$QUICK_MAX" ]] && return 0
+    QUICK_SKIPPED+=("$(printf '%6ss  %s' "$measured" "$1")")
+    return 1
+  fi
+  local pat base_name
+  base_name="$(gate_check_base_name "$1")"
+  for pat in $(profile_patterns "$GATE_PROFILE"); do
+    # shellcheck disable=SC2053
+    [[ "$base_name" == $pat ]] && return 0
+  done
+  return 1
+}

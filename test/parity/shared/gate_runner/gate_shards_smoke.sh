@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# The gate's sharding must not lose or repeat a program, and its dispatcher must start the
+# longest checks first.
+#
+# 1. For every shard count a sweep declares (`# gate-shards: N`), the N shards of
+#    regression_sweep together hold every program of the unsharded sweep exactly once.
+# 2. The shards of the malformed-input fuzz hold every mutant exactly once, unchanged.
+# 3. gate_dispatch.py on one worker runs checks in order of their recorded time, estimates a
+#    shard never measured alone from its whole sweep, and starts a lane by its members' total.
+set -uo pipefail
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT INT TERM HUP
+failed=0
+fail() { echo "  FAIL $*"; failed=$((failed + 1)); }
+
+# 1. regression_sweep partitions the sweep.
+sweep_list() {
+    (
+        export ELISA_GATE_SHARD="$1"
+        source "$REPO_ROOT/test/repro/regression_programs.sh"
+        regression_sweep "$REPO_ROOT"/test/fixtures/ast/*.elisa >/dev/null
+        printf '%s\n' "${SWEEP_PROGRAMS[@]}"
+    )
+}
+# The whole sweep, read from REGRESSION_PROGRAMS itself rather than through regression_sweep.
+(
+    source "$REPO_ROOT/test/repro/regression_programs.sh"
+    printf '%s\n' "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/ast/*.elisa
+) | LC_ALL=C sort > "$WORK/whole"
+declared_counts="$(grep -rhoE '^# gate-shards: [0-9]+' "$REPO_ROOT/test/parity" | awk '{print $3}' | sort -u)"
+[ -n "$declared_counts" ] || fail "no sweep declares # gate-shards"
+for count in $declared_counts; do
+    : > "$WORK/union"
+    for ((shard = 1; shard <= count; shard++)); do
+        sweep_list "$shard/$count" >> "$WORK/union" || fail "shard $shard/$count did not run"
+    done
+    if ! LC_ALL=C sort "$WORK/union" | cmp -s - "$WORK/whole"; then
+        fail "the $count shards of regression_sweep are not exactly the whole sweep"
+    fi
+done
+( export ELISA_GATE_SHARD=0/8; source "$REPO_ROOT/test/repro/regression_programs.sh"; regression_sweep ) \
+    >/dev/null 2>&1 && fail "regression_sweep accepted shard 0/8"
+
+# 2. The fuzz shards hold every mutant of the whole corpus once, with the same label and bytes.
+fuzz_list() {
+    ELISA_GATE_SHARD="$1" REPO_ROOT="$REPO_ROOT" python3 - "$REPO_ROOT/test/breadth" <<'PYTHON'
+import hashlib, sys
+sys.path.insert(0, sys.argv[1])
+import malformed_input_fuzz as fuzz
+def record(case):
+    index, name, data, _ = case
+    print(index, name, hashlib.sha256(data).hexdigest(), flush=True)
+    return False
+fuzz.check_case = record
+sys.exit(fuzz.main())
+PYTHON
+}
+fuzz_list 1/1 > "$WORK/fuzz_run"
+grep -v '^malformed input:' "$WORK/fuzz_run" | LC_ALL=C sort > "$WORK/fuzz_whole"
+# The corpus size the fuzz reports, against which the shards' indexes are counted.
+corpus_size="$(sed -n -E 's/^malformed input: ([0-9]+) programs.*/\1/p' "$WORK/fuzz_run")"
+[ -n "$corpus_size" ] && [ "$corpus_size" -gt 0 ] || fail "the malformed-input fuzz reported no corpus"
+: > "$WORK/fuzz_union"
+for ((shard = 1; shard <= 8; shard++)); do
+    fuzz_list "$shard/8" | grep -v '^malformed input:' >> "$WORK/fuzz_union"
+done
+awk '{print $1}' "$WORK/fuzz_union" | sort -n | cmp -s - <(seq 0 $((corpus_size - 1))) \
+    || fail "the 8 shards of the malformed-input fuzz do not hold each of its $corpus_size programs once"
+LC_ALL=C sort "$WORK/fuzz_union" | cmp -s - "$WORK/fuzz_whole" \
+    || fail "the 8 shards of the malformed-input fuzz differ from the unsharded corpus"
+
+# 3. The dispatcher starts the longest jobs first.
+fake_root="$WORK/root"
+mkdir -p "$fake_root/test/parity/shared/gate_runner" "$fake_root/build"
+cat > "$fake_root/test/parity/run_all.sh" <<'EOF'
+# Stand-in for --exec-one: record the check's name in the order the checks start.
+printf '%s\n' "$3" >> "$ORDER_FILE"
+EOF
+printf 'long\t500\nshort\t5\nsweep\t800\nlane member\t300\n' > "$fake_root/build/gate-timings.tsv"
+result_dir="$WORK/results"
+mkdir -p "$result_dir"
+: > "$result_dir/cmdlist"
+for name in short unmeasured "sweep [2/4]" long; do
+    printf '%s\0%s\0%s\0\0' "$result_dir" "$name" /bin/true >> "$result_dir/cmdlist"
+done
+printf 'printf "%%s\\n" "serial lane" >> "$ORDER_FILE"\n' > "$result_dir/serial_lane.sh"
+printf 'lane member\n' > "$result_dir/serial_lane.names"
+ORDER_FILE="$WORK/order" ELISA_GATE_DISPATCH_LIBRARY_PATH_SET="" ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="" \
+    ELISA_GATE_DISPATCH_SDKROOT_SET="" ELISA_GATE_DISPATCH_SDKROOT_VALUE="" \
+    python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$result_dir" "$fake_root" 1 \
+    || fail "gate_dispatch.py exited non-zero"
+expected=$'long\nserial lane\nsweep [2/4]\nunmeasured\nshort'
+[ "$(cat "$WORK/order" 2>/dev/null)" == "$expected" ] \
+    || fail "dispatch order was: $(tr '\n' ',' < "$WORK/order" 2>/dev/null)"
+
+if [ "$failed" -ne 0 ]; then
+    echo "gate_shards FAILED: $failed problems"
+    exit 1
+fi
+echo "gate_shards OK: shards partition every sweep, and the longest checks start first"

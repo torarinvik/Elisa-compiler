@@ -32,8 +32,11 @@ same=0
 differ=0
 skipped=0
 known=0
+# gate-shards: 8 — the gate runs this sweep as 8 checks of an eighth of the programs each
+# (regression_sweep in test/repro/regression_programs.sh).
 source "$REPO_ROOT/test/repro/regression_programs.sh"
-for src in "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/ast/*.elisa; do
+regression_sweep "$REPO_ROOT"/test/fixtures/ast/*.elisa
+for src in "${SWEEP_PROGRAMS[@]}"; do
     name="$(basename "$src" .elisa)"
     s0="$(timeout 25 "$ELISACORE_BIN" -emit interpret "$src" </dev/null 2>&1)"; rc0=$?
     if [ "$rc0" -ne 0 ]; then
