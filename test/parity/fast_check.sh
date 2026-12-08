@@ -16,8 +16,9 @@
 #    spread over the jobs and the Stage0 oracle answers come from its cache. A check whose
 #    last measured time is over ELISA_FAST_CHECK_MAX_SECONDS (default 120) is left to the
 #    full gate and listed. Of each sweep it runs one shard, a different one on every run
-#    (ELISA_GATE_SWEEP_SAMPLE), so successive runs cover the whole sweep. `--slow` runs the
-#    slow checks and every shard too.
+#    (ELISA_GATE_SWEEP_SAMPLE), so successive runs cover the whole sweep; the shard is split
+#    into one smaller shard per pool worker, so they share it. `--slow` runs the slow checks
+#    and every shard too.
 # 4. Compares each check with build/fast-check/baseline (gate_compare.sh in
 #    test/parity/shared/gate_runner). A check that passed there and fails now is a NEW
 #    failure. For a check that fails in both, the lines of its log that appeared or went

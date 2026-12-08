@@ -15,7 +15,8 @@
 #    when that leaves the longer one its memory.
 # 5. Under low available memory it stops the check started last and runs it again later.
 # 6. A wide pool multiplies a sweep's declared split, but never past the cap the sweep declares
-#    (`# gate-shards: N, at most M`), and a sampled run (ELISA_GATE_SWEEP_SAMPLE) runs one shard.
+#    (`# gate-shards: N, at most M`), and a sampled run (ELISA_GATE_SWEEP_SAMPLE) runs one shard,
+#    split into one smaller shard per pool worker that together hold what it holds.
 set -uo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 WORK="$(mktemp -d)"
@@ -182,10 +183,10 @@ grep -qx "end first" "$WORK/low_order" && grep -qx "end second" "$WORK/low_order
 sed -n '/^push_sweep() {/,/^}/p' "$REPO_ROOT/test/parity/run_all.sh" > "$WORK/push_sweep.sh"
 printf '# gate-shards: 2\n' > "$WORK/wide_sweep.sh"
 printf '# gate-shards: 2, at most 3 — a sweep of three items\n' > "$WORK/capped_sweep.sh"
-shard_names() { # <shard scale> <sweep script>
+shard_names() { # <shard scale> <sweep script> [pool workers]
     (
         push() { printf '%s\n' "$1"; }
-        shard_scale="$1"
+        shard_scale="$1" GATE_JOBS="${3:-1}"
         source "$WORK/push_sweep.sh"
         push_sweep sweep "$2"
     )
@@ -199,6 +200,12 @@ shard_names() { # <shard scale> <sweep script>
 # A sampled run pushes one shard of a sweep, picked by the sample number.
 [ "$(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 9 "$WORK/wide_sweep.sh" | tr '\n' ',')" = "sweep [3/18]," ] \
     || fail "a sampled sweep did not run its one shard: $(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 9 "$WORK/wide_sweep.sh" | tr '\n' ',')"
+# On a pool of three, shard 1 of 2 runs as shards 1, 3 and 5 of 6, which hold the same items;
+# a sweep capped at three items cannot split further.
+[ "$(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 1 "$WORK/wide_sweep.sh" 3 | tr '\n' ',')" = "sweep [1/6],sweep [3/6],sweep [5/6]," ] \
+    || fail "a sampled shard was not split over the pool: $(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 1 "$WORK/wide_sweep.sh" 3 | tr '\n' ',')"
+[ "$(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 1 "$WORK/capped_sweep.sh" 3 | tr '\n' ',')" = "sweep [1/2]," ] \
+    || fail "a sampled shard was split past its sweep's cap: $(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 1 "$WORK/capped_sweep.sh" 3 | tr '\n' ',')"
 
 if [ "$failed" -ne 0 ]; then
     echo "gate_shards FAILED: $failed problems"

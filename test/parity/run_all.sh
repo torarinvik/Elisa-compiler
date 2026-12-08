@@ -375,9 +375,9 @@ push() {
 # more shards than workers. ELISA_GATE_SHARD_SCALE sets that factor; ELISA_GATE_NO_SHARDS=1
 # runs every sweep whole. A sweep of a few items caps the split, `# gate-shards: N, at most M`,
 # so a wide pool does not deal it into shards that hold nothing. ELISA_GATE_SWEEP_SAMPLE=K runs
-# one shard of each sweep, number K modulo its shard count plus one: test/parity/fast_check.sh
-# raises K on every run, so a run checks a share of each sweep and successive runs cover the
-# rest.
+# one shard of each sweep, number K modulo its shard count plus one, split over the pool's
+# workers: test/parity/fast_check.sh raises K on every run, so a run checks a share of each
+# sweep and successive runs cover the rest.
 shard_scale="${ELISA_GATE_SHARD_SCALE:-$(( GATE_JOBS / 8 ))}"
 (( shard_scale < 1 )) && shard_scale=1
 # push_sweep NAME SCRIPT: one check, or its shards when SCRIPT declares `# gate-shards: N`.
@@ -392,9 +392,18 @@ push_sweep() {
   shard_limit="$(sed -n -E 's/^# gate-shards: [0-9]+, at most ([0-9]+).*/\1/p' "$script" | head -1)"
   [[ -n "$shard_limit" ]] && (( shard_count > shard_limit )) && shard_count="$shard_limit"
   if [[ -n "${ELISA_GATE_SWEEP_SAMPLE:-}" ]]; then
+    # Every sweep deals its items out by index, so shard K of N holds what shards K, K+N,
+    # K+2N... of N times SPLIT hold together. The sample runs as SPLIT of those, one per pool
+    # worker, so the pool shares it instead of one worker going through it alone.
+    local split="${GATE_JOBS:-1}" part
+    [[ -n "$shard_limit" ]] && (( shard_count * split > shard_limit )) && split=$((shard_limit / shard_count))
+    (( split < 1 )) && split=1
     shard_number=$((ELISA_GATE_SWEEP_SAMPLE % shard_count + 1))
-    push "$name [$shard_number/$shard_count]" \
-      "$REPO_ROOT/test/parity/shared/gate_runner/run_shard.sh" "$shard_number/$shard_count" "$script"
+    for ((part = 0; part < split; part++)); do
+      push "$name [$((shard_number + part * shard_count))/$((shard_count * split))]" \
+        "$REPO_ROOT/test/parity/shared/gate_runner/run_shard.sh" \
+        "$((shard_number + part * shard_count))/$((shard_count * split))" "$script"
+    done
     return 0
   fi
   for ((shard_number = 1; shard_number <= shard_count; shard_number++)); do

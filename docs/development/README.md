@@ -50,8 +50,9 @@ reaches? It works in four steps:
    Stage1's share. A check whose last measured time is over two minutes
    (`ELISA_FAST_CHECK_MAX_SECONDS`, default 120) is left to the full suite, and
    the run lists it first. Of each sweep over many programs it runs one shard, a
-   different one on every run, so a few runs in a row cover the whole sweep. That
-   way the fast check answers in minutes.
+   different one on every run, so a few runs in a row cover the whole sweep, and
+   it splits that shard so every worker takes a part. That way the fast check
+   answers in minutes.
 4. **Compare.** It compares each check with a baseline kept in
    `build/fast-check/baseline`. A check that passed there and fails now is
    reported as a **new failure**. For a check that was already failing, it
