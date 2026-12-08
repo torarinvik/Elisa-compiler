@@ -152,10 +152,20 @@ ship() {  # repo rev dir
   git -C "$1" archive --format=tar "$2" | tar -x -C "$stage"
   echo "source_revision: $commit" > "$stage/SNAPSHOT"
   rssh "mkdir -p $W/locks $W/src/$kind-base"
-  rsync -a --delete --checksum --compress \
-    -e "ssh ${SSH_ARGS[*]:0:${#SSH_ARGS[@]}-1}" \
-    --rsync-path="flock $W/locks/ship-$kind.lock rsync" \
-    "$stage/" "${SSH_ARGS[${#SSH_ARGS[@]}-1]}:$W/src/$kind-base/"
+  # A dropped connection loses only the transfer: the next attempt sends what is still missing.
+  local attempt
+  for attempt in 1 2 3; do
+    rsync -a --delete --checksum --compress \
+      -e "ssh ${SSH_ARGS[*]:0:${#SSH_ARGS[@]}-1}" \
+      --rsync-path="flock $W/locks/ship-$kind.lock rsync" \
+      "$stage/" "${SSH_ARGS[${#SSH_ARGS[@]}-1]}:$W/src/$kind-base/" && break
+    if (( attempt == 3 )); then
+      echo "remote_gate: could not send the $kind tree to $HOST" >&2
+      rm -rf "$stage"
+      return 1
+    fi
+    sleep 15  # poll-ok: a pause before retrying a transfer the host dropped, not a status poll
+  done
   rm -rf "$stage"
   rssh "exec 9>$W/locks/ship-$kind.lock && flock 9 &&
     if [ ! -f $3/.shipped ]; then
