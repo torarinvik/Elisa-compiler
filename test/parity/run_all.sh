@@ -203,7 +203,9 @@ fi
 # The stage0 ORACLE is memoised (tools/s0cache): an unchanged question gets its stored answer,
 # so a stage1-only change re-runs stage1 but not the hundreds of stage0 report emissions and
 # .neg rejections. Keyed on the real binary + expanded source + args; ELISA_S0_CACHE=0 disables.
-if [[ "${ELISA_S0_CACHE:-1}" != 0 && -z "${ELISA_S0_REAL:-}" ]]; then
+# A caller that already routed the oracle through the cache names the wrapper in ELISACORE_BIN;
+# ELISA_S0_REAL set beside the real binary does not, so it does not turn the cache off.
+if [[ "${ELISA_S0_CACHE:-1}" != 0 && "$(basename -- "$ELISACORE_BIN")" != s0cache ]]; then
   export ELISA_S0_REAL="$ELISACORE_BIN"
   export ELISACORE_BIN="$REPO_ROOT/tools/s0cache"
   export ELISA_S0_CACHE_STATS="${ELISA_S0_CACHE_STATS:-$(mktemp)}"
