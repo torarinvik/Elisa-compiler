@@ -28,18 +28,36 @@ case_count="$(wc -l < "$ORACLE" | tr -d ' ')"
     exit 1
 }
 
-while IFS=$'\t' read -r name expected_errors notices encoded; do
-    out="$(printf '%s' "$encoded" | openssl base64 -d -A | "$RPT")"
-    actual_errors="$(printf '%s\n' "$out" | awk '$1 == "P" && v == "" { v = $2 } END { print v }')"
+# Compares case N: whether Stage0's parser rejected it against whether Stage1's parse reporter
+# finds an error. A disagreement writes case_N.mismatch, the oracle row with Stage1's count.
+classify_case() {
+    local case="$WORK/case_$1" name expected_errors notices encoded actual_errors
+    IFS=$'\t' read -r name expected_errors notices encoded < "$case.row"
+    actual_errors="$("$RPT" < "$case.elisa" | awk '$1 == "P" && v == "" { v = $2 } END { print v }')"
     [[ -n "$actual_errors" ]] || actual_errors=999999
-    expected_class=0
-    actual_class=0
-    [[ "$expected_errors" -gt 0 ]] && expected_class=1
-    [[ "$actual_errors" -gt 0 ]] && actual_class=1
-    if [[ "$expected_class" != "$actual_class" ]]; then
-        printf '%s\t%s\t%s\t%s\n' "$name" "$expected_errors" "$actual_errors" "$encoded" >> "$MISMATCHES"
+    if (( (expected_errors > 0) != (actual_errors > 0) )); then
+        printf '%s\t%s\t%s\t%s\n' "$name" "$expected_errors" "$actual_errors" "$encoded" > "$case.mismatch"
     fi
-done < "$ORACLE"
+}
+# Every case is written out first, its oracle row and its decoded source, then the cases are
+# compared on the check's share of the host's cores.
+python3 - "$ORACLE" "$WORK" <<'WRITE_CASES'
+import base64, os, sys
+oracle, work = sys.argv[1:]
+for number, row in enumerate(open(oracle, encoding="utf-8"), start=1):
+    encoded = row.rstrip("\n").split("\t", 3)[3]
+    with open(os.path.join(work, f"case_{number}.row"), "w", encoding="utf-8") as written:
+        written.write(row)
+    with open(os.path.join(work, f"case_{number}.elisa"), "wb") as written:
+        written.write(base64.b64decode(encoded))
+WRITE_CASES
+source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
+export WORK RPT
+export -f classify_case
+seq 1 "$case_count" | xargs -P "$(elisa_host_jobs)" -n 1 bash -c 'classify_case "$1"' classify_case
+for (( case_number = 1; case_number <= case_count; case_number++ )); do
+    [[ -f "$WORK/case_$case_number.mismatch" ]] && cat "$WORK/case_$case_number.mismatch" >> "$MISMATCHES"
+done
 
 mismatch_count=0
 [[ -f "$MISMATCHES" ]] && mismatch_count="$(wc -l < "$MISMATCHES" | tr -d ' ')"
