@@ -69,6 +69,7 @@ if [[ "${1:-}" == "--exec-one" ]]; then
         tail -n +3 "$_cachefile.fail"
         printf '       (cached failure, not re-run: ELISA_GATE_RESUME=1; log %s)\n' "$_cachefile.fail.log"
       } > "$_rd/$(printf '%s' "$_name" | tr -c 'A-Za-z0-9_.-' '_').result"
+      cp "$_cachefile.fail.log" "$_rd/$(printf '%s' "$_name" | tr -c 'A-Za-z0-9_.-' '_').log" 2>/dev/null || true
       printf '  %-4s %4ds  %s (cached failure)\n' "FAIL" 0 "$_name"
       exit 0
     fi
@@ -87,6 +88,8 @@ if [[ "${1:-}" == "--exec-one" ]]; then
   { printf '%s\t%s\t%s\n' "$_st" "$_el" "$_name"
     [[ "$_st" == FAIL ]] && tail -3 "$_log" | sed 's/^/       /'
   } > "$_result"
+  # The whole log of a failing check, kept in build/gate-failures with the result row.
+  [[ "$_st" == FAIL ]] && cp "$_log" "${_result%.result}.log"
   if [[ "$_st" == ok && -n "$_cachefile" ]]; then
     mkdir -p "$_cachedir" && printf '%s' "$_key" > "$_cachefile"
     rm -f "$_cachefile.fail" "$_cachefile.fail.log"
@@ -506,7 +509,8 @@ if [[ $fail -ne 0 ]]; then
   for r in "$resultdir"/*.result; do
     [[ -e "$r" ]] || continue
     head -1 "$r" | grep -q '^FAIL' || continue
-    cp "$r" "$failure_dir/$(basename "$r" .result).log"
+    { cat "$r"; [[ -f "${r%.result}.log" ]] && { echo "--- full log"; cat "${r%.result}.log"; }; } \
+      > "$failure_dir/$(basename "$r" .result).log"
   done
   echo "failing check logs: $failure_dir"
 fi
