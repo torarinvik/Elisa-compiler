@@ -12,7 +12,7 @@ These optional remote tools require an explicitly configured, currently verified
 
 | file | role |
 |---|---|
-| `setup_host.sh` | latest stable LLVM from apt.llvm.org (or an explicit LLVM config/major), the z3 5.4.1 release binary and Go 1.27.4 (each download checked against its pinned SHA-256 digest), the clang shim |
+| `setup_host.sh` | latest stable LLVM from apt.llvm.org (or an explicit LLVM config/major), the z3 5.4.1 release binary, Go 1.27.4, Node 26.14.0 (the WebAssembly checks run under it) and ripgrep 16.0.0 (many checks search sources with it) (each download checked against its pinned SHA-256 digest), the clang shim |
 | `remote_gate.sh` | ships committed trees (`git archive`), builds stage0 per rev, seeds per (s1, s0, opt), runs gates in parallel, prints a summary |
 | `gate_body.sh` | the host half of `remote_gate.sh` (shipped on every run) |
 | `host_invalid.txt` | `<gate> <row>` rows the host cannot honour: reported SKIP-HOST, not FAIL |
@@ -26,8 +26,8 @@ compare the RUNTIME output of both compilers' products (`diffmin.py` minimizes a
 
 ## Rules the scripts encode
 
-- **Shared boxes.** Everything lives in `/root/elisa` (`bin/` with the shim, z3 and
-  llvm-config; `go/`; `src/s0-<rev>`, `src/s1-<rev>`; `seed/<s1>-<s0><opt>`; `runs/<id>`;
+- **Shared boxes.** Everything lives in `/root/elisa` (`bin/` with the shim, z3, node, rg and
+  llvm-config; `go/`; `node/`; `src/s0-<rev>`, `src/s1-<rev>`; `seed/<s1>-<s0><opt>`; `runs/<id>`;
   `cache/`). Nothing touches `/usr/local/bin`, the default `clang`, update-alternatives or a
   global PATH; our toolchain is on PATH only inside our scripts.
 - **z3 >= 5.** apt's 4.8.12 makes contract-bearing compiles ~25x slower; the gate refuses it.
