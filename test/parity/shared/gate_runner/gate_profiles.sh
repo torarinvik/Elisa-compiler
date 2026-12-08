@@ -17,7 +17,7 @@
 #   semantic  257s / 11 checks  analyzer diffs, diagnostics corpus, breadth baseline
 #   backend     -  / codegen smokes + the gen3 fixpoint
 #   answers     -  / the differential corpus + driver acceptance
-#   easm        -  / the easm group (its own serial lane)
+#   easm        -  / the easm group
 #   quick     every check whose last MEASURED time is <= ELISA_GATE_QUICK_MAX seconds
 #             (default 120), plus any check never measured. Times come from
 #             build/gate-timings.tsv (rewritten by every run) and fall back to the committed

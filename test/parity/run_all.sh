@@ -180,7 +180,7 @@ if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
     echo "error: could not prebuild stage1 parse_report — workers would each rebuild it and race" >&2
     exit 2
   fi
-  bash "$REPO_ROOT/test/parity/elisa_assembly/toolchain/easm_project_driver_smoke.sh" >/dev/null 2>&1 || true
+  REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_easm_project_driver.sh" >/dev/null 2>&1 || true
   # emit_native: twelve checks share build/emit_native; prime it once so none races (Phase T).
   REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_emit_native.sh" >/dev/null 2>&1 || true
   export ELISA_GATE_PREBUILT=1
@@ -406,11 +406,9 @@ for smoke in "${parity_smokes[@]}"; do
   skip=""
   for h in "${HEAVY_FIRST[@]}"; do [[ "$smoke" == "$h" ]] && skip=1; done
   [[ -n "$skip" ]] && continue
-  # See the SERIAL LANE note: everything touching the shared easm project driver goes into
-  # one sequential job rather than competing for the same output paths.
+  # See the SERIAL LANE note. The easm smokes share only the easm project driver, which
+  # build_easm_project_driver.sh publishes atomically, so they run on the pool like the rest.
   case "$(basename "$smoke")" in
-    # Shared easm project driver (fixed output paths).
-    easm_*) in_profile "$(basename "$smoke")" && serial_lane+=("$smoke"); continue ;;
     # These run stage0's `go test` oracle: concurrent runs share Go's build cache and the
     # fixed ELISA_*_PARITY_OUT paths, which is a race whatever this suite does.
     parser_reference_inventory_smoke.sh|semantic_reference_inventory_smoke.sh)

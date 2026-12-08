@@ -9,7 +9,7 @@ if [ ! -x "$ELISACORE_BIN" ] || [ ! -x "$LLVM_CONFIG" ]; then
     echo "easm_preserve_smoke FAIL: stage0 compiler or llvm-config not found" >&2
     exit 1
 fi
-if ! "$ROOT/test/parity/elisa_assembly/toolchain/easm_project_driver_smoke.sh" >/dev/null 2>&1; then
+if ! REPO_ROOT="$ROOT" bash "$ROOT/test/parity/shared/build_easm_project_driver.sh"; then
     echo "easm_preserve_smoke FAILED: project driver could not be built"
     exit 1
 fi
