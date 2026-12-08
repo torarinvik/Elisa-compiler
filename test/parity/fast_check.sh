@@ -128,8 +128,10 @@ bash test/parity/run_all.sh --profile "only:$selected" 2>&1 | tee "$run_output" 
 
 # ---------------------------------------------------------------- COMPARE
 # A log line with what varies between identical runs replaced: paths, times, generated names.
+# A failure log starts with its gate row, `FAIL<tab>SECONDS<tab>NAME`, whose seconds vary too.
 normalize_log() {
   sed -E -e "s#$(printf '%s' "$REPO_ROOT" | sed 's/[.[\*^$#]/\\&/g')#<repo>#g" \
+    -e 's/^(ok|FAIL)	[0-9]+	/\1	<time>	/' \
     -e 's#/(private/)?(var/folders|tmp)/[^ :]*#<temporary>#g' \
     -e 's/[0-9]+(\.[0-9]+)?(ms|s)\b/<time>/g' -e 's/__auto_[0-9]+/__auto_N/g' \
     -e 's/0x[0-9a-f]{6,}/<address>/g' "$1" | LC_ALL=C sort -u
