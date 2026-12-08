@@ -76,8 +76,7 @@ with tempfile.TemporaryDirectory(prefix="s0cache-output-failure-") as temp:
         "FAKE_CALLS": str(calls),
         "FAKE_EXIT": "1",
     })
-    # This selector is special: even an empty value changes Core's retained-server
-    # routing, and s0cache bypasses whenever it is present.
+    # The retained-server selector has its own case below.
     env.pop("ELISACORE_RETAINED_SERVER", None)
     env.pop("ELISACORE_CACHE_CERTIFICATE", None)
     for name in (
@@ -364,6 +363,26 @@ with tempfile.TemporaryDirectory(prefix="s0cache-output-failure-") as temp:
     assert len(calls.read_text().splitlines()) == before + 2, "partition debug output was served from cache"
     assert (root / "stats").read_text().splitlines()[-1] == (
         "bypass\ttokens\tenv:ELISACORE_PARTITION_DECLINE_DEBUG"
+    )
+
+    # The gate sets ELISACORE_RETAINED_SERVER to the empty string, which makes Core compile
+    # locally: that answer is cached. A socket routes the call to a retained server, whose
+    # state a cache hit would skip, so a non-empty value still bypasses.
+    retained_env = env.copy()
+    retained_env.update(ELISA_S0_CACHE_DIR=str(root / "retained-server-cache"), FAKE_EXIT="0",
+                        ELISACORE_RETAINED_SERVER="")
+    retained_source = root / "retained-server.elisa"
+    retained_source.write_text("retained server fixture\n")
+    before = len(calls.read_text().splitlines())
+    retained_args = [sys.executable, str(wrapper), "-emit", "tokens", str(retained_source)]
+    assert subprocess.run(retained_args, env=retained_env, check=False).returncode == 0
+    assert subprocess.run(retained_args, env=retained_env, check=False).returncode == 0
+    assert len(calls.read_text().splitlines()) == before + 1, "a local compile was not cached"
+    retained_env["ELISACORE_RETAINED_SERVER"] = str(root / "retained.sock")
+    assert subprocess.run(retained_args, env=retained_env, check=False).returncode == 0
+    assert len(calls.read_text().splitlines()) == before + 2, "a retained-server call was served from cache"
+    assert (root / "stats").read_text().splitlines()[-1] == (
+        "bypass\ttokens\tenv:ELISACORE_RETAINED_SERVER"
     )
 
     # A JSON boolean is not an integer process id and must not certify a response.
