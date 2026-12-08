@@ -2,9 +2,8 @@
 
 gate_dispatch.py RESULT_DIR REPO_ROOT JOBS
 
-RESULT_DIR/cmdlist holds one record per check (result directory, name, command words) and may
-sit beside serial_lane.sh and oracle_lane.sh, each with a *_lane.names list of its members.
-Every check and each lane is one pool job. Jobs start in order of their last measured time,
+RESULT_DIR/cmdlist holds one record per check (result directory, name, command words).
+Every check is one pool job. Jobs start in order of their last measured time,
 longest first, so the long poles never wait behind short checks while the pool drains; a job
 never measured keeps its place in the list after every job measured longer than
 UNMEASURED_SECONDS.
@@ -67,28 +66,14 @@ def run_check(root, record):
     return result.returncode
 
 
-def run_lane(script):
-    return subprocess.run(["bash", script]).returncode
-
-
 def pool_jobs(result_dir, root, times):
-    """(expected seconds, job) for every check record and lane, in list order."""
+    """(expected seconds, job) for every check record, in list order."""
     blob = open(os.path.join(result_dir, "cmdlist"), "rb").read()
     jobs = []
     for record in (r for r in blob.split(b"\0\0") if r.strip(b"\0")):
         fields = [field for field in record.split(b"\0") if field != b""]
         name = fields[1].decode() if len(fields) > 1 else ""
         jobs.append((expected_seconds(name, times), lambda r=record: run_check(root, r)))
-    for lane in ("serial_lane", "oracle_lane"):
-        script = os.path.join(result_dir, f"{lane}.sh")
-        if not os.path.exists(script):
-            continue
-        try:
-            with open(os.path.join(result_dir, f"{lane}.names")) as names:
-                seconds = sum(expected_seconds(name.rstrip("\n"), times) for name in names)
-        except OSError:
-            seconds = UNMEASURED_SECONDS
-        jobs.append((seconds, lambda s=script: run_lane(s)))
     return jobs
 
 

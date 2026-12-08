@@ -339,8 +339,14 @@ HEAVY_FIRST=(
 )
 
 # The named checks keep their descriptive labels; the glob keeps basenames, exactly as before.
+# available_checks counts every check, in the profile or not, for the profile's header line.
 declare -a JOB_NAMES JOB_CMDS
-push() { in_profile "$1" || return 0; JOB_NAMES+=("$1"); shift; JOB_CMDS+=("$(printf '%s\037' "$@")"); }
+available_checks=0
+push() {
+  available_checks=$((available_checks + 1))
+  in_profile "$1" || return 0
+  JOB_NAMES+=("$1"); shift; JOB_CMDS+=("$(printf '%s\037' "$@")")
+}
 
 # SHARDS. A smoke that sweeps many independent programs declares `# gate-shards: N` and picks
 # its share through ELISA_GATE_SHARD (regression_sweep in test/repro/regression_programs.sh).
@@ -349,7 +355,6 @@ push() { in_profile "$1" || return 0; JOB_NAMES+=("$1"); shift; JOB_CMDS+=("$(pr
 # A wide pool splits each sweep further, N times GATE_JOBS / 8, so a many-core host still has
 # more shards than workers. ELISA_GATE_SHARD_SCALE sets that factor; ELISA_GATE_NO_SHARDS=1
 # runs every sweep whole.
-shard_checks=0
 shard_scale="${ELISA_GATE_SHARD_SCALE:-$(( GATE_JOBS / 8 ))}"
 (( shard_scale < 1 )) && shard_scale=1
 push_smoke() {
@@ -361,7 +366,6 @@ push_smoke() {
     return 0
   fi
   shard_count=$((shard_count * shard_scale))
-  shard_checks=$((shard_checks + shard_count - 1))
   for ((shard_number = 1; shard_number <= shard_count; shard_number++)); do
     push "$name [$shard_number/$shard_count]" \
       "$REPO_ROOT/test/parity/shared/gate_runner/run_shard.sh" "$shard_number/$shard_count" "$smoke"
@@ -380,25 +384,18 @@ done
 push "runtime drift guard (elisacore_std in sync)" "$REPO_ROOT/scripts/check_runtime_drift.sh"
 push "seeded stress (module-private state, both compilers, executed)" "$REPO_ROOT/test/stress/run_stress.sh"
 push "lexer parity (stage1 == stage0)" "$REPO_ROOT/test/parity/lexer_and_parser/lexer/run_parity.sh"
-oracle_lane=(
-  "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/parser_acceptance_diff.sh"
-  "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_acceptance_diff.sh"
-  "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostics_diff.sh"
-  "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_internal_diff.sh"
-  "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/parse_error_message_diff.sh"
-)
-oracle_names=(
-  "parser acceptance parity (stage1 == stage0)"
-  "semantic acceptance parity (stage1 == stage0)"
-  "diagnostics message parity (stage1 covers stage0)"
-  "internal-suite differential (ratchet)"
-  "parse-error message parity (ratchet)"
-)
+# The checks below that run stage0's `go test` suites to get their oracle each write it into
+# a folder of their own (mktemp), and Go's build cache is safe to share, so they run on the
+# pool beside everything else.
+push "parser acceptance parity (stage1 == stage0)" "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/parser_acceptance_diff.sh"
+push "semantic acceptance parity (stage1 == stage0)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_acceptance_diff.sh"
+push "diagnostics message parity (stage1 covers stage0)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostics_diff.sh"
+push "internal-suite differential (ratchet)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_internal_diff.sh"
+push "parse-error message parity (ratchet)" "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/parse_error_message_diff.sh"
 # Each area folder of test/fixtures/diagnostics carries its own diagnostic_counts.baseline.tsv.
 push "diagnostic breadth baseline" "$REPO_ROOT/test/breadth/run.sh" --folder-baselines "$REPO_ROOT"/test/fixtures/diagnostics/*/
 push "diagnostic line parity (ratchet)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostic_line_parity.sh"
 
-serial_lane=()
 # Smokes live in area folders below test/parity; listed by file name, which names each check.
 parity_smokes=()
 while IFS= read -r smoke; do parity_smokes+=("$smoke"); done < <(find "$REPO_ROOT/test/parity" -type f -name '*_smoke.sh' | awk -F/ '{ print $NF "\t" $0 }' | sort | cut -f2-)
@@ -406,59 +403,15 @@ for smoke in "${parity_smokes[@]}"; do
   skip=""
   for h in "${HEAVY_FIRST[@]}"; do [[ "$smoke" == "$h" ]] && skip=1; done
   [[ -n "$skip" ]] && continue
-  # See the SERIAL LANE note. The easm smokes share only the easm project driver, which
-  # build_easm_project_driver.sh publishes atomically, so they run on the pool like the rest.
-  case "$(basename "$smoke")" in
-    # These run stage0's `go test` oracle: concurrent runs share Go's build cache and the
-    # fixed ELISA_*_PARITY_OUT paths, which is a race whatever this suite does.
-    parser_reference_inventory_smoke.sh|semantic_reference_inventory_smoke.sh)
-        in_profile "$(basename "$smoke")" && serial_lane+=("$smoke"); continue ;;
-  esac
   push_smoke "$smoke"
 done
 
-# The serial lane, as one job: each member still gets its own result file and timing, so the
-# report is identical to running them individually — only the CONCURRENCY differs. Each lane
-# also lists its members' names (*_lane.names), so the dispatcher can start it by its total time.
-# The go-test ORACLE lane: these four each invoke stage0's Go test suite to produce their
-# oracle, sharing its build cache and fixed *_PARITY_OUT files. They run in sequence with
-# each other, but concurrently with everything else.
-oracle_checks=0
-if [[ ${#oracle_lane[@]} -gt 0 ]]; then
-  oracle_script="$resultdir/oracle_lane.sh"
-  {
-    printf '#!/usr/bin/env bash\nlane_status=0\n'
-    for i in "${!oracle_lane[@]}"; do
-      in_profile "${oracle_names[$i]}" || continue
-      oracle_checks=$((oracle_checks + 1))
-      printf '%s\n' "${oracle_names[$i]}" >> "$resultdir/oracle_lane.names"
-      printf 'bash %q --exec-one %q %q %q || lane_status=1\n' "$REPO_ROOT/test/parity/run_all.sh" "$resultdir" "${oracle_names[$i]}" "${oracle_lane[$i]}"
-    done
-    printf 'exit "$lane_status"\n'
-  } > "$oracle_script"
-  chmod +x "$oracle_script"
-fi
-
-if [[ ${#serial_lane[@]} -gt 0 ]]; then
-  lane_script="$resultdir/serial_lane.sh"
-  {
-    printf '#!/usr/bin/env bash\nlane_status=0\n'
-    for m in "${serial_lane[@]}"; do
-      basename "$m" >> "$resultdir/serial_lane.names"
-      printf 'bash %q --exec-one %q %q %q || lane_status=1\n' "$REPO_ROOT/test/parity/run_all.sh" "$resultdir" "$(basename "$m")" "$m"
-    done
-    printf 'exit "$lane_status"\n'
-  } > "$lane_script"
-  chmod +x "$lane_script"
-fi
-
-# Count CHECKS, not pool jobs: the two serial lanes are one job each but many checks.
-total_checks=$(( ${#JOB_NAMES[@]} + ${#serial_lane[@]} + oracle_checks ))
-TOTAL_AVAILABLE=$(( ${#parity_smokes[@]} + 11 + shard_checks ))
+# Every check is one pool job; none waits on another.
+total_checks=${#JOB_NAMES[@]}
 if [[ "$GATE_PROFILE" == full ]]; then
-  echo "stage1 parity gate — ${total_checks} checks, ${GATE_JOBS} at a time (2 serial lanes):"
+  echo "stage1 parity gate — ${total_checks} checks, ${GATE_JOBS} at a time:"
 else
-  echo "stage1 parity gate [PROFILE: $GATE_PROFILE] — ${total_checks} of ${TOTAL_AVAILABLE} checks, ${GATE_JOBS} at a time:"
+  echo "stage1 parity gate [PROFILE: $GATE_PROFILE] — ${total_checks} of ${available_checks} checks, ${GATE_JOBS} at a time:"
 fi
 if [[ ${#QUICK_SKIPPED[@]} -gt 0 ]]; then
   echo "  quick: SKIPPING ${#QUICK_SKIPPED[@]} checks measured over ${QUICK_MAX}s (run --profile full before committing):"

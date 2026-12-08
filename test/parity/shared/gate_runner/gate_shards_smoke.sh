@@ -78,20 +78,18 @@ cat > "$fake_root/test/parity/run_all.sh" <<'EOF'
 # Stand-in for --exec-one: record the check's name in the order the checks start.
 printf '%s\n' "$3" >> "$ORDER_FILE"
 EOF
-printf 'long\t500\nshort\t5\nsweep\t800\nlane member\t300\n' > "$fake_root/build/gate-timings.tsv"
+printf 'long\t500\nshort\t5\nsweep\t800\nmiddle\t300\n' > "$fake_root/build/gate-timings.tsv"
 result_dir="$WORK/results"
 mkdir -p "$result_dir"
 : > "$result_dir/cmdlist"
-for name in short unmeasured "sweep [2/4]" long; do
+for name in short unmeasured "sweep [2/4]" middle long; do
     printf '%s\0%s\0%s\0\0' "$result_dir" "$name" /bin/true >> "$result_dir/cmdlist"
 done
-printf 'printf "%%s\\n" "serial lane" >> "$ORDER_FILE"\n' > "$result_dir/serial_lane.sh"
-printf 'lane member\n' > "$result_dir/serial_lane.names"
 ORDER_FILE="$WORK/order" ELISA_GATE_DISPATCH_LIBRARY_PATH_SET="" ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="" \
     ELISA_GATE_DISPATCH_SDKROOT_SET="" ELISA_GATE_DISPATCH_SDKROOT_VALUE="" \
     python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$result_dir" "$fake_root" 1 \
     || fail "gate_dispatch.py exited non-zero"
-expected=$'long\nserial lane\nsweep [2/4]\nunmeasured\nshort'
+expected=$'long\nmiddle\nsweep [2/4]\nunmeasured\nshort'
 [ "$(cat "$WORK/order" 2>/dev/null)" == "$expected" ] \
     || fail "dispatch order was: $(tr '\n' ',' < "$WORK/order" 2>/dev/null)"
 
