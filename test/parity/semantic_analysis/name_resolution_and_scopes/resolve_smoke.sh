@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-product: none
 # Name-resolution smoke for the stage1 resolver.
 #
 # Builds lex -> parse -> resolve end-to-end and asserts that a fixture with exactly

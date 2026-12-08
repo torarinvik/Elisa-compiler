@@ -5,7 +5,8 @@
 #
 # 1. Rebuilds bin/elisac-stage1 with `scripts/elisac_stage1.sh --rebuild` when the product is
 #    stale against the sources. A rebuild bootstraps from this checkout's previous product,
-#    which takes minutes where a Stage0 seed takes much longer.
+#    which takes minutes where a Stage0 seed takes much longer. The chosen checks that never
+#    run the product (`# gate-product: none`) run while it is rebuilt, the others after.
 # 2. Picks the checks that cover the files changed since REF (default HEAD: the uncommitted
 #    edits, untracked files included), or the files named with `--for PATH`.
 #    fast_check_areas.tsv maps source folders to checks. A changed test file runs the smokes
@@ -126,22 +127,52 @@ printf '  %s\n' $selected
 [[ "$list_only" == 1 ]] && exit 0
 
 # ---------------------------------------------------------------- REBUILD AND RUN
-if ! bash scripts/assert_stage1_fresh.sh "$REPO_ROOT/bin/elisac-stage1" 2>/dev/null; then
-  echo "fast check: the product is stale; rebuilding it from the previous product" >&2
-  env -u ELISACORE_BIN bash scripts/elisac_stage1.sh --rebuild
-fi
 mkdir -p "$STATE/baseline"
 run_output="$STATE/last-run.txt"
-gate_status=0
 # The shard of each sweep this run checks: the next one after the last run's.
 sample=""
 if [[ -n "$max_seconds" ]]; then
   sample=$(( $(cat "$STATE/sweep-sample" 2>/dev/null || echo 0) + 1 ))
   echo "$sample" > "$STATE/sweep-sample"
 fi
-ELISA_GATE_MAX_SECONDS="$max_seconds" ELISA_GATE_SWEEP_SAMPLE="$sample" \
-ELISA_GATE_SKIP_TIMINGS="$STATE/timings.tsv" \
-  bash test/parity/run_all.sh --profile "only:$selected" 2>&1 | tee "$run_output" || gate_status=$?
+# run_checks PHASE: the chosen checks of product PHASE (ELISA_GATE_PRODUCT_PHASE in run_all.sh).
+run_checks() {
+  ELISA_GATE_PRODUCT_PHASE="$1" ELISA_GATE_MAX_SECONDS="$max_seconds" ELISA_GATE_SWEEP_SAMPLE="$sample" \
+  ELISA_GATE_SKIP_TIMINGS="$STATE/timings.tsv" \
+    bash test/parity/run_all.sh --profile "only:$selected" 2>&1
+}
+# A stale product is rebuilt, and the chosen checks that never run it (`# gate-product: none`)
+# run meanwhile on a pool of their own, ELISA_FAST_CHECK_EARLY_JOBS wide (default 2): the
+# rebuild spends its first half on one core. The other checks run once the product is new.
+phase=""
+before_product=""
+before_output="$STATE/before-product.txt"
+before_failures="$STATE/before-product-failures"
+if ! bash scripts/assert_stage1_fresh.sh "$REPO_ROOT/bin/elisac-stage1" 2>/dev/null; then
+  echo "fast check: the product is stale; rebuilding it from the previous product, with the checks that never run it alongside" >&2
+  rm -rf "$before_failures"
+  # Its own process group, so a failed rebuild stops the whole early run, workers included.
+  set -m
+  ELISA_GATE_JOBS="${ELISA_FAST_CHECK_EARLY_JOBS:-2}" ELISA_GATE_FAILURE_DIR="$before_failures" \
+    run_checks before > "$before_output" &
+  before_product=$!
+  set +m
+  trap '[[ -n "$before_product" ]] && kill -- "-$before_product" 2>/dev/null' EXIT
+  env -u ELISACORE_BIN bash scripts/elisac_stage1.sh --rebuild
+  phase=after
+fi
+gate_status=0
+run_checks "$phase" | tee "$run_output" || gate_status=$?
+if [[ -n "$before_product" ]]; then
+  before_status=0
+  wait "$before_product" || before_status=$?
+  before_product=""
+  echo "fast check: the checks that ran while the product was rebuilt:"
+  tee -a "$run_output" < "$before_output"
+  mkdir -p build/gate-failures
+  [[ -d "$before_failures" ]] && cp "$before_failures"/*.log build/gate-failures/ 2>/dev/null
+  (( before_status > gate_status )) && gate_status="$before_status"
+fi
 
 # ---------------------------------------------------------------- COMPARE
 compare_status=0

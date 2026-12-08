@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-product: none
 # Exercise no-op and captured-loop structural behavior of the semantic checker view.
 set -euo pipefail
 

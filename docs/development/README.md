@@ -36,7 +36,11 @@ reaches? It works in four steps:
    object emission processes optimises its own functions, so the rebuilt compiler
    runs slightly slower than a seeded one (`ELISA_STAGE1_PARTITION_OPTIMIZE=0`
    optimises the whole module instead). A seed from Stage0 takes much longer. A
-   checkout needs one seed before its first rebuild.
+   checkout needs one seed before its first rebuild. The rebuild spends its first
+   half on one core, so the chosen checks that never run the Stage1 product (they
+   use only Stage0 or read the sources) run alongside it. Such a check says so on
+   a line of its own, `# gate-product: none`, and `fast_check_smoke.sh` fails if
+   the check or a helper it calls names the product.
 2. **Choose checks.** It looks at the files you changed since the last commit
    (untracked files included). [`fast_check_areas.tsv`](../../test/parity/shared/gate_runner/fast_check_areas.tsv)
    maps each source folder to the checks that cover it; a formatter change, for

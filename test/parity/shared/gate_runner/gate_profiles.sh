@@ -131,3 +131,25 @@ profile_names() {
   done
   return 1
 }
+
+# Does the check whose command is CMD... run in this product phase (GATE_PRODUCT_PHASE, set
+# by run_all.sh from ELISA_GATE_PRODUCT_PHASE)? A check script that never runs the Stage1
+# product, directly or through a helper, says so on a line of its own, `# gate-product: none`;
+# fast_check_smoke.sh holds each such script to it. `before` keeps only those checks, `after`
+# only the others, and no phase keeps every check. The script is the command's first `.sh`
+# argument other than the shard runner.
+in_product_phase() {
+  [[ -z "${GATE_PRODUCT_PHASE:-}" ]] && return 0
+  local argument script=""
+  for argument in "$@"; do
+    if [[ "$argument" == *.sh && "$(basename -- "$argument")" != run_shard.sh ]]; then
+      script="$argument"
+      break
+    fi
+  done
+  if [[ -n "$script" ]] && grep -qx '# gate-product: none' "$script" 2>/dev/null; then
+    [[ "$GATE_PRODUCT_PHASE" == before ]]
+  else
+    [[ "$GATE_PRODUCT_PHASE" == after ]]
+  fi
+}

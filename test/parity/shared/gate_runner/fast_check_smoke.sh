@@ -89,4 +89,23 @@ kept_checks() {
   fail "the fast check's times did not decide: $(kept_checks "$timing_root/fast-timings.tsv" | tr '\n' ,)"
 [[ -z "$(kept_checks "")" ]] || fail "without its own table the gate's times did not decide: $(kept_checks "" | tr '\n' ,)"
 
-echo "fast_check_smoke: OK ($patterns_checked table globs name checks; selection and time-cap cases pass)"
+# A check marked `# gate-product: none` runs while the product is rebuilt, so neither it nor a
+# helper it sources or runs may reach the product: its path, ELISA_STAGE1_BIN, or the reporter
+# built from it. Comment lines are not code.
+product_reference='elisac-stage1|elisac_stage1|STAGE1_BIN|parse_report|stage1_report'
+# The non-comment lines of FILE that reach the product.
+product_lines() { grep -v '^[[:space:]]*#' "$1" | grep -E "$product_reference" || true; }
+marked=0
+while IFS= read -r script; do
+  marked=$((marked + 1))
+  [[ -z "$(product_lines "$script")" ]] || fail "$script is marked gate-product: none but reaches the product"
+  while IFS= read -r helper_name; do
+    while IFS= read -r helper; do
+      [[ -z "$(product_lines "$helper")" ]] ||
+        fail "$script is marked gate-product: none but its helper $helper reaches the product"
+    done < <(find "$ROOT/test" "$ROOT/scripts" "$ROOT/tools" -name "$helper_name" -type f)
+  done < <(grep -v '^[[:space:]]*#' "$script" | grep -oE '[A-Za-z0-9_.-]+\.(sh|py)\b' | sort -u)
+done < <(grep -rlx --include='*.sh' '# gate-product: none' "$ROOT/test/parity")
+(( marked > 0 )) || fail "no check is marked gate-product: none"
+
+echo "fast_check_smoke: OK ($patterns_checked table globs name checks; selection and time-cap cases pass; $marked checks run without the product)"

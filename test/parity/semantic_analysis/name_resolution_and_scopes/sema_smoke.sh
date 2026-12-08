@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-product: none
 # Semantic smoke for the stage1 symbol-collection pass.
 #
 # Builds lex -> parse -> collect_symbols end-to-end, links a C driver, and asserts

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-product: none
 # Prove every stage0 end-to-end semantic test reaches the shared oracle recorder.
 set -euo pipefail
 

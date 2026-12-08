@@ -121,7 +121,16 @@ if [[ -z "${ELISA_CORE:-}" && -n "${ELISACORE_BIN:-}" && -x "$ELISACORE_BIN" ]];
 fi
 export ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 STAGE1_BIN="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
-bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1_BIN" || exit $?
+# ELISA_GATE_PRODUCT_PHASE=before runs only the checks that never run the Stage1 product
+# (`# gate-product: none`, see gate_profiles.sh) while test/parity/fast_check.sh rebuilds it:
+# the product is not checked or prebuilt, and its path names nothing, so a check that does
+# run it fails instead of testing the product being replaced. `after` runs the other checks.
+GATE_PRODUCT_PHASE="${ELISA_GATE_PRODUCT_PHASE:-}"
+if [[ "$GATE_PRODUCT_PHASE" == before ]]; then
+  STAGE1_BIN="$REPO_ROOT/build/stage1-product-is-being-rebuilt/elisac-stage1"
+else
+  bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1_BIN" || exit $?
+fi
 RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$REPO_ROOT/build/runtime/elisacore_runtime.o}"
 export ELISA_STAGE1_BIN="$STAGE1_BIN" ELISA_RUNTIME_OBJ="$RUNTIME_OBJ"
 # Gate fixtures are short-lived and often have distinct include roots. Do not
@@ -131,7 +140,7 @@ export ELISACORE_RETAINED_SERVER="${ELISACORE_RETAINED_SERVER-}"
 # that exercise continuation can still enable it for their own commands.
 export ELISACORE_ANALYSIS_BOOTSTRAP=0
 
-[[ -x "$STAGE1_BIN" ]] || {
+[[ -x "$STAGE1_BIN" || "$GATE_PRODUCT_PHASE" == before ]] || {
   echo "error: stage1 product missing at $STAGE1_BIN (run scripts/elisac_stage1.sh --seed)" >&2
   exit 2
 }
@@ -169,6 +178,11 @@ if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
       python3 "$REPO_ROOT/scripts/stage1_build_support/stage0_provenance.py" build --root "$ELISA_CORE/compiler" --binary "$S0_BUILD_TARGET" || {
       echo "error: could not build stage0 with current provenance" >&2; exit 2; }
   fi
+  if [[ "$GATE_PRODUCT_PHASE" == before ]]; then
+    export ELISA_GATE_PREBUILT=1
+  fi
+fi
+if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
   # The three builds below are independent single-process compiles. The easm driver and
   # emit_native are Stage0 compiles of programs that include compiler sources, and each needs
   # several gigabytes, so they run at the same time only when free memory allows the gate a
@@ -364,6 +378,7 @@ available_checks=0
 push() {
   available_checks=$((available_checks + 1))
   in_profile "$1" || return 0
+  in_product_phase "${@:2}" || return 0
   JOB_NAMES+=("$1"); shift; JOB_CMDS+=("$(printf '%s\037' "$@")")
 }
 
@@ -508,7 +523,7 @@ if [[ "$dispatch_status" -ne 0 || "$recorded_checks" -ne "$total_checks" ]]; the
 fi
 # Preserve failing results beyond the lifetime of the temporary directory.
 if [[ $fail -ne 0 ]]; then
-  failure_dir="$REPO_ROOT/build/gate-failures"
+  failure_dir="${ELISA_GATE_FAILURE_DIR:-$REPO_ROOT/build/gate-failures}"
   rm -rf "$failure_dir"; mkdir -p "$failure_dir"
   for r in "$resultdir"/*.result; do
     [[ -e "$r" ]] || continue
