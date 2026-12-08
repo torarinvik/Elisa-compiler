@@ -71,7 +71,10 @@ EOF
 
 source "$REPO_ROOT/test/parity/shared/stage0_resumable.sh"
 stage0_until_complete "$ELISACORE_BIN" -emit header -o "$WORK/sema_smoke.h" "$FIX" >/dev/null
-stage0_until_complete "$ELISACORE_BIN" -emit obj -permissive -O2 -o "$WORK/sema_smoke.o" "$FIX" >/dev/null
+# Partition-optimised for the reason resolve_smoke.sh gives: the fixture holds the whole
+# semantic layer, and an edit should re-optimise only the partitions it changed.
+ELISACORE_PARALLEL_OPT=1 ELISACORE_PARALLEL_IR=1 \
+    stage0_until_complete "$ELISACORE_BIN" -emit obj -permissive -O2 -o "$WORK/sema_smoke.o" "$FIX" >/dev/null
 
 # The OPTIONAL hooks a real link resolves to the compiler's weak fallbacks. These
 # links use -undefined,dynamic_lookup, which turns a missing one into a NULL

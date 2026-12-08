@@ -328,7 +328,11 @@ int main(int argc, char **argv) {
 EOF
 
 ELISACORE_ANALYSIS_BOOTSTRAP=0 "$ELISACORE_BIN" -emit header -o "$WORK/resolve_smoke.h" "$FIX" >/dev/null
-ELISACORE_ANALYSIS_BOOTSTRAP=0 "$ELISACORE_BIN" -emit obj -permissive -O2 -o "$WORK/resolve_smoke.o" "$FIX" >/dev/null
+# The fixture holds the whole semantic layer. Optimising each partition on its own and keeping
+# its object (as the Stage1 seed does) lets an edit to one file re-optimise only the partitions
+# it changed, where a whole-module -O2 starts over.
+ELISACORE_ANALYSIS_BOOTSTRAP=0 ELISACORE_PARALLEL_OPT=1 ELISACORE_PARALLEL_IR=1 \
+    "$ELISACORE_BIN" -emit obj -permissive -O2 -o "$WORK/resolve_smoke.o" "$FIX" >/dev/null
 
 source "$REPO_ROOT/test/parity/shared/native_optional_hook_objects.sh"
 elisa_native_optional_hook_objects "$WORK" "$REPO_ROOT"
