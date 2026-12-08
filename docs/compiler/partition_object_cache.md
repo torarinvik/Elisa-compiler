@@ -102,4 +102,4 @@ the many small partitions the cache needs, that would cost more than the hits sa
 | `ELISA_STAGE1_PART_CACHE_DIR` | The cache folder. The rebuild uses `build/stage1-part-cache`; empty turns the cache off. |
 | `ELISA_STAGE1_PART_CACHE_RECIPE` | Text added to every key. The rebuild sets it to the digest above. |
 | `ELISA_STAGE1_PART_CACHE_MAX_MB` | The folder's size after a rebuild prunes it. |
-| `ELISA_STAGE1_TIMINGS=1` | Each partition prints `stage1-part-cache: part N hit` or `miss` on stderr. |
+| `ELISA_STAGE1_TIMINGS=1` | Each partition prints `stage1-part-cache: part N hit, W instructions` on stderr, or for a miss `part N miss, W instructions, T ms` with the time it took. |

@@ -61,11 +61,11 @@ build() {
         cat "$output.out" >&2
         exit 1
     }
-    grep -E '^stage1-part-cache: part [0-9]+ (hit|miss)$' "$output.out" > "$output.log" || true
+    grep -E '^stage1-part-cache: part [0-9]+ (hit|miss), [0-9]+ instructions(, [0-9]+ ms)?$' "$output.out" > "$output.log" || true
 }
 
 count() {
-    grep -c " $1\$" "$2" || true
+    grep -c " $1, " "$2" || true
 }
 
 # The source path is part of every partition's bitcode, so the edit is made in place.
