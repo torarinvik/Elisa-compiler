@@ -1,0 +1,358 @@
+# What each forked worker of a partitioned emission does to its copy of the module: keep
+# the functions it owns, decide what becomes of the others, and, when the pass pipeline
+# runs in the workers, optimise its own functions with small foreign ones imported for
+# the inliner. See codegen_parallel_emit.elisa for the partitioning itself.
+
+extend Backend:
+    private:
+        # What a worker does with the bodies of functions another worker owns.
+        #   Keep               unoptimised: each body stays, as available_externally, which
+        #                      the code generator skips without touching its pages
+        #   Strip              an optimising machine over IR optimised before the fork: each
+        #                      body is erased, since the machine's IR-level passes (CodeGenPrepare,
+        #                      LSR, ...) would otherwise run over every one
+        #   ImportCalledSmall  the worker runs the pass pipeline over its own functions: a small
+        #                      body that one of them calls stays for the inliner, the rest are
+        #                      erased (see PART_IMPORT_WEIGHT_LIMIT)
+        const enum PartForeignBodies of u8:
+            Keep
+            Strip
+            ImportCalledSmall
+
+        # The largest foreign function (instructions before optimisation) a worker imports
+        # for inlining. LLVM's O1/O2 inliner accepts a callee of about 45 instructions; the
+        # IR before optimisation is several times larger than after it (loads and stores of
+        # locals that SROA removes), so the limit is generous rather than exact.
+        const PART_IMPORT_WEIGHT_LIMIT: i64 = 240
+
+        # The longest chain of single callers part_function_heads follows to its head.
+        const PART_CALLER_CHAIN_LIMIT: usize = 64
+
+        # LLVMUnnamedAddr: the address of a global so marked is not significant anywhere.
+        const PART_GLOBAL_UNNAMED_ADDRESS: u32 = 2
+
+        # How a partitioned emission splits one module: what each worker does with foreign
+        # bodies and, for every function in module order, its owner (-1: not partitioned),
+        # its weight (part_function_weights), whether it keeps one name in every partition's
+        # object (part_shared_functions), and whether other workers may import it
+        # (part_importable_functions).
+        struct PartLayout:
+            foreign: PartForeignBodies
+            owners: darray[i64]
+            weights: darray[i64]
+            shared: darray[bool]
+            importable: darray[bool]
+
+        # A local constant whose address is not significant is copied into every worker that
+        # runs the pass pipeline instead of having one owner: each worker's optimiser then
+        # merges and drops its copies as a whole-module build would, and the linker merges
+        # identical strings across the objects.
+        def part_global_copied(g: LLVMValueRef, foreign: PartForeignBodies) -> bool:
+            return false if foreign != PartForeignBodies.ImportCalledSmall
+            local_constant: bool = part_linkage_is_local(LLVMGetLinkage(g)) and LLVMIsGlobalConstant(g) != 0
+            local_constant and LLVMGetUnnamedAddress(g) == PART_GLOBAL_UNNAMED_ADDRESS
+
+        # A global one partition defines and the others refer to.
+        def part_global_defined_once(g: LLVMValueRef, foreign: PartForeignBodies) -> bool:
+            part_global_owned(g) and not part_global_copied(g, foreign)
+
+        def part_function_key(function: LLVMValueRef) -> TableKey can[Unsafe.PointerCast]:
+            TableKey{first: object_key(function.cast[void&]), second: 0, third: 0}
+
+        # The module position of every function, keyed by its address.
+        def part_function_positions(m: LLVMModuleRef) -> KeyTable can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            positions: mutable KeyTable = new_key_table()
+            position: mutable u32 = 0
+            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function_opt is function |positions, position, function_opt|:
+                positions <- key_table_insert(positions, part_function_key(function), position)
+                position <- position + 1
+                function_opt <- LLVMGetNextFunction(function)
+            positions
+
+        # The module position of the function whose body holds `instruction`.
+        def part_caller_position(instruction: LLVMValueRef, positions: KeyTable&) -> u32? can[Abort.Panic, Unsafe.PointerCast]:
+            caller: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInstructionParent(instruction))
+            key_table_find(positions, part_function_key(caller))
+
+        # Some instruction in a function with an owner other than OWNER uses `function`.
+        def part_used_by_other_owner(function: LLVMValueRef, owner: i64, positions: KeyTable&, owners: darray[i64]&) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+            use_opt: mutable LLVMUseRef? = LLVMGetFirstUse(function)
+            while use_opt is use |use_opt|:
+                if LLVMIsAInstruction(LLVMGetUser(use)) is instruction:
+                    if part_caller_position(instruction, positions) is position:
+                        return true if owners[position] != owner
+                    else:
+                        return true
+                use_opt <- LLVMGetNextUse(use)
+            false
+
+        # `function`, owned by OWNER, must keep one name in every partition's object: some use of
+        # it is not an instruction (a global's initializer, an alias, a constant expression) or
+        # lies in code of another owner.
+        def part_needs_shared_name(function: LLVMValueRef, owner: i64, positions: KeyTable&, owners: darray[i64]&) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+            use_opt: mutable LLVMUseRef? = LLVMGetFirstUse(function)
+            while use_opt is use |use_opt|:
+                if LLVMIsAInstruction(LLVMGetUser(use)) is instruction:
+                    if part_caller_position(instruction, positions) is position:
+                        return true if owners[position] != owner
+                    else:
+                        return true
+                else:
+                    return true
+                use_opt <- LLVMGetNextUse(use)
+            false
+
+        def part_flags(count: usize, value: bool) -> darray[bool] can[Abort.Panic, Memory.Allocate]:
+            flags: darray[bool] = for position in 0..<count |flags: mutable darray[bool] = []| -> flags:
+                flags.push(value)
+            flags
+
+        # Which functions, in module order, keep one name across the partitions' objects
+        # (part_externalize). A local function that only its own partition's code uses stays
+        # local there, so its worker may still inline it everywhere and delete it, change its
+        # calling convention or drop unused arguments, as a whole-module build would.
+        def part_shared_functions(m: LLVMModuleRef, positions: KeyTable&, owners: darray[i64]&) -> darray[bool] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            shared: mutable darray[bool] = []
+            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function_opt is function |shared, function_opt|:
+                position: usize = shared.count
+                owner: i64 = owners[position]
+                local: bool = owner >= 0 and part_linkage_is_local(LLVMGetLinkage(function))
+                shared.push(not local or part_needs_shared_name(function, owner, positions, owners))
+                function_opt <- LLVMGetNextFunction(function)
+            shared
+
+        # Every function an instruction of `body` names is shared, so a copy of the body inlined
+        # in another partition names only functions that partition's object can reach. A
+        # function named inside a constant expression is shared already (part_needs_shared_name).
+        def part_names_only_shared(body: LLVMValueRef, positions: KeyTable&, shared: darray[bool]&) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+            block_opt: mutable LLVMBasicBlockRef? = LLVMGetFirstBasicBlock(body)
+            while block_opt is block |block_opt|:
+                instruction_opt: mutable LLVMValueRef? = LLVMGetFirstInstruction(block)
+                while instruction_opt is instruction |instruction_opt|:
+                    for index in 0..<LLVMGetNumOperands(instruction):
+                        operand: LLVMValueRef = LLVMGetOperand(instruction, index)
+                        if LLVMGetValueKind(operand) == PART_VALUE_KIND_FUNCTION:
+                            if key_table_find(positions, part_function_key(operand)) is position:
+                                return false if not shared[position]
+                    instruction_opt <- LLVMGetNextInstruction(instruction)
+                block_opt <- LLVMGetNextBasicBlock(block)
+            true
+
+        # Whether each function, in module order, may be imported by a worker that does not own
+        # it, to be inlined there: a small owned function that code of another owner uses and
+        # that names no function local to its own partition. A helper that a small function
+        # alone calls thus stays local beside it, where LLVM may inline it whole as the last
+        # call of a local function; a whole-module build would not inline the larger result
+        # across partitions either.
+        def part_importable_functions(m: LLVMModuleRef, positions: KeyTable&, owners: darray[i64]&, weights: darray[i64]&, shared: darray[bool]&) -> darray[bool] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            importable: mutable darray[bool] = []
+            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function_opt is function |importable, function_opt|:
+                position: usize = importable.count
+                owner: i64 = owners[position]
+                small: bool = owner >= 0 and weights[position] <= PART_IMPORT_WEIGHT_LIMIT
+                importable.push(small and part_used_by_other_owner(function, owner, positions, owners) and part_names_only_shared(function, positions, shared))
+                function_opt <- LLVMGetNextFunction(function)
+            importable
+
+        # The position of the one function that calls `function`, when `function` is a local,
+        # partitioned function that only instructions of that other partitioned function use.
+        def part_single_caller(function: LLVMValueRef, position: u32, positions: KeyTable&, weights: darray[i64]&) -> u32? can[Abort.Panic, Unsafe.PointerCast]:
+            return null if weights[position] < 0 or not part_linkage_is_local(LLVMGetLinkage(function))
+            found: mutable u32 = position
+            use_opt: mutable LLVMUseRef? = LLVMGetFirstUse(function)
+            while use_opt is use |found, use_opt|:
+                if LLVMIsAInstruction(LLVMGetUser(use)) is instruction:
+                    if part_caller_position(instruction, positions) is caller:
+                        return null if caller == position or weights[caller] < 0
+                        return null if found != position and found != caller
+                        found <- caller
+                    else:
+                        return null
+                else:
+                    return null
+                use_opt <- LLVMGetNextUse(use)
+            return null if found == position
+            found
+
+        # The function at the head of each function's chain of single callers, in module order.
+        # A local helper that only one function calls is placed with that caller, and that
+        # caller with its own single caller, so a chain of helpers lands in the partition of its
+        # head: the worker there can inline each helper whole, as LLVM does with the last call
+        # of a local function, and delete it, as a whole-module build would. A function no
+        # chain leads past is its own head, and so is one whose chain runs longer than
+        # PART_CALLER_CHAIN_LIMIT, which also ends a cycle of callers.
+        def part_function_heads(m: LLVMModuleRef, positions: KeyTable&, weights: darray[i64]&) -> darray[u32] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            callers: mutable darray[u32] = []
+            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function_opt is function |callers, function_opt|:
+                position: u32 = callers.count.u32()
+                if part_single_caller(function, position, positions, weights) is caller:
+                    callers.push(caller)
+                else:
+                    callers.push(position)
+                function_opt <- LLVMGetNextFunction(function)
+            heads: darray[u32] = for position in 0..<callers.count |heads: mutable darray[u32] = [], callers| -> heads:
+                head: u32 = for step in 0..<PART_CALLER_CHAIN_LIMIT |current: u32 = position.u32(), callers| -> current:
+                    current <- callers[current]
+                heads.push(head if callers[head] == head else position.u32())
+            heads
+
+        # Owner of every function, in module order (-1: not partitioned), keeping each chain
+        # of single callers (part_function_heads) together: the heads are dealt out in module
+        # order by the weight of their whole chains.
+        def part_grouped_owners(heads: darray[u32]&, weights: darray[i64]&, total: i64, jobs: i64) -> darray[i64] can[Abort.Panic, Memory.Allocate]:
+            group_weights: darray[i64] = for position in 0..<weights.count |group_weights: mutable darray[i64] = []| -> group_weights:
+                group_weights.push(0)
+            chained: darray[i64] = for position in 0..<weights.count |chained: mutable darray[i64] = group_weights| -> chained:
+                chained[heads[position]] <- chained[heads[position]] + weights[position] if weights[position] > 0
+            head_owners: darray[i64] = for position in 0..<weights.count |head_owners: mutable darray[i64] = [], prefix: i64 = 0| -> head_owners:
+                if weights[position] >= 0 and heads[position].usize() == position:
+                    owner: i64 = (prefix * jobs) / total if total > 0 else 0
+                    head_owners.push(jobs - 1 if owner >= jobs else owner)
+                    prefix <- prefix + chained[position]
+                else:
+                    head_owners.push(-1)
+            owners: darray[i64] = for position in 0..<weights.count |owners: mutable darray[i64] = []| -> owners:
+                owners.push(head_owners[heads[position]] if weights[position] >= 0 else -1)
+            owners
+
+        # How a partitioned emission splits the module over JOBS workers. Without
+        # ImportCalledSmall each function goes to the partition its place in module order falls
+        # in and every function is shared. With it, local helpers follow their single callers
+        # and only the functions another partition refers to are shared.
+        def part_layout(m: LLVMModuleRef, weights: darray[i64], total: i64, jobs: i64, foreign: PartForeignBodies) -> PartLayout can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if foreign != PartForeignBodies.ImportCalledSmall:
+                plain_owners: darray[i64] = part_function_owners(&weights, total, jobs)
+                every: darray[bool] = part_flags(plain_owners.count, true)
+                none: darray[bool] = part_flags(plain_owners.count, false)
+                return PartLayout{foreign: foreign, owners: plain_owners, weights: weights, shared: every, importable: none}
+            positions: KeyTable = part_function_positions(m)
+            heads: darray[u32] = part_function_heads(m, &positions, &weights)
+            owners: darray[i64] = part_grouped_owners(&heads, &weights, total, jobs)
+            shared: darray[bool] = part_shared_functions(m, &positions, &owners)
+            importable: darray[bool] = part_importable_functions(m, &positions, &owners, &weights, &shared)
+            PartLayout{foreign: foreign, owners: owners, weights: weights, shared: shared, importable: importable}
+
+        # Rewrite the module into partition `part` of `jobs` (runs in the forked child).
+        # Partition zero defines every owned global. With ImportCalledSmall the other
+        # partitions keep each constant's initializer, as available_externally, so their
+        # optimiser can fold loads from it; the code generator emits none of them. A
+        # foreign function that is not shared has no use here that survives
+        # part_prune_unused_imports, and part_delete_unshared_foreign removes it.
+        def part_restrict_module(m: LLVMModuleRef, layout: PartLayout&, part: i64) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            ordinal: mutable i64 = 0
+            global_opt: mutable LLVMValueRef? = LLVMGetFirstGlobal(m)
+            while global_opt is global_value |ordinal, global_opt, layout, part|:
+                if part_global_defined_once(global_value, layout.foreign):
+                    part_externalize(global_value, ordinal)
+                    if part != 0:
+                        if layout.foreign == PartForeignBodies.ImportCalledSmall and LLVMIsGlobalConstant(global_value) != 0:
+                            LLVMSetLinkage(global_value, PART_LINKAGE_AVAILABLE_EXTERNALLY)
+                        else:
+                            elisa_part_clear_initializer(global_value, null)
+                            LLVMSetLinkage(global_value, PART_LINKAGE_EXTERNAL)
+                ordinal <- ordinal + 1
+                global_opt <- LLVMGetNextGlobal(global_value)
+            function_index: mutable usize = 0
+            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function_opt is function |ordinal, function_index, function_opt, layout, part|:
+                owner: i64 = layout.owners[function_index]
+                shared: bool = layout.shared[function_index]
+                if owner >= 0:
+                    part_externalize(function, ordinal) if shared
+                    if owner != part:
+                        match layout.foreign:
+                            PartForeignBodies.Keep:
+                                LLVMSetLinkage(function, PART_LINKAGE_AVAILABLE_EXTERNALLY)
+                            PartForeignBodies.Strip:
+                                part_strip_body(function)
+                            PartForeignBodies.ImportCalledSmall:
+                                if layout.importable[function_index]:
+                                    LLVMSetLinkage(function, PART_LINKAGE_AVAILABLE_EXTERNALLY)
+                                else:
+                                    part_strip_body(function)
+                                    LLVMSetLinkage(function, PART_LINKAGE_EXTERNAL)
+                ordinal <- ordinal + 1
+                function_index <- function_index + 1
+                function_opt <- LLVMGetNextFunction(function)
+            alias_opt: mutable LLVMValueRef? = LLVMGetFirstGlobalAlias(m)
+            while alias_opt is alias |alias_opt|:
+                aliasee: LLVMValueRef = LLVMAliasGetAliasee(alias)
+                if LLVMIsDeclaration(aliasee) != 0 or LLVMGetLinkage(aliasee) == PART_LINKAGE_AVAILABLE_EXTERNALLY:
+                    LLVMReplaceAllUsesWith(alias, aliasee)
+                    LLVMSetLinkage(alias, PART_LINKAGE_PRIVATE)
+                alias_opt <- LLVMGetNextGlobalAlias(alias)
+
+        # A function body is compiled here: a definition that is not an import.
+        def part_compiles_body(function: LLVMValueRef) -> bool:
+            LLVMIsDeclaration(function) == 0 and LLVMGetLinkage(function) != PART_LINKAGE_AVAILABLE_EXTERNALLY
+
+        # Some instruction of a body compiled here uses `function`.
+        def part_used_by_compiled_body(function: LLVMValueRef) -> bool:
+            use_opt: mutable LLVMUseRef? = LLVMGetFirstUse(function)
+            while use_opt is use |use_opt|:
+                if LLVMIsAInstruction(LLVMGetUser(use)) is instruction:
+                    return true if part_compiles_body(LLVMGetBasicBlockParent(LLVMGetInstructionParent(instruction)))
+                use_opt <- LLVMGetNextUse(use)
+            false
+
+        # Erase each imported body that no body compiled here uses, so the optimiser
+        # spends no time on it. Imports reach one call deep: a use inside another import
+        # does not count.
+        def part_prune_unused_imports(m: LLVMModuleRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function_opt is function |function_opt|:
+                imported: bool = LLVMIsDeclaration(function) == 0 and LLVMGetLinkage(function) == PART_LINKAGE_AVAILABLE_EXTERNALLY
+                if imported and not part_used_by_compiled_body(function):
+                    part_strip_body(function)
+                    LLVMSetLinkage(function, PART_LINKAGE_EXTERNAL)
+                function_opt <- LLVMGetNextFunction(function)
+
+        # Remove the foreign functions that keep a local name in their owner's object: nothing
+        # here may refer to them (part_needs_shared_name), so a declaration left behind
+        # would only name a symbol no object exports. One with a use left stays, and the
+        # link reports the reference.
+        def part_delete_unshared_foreign(m: LLVMModuleRef, owners: darray[i64]&, shared: darray[bool]&, part: i64) -> void can[Abort.Panic]:
+            position: mutable usize = 0
+            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function_opt is function |position, function_opt, owners, shared, part|:
+                function_opt <- LLVMGetNextFunction(function)
+                owner: i64 = owners[position]
+                unshared_foreign: bool = owner >= 0 and owner != part and not shared[position]
+                LLVMDeleteFunction(function) if unshared_foreign and LLVMGetFirstUse(function) == null
+                position <- position + 1
+
+        # After the pass pipeline, turn every import the inliner left into a declaration
+        # again, functions and constants alike: the target machine's IR-level passes
+        # would otherwise run over the bodies.
+        def part_drop_imports(m: LLVMModuleRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function_opt: mutable LLVMValueRef? = LLVMGetFirstFunction(m)
+            while function_opt is function |function_opt|:
+                if LLVMIsDeclaration(function) == 0 and LLVMGetLinkage(function) == PART_LINKAGE_AVAILABLE_EXTERNALLY:
+                    part_strip_body(function)
+                    LLVMSetLinkage(function, PART_LINKAGE_EXTERNAL)
+                function_opt <- LLVMGetNextFunction(function)
+            global_opt: mutable LLVMValueRef? = LLVMGetFirstGlobal(m)
+            while global_opt is global_value |global_opt|:
+                if LLVMIsDeclaration(global_value) == 0 and LLVMGetLinkage(global_value) == PART_LINKAGE_AVAILABLE_EXTERNALLY:
+                    elisa_part_clear_initializer(global_value, null)
+                    LLVMSetLinkage(global_value, PART_LINKAGE_EXTERNAL)
+                global_opt <- LLVMGetNextGlobal(global_value)
+
+        # The worker's own part: restrict the module to it, optimise it when PIPELINE names
+        # a pass pipeline, and write its object. False when a step failed.
+        def part_compile(machine: void&, m: LLVMModuleRef, path: cstr, layout: PartLayout&, part: i64, pipeline: sview) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            part_restrict_module(m, layout, part)
+            if pipeline.len > 0:
+                part_prune_unused_imports(m)
+                part_delete_unshared_foreign(m, layout.owners, layout.shared, part)
+                optimized: mutable bool = false
+                can Global{Read,Write}:
+                    optimized <- run_optimization(machine, m, pipeline)
+                return false if not optimized
+                part_drop_imports(m)
+            child_path: darray[u8] = part_path(path, part)
+            emit_object(machine, m, (&child_path[0]).cast[cstr])

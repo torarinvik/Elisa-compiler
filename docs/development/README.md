@@ -32,8 +32,11 @@ reaches? It works in four steps:
 
 1. **Rebuild.** If `bin/elisac-stage1` is older than the sources, it rebuilds it
    with `scripts/elisac_stage1.sh --rebuild`. That rebuild compiles the compiler
-   with this checkout's previous Stage1 product, which takes minutes. A seed from
-   Stage0 takes much longer. A checkout needs one seed before its first rebuild.
+   with this checkout's previous Stage1 product, which takes minutes. Each of its
+   object emission processes optimises its own functions, so the rebuilt compiler
+   runs slightly slower than a seeded one (`ELISA_STAGE1_PARTITION_OPTIMIZE=0`
+   optimises the whole module instead). A seed from Stage0 takes much longer. A
+   checkout needs one seed before its first rebuild.
 2. **Choose checks.** It looks at the files you changed since the last commit
    (untracked files included). [`fast_check_areas.tsv`](../../test/parity/shared/gate_runner/fast_check_areas.tsv)
    maps each source folder to the checks that cover it; a formatter change, for
