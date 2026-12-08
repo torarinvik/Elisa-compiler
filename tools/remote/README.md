@@ -7,6 +7,7 @@ These optional remote tools require an explicitly configured, currently verified
     cp tools/remote/hosts.local.sample tools/remote/hosts.local   # then edit: alias port user@host
     tools/remote/setup_host.sh linux-gate                              # toolchain, idempotent (~1 min)
     tools/remote/remote_gate.sh --host linux-gate <rev> gen3 diag internal escape backend
+    tools/remote/remote_gate.sh --host linux-gate WORKTREE full           # the whole gate, uncommitted edits included
     tools/remote/hosts_status.sh                                  # load / disk / runs per host
 
 | file | role |
@@ -31,8 +32,22 @@ compare the RUNTIME output of both compilers' products (`diffmin.py` minimizes a
   global PATH; our toolchain is on PATH only inside our scripts.
 - **z3 >= 5.** apt's 4.8.12 makes contract-bearing compiles ~25x slower; the gate refuses it.
 - **Linux host flags.** `ELISA_HOST_LINUX=1 ELISA_HOST_X86_64=1`, `ulimit -s unlimited`.
-- **Committed trees only.** `--s1-repo` may be any worktree (they share the object db);
-  uncommitted edits are never shipped, so a verdict always names a hash.
+- **Every verdict names a commit.** `--s1-repo` may be any worktree (they share the object
+  db). A revision of `WORKTREE` (for the compiler, or `--s0-rev WORKTREE` for Stage0) ships
+  the checkout as it is on disk: a snapshot commit of its working tree, uncommitted edits and
+  untracked files included, made in a private index without touching the checkout. The same
+  edits on the same parent give the same commit, so the host reuses its Stage0 build and seed.
+- **Stage0 is built by its own recipe** (`compiler/scripts/stage0_provenance.py`, as
+  `make build` and the parity gate build it), which writes the provenance receipt the gate's
+  freshness guard checks. The recipe refuses `GOFLAGS`, so the host scripts never set it.
+- **Suites run the whole gate.** `full`, `quick`, `profile:NAME` and `only:GLOB,GLOB...` run
+  `test/parity/run_all.sh` under that profile in `/root/elisa/work/<s0>-llvm-<version><opt>`,
+  a tree whose path stays the same from run to run, one suite at a time per key. The Stage0
+  answers cached in `/root/elisa/cache/s0cache` are keyed by the paths they were asked about,
+  so the stable path lets a later run reuse them; the work tree also keeps the gate's result
+  cache and measured check times. The pool is what memory allows, at most the host's share;
+  `run_all.sh` gives each check its share of the remaining cores and splits each sweep into
+  more shards on a wide pool.
 - **Parallel gates.** Each gate runs in its own copy of the seeded tree; the core budget
   is the host's free cores at dispatch (`nproc - loadavg`), split across gates and passed as
   `ELISA_JOBS`, `ELISA_INTERNAL_JOBS`, ... A run is detached on the host; if the ssh session

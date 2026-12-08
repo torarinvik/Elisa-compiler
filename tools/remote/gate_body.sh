@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Remote half of tools/remote/remote_gate.sh. Runs DETACHED on the gate host in
 # /root/elisa/runs/<run-id>/:   gate_body.sh <s1> <s0> <opt> <jobs|0> <gate>...
-# Writes out (the live log the Mac tails), rc, and <gate>.log per gate.
+# Writes out (the live log the Mac tails), rc, and <label>.log per gate, where <label> is the
+# gate's name with every character outside [A-Za-z0-9_.-] turned into `_`.
+# A gate named suite:PROFILE runs the whole parity gate, test/parity/run_all.sh, under that
+# profile (full, quick, only:GLOB,GLOB...); see run_suite below.
 set -uo pipefail
 s1="$1"; s0="$2"; OPT="$3"; JOBS="$4"; shift 4; GATES=("$@")
 W="${ELISA_REMOTE_ROOT:-/root/elisa}"; RUNDIR="$PWD"
@@ -15,7 +18,14 @@ LLVM_VERSION="$("$LLVM_CONFIG" --version)"
 LLVM_KEY="${LLVM_VERSION//[^[:alnum:]._-]/_}"
 # Our toolchain only; the box is shared (another session's clang-19 stays the default).
 export PATH="$W/bin:$W/go/bin:$LLVM_BIN_DIR:/usr/bin:/bin:/usr/sbin:/sbin"
-export HOME="$W/home" GOCACHE="$W/cache/go-build" GOPATH="$W/cache/gopath" GOFLAGS=-mod=mod
+export HOME="$W/home" GOCACHE="$W/cache/go-build" GOPATH="$W/cache/gopath"
+# Stage0 is built by its own provenance recipe, which refuses GOFLAGS and records the cgo flags
+# in the receipt it writes beside the binary. Every freshness check on this host sees the same
+# flags, so the receipt stays valid for the seed and for every gate.
+# cgo builds with the host's default C and C++ compilers (GCC here, clang on the Mac): the
+# compiler must build with both.
+unset GOFLAGS
+export CGO_CFLAGS="-I$LLVM_INCLUDE_DIR" CGO_LDFLAGS="-L$LLVM_LIB_DIR -Wl,-rpath,$LLVM_LIB_DIR"
 export XDG_CACHE_HOME="$W/cache" ELISA_S0_CACHE_DIR="$W/cache/s0cache"
 export ELISA_REMOTE_ROOT="$W" ELISA_REMOTE_LLVM_CONFIG="$LLVM_CONFIG" LLVM_CONFIG
 export ELISA_LLVM_BIN_DIR="$LLVM_BIN_DIR"
@@ -32,10 +42,15 @@ finish() { echo "$1" > "$RUNDIR/rc"; exit "$1"; }
 # parity suite was split by compiler area, directly in test/parity in older revisions.
 gate_script() { find "$1/test/parity" -type f -name "$2.sh" -print -quit; }
 stamp() { date +%s; }
+gate_label() { printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_'; }
 [[ "$(z3 --version 2>/dev/null)" == *"version 5."* ]] || { echo "z3 >= 5 missing from $W/bin (run setup_host.sh)"; finish 2; }
 
 # --- stage0, once per rev ---------------------------------------------------------------
-S0="$W/src/s0-$s0"; S0BIN="$W/cache/stage0/$s0-$LLVM_KEY/elisac"
+# Built by compiler/scripts/stage0_provenance.py, the recipe `make build` and the parity gate
+# use: it stamps the analysis-cache keys into the binary and writes the receipt the gate's
+# freshness guard (scripts/assert_stage0_fresh.sh) verifies against these sources.
+S0="$W/src/s0-$s0"; S0BIN="$W/cache/stage0/$s0-$LLVM_KEY-recipe/elisac"
+export ELISA_STAGE0_SOURCE_ROOT="$S0/compiler"
 S0LOCK="$W/locks/s0-$s0-$LLVM_KEY.lock"
 t=$(stamp)
 (
@@ -44,16 +59,21 @@ t=$(stamp)
     mkdir -p "$(dirname "$S0BIN")"
     # A revision new to this host is a first build, not a rebuild: with a cold Go cache it
     # takes minutes, so it runs without the 5-second rebuild limit.
-    cd "$S0/compiler" && CGO_CFLAGS="-I$LLVM_INCLUDE_DIR" \
-      CGO_LDFLAGS="-L$LLVM_LIB_DIR -Wl,-rpath,$LLVM_LIB_DIR" \
-      go build -buildvcs=false -o "$S0BIN.part" ./src && mv "$S0BIN.part" "$S0BIN"
+    cd "$S0/compiler" && python3 scripts/stage0_provenance.py build --root . --binary "$S0BIN"
   fi
 ) 9>"$S0LOCK" > "$RUNDIR/stage0_build.log" 2>&1
 [[ -x "$S0BIN" ]] || { echo "stage0 build FAILED:"; tail -20 "$RUNDIR/stage0_build.log"; finish 2; }
 echo "stage0 $s0: $(( $(stamp) - t ))s"
 
 # --- stage1 seed, once per (s1, s0, opt) --------------------------------------------------
-KEY="$s1-$s0-llvm-$LLVM_KEY$OPT"; SEED="$W/seed/$KEY"
+# A seed from Stage0 analyses the whole compiler on one core, leaving a many-core host idle
+# for many minutes. Once the host holds a product seeded for the same Stage0, LLVM and opt
+# level, a new revision is built with that product instead, as `elisac_stage1.sh --rebuild`
+# does on a workstation: its object emission runs on ELISA_STAGE1_JOBS processes. Every
+# product is installed under $W/stage1-snapshots/<seed key> while fresh, so a later build can
+# name it as its bootstrap; snapshots are kept, since a product checks that its bootstrap
+# still exists unchanged. ELISA_REMOTE_SEED_FROM_STAGE0=1 seeds from Stage0 regardless.
+KEY="$s1-$s0-llvm-$LLVM_KEY$OPT"; SEED="$W/seed/$KEY"; SNAPSHOTS="$W/stage1-snapshots"
 t=$(stamp)
 (
   flock 9
@@ -67,14 +87,33 @@ t=$(stamp)
     # the verified host's available memory; the remote default is 32 GB.
     mkdir -p bin build/runtime build/tmp
     # A seed of a fresh tree is a first build too, so it runs without the 5-second limit.
-    # It may stop at a saved checkpoint (status 75); running it again resumes from there.
+    # It stops at each checkpoint Stage0 saves (status 75, every few seconds of analysis);
+    # running it again resumes from there. Resume until it finishes, as elisac_stage1.sh does,
+    # within ELISA_REMOTE_SEED_SECONDS (default three hours).
     export ELISA_STAGE1_SEED_TIMEOUT_WRAPPED=1
-    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    bootstrap="$(ls -td "$SNAPSHOTS"/*"-$s0-llvm-$LLVM_KEY$OPT"/stage1/bin/elisac-stage1 2>/dev/null | head -1)"
+    if [[ -n "$bootstrap" && "${ELISA_REMOTE_SEED_FROM_STAGE0:-0}" != 1 ]]; then
+      runtime="$(dirname "$bootstrap")/../build/runtime/elisacore_runtime.o"
+      echo "seed: building with the Stage1 product $bootstrap"
+      export ELISACORE_BIN="$bootstrap" ELISA_STAGE1_SEED_BOOTSTRAP_KIND=stage1 \
+        ELISA_STAGE1_SEED_RUNTIME_OBJ="$runtime" \
+        ELISA_STAGE1_SEED_RUNTIME_SHA256="$(sha256sum "$runtime" | cut -d' ' -f1)" \
+        ELISA_STAGE1_JOBS="${ELISA_STAGE1_JOBS:-$(( JOBS > 1 ? JOBS / 2 : 1 ))}"
+    fi
+    seed_started=$(stamp); attempt=0
+    while :; do
+      attempt=$((attempt + 1))
       seed_status=0; bash scripts/elisac_stage1.sh --seed || seed_status=$?
       [[ "$seed_status" == 75 ]] || break
+      if (( $(stamp) - seed_started > ${ELISA_REMOTE_SEED_SECONDS:-10800} )); then
+        echo "seed: still at a checkpoint after $attempt attempts and ${ELISA_REMOTE_SEED_SECONDS:-10800}s"
+        break
+      fi
       echo "seed attempt $attempt stopped at a checkpoint; resuming"
     done
-    [[ "$seed_status" == 0 && -x bin/elisac-stage1 && -f build/runtime/elisacore_runtime.o ]] && touch .seeded
+    [[ "$seed_status" == 0 && -x bin/elisac-stage1 && -f build/runtime/elisacore_runtime.o ]] || exit 1
+    mkdir -p "$SNAPSHOTS" && ELISAC_PREFIX="$SNAPSHOTS/$KEY" bash scripts/install_stage1.sh >/dev/null &&
+      touch .seeded
   fi
 ) 9>"$W/locks/seed-$KEY.lock" > "$RUNDIR/seed.log" 2>&1
 if [[ ! -f "$SEED/.seeded" ]]; then
@@ -83,6 +122,17 @@ fi
 echo "seed $KEY: $(( $(stamp) - t ))s"
 
 # --- gates, in parallel ------------------------------------------------------------------
+# cpu.log, every 15 s while the gates run: seconds since they started, the load average and
+# the percentage of CPU time in use, so a run shows how much of the host it kept busy. The
+# Mac copies it with the other logs.
+(
+  started=$(stamp)
+  while [[ ! -f "$RUNDIR/rc" ]]; do
+    printf '%s %s %s\n' "$(( $(stamp) - started ))" "$(cut -d' ' -f1 /proc/loadavg)" \
+      "$(vmstat 1 2 | tail -1 | awk '{print 100 - $15}')"
+    sleep 14
+  done
+) > "$RUNDIR/cpu.log" 2>/dev/null &
 # Container quotas can be lower than the visible CPU count and shared by sessions.
 # The cap is a hard job count: JOBS = this host's agreed share (hosts.local column 4).
 # The gate phase of every run on the host is serialized on one lock, so concurrent runs from
@@ -94,7 +144,9 @@ t=$(stamp)
 exec 8>"$W/locks/gate-phase.lock"; flock 8
 echo "dispatch: $n gates, cap=$budget: $slots at a time x $per jobs (queued $(( $(stamp) - t ))s)"
 run_gate() {
-  local g="$1" d="$RUNDIR/$1" s; s=$(stamp)
+  local g="$1" label; label="$(gate_label "$1")"
+  if [[ "$g" == suite:* ]]; then run_suite "$g" "$label"; return; fi
+  local d="$RUNDIR/$label" s; s=$(stamp)
   cp -a "$SEED" "$d" && rm -f "$d/.seeded"
   mkdir -p "$d/build/tmp" "$d/home"
   # Older revs reset PATH in self_host_gen2.sh to /usr/bin first, so a
@@ -113,14 +165,62 @@ run_gate() {
     export ELISA_JOBS=$per ELISA_GATE_JOBS=$per ELISA_HEAVY_JOBS=$per ELISA_INTERNAL_JOBS=$per \
       ELISA_DIAG_JOBS=$per ELISA_ACCEPT_JOBS=$per ELISA_CORPUS_JOBS=$per ELISA_LOCAL_JOBS=$per
     bash "$(gate_script . "$g")"
-  ) > "$RUNDIR/$g.log" 2>&1
-  echo $? > "$RUNDIR/$g.rc"; echo $(( $(stamp) - s )) > "$RUNDIR/$g.secs"
-  echo "  done $g rc=$(cat "$RUNDIR/$g.rc") $(cat "$RUNDIR/$g.secs")s"
+  ) > "$RUNDIR/$label.log" 2>&1
+  echo $? > "$RUNDIR/$label.rc"; echo $(( $(stamp) - s )) > "$RUNDIR/$label.secs"
+  echo "  done $g rc=$(cat "$RUNDIR/$label.rc") $(cat "$RUNDIR/$label.secs")s"
 }
+
+# A suite is run_all.sh under a profile: suite:full, suite:quick, suite:only:GLOB,GLOB...
+# (commas stand for the spaces between globs). It runs in a work tree whose path stays the same
+# from run to run, one suite at a time per (stage0, LLVM, opt): the Stage0 answers cached in
+# $W/cache/s0cache are keyed by the paths they were asked about, so a fresh path per run would
+# ask Stage0 everything again. The work tree keeps the gate's result cache and measured times.
+run_suite() {
+  local g="$1" label="$2" s profile key work
+  s=$(stamp); profile="${g#suite:}"; profile="${profile//,/ }"
+  key="$s0-llvm-$LLVM_KEY$OPT"; work="$W/work/$key"
+  (
+    flock 9
+    kept="$W/work/.kept-$key"
+    rm -rf "$kept" && mkdir -p "$kept"
+    for path in build/.gate-cache build/gate-timings.tsv; do
+      [[ -e "$work/$path" ]] && mv "$work/$path" "$kept/$(basename "$path")"
+    done
+    rm -rf "$work" && cp -a "$SEED" "$work" && rm -f "$work/.seeded" || exit 2
+    for path in build/.gate-cache build/gate-timings.tsv; do
+      [[ -e "$kept/$(basename "$path")" ]] && mv "$kept/$(basename "$path")" "$work/$path"
+    done
+    rm -rf "$kept"
+    mkdir -p "$work/build/tmp" "$work/home"
+    cd "$work" || exit 2
+    export REPO_ROOT="$work" ELISA_CORE="$S0"
+    export ELISACORE_BIN="$S0BIN" ELISA_STAGE1_BIN="$work/bin/elisac-stage1"
+    export ELISA_RUNTIME_OBJ="$work/build/runtime/elisacore_runtime.o"
+    export TMPDIR="$work/build/tmp" HOME="$work/home" ELISA_STAGE1_MAX_RSS_KB="${ELISA_STAGE1_MAX_RSS_KB:-33554432}"
+    # The pool: what memory allows, at most this suite's share of the host. run_all.sh splits
+    # each sweep into more shards on a wide pool and gives each check its share of the cores.
+    source test/parity/shared/gate_runner/gate_memory_jobs.sh
+    local jobs; jobs="$(gate_jobs_by_memory)"; (( jobs > per )) && jobs=$per
+    export ELISA_GATE_JOBS="$jobs"
+    echo "suite $profile: $jobs checks at a time in $work"
+    status=0; bash test/parity/run_all.sh --profile "$profile" || status=$?
+    # The mirror copies <label>/build/gate-failures to the Mac.
+    if [[ -d build/gate-failures ]]; then
+      mkdir -p "$RUNDIR/$label/build" && cp -a build/gate-failures "$RUNDIR/$label/build/"
+    fi
+    exit "$status"
+  ) 9>"$W/locks/work-$key.lock" > "$RUNDIR/$label.log" 2>&1
+  echo $? > "$RUNDIR/$label.rc"; echo $(( $(stamp) - s )) > "$RUNDIR/$label.secs"
+  echo "  done $g rc=$(cat "$RUNDIR/$label.rc") $(cat "$RUNDIR/$label.secs")s"
+}
+
 pids=()
 running=0
 for g in "${GATES[@]}"; do
-  if [[ -z "$(gate_script "$SEED" "$g")" ]]; then echo "missing test/parity/**/$g.sh" > "$RUNDIR/$g.log"; echo 127 > "$RUNDIR/$g.rc"; echo 0 > "$RUNDIR/$g.secs"; continue; fi
+  label="$(gate_label "$g")"
+  if [[ "$g" != suite:* && -z "$(gate_script "$SEED" "$g")" ]]; then
+    echo "missing test/parity/**/$g.sh" > "$RUNDIR/$label.log"; echo 127 > "$RUNDIR/$label.rc"; echo 0 > "$RUNDIR/$label.secs"; continue
+  fi
   if (( running >= slots )); then wait -n; running=$((running - 1)); fi
   run_gate "$g" & running=$((running + 1))
 done
@@ -133,7 +233,15 @@ exec 8>&-
 overall=0
 echo; printf '%-28s %-10s %6s  %s\n' GATE VERDICT SECS DETAIL
 for g in "${GATES[@]}"; do
-  log="$RUNDIR/$g.log"; rc=$(cat "$RUNDIR/$g.rc"); secs=$(cat "$RUNDIR/$g.secs")
+  label="$(gate_label "$g")"
+  log="$RUNDIR/$label.log"; rc=$(cat "$RUNDIR/$label.rc"); secs=$(cat "$RUNDIR/$label.secs")
+  if [[ "$g" == suite:* ]]; then
+    # run_all.sh ends with its verdict and, when it failed, one `  - NAME` line per check.
+    verdict=PASS; [[ "$rc" == 0 ]] || { verdict=FAIL; overall=1; }
+    printf '%-28s %-10s %6s  %s\n' "$g" "$verdict" "$secs" "$(grep -E '^stage1 parity gate' "$log" | tail -1 | cut -c1-110)"
+    [[ "$verdict" == FAIL ]] && { grep -E '^  - ' "$log" | head -40 | sed 's/^/    /'; grep -q '^stage1 parity gate' "$log" || tail -8 "$log" | sed 's/^/      /'; }
+    continue
+  fi
   mapfile -t fails < <(grep -E '^\s*FAIL[ :]' "$log" | grep -v '^\s*FAIL: unknown command' || true)
   skips=0; real=()
   for f in "${fails[@]}"; do

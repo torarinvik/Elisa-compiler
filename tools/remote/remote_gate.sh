@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run stage1 gates on a remote Linux host against COMMITTED trees.
+# Run stage1 gates on a remote Linux host against commits, or a snapshot of a checkout.
 #
-#   tools/remote/remote_gate.sh --host linux-gate [options] <s1-rev> <gate|alias>...
+#   tools/remote/remote_gate.sh --host linux-gate [options] <s1-rev> <gate|alias|suite>...
 #   tools/remote/remote_gate.sh --host linux-gate --attach <run-id>      # re-attach after a drop
 #
 # Options:
@@ -14,9 +14,18 @@
 # Aliases: gen3=self_host_gen3_smoke diag=diagnostics_smoke internal=semantic_internal_diff
 #          escape=adversarial_escape_smoke backend=backend_native_smoke; any other name is the
 #          script <name>.sh below test/parity.
+# Suites run the whole parity gate, test/parity/run_all.sh, with the host's share of cores:
+#          full, quick, profile:NAME, or only:GLOB,GLOB... (the checks whose names match;
+#          a `?` stands for a space inside a named check's name).
+#
+# A revision of WORKTREE (for <s1-rev> or --s0-rev) ships that checkout as it is on disk,
+# uncommitted edits and untracked files included, ignored files not: a snapshot commit is made
+# in a private index without touching the checkout's branch, index or files, and the verdict
+# names that commit. The same edits on the same parent give the same commit, so the host
+# reuses its Stage0 build and seed.
 #
 # What happens: both trees go over with `git archive` (worktrees share the object db, so any
-# commit in either repo works; uncommitted edits are NOT shipped, by design). On the host
+# commit in either repo works; uncommitted edits travel only as a WORKTREE snapshot). On the host
 # (/root/elisa only; the box may be shared): stage0 is built once per rev, stage1 is seeded
 # once per (s1 rev, s0 rev, opt), then every gate runs IN PARALLEL in its own copy of the
 # seeded tree. Output: a per-gate summary; rows the host cannot honour (host_invalid.txt) are
@@ -37,7 +46,7 @@ while [[ $# -gt 0 ]]; do
     --opt) OPT="$2"; shift 2 ;;
     --jobs) JOBS="$2"; shift 2 ;;
     --attach) ATTACH="$2"; shift 2 ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
     *) args+=("$1"); shift ;;
   esac
 done
@@ -54,10 +63,30 @@ mirror() {  # run-id
   rssh "cd $W/runs/$1 && tar -cf - \$(ls -d out rc *.log *.rc *.secs */build/gate-failures 2>/dev/null)" |
     tar -xf - -C "$MIRROR_ROOT/$1" 2>/dev/null || true
 }
+# A rented host's SSH proxy sometimes drops a connection while the run carries on in its own
+# session. follow() then connects again and shows the run's output from the first line it
+# has not shown yet. It stops once the run has exited, or when the host has stayed
+# unreachable for ELISA_REMOTE_RECONNECT_SECS (default 900).
 follow() {  # run-id: block (no polling) until the detached run exits, mirroring as it goes
   ( while sleep "${ELISA_REMOTE_MIRROR_SECS:-60}"; do mirror "$1"; done ) & local mirror_pid=$!
-  # gate_body writes the pid file itself; wait for it rather than race it.
-  rssh "for i in \$(seq 50); do [ -s $W/runs/$1/pid ] && break; sleep 0.2; done; tail -n +1 --pid=\$(cat $W/runs/$1/pid) -f $W/runs/$1/out" || true
+  local shown="$MIRROR_ROOT/$1/followed" reachable_at=$SECONDS started status
+  mkdir -p "$MIRROR_ROOT/$1"
+  : > "$shown"
+  while :; do
+    started=$SECONDS
+    # gate_body writes the pid file itself; wait for it rather than race it.
+    status=0
+    rssh "for i in \$(seq 50); do [ -s $W/runs/$1/pid ] && break; sleep 0.2; done; tail -n +$(( $(wc -l < "$shown") + 1 )) --pid=\$(cat $W/runs/$1/pid) -f $W/runs/$1/out" |
+      tee -a "$shown" || status=${PIPESTATUS[0]}
+    # Any status but ssh's own 255 means tail ended because the run did.
+    [[ "$status" -ne 255 ]] && break
+    (( SECONDS - started > 30 )) && reachable_at=$SECONDS
+    if (( SECONDS - reachable_at > ${ELISA_REMOTE_RECONNECT_SECS:-900} )); then
+      echo "remote_gate: $HOST unreachable for ${ELISA_REMOTE_RECONNECT_SECS:-900}s; re-attach with --attach $1" >&2
+      break
+    fi
+    sleep 15  # poll-ok: a pause before reconnecting to a host that dropped us, not a status poll
+  done
   kill "$mirror_pid" 2>/dev/null || true; wait "$mirror_pid" 2>/dev/null || true
   mirror "$1"
   echo "remote_gate: logs copied to $MIRROR_ROOT/$1"
@@ -67,14 +96,37 @@ if [[ -n "$ATTACH" ]]; then
   exit "$(rssh "cat $W/runs/$ATTACH/rc 2>/dev/null || echo 3" | tail -1)"
 fi
 [[ ${#args[@]} -ge 2 ]] || { echo "usage: remote_gate.sh --host H <s1-rev> <gate>..." >&2; exit 2; }
-S1_REV="$(git -C "$S1_REPO" rev-parse --verify "${args[0]}^{commit}")"
-S0_REV="$(git -C "$S0_REPO" rev-parse --verify "$S0_REV^{commit}")"
+# A commit holding REPO's working tree, built in a private copy of its index. It takes the
+# parent's dates, so the same edits on the same parent always give the same commit.
+snapshot_commit() {  # repo
+  local repo="$1" parent index tree date
+  parent="$(git -C "$repo" rev-parse --verify HEAD)"
+  index="$(mktemp)"
+  cp "$(git -C "$repo" rev-parse --path-format=absolute --git-path index)" "$index"
+  GIT_INDEX_FILE="$index" git -C "$repo" add -A
+  tree="$(GIT_INDEX_FILE="$index" git -C "$repo" write-tree)"
+  rm -f "$index"
+  if [[ "$tree" == "$(git -C "$repo" rev-parse "$parent^{tree}")" ]]; then
+    printf '%s\n' "$parent"
+    return 0
+  fi
+  date="$(git -C "$repo" log -1 --format=%cI "$parent")"
+  GIT_AUTHOR_DATE="$date" GIT_COMMITTER_DATE="$date" \
+    git -C "$repo" commit-tree "$tree" -p "$parent" -m "Working tree of $(basename "$repo") for a remote gate"
+}
+resolve_revision() {  # repo rev
+  if [[ "$2" == WORKTREE ]]; then snapshot_commit "$1"; else git -C "$1" rev-parse --verify "$2^{commit}"; fi
+}
+S1_REV="$(resolve_revision "$S1_REPO" "${args[0]}")"
+S0_REV="$(resolve_revision "$S0_REPO" "$S0_REV")"
 GATES=()
 for g in "${args[@]:1}"; do
   case "$g" in
     gen3) GATES+=(self_host_gen3_smoke) ;; diag) GATES+=(diagnostics_smoke) ;;
     internal) GATES+=(semantic_internal_diff) ;; escape) GATES+=(adversarial_escape_smoke) ;;
-    backend) GATES+=(backend_native_smoke) ;; *) GATES+=("$g") ;;
+    backend) GATES+=(backend_native_smoke) ;;
+    full|quick) GATES+=("suite:$g") ;; profile:*) GATES+=("suite:${g#profile:}") ;;
+    only:*) GATES+=("suite:$g") ;; *) GATES+=("$g") ;;
   esac
 done
 s1=${S1_REV:0:12}; s0=${S0_REV:0:12}
@@ -87,13 +139,27 @@ t0=$(date +%s)
 # half-written tree and two shippers of one rev never interleave.
 # An archive has no .git, so each tree gets a SNAPSHOT naming its commit, which the
 # provenance scripts read in place of `git rev-parse`.
+# A tree travels as the difference from the last tree of its kind (s0 or s1) sent to the host,
+# kept in $W/src/<kind>-base: rsync compares contents and sends only the changed parts, so a
+# one-file edit costs kilobytes, not the whole archive. The base is updated and copied to the
+# revision's own directory under one host lock, which the remote rsync also holds.
 ship() {  # repo rev dir
   if rssh "test -f $3/.shipped"; then return 0; fi
-  local commit; commit="$(git -C "$1" rev-parse "$2^{commit}")"
-  git -C "$1" archive --format=tar "$2" | rssh "mkdir -p $W/locks && exec 9>$W/locks/ship-\$(basename $3).lock && flock 9 &&
-    if [ -f $3/.shipped ]; then cat > /dev/null; else
-      rm -rf $3.part.$RUN && mkdir -p $3.part.$RUN && tar -x -C $3.part.$RUN &&
-      echo 'source_revision: $commit' > $3.part.$RUN/SNAPSHOT && touch $3.part.$RUN/.shipped &&
+  local commit kind stage
+  commit="$(git -C "$1" rev-parse "$2^{commit}")"
+  kind="$(basename "$3")"; kind="${kind%%-*}"
+  stage="$(mktemp -d)"
+  git -C "$1" archive --format=tar "$2" | tar -x -C "$stage"
+  echo "source_revision: $commit" > "$stage/SNAPSHOT"
+  rssh "mkdir -p $W/locks $W/src/$kind-base"
+  rsync -a --delete --checksum --compress \
+    -e "ssh ${SSH_ARGS[*]:0:${#SSH_ARGS[@]}-1}" \
+    --rsync-path="flock $W/locks/ship-$kind.lock rsync" \
+    "$stage/" "${SSH_ARGS[${#SSH_ARGS[@]}-1]}:$W/src/$kind-base/"
+  rm -rf "$stage"
+  rssh "exec 9>$W/locks/ship-$kind.lock && flock 9 &&
+    if [ ! -f $3/.shipped ]; then
+      rm -rf $3.part.$RUN && cp -a $W/src/$kind-base $3.part.$RUN && touch $3.part.$RUN/.shipped &&
       rm -rf $3 && mv $3.part.$RUN $3; fi"
 }
 ship "$S0_REPO" "$S0_REV" "$W/src/s0-$s0" & p0=$!
@@ -108,7 +174,8 @@ rssh "cat > $R/compiler_rebuild_timeout.py" < "$HERE/../../test/parity/shared/co
 rssh "cat > $R/host_invalid.txt" < "$HERE/host_invalid.txt"
 rssh "cat > $R/clang_shim && chmod 755 $R/clang_shim && cp $R/clang_shim $W/bin/.clang.$RUN && mv -f $W/bin/.clang.$RUN $W/bin/clang && for n in clang++ cc; do [ -e $W/bin/\$n ] || ln -s clang $W/bin/\$n; done" < "$HERE/clang_shim"
 echo "ship: $(( $(date +%s) - t0 ))s"
-rssh "cd $R && nohup setsid -f bash $R/gate_body.sh $s1 $s0 $OPT $JOBS ${GATES[*]} > out 2>&1 < /dev/null"
+# Quoted for the host's shell: a suite's globs must reach gate_body.sh unexpanded.
+rssh "cd $R && nohup setsid -f bash $R/gate_body.sh $s1 $s0 $OPT $JOBS $(printf '%q ' "${GATES[@]}") > out 2>&1 < /dev/null"
 # A dropped connection loses nothing on a live host: re-attach with --attach $RUN.
 follow "$RUN"
 rc=$(rssh "cat $R/rc 2>/dev/null || echo 3" | tail -1)
