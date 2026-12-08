@@ -34,8 +34,9 @@ probe written into per-worker `mktemp` directories can share an entry. Stage0 di
 textual `-o` artifacts replace the caller's source paths with placeholders and restore them on a
 hit. Binary modes keep artifact bytes unchanged and include the exact input and base paths in
 their key; this avoids rewriting path bytes or marker-like data in object/bitcode files. Only rc
-0 and outputless rc 1 responses from admitted modes are stored; output-mode rejections are
-recomputed on every call. ELISA_S0_CACHE=0 bypasses; ELISA_S0_CACHE_DIR relocates the store (default
+0 and rc 1 responses from admitted modes are stored. A rejection that names an output file is
+stored only when nothing was at that path before or after the compile, and replayed only while
+nothing is there, so the replay leaves the path as the compile would. ELISA_S0_CACHE=0 bypasses; ELISA_S0_CACHE_DIR relocates the store (default
 ~/.cache/elisa-s0cache). ELISA_S0_CACHE_STATS=<file> appends one `hit|miss|bypass` line per call
 so a gate run can report its hit rate.
 """
@@ -54,6 +55,8 @@ PASS_THROUGH_FLAGS = {"-link", "-L", "-l", "-addr", "-filter", "-run", "-I", "-i
 BINARY_MODES = {"obj", "bc"}
 CACHE_OBJECT_MAX_BYTES = 64 << 20
 CACHE_RC_MAX_BYTES = 16
+# Marks a stored rejection whose compile found nothing at its output path and left nothing there.
+REJECTION_LEFT_NO_OUTPUT = "rejection-left-no-output"
 # Output-affecting settings read by the compiler or its selected subprocesses.
 KEYED_ENV = (
     "ELISACORE_BUILD_CACHE", "ELISACORE_FAST_MATH", "ELISACORE_FORCE_BOUNDS_CHECK",
@@ -181,7 +184,8 @@ def unmask(data, inpath, base):
 def cache_entry_paths_are_regular(entry):
     root = os.path.dirname(os.path.dirname(entry))
     shard = os.path.dirname(entry)
-    files = [os.path.join(entry, name) for name in ("rc", "out", "err", "path", "obj", "certificate")]
+    files = [os.path.join(entry, name)
+             for name in ("rc", "out", "err", "path", "obj", "certificate", REJECTION_LEFT_NO_OUTPUT)]
     for path in (root, shard, entry):
         try:
             mode = os.lstat(path).st_mode
@@ -354,11 +358,14 @@ def main():
             rc = int(read_cache_file_bounded(rc_file, CACHE_RC_MAX_BYTES).decode("ascii").strip())
             if rc not in (0, 1):
                 raise ValueError("invalid cached exit status")
-            # A failed `-o` invocation may leave an older artifact in place.
-            # Since the output path is intentionally excluded from the key, a
-            # rejection with an output target cannot safely replay file state.
-            if output is not None and rc != 0:
-                raise ValueError("uncacheable output-mode rejection")
+            # A failed `-o` invocation may leave an older artifact in place, and the output
+            # path is not part of the key. A rejection was stored only when the compile found
+            # nothing at its output path and left nothing there, so it replays only while the
+            # caller's output path is empty too.
+            if output is not None and rc != 0 and (
+                    not os.path.isfile(os.path.join(entry, REJECTION_LEFT_NO_OUTPUT))
+                    or os.path.lexists(output)):
+                raise ValueError("output-mode rejection with a file at its output path")
             out = unmask(read_cache_file_bounded(
                 os.path.join(entry, "out"), CACHE_TEXT_MAX_BYTES), inpath, base)
             err = unmask(read_cache_file_bounded(
@@ -366,7 +373,7 @@ def main():
             if len(out) > CACHE_TEXT_MAX_BYTES or len(err) > CACHE_TEXT_MAX_BYTES:
                 raise ValueError("expanded cache output exceeds size limit")
             art, art_path = None, os.path.join(entry, "obj")
-            if output is not None:
+            if output is not None and rc == 0:
                 if not os.path.isfile(art_path):
                     raise ValueError("cached output-mode entry has no artifact")
                 art = read_cache_file_bounded(art_path, CACHE_OBJECT_MAX_BYTES)
@@ -387,6 +394,7 @@ def main():
         except (OSError, ValueError):
             pass  # a torn entry, or an unpatchable artifact: fall through and recompute
     output_tracking = output is not None
+    output_absent_before = output is not None and not os.path.lexists(output)
     output_before = None
     if output_tracking:
         try:
@@ -450,8 +458,11 @@ def main():
                         and not has_placeholder_marker(proc.stderr_data))
     if have_art and mode not in BINARY_MODES and has_placeholder_marker(produced_artifact):
         placeholder_safe = False
+    rejection_left_no_output = (output is not None and proc.returncode == 1
+                                and output_absent_before and not os.path.lexists(output))
     cacheable_return = (output is None and proc.returncode in (0, 1)
-                        or output is not None and proc.returncode == 0 and have_art) and placeholder_safe
+                        or output is not None and proc.returncode == 0 and have_art
+                        or rejection_left_no_output) and placeholder_safe
     # Incomplete analysis checkpoints carry resumable work. Core currently uses
     # a dedicated non-cacheable exit status, but keep the marker check defensive
     # in case a wrapper or future status change makes the response look cacheable.
@@ -494,6 +505,8 @@ def main():
             if have_art:
                 with open(os.path.join(tmp, "obj"), "wb") as f:
                     f.write(cached_art)
+            if rejection_left_no_output:
+                open(os.path.join(tmp, REJECTION_LEFT_NO_OUTPUT), "wb").close()
             with open(os.path.join(tmp, "rc"), "w") as f:
                 f.write(str(proc.returncode))
             try:

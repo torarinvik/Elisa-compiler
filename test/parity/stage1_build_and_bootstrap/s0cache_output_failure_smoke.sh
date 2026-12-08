@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 python3 "$ROOT/test/parity/stage1_build_and_bootstrap/s0cache_output_failure_cases.py" "$ROOT/tools/s0cache"
 python3 "$ROOT/test/parity/stage1_build_and_bootstrap/s0cache_oracle_environment.py" "$ROOT/tools/s0cache"
+python3 "$ROOT/test/parity/stage1_build_and_bootstrap/s0cache_rejection_replay.py" "$ROOT/tools/s0cache"
 
 # The wrapper removes the gate's variables from Stage0's environment because Stage0 reads none
 # of them. Stage0 starting to read one would silently lose it, so its source is checked too.

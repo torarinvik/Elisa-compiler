@@ -96,10 +96,14 @@ with tempfile.TemporaryDirectory(prefix="s0cache-output-failure-") as temp:
     ):
         env[name] = ""
 
+    # The fake rejects or accepts as FAKE_EXIT says, which the cache cannot see, so the
+    # rejections get a source of their own; s0cache_rejection_replay.py covers their caching.
+    rejected_source = root / "rejected.elisa"
+    rejected_source.write_text(source.read_text())
     stale = root / "stale.o"
     stale.write_bytes(b"old artifact")
     first = subprocess.run(
-        [sys.executable, str(wrapper), "-emit", "obj", "-o", str(stale), str(source)],
+        [sys.executable, str(wrapper), "-emit", "obj", "-o", str(stale), str(rejected_source)],
         env=env, check=False,
     )
     assert first.returncode == 1
@@ -107,12 +111,13 @@ with tempfile.TemporaryDirectory(prefix="s0cache-output-failure-") as temp:
 
     absent = root / "absent.o"
     second = subprocess.run(
-        [sys.executable, str(wrapper), "-emit", "obj", "-o", str(absent), str(source)],
+        [sys.executable, str(wrapper), "-emit", "obj", "-o", str(absent), str(rejected_source)],
         env=env, check=False,
     )
     assert second.returncode == 1
     assert not absent.exists(), "rejection replayed the stale artifact to a new output path"
-    assert calls.read_text().splitlines() == ["call", "call"], "output rejection was replayed from cache"
+    assert calls.read_text().splitlines() == ["call", "call"], \
+        "a rejection that found a file at its output path was replayed from cache"
 
     bad_cache_root = root / "cache-root-file"
     bad_cache_root.write_text("not a directory")
