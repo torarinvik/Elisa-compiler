@@ -211,21 +211,16 @@ fi
 # wide, flaky one. ELISA_GATE_JOBS still overrides for a machine known to be quiet.
 source "$REPO_ROOT/test/parity/shared/gate_runner/gate_memory_jobs.sh"
 GATE_JOBS="${ELISA_GATE_JOBS:-$(gate_jobs_by_memory)}"
-# Inner fan-out per worker: the pool already fills the host, so each harness gets its share
-# (host width / pool), never the whole core count again (Phase T — nested `xargs -P nproc`
-# under a 32-wide pool put 60-98 runnable processes on a 7.68-CPU quota).
-#
-# With a FLOOR of 2, and a wider allowance for the long poles. An exact fair share reached
-# `-P 1` on the quota-bound box (host 8 / pool 8) and serialised `differential_corpus`, the
-# check that sets the gate's makespan: 226 programs one at a time while pool slots drained
-# to idle (measured: still running at 25 min, against 121 s at -P 32). A long pole starved
-# to one process costs far more wall than the mild oversubscription of unblocking it.
+# Inner fan-out per worker: the pool already fills the host, so a check that runs its own
+# programs in parallel gets its share of the host (host width / pool, at least 2), never the
+# whole core count: nested `xargs -P nproc` under a wide pool puts several times more
+# runnable processes on the host than it has cores. A long check is split into shards
+# (SHARDS below) rather than given more processes, so it spreads over the pool instead of
+# crowding it.
 source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
 _host_w="$(elisa_host_jobs)"
 _fair=$(( (_host_w + GATE_JOBS - 1) / GATE_JOBS )); (( _fair < 2 )) && _fair=2
 export ELISA_JOBS="${ELISA_JOBS:-$_fair}"
-_heavy=$(( (_host_w + 1) / 2 )); (( _heavy < _fair )) && _heavy=$_fair
-export ELISA_HEAVY_JOBS="${ELISA_HEAVY_JOBS:-$_heavy}"
 
 # The tree content hash is taken ONCE here, pre-dispatch, on a quiesced tree — checks that
 # create and delete scratch files inside test/ mid-run otherwise make every
@@ -357,22 +352,23 @@ push() {
 # runs every sweep whole.
 shard_scale="${ELISA_GATE_SHARD_SCALE:-$(( GATE_JOBS / 8 ))}"
 (( shard_scale < 1 )) && shard_scale=1
-push_smoke() {
-  local smoke="$1" name shard_count shard_number
-  name="$(basename "$smoke")"
-  shard_count="$(sed -n -E 's/^# gate-shards: ([0-9]+).*/\1/p' "$smoke" | head -1)"
+# push_sweep NAME SCRIPT: one check, or its shards when SCRIPT declares `# gate-shards: N`.
+push_sweep() {
+  local name="$1" script="$2" shard_count shard_number
+  shard_count="$(sed -n -E 's/^# gate-shards: ([0-9]+).*/\1/p' "$script" | head -1)"
   if [[ -z "$shard_count" || "$shard_count" -le 1 || "${ELISA_GATE_NO_SHARDS:-0}" == 1 ]]; then
-    push "$name" "$smoke"
+    push "$name" "$script"
     return 0
   fi
   shard_count=$((shard_count * shard_scale))
   for ((shard_number = 1; shard_number <= shard_count; shard_number++)); do
     push "$name [$shard_number/$shard_count]" \
-      "$REPO_ROOT/test/parity/shared/gate_runner/run_shard.sh" "$shard_number/$shard_count" "$smoke"
+      "$REPO_ROOT/test/parity/shared/gate_runner/run_shard.sh" "$shard_number/$shard_count" "$script"
   done
 }
+push_smoke() { push_sweep "$(basename "$1")" "$1"; }
 
-push "behavioural differential corpus (ratchet)" "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"
+push_sweep "behavioural differential corpus (ratchet)" "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"
 # The file COUNT used to be in this label and rotted every time the frontend was split into
 # more part files; what the check actually asserts is the zero, so only the zero is named.
 push "self-hostable (0 unresolved across the frontend)" "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/check_self_hostable.sh"

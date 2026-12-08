@@ -24,13 +24,15 @@
 #
 #   --verbose also lists the slowest compiles, by wall seconds, with the compiler that ran them.
 #
-# PARALLEL (Phase T, 2026-09-06): every program is independent, so the per-program work
-# runs under `xargs -P` (ELISA_CORPUS_JOBS, default = core count). The script re-enters
-# itself as `--batch <work> <src>...` for small batches. The parent verifies compiler
-# provenance before and after the run; each worker writes one result file per program
-# under $WORK/res.
-# Nothing is shared between workers but the read-only compilers. Measured: 49 min serial
-# on a 32-core host -> minutes.
+# PARALLEL: every program is independent, so the per-program work runs under `xargs -P`
+# (ELISA_CORPUS_JOBS, else the gate's fair share ELISA_JOBS, else the core count). The script
+# re-enters itself as `--batch <work> <src>...` for small batches. The parent verifies
+# compiler provenance before and after the run; each worker writes one result file per
+# program under $WORK/res. Nothing is shared between workers but the read-only compilers.
+#
+# gate-shards: 8 — the gate runs this corpus as 8 checks (more on a wide pool), each over its
+# share of the programs (test/parity/shared/gate_runner/gate_shard.sh). The ratchet holds per
+# shard: no shard may show a mismatch, and the decline baseline is zero.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -264,7 +266,14 @@ if [[ "${1:-}" != "--batch" && "${1:-}" != "--one" ]]; then
       | grep -v '\.xfail\.elisa$' \
       | grep -v '\.neg\.elisa$' \
       | tr '\n' '\0' | xargs -0 grep -L 'corpus: deliberate-decline' 2>/dev/null \
-      | sort > "$WORK/programs.txt"
+      | sort > "$WORK/all_programs.txt"
+    # This run's shard of the corpus: all of it unless the gate split the check.
+    source "$ROOT/test/parity/shared/gate_runner/gate_shard.sh"
+    corpus_size="$(wc -l < "$WORK/all_programs.txt" | tr -d '[:space:]')"
+    gate_shard_lines < "$WORK/all_programs.txt" > "$WORK/programs.txt"
+    if [[ "$corpus_size" -gt 0 && ! -s "$WORK/programs.txt" ]]; then
+        gate_shard_nothing_to_do "differential corpus" "$corpus_size"
+    fi
 fi
 
 # ---- one program (worker mode). Prints exactly one line: KIND<TAB>name<TAB>detail
@@ -369,14 +378,16 @@ if [[ "${1:-}" == "--batch" || "${1:-}" == "--one" ]]; then
 fi
 
 source "$ROOT/test/parity/shared/host_jobs.sh"
-# A long pole: it starts first and sets the gate's makespan, so it takes the wider
-# allowance (ELISA_HEAVY_JOBS, exported by run_all) rather than the fair share.
-JOBS="${ELISA_CORPUS_JOBS:-${ELISA_HEAVY_JOBS:-$(elisa_host_jobs)}}"
+JOBS="${ELISA_CORPUS_JOBS:-${ELISA_JOBS:-$(elisa_host_jobs)}}"
+# Up to 8 programs per worker start, fewer when a shard is small, so every worker gets some.
+batch=$(( ($(wc -l < "$WORK/programs.txt") + JOBS - 1) / JOBS ))
+(( batch > 8 )) && batch=8
+(( batch < 1 )) && batch=1
 mkdir -p "$WORK/res"
 # Workers get /dev/null on stdin (a compiled program that reads input must not drain the
 # list) and the corpus as NUL-separated arguments (paths contain spaces).
 tr '\n' '\0' < "$WORK/programs.txt" \
-  | xargs -0 -P "$JOBS" -n 8 env ELISACORE_BIN="$ELISACORE_BIN" ELISA_STAGE1_BIN="$STAGE1" ELISA_RUNTIME_OBJ="$RUNTIME_OBJ" ELISA_CORE="$ELISA_CORE" LLVM_CONFIG="$LLVM_CONFIG" \
+  | xargs -0 -P "$JOBS" -n "$batch" env ELISACORE_BIN="$ELISACORE_BIN" ELISA_STAGE1_BIN="$STAGE1" ELISA_RUNTIME_OBJ="$RUNTIME_OBJ" ELISA_CORE="$ELISA_CORE" LLVM_CONFIG="$LLVM_CONFIG" \
       bash "$0" --batch "$WORK"
 
 dispatch_status=$?
@@ -471,7 +482,7 @@ if [ "$declined" -gt "$allowed_declines" ]; then
     echo "  (see test/fixtures/differential_corpus.baseline)" >&2
     rc=1
 fi
-if [ "$declined" -lt "$allowed_declines" ]; then
+if [ "$declined" -lt "$allowed_declines" ] && gate_shard_is_whole; then
     echo "differential corpus: IMPROVED to $declined declines (baseline $allowed_declines) — commit it: echo $declined > $BASELINE" >&2
 fi
 [ "$rc" -eq 0 ] && echo "differential corpus OK: $match match, 0 mismatches, $declined declined (baseline $allowed_declines)" >&2

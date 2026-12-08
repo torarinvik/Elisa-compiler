@@ -162,7 +162,7 @@ run_gate() {
     [[ -x "$d/tools/s0cache" ]] && export ELISACORE_BIN="$d/tools/s0cache"
     export ELISA_STAGE1_BIN="$d/bin/elisac-stage1" ELISA_RUNTIME_OBJ="$d/build/runtime/elisacore_runtime.o"
     export TMPDIR="$d/build/tmp" HOME="$d/home" ELISA_STAGE1_MAX_RSS_KB="${ELISA_STAGE1_MAX_RSS_KB:-33554432}"
-    export ELISA_JOBS=$per ELISA_GATE_JOBS=$per ELISA_HEAVY_JOBS=$per ELISA_INTERNAL_JOBS=$per \
+    export ELISA_JOBS=$per ELISA_GATE_JOBS=$per ELISA_INTERNAL_JOBS=$per \
       ELISA_DIAG_JOBS=$per ELISA_ACCEPT_JOBS=$per ELISA_CORPUS_JOBS=$per ELISA_LOCAL_JOBS=$per
     bash "$(gate_script . "$g")"
   ) > "$RUNDIR/$label.log" 2>&1

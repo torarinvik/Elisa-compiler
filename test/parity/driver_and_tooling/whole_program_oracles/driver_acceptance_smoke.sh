@@ -27,6 +27,9 @@
 #
 # Every disagreement fails. A deliberate Stage1 safety rejection is still reported:
 # Stage0 must be fixed rather than making Stage1 accept an unsafe program.
+#
+# gate-shards: 8 — the gate runs this check as 8 checks (more on a wide pool), each comparing
+# both configurations over its share of the fixtures (test/parity/shared/gate_runner/gate_shard.sh).
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -113,25 +116,30 @@ trap cleanup_acceptance EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
-# A long pole: it starts first and sets the gate's makespan, so it takes the wider
-# allowance (ELISA_HEAVY_JOBS, exported by run_all) rather than the fair share.
-JOBS="${ELISA_ACCEPT_JOBS:-${ELISA_HEAVY_JOBS:-$(elisa_host_jobs)}}"
+JOBS="${ELISA_ACCEPT_JOBS:-${ELISA_JOBS:-$(elisa_host_jobs)}}"
+
+# The fixtures sit in topic folders below test/fixtures/diagnostics; their file names are
+# unique, so each worker's result file is named after the fixture alone. This run compares
+# its shard of them: all of them unless the gate split the check.
+source "$REPO_ROOT/test/parity/shared/gate_runner/gate_shard.sh"
+fixture_count="$(find "$REPO_ROOT/test/fixtures/diagnostics" -name '*.elisa' -print | wc -l | tr -d '[:space:]')"
+find "$REPO_ROOT/test/fixtures/diagnostics" -name '*.elisa' -print0 | LC_ALL=C sort -z | gate_shard_paths > "$WORK/fixtures"
+if [[ "$fixture_count" -gt 0 && ! -s "$WORK/fixtures" ]]; then
+    gate_shard_nothing_to_do "driver acceptance" "$fixture_count"
+fi
 
 # Compare both drivers over every fixture. $1 is "bare" or "withstd"; echoes the
 # disagreement count and prints one line per disagreement (sorted, so gate logs diff).
 compare_all() {
     local mode="$1" disagree=0 accept_gap=0 reject_gap=0 inconclusive=0 processed=0 resdir="$WORK/$1" verdict name r1 r0 logs deliberate note expected actual
     mkdir -p "$resdir"
-    # The fixtures sit in topic folders below test/fixtures/diagnostics; their file names are
-    # unique, so each worker's result file is named after the fixture alone.
-    expected="$(find "$REPO_ROOT/test/fixtures/diagnostics" -name '*.elisa' -print | wc -l | tr -d '[:space:]')"
+    expected="$(tr -cd '\0' < "$WORK/fixtures" | wc -c | tr -d '[:space:]')"
     if [ "$expected" -eq 0 ]; then
         echo "  [$mode] INCONCLUSIVE: no diagnostic fixtures found" >&2
         echo "0 0 0 1"
         return
     fi
-    if ! find "$REPO_ROOT/test/fixtures/diagnostics" -name '*.elisa' -print0 \
-        | xargs -0 -P "$JOBS" -n 1 bash "${BASH_SOURCE[0]}" --one "$mode" "$resdir"; then
+    if ! xargs -0 -P "$JOBS" -n 1 bash "${BASH_SOURCE[0]}" --one "$mode" "$resdir" < "$WORK/fixtures"; then
         echo "  [$mode] INCONCLUSIVE: a fixture worker failed" >&2
         inconclusive=$((inconclusive + 1))
     fi

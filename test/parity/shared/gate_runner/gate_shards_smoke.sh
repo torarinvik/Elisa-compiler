@@ -5,9 +5,11 @@
 # 1. For every shard count a sweep declares (`# gate-shards: N`), and for four times that
 #    count (what a wide pool runs), the shards of regression_sweep together hold every
 #    program of the unsharded sweep exactly once.
+#    gate_shard.sh, which the other sweeps use, deals lines and NUL-separated paths the same
+#    way, and a shard that holds nothing ends its check as a pass.
 # 2. The shards of the malformed-input fuzz hold every mutant exactly once, unchanged.
-# 3. gate_dispatch.py on one worker runs checks in order of their recorded time, estimates a
-#    shard never measured alone from its whole sweep, and starts a lane by its members' total.
+# 3. gate_dispatch.py on one worker runs checks in order of their recorded time and estimates
+#    a shard never measured alone from its whole sweep.
 set -uo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 WORK="$(mktemp -d)"
@@ -42,6 +44,22 @@ for count in $declared_counts $(for declared in $declared_counts; do echo $((dec
 done
 ( export ELISA_GATE_SHARD=0/8; source "$REPO_ROOT/test/repro/regression_programs.sh"; regression_sweep ) \
     >/dev/null 2>&1 && fail "regression_sweep accepted shard 0/8"
+
+# gate_shard.sh: seven items, one with a space in it, over three and over nine shards.
+source "$REPO_ROOT/test/parity/shared/gate_runner/gate_shard.sh"
+printf 'item %s\n' 1 2 3 4 5 6 7 > "$WORK/items"
+for count in 3 9; do
+    : > "$WORK/line_union"; : > "$WORK/path_union"
+    for ((shard = 1; shard <= count; shard++)); do
+        ELISA_GATE_SHARD="$shard/$count" gate_shard_lines < "$WORK/items" >> "$WORK/line_union"
+        tr '\n' '\0' < "$WORK/items" | ELISA_GATE_SHARD="$shard/$count" gate_shard_paths | tr '\0' '\n' >> "$WORK/path_union"
+    done
+    sort "$WORK/line_union" | cmp -s - "$WORK/items" || fail "the $count line shards are not exactly the 7 items"
+    sort "$WORK/path_union" | cmp -s - "$WORK/items" || fail "the $count path shards are not exactly the 7 items"
+done
+( ELISA_GATE_SHARD=9/9 gate_shard_nothing_to_do "probe" 7 ) | grep -q 'nothing to check' \
+    || fail "an empty shard did not say it had nothing to check"
+( ELISA_GATE_SHARD=9/9 gate_shard_nothing_to_do "probe" 7 ) >/dev/null || fail "an empty shard did not pass"
 
 # 2. The fuzz shards hold every mutant of the whole corpus once, with the same label and bytes.
 fuzz_list() {

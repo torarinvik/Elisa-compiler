@@ -16,6 +16,7 @@ while IFS= read -r regression_program; do
 done < <(find "$(dirname -- "${BASH_SOURCE[0]}")" -path '*/borrow_and_escape_suites' -prune \
     -o -name '*.elisa' -print | LC_ALL=C sort)
 unset regression_program
+source "$(dirname -- "${BASH_SOURCE[0]}")/../parity/shared/gate_runner/gate_shard.sh"
 
 # regression_sweep [EXTRA_PROGRAM...]
 #
@@ -23,24 +24,21 @@ unset regression_program
 # only this run's shard of them. The gate splits a long sweep into shards that run as separate
 # checks: it sets ELISA_GATE_SHARD to "K/N" (K counts from 1), and shard K keeps every N-th
 # program starting at the K-th. Together the N shards cover every program exactly once. With
-# ELISA_GATE_SHARD unset the sweep keeps every program.
+# ELISA_GATE_SHARD unset the sweep keeps every program. A shard that holds none of them ends
+# the calling smoke as a pass (a wide pool can have more shards than a sweep has programs).
 regression_sweep() {
-    local all_programs=("${REGRESSION_PROGRAMS[@]}" "$@")
-    local shard="${ELISA_GATE_SHARD:-1/1}"
-    if [[ ! "$shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
-        echo "regression_sweep: ELISA_GATE_SHARD must be K/N with 1 <= K <= N, got '$shard'" >&2
-        exit 2
-    fi
-    local shard_number="${BASH_REMATCH[1]}" shard_count="${BASH_REMATCH[2]}" index
+    local all_programs=("${REGRESSION_PROGRAMS[@]}" "$@") index
+    gate_shard_parse
     SWEEP_PROGRAMS=()
     for index in "${!all_programs[@]}"; do
-        (( index % shard_count == shard_number - 1 )) && SWEEP_PROGRAMS+=("${all_programs[$index]}")
+        (( index % GATE_SHARD_COUNT == GATE_SHARD_NUMBER - 1 )) && SWEEP_PROGRAMS+=("${all_programs[$index]}")
     done
-    if (( ${#SWEEP_PROGRAMS[@]} == 0 )); then
-        echo "regression_sweep: shard $shard holds none of the ${#all_programs[@]} programs" >&2
+    if (( ${#all_programs[@]} == 0 )); then
+        echo "regression_sweep: there are no programs to sweep" >&2
         exit 2
     fi
-    if (( shard_count > 1 )); then
-        echo "regression sweep: shard $shard, ${#SWEEP_PROGRAMS[@]} of ${#all_programs[@]} programs"
+    (( ${#SWEEP_PROGRAMS[@]} == 0 )) && gate_shard_nothing_to_do "regression sweep" "${#all_programs[@]}"
+    if (( GATE_SHARD_COUNT > 1 )); then
+        echo "regression sweep: shard $GATE_SHARD_NUMBER/$GATE_SHARD_COUNT, ${#SWEEP_PROGRAMS[@]} of ${#all_programs[@]} programs"
     fi
 }

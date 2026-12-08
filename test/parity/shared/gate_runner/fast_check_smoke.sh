@@ -10,10 +10,10 @@ AREAS="$ROOT/test/parity/shared/gate_runner/fast_check_areas.tsv"
 fail() { echo "fast_check_smoke: FAIL $*" >&2; exit 1; }
 
 # Every check name run_all.sh can run: the smokes by file name, then the named checks
-# (`push "NAME" …`).
+# (`push "NAME" …` and `push_sweep "NAME" …`).
 check_names="$(
   find "$ROOT/test/parity" -name '*_smoke.sh' -exec basename {} \;
-  sed -n -E 's/^push "([^"]+)".*/\1/p' "$ROOT/test/parity/run_all.sh"
+  sed -n -E 's/^push(_sweep)? "([^"]+)".*/\2/p' "$ROOT/test/parity/run_all.sh"
 )"
 grep -qxF 'parser acceptance parity (stage1 == stage0)' <<< "$check_names" ||
   fail "could not read the named checks from run_all.sh"
