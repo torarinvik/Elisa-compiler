@@ -26,8 +26,9 @@ diagnostics still run, including an invalid callee returning a scalar record.
 Full O0 driver bootstrap attempts still reach the 30-second limit during body
 analysis. A warm proof-cache comparison also timed out. Precompute inference still
 measured about 6.53 seconds after these changes, so no end-to-end timing improvement
-or successful current stage1 rebuild is established. The existing shard cache
-starts after analysis and cannot bypass that remaining gate.
+or successful current stage1 rebuild is established. The
+[partition object cache](../partition_object_cache.md) starts after analysis and
+cannot bypass that remaining gate.
 
 `test/breadth/check_native.elisa` is a native diagnostic driver for the complete
 current `Semantic::check` entry point; `scripts/development_probes/expand_source_probe.py` prepares an

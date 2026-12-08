@@ -22,9 +22,6 @@ for part in \
   stage1_object_cache/stage1_object_cache.py \
   stage1_object_cache/stage1_object_cache_files.py \
   stage1_object_cache/stage1_object_cache_merger.py \
-  stage1_shard_cache/stage1_shard_cache.py \
-  stage1_shard_cache/stage1_shard_batch.py \
-  stage1_shard_cache/stage1_shard_serialization.py \
   stage1_artifact_fingerprint.py \
   stage1_toolchain_fingerprint.py \
   stage1_build_support/stage1_seed_deadline.py \

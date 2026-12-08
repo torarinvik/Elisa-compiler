@@ -254,4 +254,4 @@ Elisa Core's separate Go compile-server now calls
 but the saved integration and benchmark evidence is revision-mismatched and
 does not establish current-tree end-to-end speedup. These are distinct paths.
 
-The working repository's current status and measured baselines remain in [incremental compilation design](../../compiler/incremental_compilation/README.md) and [pre-optimization shard cache design](../../compiler/preoptimization_shard_cache.md). This reference study does not qualify the full incremental-compilation objective and did not run the test suite.
+The working repository's current status and measured baselines remain in [incremental compilation design](../../compiler/incremental_compilation/README.md). The [partition object cache](../../compiler/partition_object_cache.md) has since replaced the O0 shard cache. This reference study does not qualify the full incremental-compilation objective and did not run the test suite.

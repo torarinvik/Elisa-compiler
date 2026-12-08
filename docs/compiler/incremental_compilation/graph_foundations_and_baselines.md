@@ -10,7 +10,8 @@ replayed, and checker behavior and edit performance are unchanged. The target
 descriptor also records both module and machine triples/layouts plus CPU and
 features, rejecting mismatched pairs. Executable/LLVM path discovery is
 available on Linux and macOS, while mapped-image digest attestation remains
-unsupported; the Stage1 CLI's O0 shard-cache route therefore remains unwired.
+unsupported. The Stage1 rebuild's [partition object cache](../partition_object_cache.md)
+keys optimised partitions on their bitcode instead of on the compiler image.
 The separate Go Core compile-server does have a narrow caller: named incremental
 object requests route through `IncrementalObjectSession.WriteObject` after fresh
 analysis. That source integration does not qualify the Stage1 CLI path or a

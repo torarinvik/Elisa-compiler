@@ -328,7 +328,6 @@ Everything else lives in a folder named after its job:
 | [`semantic_parallel_audit/tests/`](../../scripts/semantic_parallel_audit/tests/) | Unit tests and shared test fixtures for the semantic parallel-pass audit and the pipeline-source reader it uses. |
 | [`stage1_build_support/`](../../scripts/stage1_build_support/) | Helpers behind the Stage1 build wrappers and their tests: seed linking, seed deadlines, the retained-analysis server, install snapshots, the rebuild (`stage1_rebuild.sh`) and its partition object cache (`stage1_part_cache.py`), the Stage0 provenance alias, file waiting, and the second-generation self-host build (`self_host_gen2.sh`). |
 | [`stage1_object_cache/`](../../scripts/stage1_object_cache/) | The opt-in Stage1 object cache (safe file access, merger fingerprints, publication and restore) and its unit tests. |
-| [`stage1_shard_cache/`](../../scripts/stage1_shard_cache/) | The Stage1 preoptimization shard cache (tickets, batch publication, atomic serialization) and its unit tests. |
 
 Files keep their names when they move, so `find scripts -name wasm_build.py`
 finds a helper that an older note calls `scripts/wasm_build.py`. Run every
