@@ -62,7 +62,9 @@ emit() {
     fi
     local status=$?
     # Some reports name files by absolute path; the repository root is dropped from them.
-    REPO_ROOT="$REPO_ROOT" perl -pe 's/\Q$ENV{REPO_ROOT}\E\///g' "$3.raw" >"$3"
+    # A generated arena is named after its position in the whole input, which counts the
+    # path's characters too, so its number is masked.
+    REPO_ROOT="$REPO_ROOT" perl -pe 's/\Q$ENV{REPO_ROOT}\E\///g; s/\b__auto_\d+\b/__auto_N/g' "$3.raw" >"$3"
     return "$status"
 }
 
