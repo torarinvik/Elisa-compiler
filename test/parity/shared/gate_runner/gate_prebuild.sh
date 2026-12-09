@@ -41,8 +41,17 @@ if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
   # Each builder publishes atomically, so a check that finds an artifact missing builds it
   # itself, and reports why when it cannot.
   source "$REPO_ROOT/test/parity/shared/gate_runner/gate_memory_jobs.sh"
-  build_easm_driver() { REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_easm_project_driver.sh" >/dev/null 2>&1; }
-  build_emit_native() { REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_emit_native.sh" >/dev/null 2>&1; }
+  # A build that stops early leaves the previous artifact, if any, in place: a refused source,
+  # or Stage0 saving its analysis checkpoint on a cold start. Say so, since every check that
+  # uses the artifact then builds it again, finishing the build or reporting the refusal.
+  build_easm_driver() {
+    REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_easm_project_driver.sh" >/dev/null 2>&1 ||
+      echo "prebuild: build/easm_project_driver was not built here; the checks that use it build it themselves" >&2
+  }
+  build_emit_native() {
+    REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_emit_native.sh" >/dev/null 2>&1 ||
+      echo "prebuild: build/emit_native was not built here; the checks that use it build it themselves" >&2
+  }
   if (( $(gate_jobs_by_memory) >= 8 )); then
     build_easm_driver & easm_driver_build=$!
     build_emit_native & emit_native_build=$!
