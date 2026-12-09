@@ -9,8 +9,12 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 FIXTURES="${DIAGNOSTIC_DIFF_FIXTURES:-$REPO_ROOT/test/fixtures/diagnostics}"
 
-source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
-source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+# A worker (`--one`, below) is given the oracle, the reporter and the product by the parent,
+# which has resolved and checked them; checking them again took most of each fixture's time.
+if [ "${1:-}" != "--one" ]; then
+    source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
+    source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+fi
 source "$REPO_ROOT/test/parity/shared/stage1_report.sh"
 
 # Strips the LOCATION prefix and collapses runs of whitespace. Nothing else.
@@ -133,7 +137,8 @@ if [ "$fixture_count" -gt 0 ] && [ ! -s "$WORK/fixtures" ]; then
     gate_shard_nothing_to_do "diagnostics diff" "$fixture_count"
 fi
 tr '\n' '\0' < "$WORK/fixtures" \
-  | xargs -0 -P "$JOBS" -n 1 env ELISACORE_BIN="$ELISACORE_BIN" ELISA_CORE="$ELISA_CORE" bash "$0" --one "$WORK"
+  | xargs -0 -P "$JOBS" -n 1 env ELISACORE_BIN="$ELISACORE_BIN" ELISA_CORE="$ELISA_CORE" RPT="$RPT" STAGE1_BIN="$STAGE1_BIN" \
+      bash "$0" --one "$WORK"
 
 failed=0
 checked=0
