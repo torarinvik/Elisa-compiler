@@ -14,7 +14,6 @@ ORACLE_DIR="$ELISA_CORE/compiler"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 ORACLE="$WORK/oracle.tsv"
-MISMATCHES="$WORK/mismatches.tsv"
 
 export ELISA_CORE
 export REPO_ROOT
@@ -28,43 +27,47 @@ case_count="$(wc -l < "$ORACLE" | tr -d ' ')"
     exit 1
 }
 
-# Compares case N: whether Stage0's parser rejected it against whether Stage1's parse reporter
-# finds an error. A disagreement writes case_N.mismatch, the oracle row with Stage1's count.
-classify_case() {
-    local case="$WORK/case_$1" name expected_errors notices encoded actual_errors
-    IFS=$'\t' read -r name expected_errors notices encoded < "$case.row"
-    actual_errors="$("$RPT" < "$case.elisa" | awk '$1 == "P" && v == "" { v = $2 } END { print v }')"
-    [[ -n "$actual_errors" ]] || actual_errors=999999
-    if (( (expected_errors > 0) != (actual_errors > 0) )); then
-        printf '%s\t%s\t%s\t%s\n' "$name" "$expected_errors" "$actual_errors" "$encoded" > "$case.mismatch"
-    fi
-}
-# Every case is written out first, its oracle row and its decoded source, then the cases are
-# compared on the check's share of the host's cores.
-python3 - "$ORACLE" "$WORK" <<'WRITE_CASES'
-import base64, os, sys
-oracle, work = sys.argv[1:]
-for number, row in enumerate(open(oracle, encoding="utf-8"), start=1):
-    encoded = row.rstrip("\n").split("\t", 3)[3]
-    with open(os.path.join(work, f"case_{number}.row"), "w", encoding="utf-8") as written:
-        written.write(row)
-    with open(os.path.join(work, f"case_{number}.elisa"), "wb") as written:
-        written.write(base64.b64decode(encoded))
-WRITE_CASES
+# Each oracle row is: test name, Stage0's error count, its notices and the base64 source. A
+# case agrees when Stage0 rejected it exactly when Stage1's parse reporter finds an error. The
+# cases run on the host's jobs, as threads of one process with one reporter process each, and
+# mismatches keep oracle order.
 source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
-export WORK RPT
-export -f classify_case
-seq 1 "$case_count" | xargs -P "$(elisa_host_jobs)" -n 1 bash -c 'classify_case "$1"' classify_case
-for (( case_number = 1; case_number <= case_count; case_number++ )); do
-    [[ -f "$WORK/case_$case_number.mismatch" ]] && cat "$WORK/case_$case_number.mismatch" >> "$MISMATCHES"
-done
+RPT="$RPT" ORACLE="$ORACLE" JOBS="$(elisa_host_jobs)" python3 - <<'PYEOF'
+import base64, os, re, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
 
-mismatch_count=0
-[[ -f "$MISMATCHES" ]] && mismatch_count="$(wc -l < "$MISMATCHES" | tr -d ' ')"
-if [[ "$mismatch_count" -ne 0 ]]; then
-    echo "parser acceptance diff FAILED: $mismatch_count/$case_count stage0 cases disagree" >&2
-    cut -f1-3 "$MISMATCHES" >&2
-    exit 1
-fi
+REPORTER, ORACLE, JOBS = os.environ["RPT"], os.environ["ORACLE"], max(1, int(os.environ["JOBS"]))
+NOT_FOUND = 999999
+BLANKS = re.compile(rb"[ \t]+")
 
-echo "parser acceptance diff OK: $case_count/$case_count stage0 cases agree" >&2
+
+def parse_errors(report):
+    """The count on the report's first `P` line, as `awk '$1 == "P"'` reads it."""
+    for line in report.split(b"\n"):
+        fields = BLANKS.split(line.strip(b" \t"))
+        if fields[0] == b"P" and len(fields) > 1 and fields[1]:
+            return int(fields[1]) if fields[1].isdigit() else 0
+    return NOT_FOUND
+
+
+def mismatch(row):
+    """The mismatch line for one oracle row, or None when Stage1 agrees."""
+    name, expected_errors, _, encoded = row
+    report = subprocess.run([REPORTER], input=base64.b64decode(encoded), stdout=subprocess.PIPE).stdout
+    actual_errors = parse_errors(report)
+    if (int(expected_errors) > 0) != (actual_errors > 0):
+        return "\t".join((name, expected_errors, str(actual_errors), encoded))
+    return None
+
+
+with open(ORACLE, encoding="utf-8", newline="\n") as oracle:
+    rows = [line[:-1].split("\t", 3) for line in oracle if line.endswith("\n")]
+with ThreadPoolExecutor(max_workers=JOBS) as pool:
+    mismatches = [line for line in pool.map(mismatch, rows) if line is not None]
+if mismatches:
+    print(f"parser acceptance diff FAILED: {len(mismatches)}/{len(rows)} stage0 cases disagree", file=sys.stderr)
+    for line in mismatches:
+        print("\t".join(line.split("\t")[:3]), file=sys.stderr)
+    sys.exit(1)
+print(f"parser acceptance diff OK: {len(rows)}/{len(rows)} stage0 cases agree", file=sys.stderr)
+PYEOF
