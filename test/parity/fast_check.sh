@@ -36,9 +36,10 @@
 # full gate (`run_all.sh --profile full`) still runs before a fold, in the background.
 # run_all.sh reads the same environment as always: ELISA_CORE names the Stage0 checkout.
 set -euo pipefail
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+. "$REPO_ROOT/scripts/platform.sh"
 # Check patterns are globs over check names; never expand them against files.
 set -f
-REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 AREAS="$REPO_ROOT/test/parity/shared/gate_runner/fast_check_areas.tsv"
 STATE="$REPO_ROOT/build/fast-check"
 cd "$REPO_ROOT"
@@ -136,18 +137,19 @@ if [[ -n "$max_seconds" ]]; then
   echo "$sample" > "$STATE/sweep-sample"
 fi
 # run_checks PHASE [NICENESS]: the chosen checks of product PHASE (ELISA_GATE_PRODUCT_PHASE in
-# run_all.sh), NICENESS lower in priority than this script.
+# run_all.sh); given NICENESS, that much lower in priority than this script (elisa_lower_priority).
 run_checks() {
+  local run=(bash test/parity/run_all.sh --profile "only:$selected")
+  [[ -n "${2:-}" ]] && run=(elisa_lower_priority "$2" "${run[@]}")
   ELISA_GATE_PRODUCT_PHASE="$1" ELISA_GATE_MAX_SECONDS="$max_seconds" ELISA_GATE_SWEEP_SAMPLE="$sample" \
-  ELISA_GATE_SKIP_TIMINGS="$STATE/timings.tsv" \
-    nice -n "${2:-0}" bash test/parity/run_all.sh --profile "only:$selected" 2>&1
+  ELISA_GATE_SKIP_TIMINGS="$STATE/timings.tsv" "${run[@]}" 2>&1
 }
 # A stale product is rebuilt, and the chosen checks that never run it (`# gate-product: none`)
 # run meanwhile on a pool of their own, ELISA_FAST_CHECK_EARLY_JOBS wide (default 2): the
 # rebuild spends its first half on one core. They run at a lower priority
-# (ELISA_FAST_CHECK_EARLY_NICENESS, default 10), so they take the cores the rebuild leaves
-# idle rather than slowing the rebuild every other check waits for. The other checks run
-# once the product is new.
+# (ELISA_FAST_CHECK_EARLY_NICENESS steps, default 10, and on macOS the utility QoS clamp), so
+# they take the cores the rebuild leaves idle rather than slowing the rebuild every other check
+# waits for. The other checks run once the product is new.
 phase=""
 before_product=""
 before_output="$STATE/before-product.txt"

@@ -270,3 +270,14 @@ elisa_snapshot_tree() {
         *) cp -R "$1" "$2" ;;
     esac
 }
+
+# Runs a command $1 steps lower in priority than this shell: work that should take only the
+# cores other work leaves idle. On macOS it also runs under the utility QoS clamp, which keeps
+# it from taking a performance core that work at the default QoS wants; niceness alone does not.
+elisa_lower_priority() {
+    local niceness="$1"; shift
+    case "$ELISA_HOST_OS" in
+        Darwin) taskpolicy -c utility nice -n "$niceness" "$@" ;;
+        *) nice -n "$niceness" "$@" ;;
+    esac
+}
