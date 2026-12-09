@@ -152,6 +152,18 @@ gate_freshness_close() {
   rm -f "$gate_fresh_reference"
   return "$status"
 }
+# The same for Stage0.
+gate_stage0_freshness_close() {
+  [[ -n "$gate_fresh_stage0" ]] || return 0
+  local status=0
+  if [[ "$(elisa_sha256 "$gate_fresh_stage0" | cut -d' ' -f1)" != "$gate_fresh_stage0_hash" ]]; then
+    echo "stage0 binary was replaced while the checks ran: $gate_fresh_stage0" >&2
+    status=1
+  fi
+  ELISA_GATE_FRESH_STAGE0="" bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$gate_fresh_stage0" || status=1
+  rm -f "$gate_fresh_stage0_reference"
+  return "$status"
+}
 RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$REPO_ROOT/build/runtime/elisacore_runtime.o}"
 export ELISA_STAGE1_BIN="$STAGE1_BIN" ELISA_RUNTIME_OBJ="$RUNTIME_OBJ"
 # Gate fixtures are short-lived and often have distinct include roots. Do not
@@ -180,6 +192,19 @@ if [[ "${ELISA_S0_CACHE:-1}" != 0 && "$(basename -- "$ELISACORE_BIN")" != s0cach
   export ELISA_S0_REAL="$ELISACORE_BIN"
   export ELISACORE_BIN="$REPO_ROOT/tools/s0cache"
   export ELISA_S0_CACHE_STATS="${ELISA_S0_CACHE_STATS:-$(mktemp)}"
+fi
+# Stage0 is checked once here for every check, as Stage1 is above: the checks' own Stage0
+# freshness checks skip this binary while it keeps this modification time
+# (scripts/assert_stage0_fresh.sh), and gate_freshness_close checks it in full again.
+gate_fresh_stage0=""
+gate_stage0_real="${ELISA_S0_REAL:-$ELISACORE_BIN}"
+if [[ "$(basename -- "$gate_stage0_real")" != s0cache && -x "$gate_stage0_real" ]]; then
+  bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$gate_stage0_real" || exit $?
+  gate_fresh_stage0="$(cd -- "$(dirname -- "$gate_stage0_real")" && pwd)/$(basename -- "$gate_stage0_real")"
+  gate_fresh_stage0_reference="$(mktemp "${TMPDIR:-/tmp}/elisa-gate-fresh-stage0.XXXXXX")"
+  touch -r "$gate_fresh_stage0" "$gate_fresh_stage0_reference"
+  gate_fresh_stage0_hash="$(elisa_sha256 "$gate_fresh_stage0" | cut -d' ' -f1)"
+  export ELISA_GATE_FRESH_STAGE0="$gate_fresh_stage0|$gate_fresh_stage0_reference"
 fi
 
 # How many checks run at once. The box has 10 logical / 4 performance cores and every check
@@ -491,6 +516,11 @@ if ! gate_freshness_close; then
   echo "parity gate INCONCLUSIVE: the checks ran against a product that is no longer fresh" >&2
   fail=$((fail + 1))
   failed_names+=("stage1 product freshness at the end of the run")
+fi
+if ! gate_stage0_freshness_close; then
+  echo "parity gate INCONCLUSIVE: the checks ran against a Stage0 that is no longer fresh" >&2
+  fail=$((fail + 1))
+  failed_names+=("stage0 freshness at the end of the run")
 fi
 if [[ "$dispatch_status" -ne 0 || "$recorded_checks" -ne "$total_checks" ]]; then
   echo "parity dispatch incomplete: recorded $recorded_checks of $total_checks checks (dispatcher exit $dispatch_status)" >&2

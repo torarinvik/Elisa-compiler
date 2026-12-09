@@ -60,6 +60,18 @@ case "$(basename "$BIN")" in
     s0cache) BIN="${ELISA_S0_REAL:-}"; [ -n "$BIN" ] || exit 0 ;;
 esac
 [ -x "$BIN" ] || exit 0
+
+# The parity gate checks its Stage0 once before the checks start and again when they end
+# (test/parity/run_all.sh), and names it in ELISA_GATE_FRESH_STAGE0 as "PATH|REFERENCE", where
+# REFERENCE is a file carrying the binary's modification time at that first check. Inside the
+# gate that binary is known fresh while it keeps that time; the gate's closing check catches a
+# source edited, or a binary replaced, during the run.
+if [[ -n "${ELISA_GATE_FRESH_STAGE0:-}" && "$BIN" == "${ELISA_GATE_FRESH_STAGE0%%|*}" ]]; then
+    gate_reference="${ELISA_GATE_FRESH_STAGE0#*|}"
+    if [[ -f "$gate_reference" && ! "$BIN" -nt "$gate_reference" && ! "$BIN" -ot "$gate_reference" ]]; then
+        exit 0
+    fi
+fi
 PROVENANCE="${BIN}.provenance.json"
 
 if [ -n "${ELISA_STAGE0_SOURCE_ROOT:-}" ]; then
