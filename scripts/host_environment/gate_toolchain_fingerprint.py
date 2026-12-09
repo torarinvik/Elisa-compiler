@@ -14,8 +14,9 @@ from pathlib import Path
 import platform
 import shutil
 import struct
-import subprocess
 import sys
+
+from macho_load_commands import MachOError, is_macho, load_commands
 
 
 TOOL_NAMES = (
@@ -33,11 +34,6 @@ INTERNAL_ENV = {
     "ELISA_GATE_LOG_DIR",
     "ELISA_GATE_RESUME",
     "ELISA_S0_CACHE_STATS",
-}
-MACHO_MAGICS = {
-    b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
-    b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca",
-    b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca",
 }
 
 
@@ -81,34 +77,12 @@ class Fingerprint:
         self.seen_images.add(resolved)
         with open(resolved, "rb") as source:
             magic = source.read(4)
-        if magic not in MACHO_MAGICS:
+        if not is_macho(magic):
             return
-
-        otool = shutil.which("otool")
-        if not otool:
-            raise OSError("otool is unavailable; cannot fingerprint Mach-O dependencies")
-        load_commands = subprocess.run(
-            [otool, "-l", resolved], capture_output=True, text=True, timeout=5,
-            check=False,
-        )
-        if load_commands.returncode:
-            raise OSError(f"otool could not inspect {resolved}")
-
-        rpaths: list[str] = []
-        dependencies: list[str] = []
-        dependency_commands = {
-            "LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB",
-            "LC_LAZY_LOAD_DYLIB", "LC_LOAD_UPWARD_DYLIB",
-        }
-        command = ""
-        for line in load_commands.stdout.splitlines():
-            field, _, value = line.strip().partition(" ")
-            if field == "cmd":
-                command = value
-            elif field == "path" and command == "LC_RPATH":
-                rpaths.append(value.rsplit(" (offset ", 1)[0])
-            elif field == "name" and command in dependency_commands:
-                dependencies.append(value.rsplit(" (offset ", 1)[0])
+        try:
+            rpaths, dependencies = load_commands(resolved)
+        except MachOError as error:
+            raise OSError(f"could not read the load commands of {resolved}: {error}") from error
 
         def expand_loader_tokens(value: str) -> str:
             return value.replace("@loader_path", os.path.dirname(resolved))
@@ -187,6 +161,6 @@ def fingerprint() -> str:
 if __name__ == "__main__":
     try:
         print(fingerprint())
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
+    except (OSError, ValueError) as error:
         print(f"gate toolchain fingerprint unavailable: {error}", file=sys.stderr)
         raise SystemExit(1)

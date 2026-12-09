@@ -51,6 +51,7 @@ try:
     update_file(__file__)
     update_file(os.path.join(root, "test/parity/run_all.sh"))
     update_file(os.path.join(root, "scripts/host_environment/gate_toolchain_fingerprint.py"))
+    update_file(os.path.join(root, "scripts/host_environment/macho_load_commands.py"))
 except OSError:
     raise SystemExit(1)
 tree = os.environ.get("ELISA_GATE_TREE_HASH", "")

@@ -16,6 +16,10 @@ RUN_ALL = ROOT / "test/parity/run_all.sh"
 CACHE_DIR = ROOT / "build/.gate-cache"
 TREE_HASH = ROOT / "test/parity/shared/gate_runner/gate_tree_hash.py"
 FINGERPRINT = ROOT / "scripts/host_environment/gate_toolchain_fingerprint.py"
+sys.path.insert(0, str(FINGERPRINT.parent))
+from macho_load_commands import MachOError, load_commands  # noqa: E402
+LIBRARY_COMMANDS = {"LC_LOAD_DYLIB", "LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB",
+                    "LC_LAZY_LOAD_DYLIB", "LC_LOAD_UPWARD_DYLIB"}
 
 
 def bounded(command: list[str]) -> list[str]:
@@ -121,6 +125,64 @@ def check_bookkeeping_env(env: dict[str, str], temp: Path) -> None:
         raise AssertionError("an ordinary ELISA_ setting did not change the toolchain fingerprint")
 
 
+def otool_load_commands(path: str) -> tuple[list[str], list[str]]:
+    """The run paths and loaded libraries `otool -l` prints for PATH, each once: given a
+    universal file with no slice for this host, otool prints every slice."""
+    printed = subprocess.run(["otool", "-l", path], capture_output=True, text=True, check=True).stdout
+    run_paths, libraries, command = [], [], ""
+    for line in printed.splitlines():
+        field, _, value = line.strip().partition(" ")
+        if field == "cmd":
+            command = value
+        elif field == "path" and command == "LC_RPATH":
+            run_paths.append(value.rsplit(" (offset ", 1)[0])
+        elif field == "name" and command in LIBRARY_COMMANDS:
+            libraries.append(value.rsplit(" (offset ", 1)[0])
+    return list(dict.fromkeys(run_paths)), list(dict.fromkeys(libraries))
+
+
+def build_linked_tool(temp: Path, library_value: int) -> Path:
+    """A universal tool that loads a library of its own through a run path: the shape whose
+    library the fingerprint must find through LC_RPATH. Returns the tool's path."""
+    folder = temp / "linked"
+    folder.mkdir(exist_ok=True)
+    (folder / "library.c").write_text(f"int library_value(void) {{ return {library_value}; }}\n")
+    (folder / "tool.c").write_text("int library_value(void);\nint main(void) { return library_value(); }\n")
+    architectures = ["-arch", "arm64", "-arch", "x86_64"]
+    subprocess.run(["cc", *architectures, "-dynamiclib", "-o", str(folder / "liblinked.dylib"),
+                    "-install_name", "@rpath/liblinked.dylib", str(folder / "library.c")], check=True)
+    subprocess.run(["cc", *architectures, "-o", str(folder / "tool"), str(folder / "tool.c"),
+                    "-L", str(folder), "-llinked", "-Wl,-rpath,@loader_path"], check=True)
+    return folder / "tool"
+
+
+def check_macho_reader(temp: Path, env: dict[str, str]) -> None:
+    """The fingerprint reads each tool's libraries from its load commands itself: it must find
+    what otool finds, in a universal file as in a thin one, follow a run path to a library
+    and key on it, and refuse a truncated file."""
+    if sys.platform != "darwin":
+        return
+    tool = build_linked_tool(temp, 1)
+    images = [str(tool), str(tool.parent / "liblinked.dylib"), os.path.realpath(sys.executable), "/bin/bash"]
+    for image in images:
+        if load_commands(image) != otool_load_commands(image):
+            raise AssertionError(f"the load commands read from {image} differ from otool's")
+    if load_commands(str(tool)) != (["@loader_path"], ["@rpath/liblinked.dylib", "/usr/lib/libSystem.B.dylib"]):
+        raise AssertionError(f"the test tool's load commands read as {load_commands(str(tool))}")
+    with_tool = env | {"ELISA_LINKED_TOOL": str(tool)}
+    before = fingerprint(with_tool)
+    build_linked_tool(temp, 2)
+    if fingerprint(with_tool) == before:
+        raise AssertionError("replacing a library a tool loads through its run path left the fingerprint unchanged")
+    truncated = temp / "truncated"
+    truncated.write_bytes(Path("/bin/bash").read_bytes()[:20000])
+    try:
+        load_commands(str(truncated))
+    except MachOError:
+        return
+    raise AssertionError("a truncated Mach-O file was read as if whole")
+
+
 def main() -> None:
     check_tree_links()
     with tempfile.TemporaryDirectory(prefix="elisa-gate-cache-smoke-") as temporary:
@@ -130,8 +192,6 @@ def main() -> None:
         tools = temp / "bin"
         tools.mkdir()
         commands = ["bash", "cat", "cp", "dirname", "head", "mkdir", "nice", "rm", "sed", "tail", "tr"]
-        if sys.platform == "darwin":
-            commands.append("otool")
         for command in commands:
             executable = shutil.which(command)
             if executable is None:
@@ -144,6 +204,7 @@ def main() -> None:
             "ELISA_GATE_BINS_HASH": "fixed-test-binaries",
         }
         check_bookkeeping_env(env, temp)
+        check_macho_reader(temp, env)
         result_dir = temp / "results"
         result_dir.mkdir()
         check = temp / "check.sh"
@@ -197,7 +258,7 @@ def main() -> None:
             for cache_file in cache_files:
                 cache_file.unlink(missing_ok=True)
 
-    print("gate_cache_key_smoke OK: unchanged inputs hit; environment and tool changes miss; failures resume; tree links hash; bookkeeping variables keep keys")
+    print("gate_cache_key_smoke OK: unchanged inputs hit; environment and tool changes miss; failures resume; tree links hash; bookkeeping variables keep keys; load commands read as otool reads them")
 
 
 if __name__ == "__main__":
