@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
+# Every regression program's module must also be VALID LLVM IR: see the -O0 step below.
+#
 # OPTIMISATION MUST NEVER CHANGE ANSWERS. stage1's -O1/-O2/-O3 run LLVM's `default<O{n}>`
 # pipeline (they were rejected outright while `default<O2>` trapped on large self-host
 # modules — those traps were the opaque-handle `==` and arena-identity miscompiles in the
@@ -47,15 +49,25 @@ failed=0
 # (regression_sweep in test/repro/regression_programs.sh).
 source "$ROOT/test/repro/regression_programs.sh"
 regression_sweep
+verified=0
 for src in "${SWEEP_PROGRAMS[@]}"; do
     name="$(basename "$src" .elisa)"
+    # -O0 (the baseline the corpus already validates against stage0), for every program. The
+    # object path runs LLVM's verifier on the module before it emits anything, and refuses a
+    # module the verifier rejects with "backend generated invalid LLVM IR": that refusal is a
+    # defect wherever it appears, while any other decline is the corpus's business.
+    if ! bash "$ROOT/scripts/elisac_stage1.sh" -O0 -o "$WORK/$name.o0.o" "$src" >/dev/null 2>"$WORK/$name.o0.err"; then
+        if grep -q "backend generated invalid LLVM IR" "$WORK/$name.o0.err"; then
+            echo "  FAIL $name: emitted module is not valid LLVM IR"
+            grep -vE '^\s*$' "$WORK/$name.o0.err" | head -3 | sed 's/^/       /'
+            failed=$((failed + 1))
+        fi
+        continue
+    fi
+    verified=$((verified + 1))
     grep -q "def main() -> i64" "$src" || continue
     compile_only=0
     grep -q '^# opt_pipeline: compile-only$' "$src" && compile_only=1
-    # -O0 (the baseline the corpus already validates against stage0)
-    if ! bash "$ROOT/scripts/elisac_stage1.sh" -O0 -o "$WORK/$name.o0.o" "$src" >/dev/null 2>&1; then
-        continue    # a decline is the corpus's business, not this smoke's
-    fi
     "$LLVM_CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.o0" "$WORK/$name.o0.o" "$RUNTIME_OBJ" >/dev/null 2>&1 || continue
     if [ "$compile_only" -eq 1 ]; then
         # Some source-shape repros intentionally enter trusted undefined behavior from main.
@@ -131,4 +143,4 @@ if [ "$failed" -gt 0 ]; then
     echo "opt_pipeline FAILED: $failed failures over $checked fixtures"
     exit 1
 fi
-echo "opt_pipeline OK: $checked fixtures agree at -O0, -O2 and -O3; -emit llvm round-trips"
+echo "opt_pipeline OK: $verified modules verify; $checked fixtures agree at -O0, -O2 and -O3; -emit llvm round-trips"

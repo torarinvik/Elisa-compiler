@@ -11,10 +11,11 @@ Exit codes 0..2 are all fine — 0 compiled, 1 diagnosed, 2 declined; a negative
 or anything above 2 is a crash. The mutants are not valid programs, so nothing here compares
 ANSWERS; that is the differential suite's job.
 
-A mutant that COMPILES gets a second look: its IR is emitted and run through `opt -passes=verify`.
-That is where the remaining defects of this class live — the frontend accepted the program, so
+Every module is also verified: the object path runs LLVM's verifier before it emits anything,
+and a refusal with "backend generated invalid LLVM IR" fails this sweep. That is where the
+remaining defects of this class live — the frontend accepted the program, so
 the backend emitted something for a shape nobody wrote on purpose, and invalid IR that happens
-NOT to crash is otherwise invisible (the object path tolerates it; see llvm_verifier_smoke.sh).
+NOT to crash would otherwise read as an ordinary decline.
 It found `ret ptr` from an `-> i64` function, from returning a `fn` value that stage0 rejects
 outright.
 """
@@ -23,8 +24,6 @@ from pathlib import Path
 import os, random, shutil, signal, subprocess, sys, tempfile
 
 ROOT = os.environ["REPO_ROOT"]
-sys.path.insert(0, os.path.join(ROOT, "scripts", "host_environment"))
-import elisa_platform
 WRAP = os.path.join(ROOT, "scripts/elisac_stage1.sh")
 MUTANTS_PER_SEED = int(os.environ.get("FUZZ_MUTANTS_PER_SEED", "4"))
 random.seed(int(os.environ.get("FUZZ_SEED", "20260806")))
@@ -83,7 +82,9 @@ REGRESSIONS = [
     ("malformed_extern_pointer_return", "struct SDL_Window:\n    opaque: u8\n\n@link_name(\"sdlWindow\")\nextern sdlWindow: mutable SDL_Window&?\n\nglobal mutable sdlWindow: SDL_Window&? = zeroed\n\nextern SDL_CreateWindow(title: u8&?, w: i32, h: i32, flags: u64) -> &?\n\ndef main() -> i64:\n    return 0\n"),
 ]
 
-OPT = os.environ.get("ELISA_LLVM_OPT") or os.path.join(elisa_platform.LLVM_BIN_DIR, "opt")
+# The object path runs LLVM's verifier on every module before it emits anything and refuses an
+# invalid one with this message and exit code 2, which would otherwise read as a decline.
+INVALID_IR_MESSAGE = b"backend generated invalid LLVM IR"
 
 def run_bounded(args, timeout, stdout, stderr):
     """Run one compiler/tool process and kill its entire process group on timeout.
@@ -121,47 +122,11 @@ def compile_rc(path, work):
     for attempt in (budget, budget * int(os.environ.get("ELISA_TIMEOUT_ESCALATE", "6"))):
         try:
             r = run_bounded(["bash", WRAP, "-o", os.path.join(work, "out.o"), path], attempt,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return r.returncode
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            return r.returncode, INVALID_IR_MESSAGE in r.stderr
         except subprocess.TimeoutExpired:
             continue
-    return -9
-
-def invalid_ir(path, work):
-    """None when the IR verifies; otherwise explain why it could not be verified."""
-    if not os.path.isfile(OPT) or not os.access(OPT, os.X_OK):
-        return f"LLVM verifier is unavailable: {OPT}"
-    ll = os.path.join(work, "out.ll")
-    # Retry an expired emission with the wider budget used by compile_rc. A missing result
-    # is a verification failure, not evidence that the generated IR is valid.
-    budget = int(os.environ.get("ELISA_MALFORMED_TIMEOUT", "120"))
-    r = None
-    for attempt in (budget, budget * int(os.environ.get("ELISA_TIMEOUT_ESCALATE", "6"))):
-        try:
-            os.unlink(ll)
-        except FileNotFoundError:
-            pass
-        try:
-            r = run_bounded(["bash", WRAP, "-emit", "llvm", "-o", ll, path], attempt,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            break
-        except subprocess.TimeoutExpired:
-            continue
-    if r is None:
-        return "LLVM emission timed out after both attempts"
-    if r.returncode != 0:
-        return f"LLVM emission exited {r.returncode} after object compilation succeeded"
-    if not os.path.isfile(ll):
-        return "LLVM emission succeeded without writing an IR file"
-    try:
-        v = run_bounded([OPT, "-passes=verify", "-disable-output", ll], budget,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    except subprocess.TimeoutExpired:
-        return "LLVM verification timed out"
-    if v.returncode == 0:
-        return None
-    lines = v.stderr.decode().splitlines()
-    return lines[0] if lines else "invalid IR"
+    return -9, False
 
 def abnormal(rc):
     return rc < 0 or rc > 2
@@ -189,12 +154,10 @@ def check_case(case):
     directory.mkdir()
     source = directory / "m.elisa"
     source.write_bytes(data)
-    rc = compile_rc(str(source), str(directory))
+    rc, invalid_ir = compile_rc(str(source), str(directory))
     failure = name if abnormal(rc) else None
-    if rc == 0:
-        bad = invalid_ir(str(source), str(directory))
-        if bad:
-            failure = f"{name} [IR verification] {bad}"
+    if invalid_ir:
+        failure = f"{name} [IR verification] the backend generated invalid LLVM IR"
     if failure:
         print(f"  FAIL rc={rc}  {failure} -> {source}", flush=True)
         return True
