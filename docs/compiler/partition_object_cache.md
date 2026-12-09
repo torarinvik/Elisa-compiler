@@ -81,15 +81,18 @@ Partition 0 holds the module's globals and no functions.
 
 The partitions go into a pipe, the heaviest first. A forked root process first gives every
 symbol that crosses partitions its bridge name, once for all partitions. It then starts
-`ELISA_STAGE1_JOBS` worker lanes. Each lane takes the next partition from the pipe and handles
-it in a forked process of its own:
+`ELISA_STAGE1_JOBS` worker lanes. Each lane takes the next partition from the pipe and:
 
-1. Copy the partition out of the module (`part_cache_clone`): its own functions, the small
+1. Copies the partition out of the module (`part_cache_clone`): its own functions, the small
    functions of other partitions it may inline, the globals it defines or reads, and
    declarations of whatever those refer to. The copy works as `llvm::CloneModule` does, but
    creates only what the partition reaches.
-2. Trim it and compute its key.
-3. Link the cached object into place, or optimise and emit the partition and store its object.
+2. Trims it and computes its key.
+3. Links the cached object into place, or, in a forked process of its own, optimises and emits
+   the partition and stores its object. Then it frees the copy.
+
+A hit needs no process of its own. A lane holds the memory of the whole compiler, and forking
+it for each of some two hundred partitions took longer than restoring every object.
 
 Copying a partition costs in proportion to the partition. The uncached emission instead cuts a
 whole copy of the module down to each partition, which costs in proportion to the module; with

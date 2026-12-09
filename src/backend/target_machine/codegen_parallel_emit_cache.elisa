@@ -413,8 +413,10 @@ extend Backend:
             functions.push(ElisaPartitionDefinition.Declare)
             ElisaLLVMClonePartition(m, (&globals[0]).cast[void&], global_count, (&functions[0]).cast[void&], function_count)
 
-        # A cached partition's own work (runs in its forked process): copy PART out of M,
-        # restore its object or optimise, emit and store it. False when a step failed.
+        # A cached partition's own work, in its lane: copy PART out of M and restore its object
+        # from the cache, or compile it (part_cache_compile_missing). False when a step failed.
+        # A hit runs in the lane itself: the lane holds the whole compiler's memory, and
+        # forking it for every partition cost more than restoring all the objects.
         def part_cache_compile(machine: void&, m: LLVMModuleRef, path: cstr, layout: PartLayout&, part: i64, pipeline: sview, cache: PartObjectCache&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             started: PhaseTimer::Span = PhaseTimer::begin_span() can Global{Read,Write}
             if part_cache_clone(m, layout, part) is partition:
@@ -422,38 +424,39 @@ extend Backend:
                 part_cache_trim(partition)
                 entry: darray[u8] = part_cache_entry_path(partition, cache)
                 part_file: darray[u8] = part_path(path, part)
-                if part_cache_restore(entry, part_file):
-                    part_cache_report(part, true, layout, started) can Global{Read,Write} if cache.report
-                    return true
+                hit: bool = part_cache_restore(entry, part_file)
+                compiled: bool = true if hit else (part_cache_compile_missing(machine, partition, &entry, &part_file, pipeline) can Global{Read,Write})
+                LLVMDisposeModule(partition)
+                part_cache_report(part, hit, layout, started) can Global{Read,Write} if compiled and cache.report
+                return compiled
+            false
+
+        # Optimise PARTITION, emit its object to PART_FILE and store that as ENTRY, in a process
+        # of its own, so that the optimisation's memory goes with it. False when a step failed.
+        def part_cache_compile_missing(machine: void&, partition: LLVMModuleRef, entry: darray[u8]&, part_file: darray[u8]&, pipeline: sview) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            child: i32 = fork()
+            if child == 0:
                 optimized: mutable bool = false
                 can Global{Read,Write}:
                     optimized <- run_optimization(machine, partition, pipeline)
-                return false if not optimized
-                part_drop_imports(partition)
-                return false if not emit_object(machine, partition, (&part_file[0]).cast[cstr])
-                part_cache_publish(entry, part_file)
-                part_cache_report(part, false, layout, started) can Global{Read,Write} if cache.report
-                return true
-            false
+                part_drop_imports(partition) if optimized
+                emitted: bool = optimized and emit_object(machine, partition, (&part_file[0]).cast[cstr])
+                part_cache_publish(entry, part_file) if emitted
+                _exit(0 if emitted else 1)
+            return false if child < 0
+            status: mutable i32 = 0
+            waited: i32 = waitpid(child, &status, 0)
+            waited == child and status == 0
 
         # One worker lane: take partition numbers from QUEUE until it is empty and compile each
-        # in a process of its own. False when one of them failed.
+        # (part_cache_compile). False when one of them failed.
         def part_cache_lane(machine: void&, m: LLVMModuleRef, path: cstr, layout: PartLayout&, queue: i32, pipeline: sview, cache: PartObjectCache&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             ok: mutable bool = true
             number: mutable darray[u8] = [0]
             while true |ok, number|:
                 break if part_read(queue, (&number[0]).cast[void&], 1) != 1
-                part: i64 = number[0].i64()
-                child: i32 = fork()
-                if child == 0:
-                    compiled: bool = (part_cache_compile(machine, m, path, layout, part, pipeline, cache) can Global{Read,Write})
-                    _exit(0 if compiled else 1)
-                if child < 0:
-                    ok <- false
-                else:
-                    status: mutable i32 = 0
-                    waited: i32 = waitpid(child, &status, 0)
-                    ok <- false if waited != child or status != 0
+                compiled: bool = (part_cache_compile(machine, m, path, layout, number[0].i64(), pipeline, cache) can Global{Read,Write})
+                ok <- false if not compiled
             ok
 
         # Runs in the forked root of the worker tree and never returns: give the symbols their
