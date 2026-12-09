@@ -24,6 +24,18 @@ BIN="${1:-${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}}"
 # silently bypasses the freshness guard while the default absolute path is checked.
 BIN="$(cd -- "$(dirname -- "$BIN")" 2>/dev/null && pwd)/$(basename -- "$BIN")"
 
+# The parity gate checks its product once before the checks start and again when they end
+# (test/parity/run_all.sh), and names it in ELISA_GATE_FRESH_STAGE1 as "PATH|REFERENCE", where
+# REFERENCE is a file carrying the product's modification time at that first check. Inside
+# the gate the product is therefore known fresh while it still has that time; the gate's
+# closing check catches a source edited, or a product replaced, during the run.
+if [[ -n "${ELISA_GATE_FRESH_STAGE1:-}" && "$BIN" == "${ELISA_GATE_FRESH_STAGE1%%|*}" ]]; then
+    gate_reference="${ELISA_GATE_FRESH_STAGE1#*|}"
+    if [[ -f "$gate_reference" && ! "$BIN" -nt "$gate_reference" && ! "$BIN" -ot "$gate_reference" ]]; then
+        exit 0
+    fi
+fi
+
 # A binary under bin/ is the PRODUCT of this tree. One elsewhere was named deliberately
 # (a snapshot, a bisect build, another worktree) and is not this tree's to judge.
 case "$BIN" in

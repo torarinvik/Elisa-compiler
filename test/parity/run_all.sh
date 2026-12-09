@@ -130,7 +130,28 @@ if [[ "$GATE_PRODUCT_PHASE" == before ]]; then
   STAGE1_BIN="$REPO_ROOT/build/stage1-product-is-being-rebuilt/elisac-stage1"
 else
   bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1_BIN" || exit $?
+  # Checked once here for every check: the compiles inside the checks skip their own freshness
+  # check while the product keeps this modification time (scripts/assert_stage1_fresh.sh), and
+  # gate_freshness_close checks it in full again, with its hash, when the checks have ended.
+  gate_fresh_stage1="$(cd -- "$(dirname -- "$STAGE1_BIN")" && pwd)/$(basename -- "$STAGE1_BIN")"
+  gate_fresh_reference="$(mktemp "${TMPDIR:-/tmp}/elisa-gate-fresh-stage1.XXXXXX")"
+  touch -r "$gate_fresh_stage1" "$gate_fresh_reference"
+  gate_fresh_hash="$(elisa_sha256 "$gate_fresh_stage1" | cut -d' ' -f1)"
+  export ELISA_GATE_FRESH_STAGE1="$gate_fresh_stage1|$gate_fresh_reference"
 fi
+# Fails the gate when the product it checked at the start is no longer fresh, or was replaced,
+# once the checks have ended: their compiles trusted the first check.
+gate_freshness_close() {
+  [[ -n "${ELISA_GATE_FRESH_STAGE1:-}" ]] || return 0
+  local status=0
+  if [[ "$(elisa_sha256 "$gate_fresh_stage1" | cut -d' ' -f1)" != "$gate_fresh_hash" ]]; then
+    echo "stage1 product was replaced while the checks ran: $gate_fresh_stage1" >&2
+    status=1
+  fi
+  ELISA_GATE_FRESH_STAGE1="" bash "$REPO_ROOT/scripts/assert_stage1_fresh.sh" "$gate_fresh_stage1" || status=1
+  rm -f "$gate_fresh_reference"
+  return "$status"
+}
 RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$REPO_ROOT/build/runtime/elisacore_runtime.o}"
 export ELISA_STAGE1_BIN="$STAGE1_BIN" ELISA_RUNTIME_OBJ="$RUNTIME_OBJ"
 # Gate fixtures are short-lived and often have distinct include roots. Do not
@@ -470,6 +491,11 @@ for f in "$resultdir"/*.result; do
   if [[ "$st" == ok ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); failed_names+=("$nm"); fi
 done
 recorded_checks=$((pass + fail))
+if ! gate_freshness_close; then
+  echo "parity gate INCONCLUSIVE: the checks ran against a product that is no longer fresh" >&2
+  fail=$((fail + 1))
+  failed_names+=("stage1 product freshness at the end of the run")
+fi
 if [[ "$dispatch_status" -ne 0 || "$recorded_checks" -ne "$total_checks" ]]; then
   echo "parity dispatch incomplete: recorded $recorded_checks of $total_checks checks (dispatcher exit $dispatch_status)" >&2
   fail=$((fail + 1))

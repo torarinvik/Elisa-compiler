@@ -231,9 +231,10 @@ terminate_guarded_pid() {
 }
 
 source "$ROOT/scripts/process_rss.sh"
-source "$ROOT/scripts/elisac_stage1_seed.sh"
 
 if [[ "${1:-}" == "--seed" ]]; then
+  # Only a seed needs the seed half of this script.
+  source "$ROOT/scripts/elisac_stage1_seed.sh"
   export ELISA_STAGE1_SEED_BOOTSTRAP_BIN="$BOOTSTRAP_BIN"
   export ELISA_STAGE1_SEED_CLANG="$ELISA_CLANG_TOOL"
   # Identifying the bootstrap compiler reads only its provenance, so it runs beside the
@@ -269,24 +270,26 @@ if [[ ! -x "$BIN" ]]; then
   exit 2
 fi
 
-# Provenance is a driver diagnostic, not part of the emitted program/report.
-bash "$ROOT/scripts/assert_stage1_fresh.sh" "$BIN" >&2
+# Provenance is a driver diagnostic, not part of the emitted program/report. The guard is not
+# started at all when it would only say yes at once: freshness checks are switched off, or the
+# parity gate already checked this very product (see scripts/assert_stage1_fresh.sh).
+stage1_fresh_known=0
+if [[ "${ELISA_ALLOW_STALE_STAGE1:-0}" == 1 ]]; then
+  stage1_fresh_known=1
+elif [[ -n "${ELISA_GATE_FRESH_STAGE1:-}" && "$BIN" == "${ELISA_GATE_FRESH_STAGE1%%|*}" ]]; then
+  stage1_gate_reference="${ELISA_GATE_FRESH_STAGE1#*|}"
+  if [[ -f "$stage1_gate_reference" && ! "$BIN" -nt "$stage1_gate_reference" && ! "$BIN" -ot "$stage1_gate_reference" ]]; then
+    stage1_fresh_known=1
+  fi
+fi
+if (( ! stage1_fresh_known )); then
+  bash "$ROOT/scripts/assert_stage1_fresh.sh" "$BIN" >&2
+fi
 
 run_stage1_driver_guarded() {
-  local driver_pid driver_rss driver_peak=0 driver_rc=0
+  local driver_pid watcher_pid driver_rc=0 watcher_rc=0
   local driver_max_rss_kb="${ELISA_STAGE1_MAX_RSS_KB:-12582912}"
   local driver_rss_poll_seconds="${ELISA_STAGE1_RSS_POLL_SECONDS:-0.05}"
-  # The poll BACKS OFF exponentially from 2ms up to the configured interval. A
-  # fixed 50ms first sleep dominated small compiles outright — a differential-
-  # corpus program compiles in ~10ms, and the guard added 50ms of pure wall to
-  # every one of the ~4900 wrapper invocations a full gate makes (~4 minutes of
-  # sleeping per gate). A runaway compile still meets the full-interval poll
-  # within a few iterations, so the guard's protection is unchanged.
-  # Polls are fork-free on Linux (scripts/process_rss.sh): the backoff is integer
-  # microseconds, the RSS comes from /proc, the sleep is a builtin timed read.
-  local driver_poll_us=2000 driver_poll_cap_us
-  process_seconds_to_us "$driver_rss_poll_seconds"
-  driver_poll_cap_us="$PROCESS_US"
   # Ordinary CLI requests never consume stdin. Persistent session subcommands own line
   # protocols, so preserve the caller's stream only for those explicit modes.
   if [[ "${driver_args[0]:-}" == "semantic-session" || "${driver_args[0]:-}" == "compile-session" ]]; then
@@ -295,26 +298,46 @@ run_stage1_driver_guarded() {
     "$BIN" "${driver_args[@]+${driver_args[@]}}" </dev/null &
   fi
   driver_pid=$!
-  while kill -0 "$driver_pid" 2>/dev/null; do
-    # The compiler can finish between kill(0) and the RSS read. Do not let that ordinary
-    # observation race trip `set -euo pipefail`: the wait below owns the child's
-    # authoritative exit status.
-    process_observe "$driver_pid"
-    driver_rss="$PROCESS_RSS_KB"
-    if [[ -n "$driver_rss" && "$driver_rss" -gt "$driver_peak" ]]; then
-      driver_peak="$driver_rss"
-    fi
-    if [[ -n "$driver_rss" && "$driver_rss" -gt "$driver_max_rss_kb" ]]; then
-      echo "stage1: memory guard stopped pid $driver_pid at ${driver_rss} KB (limit ${driver_max_rss_kb} KB; peak ${driver_peak} KB)" >&2
-      terminate_guarded_pid "$driver_pid"
-      return 125
-    fi
-    process_us_to_seconds "$driver_poll_us"
-    process_sleep "$PROCESS_SECONDS"
-    driver_poll_us=$(( driver_poll_us * 2 ))
-    (( driver_poll_us > driver_poll_cap_us )) && driver_poll_us="$driver_poll_cap_us"
-  done
+  # The memory guard runs in a watcher beside the compiler, and this shell waits on the
+  # compiler itself, so the wrapper returns the moment the compiler exits instead of at the
+  # watcher's next poll. The watcher's polls back off from 2 ms up to the configured
+  # interval, so a runaway compile still meets a full-interval poll within a few iterations.
+  # Polls are fork-free on Linux (scripts/process_rss.sh). A watcher that stops the
+  # compiler exits 125, which this function returns.
+  (
+    driver_peak=0
+    driver_poll_us=2000
+    process_seconds_to_us "$driver_rss_poll_seconds"
+    driver_poll_cap_us="$PROCESS_US"
+    while kill -0 "$driver_pid" 2>/dev/null; do
+      process_observe "$driver_pid"
+      driver_rss="$PROCESS_RSS_KB"
+      if [[ -n "$driver_rss" && "$driver_rss" -gt "$driver_peak" ]]; then
+        driver_peak="$driver_rss"
+      fi
+      if [[ -n "$driver_rss" && "$driver_rss" -gt "$driver_max_rss_kb" ]]; then
+        echo "stage1: memory guard stopped pid $driver_pid at ${driver_rss} KB (limit ${driver_max_rss_kb} KB; peak ${driver_peak} KB)" >&2
+        terminate_guarded_pid "$driver_pid"
+        exit 125
+      fi
+      process_us_to_seconds "$driver_poll_us"
+      process_sleep "$PROCESS_SECONDS"
+      driver_poll_us=$(( driver_poll_us * 2 ))
+      (( driver_poll_us > driver_poll_cap_us )) && driver_poll_us="$driver_poll_cap_us"
+    done
+    exit 0
+  ) &
+  watcher_pid=$!
   wait "$driver_pid" || driver_rc=$?
+  # A compiler that ended on a signal may have been stopped by the watcher: wait for its
+  # verdict. Any other exit stops the watcher at once.
+  if (( driver_rc < 128 )) && kill -0 "$watcher_pid" 2>/dev/null; then
+    kill "$watcher_pid" 2>/dev/null || true
+    wait "$watcher_pid" 2>/dev/null || true
+    return "$driver_rc"
+  fi
+  wait "$watcher_pid" 2>/dev/null || watcher_rc=$?
+  (( watcher_rc == 125 )) && return 125
   return "$driver_rc"
 }
 
