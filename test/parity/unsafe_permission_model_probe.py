@@ -207,7 +207,7 @@ def main():
     regression_programs = (src for src in (ROOT / "test/repro").rglob("*.elisa")
                            if "borrow_and_escape_suites" not in src.parts)
     sources = sorted(regression_programs, key=lambda src: src.name) + \
-        sorted((ROOT / "test/fixtures/ast").glob("*.elisa"))
+        sorted((ROOT / "test/fixtures/emit_reports/programs").glob("*.elisa"))
     for src in sources:
         want = stage0_functions(src)
         if want is None:

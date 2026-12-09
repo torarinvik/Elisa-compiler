@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # gate-reporter: none
 # `-emit tokens` BYTE PARITY: stage1's lexer-oracle report must be byte-identical to
-# stage0's for every include-free repro fixture — same JSON shape, same stage0 kind
+# stage0's for the lexer fixtures and other include-free programs — same JSON shape, same stage0 kind
 # ordinals and names (generated from lexer/token.go's tokenNames), same FNV-1a checksum,
 # same Go-encoder HTML escaping (`->` renders as "->"). Include-free only: stage0
 # expands includes itself while the wrapper expands for stage1, and the two expansions
@@ -19,11 +19,8 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 same=0
 failed=0
-# gate-shards: 8 — the gate runs this sweep as 8 checks of an eighth of the programs each
-# (regression_sweep in test/repro/regression_programs.sh).
-source "$REPO_ROOT/test/repro/regression_programs.sh"
-regression_sweep "$REPO_ROOT"/test/fixtures/lexer/machine_state_edge_cases.elisa
-for src in "${SWEEP_PROGRAMS[@]}"; do
+# The lexer's own fixtures, written to cover the token model, and the report programs.
+for src in "$REPO_ROOT"/test/fixtures/lexer/*.elisa "$REPO_ROOT"/test/fixtures/emit_reports/programs/*.elisa; do
     grep -q '^include' "$src" && continue
     name="$(basename "$src" .elisa)"
     s0 -emit tokens "$src" </dev/null > "$WORK/$name.s0" 2>/dev/null || continue

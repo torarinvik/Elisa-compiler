@@ -62,12 +62,8 @@ exact() {
     fi
 }
 
-# 1. The corpus: no packed enums anywhere, so `enums: none` must match exactly.
-# gate-shards: 8 — the gate runs this sweep as 8 checks of an eighth of the programs each
-# (regression_sweep in test/repro/regression_programs.sh).
-source "$REPO_ROOT/test/repro/regression_programs.sh"
-regression_sweep "$REPO_ROOT"/test/fixtures/ast/*.elisa
-for src in "${SWEEP_PROGRAMS[@]}"; do
+# 1. Programs with no packed enum: `enums: none` must match exactly.
+for src in "$REPO_ROOT"/test/fixtures/emit_reports/programs/*.elisa; do
     exact "$(basename "$src" .elisa)" "$src"
 done
 

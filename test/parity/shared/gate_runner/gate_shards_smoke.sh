@@ -35,14 +35,14 @@ sweep_list() {
     (
         export ELISA_GATE_SHARD="$1"
         source "$REPO_ROOT/test/repro/regression_programs.sh"
-        regression_sweep "$REPO_ROOT"/test/fixtures/ast/*.elisa >/dev/null
+        regression_sweep "$REPO_ROOT"/test/fixtures/emit_reports/programs/*.elisa >/dev/null
         printf '%s\n' "${SWEEP_PROGRAMS[@]}"
     )
 }
 # The whole sweep, read from REGRESSION_PROGRAMS itself rather than through regression_sweep.
 (
     source "$REPO_ROOT/test/repro/regression_programs.sh"
-    printf '%s\n' "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/ast/*.elisa
+    printf '%s\n' "${REGRESSION_PROGRAMS[@]}" "$REPO_ROOT"/test/fixtures/emit_reports/programs/*.elisa
 ) | LC_ALL=C sort > "$WORK/whole"
 declared_counts="$(grep -rhoE '^# gate-shards: [0-9]+' "$REPO_ROOT/test/parity" | awk '{print $3}' | sort -u)"
 [ -n "$declared_counts" ] || fail "no sweep declares # gate-shards"

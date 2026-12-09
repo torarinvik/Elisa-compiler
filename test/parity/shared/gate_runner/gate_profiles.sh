@@ -9,23 +9,22 @@
 # genuinely cheap checks: a profile called "fast" that is not fast will simply be avoided.
 #
 # A sharded check (see push_smoke in run_all.sh) belongs to a profile when its whole check
-# does: `emit_fmt_parity_smoke.sh [3/8]` matches the patterns as `emit_fmt_parity_smoke.sh`.
+# does: `opt_pipeline_smoke.sh [3/8]` matches the patterns as `opt_pipeline_smoke.sh`.
 #
-#   emit       19s / 5 checks   the byte-parity emit oracles (tokens, ast, iface, fmt, deps)
-#   parser     24s / 8 checks   lexer + parser acceptance, and the token/ast oracles
-#   fast       44s / 16 checks  the emit oracles plus the genuinely cheap smokes
-#   semantic  257s / 11 checks  analyzer diffs, diagnostics corpus, breadth baseline
-#   backend     -  / codegen smokes + the gen3 fixpoint
-#   answers     -  / the differential corpus + driver acceptance
-#   easm        -  / the easm group
+#   emit       the text reports against their expected outputs, and the emit oracles
+#   parser     lexer + parser acceptance, the token oracle and the text reports
+#   fast       the emit checks plus the genuinely cheap smokes
+#   semantic   analyzer diffs, diagnostics corpus, breadth baseline
+#   backend    codegen smokes + the gen3 fixpoint
+#   answers    the differential corpus + driver acceptance
+#   easm       the easm group
 #   quick     every check whose last MEASURED time is <= ELISA_GATE_QUICK_MAX seconds
 #             (default 120), plus any check never measured. Times come from
 #             build/gate-timings.tsv (rewritten by every run) and fall back to the committed
-#             test/parity/shared/gate_runner/gate_timings.tsv. On 2026-10-06 that kept 176 of 211 checks and cut
-#             ~9.5 h of serial time to ~25 min; what it skipped is printed first.
+#             test/parity/shared/gate_runner/gate_timings.tsv. What it skips is printed first.
 #   only:PAT  the checks whose name matches the glob PAT (several separated by spaces; a `?`
 #             matches the spaces inside a named check). test/parity/fast_check.sh runs the
-#             checks a change reaches this way: `--profile 'only:emit_fmt_parity_smoke.sh'`
+#             checks a change reaches this way: `--profile 'only:opt_pipeline_smoke.sh'`
 #             runs that sweep's shards on the pool with both caches.
 #   full      everything. The ONLY profile a commit may rely on.
 #
@@ -47,7 +46,7 @@
 # name-glob patterns per profile; a check runs when its NAME matches any pattern
 profile_patterns() {
   case "$1" in
-    fast)     echo 'emit_*_parity_smoke.sh unreachable_smoke.sh when_smoke.sh
+    fast)     echo 'emit_*_parity_smoke.sh emit_report_expected_smoke.sh unreachable_smoke.sh when_smoke.sh
                     benchmark_expression_loops_smoke.sh
                     match_*_smoke.sh struct_*_smoke.sh namespace_*_smoke.sh
                     slice_*_smoke.sh assign_target_smoke.sh' ;;
@@ -55,10 +54,10 @@ profile_patterns() {
     backend)  echo 'backend_*_smoke.sh lambda_body_source_region_smoke.sh catch_error_union_local_scope_smoke.sh error_union_subset_capture_smoke.sh extern_fallible_ensure_smoke.sh extern_unsupported_ensure_decline_smoke.sh self_host_gen3_smoke.sh opt_pipeline_smoke.sh
                     array_*_smoke.sh slice_*_smoke.sh struct_*_smoke.sh' ;;
     parser)   echo 'lexer* parser* return_guard_style_smoke.sh
-                    emit_tokens_parity_smoke.sh emit_ast_parity_smoke.sh' ;;
+                    emit_tokens_parity_smoke.sh emit_report_expected_smoke.sh' ;;
     semantic) echo 'semantic* diagnostics* sema_smoke.sh resolve_smoke.sh internal-suite*
                     diagnostic* unreachable_smoke.sh flow_strict_census_smoke.sh' ;;
-    emit)     echo 'emit_*_parity_smoke.sh' ;;
+    emit)     echo 'emit_*_parity_smoke.sh emit_report_expected_smoke.sh' ;;
     easm)     echo 'easm_*' ;;
     only:*)   echo "${1#only:}" ;;
     *)        echo '*' ;;
@@ -113,7 +112,7 @@ PROFILE_PATTERNS=() PROFILE_PATTERNS_FOR=""
 profile_names() {
   [[ "$GATE_PROFILE" == full || "$GATE_PROFILE" == quick ]] && return 0
   local pattern base_name="$1"
-  # A shard `emit_fmt_parity_smoke.sh [3/8]` belongs where `emit_fmt_parity_smoke.sh` does.
+  # A shard `opt_pipeline_smoke.sh [3/8]` belongs where `opt_pipeline_smoke.sh` does.
   [[ "$base_name" =~ ^(.*)\ \[[0-9]+/[0-9]+\]$ ]] && base_name="${BASH_REMATCH[1]}"
   if [[ "$PROFILE_PATTERNS_FOR" != "$GATE_PROFILE" ]]; then
     # The patterns are globs over check names, not over files: split them without expanding.

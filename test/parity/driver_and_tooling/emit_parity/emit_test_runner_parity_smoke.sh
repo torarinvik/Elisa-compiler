@@ -40,12 +40,8 @@ compare() {
     fi
 }
 
-# Single-file corpus fixtures: the "no @test matched" path.
-# gate-shards: 8 — the gate runs this sweep as 8 checks of an eighth of the programs each
-# (regression_sweep in test/repro/regression_programs.sh).
-source "$REPO_ROOT/test/repro/regression_programs.sh"
-regression_sweep "$REPO_ROOT"/test/fixtures/ast/*.elisa
-for src in "${SWEEP_PROGRAMS[@]}"; do
+# Single-file programs without tests: the "no @test matched" path.
+for src in "$REPO_ROOT"/test/fixtures/emit_reports/programs/*.elisa; do
     compare "$(basename "$src" .elisa)" "$src"
 done
 

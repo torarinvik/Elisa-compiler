@@ -1,11 +1,7 @@
 # shellcheck shell=bash
-# Shared fast path for the corpus-wide emit-parity smokes. Source it after
-# resolve_elisac.sh (it needs $REPO_ROOT and $ELISACORE_BIN).
-#
-# Each of these smokes runs both compilers on every file of test/repro, which grew to 800+
-# files; ten smokes at ~1.2 s a file made them the bulk of a 2.5 h gate. The per-file cost
-# was 0.77 s of uncached stage0, 0.36 s of the stage1 wrapper re-checking provenance and
-# polling a memory guard, and 0.07 s of actual stage1 work. So:
+# Shared fast path for the smokes that compare an `-emit` report of both compilers. Source
+# it after resolve_elisac.sh (it needs $REPO_ROOT and $ELISACORE_BIN). The compiler calls
+# themselves cost far less than Stage0 uncached or the Stage1 wrapper's checks, so:
 #
 #   s0 ARGS  -- stage0 through tools/s0cache, the gate's memoised oracle. run_all.sh already
 #               routes $ELISACORE_BIN through it; a smoke run on its own is routed here

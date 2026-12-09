@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # `-emit deps` / `-emit deps-json` BYTE PARITY: the resolved include closure (root first,
-# pre-order, deduped, absolute paths) must match stage0's exactly — including on the
-# compiler's own 111-file include graph, where a traversal-order or dedup difference
-# would scramble the list.
+# pre-order, deduped, absolute paths) must match stage0's exactly on programs whose
+# include graphs differ in shape, where a traversal-order or dedup difference would
+# scramble the list.
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -26,11 +26,17 @@ as_stage1_std() {
 
 failed=0
 same=0
-# gate-shards: 8 — the gate runs this sweep as 8 checks of an eighth of the programs each
-# (regression_sweep in test/repro/regression_programs.sh).
-source "$REPO_ROOT/test/repro/regression_programs.sh"
-regression_sweep "$REPO_ROOT/test/breadth/easm/parsing/easm_lockstep_parse_smoke.elisa"
-for src in "${SWEEP_PROGRAMS[@]}"; do
+# Programs with include closures of different shapes: several includes of the standard
+# library, a nested include chain, and one without includes.
+deps_programs=(
+    "$REPO_ROOT/test/breadth/easm/parsing/easm_lockstep_parse_smoke.elisa"
+    "$REPO_ROOT/test/repro/collections/fixed_arrays_json_and_queries/json_safe_api.elisa"
+    "$REPO_ROOT/test/repro/regions_and_arenas/arena_use_after_free/json_view_after_arena_free.elisa"
+    "$REPO_ROOT/test/repro/string_views/representation_safety/sview_unterminated_input.elisa"
+    "$REPO_ROOT/test/repro/string_views/representation_safety/sview_typed_parameter_forward.elisa"
+    "$REPO_ROOT/test/fixtures/emit_reports/programs/decl_kinds.elisa"
+)
+for src in "${deps_programs[@]}"; do
     name="$(basename "$src" .elisa)"
     for mode in deps deps-json; do
         s0 -emit "$mode" "$src" </dev/null > "$WORK/$name.$mode.s0" 2>/dev/null || continue

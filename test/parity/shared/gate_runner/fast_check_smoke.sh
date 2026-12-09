@@ -51,15 +51,15 @@ expect_not() {
   ! grep -qxF -- "$2" <<< "$chosen" || fail "$path: $2 should not run for it"
 }
 
-expect src/driver/formatter/emit_fmt_stmt.elisa emit_fmt_parity_smoke.sh 'parser?acceptance?parity*' stage1_product_smoke.sh
+expect src/driver/formatter/emit_fmt_stmt.elisa grouped_effect_fmt_smoke.sh emit_report_expected_smoke.sh 'parser?acceptance?parity*' stage1_product_smoke.sh
 expect src/backend/expressions/codegen_expr_refinement.elisa 'backend_*' 'lexer?parity*'
 expect src/backend/easm/easm_model.elisa 'easm_*'
 expect_not src/backend/easm/easm_model.elisa 'backend_*'
-expect docs/development/README.md 'semantic?acceptance?parity*' emit_ast_parity_smoke.sh
-expect_not docs/development/README.md emit_fmt_parity_smoke.sh
+expect docs/development/README.md 'semantic?acceptance?parity*' emit_report_expected_smoke.sh
+expect_not docs/development/README.md grouped_effect_fmt_smoke.sh
 expect test/parity/lexer_and_parser/parser_ast_tests/parser_ast_typestate.elisa parser_ast_smoke.sh
 expect test/repro/error_handling/catch_aliases_and_branches/catch_binder_shadows_name.elisa \
-  catch_binder_shadows_name_smoke.sh emit_fmt_parity_smoke.sh opt_pipeline_smoke.sh
+  catch_binder_shadows_name_smoke.sh llvm_verifier_smoke.sh opt_pipeline_smoke.sh
 expect_not test/repro/error_handling/catch_aliases_and_branches/catch_binder_shadows_name.elisa sema_smoke.sh
 
 # The time cap reads the fast check's own table when it has one. A check the gate measured

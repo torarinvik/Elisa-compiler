@@ -45,9 +45,9 @@ core_git=(); [[ -d "$ELISA_CORE/.git" ]] || core_git=(--exclude .git)
 # --delete: a file left from a newer stage0 would otherwise be compiled into this one.
 rsync -az --delete --exclude compiler/bin "${core_git[@]}" -e "ssh $opts" "$ELISA_CORE/" "$addr:$RCORE/"
 case "$PROFILE" in
-  fast) LIST="emit_ast_parity_smoke resolve_smoke diagnostics_smoke diagnostics_diff semantic_internal_diff semantic_acceptance_diff global_permissions_smoke" ;;
+  fast) LIST="emit_report_expected_smoke resolve_smoke diagnostics_smoke diagnostics_diff semantic_internal_diff semantic_acceptance_diff global_permissions_smoke" ;;
   gen3) LIST="self_host_gen3_smoke" ;;
-  full) LIST="emit_ast_parity_smoke resolve_smoke diagnostics_smoke diagnostics_diff semantic_internal_diff semantic_acceptance_diff global_permissions_smoke differential_corpus adversarial_differential_smoke self_host_gen3_smoke" ;;
+  full) LIST="emit_report_expected_smoke resolve_smoke diagnostics_smoke diagnostics_diff semantic_internal_diff semantic_acceptance_diff global_permissions_smoke differential_corpus adversarial_differential_smoke self_host_gen3_smoke" ;;
   # Any other value is a comma-separated list of test/parity check names, so a fix can be
   # validated on the host with only the checks it touches.
   *,*|*_smoke|*_diff|*_corpus)

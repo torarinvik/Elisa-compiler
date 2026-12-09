@@ -23,13 +23,13 @@ compiler area its fixtures exercise.
 | Folder | What its fixtures cover | Read by |
 | --- | --- | --- |
 | [`amm/`](amm/) | Automatic memory placement: each program once picked storage that died before its value. | `test/parity/regions_and_memory/automatic_memory/amm_placement_soundness_smoke.sh` |
-| [`ast/`](ast/) | Small programs whose AST, interface, header and other `-emit` reports must match Stage0. | the `emit_*_parity_smoke.sh` checks in `test/parity/driver_and_tooling/emit_parity/` |
 | [`backend/`](backend/) | Code generation: error unions, foreign (C) interfaces, tuple and enum returns, declines. | backend smokes in `test/parity/backend_and_llvm/` |
 | [`counted_prefix/`](counted_prefix/) | LLVM IR functions for the counted-prefix initializer pass. | `test/llvm/memory/prefix_fills/` |
 | [`diagnostics/`](diagnostics/) | One folder per compiler area of semantic diagnostics; see [its README](diagnostics/README.md). | `test/parity/semantic_analysis/diagnostics_oracles/diagnostics_smoke.sh` and others |
 | [`easm/`](easm/) | Elisa assembly: lockstep equivalence, memory and register checks, frames and guards. | the `easm_*_smoke.sh` checks in `test/parity/elisa_assembly/` |
 | [`edir/`](edir/) | Programs lowered to the EDIR intermediate form, including host effects. | `test/parity/driver_and_tooling/intermediate_formats_and_projects/emit_edir_smoke.sh`, `emit_edir_host_effect_smoke.sh` |
 | [`effects/`](effects/) | Effect handlers, operations, permissions and effectful helpers. | `test/parity/effects_and_concurrency/effects/effect_handler_stage1_smoke.sh` and `test/proofs/check_effect_*.py` |
+| [`emit_reports/`](emit_reports/README.md) | Programs for the compiler's text reports (`-emit doc`, `fmt`, `iface` and others) and the output each report must print. | `test/parity/driver_and_tooling/emit_parity/emit_report_expected_smoke.sh` and other checks in that folder |
 | [`extend_escape/`](extend_escape/) | `dst.extend(make())` calls that must not let storage escape. | `test/parity/regions_and_memory/escapes_and_growth/extend_escape_smoke.sh` |
 | [`lexer/`](lexer/) | Token model and lexer parity inputs. | `test/parity/lexer_and_parser/lexer/run_parity.sh`, `emit_tokens_parity_smoke.sh` |
 | [`loops_and_comprehensions/`](loops_and_comprehensions/) | Loops, loop values, early exits, captured loops and comprehensions. | see below |
@@ -40,7 +40,7 @@ compiler area its fixtures exercise.
 | [`semantic/`](semantic/) | Escape and use-after-free probes (`adversarial_escape/`) and callee field growth (`callee_field_growth/`). | `test/parity/driver_and_tooling/whole_program_oracles/adversarial_escape_smoke.sh`, `callee_field_growth_smoke.sh` |
 | [`state_machines/`](state_machines/) | Typed-state arrows (`machine_from/`) and machine transitions (`machine_transition/`). | the `machine_*_smoke.sh` checks in `test/parity/control_flow_and_patterns/state_machines/` |
 | [`struct_copy_base/`](struct_copy_base/) | Copy-update struct literals `T{..base, field: value}`. | `test/parity/control_flow_and_patterns/blocks_and_bindings/struct_copy_base_smoke.sh` |
-| [`unsafe/`](unsafe/) | Input for the `-emit unsafe` capability report. | `test/parity/driver_and_tooling/emit_parity/emit_unsafe_parity_smoke.sh` |
+| [`unsafe/`](unsafe/) | Input for the `-emit unsafe` capability report. | `test/parity/driver_and_tooling/emit_parity/emit_report_expected_smoke.sh` |
 | [`wasm/`](wasm/) | WebAssembly components: each `.elisa` program with its `.wit` interface. | the `wasm_component_*_smoke.sh` checks in `test/parity/webassembly_and_gpu/webassembly/` |
 
 ### Inside the grouped folders
