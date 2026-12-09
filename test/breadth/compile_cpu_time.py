@@ -8,7 +8,9 @@ differential corpus reporting "2 declines exceeds baseline 1", because a timeout
 a DECLINE. A slowdown looked like an acceptance regression.
 
 What it records is a RATIO, not seconds: stage1 compiling its own source, over `clang -O2` on
-a fixed C file that never changes with this repository. The baseline is refreshed when the
+a fixed C file that never changes with this repository. The C file is compiled several
+times per sample and sampled around the Stage1 compiles, because a single compile of it is
+too short to time steadily. The baseline is refreshed when the
 compiler source grows materially or the host's clang toolchain changes; the gate runs six checks
 at a time, so
 an absolute number measured there is worthless — a past session built a whole optimisation plan
@@ -30,10 +32,25 @@ BIN = pathlib.Path(os.environ.get("ELISA_STAGE1_BIN", ROOT / "bin" / "elisac-sta
 BASELINE = ROOT / "test" / "fixtures" / "compile_cpu.baseline"
 REFERENCE_C = ROOT / "test" / "fixtures" / "compile_cpu_reference.c"
 LIMIT = float(os.environ.get("COMPILE_CPU_LIMIT", "1.5"))
+REFERENCE_COMPILES = 10
 
 def child_cpu():
     r = resource.getrusage(resource.RUSAGE_CHILDREN)
     return r.ru_utime + r.ru_stime
+
+def reference_cpu(work):
+    """CPU seconds of one reference compile, averaged over REFERENCE_COMPILES of them.
+
+    One compile is too short to time: scheduling alone moves it by a third, and the ratio
+    with it. None when clang cannot build the workload.
+    """
+    before = child_cpu()
+    for _ in range(REFERENCE_COMPILES):
+        r = subprocess.run(["clang", "-O2", "-c", str(REFERENCE_C), "-o", os.path.join(work, "ref.o")],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+        if r.returncode != 0:
+            return None
+    return (child_cpu() - before) / REFERENCE_COMPILES
 
 def main():
     work = tempfile.mkdtemp()
@@ -44,23 +61,12 @@ def main():
     # A full compile of the unchanged driver is what this measures, so it runs cold by
     # design: no incremental cache, under the cold guard rather than the after-edit limit.
     command = ["bash", str(rebuild_guard), "--stage1-cold", str(BIN), "-o", os.path.join(work, "out.o"), str(source)]
-    # The yardstick, measured in this same run and on this same machine state.
-    reference = None
-    for _ in range(2):
-        before = child_cpu()
-        r = subprocess.run(["clang", "-O2", "-c", str(REFERENCE_C), "-o", os.path.join(work, "ref.o")],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
-        used = child_cpu() - before
-        if r.returncode != 0:
-            print("compile_cpu SKIP: clang could not build the reference workload")
-            return 0
-        reference = used if reference is None else min(reference, used)
-    if reference <= 0:
-        print("compile_cpu SKIP: reference workload measured as zero")
-        return 0
+    # The yardstick is sampled before, between and after the Stage1 compiles, so it sees the
+    # same machine state they do, and the middle sample is used.
+    samples = [reference_cpu(work)]
+    best = None
     # Two runs, keep the FASTER: one slow sample from a scheduling hiccup should not fail a
     # guard whose whole point is catching a systematic change.
-    best = None
     for _ in range(2):
         before = child_cpu()
         r = subprocess.run(command, stdout=subprocess.DEVNULL,
@@ -71,6 +77,14 @@ def main():
             print("\n".join(r.stderr.splitlines()[-20:]), file=sys.stderr)
             return 1
         best = used if best is None else min(best, used)
+        samples.append(reference_cpu(work))
+    if None in samples:
+        print("compile_cpu SKIP: clang could not build the reference workload")
+        return 0
+    reference = sorted(samples)[len(samples) // 2]
+    if reference <= 0:
+        print("compile_cpu SKIP: reference workload measured as zero")
+        return 0
     measured = best / reference
     if not BASELINE.exists():
         BASELINE.write_text(f"{measured:.1f}\n")
