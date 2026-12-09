@@ -71,7 +71,10 @@ if [[ "${1:-}" == "--one" ]]; then
     probe="$src"
     if [ "$mode" = withstd ]; then
         probe="$w/probe.elisa"
-        { printf 'include "%s/elisacore_std/elisacore_runtime.elisa"\n\n' "$REPO_ROOT"; cat "$src"; } > "$probe"
+        # `std:` names each compiler's own copy of the std. A path into this repository
+        # would give Stage0 a second copy beside the one a fixture's own `std:` include
+        # reaches, and every type in it would be declared twice.
+        { printf 'include "std:elisacore_runtime.elisa"\n\n'; cat "$src"; } > "$probe"
     fi
     timeout "$ACCEPT_TIMEOUT" "$ELISACORE_BIN" -emit obj -o "$w/s0.o" "$probe" >"$w/stage0.compile.log" 2>&1; r0=$?
     stage1_compile -emit obj -o "$w/s1.o" "$probe" >"$w/stage1.compile.log" 2>&1; r1=$?
