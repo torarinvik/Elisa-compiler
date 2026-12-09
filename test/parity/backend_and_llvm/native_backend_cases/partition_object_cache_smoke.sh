@@ -9,6 +9,9 @@
 # 3. The program built from the cache behaves as the one emitted serially.
 # 4. No partition holds more than 40,000 instructions (PART_CACHE_MAX_WEIGHT): the program's
 #    functions call no helper of their own, so every partition can be cut that small.
+# 5. A function that calls three heavy helpers of its own makes a chain of single callers over
+#    40,000 instructions. The cached emission cuts it at the helpers, so no partition holds
+#    more than 40,000 there either.
 #
 # It also runs the unit tests of the rebuild's side of the cache (stage1_part_cache.py).
 set -euo pipefail
@@ -124,4 +127,43 @@ set -e
     echo "partition object cache smoke: the cached program exits $cached_status, the serial one $serial_status" >&2
     exit 1
 }
-echo "partition object cache smoke: ok ($parts partitions; an edit missed $misses)"
+
+# write_chain_program PATH: `run` calls three private helpers of about 14,000 instructions, each
+# from one place, so with `main` they make one chain of single callers of over 40,000. The input
+# comes from outside the program, so the compiler cannot evaluate `run` ahead of time.
+write_chain_program() {
+    local path="$1" helper k
+    {
+        echo "module Chain:"
+        echo "    private:"
+        for helper in 0 1 2; do
+            echo "        def heavy_$helper(x: i64) -> i64:"
+            echo "            v: mutable i64 = x"
+            for k in $(seq 1 950); do
+                echo "            v <- (v * $(( k % 13 + 2 )) + $(( helper + k ))) % 1000003"
+            done
+            echo "            v"
+            echo
+        done
+        echo "    public:"
+        echo "        def run(x: i64) -> i64:"
+        echo "            heavy_0(x) + heavy_1(x + 1) + heavy_2(x + 2)"
+        echo
+        echo '@link_name("atoi")'
+        echo "extern chain_input(text: cstr) -> i32"
+        echo
+        echo "def main() -> i64:"
+        echo '    Chain::run(chain_input("5").i64()) % 100'
+    } > "$path"
+}
+write_chain_program "$WORK/chain.elisa"
+build "$WORK/chain-cache" "$WORK/chain.o" "$WORK/chain.elisa"
+chain_parts="$(wc -l < "$WORK/chain.o.log" | tr -d ' ')"
+heaviest_chain="$(sed -E 's/.*, ([0-9]+) instructions.*/\1/' "$WORK/chain.o.log" | sort -n | tail -1)"
+(( chain_parts >= 2 && ${heaviest_chain:-0} <= 40000 )) || {
+    echo "partition object cache smoke: a chain of single callers over 40,000 instructions was not cut" \
+        "($chain_parts partitions, the heaviest ${heaviest_chain:-none})" >&2
+    cat "$WORK/chain.o.out" >&2
+    exit 1
+}
+echo "partition object cache smoke: ok ($parts partitions; an edit missed $misses; the heaviest chain partition holds $heaviest_chain instructions)"
