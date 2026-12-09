@@ -7,7 +7,9 @@ CURSOR = ROOT / "src/parser/core/parser_core_cursor.elisa"
 EXPR = ROOT / "src/parser/expressions/comprehensions_and_queries/parser_expr_query.elisa"
 SMOKE = ROOT / "test/parity/backend_and_llvm/native_backend_cases/backend_smoke_behavior.sh"
 CLI_SMOKE = ROOT / "test/parity/control_flow_and_patterns/blocks_and_bindings/lambda_body_source_region_smoke.sh"
+# The gate discovers checks in run_all.sh and lists its profiles in gate_profiles.sh.
 GATE = ROOT / "test/parity/run_all.sh"
+GATE_PROFILES = ROOT / "test/parity/shared/gate_runner/gate_profiles.sh"
 FIXTURES = ROOT / "test/fixtures/backend/lambda_body_source"
 
 
@@ -19,7 +21,7 @@ cursor = compact(CURSOR.read_text())
 expr = compact(EXPR.read_text() + (ROOT / "src/parser/expressions/parser_expr_lambda.elisa").read_text())
 smoke = SMOKE.read_text()
 cli_smoke = CLI_SMOKE.read_text()
-gate = GATE.read_text()
+gate = GATE.read_text() + GATE_PROFILES.read_text()
 
 body_helper = "defsingle_statement_body(parser:lmutParser,only_statement:Ast::Stmt)->darray[Ast::Stmt]@source:"
 if body_helper not in cursor:
