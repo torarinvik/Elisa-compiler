@@ -1,12 +1,29 @@
 """Bounded child-output capture and reliable replay for the Stage0 cache."""
 import os
-import subprocess
 import sys
-import tempfile
-import threading
 
 
 CACHE_TEXT_MAX_BYTES = 16 << 20
+# A cache hit starts no process, and the gate asks the cache thousands of times a run, so the
+# modules that start and watch one load when a compile first needs them. A test may put its
+# own in place first (s0cache_spool.threading = ...); process_module keeps it.
+PROCESS_MODULES = ("subprocess", "tempfile", "threading")
+
+
+def process_module(name):
+    """The module NAME, one of PROCESS_MODULES, loading it on first use."""
+    module = globals().get(name)
+    if module is None:
+        module = __import__(name)
+        globals()[name] = module
+    return module
+
+
+def __getattr__(name):
+    if name in PROCESS_MODULES:
+        return process_module(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 def _write_spool(spool, data):
     view = memoryview(data)
@@ -190,6 +207,7 @@ def _abort_spooled_child(proc, readers):
 
 def run_spooled(real, argv, env):
     """Run with communicate()-like capture semantics and bounded in-memory output."""
+    subprocess, tempfile, threading = (process_module(name) for name in PROCESS_MODULES)
     stdout_spool = stderr_spool = None
     try:
         stdout_spool = tempfile.TemporaryFile(mode="w+b", buffering=0)

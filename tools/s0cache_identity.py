@@ -2,11 +2,8 @@
 import hashlib
 import json
 import os
-import shutil
 import stat
-import subprocess
 import sys
-import tempfile
 
 
 NATIVE_TOOL_MAGICS = {
@@ -91,6 +88,7 @@ def _binary_hash_open_file(real, source, st, identity):
     digest = h.hexdigest()
     os.makedirs(root, exist_ok=True)
     tmp = None
+    import tempfile  # only when the hash is not stored yet; a cache hit starts nothing
     try:
         with tempfile.NamedTemporaryFile("w", dir=root, prefix="bin-hash.", delete=False) as f:
             tmp = f.name
@@ -104,6 +102,26 @@ def _binary_hash_open_file(real, source, st, identity):
             except OSError:
                 pass
     return digest
+
+def executable_on_path(name):
+    """What shutil.which(name) returns on a POSIX host, without loading shutil, which a cache
+    hit would otherwise spend more time importing than looking the tool up."""
+    found = lambda path: os.path.exists(path) and os.access(path, os.X_OK) and not os.path.isdir(path)
+    if os.path.dirname(name):
+        return name if found(name) else None
+    folders = os.environ.get("PATH", None)
+    if folders is None:
+        folders = os.confstr("CS_PATH") if hasattr(os, "confstr") else os.defpath
+    seen = set()
+    for folder in folders.split(os.pathsep) if folders else []:
+        normal = os.path.normcase(folder)
+        if normal in seen:
+            continue
+        seen.add(normal)
+        candidate = os.path.join(folder, name)
+        if found(candidate):
+            return candidate
+    return None
 
 def regular_file_identity(path):
     try:
@@ -160,14 +178,15 @@ def valid_certificate(data, pid=None):
                 return False
             if selector:
                 if selector == "@llc":
-                    selected = shutil.which("llc")
+                    selected = executable_on_path("llc")
                     if selected is None:
                         selected = next((p for p in ("/opt/homebrew/opt/llvm/bin/llc", "/usr/local/opt/llvm/bin/llc")
                                          if os.path.isfile(p) and os.access(p, os.X_OK)), None)
                 elif selector == "@merger":
                     fields = os.environ.get("ELISA_LD", "").split()
-                    selected = shutil.which(fields[0] if fields else "ld")
+                    selected = executable_on_path(fields[0] if fields else "ld")
                     if not fields and sys.platform == "darwin" and selected == "/usr/bin/ld":
+                        import subprocess  # Xcode's ld behind /usr/bin/ld
                         try:
                             probe = subprocess.run(["/usr/bin/xcrun", "--find", "ld"],
                                                    capture_output=True, text=True, timeout=5, check=False)
@@ -180,7 +199,7 @@ def valid_certificate(data, pid=None):
                     if selected:
                         selected = os.path.realpath(selected)
                 else:
-                    selected = shutil.which(selector)
+                    selected = executable_on_path(selector)
                 if not selected or os.path.abspath(selected) != path:
                     return False
             if binary_hash(path, require_native=bool(selector)) != digest:
