@@ -13,6 +13,10 @@ stage1_report_has_include() { # <fixture>
 }
 stage1_report() {
     local file="$1" name rows
+    if [[ -n "${STAGE1_REPORTS_AHEAD:-}" ]] && stage1_report_kept "$file" && [[ -f "$REPLY" ]]; then
+        printf '%s' "$(< "$REPLY")"
+        return 0
+    fi
     if ! stage1_report_has_include "$file"; then
         "$RPT" < "$file" 2>&1
         return 0
@@ -25,4 +29,31 @@ stage1_report() {
     echo "D $(grep -c '^  L' <<< "$rows" || true)"
     [[ -n "$rows" ]] && printf '%s\n' "$rows"
     return 0
+}
+
+# A check that reads the reports of many fixtures one after another can have them made ahead,
+# on the host's jobs: `stage1_reports_ahead FOLDER FIXTURE...` keeps each report in FOLDER, and
+# stage1_report then reads a kept report instead of running the reporter. REPO_ROOT and
+# ELISA_JOBS are the caller's.
+# stage1_report_kept FIXTURE: sets REPLY to the file that holds FIXTURE's kept report, its path
+# below REPO_ROOT with each / as %; fails for a path too long to name a file.
+stage1_report_kept() {
+    local name="${1#"$REPO_ROOT"/}"
+    name="${name//\//%}"
+    (( ${#name} <= 240 )) || return 1
+    REPLY="$STAGE1_REPORTS_AHEAD/$name"
+}
+stage1_report_keep() { # <fixture>: one fixture's report, published whole
+    stage1_report_kept "$1" || return 0
+    local kept="$REPLY"
+    STAGE1_REPORTS_AHEAD="" stage1_report "$1" > "$kept.partial" && mv "$kept.partial" "$kept"
+}
+stage1_reports_ahead() { # <folder> <fixture>...
+    local folder="$1"
+    shift
+    export STAGE1_REPORTS_AHEAD="$folder" RPT STAGE1_BIN REPO_ROOT
+    export -f stage1_report stage1_report_has_include stage1_report_kept stage1_report_keep
+    # Sixteen fixtures to a shell, so starting shells does not cost more than the reports.
+    (( $# == 0 )) || printf '%s\0' "$@" | xargs -0 -P "${ELISA_JOBS:-2}" -n 16 \
+        bash -c 'for fixture in "$@"; do stage1_report_keep "$fixture"; done' stage1_report_keep
 }

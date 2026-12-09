@@ -31,6 +31,18 @@ FIXTURES="$REPO_ROOT/test/fixtures/diagnostics"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
 source "$REPO_ROOT/test/parity/shared/stage1_report.sh"
+source "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostics_fixture_inventory.sh"
+# The reports of the inventory's fixtures are made ahead, on the host's jobs, while the proofs
+# below run; the cases then read them one after another (stage1_reports_ahead in
+# stage1_report.sh). The few cases outside the inventory run the reporter themselves.
+REPORTS_AHEAD="$(mktemp -d)"
+trap 'rm -rf "$REPORTS_AHEAD"' EXIT
+fixtures=()
+for name in ${NAMES[@]+"${NAMES[@]}"}; do
+    fixtures+=("$FIXTURES/$name.pos.elisa" "$FIXTURES/$name.neg.elisa")
+done
+stage1_reports_ahead "$REPORTS_AHEAD" ${fixtures[@]+"${fixtures[@]}"} &
+reports_made=$!
 python3 "$REPO_ROOT/test/proofs/semantic_type_checks/laws_and_signature_contracts/check_signature_contract_owner_identity.py" || {
     echo "signature contract owner proof failed" >&2
     exit 1
@@ -93,8 +105,6 @@ bash "$REPO_ROOT/test/parity/generics/field_access_generic_owner_smoke.sh" || {
 }
 
 [[ -d "$FIXTURES" ]] || { echo "error: missing fixture dir: $FIXTURES" >&2; exit 2; }
-
-source "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostics_fixture_inventory.sh"
 
 total=0
 failed=0
@@ -171,6 +181,8 @@ require_diagnostic_count() {
     fi
 }
 
+wait "$reports_made"
+STAGE1_REPORTS_AHEAD="$REPORTS_AHEAD"
 num_diagnostics=${#NAMES[@]}
 echo "diagnostics smoke: $num_diagnostics diagnostics, $((num_diagnostics * 2)) fixtures"
 echo
