@@ -96,15 +96,6 @@ gate_recorded_time() {
   printf '%s' "$found"
 }
 
-# NAME without a shard suffix: `emit_fmt_parity_smoke.sh [3/8]` is `emit_fmt_parity_smoke.sh`.
-gate_check_base_name() {
-  if [[ "$1" =~ ^(.*)\ \[[0-9]+/[0-9]+\]$ ]]; then
-    printf '%s' "${BASH_REMATCH[1]}"
-  else
-    printf '%s' "$1"
-  fi
-}
-
 # Does NAME belong to the active profile?
 in_profile() {
   profile_names "$1" || return 1
@@ -116,18 +107,24 @@ in_profile() {
   return 1
 }
 
+# The active profile's patterns, split once for the profile named PROFILE_PATTERNS_FOR.
+PROFILE_PATTERNS=() PROFILE_PATTERNS_FOR=""
 # Does the active profile name NAME, whatever its measured time?
 profile_names() {
   [[ "$GATE_PROFILE" == full || "$GATE_PROFILE" == quick ]] && return 0
-  local pat base_name patterns
-  base_name="$(gate_check_base_name "$1")"
-  # The patterns are globs over check names, not over files: split them without expanding.
-  set -f
-  patterns=($(profile_patterns "$GATE_PROFILE"))
-  set +f
-  for pat in "${patterns[@]}"; do
+  local pattern base_name="$1"
+  # A shard `emit_fmt_parity_smoke.sh [3/8]` belongs where `emit_fmt_parity_smoke.sh` does.
+  [[ "$base_name" =~ ^(.*)\ \[[0-9]+/[0-9]+\]$ ]] && base_name="${BASH_REMATCH[1]}"
+  if [[ "$PROFILE_PATTERNS_FOR" != "$GATE_PROFILE" ]]; then
+    # The patterns are globs over check names, not over files: split them without expanding.
+    set -f
+    PROFILE_PATTERNS=($(profile_patterns "$GATE_PROFILE"))
+    set +f
+    PROFILE_PATTERNS_FOR="$GATE_PROFILE"
+  fi
+  for pattern in ${PROFILE_PATTERNS[@]+"${PROFILE_PATTERNS[@]}"}; do
     # shellcheck disable=SC2053
-    [[ "$base_name" == $pat ]] && return 0
+    [[ "$base_name" == $pattern ]] && return 0
   done
   return 1
 }
@@ -142,7 +139,7 @@ in_product_phase() {
   [[ -z "${GATE_PRODUCT_PHASE:-}" ]] && return 0
   local argument script=""
   for argument in "$@"; do
-    if [[ "$argument" == *.sh && "$(basename -- "$argument")" != run_shard.sh ]]; then
+    if [[ "$argument" == *.sh && "${argument##*/}" != run_shard.sh ]]; then
       script="$argument"
       break
     fi

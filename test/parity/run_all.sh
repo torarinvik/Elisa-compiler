@@ -315,7 +315,10 @@ push() {
   available_checks=$((available_checks + 1))
   in_profile "$1" || return 0
   in_product_phase "${@:2}" || return 0
-  JOB_NAMES+=("$1"); shift; JOB_CMDS+=("$(printf '%s\037' "$@")")
+  local command_words
+  JOB_NAMES+=("$1"); shift
+  printf -v command_words '%s\037' "$@"
+  JOB_CMDS+=("$command_words")
 }
 
 # SHARDS. A smoke that sweeps many independent programs declares `# gate-shards: N` and picks
@@ -331,16 +334,30 @@ push() {
 # sweep and successive runs cover the rest.
 shard_scale="${ELISA_GATE_SHARD_SCALE:-$(( GATE_JOBS / 8 ))}"
 (( shard_scale < 1 )) && shard_scale=1
+# The sweeps under test/ and their declarations, read together once rather than once a check:
+# SWEEP_SCRIPTS[i] declares `# gate-shards: SWEEP_DECLARATIONS[i]`.
+SWEEP_SCRIPTS=() SWEEP_DECLARATIONS=()
+while IFS= read -r sweep_line; do
+  SWEEP_SCRIPTS+=("${sweep_line%%:# gate-shards: *}")
+  SWEEP_DECLARATIONS+=("${sweep_line#*:# gate-shards: }")
+done < <(grep -r -m1 -H --include='*.sh' -E '^# gate-shards: [0-9]' "$REPO_ROOT/test")
 # push_sweep NAME SCRIPT: one check, or its shards when SCRIPT declares `# gate-shards: N`.
 push_sweep() {
-  local name="$1" script="$2" shard_count shard_limit shard_number
-  shard_count="$(sed -n -E 's/^# gate-shards: ([0-9]+).*/\1/p' "$script" | head -1)"
+  local name="$1" script="$2" declaration="" index shard_count="" shard_limit="" shard_number
+  if [[ "$script" == "$REPO_ROOT/test/"* ]]; then
+    for ((index = 0; index < ${#SWEEP_SCRIPTS[@]}; index++)); do
+      [[ "${SWEEP_SCRIPTS[index]}" == "$script" ]] && { declaration="${SWEEP_DECLARATIONS[index]}"; break; }
+    done
+  else
+    declaration="$(grep -m1 -E '^# gate-shards: [0-9]' "$script")"
+    declaration="${declaration#\# gate-shards: }"
+  fi
+  [[ "$declaration" =~ ^([0-9]+)(,\ at\ most\ ([0-9]+))? ]] && shard_count="${BASH_REMATCH[1]}" shard_limit="${BASH_REMATCH[3]}"
   if [[ -z "$shard_count" || "$shard_count" -le 1 || "${ELISA_GATE_NO_SHARDS:-0}" == 1 ]]; then
     push "$name" "$script"
     return 0
   fi
   shard_count=$((shard_count * shard_scale))
-  shard_limit="$(sed -n -E 's/^# gate-shards: [0-9]+, at most ([0-9]+).*/\1/p' "$script" | head -1)"
   [[ -n "$shard_limit" ]] && (( shard_count > shard_limit )) && shard_count="$shard_limit"
   if [[ -n "${ELISA_GATE_SWEEP_SAMPLE:-}" ]]; then
     # Every sweep deals its items out by index, so shard K of N holds what shards K, K+N,
@@ -362,7 +379,7 @@ push_sweep() {
       "$REPO_ROOT/test/parity/shared/gate_runner/run_shard.sh" "$shard_number/$shard_count" "$script"
   done
 }
-push_smoke() { push_sweep "$(basename "$1")" "$1"; }
+push_smoke() { push_sweep "${1##*/}" "$1"; }
 
 push_sweep "behavioural differential corpus (ratchet)" "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"
 # The file COUNT used to be in this label and rotted every time the frontend was split into
@@ -391,10 +408,9 @@ push "diagnostic line parity (ratchet)" "$REPO_ROOT/test/parity/semantic_analysi
 # Smokes live in area folders below test/parity; listed by file name, which names each check.
 parity_smokes=()
 while IFS= read -r smoke; do parity_smokes+=("$smoke"); done < <(find "$REPO_ROOT/test/parity" -type f -name '*_smoke.sh' | awk -F/ '{ print $NF "\t" $0 }' | sort | cut -f2-)
+heavy_first_list=$'\n'"$(printf '%s\n' "${HEAVY_FIRST[@]}")"$'\n'
 for smoke in "${parity_smokes[@]}"; do
-  skip=""
-  for h in "${HEAVY_FIRST[@]}"; do [[ "$smoke" == "$h" ]] && skip=1; done
-  [[ -n "$skip" ]] && continue
+  [[ "$heavy_first_list" == *$'\n'"$smoke"$'\n'* ]] && continue
   push_smoke "$smoke"
 done
 

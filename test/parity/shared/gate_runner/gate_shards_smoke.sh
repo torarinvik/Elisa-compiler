@@ -185,8 +185,9 @@ grep -q "stopped 'second'" "$WORK/low_stderr" \
 grep -qx "end first" "$WORK/low_order" && grep -qx "end second" "$WORK/low_order" \
     || fail "a check stopped under low memory never ran to its end: $(tr '\n' ',' < "$WORK/low_order" 2>/dev/null)"
 
-# 6. push_sweep, taken from run_all.sh, names the shards a sweep runs as.
-sed -n '/^push_sweep() {/,/^}/p' "$REPO_ROOT/test/parity/run_all.sh" > "$WORK/push_sweep.sh"
+# 6. push_sweep, taken from run_all.sh with the table of sweeps it reads once, names the shards
+#    a sweep runs as.
+sed -n '/^SWEEP_SCRIPTS=() /,/^}/p' "$REPO_ROOT/test/parity/run_all.sh" > "$WORK/push_sweep.sh"
 printf '# gate-shards: 2\n' > "$WORK/wide_sweep.sh"
 printf '# gate-shards: 2, at most 3 — a sweep of three items\n' > "$WORK/capped_sweep.sh"
 shard_names() { # <shard scale> <sweep script> [pool workers]
@@ -203,6 +204,11 @@ shard_names() { # <shard scale> <sweep script> [pool workers]
     || fail "a wide pool split a sweep past its cap: $(shard_names 9 "$WORK/capped_sweep.sh" | tail -1)"
 [ "$(shard_names 1 "$WORK/capped_sweep.sh" | tail -1)" = "sweep [2/2]" ] \
     || fail "a capped sweep lost its declared split: $(shard_names 1 "$WORK/capped_sweep.sh" | tail -1)"
+# A sweep in the repository is found in the table: it splits as its own declaration says.
+real_sweep="$(grep -r -l -m1 --include='*.sh' -E '^# gate-shards: [0-9]+ ' "$REPO_ROOT/test" | head -1)"
+real_count="$(sed -n -E 's/^# gate-shards: ([0-9]+) .*/\1/p' "$real_sweep" | head -1)"
+[ "$(shard_names 1 "$real_sweep" | tail -1)" = "sweep [$real_count/$real_count]" ] \
+    || fail "the sweep $real_sweep did not split $real_count ways: $(shard_names 1 "$real_sweep" | tail -1)"
 # A sampled run pushes one shard of a sweep, picked by the sample number.
 [ "$(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 9 "$WORK/wide_sweep.sh" | tr '\n' ',')" = "sweep [3/18]," ] \
     || fail "a sampled sweep did not run its one shard: $(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 9 "$WORK/wide_sweep.sh" | tr '\n' ',')"
