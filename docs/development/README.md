@@ -125,6 +125,37 @@ standalone [LLVM pass tests](../../test/llvm/) exercise individual backend rewri
 The [proof admission checks](../../test/proofs/README.md) bind Elisa proof models to the compiler
 source they describe; their README explains how to run them and how their folders are organized.
 
+## Stage0 answer cache
+
+Most parity checks ask Stage0 and Stage1 the same question and compare the
+answers. While you work on Stage1, Stage0 does not change, so its answer to an
+unchanged question is always the same. [`tools/s0cache`](../../tools/s0cache)
+stands in for Stage0 during the gate: it runs Stage0 once, stores the exit
+status, the printed output and any `-o` file, and replays them the next time the
+same question is asked. `run_all.sh` routes every Stage0 call through it; the
+emit parity smokes do the same when run on their own.
+
+A stored answer is reused only when all of these are unchanged:
+
+- the bytes of the Stage0 binary, and of each `elisacore_std` folder Stage0 can
+  read;
+- the tools Stage0 reports using (LLVM, the Z3 solver and, for objects, `llc`
+  and the linker);
+- every argument except the `-o` path, and, when the input is given as a
+  relative path, that spelling and the working directory;
+- the bytes of the input and of every file it includes;
+- the environment variables Stage0 reads, and the checkout the gate runs in.
+
+Calls that link, run programs, read standard input, use include folders or
+route to a retained Stage0 server are never cached. The store is
+`build/cache/stage0_oracle/` in the checkout. It is limited to
+`ELISA_S0_CACHE_MAX_MB` megabytes (4096 by default); when it grows past that,
+the answers used least recently are removed. Set `ELISA_S0_CACHE=0` to bypass
+the cache, or delete the folder to empty it. The tests in
+[`stage1_build_and_bootstrap/`](../../test/parity/stage1_build_and_bootstrap/)
+check that each of the inputs above turns a stored answer into a fresh Stage0
+run.
+
 ## Parity suite layout
 
 [`test/parity/`](../../test/parity/) holds the parity suite: shell and Python

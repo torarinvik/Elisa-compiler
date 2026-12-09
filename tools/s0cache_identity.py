@@ -5,6 +5,8 @@ import os
 import stat
 import sys
 
+from s0cache_store import default_cache_root
+
 
 NATIVE_TOOL_MAGICS = {
     b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xcf",
@@ -152,10 +154,7 @@ def read_cache_file_bounded(path, maximum):
     return data
 
 def cache_root():
-    path = os.environ.get("ELISA_S0_CACHE_DIR") or os.path.join(
-        os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache"),
-        "elisa-s0cache")
-    return os.path.realpath(path)
+    return os.path.realpath(os.environ.get("ELISA_S0_CACHE_DIR") or default_cache_root())
 
 def valid_certificate(data, pid=None):
     try:

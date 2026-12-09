@@ -55,5 +55,6 @@ def answer(argv):
                 f.write(artifact)
         except OSError:
             return None
+    cache.mark_used(request[5])
     cache.stat_line("hit", request[0])
     return rc, out, err
