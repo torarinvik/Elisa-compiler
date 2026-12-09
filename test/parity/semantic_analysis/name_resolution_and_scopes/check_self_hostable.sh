@@ -3,6 +3,10 @@
 # source? Run this after adding/porting any semantic check, BEFORE the full parity
 # suite, to catch "runtime-only helper" leaks locally instead of at the last step.
 #
+# The gate does not run this script: resolve_smoke.sh builds the same resolver and applies the
+# same limit to the same frontend. This script is the one that NAMES the unresolved
+# identifiers, so run it when that gate fails.
+#
 # Why this can differ from a green parse_report/breadth build: parse_report.elisa is
 # built with the CURRENT (stage0, Go) ELISACORE_BIN, which does real compilation —
 # it knows every runtime/stdlib symbol (elisacore_std) and links against the actual

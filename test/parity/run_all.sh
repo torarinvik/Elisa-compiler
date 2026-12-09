@@ -297,7 +297,6 @@ HEAVY_FIRST=(
   "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/driver_acceptance_smoke.sh"
   "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"
   "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/resolve_smoke.sh"
-  "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/check_self_hostable.sh"
   "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/malformed_input_smoke.sh"
   "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/cli_includes_smoke.sh"
   "$REPO_ROOT/test/parity/stage1_build_and_bootstrap/compile_time_smoke.sh"
@@ -403,9 +402,6 @@ push_sweep() {
 push_smoke() { push_sweep "${1##*/}" "$1"; }
 
 push_sweep "behavioural differential corpus (ratchet)" "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"
-# The file COUNT used to be in this label and rotted every time the frontend was split into
-# more part files; what the check actually asserts is the zero, so only the zero is named.
-push "self-hostable (0 unresolved across the frontend)" "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/check_self_hostable.sh"
 # The heavy smokes go in FIRST (see HEAVY_FIRST): a short named check ahead of them occupies
 # a pool slot that a long pole needs at t=0.
 for h in "${HEAVY_FIRST[@]}"; do

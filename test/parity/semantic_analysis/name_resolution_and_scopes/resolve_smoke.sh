@@ -450,5 +450,6 @@ fi
 echo "resolve self-resolve: $self_unresolved unresolved across $self_files frontend files (whole-program)" >&2
 if [[ "$self_unresolved" -gt "${RESOLVE_SELF_MAX:-0}" ]]; then
 	echo "resolve self-resolve FAILED: $self_unresolved > RESOLVE_SELF_MAX=${RESOLVE_SELF_MAX:-0}" >&2
+	echo "  test/parity/semantic_analysis/name_resolution_and_scopes/check_self_hostable.sh names them" >&2
 	exit 1
 fi
