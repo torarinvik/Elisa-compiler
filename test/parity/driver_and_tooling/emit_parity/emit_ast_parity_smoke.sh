@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-reporter: none
 # `-emit ast` BYTE PARITY: stage1's parse-tree summary must be byte-identical to stage0's
 # for every include-free repro fixture plus the dedicated AST fixtures. The interesting
 # parts of the format are NOT free: the stmt count reflects stage0's region inference (a

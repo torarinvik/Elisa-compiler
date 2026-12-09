@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-reporter: none
 # Endpoint constraints must stay full-width and proof analyses must not wrap arithmetic.
 set -euo pipefail
 

@@ -53,7 +53,12 @@ reaches? It works in four steps:
    runs: lexer, parser and semantic acceptance parity, the token and AST oracles,
    and the product smoke.
 3. **Run.** It runs those checks through `run_all.sh --profile 'only:…'`, on the
-   same worker pool and with the same caches as the full suite. Stage0's answers
+   same worker pool and with the same caches as the full suite. Many checks read
+   their results through a reporter that the new product compiles from the
+   semantic layer (`build/parse_report`). Those checks wait for it; the others
+   start while it is built. A check that never uses the reporter says so on a
+   line of its own, `# gate-reporter: none`, and `fast_check_smoke.sh` fails if
+   the check or a helper it calls names the reporter. Stage0's answers
    come from its cache, so after the first run in a checkout a check costs only
    Stage1's share. A check that compiles a large part of the compiler with
    Stage0 also gains from Stage0's own state: Stage0 keeps each program's
@@ -205,7 +210,7 @@ names by its earlier place directly in `test/parity/`.
 | Folder | What its checks cover |
 | --- | --- |
 | [`shared/`](../../test/parity/shared/) | Shell and Python helpers that many checks source or import: finding the compilers, building the `parse_report` and `emit_native` helpers, time limits, job counts, the compiler rebuild time guard, and `compiler_freshness_bracket.sh`, which checks both compilers fresh once before and once after a check's many compiles instead of once per compile. |
-| [`shared/gate_runner/`](../../test/parity/shared/gate_runner/) | The parts of `run_all.sh` that choose checks by profile (`gate_profiles.sh`), split sweeps into shards (`run_shard.sh`, `gate_shard.sh`), dispatch checks longest first within the host's memory (`gate_dispatch.py`, `gate_check_memory.py`), reuse results through tree and compiler hashes, and record each check's measured time and memory peak (`gate_timings.tsv`, `gate_memory.tsv`), with their own checks. |
+| [`shared/gate_runner/`](../../test/parity/shared/gate_runner/) | The parts of `run_all.sh` that build the artifacts every check shares (`gate_prebuild.sh`), choose checks by profile (`gate_profiles.sh`), split sweeps into shards (`run_shard.sh`, `gate_shard.sh`), dispatch checks longest first within the host's memory, holding the ones that use the reporter until it is built (`gate_dispatch.py`, `gate_check_memory.py`), reuse results through tree and compiler hashes, and record each check's measured time and memory peak (`gate_timings.tsv`, `gate_memory.tsv`), with their own checks. |
 | [`lexer_and_parser/lexer/`](../../test/parity/lexer_and_parser/lexer/) | The self-hosted lexer: token parity with Stage0 (`run_parity.sh`, which CI runs), line maps, numeric suffixes and the lexer benchmark. |
 | [`lexer_and_parser/parser_ast_tests/`](../../test/parity/lexer_and_parser/parser_ast_tests/) | Elisa unit tests of the syntax trees the parser builds, run by `parser_ast_smoke.sh`. |
 | [`lexer_and_parser/parser_units/`](../../test/parity/lexer_and_parser/parser_units/) | Parser behaviour: recovery after errors, nesting limits, diagnostic columns, `using` order, and the parser linked behind a small C driver. |

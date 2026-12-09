@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-reporter: none
 # Parse-error MESSAGE parity (§5.2): stage0's parser test helpers emit every source they
 # reject (ELISA_PARSER_PARITY_OUT, the same oracle parser_acceptance_diff.sh replays for
 # accept/reject). For each rejected source this runs BOTH CLIs and compares the error

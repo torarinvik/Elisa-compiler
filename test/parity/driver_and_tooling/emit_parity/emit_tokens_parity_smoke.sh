@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-reporter: none
 # `-emit tokens` BYTE PARITY: stage1's lexer-oracle report must be byte-identical to
 # stage0's for every include-free repro fixture — same JSON shape, same stage0 kind
 # ordinals and names (generated from lexer/token.go's tokenNames), same FNV-1a checksum,

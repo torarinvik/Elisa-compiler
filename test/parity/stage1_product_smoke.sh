@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-reporter: none
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Standing product gate: stage1 product binary compiles a fixed fixture to a
 # native object that links and runs with exit 42 — without invoking stage0.

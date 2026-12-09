@@ -17,6 +17,12 @@ it fits now and either ends by that time or leaves the blocked job its memory th
 jobs fill the host without delaying the long pole. A job too large to fit even alone starts
 when nothing else runs. The peak every job reached is recorded as it ends, for the next run.
 
+While the shared reporter (build/parse_report) is still being built, ELISA_GATE_REPORTER_STATUS
+names the file its build writes its exit status to. Until that file exists, only checks whose
+script says it never uses the reporter (`# gate-reporter: none`, or `# gate-product: none`)
+start; the rest wait for it. When the build fails, the waiting checks never start and the
+dispatcher exits with REPORTER_FAILED, so run_all.sh reports the build's error.
+
 Estimates can be wrong, and one compile that keeps allocating can take a host's memory in
 seconds. On a host that reports its available memory (Linux), when that falls below
 LOW_MEMORY_FRACTION of the total, the job started last is stopped, its processes killed, and
@@ -35,6 +41,10 @@ UNMEASURED_SECONDS = 60
 SAMPLE_SECONDS = 0.5
 LOW_MEMORY_FRACTION = 0.08
 STOPS_PER_JOB = 3
+# The exit status when the shared reporter could not be built.
+REPORTER_FAILED = 2
+# A script that says, on a line of its own, that it never uses the shared reporter.
+REPORTER_FREE_MARKS = ("# gate-reporter: none", "# gate-product: none")
 
 
 def restore_linker_environment():
@@ -74,6 +84,34 @@ def expected_seconds(name, times):
     return UNMEASURED_SECONDS
 
 
+def reporter_free(command):
+    """Whether the check's script, its first `.sh` word other than the shard runner, says it
+    never uses the shared reporter."""
+    script = next((word for word in command
+                   if word.endswith(".sh") and os.path.basename(word) != "run_shard.sh"), None)
+    try:
+        with open(script) as lines:
+            return any(line.rstrip("\n") in REPORTER_FREE_MARKS for line in lines)
+    except (OSError, TypeError, UnicodeDecodeError):
+        return False
+
+
+class ReporterBuild:
+    """The shared reporter's build, while run_all.sh runs it beside the checks."""
+
+    def __init__(self, status_path):
+        self.status_path = status_path
+        self.status = None if status_path else 0
+
+    def poll(self):
+        """The build's exit status once it has ended, else None."""
+        if self.status is None and os.path.exists(self.status_path):
+            with open(self.status_path) as status:
+                text = status.read().strip()
+            self.status = int(text) if text.isdigit() else 1
+        return self.status
+
+
 class Job:
     """One check: its command words, what it is expected to take, and its run so far."""
 
@@ -82,6 +120,7 @@ class Job:
         self.name = args[1] if len(args) > 1 else ""
         self.seconds = seconds
         self.expected_kb = kilobytes
+        self.needs_reporter = not reporter_free(args[2:])
         self.process = None
         self.peak_kb = 0
         self.started = 0.0
@@ -127,14 +166,17 @@ def blocked_start(blocked, running, memory_kb, now):
     return max(job.expected_end(now) for job in running), 0
 
 
-def admit(root, pending, running, workers, memory_kb):
-    """Start the waiting jobs that fit, longest first, backfilling around the first that does not."""
+def admit(root, pending, running, workers, memory_kb, reporter_ready):
+    """Start the waiting jobs that fit, longest first, backfilling around the first that does not.
+    A job that needs the shared reporter waits until it is ready."""
     now = time.monotonic()
     in_use = sum(job.reserved_kb() for job in running)
     blocked = None
     for job in list(pending):
         if len(running) >= workers:
             return
+        if job.needs_reporter and not reporter_ready:
+            continue
         fits = memory_kb is None or in_use + job.expected_kb <= memory_kb
         if blocked is None and not fits and running:
             blocked = blocked_start(job, running, memory_kb, now)
@@ -182,6 +224,7 @@ def main():
     # sorted() is stable, so checks with equal times keep the order run_all.sh listed them in.
     pending = sorted(jobs, key=lambda job: -job.seconds)
     running, statuses, busiest_kb = [], [], 0
+    reporter = ReporterBuild(os.environ.get("ELISA_GATE_REPORTER_STATUS"))
     total_kb = meminfo_kb("MemTotal")
     low_memory_kb = int(total_kb * LOW_MEMORY_FRACTION) if total_kb else None
     while pending or running:
@@ -192,7 +235,16 @@ def main():
                 write_peaks(root, {job.name: job.peak_kb})
             if job.process.returncode:
                 print(f"parity dispatcher: worker {job.name!r} exited {job.process.returncode}", file=sys.stderr)
-        admit(root, pending, running, workers, memory_kb)
+        reporter_status = reporter.poll()
+        if reporter_status:
+            waiting = [job for job in pending if job.needs_reporter]
+            pending = [job for job in pending if not job.needs_reporter]
+            if waiting:
+                print(f"parity dispatcher: the shared reporter did not build; "
+                      f"{len(waiting)} checks that use it did not start", file=sys.stderr)
+        admit(root, pending, running, workers, memory_kb, reporter_status == 0)
+        if not running and pending:
+            time.sleep(SAMPLE_SECONDS)
         if running:
             time.sleep(SAMPLE_SECONDS)
             trees = process_trees([job.process.pid for job in running])
@@ -203,6 +255,8 @@ def main():
     if memory_kb is not None:
         print(f"dispatch: checks used at most {busiest_kb // 1048576} GB together "
               f"of the {memory_kb // 1048576} GB allowed")
+    if reporter.poll():
+        return REPORTER_FAILED
     return 1 if any(statuses) else 0
 
 

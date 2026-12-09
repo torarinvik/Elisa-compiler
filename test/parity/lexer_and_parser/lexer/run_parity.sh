@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-reporter: none
 # Cross-repo lexer parity: stage1 (this repo's Elisa lexer) vs stage0 (Elisa-core).
 #
 # For each corpus file we compute token-kind and full-token checksums and require they match:

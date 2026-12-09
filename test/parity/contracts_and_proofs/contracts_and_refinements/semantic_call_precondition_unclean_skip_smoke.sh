@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-reporter: none
 # Unmodelled caller facts suppress approximate call-precondition diagnostics, and the
 # early skip must preserve that behavior while avoiding the unused per-function fact setup.
 set -euo pipefail

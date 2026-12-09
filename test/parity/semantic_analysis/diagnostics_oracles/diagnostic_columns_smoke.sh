@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# gate-reporter: none
 # Diagnostic POSITIONS, which diagnostics_diff.sh is structurally blind to.
 #
 # That gate strips the `PATH:LINE:COL-ENDCOL:` prefix before comparing, on purpose — it is

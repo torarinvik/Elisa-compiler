@@ -17,9 +17,13 @@
 # 6. A wide pool multiplies a sweep's declared split, but never past the cap the sweep declares
 #    (`# gate-shards: N, at most M`), and a sampled run (ELISA_GATE_SWEEP_SAMPLE) runs one shard,
 #    split into one smaller shard per pool worker that together hold what it holds.
+# 7. While the shared reporter is built, only checks whose script says it never uses it
+#    (`# gate-reporter: none`) start; the others wait for its status, and none of them starts
+#    when its build fails.
 set -uo pipefail
-# A gate that runs this smoke may sample or scale its own sweeps; each case below sets what it tests.
-unset ELISA_GATE_SHARD ELISA_GATE_SHARD_SCALE ELISA_GATE_NO_SHARDS ELISA_GATE_SWEEP_SAMPLE
+# A gate that runs this smoke may sample or scale its own sweeps, or be building its reporter;
+# each case below sets what it tests.
+unset ELISA_GATE_SHARD ELISA_GATE_SHARD_SCALE ELISA_GATE_NO_SHARDS ELISA_GATE_SWEEP_SAMPLE ELISA_GATE_REPORTER_STATUS
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -209,8 +213,42 @@ shard_names() { # <shard scale> <sweep script> [pool workers]
 [ "$(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 1 "$WORK/capped_sweep.sh" 3 | tr '\n' ',')" = "sweep [1/2]," ] \
     || fail "a sampled shard was split past its sweep's cap: $(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 1 "$WORK/capped_sweep.sh" 3 | tr '\n' ',')"
 
+# 7. The reporter's build. `user` is the longer check, so it would start first, but it uses the
+#    reporter: `free` runs first, and the status appears only once `free` has ended.
+reporter_results="$WORK/reporter_results"
+mkdir -p "$reporter_results"
+printf '#!/usr/bin/env bash\n# gate-reporter: none\n' > "$WORK/reporter_free.sh"
+printf '#!/usr/bin/env bash\n' > "$WORK/reporter_user.sh"
+reporter_cmdlist() {
+    : > "$reporter_results/cmdlist"
+    printf '%s\0%s\0%s\0\0' "$reporter_results" user "$WORK/reporter_user.sh" >> "$reporter_results/cmdlist"
+    printf '%s\0%s\0%s\0\0' "$reporter_results" free "$WORK/reporter_free.sh" >> "$reporter_results/cmdlist"
+}
+reporter_dispatch() { # <order file> <status file>
+    env -u ELISA_JOBS ORDER_FILE="$1" ELISA_GATE_REPORTER_STATUS="$2" \
+        ELISA_GATE_DISPATCH_LIBRARY_PATH_SET="" ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="" \
+        ELISA_GATE_DISPATCH_SDKROOT_SET="" ELISA_GATE_DISPATCH_SDKROOT_VALUE="" \
+        python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$reporter_results" "$memory_root" 2 > /dev/null 2>&1
+}
+printf 'user\t100\nfree\t10\n' > "$memory_root/build/gate-timings.tsv"
+reporter_cmdlist
+(
+    until grep -qx "end free" "$WORK/reporter_order" 2>/dev/null; do sleep 0.1; done
+    echo 0 > "$WORK/reporter_status"
+) &
+reporter_dispatch "$WORK/reporter_order" "$WORK/reporter_status" || fail "gate_dispatch.py beside the reporter's build exited non-zero"
+wait
+[ "$(tr '\n' ',' < "$WORK/reporter_order" 2>/dev/null)" = "start free,end free,start user,end user," ] \
+    || fail "a check that uses the reporter did not wait for it: $(tr '\n' ',' < "$WORK/reporter_order" 2>/dev/null)"
+echo 1 > "$WORK/reporter_failed"
+reporter_cmdlist
+reporter_dispatch "$WORK/reporter_failed_order" "$WORK/reporter_failed"
+reporter_exit=$?
+[ "$reporter_exit" -eq 2 ] && [ "$(tr '\n' ',' < "$WORK/reporter_failed_order" 2>/dev/null)" = "start free,end free," ] \
+    || fail "after the reporter failed: exit $reporter_exit, ran $(tr '\n' ',' < "$WORK/reporter_failed_order" 2>/dev/null)"
+
 if [ "$failed" -ne 0 ]; then
     echo "gate_shards FAILED: $failed problems"
     exit 1
 fi
-echo "gate_shards OK: shards partition every sweep, and the longest checks start first within the memory allowed"
+echo "gate_shards OK: shards partition every sweep, and the longest checks start first within the memory allowed and once their reporter is built"

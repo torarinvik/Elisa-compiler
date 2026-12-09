@@ -91,21 +91,30 @@ kept_checks() {
 
 # A check marked `# gate-product: none` runs while the product is rebuilt, so neither it nor a
 # helper it sources or runs may reach the product: its path, ELISA_STAGE1_BIN, or the reporter
-# built from it. Comment lines are not code.
-product_reference='elisac-stage1|elisac_stage1|STAGE1_BIN|parse_report|stage1_report'
-# The non-comment lines of FILE that reach the product.
-product_lines() { grep -v '^[[:space:]]*#' "$1" | grep -E "$product_reference" || true; }
-marked=0
-while IFS= read -r script; do
-  marked=$((marked + 1))
-  [[ -z "$(product_lines "$script")" ]] || fail "$script is marked gate-product: none but reaches the product"
-  while IFS= read -r helper_name; do
-    while IFS= read -r helper; do
-      [[ -z "$(product_lines "$helper")" ]] ||
-        fail "$script is marked gate-product: none but its helper $helper reaches the product"
-    done < <(find "$ROOT/test" "$ROOT/scripts" "$ROOT/tools" -name "$helper_name" -type f)
-  done < <(grep -v '^[[:space:]]*#' "$script" | grep -oE '[A-Za-z0-9_.-]+\.(sh|py)\b' | sort -u)
-done < <(grep -rlx --include='*.sh' '# gate-product: none' "$ROOT/test/parity")
-(( marked > 0 )) || fail "no check is marked gate-product: none"
+# built from it. A check marked `# gate-reporter: none` may start while that reporter is still
+# being built (gate_dispatch.py), so neither it nor such a helper may reach the reporter.
+# Comment lines are not code.
+# holds_to MARK WHAT REFERENCE: fails each script marked MARK whose code, or a helper's, matches
+# the regular expression REFERENCE (reaching WHAT), and leaves in `marked` how many scripts
+# carry MARK.
+holds_to() {
+  local mark="$1" what="$2" reference="$3" script helper_name helper
+  marked=0
+  while IFS= read -r script; do
+    marked=$((marked + 1))
+    [[ -z "$(grep -v '^[[:space:]]*#' "$script" | grep -E "$reference")" ]] || fail "$script is marked $mark but reaches $what"
+    while IFS= read -r helper_name; do
+      while IFS= read -r helper; do
+        [[ -z "$(grep -v '^[[:space:]]*#' "$helper" | grep -E "$reference")" ]] ||
+          fail "$script is marked $mark but its helper $helper reaches $what"
+      done < <(find "$ROOT/test" "$ROOT/scripts" "$ROOT/tools" -name "$helper_name" -type f)
+    done < <(grep -v '^[[:space:]]*#' "$script" | grep -oE '[A-Za-z0-9_.-]+\.(sh|py)\b' | sort -u)
+  done < <(grep -rlx --include='*.sh' "# $mark" "$ROOT/test")
+  (( marked > 0 )) || fail "no check is marked $mark"
+}
+holds_to "gate-product: none" "the product" 'elisac-stage1|elisac_stage1|STAGE1_BIN|parse_report|stage1_report'
+product_free=$marked
+holds_to "gate-reporter: none" "the reporter" 'parse_report|stage1_report'
+reporter_free=$marked
 
-echo "fast_check_smoke: OK ($patterns_checked table globs name checks; selection and time-cap cases pass; $marked checks run without the product)"
+echo "fast_check_smoke: OK ($patterns_checked table globs name checks; selection and time-cap cases pass; $product_free checks run without the product, $reporter_free without the reporter)"

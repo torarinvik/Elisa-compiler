@@ -149,71 +149,7 @@ export ELISACORE_ANALYSIS_BOOTSTRAP=0
   exit 2
 }
 
-# Build every SHARED artifact ONCE, here, and export its path so the checks reuse it.
-#
-# Each of these has a fixed output path and no freshness guard, so every check that wanted
-# one REBUILT it: measured on an idle machine, stage0 costs 1.4s and 81 gate checks rebuilt
-# it (Go relinks even on a warm cache), and easm_project_driver costs 5.4s across 20 — about
-# four minutes of the run spent recomputing identical bytes. It is also what made the suite
-# unparallelisable: concurrent checks raced on the same output paths.
-#
-# Freshness is PRESERVED, not traded away: each is still built from current sources on every
-# gate run, just once instead of once per check. (parse_report measures at 0.1s and is
-# cached here only for the race, not the time — an earlier 56.7s reading for it was pure
-# contention with a gate running in parallel, and re-measuring idle corrected it.)
-export ELISACORE_BIN="${ELISACORE_BIN:-$ELISA_CORE/compiler/bin/elisac}"
-# If the caller already routed the oracle through tools/s0cache, the REAL binary is in
-# ELISA_S0_REAL — build that, never the wrapper's path (a `go build -o` onto the wrapper
-# replaced it with stage0 once, silently disabling the cache for a whole gate).
-S0_BUILD_TARGET="${ELISA_S0_REAL:-$ELISACORE_BIN}"
-if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
-  echo "prebuilding shared artifacts (stage0, parse_report, easm driver)…" >&2
-  export ELISA_STAGE0_SOURCE_ROOT="${ELISA_STAGE0_SOURCE_ROOT:-$ELISA_CORE/compiler}"
-  # Rebuilding an already-current oracle can change its binary identity, which
-  # invalidates the Stage1 product seeded from it. Keep the verified artifact.
-  if ! bash "$REPO_ROOT/scripts/assert_stage0_fresh.sh" "$S0_BUILD_TARGET"; then
-    env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" LANG=en_US.UTF-8 \
-      ELISA_CORE="$ELISA_CORE" ELISA_REBUILD_PROFILE="${ELISA_REBUILD_PROFILE:-0}" \
-      bash "$REPO_ROOT/test/parity/shared/compiler_rebuild_timeout.sh" --stage0-root "$ELISA_CORE/compiler" \
-      python3 "$REPO_ROOT/scripts/stage1_build_support/stage0_provenance.py" build --root "$ELISA_CORE/compiler" --binary "$S0_BUILD_TARGET" || {
-      echo "error: could not build stage0 with current provenance" >&2; exit 2; }
-  fi
-  if [[ "$GATE_PRODUCT_PHASE" == before ]]; then
-    export ELISA_GATE_PREBUILT=1
-  fi
-fi
-if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
-  # The three builds below are independent single-process compiles. The easm driver and
-  # emit_native are Stage0 compiles of programs that include compiler sources, and each needs
-  # several gigabytes, so they run at the same time only when free memory allows the gate a
-  # pool of 8 or more; a workstation builds them one after the other. Each builder publishes
-  # atomically, so a check that finds an artifact missing builds it itself.
-  source "$REPO_ROOT/test/parity/shared/gate_runner/gate_memory_jobs.sh"
-  build_easm_driver() { REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_easm_project_driver.sh" >/dev/null 2>&1; }
-  build_emit_native() { REPO_ROOT="$REPO_ROOT" bash "$REPO_ROOT/test/parity/shared/build_emit_native.sh" >/dev/null 2>&1; }
-  if (( $(gate_jobs_by_memory) >= 8 )); then
-    build_easm_driver & easm_driver_build=$!
-    build_emit_native & emit_native_build=$!
-  else
-    build_easm_driver; build_emit_native
-    easm_driver_build="" emit_native_build=""
-  fi
-  # The shared reporter is a STAGE1 artifact; using stage0 here would make every semantic
-  # check below test the oracle instead of the product. build_parse_report.sh owns the same
-  # freshness/atomic-publish logic used by the workers, so priming it here keeps the checks
-  # race-free without silently replacing stage1 with stage0.
-  parse_report_status=0
-  (
-    export REPO_ROOT ELISA_STAGE1_BIN="$STAGE1_BIN" ELISA_RUNTIME_OBJ="$RUNTIME_OBJ"
-    source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
-  ) || parse_report_status=$?
-  [[ -n "$easm_driver_build" ]] && { wait "$easm_driver_build" "$emit_native_build" || true; }
-  if [[ "$parse_report_status" -ne 0 ]]; then
-    echo "error: could not prebuild stage1 parse_report — workers would each rebuild it and race" >&2
-    exit 2
-  fi
-  export ELISA_GATE_PREBUILT=1
-fi
+source "$REPO_ROOT/test/parity/shared/gate_runner/gate_prebuild.sh"
 # The stage0 ORACLE is memoised (tools/s0cache): an unchanged question gets its stored answer,
 # so a stage1-only change re-runs stage1 but not the hundreds of stage0 report emissions and
 # .neg rejections. Keyed on the real binary + expanded source + args; ELISA_S0_CACHE=0 disables.
@@ -500,9 +436,11 @@ dispatch_status=0
 # halves the peak of a large check's compiles for about a tenth more CPU, so more checks fit in
 # memory. A GOMEMLIMIT already set wins.
 export GOMEMLIMIT="${GOMEMLIMIT:-4GiB}"
-# Measured now, after the prebuilds above have exited: the checks' memory budget.
+# Measured now, after the prebuilds above and beside the reporter's build: the checks' memory
+# budget.
 GATE_MEMORY_KB="$(gate_memory_budget_kb)"
 "$ELISA_TOOL_PYTHON" "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$resultdir" "$REPO_ROOT" "$GATE_JOBS" $GATE_MEMORY_KB || dispatch_status=$?
+gate_reporter_built || exit 2
 unset ELISA_GATE_DISPATCH_LIBRARY_PATH_SET ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE
 unset ELISA_GATE_DISPATCH_SDKROOT_SET ELISA_GATE_DISPATCH_SDKROOT_VALUE
 
