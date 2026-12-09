@@ -4,9 +4,16 @@
 # a file (a concurrency fixture includes the runtime through `std:`) is checked by the driver
 # instead, and only the fixture's own diagnostics are kept.
 # Sourced after build_parse_report.sh, which sets RPT and STAGE1_BIN.
+# A check may report on hundreds of fixtures, so the test for an include reads the fixture
+# without starting a process.
+stage1_report_has_include() { # <fixture>
+    local text=""
+    IFS= read -r -d '' text < "$1"
+    [[ $'\n'"$text" == *$'\n''include '* ]]
+}
 stage1_report() {
     local file="$1" name rows
-    if ! grep -q '^include ' "$file"; then
+    if ! stage1_report_has_include "$file"; then
         "$RPT" < "$file" 2>&1
         return 0
     fi

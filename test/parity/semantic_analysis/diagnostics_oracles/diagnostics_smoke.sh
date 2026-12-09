@@ -99,9 +99,16 @@ source "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostics
 total=0
 failed=0
 
+# The fixtures are checked one after another, so these tests of a report run in the shell
+# instead of starting a grep for each.
+# report_has_line REPORT LINE: whether one of REPORT's lines is exactly LINE.
+report_has_line() { [[ $'\n'"$1"$'\n' == *$'\n'"$2"$'\n'* ]]; }
+# report_mentions REPORT TEXT: whether one of REPORT's lines holds TEXT (TEXT has no newline).
+report_mentions() { [[ "$1" == *"$2"* ]]; }
+
 check_parses() {
     local file="$1" out="$2"
-    if ! grep -qE '^P 0$' <<< "$out"; then
+    if ! report_has_line "$out" "P 0"; then
         echo "  FAIL $(basename "$file"): fixture failed to parse cleanly (expected 'P 0'):" >&2
         echo "$out" | sed 's/^/    /' >&2
         return 1
@@ -123,7 +130,7 @@ run_case() {
     fi
 
     if [[ "$kind" == "pos" ]]; then
-        if grep -qF "$expect" <<< "$out"; then
+        if report_mentions "$out" "$expect"; then
             echo "  PASS $name.pos (fired: \"$expect\")"
         else
             echo "  FAIL $name.pos: expected diagnostic not found" >&2
@@ -133,7 +140,7 @@ run_case() {
             failed=$((failed + 1))
         fi
     else
-        if grep -qF "$expect" <<< "$out"; then
+        if report_mentions "$out" "$expect"; then
             echo "  FAIL $name.neg: diagnostic fired but must stay silent" >&2
             echo "    forbidden substring: $expect" >&2
             echo "    actual output:" >&2
