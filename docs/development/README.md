@@ -156,6 +156,22 @@ the cache, or delete the folder to empty it. The tests in
 check that each of the inputs above turns a stored answer into a fresh Stage0
 run.
 
+A call with `-o` that Stage0 rejects is stored only when no output file existed
+before or after it, and it is replayed only while the output file is still
+absent. Checks that compile objects with Stage0 (the differential corpus and
+driver acceptance) pass Stage0's default worker count explicitly, because
+objects are cached only for an explicit `ELISACORE_CODEGEN_JOBS`.
+
+The differential corpus also runs the programs Stage0 builds. Their exit codes
+are remembered in `build/cache/stage0_runs/` by
+[`stage0_run_cache.sh`](../../test/parity/shared/stage0_run_cache.sh), keyed on
+the object's bytes, the runtime and link tools, the run time limit, the
+working directory and the environment. A code is remembered only when Stage1's
+build of the program gave the same code on the first run. When Stage1
+disagrees with a remembered code, the Stage0 program is linked and run again
+as before. A program that ever answers differently between two runs is marked
+and always runs. Set `ELISA_STAGE0_RUN_CACHE=0` to run every program.
+
 ## Parity suite layout
 
 [`test/parity/`](../../test/parity/) holds the parity suite: shell and Python

@@ -102,6 +102,9 @@ def main():
 
         harness.expect("changed flag", 1, "-emit", "doc", "-Wnever-leak=strict", source)
         harness.expect("changed emit kind", 1, "-emit", "fmt", source)
+        for report in ("tests", "benches", "fixtures"):
+            harness.expect("annotated-function report " + report, 1, "-emit", report, source)
+            harness.expect("annotated-function report " + report + ", warm", 0, "-emit", report, source)
 
         binary.write_text(FAKE_STAGE0 + "# rebuilt\n")
         harness.expect("changed Stage0 binary", 1, "-emit", "doc", source)

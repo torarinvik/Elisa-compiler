@@ -76,7 +76,8 @@ if [[ "${1:-}" == "--one" ]]; then
         # reaches, and every type in it would be declared twice.
         { printf 'include "std:elisacore_runtime.elisa"\n\n'; cat "$src"; } > "$probe"
     fi
-    timeout "$ACCEPT_TIMEOUT" "$ELISACORE_BIN" -emit obj -o "$w/s0.o" "$probe" >"$w/stage0.compile.log" 2>&1; r0=$?
+    timeout "$ACCEPT_TIMEOUT" env ELISACORE_CODEGEN_JOBS="$STAGE0_CODEGEN_JOBS" \
+        "$ELISACORE_BIN" -emit obj -o "$w/s0.o" "$probe" >"$w/stage0.compile.log" 2>&1; r0=$?
     stage1_compile -emit obj -o "$w/s1.o" "$probe" >"$w/stage1.compile.log" 2>&1; r1=$?
     a0=$([ "$r0" -eq 0 ] && echo accept || echo reject)
     a1=$([ "$r1" -eq 0 ] && echo accept || echo reject)
@@ -96,7 +97,14 @@ if [[ "${1:-}" == "--one" ]]; then
 fi
 
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
-export ELISACORE_BIN
+# Stage0 answers go through tools/s0cache (run_all.sh already routes them there). It caches
+# -emit obj calls only for an explicit worker count, so pass Stage0's own default, the
+# host's CPUs; most fixtures here are rejections, which it replays without an object.
+if [[ "${ELISA_S0_CACHE:-1}" != 0 && -z "${ELISA_S0_REAL:-}" ]]; then
+    export ELISA_S0_REAL="$ELISACORE_BIN"
+    ELISACORE_BIN="$REPO_ROOT/tools/s0cache"
+fi
+export ELISACORE_BIN STAGE0_CODEGEN_JOBS="${ELISACORE_CODEGEN_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 # Both compilers are checked fresh once before the first fixture and once after the last
 # (test/parity/shared/compiler_freshness_bracket.sh); the ~1,900 wrapper compiles between
 # skip their own check. The Stage1 check runs in the environment stage1_compile gives them.

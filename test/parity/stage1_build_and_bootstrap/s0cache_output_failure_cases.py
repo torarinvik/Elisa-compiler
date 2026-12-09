@@ -432,7 +432,7 @@ with tempfile.TemporaryDirectory(prefix="s0cache-output-failure-") as temp:
     large_source = root / "large-output.elisa"
     large_source.write_text("large output fixture\n")
     large_env = env.copy()
-    large_size = (16 << 20) + 1
+    large_size = (32 << 20) + 1
     large_env.update(FAKE_LARGE_OUTPUT=str(large_size), FAKE_EXIT="0")
     before = len(calls.read_text().splitlines())
 

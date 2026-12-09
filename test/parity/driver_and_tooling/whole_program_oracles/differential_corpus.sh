@@ -39,6 +39,13 @@ set -uo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISACORE_BIN="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
+# Stage0 compiles go through tools/s0cache (run_all.sh already routes them there). It caches
+# objects only for an explicit worker count, so pass Stage0's own default, the host's CPUs.
+if [[ "${ELISA_S0_CACHE:-1}" != 0 && -z "${ELISA_S0_REAL:-}" ]]; then
+    export ELISA_S0_REAL="$ELISACORE_BIN"
+    ELISACORE_BIN="$ROOT/tools/s0cache"
+fi
+STAGE0_CODEGEN_JOBS="${ELISACORE_CODEGEN_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 # Both compilers are checked fresh once before the first compile and once after the last
 # (test/parity/shared/compiler_freshness_bracket.sh), and the workers and every wrapper
 # compile inside skip their own check. A worker started by hand still checks for itself.
@@ -89,6 +96,10 @@ if [[ ! -f "$PROFILE_HOOK_OBJ" ]]; then
         echo "differential_corpus FAILED: could not compile profiler hooks" >&2
         exit 2
     }
+fi
+source "$ROOT/test/parity/shared/stage0_run_cache.sh"
+if [[ "${1:-}" != "--batch" && "${1:-}" != "--one" ]]; then
+    stage0_run_cache_open
 fi
 
 # A program that loops forever is a FAILURE, not a hang: bound every run. Compilation is
@@ -332,7 +343,8 @@ one_program() {
     local COMPILE_LOG="$work/stage0.compile.log" COMPILE_LABEL="stage0 $src" compile_status
     # Each fixture gets a single oracle invocation. Finish its analysis within
     # the existing compile deadline instead of returning a resumable checkpoint.
-    if COMPILE env ELISACORE_ANALYSIS_BOOTSTRAP=0 "$ELISACORE_BIN" -emit obj -o "$work/s0.o" "$src"; then
+    if COMPILE env ELISACORE_ANALYSIS_BOOTSTRAP=0 ELISACORE_CODEGEN_JOBS="$STAGE0_CODEGEN_JOBS" \
+            "$ELISACORE_BIN" -emit obj -o "$work/s0.o" "$src"; then
         :
     else
         compile_status=$BOUNDED_STATUS
@@ -345,8 +357,17 @@ one_program() {
         fi
         return 0
     fi
-    if ! link_program "$work/s0" "$work/s0.o"; then printf 'SKIP\t%s\t\n' "$name"; return 0; fi
-    RUN "$work/s0"; local s0_rc=$BOUNDED_STATUS
+    # The Stage0 program's exit code may be remembered (test/parity/shared/stage0_run_cache.sh);
+    # it is linked and run only when it is not, or when Stage1 disagrees with it.
+    local run_key="" s0_rc s0_rc2="" s0_linked=0 s0_remembered=0
+    stage0_run_cache_enabled && run_key="$(stage0_run_cache_key "$work/s0.o")"
+    if [[ -n "$run_key" ]] && s0_rc="$(stage0_run_cache_get "$run_key")"; then
+        s0_remembered=1
+    else
+        if ! link_program "$work/s0" "$work/s0.o"; then printf 'SKIP\t%s\t\n' "$name"; return 0; fi
+        s0_linked=1
+        RUN "$work/s0"; s0_rc=$BOUNDED_STATUS
+    fi
     if [ "$s0_rc" -eq "$EXPIRED" ]; then
         printf 'TIMEOUT\t%s\tstage0 run; executable=%s\n' "$name" "$work/s0"
         return 0
@@ -380,6 +401,9 @@ one_program() {
     # stage0's tree; a stage1 run that timed out under load). Re-running only on
     # disagreement keeps the happy path at one run per compiler.
     if [ "$s0_rc" != "$s1_rc" ]; then
+        if [ "$s0_linked" -eq 0 ] && ! link_program "$work/s0" "$work/s0.o"; then
+            printf 'SKIP\t%s\t(remembered Stage0 program no longer links)\n' "$name"; return 0
+        fi
         RUN "$work/s0"; local s0_rc2=$BOUNDED_STATUS
         RUN "$work/s1"; local s1_rc2=$BOUNDED_STATUS
         if [ "$s1_rc2" -eq "$EXPIRED" ]; then
@@ -398,7 +422,11 @@ one_program() {
             return 0
         fi
         if [ "$s0_rc" != "$s0_rc2" ]; then
+            [[ -n "$run_key" ]] && stage0_run_cache_mark_unstable "$run_key"
             printf 'FLAKY\t%s\t(oracle nondeterministic: stage0 %s/%s)\n' "$name" "$s0_rc" "$s0_rc2"; return 0
+        fi
+        if [ "$s1_rc" != "$s1_rc2" ] && [[ -n "$run_key" ]]; then
+            stage0_run_cache_mark_unstable "$run_key"
         fi
         if [ "$s1_rc" != "$s1_rc2" ] && printf '%s\n' ${KNOWN_INTERMITTENT[@]+"${KNOWN_INTERMITTENT[@]}"} | grep -x "$name" >/dev/null; then
             printf 'INTERMITTENT\t%s\t(stage0 %s, stage1 %s/%s)\n' "$name" "$s0_rc" "$s1_rc" "$s1_rc2"; return 0
@@ -409,6 +437,10 @@ one_program() {
         s0_rc=$s0_rc2; s1_rc=$s1_rc2
     fi
     if [ "$s0_rc" -eq "$s1_rc" ]; then
+        # Remember only a first-run agreement of both compilers on a fresh Stage0 run.
+        if [[ -n "$run_key" && "$s0_remembered" -eq 0 && -z "${s0_rc2:-}" ]]; then
+            stage0_run_cache_put "$run_key" "$s0_rc"
+        fi
         printf 'MATCH\t%s\t\n' "$name"
     else
         printf 'MISMATCH\t%s\t%s\n' "$name" "$(printf '%-44s stage0=%-4s stage1=%-4s  %s' "$name" "$s0_rc" "$(outcome_label "$s1_rc")" "$src")"

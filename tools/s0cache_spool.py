@@ -3,7 +3,10 @@ import os
 import sys
 
 
-CACHE_TEXT_MAX_BYTES = 16 << 20
+# Largest stdout or stderr kept per answer. Report modes on programs that include the whole
+# compiler print more than 16 MB, so the bound sits above that; a larger answer is replayed but
+# recomputed on every call.
+CACHE_TEXT_MAX_BYTES = 32 << 20
 # A cache hit starts no process, and the gate asks the cache thousands of times a run, so the
 # modules that start and watch one load when a compile first needs them. A test may put its
 # own in place first (s0cache_spool.threading = ...); process_module keeps it.
