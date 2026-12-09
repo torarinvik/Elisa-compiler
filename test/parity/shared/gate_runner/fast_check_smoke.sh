@@ -59,7 +59,7 @@ expect docs/development/README.md 'semantic?acceptance?parity*' emit_report_expe
 expect_not docs/development/README.md grouped_effect_fmt_smoke.sh
 expect test/parity/lexer_and_parser/parser_ast_tests/parser_ast_typestate.elisa parser_ast_smoke.sh
 expect test/repro/error_handling/catch_aliases_and_branches/catch_binder_shadows_name.elisa \
-  catch_binder_shadows_name_smoke.sh llvm_verifier_smoke.sh opt_pipeline_smoke.sh
+  catch_binder_shadows_name_smoke.sh opt_pipeline_smoke.sh
 expect_not test/repro/error_handling/catch_aliases_and_branches/catch_binder_shadows_name.elisa sema_smoke.sh
 
 # The time cap reads the fast check's own table when it has one. A check the gate measured

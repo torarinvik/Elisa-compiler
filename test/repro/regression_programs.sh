@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # The regression programs of test/repro, for the smokes that sweep all of them
-# (llvm_verifier_smoke.sh and opt_pipeline_smoke.sh). Sourcing this file
+# (opt_pipeline_smoke.sh among them). Sourcing this file
 # fills REGRESSION_PROGRAMS with the path of every .elisa file in the topic folders below this
 # one, sorted by path, and defines regression_sweep:
 #

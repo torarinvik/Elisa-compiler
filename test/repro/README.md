@@ -37,8 +37,8 @@ by file name, and `enum_module_alias_smoke.sh` reads `enum_module_aliases/accept
 ### Corpus-wide sweeps
 
 Some smokes run every regression program, not only the ones they name: the `emit_*_parity` smokes
-compare each Stage1 output mode with Stage0's, `llvm_verifier_smoke.sh` verifies the LLVM of each
-program, and `opt_pipeline_smoke.sh` checks that optimization never changes an answer. They get the
+compare each Stage1 output mode with Stage0's, and `opt_pipeline_smoke.sh` checks that every
+program's LLVM is valid and that optimization never changes an answer. They get the
 list from [`regression_programs.sh`](regression_programs.sh), which returns every `.elisa` file
 below this folder except the suites in `borrow_and_escape_suites/`. Its `regression_sweep`
 function adds a sweep's own extra programs and keeps the gate's share of them: the gate runs
