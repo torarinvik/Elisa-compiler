@@ -26,7 +26,7 @@ source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
 ELISACORE_BIN="$ELISACORE_BIN" \
 ELISA_PARSE_REPORT="${ELISA_PARSE_REPORT:-$REPO_ROOT/build/parse_report}" \
 LINE_PARITY_FIXTURES="$FIXTURES" LINE_PARITY_BASELINE="$BASELINE" \
-STAGE1_BIN="$STAGE1_BIN" \
+STAGE1_BIN="$STAGE1_BIN" LINE_PARITY_TOOLS="$REPO_ROOT/tools" \
 ELISA_REPORT_PHYSICAL_LINES=1 \
 python3 - <<'PYEOF'
 import os, re, subprocess, sys
@@ -43,11 +43,25 @@ VERBOSE = os.environ.get("ELISA_LINE_PARITY_VERBOSE", "1") != "0"
 STAGE0_ROW = re.compile(r"^[^:]*:(\d+)(?::\d+(?:-\d+(?::\d+)?)?)?: (.*)$")
 STAGE1_ROW = re.compile(r"^  L(\d+) (.*)$")
 
+# Through the Stage0 answer cache, a stored answer is read in this process: starting the
+# cache's command for each of a thousand fixtures cost more than the comparison.
+sys.path.insert(0, os.environ["LINE_PARITY_TOOLS"])
+import s0cache_in_process
+STAGE0_IN_PROCESS = s0cache_in_process.serves(STAGE0)
+if STAGE0_IN_PROCESS:
+    s0cache_in_process.cache_module()
+
+def stage0_stderr(path):
+    """Stage0's stderr for `-emit semantic PATH`: the cache's stored answer, else Stage0 run."""
+    stored = s0cache_in_process.answer(["-emit", "semantic", path]) if STAGE0_IN_PROCESS else None
+    if stored is not None:
+        return stored[2]
+    return subprocess.run([STAGE0, "-emit", "semantic", path],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE).stderr
+
 def stage0_rows(path):
-    proc = subprocess.run([STAGE0, "-emit", "semantic", path],
-                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     rows = Counter()
-    for raw in proc.stderr.decode("utf-8", "replace").splitlines():
+    for raw in stage0_stderr(path).decode("utf-8", "replace").splitlines():
         match = STAGE0_ROW.match(raw)
         if not match:
             continue

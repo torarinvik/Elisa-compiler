@@ -5,6 +5,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 python3 "$ROOT/test/parity/stage1_build_and_bootstrap/s0cache_output_failure_cases.py" "$ROOT/tools/s0cache"
 python3 "$ROOT/test/parity/stage1_build_and_bootstrap/s0cache_oracle_environment.py" "$ROOT/tools/s0cache"
 python3 "$ROOT/test/parity/stage1_build_and_bootstrap/s0cache_rejection_replay.py" "$ROOT/tools/s0cache"
+python3 "$ROOT/test/parity/stage1_build_and_bootstrap/s0cache_in_process_answer.py" "$ROOT/tools/s0cache"
 
 # The wrapper removes the gate's variables from Stage0's environment, for compiles and test runs,
 # because neither Stage0 nor a test program here reads them. One starting to read a name would

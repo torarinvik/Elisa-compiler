@@ -61,7 +61,9 @@ reaches? It works in four steps:
    line of its own, `# gate-reporter: none`, and `fast_check_smoke.sh` fails if
    the check or a helper it calls names the reporter. Stage0's answers
    come from its cache, so after the first run in a checkout a check costs only
-   Stage1's share. A check that compiles a large part of the compiler with
+   Stage1's share. A check written in Python reads those stored answers in its
+   own process (`tools/s0cache_in_process.py`) instead of starting the cache's
+   command for each program. A check that compiles a large part of the compiler with
    Stage0 also gains from Stage0's own state: Stage0 keeps each program's
    analysis and optimised partitions between runs, so after an edit it re-checks
    and re-optimises only what changed. `resolve_smoke.sh` and `sema_smoke.sh`

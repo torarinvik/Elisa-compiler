@@ -250,14 +250,24 @@ def default_linker_command_is_cacheable():
     return is_native_tool_image(selected)
 
 
-def main():
-    real = os.environ.get("ELISA_S0_REAL")
-    if not real or not os.access(real, os.X_OK):
-        sys.stderr.write("s0cache: ELISA_S0_REAL must point at the real stage0 binary\n")
-        sys.exit(2)
-    argv = sys.argv[1:]
-    if os.environ.get("ELISA_S0_CACHE", "1") == "0":
-        passthrough(real, argv)
+class Uncacheable(Exception):
+    """A call the cache does not answer: the real compiler runs it as given. MODE and WHY go to
+    the stats line."""
+    def __init__(self, mode="-", why="-"):
+        super().__init__(why)
+        self.mode, self.why = mode, why
+
+
+class CacheRequest(tuple):
+    """Where one call's stored answer lives, and what replaying it needs."""
+    __slots__ = ()
+    def __new__(cls, mode, output, inpath, base, closure, entry):
+        return tuple.__new__(cls, (mode, output, inpath, base, closure, entry))
+
+
+def cache_request(real, argv):
+    """Where the stored answer to `s0cache ARGV` would be, or Uncacheable when the cache does
+    not answer that call."""
     mode, output, inputs, keyed = None, None, [], []
     i = 0
     while i < len(argv):
@@ -269,16 +279,16 @@ def main():
         if a.startswith("-o="):
             output = a[3:]; i += 1; continue
         if a in PASS_THROUGH_FLAGS or a.startswith("-l") and len(a) > 2 or a.startswith("-L") and len(a) > 2:
-            passthrough(real, argv)
+            raise Uncacheable()
         if a.startswith("-"):
             keyed.append(a); i += 1; continue
         inputs.append(a); keyed.append("<input>"); i += 1
     if mode not in SAFE_MODES or len(inputs) != 1 or not inputs[0].endswith(".elisa") or inputs[0] == "-":
-        passthrough(real, argv, mode, "mode" if len(inputs) == 1 else "inputs")
+        raise Uncacheable(mode, "mode" if len(inputs) == 1 else "inputs")
     if mode in {"c-bind-check", "c-bind-check-json"}:
         # These modes depend on the selected C compiler and host SDK/header tree,
         # neither of which is represented by the Elisa source closure.
-        passthrough(real, argv, mode, "external-headers")
+        raise Uncacheable(mode, "external-headers")
     if output == "":
         output = None
     if mode in BINARY_MODES and output is None:
@@ -289,33 +299,33 @@ def main():
         # Core's default worker count comes from runtime.NumCPU(). The outer
         # cache cannot safely infer that value on a shared cache root, so let
         # Core resolve it and use its own count-aware object-cache identity.
-        passthrough(real, argv, mode, "implicit-codegen-jobs")
+        raise Uncacheable(mode, "implicit-codegen-jobs")
     if mode == "obj" and os.environ.get("ELISA_LD", "").split():
         # Explicit command strings may launch wrappers or consume untracked
         # scripts, plugins, and response files. The certificate only identifies
         # the first executable, so keep overrides out of the outer object cache.
-        passthrough(real, argv, mode, "elisa-ld-override")
+        raise Uncacheable(mode, "elisa-ld-override")
     if mode == "obj" and not default_linker_command_is_cacheable():
         # A script launcher selected as the default ld can delegate to a linker
         # that the certificate does not identify. Let Core handle it.
-        passthrough(real, argv, mode, "linker-wrapper")
+        raise Uncacheable(mode, "linker-wrapper")
     for name in BYPASS_ENV:
         if os.environ.get(name):
-            passthrough(real, argv, mode, "env:" + name)
+            raise Uncacheable(mode, "env:" + name)
     for name in BYPASS_PRESENT_ENV:
         if name in os.environ:
-            passthrough(real, argv, mode, "env-present:" + name)
+            raise Uncacheable(mode, "env-present:" + name)
     if os.environ.get("ELISACORE_RETAINED_SERVER"):
         # A socket routes the call to that retained server; a cache hit would skip the
         # request and the server state it builds. The empty value, which the gate sets,
         # makes Core compile locally, and that answer is cacheable (keyed in KEYED_ENV).
-        passthrough(real, argv, mode, "env:ELISACORE_RETAINED_SERVER")
+        raise Uncacheable(mode, "env:ELISACORE_RETAINED_SERVER")
     if os.environ.get("ELISACORE_RETAINED_FAST_PREPARE") == "shadow":
         # Shadow mode performs a comparison whose diagnostics are not cache artifacts.
-        passthrough(real, argv, mode, "env:ELISACORE_RETAINED_FAST_PREPARE=shadow")
+        raise Uncacheable(mode, "env:ELISACORE_RETAINED_FAST_PREPARE=shadow")
     closure = include_closure(inputs[0])
     if closure is None:
-        passthrough(real, argv, mode, "include")
+        raise Uncacheable(mode, "include")
     inpath = os.path.abspath(inputs[0])
     base, repo = os.path.dirname(inpath), repo_root()
     h = hashlib.sha256()
@@ -332,7 +342,7 @@ def main():
     except OSError:
         # A broken or read-only cache root must not stop the real oracle from
         # answering the request.
-        passthrough(real, argv, mode, "cache-root")
+        raise Uncacheable(mode, "cache-root")
     h.update(compiler_hash.encode() + b"\0")
     h.update(("\0".join(keyed) + ("\0-o" if output is not None else "")).encode() + b"\0\0")
     if mode in BINARY_MODES:
@@ -352,40 +362,70 @@ def main():
         h.update(data)
     key = h.hexdigest()
     entry = os.path.join(cache_root(), key[:2], key[2:])
+    return CacheRequest(mode, output, inpath, base, closure, entry)
+
+
+def stored_answer(request):
+    """The stored (exit status, stdout, stderr, -o artifact or None) for REQUEST, or None when
+    its entry is missing, torn, or a rejection that cannot replay at its output path now."""
+    mode, output, inpath, base, closure, entry = request
     rc_file = os.path.join(entry, "rc")
-    if cache_entry_paths_are_regular(entry) and os.path.isfile(rc_file):
+    if not (cache_entry_paths_are_regular(entry) and os.path.isfile(rc_file)):
+        return None
+    try:
+        certificate_data = read_cache_file_bounded(os.path.join(entry, "certificate"), 16384)
+        if not valid_certificate(certificate_data):
+            raise ValueError("solver certificate is missing or stale")
+        rc = int(read_cache_file_bounded(rc_file, CACHE_RC_MAX_BYTES).decode("ascii").strip())
+        if rc not in (0, 1):
+            raise ValueError("invalid cached exit status")
+        # A failed `-o` invocation may leave an older artifact in place, and the output
+        # path is not part of the key. A rejection was stored only when the compile found
+        # nothing at its output path and left nothing there, so it replays only while the
+        # caller's output path is empty too.
+        if output is not None and rc != 0 and (
+                not os.path.isfile(os.path.join(entry, REJECTION_LEFT_NO_OUTPUT))
+                or os.path.lexists(output)):
+            raise ValueError("output-mode rejection with a file at its output path")
+        out = unmask(read_cache_file_bounded(
+            os.path.join(entry, "out"), CACHE_TEXT_MAX_BYTES), inpath, base)
+        err = unmask(read_cache_file_bounded(
+            os.path.join(entry, "err"), CACHE_TEXT_MAX_BYTES), inpath, base)
+        if len(out) > CACHE_TEXT_MAX_BYTES or len(err) > CACHE_TEXT_MAX_BYTES:
+            raise ValueError("expanded cache output exceeds size limit")
+        art, art_path = None, os.path.join(entry, "obj")
+        if output is not None and rc == 0:
+            if not os.path.isfile(art_path):
+                raise ValueError("cached output-mode entry has no artifact")
+            art = read_cache_file_bounded(art_path, CACHE_OBJECT_MAX_BYTES)
+            if mode not in BINARY_MODES:
+                art = unmask(art, inpath, base)
+                if len(art) > CACHE_OBJECT_MAX_BYTES:
+                    raise ValueError("expanded cache artifact exceeds size limit")
+        if not include_closure_unchanged(closure):
+            raise ValueError("source/include changed during cache lookup")
+        return rc, out, err, art
+    except (OSError, ValueError):
+        return None  # a torn entry, or an unpatchable artifact: recompute
+
+
+def main():
+    real = os.environ.get("ELISA_S0_REAL")
+    if not real or not os.access(real, os.X_OK):
+        sys.stderr.write("s0cache: ELISA_S0_REAL must point at the real stage0 binary\n")
+        sys.exit(2)
+    argv = sys.argv[1:]
+    if os.environ.get("ELISA_S0_CACHE", "1") == "0":
+        passthrough(real, argv)
+    try:
+        request = cache_request(real, argv)
+    except Uncacheable as reason:
+        passthrough(real, argv, reason.mode, reason.why)
+    mode, output, inpath, base, closure, entry = request
+    answer = stored_answer(request)
+    if answer is not None:
+        rc, out, err, art = answer
         try:
-            certificate_data = read_cache_file_bounded(os.path.join(entry, "certificate"), 16384)
-            if not valid_certificate(certificate_data):
-                raise ValueError("solver certificate is missing or stale")
-            rc = int(read_cache_file_bounded(rc_file, CACHE_RC_MAX_BYTES).decode("ascii").strip())
-            if rc not in (0, 1):
-                raise ValueError("invalid cached exit status")
-            # A failed `-o` invocation may leave an older artifact in place, and the output
-            # path is not part of the key. A rejection was stored only when the compile found
-            # nothing at its output path and left nothing there, so it replays only while the
-            # caller's output path is empty too.
-            if output is not None and rc != 0 and (
-                    not os.path.isfile(os.path.join(entry, REJECTION_LEFT_NO_OUTPUT))
-                    or os.path.lexists(output)):
-                raise ValueError("output-mode rejection with a file at its output path")
-            out = unmask(read_cache_file_bounded(
-                os.path.join(entry, "out"), CACHE_TEXT_MAX_BYTES), inpath, base)
-            err = unmask(read_cache_file_bounded(
-                os.path.join(entry, "err"), CACHE_TEXT_MAX_BYTES), inpath, base)
-            if len(out) > CACHE_TEXT_MAX_BYTES or len(err) > CACHE_TEXT_MAX_BYTES:
-                raise ValueError("expanded cache output exceeds size limit")
-            art, art_path = None, os.path.join(entry, "obj")
-            if output is not None and rc == 0:
-                if not os.path.isfile(art_path):
-                    raise ValueError("cached output-mode entry has no artifact")
-                art = read_cache_file_bounded(art_path, CACHE_OBJECT_MAX_BYTES)
-                if mode not in BINARY_MODES:
-                    art = unmask(art, inpath, base)
-                    if len(art) > CACHE_OBJECT_MAX_BYTES:
-                        raise ValueError("expanded cache artifact exceeds size limit")
-            if not include_closure_unchanged(closure):
-                raise ValueError("source/include changed during cache lookup")
             if art is not None:
                 with open(output, "wb") as f:
                     f.write(art)
@@ -394,8 +434,8 @@ def main():
             sys.stdout.flush(); sys.stderr.flush()
             stat_line("hit", mode)
             sys.exit(rc)
-        except (OSError, ValueError):
-            pass  # a torn entry, or an unpatchable artifact: fall through and recompute
+        except OSError:
+            pass  # an artifact that cannot be written: recompute
     # A miss: run the real compiler and store its answer.
     import shutil, tempfile
     output_tracking = output is not None
