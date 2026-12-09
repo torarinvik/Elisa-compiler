@@ -42,9 +42,10 @@ for level in 0 2; do
             exit 1
         fi
         [[ ! -e "$output" ]] || { echo "generic owner smoke: failed recursive layout left LLVM" >&2; exit 1; }
-        rg -q 'recursi|declin|could not produce|circular' "$log" || { cat "$log" >&2; exit 1; }
+        rg -q 'recursi|declin|could not produce|circular|cannot contain .* by value' "$log" || { cat "$log" >&2; exit 1; }
+        # A struct that holds itself by value is refused by the semantic check, before the backend.
         if [[ "$compiler" == "$STAGE1" && "$repro" != generic_struct_recursive_optional_layout ]]; then
-            rg -q 'backend declined' "$log" || { cat "$log" >&2; exit 1; }
+            rg -q 'cannot contain .* by value' "$log" || { cat "$log" >&2; exit 1; }
         fi
     done
 done
