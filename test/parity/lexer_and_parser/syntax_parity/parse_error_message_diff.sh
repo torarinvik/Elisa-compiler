@@ -18,67 +18,91 @@ BASELINE="$REPO_ROOT/test/fixtures/parse_error_messages.baseline"
 [[ -x "$STAGE1" ]] || { echo "parse_error_message_diff FAILED: no stage1 at $STAGE1" >&2; exit 1; }
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 (cd "$ELISA_CORE/compiler" && ELISA_PARSER_PARITY_OUT="$WORK/oracle.tsv" go test ./src/parser -count=1 >/dev/null)
+CASES="$REPO_ROOT/build/parse-error-cases"
+mkdir -p "$CASES"
+source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
+
+# Each rejected source is written once under CASES, named by its text, so Stage0's answer
+# cache, which keys an object compile on its input path, finds it again on the next run. Both
+# compilers then compile it on the host's jobs, as threads of one process; a Stage0 answer the
+# cache holds is read in this process (tools/s0cache_in_process.py).
+ORACLE="$WORK/oracle.tsv" CASES="$CASES" WORK="$WORK" STAGE0="$STAGE0" STAGE1="$STAGE1" BASELINE="$BASELINE" \
+JOBS="$(elisa_host_jobs)" TOOLS="$REPO_ROOT/tools" python3 - <<'PYEOF'
+import base64, hashlib, os, re, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+
+ORACLE, CASES, WORK = os.environ["ORACLE"], os.environ["CASES"], os.environ["WORK"]
+STAGE0, STAGE1, BASELINE = os.environ["STAGE0"], os.environ["STAGE1"], os.environ["BASELINE"]
+sys.path.insert(0, os.environ["TOOLS"])
+import s0cache_in_process
+STAGE0_IN_PROCESS = s0cache_in_process.serves(STAGE0)
+if STAGE0_IN_PROCESS:
+    s0cache_in_process.cache_module()
+
 # `path:LINE:COL-COL: msg`, `path:LINE:COL-ENDLINE:ENDCOL: msg` (a span that crosses lines)
 # or `path:LINE: msg` -> `LINE|msg`; warnings and notes are not errors. The cross-line span
 # has to be spelled out: a pattern that only allowed `COL-COL` silently DROPPED 7 of stage0's
 # sentences, so those cases were scored against an empty stage0 reading.
-readings() { { grep -E '^[^:]*:[0-9]+(:[0-9]+(-[0-9]+(:[0-9]+)?)?)?: ' "$1" || true; } | { grep -vE ': (warning|note): ' || true; } | sed -E 's#^[^:]*:([0-9]+)(:[0-9]+(-[0-9]+(:[0-9]+)?)?)?: #\1|#' | sort -u; }
-# Compares the two compilers on case N: writes case_N.verdict (agree or differ), and for a
-# disagreement case_N.report with both readings.
-compare_case() {
-    local case="$WORK/case_$1" source
-    source="$(<"$case.source")"
-    "$STAGE0" -emit obj -o "$case.s0.o" "$source" > "$case.s0.err" 2>&1 || true
-    "$STAGE1" -emit obj -o "$case.s1.o" "$source" > "$case.s1.err" 2>&1 || true
-    if [[ "$(readings "$case.s0.err")" == "$(readings "$case.s1.err")" ]]; then
-        echo agree > "$case.verdict"
-    else
-        echo differ > "$case.verdict"
-        { echo "--- $(<"$case.name")"; echo "stage0:"; readings "$case.s0.err" | sed 's/^/  /'
-          echo "stage1:"; readings "$case.s1.err" | sed 's/^/  /'; } > "$case.report"
-    fi
-}
-# Every rejected source is written out first, then compared on the check's share of the host's
-# cores. A source lives in build/parse-error-cases under the hash of its text, the same path in
-# every run, so the Stage0 answer cache, which keys an object compile by its source's path,
-# answers it again; a case is numbered (oracle names carry `/` for subtests).
-CASES="$REPO_ROOT/build/parse-error-cases"
-mkdir -p "$CASES"
-total="$(python3 - "$WORK/oracle.tsv" "$CASES" "$WORK" <<'WRITE_CASES'
-import base64, hashlib, os, sys
-oracle, cases, work = sys.argv[1:]
-total = 0
-for line in open(oracle, encoding="utf-8"):
+POSITION = re.compile(rb"^[^:]*:([0-9]+)(:[0-9]+(-[0-9]+(:[0-9]+)?)?)?: ")
+NOT_ERROR = re.compile(rb": (warning|note): ")
+
+
+def readings(output):
+    """The error lines of one compile's output as sorted, distinct `LINE|message` lines."""
+    found = set()
+    for line in output.split(b"\n"):
+        match = POSITION.match(line)
+        if match and not NOT_ERROR.search(line):
+            found.add(match.group(1) + b"|" + line[match.end():])
+    return sorted(found)
+
+
+def compiled(command, argv):
+    """stdout and stderr of COMMAND ARGV, as one stream."""
+    if command == STAGE0 and STAGE0_IN_PROCESS:
+        stored = s0cache_in_process.answer(argv)
+        if stored is not None:
+            return stored[1] + stored[2]
+    return subprocess.run([command, *argv], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+
+
+def compare(case):
+    """None when both compilers read case NUMBER's source alike, else the report of both readings."""
+    number, name, source = case
+    stage0 = readings(compiled(STAGE0, ["-emit", "obj", "-o", os.path.join(WORK, f"case_{number}.s0.o"), source]))
+    stage1 = readings(compiled(STAGE1, ["-emit", "obj", "-o", os.path.join(WORK, f"case_{number}.s1.o"), source]))
+    if stage0 == stage1:
+        return None
+    shown = lambda lines: "".join("  " + line.decode("utf-8", "replace") + "\n" for line in lines)
+    return f"--- {name}\nstage0:\n{shown(stage0)}stage1:\n{shown(stage1)}"
+
+
+cases = []
+for line in open(ORACLE, encoding="utf-8"):
     name, expected_errors, _, encoded = line.rstrip("\n").split("\t", 3)
     if int(expected_errors) <= 0:
         continue
-    total += 1
     source = base64.b64decode(encoded)
-    path = os.path.join(cases, hashlib.sha256(source).hexdigest() + ".elisa")
+    path = os.path.join(CASES, hashlib.sha256(source).hexdigest() + ".elisa")
     if not os.path.exists(path):
         temporary = f"{path}.{os.getpid()}"
         with open(temporary, "wb") as written:
             written.write(source)
         os.replace(temporary, path)
-    with open(os.path.join(work, f"case_{total}.name"), "w") as written:
-        written.write(name + "\n")
-    with open(os.path.join(work, f"case_{total}.source"), "w") as written:
-        written.write(path)
-print(total)
-WRITE_CASES
-)"
-source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
-export WORK STAGE0 STAGE1
-export -f readings compare_case
-(( total == 0 )) || seq 1 "$total" | xargs -P "$(elisa_host_jobs)" -n 1 bash -c 'compare_case "$1"' compare_case
-agree=0
-for (( case_number = 1; case_number <= total; case_number++ )); do
-    if [[ "$(<"$WORK/case_$case_number.verdict")" == agree ]]; then agree=$((agree + 1))
-    elif [[ "${ELISA_PARSE_ERROR_VERBOSE:-0}" != 0 ]]; then cat "$WORK/case_$case_number.report"
-    fi
-done
-baseline="$(tr -d '[:space:]' < "$BASELINE" 2>/dev/null || echo 0)"
-echo "parse_error_message_diff: $total rejected sources, $agree agree line+message (ratchet >= $baseline)"
-if [[ "$agree" -lt "$baseline" ]]; then echo "parse_error_message_diff FAILED: $agree agreeing is below the ratchet $baseline" >&2; exit 1; fi
-[[ "$agree" -gt "$baseline" ]] && echo "  ratchet can be raised to $agree (edit $BASELINE)"
-exit 0
+    cases.append((len(cases) + 1, name, path))
+with ThreadPoolExecutor(max_workers=max(1, int(os.environ["JOBS"]))) as pool:
+    reports = list(pool.map(compare, cases))
+agree = reports.count(None)
+if os.environ.get("ELISA_PARSE_ERROR_VERBOSE", "0") != "0":
+    sys.stdout.write("".join(report for report in reports if report is not None))
+try:
+    baseline = int("".join(open(BASELINE).read().split()) or "0")
+except OSError:
+    baseline = 0
+print(f"parse_error_message_diff: {len(cases)} rejected sources, {agree} agree line+message (ratchet >= {baseline})")
+if agree < baseline:
+    print(f"parse_error_message_diff FAILED: {agree} agreeing is below the ratchet {baseline}", file=sys.stderr)
+    sys.exit(1)
+if agree > baseline:
+    print(f"  ratchet can be raised to {agree} (edit {BASELINE})")
+PYEOF
