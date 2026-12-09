@@ -18,6 +18,12 @@
 # a PERMISSIVE gap no gate could see. Sound subset: the function's declared return type is a
 # bare owned container (return_type_is_owned_container) and the returned name was declared,
 # with an owned-container type, inside an enclosing region block of the same function.
+#
+# A local reference to an arena is a local region too, even when it points at the arena a
+# parameter holds: `alloc: mutable Arena& = (&owner).cast[...]` names the function's own
+# copy of the arena, whose allocations the caller's arena never learns about. A container
+# allocated through it, in an `in alloc:` block or declared `@alloc`, cannot be returned;
+# stage0 reports only the dependency finding at the `return` for it.
 extend Semantic:
     private:
         # The region a returned VALUE depends on, or "": a bare name declared in a region, through
@@ -85,6 +91,42 @@ extend Semantic:
                 return return_type_is_owned_container(type_expression) or rre_type_is_container_struct(type_expression, container_structs)
 
 
+        # Whether a declared type is a reference to an arena: `Arena&`, `mutable Arena&`.
+        def rre_type_is_arena_reference(type_expression: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(operator, operand, unary_pos):
+                        return (operator == TokenKind.Mutable or operator == TokenKind.Ampersand) and rre_type_is_arena_reference(operand)
+                    Expr.Ident(name, ident_pos):
+                        return name == "Arena"
+                    _:
+                        return false
+
+        # The locals of a function body declared as arena references, at any depth.
+        def rre_local_arenas(statements: darray[Ast::Stmt]&, arenas: mutable darray[sview]) -> darray[sview]:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |arenas| -> arenas:
+                    match statement:
+                        Stmt.VarDecl(name, type_expression, value, line):
+                            arenas.push(name) if rre_type_is_arena_reference(type_expression)
+                        Stmt.Block(kind, clause, binding, body, line):
+                            arenas <- rre_local_arenas(body, arenas)
+                        Stmt.If(condition, then_body, else_body, line):
+                            arenas <- rre_local_arenas(then_body, arenas)
+                            arenas <- rre_local_arenas(else_body, arenas)
+                        Stmt.While(condition, while_body, line):
+                            arenas <- rre_local_arenas(while_body, arenas)
+                        Stmt.For(bind, variables, iterable, for_body, line):
+                            arenas <- rre_local_arenas(for_body, arenas)
+                        _:
+                            pass
+
+        # The local arena a declaration names with `@NAME` on its type, or "".
+        def rre_annotated_arena(name: sview, line: u32, arenas: darray[sview]&, annotations: darray[Ast::LocalRegionAnnotation]&) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                for row in annotations |found: mutable sview = sview("", 0, 0)| -> found:
+                    found <- row.region if found == "" and row.name == name and row.line == line and any arena in arenas where arena == row.region
+
         def rre_declared_type(type_expression: Ast::Expr) -> Ast::Expr:
             can Memory.Allocate, Abort.Panic:
                 match type_expression:
@@ -93,7 +135,7 @@ extend Semantic:
                     _:
                         return type_expression
 
-        def rre_statements(statements: darray[Ast::Stmt], nesting: darray[sview @source]&, names: darray[sview]&, regions: darray[sview @source]&, aggregates: darray[sview]&, container_structs: darray[sview]&, table: lmut SymbolTable) -> void:
+        def rre_statements(statements: darray[Ast::Stmt], nesting: darray[sview @source]&, names: darray[sview]&, regions: darray[sview @source]&, aggregates: darray[sview]&, container_structs: darray[sview]&, arenas: darray[sview]&, annotations: darray[Ast::LocalRegionAnnotation]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 # Lexical scoping for free: this list's declarations live in a copy that dies with it.
                 scope_names: mutable darray[sview] = [entry for entry in names]
@@ -107,14 +149,17 @@ extend Semantic:
                             declared_type: Ast::Expr = rre_declared_type(type_expression)
                             initializer_dependency: (region: sview, is_bare: bool, pos: Ast::Pos) = rre_value_region(value, scope_names, scope_regions)
                             tracks_region: bool = return_type_is_owned_container(declared_type) or (rre_type_is_container_struct(declared_type, container_structs) and initializer_dependency.region != "")
-                            if nesting.count > 0 and tracks_region:
+                            annotated_arena: sview = rre_annotated_arena(name, line.line, arenas, annotations)
+                            if (nesting.count > 0 or annotated_arena != "") and tracks_region:
                                 scope_names.push(name)
-                                scope_regions.push(nesting[nesting.count - 1])
+                                scope_regions.push(annotated_arena if annotated_arena != "" else nesting[nesting.count - 1])
                                 scope_aggregates.push(name) if rre_type_is_container_struct(declared_type, container_structs)
                         Stmt.Return(value, return_pos):
                             if value is returned:
                                 dependency: (region: sview, is_bare: bool, pos: Ast::Pos) = rre_value_region(returned, scope_names, scope_regions)
-                                if dependency.region != "":
+                                if dependency.region != "" and any arena in arenas where arena == dependency.region:
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionReturnDependency, name: dependency.region, line: return_pos.line, pos: return_pos, expected: "", actual: ""})
+                                elif dependency.region != "":
                                     # stage0 words an escaping AGGREGATE (a struct carrying
                                     # containers, e.g. `return box` where `box.values` was grown in
                                     # the block) as "value backed by scope-owned region …" and a
@@ -133,26 +178,27 @@ extend Semantic:
                                     table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.LocalArenaEscape, name: returned_name, line: dependency.pos.line, pos: dependency.pos, expected: "return", actual: dependency.region}) if dependency.is_bare and returned_name != ""
                                     table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionReturnDependency, name: dependency.region, line: return_pos.line, pos: return_pos, expected: "", actual: ""})
                         Stmt.Block(kind, clause, binding, body, line):
-                            if kind == "region" and clause.count > 0:
+                            in_local_arena: bool = kind == "in" and clause.count > 0 and any arena in arenas where arena == clause[0]
+                            if (kind == "region" or in_local_arena) and clause.count > 0:
                                 child_nesting: mutable darray[sview @source] = [entry for entry in nesting]
                                 child_nesting.push(clause[0])
-                                table <- rre_statements(body, child_nesting, scope_names, scope_regions, scope_aggregates, container_structs, table)
+                                table <- rre_statements(body, child_nesting, scope_names, scope_regions, scope_aggregates, container_structs, arenas, annotations, table)
                             else:
-                                table <- rre_statements(body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, table)
+                                table <- rre_statements(body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, arenas, annotations, table)
                         Stmt.If(condition, then_body, else_body, line):
-                            table <- rre_statements(then_body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, table)
-                            table <- rre_statements(else_body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, table)
+                            table <- rre_statements(then_body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, arenas, annotations, table)
+                            table <- rre_statements(else_body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, arenas, annotations, table)
                         Stmt.While(condition, while_body, line):
-                            table <- rre_statements(while_body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, table)
+                            table <- rre_statements(while_body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, arenas, annotations, table)
                         Stmt.For(bind, variables, iterable, for_body, line):
-                            table <- rre_statements(for_body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, table)
+                            table <- rre_statements(for_body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, arenas, annotations, table)
                         Stmt.Match(scrutinee, arms, line):
                             for arm in arms |table, scope_names, scope_regions, scope_aggregates| -> table:
-                                table <- rre_statements(arm.body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, table)
+                                table <- rre_statements(arm.body, nesting, scope_names, scope_regions, scope_aggregates, container_structs, arenas, annotations, table)
                         _:
                             pass
 
-        def rre_walk(declarations: darray[Ast::Decl], container_structs: darray[sview]&, table: lmut SymbolTable) -> void:
+        def rre_walk(declarations: darray[Ast::Decl], container_structs: darray[sview]&, annotations: darray[Ast::LocalRegionAnnotation]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 for declaration in declarations |table| -> table:
                     match declaration:
@@ -163,11 +209,12 @@ extend Semantic:
                                     no_names: darray[sview] = []
                                     no_regions: darray[sview @source] = []
                                     no_aggregates: darray[sview] = []
-                                    table <- rre_statements(body, no_nesting, no_names, no_regions, no_aggregates, container_structs, table)
+                                    local_arenas: darray[sview] = rre_local_arenas(body, [])
+                                    table <- rre_statements(body, no_nesting, no_names, no_regions, no_aggregates, container_structs, local_arenas, annotations, table)
                         Decl.Module(module_name, module_body, module_line):
-                            table <- rre_walk(module_body, container_structs, table)
+                            table <- rre_walk(module_body, container_structs, annotations, table)
                         Decl.Scoped(scoped_body, scoped_line):
-                            table <- rre_walk(scoped_body, container_structs, table)
+                            table <- rre_walk(scoped_body, container_structs, annotations, table)
                         _:
                             pass
 
@@ -176,4 +223,4 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 rre_container_structs: mutable darray[sview @source] = []
                 collect_container_structs(file.top_decls, rre_container_structs)
-                table <- rre_walk(file.top_decls, rre_container_structs, table)
+                table <- rre_walk(file.top_decls, rre_container_structs, file.local_region_annotations, table)
