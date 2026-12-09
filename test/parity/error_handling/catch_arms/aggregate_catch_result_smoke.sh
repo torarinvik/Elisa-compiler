@@ -2,7 +2,11 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
-STAGE0="${ELISACORE_BIN:-$ROOT/../wasm-sdk-stage0/compiler/bin/elisac}"
+ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
+REPO_ROOT="$ROOT"
+export ELISA_CORE REPO_ROOT
+source "$ROOT/test/parity/shared/resolve_elisac.sh"
+STAGE0="$ELISACORE_BIN"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
 SOURCE="$ROOT/test/repro/error_handling/catch_subsets_and_payloads/catch_aggregate_result.elisa"
