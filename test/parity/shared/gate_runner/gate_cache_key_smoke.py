@@ -118,7 +118,8 @@ def fingerprint(env: dict[str, str]) -> str:
 def check_bookkeeping_env(env: dict[str, str], temp: Path) -> None:
     """The gate's own bookkeeping variables must not rotate every key between runs."""
     base = fingerprint(env)
-    bookkeeping = fingerprint(env | {"ELISA_S0_CACHE_STATS": str(temp / "stats"), "ELISA_GATE_RESUME": "1"})
+    bookkeeping = fingerprint(env | {"ELISA_S0_CACHE_STATS": str(temp / "stats"), "ELISA_GATE_RESUME": "1",
+                                     "ELISA_GATE_REPORTER_STATUS": str(temp / "reporter" / "status")})
     if base != bookkeeping:
         raise AssertionError("a per-run bookkeeping variable changed the toolchain fingerprint")
     if base == fingerprint(env | {"ELISA_SOME_SETTING": "1"}):

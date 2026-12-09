@@ -34,6 +34,8 @@ INTERNAL_ENV = {
     "ELISA_GATE_LOG_DIR",
     "ELISA_GATE_RESUME",
     "ELISA_S0_CACHE_STATS",
+    # Where this run's reporter build writes its status (gate_prebuild.sh): a new folder each run.
+    "ELISA_GATE_REPORTER_STATUS",
 }
 
 
