@@ -18,8 +18,8 @@
 #    (`# gate-shards: N, at most M`), and a sampled run (ELISA_GATE_SWEEP_SAMPLE) runs one shard,
 #    split into one smaller shard per pool worker that together hold what it holds.
 # 7. While the shared reporter is built, only checks whose script says it never uses it
-#    (`# gate-reporter: none`) start; the others wait for its status, and none of them starts
-#    when its build fails.
+#    (`# gate-reporter: none`) start, on one worker fewer; the others wait for its status, and
+#    none of them starts when its build fails.
 set -uo pipefail
 # A gate that runs this smoke may sample or scale its own sweeps, or be building its reporter;
 # each case below sets what it tests.
@@ -219,8 +219,9 @@ real_count="$(sed -n -E 's/^# gate-shards: ([0-9]+) .*/\1/p' "$real_sweep" | hea
 [ "$(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 1 "$WORK/capped_sweep.sh" 3 | tr '\n' ',')" = "sweep [1/2]," ] \
     || fail "a sampled shard was split past its sweep's cap: $(ELISA_GATE_SWEEP_SAMPLE=20 shard_names 1 "$WORK/capped_sweep.sh" 3 | tr '\n' ',')"
 
-# 7. The reporter's build. `user` is the longer check, so it would start first, but it uses the
-#    reporter: `free` runs first, and the status appears only once `free` has ended.
+# 7. The reporter's build. `user` is the longest check, so it would start first, but it uses the
+#    reporter. On two workers, `free` and `free2` run one at a time beside the build, whose
+#    status appears only once both have ended; then `user` runs.
 reporter_results="$WORK/reporter_results"
 mkdir -p "$reporter_results"
 printf '#!/usr/bin/env bash\n# gate-reporter: none\n' > "$WORK/reporter_free.sh"
@@ -229,6 +230,7 @@ reporter_cmdlist() {
     : > "$reporter_results/cmdlist"
     printf '%s\0%s\0%s\0\0' "$reporter_results" user "$WORK/reporter_user.sh" >> "$reporter_results/cmdlist"
     printf '%s\0%s\0%s\0\0' "$reporter_results" free "$WORK/reporter_free.sh" >> "$reporter_results/cmdlist"
+    printf '%s\0%s\0%s\0\0' "$reporter_results" free2 "$WORK/reporter_free.sh" >> "$reporter_results/cmdlist"
 }
 reporter_dispatch() { # <order file> <status file>
     env -u ELISA_JOBS ORDER_FILE="$1" ELISA_GATE_REPORTER_STATUS="$2" \
@@ -236,21 +238,22 @@ reporter_dispatch() { # <order file> <status file>
         ELISA_GATE_DISPATCH_SDKROOT_SET="" ELISA_GATE_DISPATCH_SDKROOT_VALUE="" \
         python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$reporter_results" "$memory_root" 2 > /dev/null 2>&1
 }
-printf 'user\t100\nfree\t10\n' > "$memory_root/build/gate-timings.tsv"
+printf 'user\t100\nfree\t10\nfree2\t5\n' > "$memory_root/build/gate-timings.tsv"
 reporter_cmdlist
 (
-    until grep -qx "end free" "$WORK/reporter_order" 2>/dev/null; do sleep 0.1; done
+    until grep -qx "end free2" "$WORK/reporter_order" 2>/dev/null; do sleep 0.1; done
     echo 0 > "$WORK/reporter_status"
 ) &
 reporter_dispatch "$WORK/reporter_order" "$WORK/reporter_status" || fail "gate_dispatch.py beside the reporter's build exited non-zero"
 wait
-[ "$(tr '\n' ',' < "$WORK/reporter_order" 2>/dev/null)" = "start free,end free,start user,end user," ] \
-    || fail "a check that uses the reporter did not wait for it: $(tr '\n' ',' < "$WORK/reporter_order" 2>/dev/null)"
+[ "$(tr '\n' ',' < "$WORK/reporter_order" 2>/dev/null)" = "start free,end free,start free2,end free2,start user,end user," ] \
+    || fail "beside the reporter's build, checks did not run one worker short, or one that uses it did not wait: $(tr '\n' ',' < "$WORK/reporter_order" 2>/dev/null)"
 echo 1 > "$WORK/reporter_failed"
 reporter_cmdlist
 reporter_dispatch "$WORK/reporter_failed_order" "$WORK/reporter_failed"
 reporter_exit=$?
-[ "$reporter_exit" -eq 2 ] && [ "$(tr '\n' ',' < "$WORK/reporter_failed_order" 2>/dev/null)" = "start free,end free," ] \
+[ "$reporter_exit" -eq 2 ] && [ "$(grep -c '^start free' "$WORK/reporter_failed_order" 2>/dev/null)" = 2 ] \
+    && ! grep -q "user" "$WORK/reporter_failed_order" 2>/dev/null \
     || fail "after the reporter failed: exit $reporter_exit, ran $(tr '\n' ',' < "$WORK/reporter_failed_order" 2>/dev/null)"
 
 if [ "$failed" -ne 0 ]; then

@@ -57,7 +57,7 @@ reaches? It works in four steps:
    same worker pool and with the same caches as the full suite. Many checks read
    their results through a reporter that the new product compiles from the
    semantic layer (`build/parse_report`). Those checks wait for it; the others
-   start while it is built. A check that never uses the reporter says so on a
+   start while it is built, on one worker fewer, since the build takes one. A check that never uses the reporter says so on a
    line of its own, `# gate-reporter: none`, and `fast_check_smoke.sh` fails if
    the check or a helper it calls names the reporter. Stage0's answers
    come from its cache, so after the first run in a checkout a check costs only

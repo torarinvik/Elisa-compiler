@@ -20,7 +20,7 @@ when nothing else runs. The peak every job reached is recorded as it ends, for t
 While the shared reporter (build/parse_report) is still being built, ELISA_GATE_REPORTER_STATUS
 names the file its build writes its exit status to. Until that file exists, only checks whose
 script says it never uses the reporter (`# gate-reporter: none`, or `# gate-product: none`)
-start; the rest wait for it. When the build fails, the waiting checks never start and the
+start, on one worker fewer, since the build is itself a job; the rest wait for it. When the build fails, the waiting checks never start and the
 dispatcher exits with REPORTER_FAILED, so run_all.sh reports the build's error.
 
 Estimates can be wrong, and one compile that keeps allocating can take a host's memory in
@@ -166,16 +166,18 @@ def blocked_start(blocked, running, memory_kb, now):
     return max(job.expected_end(now) for job in running), 0
 
 
-def admit(root, pending, running, workers, memory_kb, reporter_ready):
+def admit(root, pending, running, workers, memory_kb, reporter_status):
     """Start the waiting jobs that fit, longest first, backfilling around the first that does not.
-    A job that needs the shared reporter waits until it is ready."""
+    A job that needs the shared reporter waits until its build has succeeded (reporter_status
+    0), and while the build runs (reporter_status None) it holds one of the workers."""
     now = time.monotonic()
     in_use = sum(job.reserved_kb() for job in running)
     blocked = None
+    free_workers = max(1, workers - 1) if reporter_status is None else workers
     for job in list(pending):
-        if len(running) >= workers:
+        if len(running) >= free_workers:
             return
-        if job.needs_reporter and not reporter_ready:
+        if job.needs_reporter and reporter_status != 0:
             continue
         fits = memory_kb is None or in_use + job.expected_kb <= memory_kb
         if blocked is None and not fits and running:
@@ -242,7 +244,7 @@ def main():
             if waiting:
                 print(f"parity dispatcher: the shared reporter did not build; "
                       f"{len(waiting)} checks that use it did not start", file=sys.stderr)
-        admit(root, pending, running, workers, memory_kb, reporter_status == 0)
+        admit(root, pending, running, workers, memory_kb, reporter_status)
         if not running and pending:
             time.sleep(SAMPLE_SECONDS)
         if running:

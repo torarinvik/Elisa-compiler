@@ -56,6 +56,9 @@ if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
   export ELISA_GATE_REPORTER_STATUS="$reporter_folder/status"
   (
     export REPO_ROOT ELISA_STAGE1_BIN="$STAGE1_BIN" ELISA_RUNTIME_OBJ="$RUNTIME_OBJ"
+    # The build holds one of the dispatcher's workers, so it emits its object on a check's
+    # share of the host, as a check's own compiles do.
+    export ELISA_STAGE1_JOBS="${ELISA_STAGE1_JOBS:-${ELISA_JOBS:-2}}"
     status=0
     ( source "$REPO_ROOT/test/parity/shared/build_parse_report.sh" ) > "$reporter_folder/log" 2>&1 || status=$?
     echo "$status" > "$reporter_folder/status.partial" && mv "$reporter_folder/status.partial" "$ELISA_GATE_REPORTER_STATUS"
