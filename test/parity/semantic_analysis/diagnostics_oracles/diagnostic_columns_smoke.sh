@@ -38,8 +38,11 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 # `LINE MESSAGE` and `LINE:COLSTART-COLEND MESSAGE`, one per diagnostic, message collapsed to
-# its first four words so the pairing survives the wording gaps the other gate tracks.
+# its first four words so the pairing survives the wording gaps the other gate tracks. The
+# object goes to a path nothing is at: the Stage0 answer cache (tools/s0cache) stores and
+# replays a rejection only then, since a rejection could leave an earlier object in place.
 positions() { # <compiler> <fixture>
+    rm -f "$WORK/out.o"
     "$1" -emit obj "$2" -o "$WORK/out.o" 2>&1 \
         | grep -vE '^[^:]*:[0-9]+(:[0-9-]+)*: warning:' \
         | sed -nE 's#^[^:]*:([0-9]+):([0-9]+-[0-9]+)?:?[[:space:]]*(([^ ]+ ){0,3}).*#\1|\2|\3#p'
