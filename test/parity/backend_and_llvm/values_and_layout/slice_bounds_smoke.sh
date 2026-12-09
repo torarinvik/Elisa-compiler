@@ -26,6 +26,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 failed=0
 bash "$REPO_ROOT/scripts/write_profiler_hook_fallbacks.sh" >"$WORK/hooks.c"
+clang -c -o "$WORK/hooks.o" "$WORK/hooks.c" || { echo "slice bounds smoke: cannot compile the profiler hooks" >&2; exit 2; }
 
 HEADER='extern atoi(text: cstr) -> i32
 
@@ -83,11 +84,13 @@ cs_slice 1 3 2'
 
 run_one() {   # $1 = label, $2 = compiler, $3 = opt, $4 = source, $5 = exe; prints exit code or BUILD
     "$2" -emit obj "$3" -o "$5.o" "$4" >"$5.log" 2>&1 || { echo "BUILD($(grep -a -m1 -i error "$5.log" | cut -c1-120))"; return; }
-    clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$5" "$5.o" "$WORK/hooks.c" "$RUNTIME" >>"$5.log" 2>&1 || { echo LINK; return; }
+    clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$5" "$5.o" "$WORK/hooks.o" "$RUNTIME" >>"$5.log" 2>&1 || { echo LINK; return; }
     "$5" >/dev/null 2>&1
     echo $?
 }
 
+# The four builds of a case (two compilers at two levels) run at once; each writes its answer
+# to a file of its own, read once all four have ended.
 total=0
 while read -r shape a b want; do
     name="${shape}_${a}_${b}"
@@ -95,8 +98,15 @@ while read -r shape a b want; do
     for opt in -O0 -O2; do
         for label in stage0 stage1; do
             compiler="$STAGE0"; [[ "$label" == stage1 ]] && compiler="$STAGE1"
+            run_one "$label" "$compiler" "$opt" "$WORK/$name.elisa" "$WORK/${name}_${label}${opt}" \
+                >"$WORK/${name}_${label}${opt}.answer" 2>/dev/null &
+        done
+    done
+    wait
+    for opt in -O0 -O2; do
+        for label in stage0 stage1; do
             total=$((total + 1))
-            got="$(run_one "$label" "$compiler" "$opt" "$WORK/$name.elisa" "$WORK/${name}_${label}${opt}" 2>/dev/null)"
+            got="$(<"$WORK/${name}_${label}${opt}.answer")"
             if [[ "$got" != "$want" ]]; then
                 echo "slice bounds smoke FAILED: $label $opt $name: got $got, want $want" >&2
                 failed=$((failed + 1))
