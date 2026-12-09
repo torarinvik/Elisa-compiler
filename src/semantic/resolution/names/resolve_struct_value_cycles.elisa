@@ -1,0 +1,188 @@
+extend Semantic:
+    """
+    Structs that contain themselves by value.
+
+    A struct field held by value is stored inside the struct, so a struct that reaches itself
+    through by-value fields has no finite size: `struct A: b: B` with `struct B: a: A`, or
+    `struct Node[T]: left: Node[T]`. A reference field (`B&`) or a growable container
+    (`darray[B]`) stores a pointer and breaks the chain.
+
+    The struct layout check reports the simplest case, a field typed with the struct's own
+    bare name. This check reports every other chain, on the first field that leads back.
+    """
+    private:
+        const STRUCT_VALUE_NO_TARGET: u32 = 0xFFFFFFFF
+
+        # One struct declaration. Its by-value fields are the `edge_count` edges from `first_edge`.
+        struct StructValueNode:
+            name: sview @source
+            module_name: sview @source
+            first_edge: u32
+            edge_count: u32
+
+        # One field that holds a named type by value.
+        struct StructValueEdge:
+            type_name: sview @source
+            qualifier: sview @source
+            field: sview @source
+            line: u32
+            is_bare_name: bool
+
+        # The struct a by-value field type names: `qualifier` is the module of `M::B`, or "".
+        struct StructValueHead:
+            qualifier: sview @source
+            name: sview @source
+
+        # The name a by-value field type stores inline, with its module qualifier: `B`,
+        # `mutable B`, `B[4]`, `Node[T]`, `M::B`. Any other shape (a reference, an optional, a
+        # tuple) gives "", and so does a container whose elements live elsewhere, because its
+        # head (`darray`) names no struct.
+        def struct_value_head(type_expression: Ast::Expr) -> StructValueHead:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Ident(name, _):
+                        return StructValueHead{qualifier: "", name: name}
+                    Expr.Unary(operator, operand, _):
+                        return struct_value_head(operand) if operator == TokenKind.Mutable
+                    Expr.Index(head, _, _):
+                        return struct_value_head(head)
+                    Expr.IndexN(head, _, _):
+                        return struct_value_head(head)
+                    Expr.Scope(base, member_name, _):
+                        match base:
+                            Expr.Ident(module_name, _):
+                                return StructValueHead{qualifier: module_name, name: member_name}
+                            _:
+                                pass
+                    _:
+                        pass
+                StructValueHead{qualifier: "", name: ""}
+
+        def struct_value_is_bare_name(type_expression: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Ident(_, _):
+                        return true
+                    Expr.Unary(operator, operand, _):
+                        return operator == TokenKind.Mutable and struct_value_is_bare_name(operand)
+                    _:
+                        pass
+                false
+
+        # Every by-value field of every struct, in declaration order.
+        def struct_value_edges(declarations: darray[Ast::Decl]&, edges: mutable darray[StructValueEdge]) -> darray[StructValueEdge]:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations:
+                    match declaration:
+                        Ast::Decl.Struct(name: struct_name, members: members, _):
+                            for member in members:
+                                continue if member.name == "" or member.is_ghost or member.bit_group_kind != ""
+                                head: StructValueHead = struct_value_head(member.type_expression)
+                                continue if head.name == ""
+                                edges.push(StructValueEdge{type_name: head.name, qualifier: head.qualifier, field: member.name, line: expr_line(member.type_expression), is_bare_name: struct_value_is_bare_name(member.type_expression)})
+                        Ast::Decl.Module(_, body, _):
+                            edges <- struct_value_edges(body, edges)
+                        Ast::Decl.Scoped(body, _):
+                            edges <- struct_value_edges(body, edges)
+                        _:
+                            pass
+                edges
+
+        def struct_value_edge_count(members: darray[Ast::StructMember]&) -> u32:
+            can Abort.Panic:
+                count: mutable u32 = 0
+                for member in members:
+                    continue if member.name == "" or member.is_ghost or member.bit_group_kind != ""
+                    count <- count + 1 if struct_value_head(member.type_expression).name != ""
+                count
+
+        # Every struct, in the order struct_value_edges visits them, so each one's edges follow
+        # the edges of the struct before it.
+        def struct_value_nodes(declarations: darray[Ast::Decl]&, module_name: sview @source, nodes: mutable darray[StructValueNode]) -> darray[StructValueNode]:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations:
+                    match declaration:
+                        Ast::Decl.Struct(name: struct_name, members: members, _):
+                            first_edge: mutable u32 = 0
+                            if nodes.count > 0:
+                                first_edge <- nodes[nodes.count - 1].first_edge + nodes[nodes.count - 1].edge_count
+                            nodes.push(StructValueNode{name: struct_name, module_name: module_name, first_edge: first_edge, edge_count: struct_value_edge_count(members)})
+                        Ast::Decl.Module(inner_module, body, _):
+                            nodes <- struct_value_nodes(body, inner_module, nodes)
+                        Ast::Decl.Scoped(body, _):
+                            nodes <- struct_value_nodes(body, module_name, nodes)
+                        _:
+                            pass
+                nodes
+
+        def struct_value_find(nodes: darray[StructValueNode]&, module_name: sview, name: sview) -> u32:
+            can Abort.Panic:
+                for index in 0..<nodes.count:
+                    return index.u32() if nodes[index].name == name and nodes[index].module_name == module_name
+                STRUCT_VALUE_NO_TARGET
+
+        # The struct each edge names: a qualified name in that module, a bare name in the
+        # holder's own module first and at the top level second. A name that is neither stays
+        # unresolved, so an imported or generic-parameter type never closes a chain.
+        def struct_value_targets(nodes: darray[StructValueNode]&, edges: darray[StructValueEdge]&) -> darray[u32]:
+            can Memory.Allocate, Abort.Panic:
+                targets: mutable darray[u32] = []
+                for holder in nodes:
+                    for offset in 0..<holder.edge_count.usize():
+                        edge: StructValueEdge = edges[holder.first_edge.usize() + offset]
+                        target: mutable u32 = STRUCT_VALUE_NO_TARGET
+                        if edge.qualifier != "":
+                            target <- struct_value_find(nodes, edge.qualifier, edge.type_name)
+                        else:
+                            target <- struct_value_find(nodes, holder.module_name, edge.type_name)
+                            target <- struct_value_find(nodes, "", edge.type_name) if target == STRUCT_VALUE_NO_TARGET
+                        targets.push(target)
+                targets
+
+        # Whether following by-value fields from `start` arrives at `goal`.
+        def struct_value_reaches(nodes: darray[StructValueNode]&, targets: darray[u32]&, start: u32, goal: u32) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                visited: mutable darray[bool] = [false for _ in 0..<nodes.count]
+                pending: mutable darray[u32] = [start]
+                visited[start.usize()] <- true
+                while pending.count > 0:
+                    holder: u32 = pending[pending.count - 1]
+                    pending.pop()
+                    return true if holder == goal
+                    for offset in 0..<nodes[holder.usize()].edge_count.usize():
+                        target: u32 = targets[nodes[holder.usize()].first_edge.usize() + offset]
+                        continue if target == STRUCT_VALUE_NO_TARGET or visited[target.usize()]
+                        visited[target.usize()] <- true
+                        pending.push(target)
+                false
+
+        # The first by-value field of struct `holder` that leads back to it, or
+        # STRUCT_VALUE_NO_TARGET. A field typed with the struct's own bare name is the layout
+        # check's to report.
+        def struct_value_cycle_edge(nodes: darray[StructValueNode]&, edges: darray[StructValueEdge]&, targets: darray[u32]&, holder: u32) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                node: StructValueNode = nodes[holder.usize()]
+                for offset in 0..<node.edge_count.usize():
+                    edge_index: usize = node.first_edge.usize() + offset
+                    target: u32 = targets[edge_index]
+                    continue if target == STRUCT_VALUE_NO_TARGET
+                    if target == holder:
+                        return edge_index.u32() if not edges[edge_index].is_bare_name
+                        continue
+                    return edge_index.u32() if struct_value_reaches(nodes, targets, target, holder)
+                STRUCT_VALUE_NO_TARGET
+
+    public:
+        # Report each struct that contains itself by value through another struct or through a
+        # generic or array spelling of its own name. One diagnostic per struct, on the first
+        # field that leads back to it.
+        def validate_struct_value_cycles(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                edges: darray[StructValueEdge] = struct_value_edges(file.top_decls, [])
+                nodes: darray[StructValueNode] = struct_value_nodes(file.top_decls, "", [])
+                targets: darray[u32] = struct_value_targets(&nodes, &edges)
+                for holder in 0..<nodes.count |table| -> table:
+                    edge_index: u32 = struct_value_cycle_edge(&nodes, &edges, &targets, holder.u32())
+                    if edge_index != STRUCT_VALUE_NO_TARGET:
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.StructValueCycle, name: nodes[holder].name, line: edges[edge_index.usize()].line, expected: edges[edge_index.usize()].field, actual: ""})
+                    table

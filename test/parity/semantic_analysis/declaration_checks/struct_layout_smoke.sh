@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Behavioral smoke for struct declaration layout checks — unknown field types and
-# direct self-recursion (parity with stage0 ports). A field whose type is an unresolved
+# self-containment (parity with stage0 ports). A field whose type is an unresolved
 # bare name flags UnknownFieldType; a struct field typing itself directly (infinite size)
-# flags RecursiveStruct. Refs/optionals/generics are never flagged (sound subset).
+# flags RecursiveStruct, and a chain of by-value fields that leads back flags
+# StructValueCycle. References, optionals and containers are never flagged.
 # Check the complete compiler/include closure for false positives.
 #
 # Usage: test/parity/semantic_analysis/declaration_checks/struct_layout_smoke.sh
@@ -42,6 +43,17 @@ grep -q "directly self-recursive" <<< "$out" && fail "false positive on distinct
 out=$(printf 'struct A:\n    b: B&\nstruct B:\n    a: A&\n' | "$RPT")
 grep -q "directly self-recursive" <<< "$out" && fail "false positive on mutual ref-recursion: $out"
 
+# 6b. A struct that reaches itself through by-value fields MUST be flagged: through another
+# struct, through an array of one, and through a generic spelling of its own name.
+out=$(printf 'struct A:\n    b: B\nstruct B:\n    a: A[2]\n' | "$RPT")
+grep -q 'L2 .*struct "A" cannot contain "A" by value' <<< "$out" || fail "by-value cycle not flagged on its first struct: $out"
+grep -q 'L4 .*struct "B" cannot contain "B" by value' <<< "$out" || fail "by-value cycle through an array not flagged: $out"
+out=$(printf 'struct Node[T]:\n    value: T\n    left: Node[T]\n' | "$RPT")
+grep -q 'L3 .*struct "Node" cannot contain "Node" by value' <<< "$out" || fail "generic self-containment not flagged: $out"
+# A container of the struct, or a generic nested in itself through its parameter, is finite.
+out=$(printf 'struct Wrap[T]:\n    value: T\nstruct Tree:\n    kids: darray[Tree]\n    nested: Wrap[Wrap[i64]]\n' | "$RPT")
+grep -q "by value" <<< "$out" && fail "false positive on a container or nested generic: $out"
+
 # 7. A qualified type in a known module must flag an unknown member type.
 out=$(printf 'module M:\n    struct Good:\n        x: i64\n\nstruct Bad:\n    x: M::Missing\n' | "$RPT")
 grep -q "unknown type \"M::Missing\"" <<< "$out" || fail "qualified unknown field type not flagged: $out"
@@ -63,4 +75,4 @@ if ! bash "$REPO_ROOT/scripts/elisac_stage1.sh" -permissive -emit iface \
   fail "whole compiler/include closure rejected (see $layout_log)"
 fi
 
-echo "struct-layout smoke OK: unknown types and recursion checked; whole compiler/include closure accepted"
+echo "struct-layout smoke OK: unknown types, recursion and by-value cycles checked; whole compiler/include closure accepted"
