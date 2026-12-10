@@ -1,0 +1,273 @@
+"""
+A call that lends storage a live reference local still borrows.
+
+`r: i64& = &xs[1]` keeps a shared borrow of `xs[1]` alive for the rest of the block that
+declares `r`. Passing `&xs` to a `mutable darray[i64]&` parameter while that borrow lives hands
+the callee a second, mutable route to the same storage: the callee may grow `xs` and leave `r`
+dangling. A mutable borrow (`a: mutable T& = &x`, or `a = &x` for a mutable `x`) conflicts with
+any reference argument reaching the same storage. Either needs an explicit `can Unsafe.Alias`,
+and the call is reported once.
+
+Storage is named by a path: the root name, then `.field` and `.[N]` (an integer literal index)
+or `.[*]` (any other index) steps. Two paths overlap when one is a prefix of the other, step by
+step, or the first steps that differ include `[*]`. A reference local passed itself names the
+place it borrows, and its own borrow does not count against it. Only calls that resolve to
+exactly one declared function, or methods whose receiver parameter is a reference, are checked.
+"""
+
+extend Semantic:
+    private:
+        struct LiveBorrows:
+            names: mutable darray[sview @source]
+            paths: mutable darray[sview @source]
+            writes: mutable darray[bool]
+            # Locals and parameters declared mutable (in the type or as `mutable NAME: T`):
+            # borrowing one without a written type takes a mutable borrow.
+            mutable_names: mutable darray[sview @source]
+
+        def live_borrows_none() -> LiveBorrows:
+            can Memory.Allocate, Abort.Panic:
+                return LiveBorrows{names: [], paths: [], writes: [], mutable_names: []}
+
+        # The live borrow a name stands for, searched innermost first; the count when none.
+        def live_borrow_slot(borrows: LiveBorrows&, name: sview) -> usize:
+            can Abort.Panic:
+                for index in 0..<borrows.names.count |found: mutable usize = borrows.names.count| -> found:
+                    found <- index if borrows.names[index] == name
+
+        def live_type_is_mutable(type_expression: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return type_marker_present_here(type_expression, TokenKind.Mutable) or type_marker_present_here(type_expression, TokenKind.Lmut)
+
+        # The storage path EXPRESSION names, or "" when it names no local storage.
+        def live_borrow_path(expression: Ast::Expr, borrows: LiveBorrows&, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Unary(operator, operand, _) if operator == TokenKind.Ampersand:
+                        return live_borrow_path(operand, borrows, table)
+                    Expr.Paren(inner, _):
+                        return live_borrow_path(inner, borrows, table)
+                    Expr.Ident(name, _):
+                        slot: usize = live_borrow_slot(borrows, name)
+                        return borrows.paths[slot] if slot < borrows.names.count else name
+                    Expr.Field(object, field, _):
+                        object_path: sview @source = live_borrow_path(object, borrows, table)
+                        return "" if object_path == ""
+                        bytes: mutable darray[u8] = []
+                        bytes.extend(object_path)
+                        bytes.push(46)
+                        bytes.extend(field)
+                        return intern_joined_text(bytes, table)
+                    Expr.Index(object, index, _):
+                        object_path: sview @source = live_borrow_path(object, borrows, table)
+                        return "" if object_path == ""
+                        bytes: mutable darray[u8] = []
+                        bytes.extend(object_path)
+                        bytes.extend(".[")
+                        match index:
+                            Expr.IntLit(value, _):
+                                push_int(bytes, value)
+                            _:
+                                bytes.push(42)
+                        bytes.push(93)
+                        return intern_joined_text(bytes, table)
+                    Expr.Slice(object, _, _, _):
+                        return live_borrow_path(object, borrows, table)
+                    _:
+                        return ""
+
+        # Where the path step holding byte OFFSET begins.
+        def live_path_step_start(path: sview, offset: usize) -> usize:
+            can Abort.Panic:
+                for index in 0..<offset |start: mutable usize = 0| -> start:
+                    start <- index + 1 if path[index] == 46
+
+        def live_path_step_is_any(path: sview, start: usize) -> bool:
+            can Abort.Panic:
+                return start + 3 <= path.length and path[start] == 91 and path[start + 1] == 42 and path[start + 2] == 93
+
+        def live_paths_overlap(left: sview, right: sview) -> bool:
+            can Abort.Panic:
+                shorter: usize = left.length if left.length < right.length else right.length
+                same: usize = for index in 0..<shorter |common: mutable usize = 0, differs: mutable bool = false| -> common:
+                    differs <- differs or left[index] != right[index]
+                    common <- index + 1 if not differs
+                if same == shorter:
+                    return true if left.length == right.length
+                    return left[same] == 46 if left.length > right.length else right[same] == 46
+                step: usize = live_path_step_start(left, same)
+                return live_path_step_is_any(left, step) or live_path_step_is_any(right, step)
+
+        # Whether passing ARGUMENT to a reference parameter that WRITES conflicts with a live borrow.
+        def live_argument_conflicts(argument: Ast::Expr, writes: bool, borrows: LiveBorrows&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                path: sview @source = live_borrow_path(argument, borrows, table)
+                return false if path == ""
+                own_name: sview = match argument:
+                    Expr.Unary(operator, Expr.Ident(name, _), _) if operator == TokenKind.Ampersand: name
+                    Expr.Ident(name, _): name
+                    _: ""
+                own_slot: usize = live_borrow_slot(borrows, own_name) if own_name != "" else borrows.names.count
+                return any index in 0..<borrows.names.count where index != own_slot and (writes or borrows.writes[index]) and live_paths_overlap(path, borrows.paths[index])
+
+        def live_parameter_writes(parameter: Ast::ParamDecl) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return type_marker_present_here(parameter.type_expression, TokenKind.Lmut) or param_is_mutable_ref(parameter)
+
+        def live_parameter_borrows(parameter: Ast::ParamDecl) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return exclusivity_param_is_ref(parameter) or type_marker_present_here(parameter.type_expression, TokenKind.Lmut)
+
+        # The one declared function NAME resolves to with COUNT parameters, else the function count.
+        def live_resolved_function(fns: ExclusivityFns&, name: sview, count: usize) -> usize:
+            can Memory.Allocate, Abort.Panic:
+                candidates: mutable darray[usize] = []
+                exclusivity_functions_named(fns, name, candidates)
+                return candidates[0] if candidates.count == 1 and fns.counts[candidates[0]] == count else fns.names.count
+
+        def live_check_call(callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview], position: Ast::Pos, fns: ExclusivityFns&, borrows: LiveBorrows&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if borrows.names.count == 0
+                receiver: Ast::Expr = match callee:
+                    Expr.Field(object, _, _): object
+                    _: Ast::Expr.Absent
+                callee_name: sview = match callee:
+                    Expr.Field(_, field, _): field
+                    _: exclusivity_callee_name(callee)
+                return if callee_name == ""
+                has_receiver: bool = not (receiver is Ast::Expr.Absent)
+                offset: usize = 1 if has_receiver else 0
+                function_index: usize = live_resolved_function(fns, callee_name, arguments.count + offset)
+                return if function_index == fns.names.count
+                params: darray[Ast::ParamDecl] = exclusivity_declared_params(fns, function_index)
+                receiver_conflicts: bool = has_receiver and live_parameter_borrows(params[0]) and live_argument_conflicts(receiver, live_parameter_writes(params[0]), borrows, table)
+                conflicts: bool = for index in 0..<arguments.count |found: mutable bool = receiver_conflicts| -> found:
+                    labelled: bool = index < argument_names.count and argument_names[index] != ""
+                    slot: usize = exclusivity_argument_slot(argument_names, index, params) if labelled else index + offset
+                    if not found and slot < params.count and live_parameter_borrows(params[slot]):
+                        found <- live_argument_conflicts(arguments[index], live_parameter_writes(params[slot]), borrows, table)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.MutableAliasUngranted, name: "", pos: position, line: position.line, expected: "", actual: ""}) if conflicts
+
+        def live_walk_expression(expression: Ast::Expr, fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Call(callee, arguments, argument_names, position):
+                        table <- live_walk_expression(callee, fns, borrows, table)
+                        for argument in arguments |borrows, table| -> table:
+                            table <- live_walk_expression(argument, fns, borrows, table)
+                        table <- live_check_call(callee, arguments, argument_names, position, fns, borrows, table)
+                    Expr.Binary(left, _, right, _):
+                        table <- live_walk_expression(left, fns, borrows, table)
+                        table <- live_walk_expression(right, fns, borrows, table)
+                    Expr.Unary(_, operand, _) | Expr.Move(operand, _) | Expr.Paren(operand, _) | Expr.Field(operand, _, _):
+                        table <- live_walk_expression(operand, fns, borrows, table)
+                    Expr.Index(object, index, _):
+                        table <- live_walk_expression(object, fns, borrows, table)
+                        table <- live_walk_expression(index, fns, borrows, table)
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _):
+                        for element in elements |borrows, table| -> table:
+                            table <- live_walk_expression(element, fns, borrows, table)
+                    Expr.Construct(_, fields, _):
+                        for field in fields |borrows, table| -> table:
+                            table <- live_walk_expression(field.value, fns, borrows, table)
+                    Expr.If(condition, then_expression, else_expression, _):
+                        table <- live_walk_expression(condition, fns, borrows, table)
+                        table <- live_walk_expression(then_expression, fns, borrows, table)
+                        table <- live_walk_expression(else_expression, fns, borrows, table)
+                    Expr.Block(statements, value, _, _):
+                        table <- live_walk_scope(statements, fns, borrows, table)
+                        table <- live_walk_expression(value, fns, borrows, table)
+                    Expr.Match(scrutinee, arms, _):
+                        table <- live_walk_expression(scrutinee, fns, borrows, table)
+                        for arm in arms |borrows, table| -> table:
+                            table <- live_walk_scope(arm.body, fns, borrows, table)
+                    _:
+                        pass
+
+        # Records the borrow a declaration of NAME takes, if its value is `&PLACE`.
+        def live_note_declaration(name: sview @source, type_expression: Ast::Expr, value: Ast::Expr, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                borrows.mutable_names.push(name) if live_type_is_mutable(type_expression)
+                borrowed: Ast::Expr = match value:
+                    Expr.Unary(operator, operand, _) if operator == TokenKind.Ampersand: operand
+                    _: Ast::Expr.Absent
+                if not (borrowed is Ast::Expr.Absent):
+                    path: sview @source = live_borrow_path(borrowed, borrows, table)
+                    root: sview = match borrowed:
+                        Expr.Ident(root_name, _): root_name
+                        _: path
+                    typed: bool = type_marker_present_here(type_expression, TokenKind.Ampersand)
+                    writes: bool = live_type_is_mutable(type_expression) if typed else any mutable_name in borrows.mutable_names where mutable_name == root
+                    if path != "":
+                        borrows.names.push(name)
+                        borrows.paths.push(path)
+                        borrows.writes.push(writes)
+
+        # Walks STATEMENTS as a block: the borrows they declare end with it.
+        def live_walk_scope(statements: darray[Ast::Stmt], fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                kept: usize = borrows.names.count
+                table <- live_walk_statements(statements, fns, borrows, table)
+                while borrows.names.count > kept |borrows|:
+                    _ = borrows.names.pop()
+                    _ = borrows.paths.pop()
+                    _ = borrows.writes.pop()
+
+        def live_walk_statements(statements: darray[Ast::Stmt], fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |borrows, table| -> table:
+                    match statement:
+                        Stmt.Expr(expression, _):
+                            table <- live_walk_expression(expression, fns, borrows, table)
+                        Stmt.VarDecl(name, type_expression, value, _):
+                            table <- live_walk_expression(value, fns, borrows, table)
+                            table <- live_note_declaration(name, type_expression, value, borrows, table)
+                        Stmt.Assign(target, operator, value, _):
+                            table <- live_walk_expression(target, fns, borrows, table)
+                            table <- live_walk_expression(value, fns, borrows, table)
+                            if operator == TokenKind.Assign and target is Expr.Ident(name, _):
+                                table <- live_note_declaration(name, Ast::Expr.Invalid, value, borrows, table)
+                        Stmt.If(condition, then_body, else_body, _):
+                            table <- live_walk_expression(condition, fns, borrows, table)
+                            table <- live_walk_scope(then_body, fns, borrows, table)
+                            table <- live_walk_scope(else_body, fns, borrows, table)
+                        Stmt.While(condition, body, _):
+                            table <- live_walk_expression(condition, fns, borrows, table)
+                            table <- live_walk_scope(body, fns, borrows, table)
+                        Stmt.For(_, _, iterable, body, _):
+                            table <- live_walk_expression(iterable, fns, borrows, table)
+                            table <- live_walk_scope(body, fns, borrows, table)
+                        Stmt.Block(kind, clause, _, body, _):
+                            granted: bool = (kind == "can" or kind == "trusted") and strict_unsafe_grant_covers(clause, "Unsafe.Alias")
+                            table <- live_walk_scope(body, fns, borrows, table) if not granted
+                        Stmt.Match(scrutinee, arms, _):
+                            table <- live_walk_expression(scrutinee, fns, borrows, table)
+                            for arm in arms |borrows, table| -> table:
+                                table <- live_walk_scope(arm.body, fns, borrows, table)
+                        Stmt.Return(value, _):
+                            table <- live_walk_expression(returned, fns, borrows, table) if value is returned
+                        _:
+                            pass
+
+        def live_walk_declarations(declarations: darray[Ast::Decl], prefix_mutable_names: darray[sview @source]&, fns: ExclusivityFns&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |borrows, table| -> table:
+                    match declaration:
+                        Decl.Func(_, parameters, _, body, effects, _, _):
+                            if not strict_unsafe_grant_covers(effects, "Unsafe.Alias"):
+                                borrows: mutable LiveBorrows = live_borrows_none()
+                                borrows.mutable_names.extend(prefix_mutable_names)
+                                for parameter in parameters |borrows|:
+                                    borrows.mutable_names.push(parameter.name) if live_type_is_mutable(parameter.type_expression)
+                                table <- live_walk_statements(body, fns, borrows, table)
+                        Decl.Module(_, module_body, _):
+                            table <- live_walk_declarations(module_body, prefix_mutable_names, fns, table)
+                        Decl.Scoped(scoped_body, _):
+                            table <- live_walk_declarations(scoped_body, prefix_mutable_names, fns, table)
+                        _:
+                            pass
+
+        def check_live_borrow_call_alias(file: Ast::File&, fns: ExclusivityFns&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                prefix_mutable_names: darray[sview @source] = [annotation.owner for annotation in file.enum_annotations if annotation.name == "__local_binding_mutable"]
+                table <- live_walk_declarations(file.top_decls, prefix_mutable_names, fns, table)
