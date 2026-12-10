@@ -282,6 +282,7 @@ NAMES=(
     ownership/affine_moves_and_scopes/match_arm_move_tail
     types/casts/conversion_out_of_scope
     types/named_and_structural_types/enum_member_as_scalar
+    functions/qualified_calls/qualified_call_argument_type
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -491,7 +492,7 @@ EXPECTS=(
     "argument 1 to \"take_c\" expects cstr, got static u8&"
     "variable \"t\" expects sview, got static u8&"
     "ternary branches are incompatible: static u8& and sview"
-    "argument 1 to \"inspect\" expects sview, got static u8&"
+    "argument 1 to \"Bytes.inspect\" expects sview, got static u8&"
     "accumulator loop result \`valid\` is discarded; make the loop the final expression of its block"
     # --- the type's `mutable` is the write capability ---
     "cannot assign int to i64&"
@@ -562,5 +563,6 @@ EXPECTS=(
     'a bare `move` statement discards the moved value'
     'field access requires struct type, got u32'
     'default argument expects i64, got Levels.Mode'
+    'argument 1 to "Other.inspect" expects i64, got sview'
 )
 
