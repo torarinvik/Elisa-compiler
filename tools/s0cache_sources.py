@@ -77,6 +77,11 @@ def include_closure(root):
                 inc_s = inc.decode()
             except UnicodeDecodeError:
                 return None
+            if inc_s.startswith("std:"):
+                # Stage0's standard library: the key already holds the bytes of every file in
+                # each folder Stage0 may read it from (standard_library_digest), and its
+                # sources include only one another.
+                continue
             target = inc_s if os.path.isabs(inc_s) else os.path.join(base, inc_s)
             if not os.path.exists(target):
                 return None
