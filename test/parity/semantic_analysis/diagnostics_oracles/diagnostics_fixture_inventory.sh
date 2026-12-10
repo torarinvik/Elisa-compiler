@@ -287,6 +287,7 @@ NAMES=(
     declarations/fields/darray_unknown_method
     declarations/fields/sview_count_field
     collections/containers/comprehension_into_reference_field
+    declarations/fields/sview_length_field
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -572,5 +573,6 @@ EXPECTS=(
     'struct "DynArray" has no field "insert"'
     'struct "StringView" has no field "count"'
     'comprehension has no region to allocate in'
+    "struct \"StringView\" has no field \"length\""
 )
 
