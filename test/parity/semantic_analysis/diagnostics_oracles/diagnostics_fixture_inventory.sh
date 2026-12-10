@@ -539,7 +539,7 @@ EXPECTS=(
     'value in region "scratch" is stored into longer-lived region'
     'by mutable reference while "p.items" is being iterated: the callee may push/clear/replace it through "p"'
     'cannot pass "xs" by mutable reference while it is being iterated: the callee may push/clear/relocate its buffer'
-    "storage dependency facts were invalidated for interior reference \"r\""
+    "view \"r\" cannot be used: storage dependency facts were invalidated by reassignment of"
     "variable \"g\" expects fn(i64) -> i64, got fn(i64) -> i64 can[Global]"
     "argument 1 to \"apply\" expects fn(i64) -> i64, got fn(i64) -> i64 can[Memory]"
     'storing a reference to function-local storage into longer-lived storage'
