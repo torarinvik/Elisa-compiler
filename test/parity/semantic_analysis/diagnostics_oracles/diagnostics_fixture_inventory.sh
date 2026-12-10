@@ -286,6 +286,7 @@ NAMES=(
     declarations/duplicates_and_shadowing/duplicate_reopened_module_function
     declarations/fields/darray_unknown_method
     declarations/fields/sview_count_field
+    collections/containers/comprehension_into_reference_field
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -570,5 +571,6 @@ EXPECTS=(
     'duplicate declaration "Things.helper" (already defined as func)'
     'struct "DynArray" has no field "insert"'
     'struct "StringView" has no field "count"'
+    'comprehension has no region to allocate in'
 )
 
