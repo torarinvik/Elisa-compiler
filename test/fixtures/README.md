@@ -91,7 +91,6 @@ that script:
 | `compile_cpu.baseline`, `compile_cpu_reference.c` | `test/breadth/compile_cpu_time.py` |
 | `covered_array_nested_iterations.ll`, `guarded_divisor_version.ll` | `test/llvm/loops/` |
 | `diagnostic_line_parity.baseline` | `test/parity/semantic_analysis/diagnostics_oracles/diagnostic_line_parity.sh` |
-| `differential_corpus.baseline` | `test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh` |
+| `differential_corpus.oracle.tsv` | `test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh` |
 | `parse_error_messages.baseline` | `test/parity/lexer_and_parser/syntax_parity/parse_error_message_diff.sh` |
 | `semantic_internal.baseline`, `semantic_internal_oracle.tsv.gz` | `test/parity/semantic_analysis/diagnostics_oracles/semantic_internal_diff.sh` |
-| `driver_acceptance_*.baseline`, `emit_*.baseline` | no script reads these any more |
