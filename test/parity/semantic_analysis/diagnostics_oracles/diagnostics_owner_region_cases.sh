@@ -198,9 +198,13 @@ run_case while_true_tail_can_break pos "$FIXTURES/control_flow/loop_values_and_f
 
 echo "-- view_return_escape --"
 region_return_msg="value escapes its inferred region via return; the region is freed at scope exit"
-for escape_shape in darray binding tail tuple struct_field; do
+inferred_dependency_msg="cannot return value: region dependency facts include an inferred local region"
+for escape_shape in darray binding tail tuple; do
     run_case "view_return_escape_$escape_shape" pos "$FIXTURES/escape_analysis/view_escapes/view_return_escape_$escape_shape.pos.elisa" "$region_return_msg"
+    run_case "view_return_escape_$escape_shape" pos "$FIXTURES/escape_analysis/view_escapes/view_return_escape_$escape_shape.pos.elisa" "$inferred_dependency_msg"
 done
+# A view inside a returned struct literal is reported through the return's dependency facts only.
+run_case view_return_escape_struct_field pos "$FIXTURES/escape_analysis/view_escapes/view_return_escape_struct_field.pos.elisa" "$inferred_dependency_msg"
 run_case view_return_escape neg "$FIXTURES/escape_analysis/view_escapes/view_return_escape.neg.elisa" "$region_return_msg"
 run_case region_param_container_return pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return.pos.elisa" 'return contract @r cannot carry storage tied to independent region parameter "s"'
 run_case region_param_container_return neg "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return.neg.elisa" "$region_return_msg"
