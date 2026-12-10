@@ -50,7 +50,7 @@ profile_patterns() {
                     array_*_smoke.sh slice_*_smoke.sh struct_*_smoke.sh' ;;
     parser)   echo 'lexer* parser* return_guard_style_smoke.sh
                     emit_tokens_parity_smoke.sh emit_report_expected_smoke.sh' ;;
-    semantic) echo 'semantic* diagnostics* sema_smoke.sh resolve_smoke.sh internal-suite*
+    semantic) echo 'semantic* diagnostics* resolve_smoke.sh internal-suite*
                     diagnostic* unreachable_smoke.sh flow_strict_census_smoke.sh' ;;
     emit)     echo 'emit_*_parity_smoke.sh emit_report_expected_smoke.sh' ;;
     easm)     echo 'easm_*' ;;

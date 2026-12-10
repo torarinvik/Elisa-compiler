@@ -66,8 +66,8 @@ reaches? It works in four steps:
    command for each program. A check that compiles a large part of the compiler with
    Stage0 also gains from Stage0's own state: Stage0 keeps each program's
    analysis and optimised partitions between runs, so after an edit it re-checks
-   and re-optimises only what changed. `resolve_smoke.sh` and `sema_smoke.sh`
-   ask for partitioned optimisation for that reason, and `-emit test` builds its
+   and re-optimises only what changed. `resolve_smoke.sh` builds the semantic layer
+   once for both of its probes and asks for partitioned optimisation for that reason, and `-emit test` builds its
    generated test runner the same way. A check that took over two minutes
    (`ELISA_FAST_CHECK_MAX_SECONDS`, default 120) the last time a fast check ran
    it is left to the full suite, and the run lists it first. Those times are the
@@ -297,7 +297,7 @@ names by its earlier place directly in `test/parity/`.
 | [`lexer_and_parser/parser_ast_tests/`](../../test/parity/lexer_and_parser/parser_ast_tests/) | Elisa unit tests of the syntax trees the parser builds, run by `parser_ast_smoke.sh`. |
 | [`lexer_and_parser/parser_units/`](../../test/parity/lexer_and_parser/parser_units/) | Parser behaviour: recovery after errors, nesting limits, diagnostic columns, `using` order, and the parser linked behind a small C driver. |
 | [`lexer_and_parser/syntax_parity/`](../../test/parity/lexer_and_parser/syntax_parity/) | Parser comparisons with Stage0 over whole corpora: accepted programs, parse-error messages, malformed input and single syntax forms. |
-| [`semantic_analysis/name_resolution_and_scopes/`](../../test/parity/semantic_analysis/name_resolution_and_scopes/) | Name resolution, scopes and the type table (`resolve_smoke`, `sema_smoke`, `scope_binding_smoke` and its `scope_smoke_*` parts). |
+| [`semantic_analysis/name_resolution_and_scopes/`](../../test/parity/semantic_analysis/name_resolution_and_scopes/) | Name resolution, scopes and the type table (`resolve_smoke`, `scope_binding_smoke` and its `scope_smoke_*` parts). |
 | [`semantic_analysis/declaration_checks/`](../../test/parity/semantic_analysis/declaration_checks/) | Diagnostics on declarations: duplicates, unknown types and fields, missing returns, enums and reserved names. |
 | [`semantic_analysis/expression_checks/`](../../test/parity/semantic_analysis/expression_checks/) | Diagnostics on expressions: calls and their arguments, assignments, operators, casts and comparisons. |
 | [`semantic_analysis/diagnostics_oracles/`](../../test/parity/semantic_analysis/diagnostics_oracles/) | Diagnostics compared with Stage0 across the fixture corpus: messages, lines and columns, accepted programs and the internal-suite ratchet. |

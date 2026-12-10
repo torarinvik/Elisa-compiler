@@ -6,6 +6,9 @@
 # one undefined value-position identifier reports exactly one unresolved reference
 # (all params/locals/globals resolve). Exercises the typed expr/stmt stores via the
 # expression-tree walk and confirms the resolver result survives the region-poly return.
+# The same object carries the symbol-collection probe (symbol_collection_probe.elisa):
+# symbol and duplicate counts, declaration IDs and shadowed binding IDs; and the type-table
+# probe (type_table_probe.elisa): the interned tuple, container, optional and reference rows.
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -347,6 +350,105 @@ if [[ "$got" != "3" ]]; then
 	exit 1
 fi
 echo "resolve smoke OK: unresolved=3" >&2
+
+# The symbol-collection probe (symbol_collection_probe.elisa) lives in the same object,
+# so it needs only its own driver and link.
+cat > "$WORK/symbols_driver.c" <<'EOF'
+#include "resolve_smoke.h"
+#include <stdint.h>
+#include <stdio.h>
+
+int main(void) {
+    /* 9 source symbols include the duplicate add and a unique target/caller pair.
+       Outputs four and five verify declaration and shadowed BindingIds. */
+    const char *src =
+        "def add(a: int) -> int:\n"
+        "    return a\n"
+        "\n"
+        "struct P:\n"
+        "    x: int\n"
+        "\n"
+        "module M:\n"
+        "    def helper() -> int:\n"
+        "        return 1\n"
+        "    const K: int = 5\n"
+        "\n"
+        "def add(b: int) -> int:\n"
+        "    return b\n"
+        "\n"
+        "def target() -> int:\n"
+        "    return 7\n"
+        "\n"
+        "def caller() -> int:\n"
+        "    return target()\n"
+        "\n"
+        "def shadowed(flag: bool) -> int:\n"
+        "    value: int = 1\n"
+        "    if flag:\n"
+        "        value: int = 2\n"
+        "        return value\n"
+        "    return value\n";
+    size_t n = 0; while (src[n]) n++;
+    uint64_t syms = 0, dups = 0, stmts = 0, identities = 0, bindings = 0;
+    sema_smoke_export((uint8_t *)src, n, &syms, &dups, &stmts, &identities, &bindings);
+    printf("%llu %llu %llu %llu %llu\n", (unsigned long long)syms, (unsigned long long)dups, (unsigned long long)stmts, (unsigned long long)identities, (unsigned long long)bindings);
+    return 0;
+}
+EOF
+symbols_link_flags=(-O2 -I "$WORK" "$WORK/symbols_driver.c" "$WORK/resolve_smoke.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$WORK/symbols_run")
+[[ "$(uname -s)" == "Darwin" ]] && symbols_link_flags=(-Wl,-undefined,dynamic_lookup "${symbols_link_flags[@]}")
+[[ "$(uname -s)" == "Linux" ]] && symbols_link_flags=(-no-pie "${symbols_link_flags[@]}")
+clang "${symbols_link_flags[@]}"
+
+read -r got_syms got_dups got_stmts got_identities got_bindings < <("$WORK/symbols_run")
+
+# 9 source symbols, 1 duplicate, 10 statements across the body fixtures —
+# the statement count exercises the typed `stmts` store across the region-poly return.
+if [[ "$got_syms" != "9" || "$got_dups" != "1" || "$got_stmts" != "10" || "$got_identities" != "1" || "$got_bindings" != "1" ]]; then
+	echo "symbol collection probe FAILED: symbols=$got_syms (want 9), duplicates=$got_dups (want 1), statements=$got_stmts (want 10), declaration IDs=$got_identities (want 1), binding IDs=$got_bindings (want 1)" >&2
+	exit 1
+fi
+
+echo "symbol collection probe OK: symbols=$got_syms duplicates=$got_dups statements=$got_stmts declaration and shadowed binding IDs valid" >&2
+
+# The type-table probe (type_table_probe.elisa) lives in the same object too.
+cat > "$WORK/type_table_driver.c" <<'EOF'
+#include "resolve_smoke.h"
+#include <stdint.h>
+#include <stdio.h>
+
+int main(void) {
+    const char *src =
+        "def probe(p: dict[cstr, i64], q: (first: i64, second: i64)) -> void:\n"
+        "    a: (first: i64, second: i64) = (1, 2)\n"
+        "    b: darray[i64] = []\n"
+        "    c: bool? = null\n"
+        "    d: u8& = zeroed\n"
+        "    e: dict[cstr, i64] = {}\n"
+        "    f: i64[3] = [1, 2, 3]\n"
+        "    g: darray[i64]? = null\n"
+        "    h: Box[i64] = zeroed\n";
+    size_t n = 0; while (src[n]) n++;
+    uint64_t passed = 0, total = 0;
+    type_table_smoke_export((uint8_t *)src, n, &passed, &total);
+    printf("%llu %llu\n", (unsigned long long)passed, (unsigned long long)total);
+    return 0;
+}
+EOF
+type_table_link_flags=(-O2 -I "$WORK" "$WORK/type_table_driver.c" "$WORK/resolve_smoke.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$WORK/type_table_run")
+[[ "$(uname -s)" == "Darwin" ]] && type_table_link_flags=(-Wl,-undefined,dynamic_lookup "${type_table_link_flags[@]}")
+[[ "$(uname -s)" == "Linux" ]] && type_table_link_flags=(-no-pie "${type_table_link_flags[@]}")
+clang "${type_table_link_flags[@]}"
+
+OUT="$("$WORK/type_table_run")"
+read -r PASSED TOTAL <<<"$OUT"
+
+# 18 checks in the fixture; every one must pass, and the probe must be found at all.
+if [[ "$TOTAL" != "18" || "$PASSED" != "$TOTAL" ]]; then
+  echo "type-table probe FAILED: passed=$PASSED total=$TOTAL (expected 18/18)" >&2
+  exit 1
+fi
+echo "type-table probe OK: $PASSED/$TOTAL structural checks" >&2
 
 # REGRESSION (memory-safety): a loop-capture accumulator initialized by a CALL —
 # `while i > 0 |i = f(n)|:`. The parser helper that recorded the accumulator also took the

@@ -60,7 +60,7 @@ expect_not docs/development/README.md grouped_effect_fmt_smoke.sh
 expect test/parity/lexer_and_parser/parser_ast_tests/parser_ast_typestate.elisa parser_ast_smoke.sh
 expect test/repro/error_handling/catch_aliases_and_branches/catch_binder_shadows_name.elisa \
   catch_binder_shadows_name_smoke.sh opt_pipeline_smoke.sh
-expect_not test/repro/error_handling/catch_aliases_and_branches/catch_binder_shadows_name.elisa sema_smoke.sh
+expect_not test/repro/error_handling/catch_aliases_and_branches/catch_binder_shadows_name.elisa resolve_smoke.sh
 
 # The time cap reads the fast check's own table when it has one. A check the gate measured
 # cold at 500 s but the fast check ran in 40 s runs; one the fast check never ran runs once;
