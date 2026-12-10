@@ -530,7 +530,7 @@ EXPECTS=(
     "returning an aggregate or helper result that contains a reference into function-local storage"
     "returning an aggregate or helper result that contains a reference into function-local storage"
     "returning an aggregate or helper result that contains a reference into function-local storage"
-    "storage dependency facts were invalidated for interior reference \"r\""
+    "storage dependency facts were invalidated by reassignment of xs"
     "cannot mutate \"xs\" while it is being iterated: reassignment of xs"
     "cannot mutate \"xs\" while it is being iterated: darray push of xs"
     "items\" while it is being iterated"
