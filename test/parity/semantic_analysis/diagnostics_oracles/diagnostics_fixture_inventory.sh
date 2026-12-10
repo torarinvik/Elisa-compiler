@@ -293,6 +293,7 @@ NAMES=(
     ownership/value_threading/lmut_argument_indexed_alias
     references/reference_authority_and_writes/parameter_field_arg_to_mutable_ref
     regions/region_store_escapes/unannotated_param_view_store
+    declarations/string_constant_fields/string_literal_field
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -584,5 +585,6 @@ EXPECTS=(
     '`lmut` argument "table" aliases another argument of the same call'
     "argument 1 to \"note\" expects mutable Rows&, got Rows"
     "parameter \"subject\" is borrowed from the caller with no region, so it is not known to outlive region \"source\""
+    "field access requires struct type, got u8"
 )
 
