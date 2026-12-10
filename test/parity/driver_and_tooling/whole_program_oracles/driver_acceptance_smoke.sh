@@ -1,32 +1,19 @@
 #!/usr/bin/env bash
-# DRIVER-level accept/reject parity in both configurations.
+# Do both compiler drivers accept and reject the same programs?
 #
-# Every other semantic check in this gate measures the ANALYZER through test/breadth's
-# parse_report. None of them measures what the DRIVER does with the analyzer's findings,
-# and that gap hid a real divergence: stage1 compiled `a: u8 = 300` to an object while
-# stage0 exited 1. The analyzer had reported it correctly the whole time — the driver's
-# gate rejects on severity 1 only, and that kind was severity 0.
+# The other semantic checks read what the analyzer reports. This one runs each driver to an
+# object file over every diagnostics fixture and compares the exit status, so it also sees a
+# finding the analyzer reports and the driver then fails to reject on.
 #
-# semantic_gate_selfhost_smoke.sh compares two DRIVERS but only asserts both exit 0 on the
-# compiler's own source, so it cannot see a MISSING rejection. This check can.
+# Two configurations, each seeing what the other cannot:
+#   bare     the fixture as written. Stage0 has containers and tuples built in; Stage1 lowers
+#            them to definitions in the standard library, which a fixture without an include
+#            does not have.
+#   withstd  the fixture behind the standard library, as every real program is compiled. A
+#            function Stage1 declines in `bare` is analysed in full here.
 #
-# TWO CONFIGURATIONS, because neither alone is honest:
-#
-#   BARE — the fixture as written. stage0 has the container and aggregate machinery built
-#   INTO the compiler; stage1 lowers `dict`/`set`/tuples to definitions that live in
-#   elisacore_std. A fixture with no `include` therefore has nothing for stage1 to lower
-#   TO, and 13 fixtures exited 2 for that reason alone — an architectural difference
-#   counted thirteen times, not thirteen backend bugs. Kept because a regression here is
-#   still a regression, and because it is cheap (~20s).
-#
-#   WITH-STD — the same fixture behind the std, which is how every real program is
-#   compiled (the wrapper resolves includes). This is the configuration that reflects
-#   supported use, and it sees things BARE cannot: `for x in []:` agreed in BARE only
-#   because the function was DECLINED, masking a severity that should have rejected it.
-#   Costs ~3 min.
-#
-# Every disagreement fails. A deliberate Stage1 safety rejection is still reported:
-# Stage0 must be fixed rather than making Stage1 accept an unsafe program.
+# Every disagreement fails. A deliberate Stage1 safety rejection is still reported: Stage0
+# is to be fixed, not Stage1 made to accept an unsafe program.
 #
 # gate-shards: 8 — the gate runs this check as 8 checks (more on a wide pool), each comparing
 # both configurations over its share of the fixtures (test/parity/shared/gate_runner/gate_shard.sh).
@@ -62,8 +49,7 @@ compiler_log_has_infrastructure_failure() {
 
 # WORKER: `--one <mode> <resdir> <src>` compares both drivers on ONE fixture in a private
 # temp dir and writes a single result line (`same|ACCEPT-GAP|REJECT-GAP <tab> name <tab> r1`).
-# Phase T: the fixture loop was serial (~3 min on the Mac, 45+ min on a loaded 32-core
-# host); every fixture is independent, so the driver below fans out with xargs -P.
+# Every fixture is independent, so the fixtures run under xargs -P.
 if [[ "${1:-}" == "--one" ]]; then
     mode="$2"; resdir="$3"; src="$4"
     exec </dev/null
@@ -106,8 +92,8 @@ if [[ "${ELISA_S0_CACHE:-1}" != 0 && -z "${ELISA_S0_REAL:-}" ]]; then
 fi
 export ELISACORE_BIN STAGE0_CODEGEN_JOBS="${ELISACORE_CODEGEN_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 # Both compilers are checked fresh once before the first fixture and once after the last
-# (test/parity/shared/compiler_freshness_bracket.sh); the ~1,900 wrapper compiles between
-# skip their own check. The Stage1 check runs in the environment stage1_compile gives them.
+# (test/parity/shared/compiler_freshness_bracket.sh); the wrapper compiles between skip
+# their own check. The Stage1 check runs in the environment stage1_compile gives them.
 source "$REPO_ROOT/test/parity/shared/compiler_freshness_bracket.sh"
 compiler_freshness_bracket_open "${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}" "$ELISACORE_BIN" \
     -u ELISACORE_BIN -u ELISA_CORE -u REPO_ROOT \
