@@ -290,6 +290,7 @@ NAMES=(
     declarations/fields/sview_length_field
     ownership/value_threading/value_block_call_in_assignment
     ownership/value_threading/value_block_capture_body_local
+    ownership/value_threading/lmut_argument_indexed_alias
     references/reference_authority_and_writes/parameter_field_arg_to_mutable_ref
 )
 EXPECTS=(
@@ -579,6 +580,7 @@ EXPECTS=(
     "struct \"StringView\" has no field \"length\""
     "value block may not mutate the outer binding \"table\" through a call (docs/119 E4)"
     "capture \"size\" names no binding in scope (docs/119 E11)"
+    '`lmut` argument "table" aliases another argument of the same call'
     "argument 1 to \"note\" expects mutable Rows&, got Rows"
 )
 
