@@ -1,0 +1,130 @@
+# Which container reference parameters carry an inferred region (stage0
+# inferRegionParamsForGrownContainerParams, container half).
+#
+# A top-level function without an `Arena&` parameter gives a region-less container reference
+# parameter (`xs: mutable darray[T]&`, also `dict`, `set` and `dstr`) an inferred region
+# `@__rg_xs` when its body
+#   - grows it, or a reference local declared from it, with a growth method outside a
+#     program-lifetime `in` block,
+#   - reassigns it from a fresh literal, or
+#   - passes it on, bare or `&`-taken, to a callee parameter that carries a region: an inferred
+#     one, or one the callee declares.
+# The last rule makes the answer a fixpoint over the call graph. A named argument is matched to
+# the callee parameter of that name.
+extend Semantic:
+    private:
+        # One row per top-level function, the last declaration of a name winning; the
+        # parameter columns are flat, starting at `parameter_start[row]`.
+        struct RegionContainerInference:
+            slots: mutable dict[u64, u32] = {}
+            names: mutable darray[sview] = []
+            arena_managed: mutable darray[bool] = []
+            parameter_start: mutable darray[u32] = []
+            parameter_count: mutable darray[u32] = []
+            parameter_names: mutable darray[sview] = []
+            container: mutable darray[bool] = []
+            declared_region: mutable darray[bool] = []
+            needs_region: mutable darray[bool] = []
+
+        # Whether a type is a by-reference builtin container: `darray`, `dict`, `set` or `dstr`.
+        def rci_is_container_reference(type_expression: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if not type_marker_present_here(type_expression, TokenKind.Ampersand)
+                when rpu_struct_head(type_expression):
+                    "darray" | "dict" | "set" | "dstr" -> true
+                    _ -> false
+
+        # Whether the source writes a region on PARAMETER of the function at FUNCTION_POSITION.
+        def rci_parameter_declares_region(parameter: sview, function_position: Ast::Pos, annotations: darray[Ast::LocalRegionAnnotation]&) -> bool:
+            can Abort.Panic:
+                window_start: usize = region_annotation_window_start(annotations, function_position.line) can Global{Read,Write}
+                window_end: usize = region_annotation_window_end(annotations, function_position.line) can Global{Read,Write}
+                for index in window_start..<window_end |declared: mutable bool = false| -> declared:
+                    annotation: Ast::LocalRegionAnnotation = annotations[index]
+                    if annotation.line == function_position.line and annotation.owner_offset == function_position.offset and annotation.name == parameter and annotation.region != "" and not sview_starts_with(annotation.region, "__rg_"):
+                        declared <- true
+                        break
+
+        # The row of the function NAME, or -1.
+        def rci_row(inference: RegionContainerInference&, name: sview) -> i64:
+            can Abort.Panic:
+                return -1 if name == ""
+                row: u32 = slot if inference.slots.get(name_hash(name)) is slot else SYMBOL_INDEX_ROW_NONE
+                return -1 if row == SYMBOL_INDEX_ROW_NONE or inference.names[row.usize()] != name
+                row.i64()
+
+        # The flat parameter column of the parameter a call argument binds: the named one, else
+        # the one at POSITION. -1 when there is none.
+        def rci_parameter_column(inference: RegionContainerInference&, row: usize, position: u32, argument_name: sview) -> i64:
+            can Abort.Panic:
+                start: usize = inference.parameter_start[row].usize()
+                count: usize = inference.parameter_count[row].usize()
+                if argument_name != "":
+                    return for index in 0..<count |found: i64 = -1| -> found:
+                        if inference.parameter_names[start + index] == argument_name:
+                            found <- (start + index).i64()
+                            break
+                return -1 if position.usize() >= count
+                (start + position.usize()).i64()
+
+        # The flat parameter column of NAME in the function at ROW, or -1.
+        def rci_named_parameter(inference: RegionContainerInference&, row: usize, name: sview) -> i64:
+            can Abort.Panic:
+                rci_parameter_column(inference, row, 0xFFFFFFFF, name)
+
+        # Whether the call argument at row CALL of SCAN binds a parameter that carries a region,
+        # and that parameter's column.
+        def rci_call_binds_region(inference: RegionContainerInference&, scan: RegionContainerScan&, call: usize) -> (binds: bool, column: i64):
+            can Abort.Panic:
+                callee: i64 = rci_row(inference, scan.call_callees[call])
+                return (false, -1) if callee < 0 or inference.arena_managed[callee.usize()]
+                column: i64 = rci_parameter_column(inference, callee.usize(), scan.call_positions[call], scan.call_argument_names[call])
+                return (false, -1) if column < 0
+                (inference.needs_region[column.usize()] or inference.declared_region[column.usize()], column)
+
+        def rci_collect(file: Ast::File&, inference: mutable RegionContainerInference&, scans: mutable darray[RegionContainerScan]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                globals: darray[sview] = for declaration in file.top_decls |names: mutable darray[sview] = []| -> names:
+                    if declaration is Decl.Const(name, _, _, _, _):
+                        names.push(name)
+                for declaration in file.top_decls |inference, scans, globals, file|:
+                    if declaration is Decl.Func(name, parameters, _, body, _, _, position):
+                        row: u32 = inference.names.count.u32()
+                        inference.slots <- inference.slots.put(name_hash(name), row) can Global{Read,Write}
+                        inference.names.push(name)
+                        inference.arena_managed.push(any parameter in parameters where rpu_struct_head(parameter.type_expression) == "Arena")
+                        inference.parameter_start.push(inference.parameter_names.count.u32())
+                        inference.parameter_count.push(parameters.count.u32())
+                        scan: mutable RegionContainerScan = RegionContainerScan{}
+                        rcs_scan_statements(body, false, globals, scan)
+                        for parameter in parameters |inference, scan, position, file, body|:
+                            declared: bool = rci_parameter_declares_region(parameter.name, position, file.local_region_annotations) can Global{Read,Write}
+                            container: bool = rci_is_container_reference(parameter.type_expression) and not declared and body.count > 0
+                            inference.parameter_names.push(parameter.name)
+                            inference.container.push(container)
+                            inference.declared_region.push(declared)
+                            grown: bool = rcs_grows_through_name(scan, parameter.name) or (any fresh in scan.fresh where fresh == parameter.name)
+                            inference.needs_region.push(container and grown)
+                        scans.push(scan)
+
+        # One forwarding round: a container parameter passed on to a callee parameter that
+        # carries a region gains one. Returns whether any parameter changed.
+        def rci_forward_round(inference: mutable RegionContainerInference&, scans: darray[RegionContainerScan]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for row in 0..<inference.names.count |inference, changed: mutable bool = false| -> changed:
+                    continue if inference.arena_managed[row]
+                    scan: RegionContainerScan& = &scans[row]
+                    for call in 0..<scan.call_roots.count |inference, scan, row, changed|:
+                        column: i64 = rci_named_parameter(inference, row, scan.call_roots[call])
+                        continue if column < 0 or not inference.container[column.usize()] or inference.needs_region[column.usize()]
+                        if rci_call_binds_region(inference, scan, call).binds:
+                            inference.needs_region[column.usize()] <- true
+                            changed <- true
+
+        # The container-parameter region inference of FILE's top-level functions, with the body
+        # scan of each function row.
+        def infer_region_container_params(file: Ast::File&, inference: mutable RegionContainerInference&, scans: mutable darray[RegionContainerScan]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                rci_collect(file, inference, scans) can Global{Read,Write}
+                while rci_forward_round(inference, scans) |inference, scans|:
+                    pass
