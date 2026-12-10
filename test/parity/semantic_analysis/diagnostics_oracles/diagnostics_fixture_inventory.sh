@@ -288,6 +288,8 @@ NAMES=(
     declarations/fields/sview_count_field
     collections/containers/comprehension_into_reference_field
     declarations/fields/sview_length_field
+    ownership/value_threading/value_block_call_in_assignment
+    ownership/value_threading/value_block_capture_body_local
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -574,5 +576,7 @@ EXPECTS=(
     'struct "StringView" has no field "count"'
     'comprehension has no region to allocate in'
     "struct \"StringView\" has no field \"length\""
+    "value block may not mutate the outer binding \"table\" through a call (docs/119 E4)"
+    "capture \"size\" names no binding in scope (docs/119 E11)"
 )
 

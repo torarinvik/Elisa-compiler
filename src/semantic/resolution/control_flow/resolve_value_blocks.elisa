@@ -324,6 +324,16 @@ extend Semantic:
                 name: sview = ident_name_of(argument)
                 sview("", 0, 0) if name == "null" else name
 
+        # The root names an assignment target writes: `name`, `name.field`, `name[index]`,
+        # or each name of a `rebind a, b = ...` tuple.
+        def value_block_assigned_roots(target: Ast::Expr) -> darray[sview]:
+            can Memory.Allocate, Abort.Panic:
+                match target:
+                    Expr.Tuple(elements, _):
+                        return [target_root_ident(element) for element in elements]
+                    _:
+                        return [target_root_ident(target)]
+
         # A free-function call `f(outer)` or `f(&outer)` inside a value block that passes an
         # outer binding into a `mutable T&` parameter mutates it THROUGH the call — an E4 violation.
         def check_value_block_call_args(callee: sview, arguments: darray[Ast::Expr], locals: darray[sview], bound: darray[sview]&, line: u32, table: lmut SymbolTable) -> void:
@@ -398,6 +408,14 @@ extend Semantic:
                             outer_binding: bool = value_block_is_outer(name, locals, bound, table)
                             if outer_binding:
                                 table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ValueBlockMutation, name: name, pos: line, line: line.line, expected: "", actual: ""})
+                            # A call in the assigned value may mutate an outer binding too. The
+                            # names the statement assigns are threaded back by it, so they count
+                            # as locals for that call (`rebind found, table = f(table)`).
+                            threaded_locals: darray[sview] =
+                                with_targets: mutable darray[sview] = [local_name for local_name in locals]
+                                with_targets.extend(value_block_assigned_roots(target))
+                                with_targets
+                            table <- check_value_block_expression_calls(value, threaded_locals, bound, table)
                             table
                         Stmt.If(condition, then_body, else_body, line):
                             table <- walk_value_block_mutations(then_body, locals, bound, table)
@@ -442,8 +460,10 @@ extend Semantic:
                                             receiver_in_scope: bool = (any enclosing_name in bound where enclosing_name == receiver_name) or find_symbol(table, receiver_name) is receiver_symbol
                                             mutates_outer: bool = frame_mutating_method(method) and receiver_name != "" and not is_local(receiver_name, locals) and receiver_in_scope and not (receiver_name.len >= 2 and receiver_name[0] == '_' and receiver_name[1] == '_')
                                             table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ValueBlockMutation, name: receiver_name, pos: line, line: line.line, expected: "call", actual: ""}) if mutates_outer
+                                            for argument in arguments |table|:
+                                                table <- check_value_block_expression_calls(argument, locals, bound, table)
                                         Expr.Ident(callee_name, callee_line):
-                                            table <- check_value_block_call_args(callee_name, arguments, locals, bound, line.line, table)
+                                            table <- check_value_block_expression_calls(expression, locals, bound, table)
                                         _:
                                             pass
                                 _:
@@ -489,18 +509,12 @@ extend Semantic:
                         # Validate captures (E10/E11): every capture must name an existing
                         # binding, and one the block assigns must be mutable.
                         for capture in captures |table, local, assigned, block_yields| -> table:
-                            # A capture may name the block's OWN binding — most often the
-                            # loop variable it belongs to, which is the idiom used
-                            # throughout this compiler:
-                            #     for enum_index in 0..<n |enum_index, file, structs|:
-                            # The variable is introduced BY the loop, so it is not in the
-                            # enclosing `bound` when captures are validated, and E11 fired
-                            # on it (17 times on our own source; stage0 accepts). Those
-                            # names are already collected into `local` by
-                            # collect_block_bound_names (Stmt.For: local.extend(variables)),
-                            # so consult it. E10 is unaffected: it additionally requires the
-                            # name to be in `bound`, which a loop variable never is.
-                            if name_known(table, bound, capture) or is_local(capture, local):
+                            # A STATEMENT loop may capture its own loop variable or a body
+                            # local (`for enum_index in 0..<n |enum_index, file|:`); stage0
+                            # accepts both. A loop EXPRESSION is checked before its body, so
+                            # there stage0 finds neither and reports E11. E10 additionally
+                            # requires the name to be in `bound`, which a loop variable never is.
+                            if name_known(table, bound, capture) or (not block_yields and is_local(capture, local)):
                                 table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.CaptureImmutable, name: capture, line: line.line, expected: "", actual: ""}) if (block_yields or is_local(capture, assigned)) and name_is_bound_local(capture, bound) and not bound_name_is_mutable(capture, bound, bound_mutability)
                                 local.push(capture)
                                 table
@@ -532,6 +546,8 @@ extend Semantic:
                         # assigns an immutable capture is still an error under stage0
                         # ("cannot assign to immutable local"), and E10 is the only check
                         # that reports it inside a block.
+                        # The enclosing value blocks' locals and captures are licensed here too.
+                        local.extend(table.value_block_licensed_names)
                         table <- walk_value_block_mutations(statements, local, bound, table) if block_yields
                         # A block with no statements is a wrapper the parser builds around one
                         # expression (`submit task(&x)`), not a value block the program wrote.
