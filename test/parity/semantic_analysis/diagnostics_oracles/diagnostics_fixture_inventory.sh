@@ -15,12 +15,6 @@ NAMES=(
     collections/darrays/darray_element_mismatch
     pattern_matching/patterns/struct_pattern_type_mismatch
     pattern_matching/match_scrutinees_and_arms/match_arm_enum_mismatch
-    functions/effect_permissions/ungranted_panic
-    functions/effect_permissions/ungranted_effect_call
-    functions/effect_permissions/ungranted_extern_effect_call
-    functions/effect_permissions/unknown_permission_member
-    functions/effect_permissions/ungranted_forward_inferred_effect_call
-    functions/effect_permissions/ungranted_inferred_effect_call
     functions/contracts/contract_not_first
     functions/contracts/contract_ensure_result_void
     ownership/affine_containers/dict_key_affine
@@ -261,8 +255,6 @@ NAMES=(
     ownership/mutation_while_iterating/iter_owner_callee
     ownership/mutation_while_iterating/iter_mutref_expression_contexts
     storage_dependencies/invalidation/storage_dependency_field_replacement
-    functions/effect_permissions/fn_value_effect_row
-    functions/effect_permissions/fn_value_effect_row_arg
     escape_analysis/local_reference_escapes/global_store_local_escape
     ownership/value_threading/lmut_field_bare_call
     storage_dependencies/owned_returns/storage_owned_return_module_scope
@@ -313,12 +305,6 @@ EXPECTS=(
     "darray literal element expects i64, got static u8"
     "struct pattern expects struct \"Q\", got \"P\""
     "match arm expects enum \"E\", got \"G\""
-    "warning: panic requires can[Abort]"
-    "call to \"g\" requires can[Abort]"
-    "call to \"emit\" requires can[Console]"
-    "permission \"Console\" has no member \"Read\""
-    "call to \"callee\" requires can[Console]"
-    "call to \"h\" requires can[Abort]"
     "must be the first statements of the function body"
     "undefined identifier \"result\""
     "dict keys cannot contain linear handles, got Guard"
@@ -559,8 +545,6 @@ EXPECTS=(
     'by mutable reference while "p.items" is being iterated: the callee may push/clear/replace it through "p"'
     'cannot pass "xs" by mutable reference while it is being iterated: the callee may push/clear/relocate its buffer'
     "view \"r\" cannot be used: storage dependency facts were invalidated by reassignment of"
-    "variable \"g\" expects fn(i64) -> i64, got fn(i64) -> i64 can[Global]"
-    "argument 1 to \"apply\" expects fn(i64) -> i64, got fn(i64) -> i64 can[Memory]"
     'storing a reference to function-local storage into longer-lived storage'
     'mutation of `lmut` value "report.cache" must be a reassignment'
     'view "source" cannot be used: storage dependency facts were invalidated by mutable borrow of doc by Tracks.grow'
@@ -599,4 +583,5 @@ EXPECTS=(
     'cannot infer the region of parameter "rows" for call to "note"'
     'argument 1 to "Demo.note" expects mutable Demo.Rows&, got Demo.Rows'
 )
-
+# The effect-permission fixtures, appended to both arrays.
+source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"

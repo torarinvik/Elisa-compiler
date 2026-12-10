@@ -28,7 +28,7 @@ The first level is a compiler area, the second a topic inside it. Each area fold
 | `declarations/` | `constants_and_constructors/`, `duplicates_and_shadowing/`, `fields/` (field access and assignment), `unknown_names/`, `unresolved_names/` (`print` without the std, a qualified type that names nothing, a module alias's type outside its module, an unknown type in a value block) |
 | `error_handling/` | `catch_and_propagation/`, `empty_error_sets/`, `error_set_returns/` (the error-set suffix in return-type messages) |
 | `escape_analysis/` | `aggregate_reference_escapes/`, `aggregate_reference_returns/`, `local_reference_escapes/`, `view_escapes/`: references and views that would outlive their storage |
-| `functions/` | `calls/`, `qualified_calls/` (calls through a module path or alias), `contracts/` (`requires`, `ensures`, `decreases`), `effect_permissions/` (`can[...]` rows), `exports_and_annotations/` |
+| `functions/` | `calls/`, `qualified_calls/` (calls through a module path or alias), `contracts/` (`requires`, `ensures`, `decreases`), `effect_permissions/` (`can[...]` rows), `redundant_effect_grants/` (a `can` grant whose effects a surrounding `can` block already grants), `exports_and_annotations/` |
 | `operators/` | `arithmetic_and_shifts/`, `comparisons/`, `indexing_and_slicing/`, `redundant_and_constant_logic/` (lints such as self-comparison or a constant condition) |
 | `ownership/` | `affine_moves/`, `affine_moves_and_scopes/` (a branch a literal condition never runs, a local declared deep in a loop body, a match over part of an affine local), `affine_moves_in_control_flow/`, `affine_copies_and_borrows/`, `affine_containers/`, `linear_handles/`, `mutation_while_iterating/`, `task_submission/`, `thread_shareability/`, `value_threading/` (`lmut` and `<-` rebinding) |
 | `pattern_matching/` | `match_scrutinees_and_arms/`, `patterns/` (bindings, guards, struct and tuple patterns), `when_tables/` |
@@ -43,7 +43,8 @@ The first level is a compiler area, the second a topic inside it. Each area fold
 ## Who reads these fixtures
 
 - `test/parity/semantic_analysis/diagnostics_oracles/diagnostics_smoke.sh` checks each `.pos`/`.neg` twin for its expected message.
-  Its list of names, `test/parity/semantic_analysis/diagnostics_oracles/diagnostics_fixture_inventory.sh`, gives each name with its
+  Its list of names, `test/parity/semantic_analysis/diagnostics_oracles/diagnostics_fixture_inventory.sh`
+  together with `diagnostics_fixture_inventory_effects.sh`, gives each name with its
   folder (for example `operators/comparisons/self_comparison`), and
   `diagnostics_owner_region_cases.sh` and `diagnostics_affine_storage_cases.sh` name their
   files the same way.
@@ -70,5 +71,6 @@ and review the difference before committing it.
 
 Pick the area and topic that match the check under `src/semantic/` that raises the
 diagnostic, keep the `.pos` and `.neg` twins together, add the name with its folder to
-`test/parity/semantic_analysis/diagnostics_oracles/diagnostics_fixture_inventory.sh`, and record its count in the area's table. When
+`test/parity/semantic_analysis/diagnostics_oracles/diagnostics_fixture_inventory.sh` (or, for an
+effect-permission fixture, to `diagnostics_fixture_inventory_effects.sh` beside it), and record its count in the area's table. When
 a topic folder reaches 20 files, split it by topic.
