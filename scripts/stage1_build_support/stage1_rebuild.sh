@@ -28,6 +28,7 @@
 #                                 (default build/stage1-part-cache; empty turns the cache
 #                                 off). See docs/compiler/partition_object_cache.md.
 #   ELISA_STAGE1_PART_CACHE_MAX_MB  the cache's size after a rebuild prunes it (default 2048)
+#   ELISA_STAGE1_REBUILD_FORCE    1 rebuilds even when the product is current
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$ROOT/scripts/platform.sh"
@@ -87,7 +88,25 @@ print(json.load(open(sys.argv[1]))["seed_configuration"]["bootstrap_compiler"]["
   done
 }
 
+# Whether the fresh product is already what this rebuild would make: built by a stage1
+# snapshot at the requested optimisation and partition mode. Editing nothing since the last
+# rebuild then costs a provenance check instead of a whole self-compile.
+product_is_rebuilt() {
+  "$PYTHON" - "$BIN.provenance.json" "${ELISA_STAGE1_SEED_OPT_LEVEL:--O1}" "${ELISA_STAGE1_PARTITION_OPTIMIZE:-1}" <<'PY'
+import json, sys
+seed = json.load(open(sys.argv[1]))["seed_configuration"]
+wanted_partition = sys.argv[3] == "1"
+sys.exit(0 if seed.get("bootstrap_kind") == "stage1"
+         and seed.get("optimization_level") == sys.argv[2]
+         and seed.get("partition_optimize") == wanted_partition else 1)
+PY
+}
+
 if product_is_fresh; then
+  if [[ "${ELISA_STAGE1_REBUILD_FORCE:-0}" != 1 ]] && product_is_rebuilt; then
+    echo "rebuild: the product is current; nothing to rebuild (ELISA_STAGE1_REBUILD_FORCE=1 rebuilds anyway)" >&2
+    exit 0
+  fi
   snapshot_product
 fi
 bootstrap="$(newest_snapshot)"
