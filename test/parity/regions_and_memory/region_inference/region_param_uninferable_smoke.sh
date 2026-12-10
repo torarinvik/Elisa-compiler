@@ -35,10 +35,10 @@ expect_acceptance() {
   fi
 }
 
-expect_rejection reject_cast_reference 'reject_cast_reference.elisa:32:18-19: cannot infer region parameter "__rg_session" for call to "steer"'
-expect_rejection reject_cast_reference_field 'reject_cast_reference_field.elisa:31:25-26: cannot infer region parameter "__rg_desk" for call to "raise_window"'
-expect_rejection reject_call_reference 'reject_call_reference.elisa:36:14-15: cannot infer region parameter "__rg_session" for call to "steer"'
-expect_rejection reject_module_callee 'reject_module_callee.elisa:29:24-25: cannot infer region parameter "__rg_session" for call to "Game.steer"'
+expect_rejection reject_cast_reference 'reject_cast_reference.elisa:32:18-19: cannot infer the region of parameter "session" for call to "steer"'
+expect_rejection reject_cast_reference_field 'reject_cast_reference_field.elisa:31:25-26: cannot infer the region of parameter "desk" for call to "raise_window"'
+expect_rejection reject_call_reference 'reject_call_reference.elisa:36:14-15: cannot infer the region of parameter "session" for call to "steer"'
+expect_rejection reject_module_callee 'reject_module_callee.elisa:29:24-25: cannot infer the region of parameter "session" for call to "Game.steer"'
 expect_acceptance accept_perm_cast_reference
 if cc "$work/out.o" "$REPO_ROOT/build/runtime/elisacore_runtime.o" -o "$work/perm" 2> "$work/link.txt"; then
   "$work/perm" || { echo "FAIL accept_perm_cast_reference: exited $?" >&2; failures=$((failures + 1)); }
