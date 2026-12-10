@@ -352,7 +352,17 @@ push "diagnostic breadth baseline" "$REPO_ROOT/test/breadth/run.sh" --folder-bas
 push "diagnostic line parity (ratchet)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostic_line_parity.sh"
 
 # Every *_smoke.sh below test/parity is a check, named by its file name and listed in that order.
+# A smoke that says `# gate-manual: REASON` on a line of its own is left out and listed with
+# its reason before the run: a check that needs a decision or a setup the gate cannot supply.
+# ELISA_GATE_MANUAL=1 runs those too.
+MANUAL_CHECKS=()
+manual_smokes=$'\n'"$(grep -r -m1 -H --include='*_smoke.sh' -E '^# gate-manual: .' "$REPO_ROOT/test/parity")"
 while IFS= read -r smoke; do
+  if [[ "${ELISA_GATE_MANUAL:-0}" != 1 && "$manual_smokes" == *$'\n'"$smoke:# gate-manual: "* ]]; then
+    manual_reason="${manual_smokes#*$'\n'"$smoke:# gate-manual: "}"
+    MANUAL_CHECKS+=("${smoke##*/}: ${manual_reason%%$'\n'*}")
+    continue
+  fi
   push_smoke "$smoke"
 done < <(find "$REPO_ROOT/test/parity" -type f -name '*_smoke.sh' | awk -F/ '{ print $NF "\t" $0 }' | sort | cut -f2-)
 
@@ -362,6 +372,10 @@ if [[ "$GATE_PROFILE" == full ]]; then
   echo "stage1 parity gate — ${total_checks} checks, ${GATE_JOBS} at a time:"
 else
   echo "stage1 parity gate [PROFILE: $GATE_PROFILE] — ${total_checks} of ${available_checks} checks, ${GATE_JOBS} at a time:"
+fi
+if [[ ${#MANUAL_CHECKS[@]} -gt 0 ]]; then
+  echo "  NOT RUN, manual checks: ${#MANUAL_CHECKS[@]} (ELISA_GATE_MANUAL=1 runs them)"
+  printf '   %s\n' "${MANUAL_CHECKS[@]}"
 fi
 if [[ ${#SLOW_SKIPPED[@]} -gt 0 ]]; then
   echo "  SKIPPING ${#SLOW_SKIPPED[@]} checks measured over ${GATE_MAX_SECONDS}s (run --profile full before committing):"

@@ -12,10 +12,11 @@
 set -u
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 
-# This parity test invokes the compiler several times. Keep it disabled after
-# the runaway compiler-chain incidents unless the user explicitly reauthorizes
-# validation. Do not use run_timeout.sh here: its timeout retry would relaunch
-# a compiler whose descendants may still be exiting.
+# This check starts the compiler several times and stays switched off until the user turns it
+# back on with ELISASCRIPT_VALIDATION_REAUTHORIZED=1, so the gate lists it as manual:
+# gate-manual: switched off until ELISASCRIPT_VALIDATION_REAUTHORIZED=1
+# Do not use run_timeout.sh here: its retry after a timeout would start a compiler again while
+# the descendants of the first may still be exiting.
 if [ "${ELISASCRIPT_VALIDATION_REAUTHORIZED:-0}" != "1" ]; then
     echo "wasm_python_parity_smoke: validation is disabled; explicit reauthorization is required" >&2
     exit 125
