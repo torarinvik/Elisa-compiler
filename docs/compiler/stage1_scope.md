@@ -10,7 +10,7 @@ thing.
 
 | Property | How it is held |
 |---|---|
-| Same answers | `test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh` — compile, link and RUN both, compare exit codes. MISMATCH is ratcheted at zero. |
+| Same answers | `test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh` — compile, link and run both, compare exit codes. A different answer, a program Stage1 declines and a program Stage0 stops building each fail it. |
 | Same acceptance | parser + semantic acceptance suites, `diagnostics_diff.sh` |
 | Reproduces itself | `scripts/stage1_build_support/self_host_gen2.sh` then `self_host_gen3_smoke.sh` — `gen3.o == gen4.o` byte-identical |
 | Builds the stdlib | `self_host_runtime_smoke.sh` — stage1 compiles the runtime and programs agree |

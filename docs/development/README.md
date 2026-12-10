@@ -232,6 +232,38 @@ the host, `ELISA_JOBS` (the host's cores divided by the pool, at least 2), and
 it. A long check is made faster by splitting it into shards, not by giving it
 more processes.
 
+Many checks ask the same question of every source file of the compiler: what
+does Stage1's reporter print for it? The gate answers it once.
+[`source_reports.sh`](../../test/parity/shared/source_reports.sh) runs the
+reporter over every file under `src/` and `elisacore_std/` and keeps the
+answers in `build/source_reports.tsv`, built again whenever the reporter, a
+source or the set of sources changes. A check sources the helper and counts
+lines with `source_report_count` and its siblings instead of running the
+reporter itself.
+
+A check that is switched off says so on a line of its own,
+`# gate-manual: REASON`. The gate leaves it out, ends its report with the list
+of manual checks and their reasons, and runs them when `ELISA_GATE_MANUAL=1`. A
+check must never report a failure only to say that it did not run.
+
+The differential corpus compares what programs compute under both compilers.
+Two kinds of program have their Stage0 answer recorded in
+[`differential_corpus.oracle.tsv`](../../test/fixtures/differential_corpus.oracle.tsv)
+instead of asked for in every gate. A program that Stage0 does not build is
+recorded as `refused` and left out; one that is not recorded fails the check,
+so a program that stops building is noticed. A program that includes the
+compiler's own sources has its exit code recorded, because Stage0 analyses
+those sources again for each such program; Stage1 alone builds it and must
+return that code. After a change to Stage0 or to the programs, run
+`differential_corpus.sh --audit`, which asks Stage0 about every program and
+fails when a recorded answer no longer holds, and `--record` to accept what it
+reports.
+
+[`gate_qualification/`](../../test/parity/gate_qualification/README.md) holds
+the faults that show the gate can fail: each is a small wrong change to the
+compiler and the check that must catch it. Replay them after changing what a
+check covers.
+
 The top level keeps only `run_all.sh` and files that something outside the
 folder runs or reads by a fixed path:
 
@@ -340,6 +372,7 @@ names by its earlier place directly in `test/parity/`.
 | [`driver_and_tooling/emit_parity/`](../../test/parity/driver_and_tooling/emit_parity/) | `-emit` reports: the text reports checked against reviewed expected outputs in [`test/fixtures/emit_reports/`](../../test/fixtures/emit_reports/README.md), and the token, dependency, test-runner and other reports compared with Stage0 on targeted programs. |
 | [`driver_and_tooling/intermediate_formats_and_projects/`](../../test/parity/driver_and_tooling/intermediate_formats_and_projects/) | The EDIR form, the IR reader and writer, project builds and the `init` scaffold. |
 | [`driver_and_tooling/whole_program_oracles/`](../../test/parity/driver_and_tooling/whole_program_oracles/) | Whole programs compared with Stage0: driver acceptance, the differential corpus, adversarial programs and includes. |
+| [`gate_qualification/`](../../test/parity/gate_qualification/) | Not a check: the faults that each check must catch, and the tool that replays them; see its README. |
 | [`fixtures/`](../../test/parity/fixtures/) | Programs that a family of checks reads by name, one subfolder per family (view lifetimes, string views, runtime safety, packed stores, proof arithmetic, mutual decreases, GPU, Metal, C exports, protocol states); the files at its top each serve one check. |
 
 ## Runtime synchronization
