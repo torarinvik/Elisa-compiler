@@ -292,6 +292,7 @@ NAMES=(
     ownership/value_threading/value_block_capture_body_local
     ownership/value_threading/lmut_argument_indexed_alias
     references/reference_authority_and_writes/parameter_field_arg_to_mutable_ref
+    regions/region_store_escapes/unannotated_param_view_store
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -582,5 +583,6 @@ EXPECTS=(
     "capture \"size\" names no binding in scope (docs/119 E11)"
     '`lmut` argument "table" aliases another argument of the same call'
     "argument 1 to \"note\" expects mutable Rows&, got Rows"
+    "parameter \"subject\" is borrowed from the caller with no region, so it is not known to outlive region \"source\""
 )
 
