@@ -46,18 +46,16 @@ gate_memory_budget_kb() {
 gate_jobs_by_memory() {
     local free_kb gb
     free_kb="$(gate_free_memory_kb)"
-    # Unknown host: keep the historical default rather than guessing.
+    # Unknown host: use a fixed default rather than guessing.
     [[ -z "$free_kb" ]] && { echo 6; return; }
     gb=$((free_kb / 1048576))
-    # ~3 GB of headroom per concurrent check, floor of 2 so a loaded box still finishes.
-    # Ceiling: the core count (Phase T, 2026-09-06 — the old fixed cap of 6 left a 32-core,
-    # 251 GB host running six checks at a time; ELISA_GATE_JOBS still overrides).
+    # ~3 GB of headroom per concurrent check, floor of 2 so a loaded host still finishes.
+    # Ceiling: the core count. ELISA_GATE_JOBS still overrides.
     local n=$((gb / 3)) cores
     cores="$( (nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 6) )"
-    # A CONTAINER QUOTA beats the visible core count. A Vast box advertised 32 cores and
-    # ran the gate 32-wide, yet vmstat showed 29 % busy with 60-98 runnable processes:
-    # cgroup `cpu.max` was 768000/100000 = 7.68 CPUs and every period was throttled
-    # (2026-09-06). Size the pool by the quota, rounded up, or the gate thrashes.
+    # A container quota beats the visible core count. When cgroup `cpu.max` grants fewer
+    # CPUs than the host advertises, a pool sized by the advertised cores is throttled in
+    # every period. Size the pool by the quota, rounded up, or the gate thrashes.
     if [[ -r /sys/fs/cgroup/cpu.max ]]; then
         local quota period
         read -r quota period < /sys/fs/cgroup/cpu.max

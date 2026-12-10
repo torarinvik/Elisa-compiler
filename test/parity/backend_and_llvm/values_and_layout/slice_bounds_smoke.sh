@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
-# `view[T]` indexing traps and slices CLAMP -- at -O0 and -O2, in both compilers.
+# `view[T]` indexing traps and slices clamp -- at -O0 and -O2, in both compilers.
 #
-# Two stage1 memory-safety defects (memsafe audit S1a/S1b, 2026-09-22), measured against
-# stage0 875d before the fix:
-#   S1a  `v[i]` / `v[i] <- x` on a `view[T]` had NO bounds guard (the index watchdog covered
-#        darray and fixed arrays only): `v[5]` on a 3-element view read 0 from past the
-#        buffer, and the store corrupted the neighbouring heap word. stage0 traps (133).
-#   S1b  `base[lo:hi]` computed `hi - lo` unclamped: `xs[2:1]` gave a view of 2^64-1
-#        elements, `xs[1:10]` one past the darray's end. stage0 clamps every receiver with a
-#        known length (darray, fixed array, view, sview; a cstr through strlen), so each
-#        row below is its answer. A raw `u8&` has no length and is unclamped in both.
+# Two memory-safety rules are asserted, each row against stage0's answer:
+#   indexing  `v[i]` and `v[i] <- x` on a `view[T]` carry a bounds guard, as darray and
+#             fixed arrays do: an out-of-range read or store traps instead of reading past
+#             the buffer or corrupting the neighbouring heap word.
+#   slicing   `base[lo:hi]` clamps for every receiver with a known length (darray, fixed
+#             array, view, sview; a cstr through strlen), so `xs[2:1]` cannot become a view
+#             of 2^64-1 elements and `xs[1:10]` cannot reach past the darray's end. A raw
+#             `u8&` has no length and is unclamped in both compilers.
 # The bounds come from a C call so neither compiler can fold them.
 set -uo pipefail
 

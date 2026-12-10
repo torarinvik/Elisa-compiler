@@ -63,7 +63,7 @@ NAMES=(
     references/reference_arguments_and_values/ref_bool_not_operand
     declarations/duplicates_and_shadowing/duplicate_bit_group_member
     typestate/flow_flag_state_machine
-    # --- fixtures batch (backlog Phase A items 18-32): 68 previously-uncovered checks ---
+    # --- fixtures batch: checks beyond the seed list above ---
     ownership/affine_containers/affine_collection
     collections/array_literals/array_literal_arity
     collections/array_literals/array_literal_element
@@ -213,7 +213,7 @@ NAMES=(
     references/static_string_bindings/static_string_binding_ternary
     references/static_string_bindings/static_string_binding_inactive_alias
     control_flow/loop_values_and_function_tails/discarded_loop_value
-    # --- rule R (2026-09-22): the TYPE's `mutable` is the write capability ---
+    # --- the type's `mutable` is the write capability ---
     references/reference_capabilities/ref_rebind_value
     references/reference_capabilities/ref_legacy_readonly_source
     references/reference_capabilities/ref_argument_capability
@@ -493,7 +493,7 @@ EXPECTS=(
     "ternary branches are incompatible: static u8& and sview"
     "argument 1 to \"inspect\" expects sview, got static u8&"
     "accumulator loop result \`valid\` is discarded; make the loop the final expression of its block"
-    # --- rule R (2026-09-22) ---
+    # --- the type's `mutable` is the write capability ---
     "cannot assign int to i64&"
     "\"r\" was initialized from a read-only reference, so its \`mutable\` makes it rebindable, not writable"
     "argument 1 to \"poke\" expects mutable u8&, got static u8&"

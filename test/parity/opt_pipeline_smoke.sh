@@ -2,13 +2,10 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Every regression program's module must also be VALID LLVM IR: see the -O0 step below.
 #
-# OPTIMISATION MUST NEVER CHANGE ANSWERS. stage1's -O1/-O2/-O3 run LLVM's `default<O{n}>`
-# pipeline (they were rejected outright while `default<O2>` trapped on large self-host
-# modules — those traps were the opaque-handle `==` and arena-identity miscompiles in the
-# self-hosted binary, fixed 2026-08-02/03). This smoke compiles every runnable repro
-# fixture at -O0, -O2 AND -O3 and demands the SAME exit code from all three; -O2 must also match the
-# recorded -O0 answer, so a pipeline that "fixes" a latent miscompile by optimising it away
-# still fails loudly.
+# Optimisation must never change answers. Stage1's -O1/-O2/-O3 run LLVM's `default<O{n}>`
+# pipeline. This smoke compiles every runnable repro fixture at -O0, -O2 and -O3 and demands
+# the same exit code from all three; -O2 must also match the recorded -O0 answer, so a
+# pipeline that hides a latent miscompile by optimising it away still fails.
 #
 # `-emit llvm` is exercised on one fixture: the module must parse as textual IR (llvm-as or
 # clang can consume it) and contain the program's main.
@@ -31,11 +28,10 @@ fi
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
-# A 124 from `timeout` is retried with a wider budget before it is believed. Every one of
-# these fixtures finishes in well under a second; on a loaded host a single 10s expiry
-# reported "-O0 exit 42, -O2 exit 124" for sixteen fixtures at once — the exact signature
-# of "optimisation changed the answer", fabricated by scheduling. A binary that genuinely
-# spins expires at 30s too and still fails.
+# A 124 from `timeout` is retried with a wider budget before it is believed. These fixtures
+# finish quickly, so on a loaded host a single expiry would read as "-O0 exit 42, -O2 exit
+# 124": the signature of optimisation changing the answer, when only scheduling did. A
+# binary that really spins expires the wider budget too and still fails.
 RUN_TIMED() {
     local status
     timeout 10 "$@" >/dev/null 2>&1 </dev/null; status=$?

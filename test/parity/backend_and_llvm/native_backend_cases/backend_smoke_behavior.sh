@@ -23,10 +23,9 @@ run_case_now() {
     if ! "$LLC" -filetype=obj "$ll" -o "$obj" 2>/dev/null; then
         echo "  FAIL $name: llc rejected the emitted IR (backend produced invalid module)"; return
     fi
-    # Keep the linker's FIRST line: a "link failed" with the reason discarded was undiagnosable
-    # when this check went red only inside a loaded gate (2026-09-06, twice).
-    # One retry: this check went red only inside loaded gates (passed=400/511 twice, 511/511
-    # alone), and a host linker that fails under memory pressure is not a compiler verdict.
+    # Keep the linker's first lines so a link failure names its reason.
+    # One retry: a host linker that fails under memory pressure in a loaded gate is not a
+    # compiler verdict.
     if ! clang -o "$exe" "$obj" "$RUNTIME_OBJ" $ELISA_LINK_EXE_FLAGS 2>"$exe.linkerr"; then
         sleep 1
         if ! clang -o "$exe" "$obj" "$RUNTIME_OBJ" $ELISA_LINK_EXE_FLAGS 2>"$exe.linkerr"; then
@@ -499,12 +498,11 @@ run_case optional_u8      'def main() -> i64:\n    v: u8? = 200\n    if v is fou
 # integer const beside it pins the other direction of the same arm.
 run_case scoped_const_cast 'module Paint:\n    public:\n        const WIDTH: f32 = 1.0\n        const COUNT: i32 = 2\n\ndef main() -> i64:\n    direct: f64 = Paint::WIDTH.f64()\n    count: f64 = Paint::COUNT.f64()\n    return 1 if direct != 1.0 or count != 2.0\n    return 42\n' 42
 
-# A PLAIN value assigned to a `mutable T&` LOCAL: `r <- 5` where `r: mutable i64& = &g`.
-# Rule R (2026-09-22): the `mutable` in the TYPE is the write capability, and the legacy
-# spelling `r: mutable T& = init` keeps it when `init` is a writable reference (`&g` of a
-# mutable global is), so `r <- 5` WRITES THROUGH and `g` becomes 5 (stage0 875d75bd
-# -emit obj + run = 5). Before rule R stage0 rebound `r` to a temporary and `g` stayed 100;
-# that answer is the one this case used to pin.
+# A plain value assigned to a `mutable T&` local: `r <- 5` where `r: mutable i64& = &g`.
+# The `mutable` in the type is the write capability, and the legacy spelling
+# `r: mutable T& = init` keeps it when `init` is a writable reference (`&g` of a mutable
+# global is), so `r <- 5` writes through and `g` becomes 5, as stage0 answers. Rebinding
+# `r` to a temporary instead would leave `g` at 100.
 run_case mutable_ref_local_plain_write_through 'global mutable g: mutable i64 = 100\n\ndef main() -> i64:\n    ref: mutable i64& = &g\n    ref <- 5\n    return g\n'  5
 
 # A helper that only FORWARDS its `mutable darray[u8]&` to a function of ANOTHER module,

@@ -123,12 +123,12 @@ carrier_path_is_real() {
     return 0
 }
 
-# PARALLEL (Phase T, 2026-09-06): the replay is one `parse_report` process per row and rows
-# are independent, so the deduped oracle is split into ELISA_INTERNAL_JOBS chunks (default =
+# Parallel replay: the replay is one `parse_report` process per row and rows are
+# independent, so the deduped oracle is split into ELISA_INTERNAL_JOBS chunks (default =
 # core count) and each chunk is replayed by a re-entry of this script (`--chunk <work>
 # <file>`), which writes `<file>.count` (total<TAB>mismatches) and `<file>.mismatches.tsv`.
 # The parent sums the counts and concatenates the mismatch rows in chunk order, so the
-# report is deterministic. Measured serial: ~2.5 min for 3210 rows.
+# report is deterministic.
 replay_chunk() {
     local total=0 mismatches=0
     : > "$1.mismatches.tsv"

@@ -32,18 +32,17 @@ done
 # Cached blocks can exceed the explicit request, so a region-create event's capacity and the
 # runtime's layout callback can disagree about the same block.
 #
-# MEASURED 2026-09-16 -- BOTH compilers report the REQUESTED capacity in the create event while
-# the layout callback reports the ACTUAL block, so region_capacity_hooks.c's
-# `assert(capacity == last_capacity)` aborts under stage0 and stage1 alike. This check used to
-# run stage1 ONLY and pass, because stage1 called `arena_profile_explicit_create` -- a helper
-# the vendored runtime defined and NO stage0 build does. That invented symbol broke the link of
-# every program containing an explicit `region NAME(N):` (see the backend's note in
-# codegen_stmt_binding_blocks.elisa), and removing it put stage1 on stage0's behaviour.
+# Both compilers report the requested capacity in the create event while the layout callback
+# reports the actual block, so region_capacity_hooks.c's `assert(capacity == last_capacity)`
+# aborts under stage0 and stage1 alike. Stage1 calls no profiling helper that stage0 builds
+# lack: a symbol only the vendored runtime defines would break the link of every program
+# containing an explicit `region NAME(N):` (see the backend's note in
+# codegen_stmt_binding_blocks.elisa).
 #
-# So this is an ORACLE limitation, not a stage1 gap, and the ratchet is NOT being raised to hide
-# one: what is asserted here is the parity property that actually holds -- the two compilers
-# behave IDENTICALLY on this fixture. The accuracy gap itself is reported below every run so it
-# stays visible, and closing it means changing stage0 first (an owner call).
+# This is a limit of the oracle, not a stage1 gap. What is asserted here is the parity
+# property that holds: the two compilers behave identically on this fixture. The accuracy
+# gap is reported below on every run so it stays visible; closing it means changing stage0
+# first.
 clang -c "$ROOT/test/parity/regions_and_memory/automatic_memory/region_capacity_hooks.c" -o "$WORK/capacity-hooks.o"
 capacity_outcome() {
     local compiler="$1" tag="$2"

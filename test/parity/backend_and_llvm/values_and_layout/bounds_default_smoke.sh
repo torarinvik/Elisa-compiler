@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
-# Index bounds checks are the DEFAULT, at every optimization level, in both compilers.
+# Index bounds checks are the default, at every optimization level, in both compilers.
 #
 # A store one past a fixed array must trap (llvm.trap) rather than land
 # on the next global -- with no flag, at -O0 and at -O2, from stage0 and from stage1.
 # The in-bounds twin must run to completion, and the emitted IR must carry the guard
-# at -O2. This is the gate for the 2026-09-09 finding: both compilers guarded only at
-# -O0 (stage1 only under -fbounds-check), so a wrongly sized global was overwritten
-# silently in an ordinary build.
+# at -O2. A guard present only at -O0, or only under -fbounds-check, would let an
+# ordinary build silently overwrite the global next to a wrongly sized array.
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"

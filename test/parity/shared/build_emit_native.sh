@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
-# Build test/breadth/emit_native (the stage0-compiled LLVM-IR emitter twelve gate checks
-# drive) ONCE, fresh and race-free. Sourced or executed; expects REPO_ROOT (or derives it).
+# Build test/breadth/emit_native (the stage0-compiled LLVM-IR emitter that several gate
+# checks drive) once, fresh and race-free. Sourced or executed; expects REPO_ROOT (or derives it).
 #
-# Phase T (2026-09-06): two checks rebuilt build/emit_native unconditionally and ten more
-# rebuilt it when missing, all to the SAME path, and run_all runs them in parallel — on a
-# 32-wide gate one check exec'd a half-linked binary ("Text file busy") and another found
-# "no emit_native" while a sibling was mid-rebuild. Same freshness + atomic-publish shape as
-# build_parse_report.sh: skip when newer than every input, build under a private name, mv.
+# Many checks need build/emit_native at the same path and run_all runs them in parallel, so
+# rebuilding it in place could let one check exec a half-linked binary ("Text file busy")
+# or find no binary while a sibling is mid-rebuild. Same freshness and atomic-publish shape
+# as build_parse_report.sh: skip when newer than every input, build under a private name, mv.
 REPO_ROOT="${REPO_ROOT:-$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 ELISACORE_BIN="${ELISACORE_BIN:-$ELISA_CORE/compiler/bin/elisac}"

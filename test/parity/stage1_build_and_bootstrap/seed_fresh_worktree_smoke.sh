@@ -190,11 +190,11 @@ printf 'fake bridge object\n' > "$out"
 STUB
 chmod +x "$WORK/clang++"
 
-# EVERY output path the seed honours must be pinned INSIDE the fixture. run_all exports
-# ELISA_RUNTIME_OBJ pointing at the REAL tree, and build_runtime_object.sh honours it over
-# its own $ROOT -- so under run_all this fixture's stub clang wrote its "fake object" script
-# straight over build/runtime/elisacore_runtime.o, and the ~27 gates that link against the
-# runtime failed with `ld: unknown file type` for the rest of the run (2026-09-16).
+# Every output path the seed honours is pinned inside the fixture. run_all exports
+# ELISA_RUNTIME_OBJ pointing at the real tree, and build_runtime_object.sh honours it over
+# its own $ROOT. Without the pin this fixture's stub clang would write its fake object over
+# build/runtime/elisacore_runtime.o, and every gate that links against the runtime would
+# fail with `ld: unknown file type`.
 # Keep this stub seed's lock private; a real Stage1 seed on the host stays serialized.
 # The LLVM locations are pinned too: run_all exports the real ones from platform.sh, and a
 # seed that fingerprints them is stale against the freshness check below, which uses the stubs.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Automatic memory placement must never pick storage that dies before the value does.
-# Each fixture reproduced a use-after-free in stage1's automation layer (memsafe audit
-# 2026-09-26): the wrong placement gives a DIFFERENT exit code, not a crash, so the gate
+# Each fixture is a program where a wrong placement in stage1's automation layer is a
+# use-after-free. The wrong placement gives a different exit code, not a crash, so the gate
 # checks the value at -O0 and -O2 against stage0 (or a fixed answer where stage0 rejects).
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"

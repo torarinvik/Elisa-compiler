@@ -61,10 +61,9 @@ fi
 # nothing defines: rc 2, not a silent 0.
 decline_case referenced_decline 'def total() -> i64:\n    table: mutable deque[i64] = []\n    return 3\n\ndef main() -> i64:\n    return total() + 4\n' 2
 
-# The SAME declining function, never called. Until a6913401 (2026-09-23) an unreferenced
-# drop compiled; since then ANY declined body refuses the artifact ("partial backend output
-# is unsafe to emit", no_partial_backend_output_smoke), reachable or not. The three cases
-# below that wanted rc 0 assert the newer policy, rc 2.
+# The same declining function, never called. Any declined body refuses the artifact
+# ("partial backend output is unsafe to emit", no_partial_backend_output_smoke), reachable
+# or not, so the cases whose declined body is unreferenced expect rc 2 as well.
 decline_case unreferenced_decline 'def total() -> i64:\n    table: mutable deque[i64] = []\n    return 3\n\ndef main() -> i64:\n    return 7\n' 2
 
 # At -O2, a declined body referenced only by a private helper chain is still

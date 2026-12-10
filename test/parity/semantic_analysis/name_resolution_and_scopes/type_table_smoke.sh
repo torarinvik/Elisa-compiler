@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Interned type-table smoke (Phase C foundation, backlog items 92-94/96).
+# Interned type-table smoke.
 #
 # Builds lex -> parse -> annotation_type_id end-to-end, links a C driver, and asserts
 # every structural check in the fixture passes: tuple/container/optional/ref rows,

@@ -207,14 +207,12 @@ def main() -> i64:
 ELISAEOF
 )" 24   # 2 evens of 4 elements
 
-# `x: T = match OPT: v: … / _: …` — an OPTIONAL scrutinee in VALUE position. The slot emitter
-# accepted only integer/penum/packed/cstr/sview scrutinees, so this declined.
+# `x: T = match OPT: v: … / _: …` — an optional scrutinee in value position. The slot emitter
+# accepts it alongside integer/penum/packed/cstr/sview scrutinees.
 #
-# Arm selection follows stage0's docs/122 rule of 2026-09-14 (stage0 601f7bcd): a BINDER arm
-# runs only on a PRESENT payload, and `_` matches ABSENCE as well as any payload. (Before that
-# date stage0's backend took the binder arm even when absent and left `_` dead, which made the
-# absent payload UNDEF; this case then expected 170.) Both halves still matter: `sel` never
-# reads the payload, so it pins ARM SELECTION on the absent path (`_` -> 2); `val` reads the
+# Arm selection follows stage0's rule (docs/122): a binder arm runs only on a present
+# payload, and `_` matches absence as well as any payload. Both halves matter: `sel` never
+# reads the payload, so it pins arm selection on the absent path (`_` -> 2); `val` reads the
 # payload only where the optional is present.
 differential optional_value_match "$(cat <<'ELISAEOF'
 def pick(n: i64) -> i64? can[Abort.Panic]:

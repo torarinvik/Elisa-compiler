@@ -16,9 +16,8 @@
 # diagnostic_message() in src/semantic/semantic_api.elisa (confirmed by hand against
 # `./build/parse_report` output when each fixture was authored).
 #
-# Coverage: this now exercises ~94 of the ~93 check_*.elisa diagnostics (the original
-# engine-dependent seed plus a batch closing the 68 previously-uncovered checks — backlog
-# Phase A). A handful of checks are covered by dedicated smokes instead (e.g.
+# Coverage: this exercises nearly every check_*.elisa diagnostic. A handful of checks are
+# covered by dedicated smokes instead (e.g.
 # machine_tag_coverage_smoke.sh, flow_strict_census_smoke.sh) or are duplicate
 # DiagnosticKinds of an already-listed entry (contract_position == ContractNotFirst,
 # contract_result_void == ContractEnsureResultVoid).

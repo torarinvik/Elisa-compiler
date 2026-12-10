@@ -17,8 +17,6 @@ over-claims invents capabilities a function does not need; a model that under-cl
 them. For an audit whose output is a SAFETY claim, both are wrong, and under-claiming is the
 worse direction — which is why the mode is not shipped on a partial model.
 
-Last run (2026-09-01): **exact=83 partial=0, MISSED=0, EXTRA=0** — complete on the corpus.
-
     python3 test/parity/unsafe_permission_model_probe.py
 
 The full rule set, each rule decidable from the AST and declared types (NO prover):

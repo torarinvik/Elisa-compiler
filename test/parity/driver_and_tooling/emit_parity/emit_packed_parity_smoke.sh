@@ -78,11 +78,8 @@ def main() -> i64:
 EOF
 exact "packed-no-commons" "$WORK/nocommon.elisa"
 
-# 3. Common-carrying: EXACT parity. This section used to pin stage1's own inline-commons
-# row (`row bytes: 40`, `inline row_field=N`) as a self-consistency check while the two
-# layouts deliberately differed; stage1 has since adopted stage0's side-table layout and the
-# reports are byte-identical, so the hand-written expectations had rotted into a permanent
-# red the moment the gate stopped being skipped (2026-09-16).
+# 3. Common-carrying: exact parity. Stage1 uses stage0's side-table layout for commons, so
+# the two reports are byte-identical.
 cat > "$WORK/commons.elisa" <<'EOF'
 packed enum E:
     common:
