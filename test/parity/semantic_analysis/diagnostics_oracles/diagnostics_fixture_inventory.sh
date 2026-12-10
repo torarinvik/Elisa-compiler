@@ -295,6 +295,7 @@ NAMES=(
     regions/region_store_escapes/unannotated_param_view_store
     declarations/string_constant_fields/string_literal_field
     declarations/string_constant_fields/constant_view_field
+    references/reference_authority_and_writes/struct_copy_arg_to_allocating_callee
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -588,5 +589,6 @@ EXPECTS=(
     "parameter \"subject\" is borrowed from the caller with no region, so it is not known to outlive region \"source\""
     "field access requires struct type, got u8"
     'struct "StringView" has no field "length"'
+    'cannot infer the region of parameter "rows" for call to "note"'
 )
 
