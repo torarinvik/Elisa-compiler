@@ -56,11 +56,17 @@ if [[ "${1:-}" == "--one" ]]; then
     w="$(mktemp -d "$resdir/case.XXXXXX")"
     probe="$src"
     if [ "$mode" = withstd ]; then
-        probe="$w/probe.elisa"
+        # The probe keeps one path per fixture from run to run (fixture names are unique):
+        # Stage0's object cache keys on the source path, so an accepted probe is answered
+        # from it again. The file is replaced only when its text changes.
+        probe_dir="$REPO_ROOT/build/driver-acceptance/withstd"
+        mkdir -p "$probe_dir"
+        probe="$probe_dir/$(basename "$src")"
         # `std:` names each compiler's own copy of the std. A path into this repository
         # would give Stage0 a second copy beside the one a fixture's own `std:` include
         # reaches, and every type in it would be declared twice.
-        { printf 'include "std:elisacore_runtime.elisa"\n\n'; cat "$src"; } > "$probe"
+        { printf 'include "std:elisacore_runtime.elisa"\n\n'; cat "$src"; } > "$w/probe.elisa"
+        cmp -s "$w/probe.elisa" "$probe" || mv "$w/probe.elisa" "$probe"
     fi
     timeout "$ACCEPT_TIMEOUT" env ELISACORE_CODEGEN_JOBS="$STAGE0_CODEGEN_JOBS" \
         "$ELISACORE_BIN" -emit obj -o "$w/s0.o" "$probe" >"$w/stage0.compile.log" 2>&1; r0=$?
