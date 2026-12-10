@@ -206,7 +206,7 @@ done
 # A view inside a returned struct literal is reported through the return's dependency facts only.
 run_case view_return_escape_struct_field pos "$FIXTURES/escape_analysis/view_escapes/view_return_escape_struct_field.pos.elisa" "$inferred_dependency_msg"
 run_case view_return_escape neg "$FIXTURES/escape_analysis/view_escapes/view_return_escape.neg.elisa" "$region_return_msg"
-run_case region_param_container_return pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return.pos.elisa" 'return contract @r cannot carry storage tied to independent region parameter "s"'
+run_case region_param_container_return pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return.pos.elisa" 'value tied to region parameter "s" cannot be returned with a region-less type'
 run_case region_param_container_return neg "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return.neg.elisa" "$region_return_msg"
 run_case region_param_container_return_reference_element pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_reference_element.pos.elisa" 'value allocated in region "inner" escapes via return'
 run_case region_param_container_return_inferred_new pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inferred_new.pos.elisa" 'variable "values" expects darray[i64], got mutable darray[i64]&'
