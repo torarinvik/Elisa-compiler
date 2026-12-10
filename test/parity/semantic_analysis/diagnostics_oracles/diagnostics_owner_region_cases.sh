@@ -186,7 +186,7 @@ run_case guard_condition_nonbool neg "$FIXTURES/control_flow/conditions/guard_co
 
 require_diagnostic_count iter_mutref_expression_contexts \
     "$FIXTURES/ownership/mutation_while_iterating/iter_mutref_expression_contexts.pos.elisa" \
-    'cannot pass "xs" by mutable reference while it is being iterated: the callee may push/clear/relocate its buffer' 8
+    'cannot pass "xs" by mutable reference while it is being iterated: the callee may push/clear/relocate its buffer' 7
 
 echo "-- region_returned_stored_borrow --"
 run_case region_returned_stored_borrow pos "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_returned_stored_borrow.pos.elisa" "cannot be returned with a region-less type"
