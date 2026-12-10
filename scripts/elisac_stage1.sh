@@ -144,24 +144,29 @@ if [[ "${1:-}" == "--seed" && "${ELISA_STAGE1_SEED_TIMEOUT_WRAPPED:-0}" != "1" &
   done
   seed_deadline="$("$ELISA_TOOL_PYTHON" "$ROOT/scripts/stage1_build_support/stage1_seed_deadline.py" "$BIN" "$BOOTSTRAP_BIN" "$LLVM_CONFIG")" ||
     seed_deadline=5
-  if [[ "$seed_deadline" -le 5 ]]; then
-    seed_status=0
-    seed_within "$seed_deadline" "$@" || seed_status=$?
-    exit "$seed_status"
-  fi
-  # A cold seed stops at each checkpoint Stage0 saves (status 75); resume it until it
-  # finishes or the hour is spent.
+  # A seed stops at each checkpoint Stage0 saves (status 75), at the latest when its slice
+  # ends: five seconds after edits, the whole hour from cold caches. Resume it from the
+  # checkpoint until it finishes or the hour is spent, so a seed after edits that misses
+  # five seconds says so and goes on instead of handing the resume to its caller.
+  seed_budget=3600
   seed_started="$SECONDS"
   seed_status=75
+  seed_slow_announced=0
   while [[ "$seed_status" == 75 ]]; do
-    seed_remaining=$((seed_deadline - (SECONDS - seed_started)))
+    seed_remaining=$((seed_budget - (SECONDS - seed_started)))
     if [[ "$seed_remaining" -le 0 ]]; then
-      echo "seed: the cold-cache seed did not finish within ${seed_deadline}s" >&2
+      echo "seed: the seed did not finish within ${seed_budget}s" >&2
       exit 124
     fi
+    seed_slice=$((seed_deadline < seed_remaining ? seed_deadline : seed_remaining))
     seed_status=0
-    seed_within "$seed_remaining" "$@" || seed_status=$?
-    [[ "$seed_status" != 75 ]] || echo "seed: resuming the cold-cache seed from its saved checkpoint" >&2
+    seed_within "$seed_slice" "$@" || seed_status=$?
+    if [[ "$seed_status" == 75 && "$seed_deadline" -le 5 && "$seed_slow_announced" == 0 ]]; then
+      echo "seed: the seed after edits took more than ${seed_deadline}s; resuming from its checkpoint" >&2
+      seed_slow_announced=1
+    elif [[ "$seed_status" == 75 ]]; then
+      echo "seed: resuming the seed from its saved checkpoint" >&2
+    fi
   done
   exit "$seed_status"
 fi
