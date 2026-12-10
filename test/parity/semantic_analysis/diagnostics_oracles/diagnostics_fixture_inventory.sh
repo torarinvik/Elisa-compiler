@@ -37,6 +37,7 @@ NAMES=(
     collections/darrays/fresh_shape_argument_mismatch
     regions/region_blocks_and_qualifiers/destroyed_region_use
     regions/region_blocks_and_qualifiers/destroyed_region_allocate
+    regions/region_blocks_and_qualifiers/region_shadow_program_region
     storage_dependencies/invalidation/storage_dependency_invalidated
     storage_dependencies/invalidation/storage_dependency_callee_growth
     storage_dependencies/invalidation/storage_dependency_loop_back_edge
@@ -334,6 +335,7 @@ EXPECTS=(
     "argument 2 to \"same\" expects darray[i32, pair], got darray[i32, shape_after]"
     "region dependency facts were invalidated by destroy of region \"scratch\""
     "cannot allocate from destroyed region \"scratch\""
+    "shadows the program-lived region of the same name"
     "storage dependency facts were invalidated by darray push"
     "storage dependency facts were invalidated by darray push"
     "storage dependency facts were invalidated by darray push"
