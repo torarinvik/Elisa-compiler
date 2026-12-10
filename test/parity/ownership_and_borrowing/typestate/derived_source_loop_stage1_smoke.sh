@@ -33,7 +33,7 @@ for fixture in derived_source_loop_zero.neg derived_source_loop_later_iteration.
         echo "Loop state counterclaim must reject without an artifact ($fixture); got $status" >&2
         exit 1
     }
-    rg -q 'unknown predicate evidence' "$WORK/rejected.log" || {
+    rg -q 'cannot establish derived state .* from unknown predicate evidence' "$WORK/rejected.log" || {
         cat "$WORK/rejected.log" >&2
         echo "Expected current-source evidence diagnostic ($fixture)" >&2
         exit 1
