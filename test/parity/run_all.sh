@@ -1,40 +1,29 @@
 #!/usr/bin/env bash
-# Run the Stage1 parity gate with a pinned Stage0 oracle.
-# ELISA_CORE defaults to the adjacent Elisa-core checkout.
+# The Stage1 parity gate: every check under test/parity, run on a pool of workers against a
+# pinned Stage0 oracle. docs/development/README.md describes the profiles and the settings.
+#
+#   test/parity/run_all.sh [--profile NAME]
+#
+# ELISA_CORE names the Stage0 checkout; it defaults to the Elisa-core checkout beside this one.
 set -uo pipefail
 
-# SELF-INVOCATION: `run_all.sh --exec-one <resultdir> <name> <cmd...>` runs ONE check and
-# records its outcome. This exists because the worker pool below is xargs, which cannot call
-# a bash function — so the script re-enters itself per check. Each worker writes its own
-# result file, so nothing is shared and no output interleaves.
-# ---------------------------------------------------------------- RESULT CACHE
-# A check whose INPUTS have not changed cannot have changed its answer, and most gate
-# invocations during iteration re-verify a product identical to the last green run. The
-# cache key covers everything a check can read: its command, the stage1 product, the stage0
-# oracle, the runtime object, shared generated helpers, and a content/mode walk of test/,
-# scripts/, src/, tools/, and the compiler source inputs used by direct Go tests.
+# `run_all.sh --exec-one RESULT_DIR NAME COMMAND...` runs one check and writes its outcome to
+# RESULT_DIR. The pool starts every check this way, so each worker has its own result file and
+# no output interleaves.
 #
-# By default a failure re-runs every time: the common painful case is re-running the full
-# gate after fixing one red check, and with this cache that run re-executes exactly the
-# previously-failing checks and green-stamps the rest from cache. A cached row is printed as
-# "ok  (cached)" so a stamped run is never mistaken for a measured one.
-# A failure is recorded too, with its full log (<name>.fail, <name>.fail.log). ELISA_GATE_RESUME=1
-# replays a failure whose key is unchanged instead of re-running it, for resuming an
-# interrupted gate whose known failures are slow; such a row reads "FAIL (cached failure)".
-# A replayed failure stays a failure, so resuming can shorten a red gate but never make it
-# green; a flaky failure needs a run without it. ELISA_GATE_NO_CACHE=1 bypasses both; the
-# cache lives in build/ and is ignored.
+# RESULT CACHE. A check whose inputs have not changed cannot change its answer. The key covers
+# everything a check can read: its command, the Stage1 product, the Stage0 oracle, the runtime
+# object, the shared helpers, and the content of test/, scripts/, src/ and tools/. A check with
+# an unchanged key is not run and reads `ok (cached)`. A failure always runs again, unless
+# ELISA_GATE_RESUME=1 replays a failure whose key is unchanged, to resume an interrupted gate
+# without waiting for its known failures; that row reads `FAIL (cached failure)`, and a replayed
+# failure stays a failure. ELISA_GATE_NO_CACHE=1 turns the cache off. It lives in
+# build/.gate-cache.
 gate_cache_key() {
-  # $1 = check name, $2 = repo root, remaining arguments = exact command. Portable SHA-256 via python.
-  #
-  # Shared artifacts are keyed by CONTENT HASH, not mtime: several checks rebuild
-  # the runtime object mid-gate with byte-identical output, and an mtime key then
-  # rotates under every entry written earlier in the same run — the first full-gate
-  # cache produced ZERO hits on its own immediate re-run because of exactly that.
-  # The parent computes the combined hash once per gate (ELISA_GATE_BINS_HASH);
-  # a standalone exec-one without it falls back to hashing the binaries itself.
+  # $1 = check name, $2 = repo root, the rest = the exact command. Shared artifacts enter the key
+  # by content, not modification time: checks rebuild the runtime object with the same bytes
+  # while the gate runs. The parent hashes them once (ELISA_GATE_BINS_HASH).
   local check_name="$1" root="$2"; shift 2
-  local script="$1"
   python3 "$root/test/parity/shared/gate_runner/gate_cache_key.py" "$check_name" "$root" "$@"
 }
 
@@ -49,8 +38,7 @@ if [[ "${1:-}" == "--exec-one" ]]; then
   if [[ "${ELISA_GATE_NO_CACHE:-0}" != 1 ]]; then
     _key="$(gate_cache_key "$_name" "$_root" "$@" 2>/dev/null)" || _key=""
   fi
-  # Log capture is also the evidence source for the SKIP census below. A green
-  # stamp cannot satisfy that request because it has no current invocation log.
+  # ELISA_GATE_LOG_DIR asks for every check's log, which a cached result does not have.
   if [[ -n "${ELISA_GATE_LOG_DIR:-}" ]]; then
     _key=""
   fi
@@ -75,9 +63,8 @@ if [[ "${1:-}" == "--exec-one" ]]; then
     fi
   fi
   _t0=$SECONDS
-  # The gen3 fixpoint is three SERIAL self-compiles and the gate's critical path; every other
-  # check is bulk. Run the bulk at lower priority so the chain is never starved by 300 siblings
-  # (measured: gen3 206-354 s idle, 1167-1252 s inside the gate). ELISA_GATE_NICE=0 disables.
+  # The gen3 fixpoint is three self-compiles in a row and the longest check, so every other
+  # check runs at a lower priority. ELISA_GATE_NICE=0 turns that off.
   _command=(bash "$@")
   if [[ "$_name" != self_host_gen3_smoke.sh ]]; then
     _command=(nice -n "${ELISA_GATE_NICE:-10}" "${_command[@]}")
@@ -99,11 +86,10 @@ if [[ "${1:-}" == "--exec-one" ]]; then
     mkdir -p "$_cachedir" && cp "$_log" "$_cachefile.fail.log" &&
       { printf '%s\n' "$_key"; cat "$_result"; } > "$_cachefile.fail"
   fi
-  # Live progress. One short printf per check is written atomically, so concurrent workers
-  # do not interleave mid-line.
+  # Progress, one short line per check.
   printf '  %-4s %4ds  %s\n' "$_st" "$_el" "$_name"
-  # ELISA_GATE_LOG_DIR keeps EVERY check's full log (pass or fail). A green row whose log
-  # says SKIP is the silent-skip shape (harness-path-rot note); the census below needs it.
+  # ELISA_GATE_LOG_DIR keeps every check's log, passing or failing. The run lists the passing
+  # checks whose log says they skipped work.
   if [[ -n "${ELISA_GATE_LOG_DIR:-}" ]]; then
     mkdir -p "$ELISA_GATE_LOG_DIR" && mv "$_log" "$ELISA_GATE_LOG_DIR/$(printf '%s' "$_name" | tr -c 'A-Za-z0-9_.-' '_').log"
   else
@@ -207,29 +193,15 @@ if [[ "$(basename -- "$gate_stage0_real")" != s0cache && -x "$gate_stage0_real" 
   export ELISA_GATE_FRESH_STAGE0="$gate_fresh_stage0|$gate_fresh_stage0_reference"
 fi
 
-# How many checks run at once. The box has 10 logical / 4 performance cores and every check
-# spawns compilers, so oversubscribing loses more to contention than it gains — measured
-# serial total was 1398s against a 23:18 wall, i.e. already ~83% busy on one core's worth of
-# scheduling. Override with ELISA_GATE_JOBS=1 to get the old serial behaviour when debugging
-# a check that is sensitive to load.
-#
-# MEMORY, not cores, is the binding constraint. A stage1 compile peaks in the GBs (the seed
-# guard's ceiling is 4 GB), so six at once wants more RAM than this box has once a browser
-# and two editors are resident. When it does not get it the host swaps, and the checks that
-# time programs DO NOT FAIL HONESTLY: backend_native_smoke reported trivial programs as
-# "runaway loop?" — including ones where the STAGE0 binary was the one that expired — and
-# the adversarial oracle reported acceptance gaps for programs both compilers accept. Both
-# now retry a timeout before believing it, but the cheaper fix is not to oversubscribe:
-# scale the pool by FREE memory, so a busy desktop runs a narrower, honest gate instead of a
-# wide, flaky one. ELISA_GATE_JOBS still overrides for a machine known to be quiet.
+# How many checks run at once. Memory, not cores, is the limit: a Stage1 compile peaks in the
+# gigabytes, and a host that swaps makes the checks that time programs report timeouts that are
+# not real. The pool is therefore sized by free memory. ELISA_GATE_JOBS sets it directly, and
+# ELISA_GATE_JOBS=1 runs the checks one after the other, for a check that is sensitive to load.
 source "$REPO_ROOT/test/parity/shared/gate_runner/gate_memory_jobs.sh"
 GATE_JOBS="${ELISA_GATE_JOBS:-$(gate_jobs_by_memory)}"
-# Inner fan-out per worker: the pool already fills the host, so a check that runs its own
-# programs in parallel gets its share of the host (host width / pool, at least 2), never the
-# whole core count: nested `xargs -P nproc` under a wide pool puts several times more
-# runnable processes on the host than it has cores. A long check is split into shards
-# (SHARDS below) rather than given more processes, so it spreads over the pool instead of
-# crowding it.
+# A check that runs its own programs in parallel gets its share of the host (the host's width
+# divided by the pool, at least 2), never every core. A long check is split into shards (see
+# SHARDS below) instead of being given more processes.
 source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
 _host_w="$(elisa_host_jobs)"
 _fair=$(( (_host_w + GATE_JOBS - 1) / GATE_JOBS )); (( _fair < 2 )) && _fair=2
@@ -242,16 +214,12 @@ export GOMAXPROCS="${GOMAXPROCS:-$ELISA_JOBS}"
 # fixed count lets an unchanged program's object be served from the cache in the next run.
 export ELISACORE_CODEGEN_JOBS="${ELISACORE_CODEGEN_JOBS:-2}"
 
-# The tree content hash is taken ONCE here, pre-dispatch, on a quiesced tree — checks that
-# create and delete scratch files inside test/ mid-run otherwise make every
-# per-check walk observe a different transient state, and no key ever matches
-# across runs (v6: 0 cache hits on a byte-identical tree).
+# The content hash of the tree is taken once, before any check starts: checks create and delete
+# scratch files inside test/ while they run.
 if _tree_hash="$(python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_tree_hash.py" "$REPO_ROOT")"; then
   export ELISA_GATE_TREE_HASH="$_tree_hash"
 else
-  # A tree we cannot fully fingerprint must never produce cache hits. Keep the
-  # parity checks running and bypass their result cache instead of trusting a
-  # partial identity.
+  # A tree that cannot be hashed in full must never produce a cached result.
   echo "result cache off for this run: the tree has an input gate_tree_hash.py cannot fingerprint" >&2
   export ELISA_GATE_NO_CACHE=1
   unset ELISA_GATE_TREE_HASH
@@ -264,9 +232,7 @@ if ! ELISA_GATE_BINS_HASH="$(python3 "$REPO_ROOT/test/parity/shared/gate_runner/
 fi
 export ELISA_GATE_BINS_HASH
 
-# Hash the external execution environment, tool binaries and their direct shared
-# libraries once for the worker pool. If any selected input cannot be inspected,
-# disable result caching for this run instead of accepting an incomplete key.
+# The same for the toolchain: the environment, the tool binaries and their shared libraries.
 if [[ "${ELISA_GATE_NO_CACHE:-0}" != 1 ]]; then
   if _toolchain_hash="$(python3 "$REPO_ROOT/scripts/host_environment/gate_toolchain_fingerprint.py" 2>/dev/null)" \
       && [[ "$_toolchain_hash" =~ ^[0-9a-f]{64}$ ]]; then
@@ -288,72 +254,16 @@ source "$REPO_ROOT/test/parity/shared/gate_runner/gate_profiles.sh"
 pass=0
 fail=0
 failed_names=()
-# Per-check wall time, so the next person optimising this has a PROFILE instead of a guess.
-# Printed as a sorted table at the end; set ELISA_GATE_QUIET=1 to suppress.
+# Every check's wall time, printed as a table at the end. ELISA_GATE_QUIET=1 leaves it out.
 timings_file="$(mktemp)"
 
-run_one() {
-  local name="$1"; shift
-  local started=$SECONDS
-  if bash "$@" >/tmp/stage1_gate.$$.log 2>&1; then
-    printf '  ok   %s\n' "$name"
-    pass=$((pass + 1))
-  else
-    printf '  FAIL %s\n' "$name"
-    tail -3 /tmp/stage1_gate.$$.log | sed 's/^/       /'
-    fail=$((fail + 1))
-    failed_names+=("$name")
-  fi
-  printf '%s\t%s\n' "$((SECONDS - started))" "$name" >> "$timings_file"
-}
-
-# Every check, as NUL-delimited (name, command…) records. The repo path contains spaces, so
-# these are built and consumed with -0 throughout; word-splitting a joined string here is
-# what silently yielded an EMPTY corpus elsewhere in this suite.
-#
-# ORDERED LONGEST-FIRST. With a fixed pool, starting the long poles last leaves workers idle
-# at the tail, so gate_dispatch.py starts the checks in order of their last measured time
-# (build/gate-timings.tsv, else the committed gate_timings.tsv). HEAVY_FIRST is the order for
-# checks that were never measured: the known long poles first, everything else after them.
+# The checks, in the order they are listed below. gate_dispatch.py starts them longest first,
+# by their last measured time (build/gate-timings.tsv, else the committed gate_timings.tsv).
 resultdir="$(mktemp -d)"
 
-HEAVY_FIRST=(
-  "$REPO_ROOT/test/parity/self_host_gen3_smoke.sh"
-  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/driver_acceptance_smoke.sh"
-  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"
-  "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/resolve_smoke.sh"
-  "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/malformed_input_smoke.sh"
-  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/cli_includes_smoke.sh"
-  "$REPO_ROOT/test/parity/stage1_build_and_bootstrap/compile_time_smoke.sh"
-  "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/adversarial_differential_smoke.sh"
-  "$REPO_ROOT/test/parity/backend_native_smoke.sh"
-  "$REPO_ROOT/test/parity/backend_and_llvm/packed_stores/packed_sparse_word_bounds_smoke.sh"
-  "$REPO_ROOT/test/parity/backend_and_llvm/packed_stores/packed_dense_word_bounds_smoke.sh"
-  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/arena_alloc_size_overflow_smoke.sh"
-  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/arena_runtime_lifecycle_smoke.sh"
-  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/arena_cache_concurrency_smoke.sh"
-  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/fixed_buffer_safety_smoke.sh"
-  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/runtime_string_allocation_smoke.sh"
-  "$REPO_ROOT/test/parity/runtime_library/memory_safety_checks/runtime_string_view_safety_smoke.sh"
-  "$REPO_ROOT/test/parity/regions_and_memory/view_lifetimes/sview_representation_safety_smoke.sh"
-  "$REPO_ROOT/test/parity/backend_and_llvm/values_and_layout/named_tuple_darray_smoke.sh"
-  "$REPO_ROOT/test/parity/regions_and_memory/view_lifetimes/sview_relocation_smoke.sh"
-  "$REPO_ROOT/test/parity/regions_and_memory/view_lifetimes/destroyed_view_lifetime_smoke.sh"
-  "$REPO_ROOT/test/parity/regions_and_memory/view_lifetimes/region_pool_release_lifetime_smoke.sh"
-  "$REPO_ROOT/test/parity/runtime_library/collections/json_opaque_dom_smoke.sh"
-  "$REPO_ROOT/test/parity/backend_and_llvm/declines_and_verification/no_partial_backend_output_smoke.sh"
-  "$REPO_ROOT/test/parity/backend_and_llvm/native_backend_cases/partitioned_emit_smoke.sh"
-  "$REPO_ROOT/test/parity/shared/gate_runner/gate_cache_key_smoke.sh"
-  "$REPO_ROOT/test/parity/stage1_build_and_bootstrap/s0cache_output_failure_smoke.sh"
-  "$REPO_ROOT/test/parity/runtime_library/collections/dict_index_optional_type_smoke.sh"
-  "$REPO_ROOT/test/parity/control_flow_and_patterns/loops_and_comprehensions/loop_smoke.sh"
-  "$REPO_ROOT/test/parity/backend_and_llvm/extern_abi/extern_view_abi_smoke.sh"
-  "$REPO_ROOT/test/parity/semantic_analysis/name_resolution_and_scopes/scope_binding_smoke.sh"
-  "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_internal_diff.sh"
-)
-
-# The named checks keep their descriptive labels; the glob keeps basenames, exactly as before.
-# available_checks counts every check, in the profile or not, for the profile's header line.
+# push NAME COMMAND...: one check. A smoke is named by its file name; the checks listed by
+# hand below have descriptive names. available_checks counts every check, in the profile or
+# not, for the profile's header line.
 declare -a JOB_NAMES JOB_CMDS
 available_checks=0
 push() {
@@ -368,7 +278,7 @@ push() {
 
 # SHARDS. A smoke that sweeps many independent programs declares `# gate-shards: N` and picks
 # its share through ELISA_GATE_SHARD (regression_sweep in test/repro/regression_programs.sh).
-# It runs as N checks, `NAME [K/N]`, so one long sweep no longer holds a single pool slot for
+# It runs as N checks, `NAME [K/N]`, so one long sweep does not hold a single pool slot for
 # the whole gate: the N shards spread over the pool and each is cached on its own.
 # A wide pool splits each sweep further, N times GATE_JOBS / 8, so a many-core host still has
 # more shards than workers. ELISA_GATE_SHARD_SCALE sets that factor; ELISA_GATE_NO_SHARDS=1
@@ -427,17 +337,11 @@ push_sweep() {
 push_smoke() { push_sweep "${1##*/}" "$1"; }
 
 push_sweep "behavioural differential corpus (ratchet)" "$REPO_ROOT/test/parity/driver_and_tooling/whole_program_oracles/differential_corpus.sh"
-# The heavy smokes go in FIRST (see HEAVY_FIRST): a short named check ahead of them occupies
-# a pool slot that a long pole needs at t=0.
-for h in "${HEAVY_FIRST[@]}"; do
-  [[ "$h" == *_smoke.sh && -f "$h" ]] && push_smoke "$h"
-done
 push "runtime drift guard (elisacore_std in sync)" "$REPO_ROOT/scripts/check_runtime_drift.sh"
 push "seeded stress (module-private state, both compilers, executed)" "$REPO_ROOT/test/stress/run_stress.sh"
 push "lexer parity (stage1 == stage0)" "$REPO_ROOT/test/parity/lexer_and_parser/lexer/run_parity.sh"
-# The checks below that run stage0's `go test` suites to get their oracle each write it into
-# a folder of their own (mktemp), and Go's build cache is safe to share, so they run on the
-# pool beside everything else.
+# The checks below that run Stage0's `go test` suites for their oracle each write it into a
+# folder of their own, so they run on the pool beside everything else.
 push "parser acceptance parity (stage1 == stage0)" "$REPO_ROOT/test/parity/lexer_and_parser/syntax_parity/parser_acceptance_diff.sh"
 push "semantic acceptance parity (stage1 == stage0)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/semantic_acceptance_diff.sh"
 push_sweep "diagnostics message parity (stage1 covers stage0)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostics_diff.sh"
@@ -447,14 +351,10 @@ push "parse-error message parity (ratchet)" "$REPO_ROOT/test/parity/lexer_and_pa
 push "diagnostic breadth baseline" "$REPO_ROOT/test/breadth/run.sh" --folder-baselines "$REPO_ROOT"/test/fixtures/diagnostics/*/
 push "diagnostic line parity (ratchet)" "$REPO_ROOT/test/parity/semantic_analysis/diagnostics_oracles/diagnostic_line_parity.sh"
 
-# Smokes live in area folders below test/parity; listed by file name, which names each check.
-parity_smokes=()
-while IFS= read -r smoke; do parity_smokes+=("$smoke"); done < <(find "$REPO_ROOT/test/parity" -type f -name '*_smoke.sh' | awk -F/ '{ print $NF "\t" $0 }' | sort | cut -f2-)
-heavy_first_list=$'\n'"$(printf '%s\n' "${HEAVY_FIRST[@]}")"$'\n'
-for smoke in "${parity_smokes[@]}"; do
-  [[ "$heavy_first_list" == *$'\n'"$smoke"$'\n'* ]] && continue
+# Every *_smoke.sh below test/parity is a check, named by its file name and listed in that order.
+while IFS= read -r smoke; do
   push_smoke "$smoke"
-done
+done < <(find "$REPO_ROOT/test/parity" -type f -name '*_smoke.sh' | awk -F/ '{ print $NF "\t" $0 }' | sort | cut -f2-)
 
 # Every check is one pool job; none waits on another.
 total_checks=${#JOB_NAMES[@]}
@@ -468,8 +368,8 @@ if [[ ${#SLOW_SKIPPED[@]} -gt 0 ]]; then
   printf '%s\n' "${SLOW_SKIPPED[@]}" | sort -rn | sed 's/^/   /'
 fi
 
-# One NUL-delimited record per check: resultdir, name, then the command words. Records are
-# separated by a DOUBLE NUL. Built with -0 throughout because the repo path contains spaces.
+# One record per check for the dispatcher: the result directory, the name and the command
+# words, each ended by a NUL, and an empty word to end the record. Paths may contain spaces.
 : > "$resultdir/cmdlist"
 for i in "${!JOB_NAMES[@]}"; do
   {
@@ -479,23 +379,19 @@ for i in "${!JOB_NAMES[@]}"; do
   } >> "$resultdir/cmdlist"
 done
 
-# Dispatch. Each worker re-enters this script in --exec-one mode and writes its own result
-# file, so no two workers share state or interleave output.
-# macOS system Python can add LIBRARY_PATH and SDKROOT while starting up. Preserve
-# the caller's actual values so workers see the same linker environment as the
-# freshness check above, even when ELISA_TOOL_PYTHON resolves to system Python.
+# Dispatch. macOS system Python can add LIBRARY_PATH and SDKROOT as it starts, so the caller's
+# values are handed over for the dispatcher to restore: the workers then link in the same
+# environment as the freshness check above.
 export ELISA_GATE_DISPATCH_LIBRARY_PATH_SET="${LIBRARY_PATH+x}"
 export ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE="${LIBRARY_PATH-}"
 export ELISA_GATE_DISPATCH_SDKROOT_SET="${SDKROOT+x}"
 export ELISA_GATE_DISPATCH_SDKROOT_VALUE="${SDKROOT-}"
 dispatch_status=0
-# Stage0 lets its heap grow many times past its live data to spend less time collecting, which
-# suits one large compile but not dozens at once. A soft limit of 4 GiB per Stage0 process
-# halves the peak of a large check's compiles for about a tenth more CPU, so more checks fit in
-# memory. A GOMEMLIMIT already set wins.
+# Stage0 lets its heap grow well past its live data to spend less time collecting, which suits
+# one large compile but not dozens at once. A soft limit per Stage0 process lets more checks
+# fit in memory. A GOMEMLIMIT already set wins.
 export GOMEMLIMIT="${GOMEMLIMIT:-4GiB}"
-# Measured now, after the prebuilds above and beside the reporter's build: the checks' memory
-# budget.
+# The checks' memory budget, measured now that the prebuilds have ended.
 GATE_MEMORY_KB="$(gate_memory_budget_kb)"
 "$ELISA_TOOL_PYTHON" "$REPO_ROOT/test/parity/shared/gate_runner/gate_dispatch.py" "$resultdir" "$REPO_ROOT" "$GATE_JOBS" $GATE_MEMORY_KB || dispatch_status=$?
 gate_reporter_built || exit 2
@@ -551,9 +447,8 @@ if [[ -n "${ELISA_GATE_LOG_DIR:-}" && -d "$ELISA_GATE_LOG_DIR" ]]; then
   fi
 fi
 
-rm -f /tmp/stage1_gate.$$.log
-# Remember what every check MEASURED this run, for `--profile quick`. A cached check reports
-# 0 s; that is not a measurement, so it keeps its previous time.
+# What every check measured in this run, for the next run's order and for `--profile quick`. A
+# cached check reports 0 s, which is not a measurement, so it keeps its previous time.
 mkdir -p "$(dirname "$GATE_TIMINGS_LIVE")"
 python3 "$REPO_ROOT/test/parity/shared/gate_runner/gate_timings.py" "$GATE_TIMINGS_LIVE" "$timings_file"
 if [[ -n "$GATE_SKIP_TIMINGS" ]]; then
@@ -567,8 +462,7 @@ if [[ -z "${ELISA_GATE_QUIET:-}" ]]; then
 fi
 rm -f "$timings_file"
 if [[ -n "${ELISA_S0_CACHE_STATS:-}" && -f "$ELISA_S0_CACHE_STATS" ]]; then
-  # Aggregate by KIND (the stats file is `kind<TAB>mode<TAB>why`, so counting whole lines
-  # printed one bucket per mode and read as gibberish). The per-mode census stays in the file.
+  # The stats file holds `KIND<TAB>MODE<TAB>REASON` for every Stage0 question.
   echo "stage0 oracle cache: $(awk -F'\t' '{n[$1]++} END{for (k in n) printf "%s=%s ", k, n[k]}' "$ELISA_S0_CACHE_STATS")"
   echo "  by mode: $(awk -F'\t' '$1!="bypass"{n[$1"/"$2]++} END{for (k in n) printf "%s=%s ", k, n[k]}' "$ELISA_S0_CACHE_STATS")"
   rm -f "$ELISA_S0_CACHE_STATS"
