@@ -1,0 +1,189 @@
+"""
+Concurrency churn inside loops (stage0's pool, task-group and await hot-loop lints).
+
+Creating a thread pool or a task group, or waiting for one, on every iteration of a loop is
+safe but usually serializes the batch or pays setup costs per item. Each finding is a
+warning, and wrapping the loop in `trusted Perf.HotLoop:` silences it.
+
+The walk follows stage0's shape. Only the outermost loops of a function are linted; a loop
+nested in a pool or nursery body at function level is not visited. Inside a linted loop:
+  * a `nursery` (unless it borrows a pool with `on(pool)`) or `pool name(...)` block reached
+    without crossing another loop or pool body creates a thread pool per iteration;
+  * a call to `task_group_new`, `task_group_wait_all`, `pool_new` or `pool_await` anywhere
+    in the loop, nested loops and pool bodies included, churns per iteration. A nursery
+    creates its task group with `task_group_new` and waits with `task_group_wait_all`, and
+    `wait all group` waits with `task_group_wait_all`, so both count as those calls.
+"""
+
+extend Semantic:
+    private:
+        const module ConcurrencyChurn:
+            NURSERY: sview = "nursery"
+            GROUP_NEW: sview = "task_group_new"
+            GROUP_WAIT_ALL: sview = "task_group_wait_all"
+            POOL_NEW: sview = "pool_new"
+            POOL_AWAIT: sview = "pool_await"
+            HOT_LOOP_FAMILY: sview = "Perf"
+            HOT_LOOP_MEMBER: sview = "HotLoop"
+
+        # Whether a block is `trusted Perf.HotLoop:`, the acknowledgment that silences these lints.
+        def churn_block_is_hot_loop(kind: sview, clause: darray[sview]&) -> bool:
+            can Abort.Panic:
+                return false if kind != "trusted"
+                return any grant in clause where effect_ref_family(grant) == ConcurrencyChurn::HOT_LOOP_FAMILY and (effect_ref_member(grant) == ConcurrencyChurn::HOT_LOOP_MEMBER or effect_ref_group_has_member(grant, ConcurrencyChurn::HOT_LOOP_MEMBER))
+
+        # The block kinds stage0 walks through when looking for loops and pool statements:
+        # its scope, can/trusted, region and in-store statements.
+        def churn_block_is_transparent(kind: sview) -> bool:
+            return when kind:
+                "scope" | "can" | "trusted" | "region" | "in" -> true
+                _ -> false
+
+        def churn_report(subject: sview, position: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ConcurrencyLoopChurn, name: subject, line: position.line, pos: position, expected: "", actual: ""})
+
+        # Whether a statement at `position` is a `wait all group` statement.
+        def churn_is_wait_all(position: Ast::Pos, annotations: darray[Ast::EnumAnnotation]&) -> bool:
+            return any annotation in annotations where annotation.owner == "__wait_all" and annotation.line == position.line and annotation.offset == position.offset
+
+        # Report the churning calls in one expression.
+        def churn_expression_calls(expression: Ast::Expr, annotations: darray[Ast::EnumAnnotation]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Call(callee, arguments, _, call_position):
+                        callee_name: sview = ident_name_of(callee)
+                        churning: bool = when callee_name:
+                            "task_group_new" | "task_group_wait_all" | "pool_new" | "pool_await" -> true
+                            _ -> false
+                        table <- churn_report(callee_name, call_position, table) if churning
+                        table <- churn_expression_calls(callee, annotations, table)
+                        for argument in arguments |table| -> table:
+                            table <- churn_expression_calls(argument, annotations, table)
+                    Expr.Field(inner, _, _) | Expr.Paren(inner, _) | Expr.Unary(_, inner, _) | Expr.Move(inner, _):
+                        table <- churn_expression_calls(inner, annotations, table)
+                    Expr.Binary(left, _, right, _) | Expr.Index(left, right, _):
+                        table <- churn_expression_calls(left, annotations, table)
+                        table <- churn_expression_calls(right, annotations, table)
+                    Expr.If(condition, yes, no, _):
+                        table <- churn_expression_calls(condition, annotations, table)
+                        table <- churn_expression_calls(yes, annotations, table)
+                        table <- churn_expression_calls(no, annotations, table)
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _):
+                        for element in elements |table| -> table:
+                            table <- churn_expression_calls(element, annotations, table)
+                    Expr.Block(statements, value, _, _):
+                        table <- churn_statement_calls(statements, annotations, table)
+                        table <- churn_expression_calls(value, annotations, table)
+                    _:
+                        pass
+
+        # Report the churning calls in a loop body: every statement, nested loops and pool
+        # bodies included, except what a `trusted Perf.HotLoop:` block holds.
+        def churn_statement_calls(statements: darray[Ast::Stmt], annotations: darray[Ast::EnumAnnotation]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table| -> table:
+                    match statement:
+                        Stmt.Expr(expression, position):
+                            if churn_is_wait_all(position, annotations):
+                                table <- churn_report(ConcurrencyChurn::GROUP_WAIT_ALL, position, table)
+                            table <- churn_expression_calls(expression, annotations, table)
+                        Stmt.VarDecl(_, _, value, _):
+                            table <- churn_expression_calls(value, annotations, table)
+                        Stmt.Assign(target, _, value, _):
+                            table <- churn_expression_calls(target, annotations, table)
+                            table <- churn_expression_calls(value, annotations, table)
+                        Stmt.Return(value, _):
+                            table <- churn_expression_calls(returned, annotations, table) if value is returned
+                        Stmt.If(condition, then_body, else_body, _):
+                            table <- churn_expression_calls(condition, annotations, table)
+                            table <- churn_statement_calls(then_body, annotations, table)
+                            table <- churn_statement_calls(else_body, annotations, table)
+                        Stmt.While(condition, body, _):
+                            table <- churn_expression_calls(condition, annotations, table)
+                            table <- churn_statement_calls(body, annotations, table)
+                        Stmt.For(_, _, iterable, body, _):
+                            table <- churn_expression_calls(iterable, annotations, table)
+                            table <- churn_statement_calls(body, annotations, table)
+                        Stmt.Match(scrutinee, arms, _):
+                            table <- churn_expression_calls(scrutinee, annotations, table)
+                            for arm in arms |table| -> table:
+                                table <- churn_statement_calls(arm.body, annotations, table)
+                        Stmt.Block(kind, clause, _, body, position):
+                            continue if churn_block_is_hot_loop(kind, clause)
+                            if kind == ConcurrencyChurn::NURSERY:
+                                table <- churn_report(ConcurrencyChurn::GROUP_NEW, position, table)
+                            table <- churn_statement_calls(body, annotations, table)
+                            if kind == ConcurrencyChurn::NURSERY:
+                                table <- churn_report(ConcurrencyChurn::GROUP_WAIT_ALL, position, table)
+                        _:
+                            pass
+
+        # Report the pool and nursery statements of a loop body that are reached without
+        # crossing another loop or pool body.
+        def churn_pool_statements(statements: darray[Ast::Stmt], table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table| -> table:
+                    match statement:
+                        Stmt.Block(kind, clause, binding, body, position):
+                            continue if churn_block_is_hot_loop(kind, clause)
+                            borrows_pool: bool = clause.count > 0 and clause[0] == "on"
+                            if kind == ConcurrencyChurn::NURSERY and not borrows_pool:
+                                table <- churn_report(ConcurrencyChurn::NURSERY, position, table)
+                            elif kind == "pool":
+                                header: mutable darray[u8] = []
+                                header.extend("pool ")
+                                header.extend(binding)
+                                header.extend("(...)")
+                                table <- churn_report(intern_joined_text(header, table), position, table)
+                            elif churn_block_is_transparent(kind):
+                                table <- churn_pool_statements(body, table)
+                        Stmt.If(_, then_body, else_body, _):
+                            table <- churn_pool_statements(then_body, table)
+                            table <- churn_pool_statements(else_body, table)
+                        Stmt.Match(_, arms, _):
+                            for arm in arms |table| -> table:
+                                table <- churn_pool_statements(arm.body, table)
+                        _:
+                            pass
+
+        # Lint each outermost loop of a statement list.
+        def churn_outermost_loops(statements: darray[Ast::Stmt], annotations: darray[Ast::EnumAnnotation]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table| -> table:
+                    match statement:
+                        Stmt.For(_, _, _, body, _):
+                            table <- churn_pool_statements(body, table)
+                            table <- churn_statement_calls(body, annotations, table)
+                        Stmt.While(_, body, _):
+                            table <- churn_pool_statements(body, table)
+                            table <- churn_statement_calls(body, annotations, table)
+                        Stmt.If(_, then_body, else_body, _):
+                            table <- churn_outermost_loops(then_body, annotations, table)
+                            table <- churn_outermost_loops(else_body, annotations, table)
+                        Stmt.Match(_, arms, _):
+                            for arm in arms |table| -> table:
+                                table <- churn_outermost_loops(arm.body, annotations, table)
+                        Stmt.Block(kind, clause, _, body, _):
+                            continue if churn_block_is_hot_loop(kind, clause) or not churn_block_is_transparent(kind)
+                            table <- churn_outermost_loops(body, annotations, table)
+                        _:
+                            pass
+
+        def churn_declarations(declarations: darray[Ast::Decl], annotations: darray[Ast::EnumAnnotation]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table| -> table:
+                    match declaration:
+                        Decl.Func(_, _, _, body, _, _, _):
+                            table <- churn_outermost_loops(body, annotations, table)
+                        Decl.Module(_, body, _):
+                            table <- churn_declarations(body, annotations, table)
+                        Decl.Scoped(body, _):
+                            table <- churn_declarations(body, annotations, table)
+                        _:
+                            pass
+
+    public:
+        def check_concurrency_loop_churn(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table <- churn_declarations(file.top_decls, file.enum_annotations, table)

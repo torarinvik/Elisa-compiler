@@ -1,0 +1,212 @@
+"""
+How much a counting loop grows each darray, as stage0's reserve bound scan computes it.
+
+The scan walks a loop body in source order. A `name.push(value)` or `name.extend(values)`
+whose receiver is a plain name grows that name by one element; a push of a list literal
+grows it by the literal's length. A nested counting loop `for i in 0..<BOUND:` grows each
+name by BOUND times the nested body's growth. Growth inside any other nested loop cannot be
+bounded, so that name drops out of the scan for good.
+
+Bounds and growths are kept as the text stage0 prints in its reserve hint: an integer, a
+name, a field path, or a fully parenthesized `(a + b)` / `(a * b)`. Integers fold, a factor
+of one disappears, and adding a bound to itself doubles it.
+"""
+
+extend Semantic:
+    private:
+        struct ReserveBound:
+            present: bool
+            is_integer: bool
+            integer: i64
+            text: sview @source
+
+        def reserve_bound_absent() -> ReserveBound:
+            return ReserveBound{present: false, is_integer: false, integer: 0, text: ""}
+
+        def reserve_bound_integer(value: i64, table: mutable SymbolTable&) -> ReserveBound:
+            can Memory.Allocate, Abort.Panic:
+                bytes: mutable darray[u8] = []
+                push_int(bytes, value)
+                return ReserveBound{present: true, is_integer: true, integer: value, text: intern_joined_text(bytes, table)}
+
+        def reserve_bound_binary(left: ReserveBound, operator: sview, right: ReserveBound, table: mutable SymbolTable&) -> ReserveBound:
+            can Memory.Allocate, Abort.Panic:
+                bytes: mutable darray[u8] = []
+                bytes.push(40)
+                bytes.extend(left.text)
+                bytes.extend(operator)
+                bytes.extend(right.text)
+                bytes.push(41)
+                return ReserveBound{present: true, is_integer: false, integer: 0, text: intern_joined_text(bytes, table)}
+
+        def reserve_bound_multiply(left: ReserveBound, right: ReserveBound, table: mutable SymbolTable&) -> ReserveBound:
+            can Memory.Allocate, Abort.Panic:
+                return right if left.is_integer and left.integer == 1
+                return left if right.is_integer and right.integer == 1
+                return reserve_bound_integer(left.integer * right.integer, table) if left.is_integer and right.is_integer
+                return reserve_bound_binary(left, " * ", right, table)
+
+        def reserve_bound_add(left: ReserveBound, right: ReserveBound, table: mutable SymbolTable&) -> ReserveBound:
+            can Memory.Allocate, Abort.Panic:
+                return right if not left.present
+                return left if not right.present
+                return reserve_bound_integer(left.integer + right.integer, table) if left.is_integer and right.is_integer
+                return reserve_bound_multiply(left, reserve_bound_integer(2, table), table) if left.text == right.text
+                return reserve_bound_binary(left, " + ", right, table)
+
+        # The bound of a source expression stage0 can repeat before a loop: a name, an
+        # integer, a field path, or a sum or product of those. Anything else is absent.
+        def reserve_bound_of(expression: Ast::Expr, table: mutable SymbolTable&) -> ReserveBound:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Ident(name, _):
+                        return ReserveBound{present: true, is_integer: false, integer: 0, text: name}
+                    Expr.IntLit(value, _):
+                        return reserve_bound_integer(value, table)
+                    Expr.Field(object, field, _):
+                        object_bound: ReserveBound = reserve_bound_of(object, table)
+                        return reserve_bound_absent() if not object_bound.present
+                        bytes: mutable darray[u8] = []
+                        bytes.extend(object_bound.text)
+                        bytes.push(46)
+                        bytes.extend(field)
+                        return ReserveBound{present: true, is_integer: false, integer: 0, text: intern_joined_text(bytes, table)}
+                    Expr.Binary(left, operator, right, _):
+                        return reserve_bound_absent() if operator != TokenKind.Plus and operator != TokenKind.Star
+                        left_bound: ReserveBound = reserve_bound_of(left, table)
+                        right_bound: ReserveBound = reserve_bound_of(right, table)
+                        return reserve_bound_absent() if not left_bound.present or not right_bound.present
+                        return reserve_bound_binary(left_bound, " + " if operator == TokenKind.Plus else " * ", right_bound, table)
+                    _:
+                        return reserve_bound_absent()
+
+        # The bound of a counting loop `for i in 0..<BOUND:`, else absent.
+        def counting_loop_bound(iterable: Ast::Expr, table: mutable SymbolTable&) -> ReserveBound:
+            can Memory.Allocate, Abort.Panic:
+                match iterable:
+                    Expr.Binary(start, operator, bound, _):
+                        starts_at_zero: bool = match start:
+                            Expr.IntLit(value, _): value == 0
+                            _: false
+                        return reserve_bound_of(bound, table) if starts_at_zero and operator == TokenKind.RangeLt
+                        return reserve_bound_absent()
+                    _:
+                        return reserve_bound_absent()
+
+        struct GrowthScan:
+            names: mutable darray[sview]
+            counts: mutable darray[ReserveBound]
+            disqualified: mutable darray[sview]
+
+        def growth_scan_index(scan: GrowthScan&, name: sview) -> usize:
+            for index in 0..<scan.names.count |scan, name|:
+                return index if scan.names[index] == name
+            return scan.names.count
+
+        def growth_scan_grow(scan: mutable GrowthScan&, name: sview, growth: ReserveBound, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if any dropped in scan.disqualified where dropped == name
+                index: usize = growth_scan_index(scan, name)
+                if index == scan.names.count:
+                    scan.names.push(name)
+                    scan.counts.push(growth)
+                else:
+                    scan.counts[index] <- reserve_bound_add(scan.counts[index], growth, table)
+
+        def growth_scan_disqualify(scan: mutable GrowthScan&, name: sview) -> void:
+            can Memory.Allocate, Abort.Panic:
+                scan.disqualified.push(name) if not any dropped in scan.disqualified where dropped == name
+
+        # The receiver and method of `name.push(...)` / `name.extend(...)`, else an empty receiver.
+        def growth_scan_call_target(callee: Ast::Expr) -> (receiver: sview, method: sview):
+            match callee:
+                Expr.Field(object, method, _):
+                    return ("", "") if method != "push" and method != "extend"
+                    return match object:
+                        Expr.Ident(receiver, _): (receiver, method)
+                        _: ("", "")
+                _:
+                    return ("", "")
+
+        # The elements one growth call adds: a pushed non-empty list literal adds its length.
+        def growth_scan_call_elements(method: sview, arguments: darray[Ast::Expr]&) -> usize:
+            return 1 if method != "push" or arguments.count != 1
+            return match arguments[0]:
+                Expr.Array(items, _): items.count if items.count > 0 else 1
+                _: 1
+
+        # Record the growth calls of one expression.
+        def growth_scan_expression(expression: Ast::Expr, loop_depth: usize, scan: mutable GrowthScan&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Call(callee, arguments, _, _):
+                        growth: (receiver: sview, method: sview) = growth_scan_call_target(callee)
+                        if growth.receiver != "":
+                            if loop_depth > 0:
+                                growth_scan_disqualify(scan, growth.receiver)
+                                return
+                            growth_scan_grow(scan, growth.receiver, reserve_bound_integer(growth_scan_call_elements(growth.method, arguments).i64(), table), table)
+                            return
+                        growth_scan_expression(callee, loop_depth, scan, table)
+                        for argument in arguments |loop_depth, scan, table|:
+                            growth_scan_expression(argument, loop_depth, scan, table)
+                    Expr.Field(inner, _, _) | Expr.Paren(inner, _) | Expr.Unary(_, inner, _) | Expr.Move(inner, _):
+                        growth_scan_expression(inner, loop_depth, scan, table)
+                    Expr.Binary(left, _, right, _) | Expr.Index(left, right, _):
+                        growth_scan_expression(left, loop_depth, scan, table)
+                        growth_scan_expression(right, loop_depth, scan, table)
+                    _:
+                        pass
+
+        # Record the growth of a statement list, nested at `loop_depth` unbounded loops.
+        def growth_scan_statements(statements: darray[Ast::Stmt], loop_depth: usize, scan: mutable GrowthScan&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |loop_depth, scan, table|:
+                    match statement:
+                        Stmt.Expr(expression, _):
+                            growth_scan_expression(expression, loop_depth, scan, table)
+                        Stmt.VarDecl(_, _, value, _):
+                            growth_scan_expression(value, loop_depth, scan, table)
+                        Stmt.Assign(target, _, value, _):
+                            growth_scan_expression(target, loop_depth, scan, table)
+                            growth_scan_expression(value, loop_depth, scan, table)
+                        Stmt.Return(value, _):
+                            growth_scan_expression(returned, loop_depth, scan, table) if value is returned
+                        Stmt.If(condition, then_body, else_body, _):
+                            growth_scan_expression(condition, loop_depth, scan, table)
+                            growth_scan_statements(then_body, loop_depth, scan, table)
+                            growth_scan_statements(else_body, loop_depth, scan, table)
+                        Stmt.While(condition, body, _):
+                            growth_scan_expression(condition, loop_depth + 1, scan, table)
+                            growth_scan_statements(body, loop_depth + 1, scan, table)
+                        Stmt.For(_, _, iterable, body, _):
+                            bound: ReserveBound = counting_loop_bound(iterable, table)
+                            if loop_depth == 0 and bound.present:
+                                inner: mutable GrowthScan = GrowthScan{names: [], counts: [], disqualified: []}
+                                growth_scan_statements(body, 0, inner, table)
+                                for index in 0..<inner.names.count |inner, bound, scan, table|:
+                                    growth_scan_grow(scan, inner.names[index], reserve_bound_multiply(bound, inner.counts[index], table), table)
+                            else:
+                                growth_scan_expression(iterable, loop_depth + 1, scan, table)
+                                growth_scan_statements(body, loop_depth + 1, scan, table)
+                        Stmt.Match(scrutinee, arms, _):
+                            growth_scan_expression(scrutinee, loop_depth, scan, table)
+                            for arm in arms |loop_depth, scan, table|:
+                                growth_scan_statements(arm.body, loop_depth, scan, table)
+                        Stmt.Block(_, _, _, body, _):
+                            growth_scan_statements(body, loop_depth, scan, table)
+                        _:
+                            pass
+
+        # The names a loop body grows, first-grown first, each with its growth per iteration.
+        # A name also grown inside an unbounded nested loop is left out.
+        def counting_fill_growth(body: darray[Ast::Stmt], table: mutable SymbolTable&) -> GrowthScan:
+            can Memory.Allocate, Abort.Panic:
+                scan: mutable GrowthScan = GrowthScan{names: [], counts: [], disqualified: []}
+                growth_scan_statements(body, 0, scan, table)
+                kept: mutable GrowthScan = GrowthScan{names: [], counts: [], disqualified: []}
+                for index in 0..<scan.names.count |scan, kept|:
+                    if not any dropped in scan.disqualified where dropped == scan.names[index]:
+                        kept.names.push(scan.names[index])
+                        kept.counts.push(scan.counts[index])
+                return kept
