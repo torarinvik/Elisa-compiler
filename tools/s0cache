@@ -49,7 +49,7 @@ from s0cache_spool import CACHE_TEXT_MAX_BYTES, _drain_child_stream, replay_spoo
 from s0cache_identity import (binary_hash, cache_root, executable_on_path, is_native_tool_image,
                               read_cache_file_bounded, regular_file_identity, valid_certificate)
 from s0cache_sources import include_closure, include_closure_unchanged
-from s0cache_store import mark_used, standard_library_digest, sweep_if_due
+from s0cache_store import mark_used, publish_entry, standard_library_digest
 
 SAFE_MODES = {"obj", "llvm", "bc", "ast", "lowered", "semantic", "facts", "unsafe", "progress",
               "fmt", "doc", "iface", "deps", "deps-json", "ir", "packed", "header", "tokens",
@@ -263,10 +263,11 @@ class Uncacheable(Exception):
 
 
 class CacheRequest(tuple):
-    """Where one call's stored answer lives, and what replaying it needs."""
+    """Where one call's stored answer lives, and what replaying it needs. REJECTION_ENTRY, for
+    a binary mode, holds a rejection under a key without the source path, or is None."""
     __slots__ = ()
-    def __new__(cls, mode, output, inpath, base, closure, entry):
-        return tuple.__new__(cls, (mode, output, inpath, base, closure, entry))
+    def __new__(cls, mode, output, inpath, base, closure, entry, rejection_entry=None):
+        return tuple.__new__(cls, (mode, output, inpath, base, closure, entry, rejection_entry))
 
 
 def cache_request(real, argv):
@@ -358,30 +359,44 @@ def cache_request(real, argv):
     if not os.path.isabs(inputs[0]):
         h.update(b"input-spelling\0" + inputs[0].encode() + b"\0cwd\0" + os.getcwd().encode() + b"\0")
     h.update(("\0".join(keyed) + ("\0-o" if output is not None else "")).encode() + b"\0\0")
+    names_own_path = any(inpath.encode() in data or base.encode() in data for _, data, _ in closure)
+    # A binary mode's rejection writes no artifact, and its diagnostics are masked like a
+    # textual answer, so it keeps a key without the source path: the same probe written to a
+    # fresh temporary folder on every run finds it again.
+    rejection_hash = h.copy() if mode in BINARY_MODES and output is not None and not names_own_path else None
     if mode in BINARY_MODES:
         # Binary artifacts keep their original bytes. Include exact source paths
         # in their key so debug paths never need a length-changing placeholder.
         h.update(b"binary-path\0" + inpath.encode() + b"\0" + base.encode() + b"\0")
-    elif any(inpath.encode() in data or base.encode() in data for _, data, _ in closure):
+    elif names_own_path:
         # User text that literally names its source directory must not be
         # normalized as if it were a compiler-generated diagnostic path.
         h.update(b"text-literal-path\0" + inpath.encode() + b"\0" + base.encode() + b"\0")
     for name in KEYED_ENV:
         if name in os.environ:
             h.update(name.encode() + b"=" + os.environ[name].encode() + b"\0")
-    h.update(b"\0closure\0")
+    closure_hash = hashlib.sha256(b"\0closure\0")
     for path, data, _ in closure:
-        h.update(key_name(path, base, repo).encode() + b"\0" + str(len(data)).encode() + b"\0")
-        h.update(data)
+        closure_hash.update(key_name(path, base, repo).encode() + b"\0" + str(len(data)).encode() + b"\0")
+        closure_hash.update(data)
+    rejection_entry = None
+    if rejection_hash is not None:
+        for name in KEYED_ENV:
+            if name in os.environ:
+                rejection_hash.update(name.encode() + b"=" + os.environ[name].encode() + b"\0")
+        rejection_hash.update(b"binary-rejection\0" + closure_hash.digest())
+        rejection_key = rejection_hash.hexdigest()
+        rejection_entry = os.path.join(cache_root(), rejection_key[:2], rejection_key[2:])
+    h.update(closure_hash.digest())
     key = h.hexdigest()
     entry = os.path.join(cache_root(), key[:2], key[2:])
-    return CacheRequest(mode, output, inpath, base, closure, entry)
+    return CacheRequest(mode, output, inpath, base, closure, entry, rejection_entry)
 
 
 def stored_answer(request):
     """The stored (exit status, stdout, stderr, -o artifact or None) for REQUEST, or None when
     its entry is missing, torn, or a rejection that cannot replay at its output path now."""
-    mode, output, inpath, base, closure, entry = request
+    mode, output, inpath, base, closure, entry, _ = request
     rc_file = os.path.join(entry, "rc")
     if not (cache_entry_paths_are_regular(entry) and os.path.isfile(rc_file)):
         return None
@@ -434,8 +449,11 @@ def main():
         request = cache_request(real, argv)
     except Uncacheable as reason:
         passthrough(real, argv, reason.mode, reason.why)
-    mode, output, inpath, base, closure, entry = request
+    mode, output, inpath, base, closure, entry, rejection_entry = request
     answer = stored_answer(request)
+    if answer is None and rejection_entry is not None:
+        answer = stored_answer(CacheRequest(mode, output, inpath, base, closure, rejection_entry))
+        entry = rejection_entry if answer is not None else entry
     if answer is not None:
         rc, out, err, art = answer
         try:
@@ -544,43 +562,14 @@ def main():
                             and len(cached_err) <= CACHE_TEXT_MAX_BYTES
                             and (cached_art is None or len(cached_art) < CACHE_OBJECT_MAX_BYTES))
     if cacheable_return:
-        tmp = None
-        try:
-            shard = os.path.dirname(entry)
-            if os.path.islink(shard) or os.path.islink(entry):
-                raise OSError("symlinked cache shard or entry")
-            os.makedirs(shard, exist_ok=True)
-            if os.path.islink(shard) or os.path.islink(entry):
-                raise OSError("symlinked cache shard or entry")
-            tmp = tempfile.mkdtemp(prefix="w.", dir=shard)
-            with open(os.path.join(tmp, "out"), "wb") as f:
-                f.write(cached_out)
-            with open(os.path.join(tmp, "err"), "wb") as f:
-                f.write(cached_err)
-            with open(os.path.join(tmp, "certificate"), "wb") as f:
-                f.write(certificate_data)
-            with open(os.path.join(tmp, "path"), "wb") as f:
-                f.write(inpath.encode() + b"\n" + base.encode())
-            if have_art:
-                with open(os.path.join(tmp, "obj"), "wb") as f:
-                    f.write(cached_art)
-            if rejection_left_no_output:
-                open(os.path.join(tmp, REJECTION_LEFT_NO_OUTPUT), "wb").close()
-            with open(os.path.join(tmp, "rc"), "w") as f:
-                f.write(str(proc.returncode))
-            try:
-                if not include_closure_unchanged(closure):
-                    raise OSError("source/include changed before cache publication")
-                os.rename(tmp, entry)
-                tmp = None
-                sweep_if_due(cache_root())
-            except OSError:
-                pass  # a concurrent writer won
-        except OSError:
-            pass
-        finally:
-            if tmp is not None:
-                shutil.rmtree(tmp, ignore_errors=True)
+        target = rejection_entry if rejection_entry is not None and rejection_left_no_output else entry
+        publish_entry(target, cache_root(), {
+            "out": cached_out, "err": cached_err, "certificate": certificate_data,
+            "path": inpath.encode() + b"\n" + base.encode(),
+            "obj": cached_art if have_art else None,
+            REJECTION_LEFT_NO_OUTPUT: b"" if rejection_left_no_output else None,
+            "rc": str(proc.returncode).encode(),
+        }, lambda: include_closure_unchanged(closure))
     sys.exit(proc.returncode)
 
 

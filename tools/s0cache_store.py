@@ -167,3 +167,37 @@ def sweep_if_due(root):
             continue
         shutil.rmtree(doomed, ignore_errors=True)
         total -= size
+
+
+def publish_entry(entry, root, files, sources_unchanged):
+    """Write FILES (name -> bytes, None to leave out) as the cache entry ENTRY, atomically.
+    `rc` is written last. Nothing is published when SOURCES_UNCHANGED() is false by then, the
+    entry or its shard is a symlink, or a concurrent writer published it first."""
+    tmp = None
+    try:
+        shard = os.path.dirname(entry)
+        if os.path.islink(shard) or os.path.islink(entry):
+            raise OSError("symlinked cache shard or entry")
+        os.makedirs(shard, exist_ok=True)
+        if os.path.islink(shard) or os.path.islink(entry):
+            raise OSError("symlinked cache shard or entry")
+        tmp = tempfile.mkdtemp(prefix="w.", dir=shard)
+        for name, data in files.items():
+            if data is not None and name != "rc":
+                with open(os.path.join(tmp, name), "wb") as f:
+                    f.write(data)
+        with open(os.path.join(tmp, "rc"), "wb") as f:
+            f.write(files["rc"])
+        try:
+            if not sources_unchanged():
+                raise OSError("source/include changed before cache publication")
+            os.rename(tmp, entry)
+            tmp = None
+            sweep_if_due(root)
+        except OSError:
+            pass  # a concurrent writer won
+    except OSError:
+        pass
+    finally:
+        if tmp is not None:
+            shutil.rmtree(tmp, ignore_errors=True)
