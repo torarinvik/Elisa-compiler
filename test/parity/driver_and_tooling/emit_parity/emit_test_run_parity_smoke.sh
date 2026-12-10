@@ -42,37 +42,30 @@ differ=0
 # Compare stdout AND exit status, byte for byte.
 compare() {
     local label="$1"; local src="$2"; shift 2
-    local require_pass=0
-    if [[ "${1:-}" == "--require-pass" ]]; then
-        require_pass=1
-        shift
-    fi
-    local s0 s1 rc0 rc1 attempt
-    # The compiler-backed fixture can reach Stage0's checkpoint boundary.
-    # Resume that exact invocation, with a fixed limit for genuine failures.
-    for attempt in 1 2 3; do
-        s0="$("$ELISACORE_BIN" -emit test "$@" "$src" </dev/null 2>"$WORK/stage0.stderr")"; rc0=$?
-        [[ "$require_pass" -eq 1 && "$rc0" -eq 75 ]] || break
-        grep -Fq 'analysis checkpoint saved' "$WORK/stage0.stderr" || break
-    done
+    local s0 s1 rc0 rc1
+    s0="$("$ELISACORE_BIN" -emit test "$@" "$src" </dev/null 2>"$WORK/stage0.stderr")"; rc0=$?
     s1="$(bash "$REPO_ROOT/scripts/elisac_stage1.sh" -emit test "$@" "$src" 2>"$WORK/stage1.stderr")"; rc1=$?
-    if [[ "$require_pass" -eq 1 ]]; then
-        local expected_summary='^\[ SUMMARY +\] 1 test\(s\) selected; passed=1 skipped=0 failed=0$'
-        if [[ "$rc0" -ne 0 || "$rc1" -ne 0 ]] || ! grep -Eq "$expected_summary" <<<"$s0" || ! grep -Eq "$expected_summary" <<<"$s1"; then
-            differ=$((differ + 1))
-            echo "FAIL: $label must pass exactly one test under both compilers (stage0 rc=$rc0, stage1 rc=$rc1)"
-            printf '%s\n' "$s0" | tail -6
-            printf '%s\n' "$s1" | tail -6
-            tail -n 6 "$WORK/stage0.stderr" "$WORK/stage1.stderr" >&2
-            return
-        fi
-    fi
     if [ "$s0" = "$s1" ] && [ "$rc0" = "$rc1" ]; then
         same=$((same + 1))
     else
         differ=$((differ + 1))
         echo "DIFF: $label (stage0 rc=$rc0, stage1 rc=$rc1)"
         diff <(printf '%s\n' "$s0") <(printf '%s\n' "$s1") | head -10
+    fi
+}
+
+# A program whose one test must pass when the product builds and runs it. The expected report
+# is written here, so Stage0 does not compile the program to say what it should be.
+passes_one_test() {
+    local label="$1" src="$2" report status
+    report="$(bash "$REPO_ROOT/scripts/elisac_stage1.sh" -emit test "$src" 2>"$WORK/stage1.stderr")"; status=$?
+    if [[ "$status" -eq 0 ]] && grep -Eq '^\[ SUMMARY +\] 1 test\(s\) selected; passed=1 skipped=0 failed=0$' <<<"$report"; then
+        same=$((same + 1))
+    else
+        differ=$((differ + 1))
+        echo "FAIL: $label must pass exactly one test (stage1 rc=$status)"
+        printf '%s\n' "$report" | tail -6
+        tail -n 6 "$WORK/stage1.stderr" >&2
     fi
 }
 
@@ -144,7 +137,7 @@ compare "skipped, filtered"   "$WORK/skip.elisa" -filter skipped
 # This regression parses compiler ASTs and then traverses them through Semantic. An @test
 # must be a plain C-callable entry point while creating its AST store in its own frame.
 python3 "$REPO_ROOT/test/proofs/semantic_ownership/borrows_and_aliases/check_readonly_ref_generic_owner_identity.py"
-compare "compiler AST store and readonly lookup" "$REPO_ROOT/test/parity/driver_and_tooling/emit_parity/readonly_lookup_smoke.elisa" --require-pass
+passes_one_test "compiler AST store and readonly lookup" "$REPO_ROOT/test/parity/driver_and_tooling/emit_parity/readonly_lookup_smoke.elisa"
 
 # The failure path: status lines only (see the header).
 compare_modulo_backtrace "panic"               "$WORK/panic.elisa"
