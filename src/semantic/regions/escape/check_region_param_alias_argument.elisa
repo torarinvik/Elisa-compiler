@@ -1,0 +1,81 @@
+# A call that hands a callee's inferred-region parameter a reference local standing for a
+# container parameter with no region of its own (stage0's call-site binding of inferred region
+# parameters).
+#
+#     def grow(xs: mutable darray[i64]&) -> i64:      # grows xs: gains `@__rg_xs`
+#         xs.push(1)
+#         return 1
+#
+#     def caller(xs: mutable darray[i64]&) -> i64:
+#         alias: mutable darray[i64]& = xs
+#         return grow(alias)                           # nothing binds `@__rg_xs`
+#
+# The forwarding rule of region_container_param_inference.elisa follows a parameter passed on
+# directly, not through a reference local, so `caller`'s `xs` gains no region and the alias has
+# none to give: "cannot infer the region of parameter "xs" for call to "grow"". A call inside a
+# program-lifetime `in` block binds the program region instead and is not reported.
+extend Semantic:
+    private:
+        # The flat column of the region-less container parameter of the function at ROW that
+        # the reference local NAME of SCAN was declared from, or -1.
+        def rpa_aliased_parameter(inference: RegionContainerInference&, row: usize, scan: RegionContainerScan&, name: sview) -> i64:
+            can Abort.Panic:
+                return -1 if rci_named_parameter(inference, row, name) >= 0
+                source: sview = for index in 0..<scan.alias_names.count |found: sview = sview("", 0, 0)| -> found:
+                    if scan.alias_names[index] == name:
+                        found <- scan.alias_sources[index]
+                        break
+                column: i64 = rci_named_parameter(inference, row, source)
+                return -1 if column < 0 or not inference.container[column.usize()] or inference.needs_region[column.usize()]
+                column
+
+        def rpa_check_function(inference: RegionContainerInference&, row: usize, scan: RegionContainerScan&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for call in 0..<scan.call_roots.count |table| -> table:
+                    continue if scan.call_in_program_region[call]
+                    continue if rpa_aliased_parameter(inference, row, scan, scan.call_roots[call]) < 0
+                    binding: (binds: bool, column: i64) = rci_call_binds_region(inference, scan, call)
+                    continue if not binding.binds or not inference.needs_region[binding.column.usize()]
+                    position: Ast::Pos = scan.call_positions_in_source[call]
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionParamUninferable, name: scan.call_callees[call], pos: position, line: position.line, expected: "", actual: inference.parameter_names[binding.column.usize()]})
+
+        # The parameter whose inferred region receives argument TARGET (1-based) of the call
+        # whose argument at SOURCE_POSITION is a function-local value, or "".
+        def rpa_store_target_parameter(inference: RegionContainerInference&, scans: darray[RegionContainerScan]&, source_position: Ast::Pos, target: u32) -> sview:
+            can Abort.Panic:
+                for row in 0..<scans.count |found: sview = sview("", 0, 0)| -> found:
+                    scan: RegionContainerScan& = &scans[row]
+                    for source in 0..<scan.call_roots.count |found|:
+                        argument_position: Ast::Pos = scan.argument_positions_in_source[source]
+                        continue if argument_position.line != source_position.line or argument_position.offset != source_position.offset
+                        call_position: Ast::Pos = scan.call_positions_in_source[source]
+                        for call in 0..<scan.call_roots.count |found|:
+                            continue if scan.call_positions_in_source[call].offset != call_position.offset or scan.call_positions_in_source[call].line != call_position.line
+                            continue if scan.call_positions[call] + 1 != target or scan.call_argument_names[call] != ""
+                            column: i64 = rci_named_parameter(inference, row, scan.call_roots[call])
+                            found <- inference.parameter_names[column.usize()] if column >= 0 and inference.needs_region[column.usize()]
+                    break if found != ""
+
+        # A call that stores a function-local reference into a parameter whose region is
+        # inferred is reported, as stage0 reports it, as a store into that region: the local
+        # lives in the body's inferred region, which is freed before the parameter's.
+        def rpa_retarget_call_stores(inference: RegionContainerInference&, scans: darray[RegionContainerScan]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for index in 0..<table.diagnostics.count |table| -> table:
+                    diagnostic: Diagnostic = table.diagnostics[index]
+                    continue if diagnostic.kind != DiagnosticKind.StoreRefToLocal or diagnostic.state_code < 10 or diagnostic.state_code % 10 != 4
+                    argument: u32 = diagnostic.state_code / 10
+                    parameter: sview = rpa_store_target_parameter(inference, scans, diagnostic.pos, argument)
+                    continue if parameter == ""
+                    table.diagnostics[index] <- Diagnostic{kind: DiagnosticKind.RegionStoreEscape, name: parameter, pos: diagnostic.pos, line: diagnostic.line, expected: "", actual: "", expected_count: argument, state_code: 2}
+
+    public:
+        def check_region_param_alias_argument(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                inference: mutable RegionContainerInference = RegionContainerInference{}
+                scans: mutable darray[RegionContainerScan] = []
+                infer_region_container_params(file, inference, scans) can Global{Read,Write}
+                for row in 0..<scans.count |inference, scans, table| -> table:
+                    continue if inference.arena_managed[row]
+                    table <- rpa_check_function(inference, row, scans[row], table)
+                table <- rpa_retarget_call_stores(inference, scans, table)

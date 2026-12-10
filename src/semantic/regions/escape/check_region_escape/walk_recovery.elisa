@@ -32,8 +32,8 @@ extend Semantic:
                 # local (escape) from one stored into a region-body local (fine).
                 child_outer_locals: mutable darray[sview @source] = [name for name in outer_locals]
                 collect_level_local_names(statements, child_outer_locals)
-                for statement in statements |table, taint_names, taint_regions, element_taint_names, element_taint_regions, local_type_names, local_type_exprs, region_locals, region_local_regions| -> table:
-                    match statement:
+                for statement_index in 0..<statements.count |table, taint_names, taint_regions, element_taint_names, element_taint_regions, local_type_names, local_type_exprs, region_locals, region_local_regions| -> table:
+                    match statements[statement_index]:
                         Stmt.Block(kind, clause, binding, body, line):
                             # A `region name:` block creates a function-local lifetime. `in
                             # region_param:` selects an existing caller-owned allocation arena;
@@ -82,6 +82,17 @@ extend Semantic:
                                 child_region_locals: mutable darray[sview @source] = [name for name in region_locals]
                                 child_region_local_regions: mutable darray[sview @source] = [region for region in region_local_regions]
                                 table <- region_escape_walk(body, return_region, nesting, annotations, mutable_globals, ref_params, child_outer_locals, param_names, child_region_locals, child_region_local_regions, view_fns, container_fns, taint_names, taint_regions, element_taint_names, element_taint_regions, local_type_names, local_type_exprs, container_structs, table)
+                            # The flat form `region inner(4096)` opens a region that lives to the
+                            # end of this block: the statements after it allocate into it.
+                            if kind == "region" and body.count == 0 and binding != "":
+                                flat_stack: mutable darray[sview @source] = [entry for entry in nesting]
+                                flat_stack.push(binding)
+                                # The region is the allocation store here, not an arena value.
+                                local_type_names <- local_type_names.truncate(block_type_mark)
+                                local_type_exprs <- local_type_exprs.truncate(block_type_mark)
+                                rest: darray[Ast::Stmt] = [statements[rest_index] for rest_index in statement_index + 1..<statements.count]
+                                table <- region_escape_walk(rest, return_region, flat_stack, annotations, mutable_globals, ref_params, child_outer_locals, param_names, region_locals, region_local_regions, view_fns, container_fns, taint_names, taint_regions, element_taint_names, element_taint_regions, local_type_names, local_type_exprs, container_structs, table)
+                                break
                             local_type_names <- local_type_names.truncate(block_type_mark) if local_type_names.count > block_type_mark
                             local_type_exprs <- local_type_exprs.truncate(block_type_mark) if local_type_exprs.count > block_type_mark
                             region_locals <- region_locals.truncate(block_region_mark) if region_locals.count > block_region_mark
@@ -141,6 +152,12 @@ extend Semantic:
                                             table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscape, name: "", pos: line, line: line.line, expected: declared_region, actual: var_region})
                                     _:
                                         pass
+                            # A fresh literal pinned to a longer-lived region must not hold
+                            # elements of a region opened inside this function.
+                            if declared_region != "" and value is Expr.Array(_, _):
+                                target_on_stack: (found: bool, position: usize) = region_stack_position(nesting, declared_region)
+                                target_outlives: bool = region_escape_is_region_param(declared_region, annotations, line.line, line.offset) or target_on_stack.found
+                                table <- region_escape_check_fresh_elements(value, declared_region, target_on_stack, line, annotations, view_fns, container_fns, nesting, taint_names, taint_regions, element_taint_names, element_taint_regions, table) if target_outlives
                             # Fresh dynamic storage follows its declaration's pin, even
                             # inside a block with a different default arena.
                             if var_region == "" and dynamic_container and region_escape_is_fresh_container_value(value):
@@ -202,7 +219,11 @@ extend Semantic:
                                 continue if not returned_position.found and not mismatched_contract
                                 continue if not region_escape_value_carries_handles(returned, annotations, line.line, local_type_names, local_type_exprs, table)
                                 if mismatched_contract:
-                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionParamInferenceFailure, name: "", pos: Ast::expr_pos(returned), line: line.line, expected: return_region, actual: returned_region, state_code: 3})
+                                    # stage0 checks an aggregate's fields against the return
+                                    # contract; any other value is a value of the other region.
+                                    contract_aggregate: bool = rcs_unwrap_value(returned) is Expr.Construct(_, _, _) or region_escape_returned_is_aggregate(returned, local_type_names, local_type_exprs, container_structs)
+                                    contract_code: u32 = 3 if contract_aggregate else 2
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionParamInferenceFailure, name: "", pos: Ast::expr_pos(returned), line: line.line, expected: return_region, actual: returned_region, state_code: contract_code})
                                 continue if not returned_position.found
                                 # stage0 words an escaping AGGREGATE (a struct carrying containers) as
                                 # "value backed by scope-owned region …" (checkRegionAggregateReturnEscape,
@@ -219,9 +240,14 @@ extend Semantic:
                                 returned_is_tainted: bool = returned_name != "" and (any taint_name in taint_names where taint_name == returned_name) and not (any row in annotations where row.name == returned_name)
                                 returned_is_aggregate: bool = returned_is_tainted or region_escape_returned_is_aggregate(returned, local_type_names, local_type_exprs, container_structs)
                                 table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionAggregateReturnEscape, name: returned_region, line: line.line, expected: "", actual: returned_region}) if returned_is_aggregate
-                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionReturnEscape, name: "", line: line.line, expected: "", actual: returned_region}) if not returned_is_aggregate
-                                # stage0's return check reports the region's dependency facts too.
-                                reported: bool = any diagnostic in table.diagnostics where diagnostic.kind == DiagnosticKind.RegionReturnDependency and diagnostic.line == line.line
+                                escape_reported: bool = any diagnostic in table.diagnostics where diagnostic.kind == DiagnosticKind.RegionReturnEscape and diagnostic.line == line.line
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionReturnEscape, name: "", line: line.line, expected: "", actual: returned_region}) if not returned_is_aggregate and not escape_reported
+                                # stage0's return check reports the region's dependency facts too;
+                                # a returned reference is reported as a reference by
+                                # check_local_region_dependencies instead.
+                                returned_type: (found: bool, type_expression: Ast::Expr) = region_escape_local_type_find(ident_name_of(returned), local_type_names, local_type_exprs)
+                                returns_reference: bool = returned_type.found and region_return_can_carry_reference(returned_type.type_expression)
+                                reported: bool = returns_reference or any diagnostic in table.diagnostics where diagnostic.kind == DiagnosticKind.RegionReturnDependency and diagnostic.line == line.line
                                 table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionReturnDependency, name: returned_region, line: line.line, pos: line, expected: "", actual: "", state_code: 1}) if not reported
                         Stmt.If(condition, then_body, else_body, line):
                             table <- region_escape_walk_get_else_recovery(condition, return_region, nesting, annotations, mutable_globals, ref_params, outer_locals, param_names, region_locals, region_local_regions, view_fns, container_fns, taint_names, taint_regions, element_taint_names, element_taint_regions, local_type_names, local_type_exprs, container_structs, table)
