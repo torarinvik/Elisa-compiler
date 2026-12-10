@@ -18,7 +18,7 @@ stage1_report() {
         return 0
     fi
     if ! stage1_report_has_include "$file"; then
-        "$RPT" < "$file" 2>&1
+        ELISA_REPORT_PATH="$file" "$RPT" < "$file" 2>&1
         return 0
     fi
     name="$(basename -- "$file")"
