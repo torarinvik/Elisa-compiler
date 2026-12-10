@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,13 @@ class Stage0WrapperContextTests(unittest.TestCase):
             binary.parent.mkdir()
             fake_bin.mkdir()
             (root / "go.mod").write_text("module elisacore\n", encoding="utf-8")
+            # The freshness checker loads the recipe, and the modules it imports, from the
+            # Stage0 tree it verifies.
+            shutil.copytree(
+                Path(stage0_provenance._SOURCE).parent,
+                root / "scripts",
+                ignore=lambda directory, names: [name for name in names if not name.endswith(".py")],
+            )
             (source / "main.go").write_text("package main\n", encoding="utf-8")
             (source / "darwin.go").write_text("package main\n// darwin input\n", encoding="utf-8")
             (source / "linux.go").write_text("package main\n// linux input\n", encoding="utf-8")

@@ -7,11 +7,26 @@ this file therefore use the same build and receipt logic as `make build` in Stag
 """
 import importlib.util
 import os
+import subprocess
 import sys
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
-_DEFAULT_CORE = _HERE.parents[3] / "Go projects" / "Elisa-core"
+
+
+def _main_checkout() -> Path:
+    """The main checkout of this repository, also when this file is in a linked worktree."""
+    try:
+        common = subprocess.run(
+            ["git", "-C", str(_HERE), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        return Path(common).parent
+    except (OSError, subprocess.CalledProcessError):
+        return _HERE.parents[1]
+
+
+_DEFAULT_CORE = _main_checkout().parents[1] / "Go projects" / "Elisa-core"
 # ELISA_CORE names the Stage0 tree; failing that, the checkout holding ELISACORE_BIN
 # (<core>/compiler/bin/elisac); failing that, the Elisa-core checkout beside this one.
 _BINARY = os.environ.get("ELISACORE_BIN")
