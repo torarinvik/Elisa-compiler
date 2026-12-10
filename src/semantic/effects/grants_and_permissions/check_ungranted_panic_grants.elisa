@@ -276,14 +276,26 @@ extend Semantic:
         # polymorphic callbacks retain Stage0's generic-context suppression.
         def check_ungranted_call_expression(expression: Ast::Expr, line: u32, function_line: u32, function_offset: u32, caller_module: sview @source, effect_parameters: darray[Ast::EnumAnnotation]&, bound_names: darray[sview], table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                rebind target: (name: sview @source, qualifier: sview @source), table = extern_call_target(expression, table)
+                rebind direct_target: (name: sview @source, qualifier: sview @source), table = extern_call_target(expression, table)
+                target: (name: sview @source, qualifier: sview @source) = direct_target if direct_target.name != "" else ufcs_call_target(expression, bound_names, table)
                 callee_name: sview = target.name
+                # A call through a parameter whose function type carries an effect row needs
+                # that row granted here. stage0 names such a callee by its type: "func".
+                row_refs: darray[sview] = [table.effect_row_parameter_refs[row] for row in 0..<table.effect_row_parameter_names.count if target.qualifier == "" and table.effect_row_parameter_names[row] == callee_name]
+                if row_refs.count > 0:
+                    call_at: Ast::Pos = called_function_position(expression, line)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UngrantedEffectCall, name: "func", line: call_at.line if call_at.line != 0 else line, pos: call_at, expected: row_refs[0], actual: effect_ref_family(row_refs[0]), effect_ref_count: (row_refs.count if row_refs.count < 8 else 8).u32(), effect_ref_1: row_refs[0], effect_ref_2: row_refs[1] if row_refs.count > 1 else "", effect_ref_3: row_refs[2] if row_refs.count > 2 else "", effect_ref_4: row_refs[3] if row_refs.count > 3 else "", effect_ref_5: row_refs[4] if row_refs.count > 4 else "", effect_ref_6: row_refs[5] if row_refs.count > 5 else "", effect_ref_7: row_refs[6] if row_refs.count > 6 else "", effect_ref_8: row_refs[7] if row_refs.count > 7 else ""})
+                    return
                 return if target.qualifier == "" and names_contains(bound_names, callee_name)
                 call_position: Ast::Pos = called_function_position(expression, line)
                 call_line: u32 = call_position.line if call_position.line != 0 else line
                 # The builtin is available even when there is no runtime declaration.
                 if callee_name == "panic" and target.qualifier == "":
                     table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UngrantedPanic, name: "", line: call_line, pos: call_position, expected: "", actual: ""})
+                    return
+                # An f-string lowers to the builtin `__fstr`, which allocates its result.
+                if callee_name == "__fstr" and target.qualifier == "":
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UngrantedEffectCall, name: callee_name, line: call_line, pos: call_position, expected: "Abort.Panic", actual: "Abort", effect_ref_count: 2, effect_ref_1: "Abort.Panic", effect_ref_2: "Memory.Allocate"})
                     return
                 return if callee_name == ""
                 selected_extern: mutable bool = false
@@ -315,6 +327,8 @@ extend Semantic:
                         selected_function <- true
                         selected_function_module <- selected_module.module
                         required_effects <- function_effect_refs(table, callee_name, selected_module.module, true)
+                # stage0 lists an alias by its members, one item per family.
+                required_effects <- expand_effect_alias_refs(required_effects, table)
                 first_effect: sview = required_effects[0] if required_effects.count > 0 else (function_first_effect_ref(table, callee_name, selected_function_module, true) if selected_function else "")
                 first_family: sview = effect_ref_family(first_effect)
                 effect_count: u32 = required_effects.count.u32() if required_effects.count < 8.usize() else 8
@@ -358,9 +372,19 @@ extend Semantic:
                         table <- check_ungranted_expression_deep(operand, line, function_line, function_offset, caller_module, effect_parameters, bound_names, table)
                     Expr.Paren(inner, paren_line):
                         table <- check_ungranted_expression_deep(inner, line, function_line, function_offset, caller_module, effect_parameters, bound_names, table)
+                    Expr.Index(object, index, index_line):
+                        table <- check_ungranted_expression_deep(object, line, function_line, function_offset, caller_module, effect_parameters, bound_names, table)
+                        table <- check_ungranted_expression_deep(index, line, function_line, function_offset, caller_module, effect_parameters, bound_names, table)
                     _:
                         pass
 
+
+        # Check the calls of one statement's expression unless a grant block or a postfix
+        # grant on its line covers them.
+        def check_ungranted_line_expression(expression: Ast::Expr, line: u32, allocation_names: darray[sview]&, allocation_lines: darray[u32]&, effect_parameters: darray[Ast::EnumAnnotation]&, function_line: u32, function_offset: u32, caller_module: sview @source, in_grant: bool, bound_names: darray[sview], table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if in_grant or sorted_line_has_inline_grant(allocation_names, allocation_lines, line)
+                table <- check_ungranted_expression_deep(expression, line, function_line, function_offset, caller_module, effect_parameters, bound_names, table)
 
         def check_ungranted_panic_statements(statements: darray[Ast::Stmt], allocation_names: darray[sview]&, allocation_lines: darray[u32]&, annotations: darray[Ast::EnumAnnotation]&, effect_parameters: darray[Ast::EnumAnnotation]&, wrapper_index: ConcreteEffectWrapperIndex&, function_line: u32, function_offset: u32, caller_module: sview @source, in_grant: bool, strict_unsafe: bool, bound_names: darray[sview], table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -412,7 +436,8 @@ extend Semantic:
                                     uncovered_ref <- function_first_declared_effect_ref(table, grant_callee, selected_regular_module, true) if invalid_member_grant
                                 table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UngrantedEffectCall, name: grant_callee, line: line.line, expected: uncovered_ref, actual: effect_ref_family(uncovered_ref)}) if uncovered_ref != "" and (strict_unsafe or effect_ref_family(uncovered_ref) != "Unsafe")
                         Stmt.Block(kind, clause, binding, body, line):
-                            block_grant: bool = in_grant or kind == "can" or kind == "trusted"
+                            # A trusted block grants only the Unsafe effects it names.
+                            block_grant: bool = in_grant or kind == "can" or kind == "trusted" and any grant in clause where effect_ref_family(grant) == "Unsafe"
                             table <- check_ungranted_panic_statements(body, allocation_names, allocation_lines, annotations, effect_parameters, wrapper_index, function_line, function_offset, caller_module, block_grant, strict_unsafe, bound_names, table)
                         Stmt.If(condition, then_body, else_body, line):
                             # Postfix `return ... if f()` lowers to an If too. Its condition
@@ -422,10 +447,13 @@ extend Semantic:
                             table <- check_ungranted_panic_statements(then_body, allocation_names, allocation_lines, annotations, effect_parameters, wrapper_index, function_line, function_offset, caller_module, in_grant, strict_unsafe, bound_names, table)
                             table <- check_ungranted_panic_statements(else_body, allocation_names, allocation_lines, annotations, effect_parameters, wrapper_index, function_line, function_offset, caller_module, in_grant, strict_unsafe, bound_names, table)
                         Stmt.While(condition, body, line):
+                            table <- check_ungranted_line_expression(condition, line.line, allocation_names, allocation_lines, effect_parameters, function_line, function_offset, caller_module, in_grant, bound_names, table)
                             table <- check_ungranted_panic_statements(body, allocation_names, allocation_lines, annotations, effect_parameters, wrapper_index, function_line, function_offset, caller_module, in_grant, strict_unsafe, bound_names, table)
                         Stmt.For(bind, variables, iterable, body, line):
+                            table <- check_ungranted_line_expression(iterable, line.line, allocation_names, allocation_lines, effect_parameters, function_line, function_offset, caller_module, in_grant, bound_names, table)
                             table <- check_ungranted_panic_statements(body, allocation_names, allocation_lines, annotations, effect_parameters, wrapper_index, function_line, function_offset, caller_module, in_grant, strict_unsafe, bound_names, table)
                         Stmt.Match(scrutinee, arms, line):
+                            table <- check_ungranted_line_expression(scrutinee, line.line, allocation_names, allocation_lines, effect_parameters, function_line, function_offset, caller_module, in_grant, bound_names, table)
                             for arm in arms |table| -> table:
                                 table <- check_ungranted_panic_statements(arm.body, allocation_names, allocation_lines, annotations, effect_parameters, wrapper_index, function_line, function_offset, caller_module, in_grant, strict_unsafe, bound_names, table)
                         Stmt.Return(value, line):
@@ -443,6 +471,7 @@ extend Semantic:
                         Stmt.Continue(label, line):
                             pass
                         Stmt.VarDecl(name, type_expression, value, line):
-                            pass
+                            table <- check_ungranted_line_expression(value, line.line, allocation_names, allocation_lines, effect_parameters, function_line, function_offset, caller_module, in_grant, bound_names, table)
                         Stmt.Assign(target, operator, value, line):
-                            pass
+                            table <- check_ungranted_line_expression(target, line.line, allocation_names, allocation_lines, effect_parameters, function_line, function_offset, caller_module, in_grant, bound_names, table)
+                            table <- check_ungranted_line_expression(value, line.line, allocation_names, allocation_lines, effect_parameters, function_line, function_offset, caller_module, in_grant, bound_names, table)

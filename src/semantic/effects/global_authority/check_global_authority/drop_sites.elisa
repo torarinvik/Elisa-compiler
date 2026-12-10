@@ -1,0 +1,125 @@
+"""
+A value whose struct declares `__drop__` is destroyed when it goes out of scope without being
+moved, and the destructor runs there with that scope's grants. So a parameter of such a type
+that the function never moves needs the destructor's Global effects granted in the function
+itself, once for the `return` that ends the function and once for leaving its scope.
+
+A parameter counts as moved when the body writes `move NAME` or returns NAME itself. Only
+destructors declared next to the function, in the same module, are considered.
+"""
+
+extend Semantic:
+    private:
+        # The function slot of the `__drop__` declared in DECLARATIONS for TYPE_NAME, or the
+        # function count when there is none.
+        def ga_drop_hook_slot(type_name: sview, declarations: darray[Ast::Decl]&, state: GlobalAuthority&) -> usize:
+            can Memory.Allocate, Abort.Panic:
+                hook_offset: (found: bool, offset: u32) = for declaration in declarations |hook: mutable (found: bool, offset: u32) = (false, 0)| -> hook:
+                    match declaration:
+                        Decl.Func(name, parameters, _, _, _, _, at):
+                            if not hook.found and name == "__drop__" and parameters.count == 1 and ident_name_of(parameters[0].type_expression) == type_name:
+                                hook <- (true, at.offset)
+                        _:
+                            pass
+                return state.functions.count if not hook_offset.found
+                for slot in 0..<state.functions.count |found: mutable usize = state.functions.count| -> found:
+                    found <- slot if found == state.functions.count and state.functions[slot] == "__drop__" and state.function_offsets[slot] == hook_offset.offset
+
+        def ga_drop_expression_consumes(expression: Ast::Expr, name: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Move(Expr.Ident(moved, _), _):
+                        return moved == name
+                    Expr.Call(callee, arguments, _, _):
+                        return ga_drop_expression_consumes(callee, name) or (any argument in arguments where ga_drop_expression_consumes(argument, name))
+                    Expr.Binary(left, _, right, _):
+                        return ga_drop_expression_consumes(left, name) or ga_drop_expression_consumes(right, name)
+                    Expr.Unary(_, operand, _) | Expr.Move(operand, _) | Expr.Paren(operand, _) | Expr.Field(operand, _, _):
+                        return ga_drop_expression_consumes(operand, name)
+                    Expr.Index(object, index, _):
+                        return ga_drop_expression_consumes(object, name) or ga_drop_expression_consumes(index, name)
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _):
+                        return any element in elements where ga_drop_expression_consumes(element, name)
+                    Expr.Construct(_, fields, _):
+                        return any field in fields where ga_drop_expression_consumes(field.value, name)
+                    Expr.If(condition, then_expression, else_expression, _):
+                        return ga_drop_expression_consumes(condition, name) or ga_drop_expression_consumes(then_expression, name) or ga_drop_expression_consumes(else_expression, name)
+                    Expr.Block(statements, value, _, _):
+                        return ga_drop_statements_consume(statements, name) or ga_drop_expression_consumes(value, name)
+                    Expr.Match(scrutinee, arms, _):
+                        return ga_drop_expression_consumes(scrutinee, name) or (any arm in arms where ga_drop_statements_consume(arm.body, name))
+                    _:
+                        return false
+
+        def ga_drop_statements_consume(statements: darray[Ast::Stmt], name: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return any statement in statements where match statement:
+                    Stmt.Expr(expression, _): ga_drop_expression_consumes(expression, name)
+                    Stmt.VarDecl(_, _, value, _): ga_drop_expression_consumes(value, name)
+                    Stmt.Assign(target, _, value, _): ga_drop_expression_consumes(target, name) or ga_drop_expression_consumes(value, name)
+                    Stmt.If(condition, then_body, else_body, _): ga_drop_expression_consumes(condition, name) or ga_drop_statements_consume(then_body, name) or ga_drop_statements_consume(else_body, name)
+                    Stmt.While(condition, body, _): ga_drop_expression_consumes(condition, name) or ga_drop_statements_consume(body, name)
+                    Stmt.For(_, _, iterable, body, _): ga_drop_expression_consumes(iterable, name) or ga_drop_statements_consume(body, name)
+                    Stmt.Block(_, _, _, body, _): ga_drop_statements_consume(body, name)
+                    Stmt.Match(scrutinee, arms, _): ga_drop_expression_consumes(scrutinee, name) or (any arm in arms where ga_drop_statements_consume(arm.body, name))
+                    Stmt.Return(value, _): ga_drop_return_consumes(value, name)
+                    _: false
+
+        def ga_drop_return_consumes(value: Ast::Expr?, name: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if value is returned:
+                    returns_name: bool = match returned:
+                        Expr.Ident(returned_name, _): returned_name == name
+                        _: false
+                    return returns_name or ga_drop_expression_consumes(returned, name)
+                return false
+
+        # The position of the first `return` in STATEMENTS, searched in source order.
+        def ga_drop_first_return(statements: darray[Ast::Stmt]) -> (found: bool, at: Ast::Pos):
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |first: mutable (found: bool, at: Ast::Pos) = (false, ga_position_value(0, 0, 0, 0, 0, 0))| -> first:
+                    if not first.found:
+                        match statement:
+                            Stmt.Return(_, at):
+                                first <- (true, at)
+                            Stmt.If(_, then_body, else_body, _):
+                                in_then: (found: bool, at: Ast::Pos) = ga_drop_first_return(then_body)
+                                first <- in_then if in_then.found else ga_drop_first_return(else_body)
+                            Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _) | Stmt.Block(_, _, _, body, _):
+                                first <- ga_drop_first_return(body)
+                            Stmt.Match(_, arms, _):
+                                for arm in arms |first|:
+                                    first <- ga_drop_first_return(arm.body) if not first.found
+                            _:
+                                pass
+
+        def ga_report_drop(label: sview, at: Ast::Pos, need_read: bool, need_write: bool, state: GlobalAuthority&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                missing_read: bool = need_read and not ga_granted("Global.Read", at, state)
+                missing_write: bool = need_write and not ga_granted("Global.Write", at, state)
+                return if not missing_read and not missing_write
+                required: sview = "Global{Read,Write}" if missing_read and missing_write else ("Global.Write" if missing_write else "Global.Read")
+                label_bytes: mutable darray[u8] = []
+                label_bytes.extend(label)
+                stable_label: sview = Parser::persist_name_bytes(&label_bytes, 0) can Global{Read,Write}
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.MutableGlobalCallUngranted, name: stable_label, expected: required, actual: "drop", line: at.line, pos: at})
+
+        # Reports the drops of every unmoved parameter whose type declares `__drop__`.
+        def ga_report_drop_sites(function_name: sview, parameters: darray[Ast::ParamDecl], body: darray[Ast::Stmt], declarations: darray[Ast::Decl]&, at: Ast::Pos, state: GlobalAuthority&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if function_name == "__drop__"
+                first_return: (found: bool, at: Ast::Pos) = ga_drop_first_return(body)
+                for parameter in parameters |table| -> table:
+                    type_name: sview = ident_name_of(parameter.type_expression)
+                    hook: usize = ga_drop_hook_slot(type_name, declarations, state) if type_name != "" else state.functions.count
+                    if hook < state.reads.count and hook < state.writes.count and not ga_drop_statements_consume(body, parameter.name):
+                        prefix: mutable darray[u8] = []
+                        prefix.extend("drop of \"")
+                        prefix.extend(parameter.name)
+                        prefix.extend("\" on ")
+                        return_label: mutable darray[u8] = [byte for byte in prefix]
+                        return_label.extend("`return`")
+                        exit_label: mutable darray[u8] = [byte for byte in prefix]
+                        exit_label.extend("scope exit")
+                        table <- ga_report_drop(Parser::persist_name_bytes(&return_label, 0), first_return.at, state.reads[hook], state.writes[hook], state, table) can Global{Read,Write} if first_return.found
+                        table <- ga_report_drop(Parser::persist_name_bytes(&exit_label, 0), at, state.reads[hook], state.writes[hook], state, table) can Global{Read,Write}

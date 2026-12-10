@@ -283,6 +283,10 @@ NAMES=(
     types/casts/conversion_out_of_scope
     types/named_and_structural_types/enum_member_as_scalar
     functions/qualified_calls/qualified_call_argument_type
+    declarations/duplicates_and_shadowing/duplicate_reopened_module_function
+    declarations/fields/darray_unknown_method
+    declarations/fields/sview_count_field
+    collections/containers/comprehension_into_reference_field
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -564,5 +568,9 @@ EXPECTS=(
     'field access requires struct type, got u32'
     'default argument expects i64, got Levels.Mode'
     'argument 1 to "Other.inspect" expects i64, got sview'
+    'duplicate declaration "Things.helper" (already defined as func)'
+    'struct "DynArray" has no field "insert"'
+    'struct "StringView" has no field "count"'
+    'comprehension has no region to allocate in'
 )
 

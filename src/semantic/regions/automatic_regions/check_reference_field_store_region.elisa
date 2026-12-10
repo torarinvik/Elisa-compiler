@@ -1,0 +1,111 @@
+"""
+A container literal or comprehension takes its region from its destination. A field or
+element reached through a REFERENCE parameter (`table: lmut Table`, `table: mutable Table&`)
+supplies none: the storage lives in the caller, and stage0 knows no region of the caller's
+to allocate the new container in. So
+
+    def record(table: lmut Table) -> void:
+        table.names <- [entry.name for entry in entries]
+
+is `comprehension has no region to allocate in; ...`, as it is for `[1, 2]` (`darray
+literal has no region ...`), a dict or a set. A local binding has a region of its own, so
+`names: darray[sview] = [...]` followed by `table.names <- names` is accepted, and so is
+growing the field in place (`table.names.push(name)`).
+
+The rule applies where the function body has no ambient region (check_container_literal_region
+decides that), and only where the field's declared type is known to be a darray, dict or set:
+a fixed-size array field is stack storage and needs no region.
+"""
+
+extend Semantic:
+    private:
+        # The struct or container name a parameter's type names, through `lmut`, `mutable`,
+        # `&`, parentheses and type arguments.
+        def reference_store_type_name(type_expression: Ast::Expr) -> sview:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Unary(_, operand, _) | Expr.Paren(operand, _) | Expr.Refinement(operand, _, _):
+                        return reference_store_type_name(operand)
+                    Expr.Index(object, _, _) | Expr.IndexN(object, _, _):
+                        return reference_store_type_name(object)
+                    Expr.Ident(name, _) | Expr.Scope(_, name, _):
+                        return name
+                    _:
+                        return sview("", 0, 0)
+
+        # Whether a parameter is passed by reference: `lmut T` or a type spelled with `&`.
+        def parameter_is_reference(parameter: Ast::ParamDecl) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                type_is_lmut(parameter.type_expression) or type_marker_present_here(parameter.type_expression, TokenKind.Ampersand)
+
+        # The declared type of the place TARGET names when it is a field or element reached
+        # from a reference parameter of PARAMETERS, or Absent.
+        def reference_store_place_type(target: Ast::Expr, parameters: darray[Ast::ParamDecl]&, file: Ast::File&) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                match target:
+                    Expr.Paren(inner, _):
+                        return reference_store_place_type(inner, parameters, file)
+                    Expr.Field(object, field_name, _):
+                        root_type: Ast::Expr = reference_store_root_type(object, parameters, file)
+                        struct_name: sview = reference_store_type_name(root_type)
+                        none: ComprehensionStructField = ComprehensionStructField{count: 0, module_name: "", type_expression: (Ast::Expr.Absent)}
+                        declared: ComprehensionStructField = declared_struct_field(file.top_decls, struct_name, field_name, "", none) if struct_name != "" else none
+                        return declared.type_expression if declared.count == 1 else (Ast::Expr.Absent)
+                    Expr.Index(object, _, _):
+                        return clr_element_type(reference_store_root_type(object, parameters, file))
+                    _:
+                        return (Ast::Expr.Absent)
+
+        # The type of OBJECT, the base of a stored-to place: a reference parameter's declared
+        # type, or the place type of a deeper field or element; Absent for anything else.
+        def reference_store_root_type(object: Ast::Expr, parameters: darray[Ast::ParamDecl]&, file: Ast::File&) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                match object:
+                    Expr.Ident(name, _):
+                        for parameter in parameters:
+                            return parameter.type_expression if parameter.name == name and parameter_is_reference(parameter)
+                        return (Ast::Expr.Absent)
+                    _:
+                        return reference_store_place_type(object, parameters, file)
+
+        # Reports each allocating container in VALUE, stored to a place of type PLACE_TYPE,
+        # through parentheses and both arms of a conditional.
+        def report_reference_store_value(value: Ast::Expr, place_type: Ast::Expr, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        table <- report_reference_store_value(inner, place_type, table)
+                    Expr.If(_, then_value, else_value, _):
+                        table <- report_reference_store_value(then_value, place_type, table)
+                        table <- report_reference_store_value(else_value, place_type, table)
+                    Expr.Comprehension(_, _, _, _, comprehension_pos, scope_id):
+                        if clr_builds_container(comprehension_pos, scope_id) and clr_container_head(place_type) != "":
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ContainerLiteralNoRegion, name: "comprehension", line: comprehension_pos.line, pos: comprehension_pos, expected: "", actual: ""})
+                    _:
+                        literal_kind: sview = clr_literal_kind(value)
+                        if literal_kind != "" and clr_container_head(place_type) == literal_kind:
+                            literal_pos: Ast::Pos = clr_literal_pos(value)
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ContainerLiteralNoRegion, name: literal_kind, line: literal_pos.line, pos: literal_pos, expected: "", actual: ""})
+
+        # Walks STATEMENTS of a function whose body has no ambient region for stores of an
+        # allocating container into a place reached from a reference parameter. An `in` or
+        # `region` block supplies a region to its body.
+        def check_reference_field_stores(statements: darray[Ast::Stmt]&, parameters: darray[Ast::ParamDecl]&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table| -> table:
+                    match statement:
+                        Stmt.Assign(target, _, value, _):
+                            place_type: Ast::Expr = reference_store_place_type(target, parameters, file)
+                            table <- report_reference_store_value(value, place_type, table) if place_type is not Expr.Absent
+                        Stmt.If(_, then_body, else_body, _):
+                            table <- check_reference_field_stores(then_body, parameters, file, table)
+                            table <- check_reference_field_stores(else_body, parameters, file, table)
+                        Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _):
+                            table <- check_reference_field_stores(body, parameters, file, table)
+                        Stmt.Match(_, arms, _):
+                            for arm in arms |table| -> table:
+                                table <- check_reference_field_stores(arm.body, parameters, file, table)
+                        Stmt.Block(block_kind, _, _, body, _):
+                            table <- check_reference_field_stores(body, parameters, file, table) if block_kind != "in" and block_kind != "region"
+                        _:
+                            pass
