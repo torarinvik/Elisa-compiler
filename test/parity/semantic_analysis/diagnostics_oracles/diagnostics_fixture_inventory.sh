@@ -544,8 +544,8 @@ EXPECTS=(
     "argument 1 to \"apply\" expects fn(i64) -> i64, got fn(i64) -> i64 can[Memory]"
     'storing a reference to function-local storage into longer-lived storage'
     'mutation of `lmut` value "report.cache" must be a reassignment'
-    'view "source" cannot be used: storage dependency facts were invalidated by darray push of doc'
-    "return type expects mutable Node&, got Node&"
+    'view "source" cannot be used: storage dependency facts were invalidated by mutable borrow of doc by Tracks.grow'
+    "return type expects mutable Node& | MemoryError, got Node&"
     'unknown type "Nested::Count"'
     'unknown type "Missing::Count"'
     'linear value "g" must be consumed before scope exit'
