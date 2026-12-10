@@ -9,6 +9,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "call-arity smoke FAIL: $1" >&2; exit 1; }
 
 # 1. Too few arguments (no defaults): `f()` with `def f(n: i64)` MUST be flagged.
@@ -93,11 +94,7 @@ out=$(printf 'def inner(left: i64, right: i64) -> i64:\n    return left + right\
 grep -q 'function "outer" expects 3 arguments, got 1' <<< "$out" || fail "same-line nested call inherited the inner forwarding marker: $out"
 
 # 17. 0 FP across frontend + stdlib.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -cE "expects.*arguments, got" || true)
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count "expects.*arguments, got")
 [ "$t" -eq 0 ] || fail "$t call-arity false positives across frontend+stdlib"
 
 echo "call-arity smoke OK: flags mismatched argument counts, honors defaulted/named arity, rejects non-trailing defaults, silent on correct/overloaded calls, 0 FP across frontend+stdlib"

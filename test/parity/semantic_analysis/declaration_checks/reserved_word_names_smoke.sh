@@ -13,6 +13,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 
 fail() { echo "reserved-word smoke FAIL: $1" >&2; exit 1; }
 sentence() { echo "\`$1\` is a reserved keyword and cannot be used as a name"; }
@@ -45,11 +46,7 @@ expect "def a(n: i32) -> i32:\n    for pair in 0..<n |zeroed: i32 = 1| -> zeroed
 expect "def b(n: i32) -> i32:\n    for pair in 0..<n |total = 0, packed| -> total:\n        total <- total + pair\n" packed 1
 
 # The whole frontend + stdlib compiles on stage0, so any report there is a false positive.
-n=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -c "is a reserved keyword and cannot be used as a name" || true)
-  n=$((n + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+n=$(source_report_count "is a reserved keyword and cannot be used as a name")
 [ "$n" -eq 0 ] || fail "$n reserved-word false positives across frontend+stdlib"
 
 echo "reserved-word smoke OK: declarations, assignments, uses, parameters, fields, loop binders and loop headers reported once each, 0 false positives across frontend+stdlib"

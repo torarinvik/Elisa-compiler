@@ -13,6 +13,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "try-fallback-type-mismatch smoke FAIL: $1" >&2; exit 1; }
 
 S1="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
@@ -56,11 +57,7 @@ case_ extern_ref_match - \
   'extern read_it(path: cstr) -> u8& error[Problem]\n\ndef f(path: cstr) -> u8&:\n    return try read_it(path) else "".cast[u8&]\n\ndef main() -> i64:\n    return 0\n'
 
 # 0 findings across frontend + stdlib.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -c "try fallback expects" || true)
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count "try fallback expects")
 [ "$t" -eq 0 ] || fail "$t try-fallback false positives across frontend+stdlib"
 
 echo "try-fallback-type-mismatch smoke OK: 7 cases agree with stage0 (4 rejections, 3 controls), 0 FP across frontend+stdlib"

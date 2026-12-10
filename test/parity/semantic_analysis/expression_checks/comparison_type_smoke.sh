@@ -9,6 +9,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "comparison-type smoke FAIL: $1" >&2; exit 1; }
 
 # 1. int == string LITERAL must NOT be flagged. This assertion used to REQUIRE a
@@ -62,11 +63,7 @@ out=$(printf 'enum Flag:\n    On\n\ndef f(flag: Flag) -> bool:\n    return flag 
 grep -q "is requires an enum value" <<< "$out" && fail "false positive on enum variant test: $out"
 
 # 9. 0 FP across frontend + stdlib.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -cE "cannot compare|is requires an enum value for variant tests" || true)
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count "cannot compare|is requires an enum value for variant tests")
 [ "$t" -eq 0 ] || fail "$t comparison false positives across frontend+stdlib"
 
 echo "comparison-type smoke OK: flags cross-group ==/!=, silent on numeric mixes/enum/unknown, 0 FP across frontend+stdlib"

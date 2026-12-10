@@ -8,6 +8,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "cast-validity smoke FAIL: $1" >&2; exit 1; }
 MSG="is a value conversion, not a reinterpret"
 
@@ -34,11 +35,7 @@ out=$(printf 'def f(x: i64&) -> i64&:\n    return x.ref[i64&]\n' | "$RPT")
 grep -Fq '`x.ref[T]` reference shorthand has been removed' <<< "$out" || fail "removed ref shorthand not flagged: $out"
 
 # 5. Zero false positives across the whole frontend + stdlib.
-t=0
-while IFS= read -r f; do
-    c=$("$RPT" < "$f" 2>/dev/null | grep -cE "$MSG" || true)
-    t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count "$MSG")
 [ "$t" -eq 0 ] || fail "$t cast false positives across frontend+stdlib"
 
 echo "cast-validity smoke OK: flags different-numeric .cast, silent on same-type/ref/struct, 0 FP across frontend+stdlib"

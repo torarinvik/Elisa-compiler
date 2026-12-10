@@ -9,6 +9,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "lmut-alias smoke FAIL: $1" >&2; exit 1; }
 MSG="aliases another argument of the same call"
 
@@ -27,11 +28,7 @@ out=$(printf 'struct Counter:\n    value: mutable i64\nstruct Pair:\n    a: muta
 grep -q "$MSG" <<< "$out" && fail "false positive on disjoint fields combine(p.a, p.b): $out"
 
 # 4. Zero false positives across the whole frontend + stdlib (heavy real lmut usage).
-t=0
-while IFS= read -r f; do
-    c=$("$RPT" < "$f" 2>/dev/null | grep -cE "$MSG" || true)
-    t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count "$MSG")
 [ "$t" -eq 0 ] || fail "$t lmut-alias false positives across frontend+stdlib"
 
 echo "lmut-alias smoke OK: flags aliased lmut args, silent on distinct/disjoint, 0 FP across frontend+stdlib"

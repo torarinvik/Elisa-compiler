@@ -11,6 +11,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "duplicate-decl smoke FAIL: $1" >&2; exit 1; }
 # Both wordings: `duplicate declaration` (functions) and `duplicate type` (struct/enum).
 dups() { "$RPT" | grep -cE "duplicate declaration|duplicate type"; }
@@ -44,11 +45,7 @@ n=$(printf 'static if X:\n    def g() -> i64:\n        return 1\nstatic else:\n 
 [ "$n" -eq 0 ] || fail "static-if per-branch same name wrongly flagged (got $n)"
 
 # 6. 0 FP across the whole frontend + stdlib.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -cE "duplicate declaration|duplicate type" || true)
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count "duplicate declaration|duplicate type")
 [ "$t" -eq 0 ] || fail "$t duplicate-declaration false positives across frontend+stdlib"
 
 echo "duplicate-decl smoke OK: flags identical-sig func + redeclared type; silent on overloads, struct+fn, cross-impl methods, static-if branches; 0 FP across frontend+stdlib"

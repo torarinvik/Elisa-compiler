@@ -14,6 +14,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "enum-field-integer smoke FAIL: $1" >&2; exit 1; }
 
 S1="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
@@ -69,11 +70,7 @@ case_ other_module_integer_field - \
   'def build(boundary: u32) -> Plain::Plan:\n    Plain::Plan{boundary: boundary}\n'
 
 # No finding of this shape across the frontend and the standard library.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -cE 'struct literal field "[^"]+" expects [A-Z][A-Za-z_.]*, got (int|u8|u16|u32|u64|usize|i8|i16|i32|i64|isize)$' || true)
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count 'struct literal field "[^"]+" expects [A-Z][A-Za-z_.]*, got (int|u8|u16|u32|u64|usize|i8|i16|i32|i64|isize)$')
 [ "$t" -eq 0 ] || fail "$t enum-field-integer false positives across frontend+stdlib"
 
 echo "enum-field-integer smoke OK: $((rejections + controls)) cases agree with stage0 ($rejections rejections, $controls controls), 0 FP across frontend+stdlib"

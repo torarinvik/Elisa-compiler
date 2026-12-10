@@ -19,6 +19,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "enum-value-wall smoke FAIL: $1" >&2; exit 1; }
 
 S1="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
@@ -90,11 +91,7 @@ case_ same_enum_match - \
   'def f(n: i64) -> A:\n    v: A = match n:\n        0: A.X\n        _: S.Z\n    return v\n'
 
 # 0 findings across frontend + stdlib.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -cE 'expects [A-Za-z_]+\??, got [A-Za-z_]+$|arms are incompatible|branches are incompatible|cannot assign [A-Za-z_]+ to' || true)
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count 'expects [A-Za-z_]+\??, got [A-Za-z_]+$|arms are incompatible|branches are incompatible|cannot assign [A-Za-z_]+ to')
 [ "$t" -eq 0 ] || fail "$t enum-wall false positives across frontend+stdlib"
 
 echo "enum-value-wall smoke OK: $((rejections + controls)) cases agree with stage0 ($rejections rejections, $controls controls), 0 FP across frontend+stdlib"

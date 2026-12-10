@@ -13,6 +13,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 
 fail() { echo "unknown-field smoke FAIL: $1" >&2; exit 1; }
 
@@ -96,11 +97,7 @@ grep -q "has no field" <<< "$out" && fail "false positive on valid same-named st
 out=$(printf "module Outer:\n    struct Thing:\n        a: i64\n    def fs(t: Thing) -> i64:\n        inner: Thing = t\n        for t in 0..<3:\n            pass\n        inner.missing\n" | "$RPT")
 grep -q 'struct "Outer.Thing" has no field "missing"' <<< "$out" || fail "local in a module not flagged with its module: $out"
 
-n=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -cE "has no field|more than once|is missing field" || true)
-  n=$((n + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+n=$(source_report_count "has no field|more than once|is missing field")
 [ "$n" -eq 0 ] || fail "$n struct-literal field false positives across frontend+stdlib"
 
 echo "unknown-field smoke OK: flags construction/update field errors, silent on valid/positional/empty/generic/omittable, 0 false positives across frontend+stdlib"

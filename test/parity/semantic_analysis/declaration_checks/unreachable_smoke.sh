@@ -15,6 +15,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"   # sets ELISACORE_BIN to a fresh build
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 
 fail() { echo "unreachable smoke FAIL: $1" >&2; exit 1; }
 
@@ -35,11 +36,7 @@ out=$(printf 'def k() -> i64:\n    x: i64 = 1\n    return x\n' | "$RPT")
 grep -q "unreachable code" <<< "$out" && fail "false positive on trailing return: $out"
 
 # 5. the whole self+stdlib frontend must produce ZERO unreachable-CODE findings (no false positives).
-uc=0
-while IFS= read -r f; do
-  n=$("$RPT" < "$f" 2>/dev/null | grep -c "unreachable code" || true)
-  uc=$((uc + n))
-done < <(find "$REPO_ROOT/src" -name '*.elisa' | grep -v _unused)
+uc=$(source_report_lines src | grep -cE "unreachable code" || true)
 [ "$uc" -eq 0 ] || fail "$uc unreachable-code false positives across the frontend"
 
 # --- UnreachableMatchArm (a duplicate/dominated match arm) ---
@@ -61,11 +58,7 @@ out=$(printf 'def load(m: mutable i64&) -> void:\n    catch do_load(m):\n       
 grep -q "unreachable because an earlier arm" <<< "$out" && fail "false positive on catch handler arms: $out"
 
 # 10. the whole self+stdlib frontend must produce ZERO unreachable-MATCH-ARM findings.
-uma=0
-while IFS= read -r f; do
-  n=$("$RPT" < "$f" 2>/dev/null | grep -c "unreachable because an earlier arm" || true)
-  uma=$((uma + n))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+uma=$(source_report_count "unreachable because an earlier arm")
 [ "$uma" -eq 0 ] || fail "$uma unreachable-match-arm false positives across frontend+stdlib"
 
 echo "unreachable smoke OK: flags dead code + duplicate/dominated match arms, silent on reachable code / catch / distinct payloads, 0 false positives across frontend+stdlib"

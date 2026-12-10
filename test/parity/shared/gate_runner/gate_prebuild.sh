@@ -69,7 +69,10 @@ if [[ -z "${ELISA_GATE_PREBUILT:-}" ]]; then
     # share of the host, as a check's own compiles do.
     export ELISA_STAGE1_JOBS="${ELISA_STAGE1_JOBS:-${ELISA_JOBS:-2}}"
     status=0
-    ( source "$REPO_ROOT/test/parity/shared/build_parse_report.sh" ) > "$reporter_folder/log" 2>&1 || status=$?
+    # With the reporter, its table of findings on the compiler's own sources, which the
+    # checks that read it would otherwise each write at the same moment.
+    ( source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+      source "$REPO_ROOT/test/parity/shared/source_reports.sh" ) > "$reporter_folder/log" 2>&1 || status=$?
     echo "$status" > "$reporter_folder/status.partial" && mv "$reporter_folder/status.partial" "$ELISA_GATE_REPORTER_STATUS"
   ) &
   reporter_build=$!

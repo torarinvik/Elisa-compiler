@@ -10,6 +10,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "operator-operands smoke FAIL: $1" >&2; exit 1; }
 
 # 1. int operand to a logical `and` MUST be flagged.
@@ -142,13 +143,7 @@ done
 # cross-module name is undefined and poisons its operand -- stage0 emits the same follow-on
 # sentence on the same line. Only a sentence that is the ONLY diagnostic on its line lacks a
 # poisoning diagnostic to explain it, and that is what a real false positive looks like.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | awk '
-    /^  L[0-9]+ / { n[$1]++; if ($0 ~ /requires bool operands|requires numeric operands|operator requires integral operands|index must be integral|range step cannot be zero|expression nesting exceeds the safe semantic-analysis limit/) hit[$1] = 1 }
-    END { c = 0; for (l in hit) if (n[l] == 1) c++; print c + 0 }')
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_sole_count 'requires bool operands|requires numeric operands|operator requires integral operands|index must be integral|range step cannot be zero|expression nesting exceeds the safe semantic-analysis limit')
 [ "$t" -eq 0 ] || fail "$t standalone operator-operand false positives across frontend+stdlib"
 
 echo "operator-operands smoke OK: flags invalid/deep operands, silent on valid operands, 0 FP across frontend+stdlib"

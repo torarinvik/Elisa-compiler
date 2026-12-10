@@ -8,6 +8,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "field-assign smoke FAIL: $1" >&2; exit 1; }
 
 # 1. a string assigned to an i64 field MUST be flagged.
@@ -23,11 +24,7 @@ out=$(printf 'struct C:\n    count: i64\n\ndef f(c: mutable C) -> void:\n    c.c
 grep -q "expects" <<< "$out" && fail "false positive on int-to-i64-field: $out"
 
 # 4. 0 FP across frontend + stdlib.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -c "expects .*, got" || true)
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count "expects .*, got")
 [ "$t" -eq 0 ] || fail "$t type-mismatch false positives across frontend+stdlib"
 
 echo "field-assign smoke OK: p.x <- v checked against field x's type, silent on compatible, 0 FP across frontend+stdlib"

@@ -16,6 +16,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "try-fallback-void smoke FAIL: $1" >&2; exit 1; }
 
 VOID_FN='error E:\n    Bad(sview)\n\ndef may(x: i64) -> void error[E]:\n    raise E.Bad("neg") if x < 0\n\ndef noop() -> void:\n    return\n\n'
@@ -85,11 +86,7 @@ s0_rc=$?
 [ "$s1_rc" != 0 ] || fail "try-void-else-value was accepted; stage0 rejects it"
 
 # 7. 0 findings across frontend + stdlib — the check must be sound on real code.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -c "try fallback expects void" || true)
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count "try fallback expects void")
 [ "$t" -eq 0 ] || fail "$t try-fallback-void false positives across frontend+stdlib"
 
 echo "try-fallback-void smoke OK: fires with stage0's wording, no trap, rc matches stage0, 0 FP across frontend+stdlib"

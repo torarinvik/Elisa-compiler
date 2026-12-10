@@ -8,6 +8,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "unary-operator smoke FAIL: $1" >&2; exit 1; }
 
 # 1. `not` on an int operand MUST be flagged.
@@ -44,11 +45,7 @@ out=$(printf 'def f(n: i64) -> i64:\n    return ~n\n' | "$RPT")
 grep -qE '^D 0$' <<< "$out" || fail "false positive on tilde-int: $out"
 
 # 7. 0 FP across frontend + stdlib.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -cE "not operator requires|unary operator requires" || true)
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count "not operator requires|unary operator requires")
 [ "$t" -eq 0 ] || fail "$t unary-operator false positives across frontend+stdlib"
 
 echo "unary-operator smoke OK: flags not on non-bool and unary -/~ on non-numeric, refuses unary +, silent on bool/numeric, 0 FP across frontend+stdlib"

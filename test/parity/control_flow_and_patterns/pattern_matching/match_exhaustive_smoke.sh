@@ -12,6 +12,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 
 fail() { echo "match-exhaustive smoke FAIL: $1" >&2; exit 1; }
 
@@ -68,11 +69,7 @@ out=$(printf 'def f(b: bool) -> i64:\n    r: i64 = when b:\n        true: 1\n   
 grep -q "add a final _ arm" <<< "$out" && fail "false positive on closed bool domain: $out"
 
 # 6. the whole frontend + stdlib must produce ZERO findings (all compile on stage0 → exhaustive).
-n=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -cE "non-exhaustive match|add a final _ arm" || true)
-  n=$((n + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+n=$(source_report_count "non-exhaustive match|add a final _ arm")
 [ "$n" -eq 0 ] || fail "$n non-exhaustive false positives across frontend+stdlib"
 
 echo "match-exhaustive smoke OK: enum + open-scalar totality flagged (stmt/expr, match/when), silent on exhaustive/wildcard/or/non-enum/bool, 0 false positives across frontend+stdlib"

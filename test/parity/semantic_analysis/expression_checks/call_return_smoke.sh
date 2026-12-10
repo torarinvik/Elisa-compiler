@@ -9,6 +9,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "call-return smoke FAIL: $1" >&2; exit 1; }
 
 # 1. an int-returning call used as an if-condition MUST flag NonBoolCondition.
@@ -38,13 +39,7 @@ grep -Fq 'reduce_sum callback must return a numeric accumulator' <<< "$out" && f
 # cross-module name is undefined and poisons its operand -- stage0 emits the same follow-on
 # sentence on the same line. Only a sentence that is the ONLY diagnostic on its line lacks a
 # poisoning diagnostic to explain it, and that is what a real false positive looks like.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | awk '
-    /^  L[0-9]+ / { n[$1]++; if ($0 ~ /must be bool|requires bool operands|requires numeric operands/) hit[$1] = 1 }
-    END { c = 0; for (l in hit) if (n[l] == 1) c++; print c + 0 }')
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_sole_count 'must be bool|requires bool operands|requires numeric operands')
 [ "$t" -eq 0 ] || fail "$t standalone type-check false positives across frontend+stdlib"
 
 echo "call-return smoke OK: direct call typed by return type, feeds condition/operand checks, overload-ambiguous silent, 0 FP across frontend+stdlib"

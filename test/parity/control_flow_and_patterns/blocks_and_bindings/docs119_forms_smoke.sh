@@ -11,6 +11,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "docs119-forms smoke FAIL: $1" >&2; exit 1; }
 perr() { printf "$1" | "$RPT" | awk 'NR == 1 { print $2 }'; }
 
@@ -57,18 +58,12 @@ grep -q "undefined identifier \"nope\"" <<< "$out" || fail "loop-header body not
 # the expansion rather than dropping it from the corpus.
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
-: > "$WORK/context-files"
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | awk 'NR == 1 && $1 == "P" { print $2 }')
-  status=$?
-  [ "$status" -eq 0 ] || fail "parse reporter failed on $f (exit $status)"
-  case "$c" in ''|*[!0-9]*) fail "invalid parse report on $f" ;; esac
-  if [ "$c" -ne 0 ]; then
-    printf '%s\n' "$f" >> "$WORK/context-files"
-  fi
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa')
+# The table of source reports is written only when every report opens with its parse-error
+# count, so the reporter answered for each source.
+source_report_parse_errors | while IFS="$(printf '\t')" read -r _ source; do
+  printf '%s\n' "$REPO_ROOT/$source"
+done > "$WORK/context-files"
+t=$(source_report_parse_errors | awk -F'\t' '{ total += $1 } END { print total + 0 }')
 if [ "$t" -ne 0 ]; then
   python3 "$REPO_ROOT/scripts/development_probes/expand_source_probe.py" "$REPO_ROOT/src/driver/elisac.elisa" "$WORK/driver.elisa" "$WORK/driver-map.json" || fail "cannot expand driver includes"
   python3 - "$WORK/context-files" "$WORK/driver-map.json" <<'PY' || fail "a source with standalone parse errors was not covered by the driver expansion"

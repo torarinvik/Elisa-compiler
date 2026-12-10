@@ -8,6 +8,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "ternary-cond smoke FAIL: $1" >&2; exit 1; }
 
 # 1. non-bool (int) ternary condition MUST be flagged.
@@ -29,11 +30,7 @@ out=$(printf 'def f(n: i64) -> i64:\n    x: i64 = 1 if n > 0 else (2 if n < 0 el
 grep -q "ternary condition" <<< "$out" && fail "false positive on chained bool ternary: $out"
 
 # 4. 0 FP across frontend + stdlib.
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -c "ternary condition" || true)
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count "ternary condition")
 [ "$t" -eq 0 ] || fail "$t ternary-condition false positives across frontend+stdlib"
 
 # 5. `is` bindings in a ternary condition scope like stage0's analyzeCondExpr. A LATER

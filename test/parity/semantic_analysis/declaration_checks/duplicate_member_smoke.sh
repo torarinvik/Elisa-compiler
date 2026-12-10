@@ -11,6 +11,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"   # sets ELISACORE_BIN to a fresh build
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 
 fail() { echo "duplicate-member smoke FAIL: $1" >&2; exit 1; }
 
@@ -28,11 +29,7 @@ grep -q "duplicate field" <<< "$out" && fail "false positive on distinct fields:
 grep -q "duplicate variant" <<< "$out" && fail "false positive on distinct variants: $out"
 
 # 4. the whole frontend + stdlib must produce ZERO duplicate-member findings.
-n=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -cE "duplicate field|duplicate variant" || true)
-  n=$((n + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+n=$(source_report_count "duplicate field|duplicate variant")
 [ "$n" -eq 0 ] || fail "$n duplicate-member false positives across frontend+stdlib"
 
 echo "duplicate-member smoke OK: flags repeated struct field + enum variant, silent on distinct members, 0 false positives across frontend+stdlib"

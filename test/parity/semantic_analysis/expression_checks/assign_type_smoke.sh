@@ -11,6 +11,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
+source "$REPO_ROOT/test/parity/shared/source_reports.sh"
 fail() { echo "assign-type smoke FAIL: $1" >&2; exit 1; }
 
 # 1. VarDecl with bool expecting literal int MUST flag TypeMismatch.
@@ -196,11 +197,7 @@ out=$(printf 'def f() -> void:\n    bytes: dstr = [1, 2]\n' | "$RPT")
 grep -qE 'expects' <<< "$out" && fail "false positive on a dstr byte literal: $out"
 
 # 11. 0 findings across frontend + stdlib (self-contained resolution set).
-t=0
-while IFS= read -r f; do
-  c=$("$RPT" < "$f" 2>/dev/null | grep -cE " expects .*, got | cannot assign .* to " || true)
-  t=$((t + c))
-done < <(find "$REPO_ROOT/src" "$REPO_ROOT/elisacore_std" -name '*.elisa' | grep -v _unused)
+t=$(source_report_count " expects .*, got | cannot assign .* to ")
 [ "$t" -eq 0 ] || fail "$t type-mismatch false positives across frontend+stdlib"
 
 echo "assign-type smoke OK: VarDecl/Assign/<-/return/field all type-checked, conservative (firm types only), 0 FP across frontend+stdlib"
