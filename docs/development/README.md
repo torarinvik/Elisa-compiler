@@ -40,7 +40,10 @@ reaches? It works in four steps:
    ([partition object cache](../compiler/partition_object_cache.md)). A seed
    from Stage0 takes much longer. A checkout needs one seed before its first
    rebuild. A `--rebuild` returns at once when the product is already current
-   and was itself built this way; `ELISA_STAGE1_REBUILD_FORCE=1` rebuilds anyway. The rebuild spends its first half on one core, so the chosen checks
+   and was itself built this way; `ELISA_STAGE1_REBUILD_FORCE=1` rebuilds anyway.
+   A new worktree with no product adopts another worktree's product when that
+   product is current for the new worktree's sources, so it needs no seed; when
+   it is not, the rebuild compiles the new worktree with that product instead. The rebuild spends its first half on one core, so the chosen checks
    that never run the Stage1 product (they use only Stage0 or read the sources)
    run alongside it, at a lower priority (on macOS also under the utility QoS
    clamp, which keeps them off the performance cores the rebuild wants), so they

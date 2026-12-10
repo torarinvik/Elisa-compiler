@@ -102,6 +102,54 @@ sys.exit(0 if seed.get("bootstrap_kind") == "stage1"
 PY
 }
 
+# A checkout without a product (a new worktree) adopts the product of another worktree of the
+# same repository when it is fresh against this checkout's sources: the provenance check
+# compares their content, so a worktree made from a seeded branch needs no seed of its own.
+# The copy is newer than every source, as a product built here would be.
+adopt_sibling_product() {
+  local worktree candidate runtime_object
+  while IFS= read -r worktree; do
+    [[ "$worktree" == "$ROOT" ]] && continue
+    candidate="$worktree/bin/elisac-stage1"
+    runtime_object="$worktree/build/runtime/elisacore_runtime.o"
+    [[ -x "$candidate" && -f "$candidate.provenance.json" && -f "$runtime_object" ]] || continue
+    mkdir -p "$ROOT/bin" "$ROOT/build/runtime"
+    cp "$candidate.provenance.json" "$BIN.provenance.json"
+    cp "$runtime_object" "$ROOT/build/runtime/elisacore_runtime.o"
+    cp "$candidate" "$BIN"
+    if product_is_fresh; then
+      echo "rebuild: adopted the current product of $worktree" >&2
+      return 0
+    fi
+    rm -f -- "$BIN" "$BIN.provenance.json" "$ROOT/build/runtime/elisacore_runtime.o"
+  done < <(git -C "$ROOT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+  return 1
+}
+
+# Otherwise a sibling's product that is fresh in its own worktree can still be the bootstrap:
+# its own installer snapshots it here, which a rebuild then compiles this checkout with.
+snapshot_sibling_product() {
+  local worktree candidate digest
+  while IFS= read -r worktree; do
+    [[ "$worktree" == "$ROOT" ]] && continue
+    candidate="$worktree/bin/elisac-stage1"
+    [[ -x "$candidate" && -f "$candidate.provenance.json" ]] || continue
+    digest="$(file_sha256 "$candidate")"
+    mkdir -p "$SNAPSHOTS"
+    if ELISAC_PREFIX="$SNAPSHOTS/$digest" bash "$worktree/scripts/install_stage1.sh" >/dev/null 2>&1; then
+      echo "rebuild: building with a snapshot of $worktree's product" >&2
+      return 0
+    fi
+    rm -rf -- "${SNAPSHOTS:?}/$digest"
+  done < <(git -C "$ROOT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+  return 1
+}
+
+if [[ ! -e "$BIN" && -z "$(newest_snapshot)" ]]; then
+  adopt_sibling_product && exit 0
+  snapshot_sibling_product || true
+fi
+
 if product_is_fresh; then
   if [[ "${ELISA_STAGE1_REBUILD_FORCE:-0}" != 1 ]] && product_is_rebuilt; then
     echo "rebuild: the product is current; nothing to rebuild (ELISA_STAGE1_REBUILD_FORCE=1 rebuilds anyway)" >&2
