@@ -294,6 +294,7 @@ NAMES=(
     references/reference_authority_and_writes/parameter_field_arg_to_mutable_ref
     regions/region_store_escapes/unannotated_param_view_store
     declarations/string_constant_fields/string_literal_field
+    declarations/string_constant_fields/constant_view_field
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -586,5 +587,6 @@ EXPECTS=(
     "argument 1 to \"note\" expects mutable Rows&, got Rows"
     "parameter \"subject\" is borrowed from the caller with no region, so it is not known to outlive region \"source\""
     "field access requires struct type, got u8"
+    'struct "StringView" has no field "length"'
 )
 
