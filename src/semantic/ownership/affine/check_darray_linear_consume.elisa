@@ -58,6 +58,24 @@ extend Semantic:
                     _:
                         return false
 
+        # Whether TYPE_EXPRESSION is a fixed array `E[N]` / `array[E, N]` (optionally
+        # mutable-wrapped) whose element holds a linear handle. The array holds its elements
+        # inline, so it is must-consume as a whole, exactly as one such value is.
+        def fixed_array_holds_linear(type_expression: Ast::Expr, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Index(element, extent, index_line):
+                        return fold_const_int(extent).found and affine_type_contains_handles(element, table)
+                    Expr.IndexN(head, arguments, index_n_line):
+                        return ident_name_of(head) == "array" and arguments.count == 2 and affine_type_contains_handles(arguments[0], table)
+                    Expr.Unary(operator, operand, unary_line):
+                        return false if operator == TokenKind.Ampersand
+                        return fixed_array_holds_linear(operand, table)
+                    Expr.Paren(inner, paren_line):
+                        return fixed_array_holds_linear(inner, table)
+                    _:
+                        return false
+
         # Whether NAME is the operand of any `move` in an expression (covers `for x in move c`,
         # `f(move c)`, `x <- move c`, `return move c`).
         def darray_expr_moves_name(expression: Ast::Expr, name: sview) -> bool:
@@ -85,6 +103,8 @@ extend Semantic:
                     Expr.Block(statements, value, captures, block_line):
                         return darray_name_consumed(statements, name) or darray_expr_moves_name(value, name)
                     Expr.Unary(operator, operand, unary_line):
+                        # A spread of must-consume elements is rejected, so its move never happens.
+                        return false if operator == TokenKind.Ellipsis
                         return darray_expr_moves_name(operand, name)
                     Expr.Paren(inner, paren_line):
                         return darray_expr_moves_name(inner, name)
@@ -198,6 +218,46 @@ extend Semantic:
                         _:
                             pass
 
+        # Collect (fixed-array-of-linear local name, declaration position).
+        # A fixed array of handles counts as consumed only by a move that succeeds: a bulk
+        # `push(move arr)` is rejected, so stage0 keeps the array live.
+        def fixed_array_consumed(statements: darray[Ast::Stmt], name: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return any statement in statements where (darray_statement_consumes(statement, name) and not fixed_array_bulk_push(statement, name))
+
+        def fixed_array_bulk_push(statement: Ast::Stmt, name: sview) -> bool:
+            return match statement:
+                Stmt.Expr(Expr.Call(Expr.Field(_, "push", _), arguments, _, _), _): arguments.count == 1 and fixed_array_moved_ident(arguments[0], name)
+                _: false
+
+        def fixed_array_moved_ident(argument: Ast::Expr, name: sview) -> bool:
+            return match argument:
+                Expr.Move(Expr.Ident(moved, _), _): moved == name
+                _: false
+
+        def fixed_array_collect_linear_locals(statements: darray[Ast::Stmt], table: SymbolTable&, out_names: mutable darray[sview]&, out_positions: mutable darray[Ast::Pos]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |out_names, out_positions|:
+                    match statement:
+                        Stmt.VarDecl(name, type_expression, value, position):
+                            if fixed_array_holds_linear(type_expression, table):
+                                out_names.push(name)
+                                out_positions.push(position)
+                        Stmt.If(condition, then_body, else_body, position):
+                            fixed_array_collect_linear_locals(then_body, table, out_names, out_positions)
+                            fixed_array_collect_linear_locals(else_body, table, out_names, out_positions)
+                        Stmt.While(condition, body, position):
+                            fixed_array_collect_linear_locals(body, table, out_names, out_positions)
+                        Stmt.For(bind, variables, iterable, body, position):
+                            fixed_array_collect_linear_locals(body, table, out_names, out_positions)
+                        Stmt.Block(kind, clause, binding, body, position):
+                            fixed_array_collect_linear_locals(body, table, out_names, out_positions)
+                        Stmt.Match(scrutinee, arms, position):
+                            for arm in arms |out_names, out_positions|:
+                                fixed_array_collect_linear_locals(arm.body, table, out_names, out_positions)
+                        _:
+                            pass
+
         def darray_linear_consume_funcs(declarations: darray[Ast::Decl], table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 for declaration in declarations |table| -> table:
@@ -215,6 +275,16 @@ extend Semantic:
                             for probe in 0..<local_names.count |table| -> table:
                                 table <- darray_bare_returns(body, local_names[probe], table)
                                 table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DarrayLinearMustConsume, name: local_names[probe], line: local_lines[probe], expected: "", actual: ""}) if not darray_name_consumed(body, local_names[probe])
+                            array_names: mutable darray[sview] = []
+                            array_positions: mutable darray[Ast::Pos] = []
+                            # A by-value fixed-array param is named at the `def` line, as stage0 does.
+                            for param in params |array_names, array_positions|:
+                                if not param.is_mutable and fixed_array_holds_linear(param.type_expression, table):
+                                    array_names.push(param.name)
+                                    array_positions.push(line)
+                            fixed_array_collect_linear_locals(body, table, array_names, array_positions)
+                            for probe in 0..<array_names.count |table| -> table:
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.LinearScopeExit, name: array_names[probe], line: array_positions[probe].line, pos: array_positions[probe], expected: "", actual: ""}) if not fixed_array_consumed(body, array_names[probe])
                         Decl.Module(module_name, module_body, module_line):
                             # The module's own types win over same-named types elsewhere.
                             enclosing_module: sview @source = table.current_module

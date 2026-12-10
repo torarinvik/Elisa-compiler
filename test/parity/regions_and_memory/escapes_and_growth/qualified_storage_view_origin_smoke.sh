@@ -5,7 +5,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
 
 fixture="$REPO_ROOT/test/fixtures/diagnostics/storage_dependencies/owned_returns/storage_owned_return_module_scope.pos.elisa"
-expected='view "source" cannot be used: storage dependency facts were invalidated by darray push of doc'
+expected='view "source" cannot be used: storage dependency facts were invalidated by mutable borrow of doc by Tracks.grow'
 
 qualified="$(sed 's/= read(doc, /= Tracks::read(doc, /' "$fixture")"
 extension="$(sed '/^        def grow(doc:/i\

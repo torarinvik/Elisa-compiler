@@ -24,7 +24,7 @@ packed_count="$(grep -Fc 'packed enum constructor "Node.Leaf" requires an active
     echo "new construct owner smoke FAIL: same-line sibling inherited the packed-constructor new exemption: $out" >&2
     exit 1
 }
-if grep -Fq 'value backed by a short-lived region escapes via return' <<< "$out"; then
+if grep -Fq 'value escapes its inferred region via return' <<< "$out"; then
     echo "new construct owner smoke FAIL: sibling new-array marker changed the tied return initializer: $out" >&2
     exit 1
 fi

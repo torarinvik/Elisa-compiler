@@ -238,7 +238,7 @@ for acr_name in xs made t ps; do
 done
 run_case affine_container_return neg "$acr_neg" "must be moved explicitly before return"
 run_case affine_container_return neg "$acr_neg" "must be consumed before scope exit"
-run_case affine_container_return neg "$acr_neg" "value backed by a short-lived region escapes via return"
+run_case affine_container_return neg "$acr_neg" "value escapes its inferred region via return"
 
 echo "-- affine_bulk_copy --"
 abc_pos="$FIXTURES/ownership/affine_copies_and_borrows/affine_bulk_copy.pos.elisa"
@@ -372,9 +372,9 @@ run_case contract_not_first_nested neg "$cnn_neg" "must be the first statements"
 # A struct that reaches its grown container only through a `&` field owns no region of its
 # own, so stage0 cannot thread `@__rg_p` into the grower (stage1 used to miscompile: SIGBUS).
 echo "-- region_param_ref_field --"
-run_case region_param_ref_field pos "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_ref_field.pos.elisa" "L14 cannot infer region parameter \"__rg_p\" for call to \"add\""
-run_case region_param_ref_field pos "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_ref_field.pos.elisa" "L15 cannot infer region parameter \"__rg_p\" for call to \"add\""
-run_case region_param_ref_field pos "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_ref_field.pos.elisa" "L17 cannot infer region parameter \"__rg_p\" for call to \"add\""
+run_case region_param_ref_field pos "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_ref_field.pos.elisa" "L14 cannot infer the region of parameter \"p\" for call to \"add\""
+run_case region_param_ref_field pos "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_ref_field.pos.elisa" "L15 cannot infer the region of parameter \"p\" for call to \"add\""
+run_case region_param_ref_field pos "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_ref_field.pos.elisa" "L17 cannot infer the region of parameter \"p\" for call to \"add\""
 run_case region_param_ref_field neg "$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_param_ref_field.neg.elisa" "cannot infer region parameter"
 
 echo "-- region_param_value_arg_owner_line_zero --"
@@ -393,14 +393,14 @@ run_case global_storage_return pos "$FIXTURES/storage_dependencies/owned_returns
 run_case global_storage_return pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.pos.elisa" "L40 value backed by global \"store\" cannot be returned by value with a region-less type"
 run_case global_storage_return neg "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.neg.elisa" "cannot be returned by value with a region-less type"
 run_case global_storage_return_owner_collision neg "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.owner_collision.neg.elisa" "value backed by global \"results\" cannot be returned by value with a region-less type"
-run_case global_storage_return_owner_return pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.owner_return.pos.elisa" "L8 value backed by global \"stored\" cannot be returned by value with a region-less type"
-run_case global_storage_return_owner_return pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.owner_return.pos.elisa" "L11 value backed by global \"stored\" cannot be returned by value with a region-less type"
-run_case global_storage_return_nested_owner pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_owner.pos.elisa" "L32 value backed by global \"nested_stored\" cannot be returned by value with a region-less type"
-run_case global_storage_return_nested_owner pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_owner.pos.elisa" "L35 value backed by global \"alias_stored\" cannot be returned by value with a region-less type"
-run_case global_storage_return_nested_owner pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_owner.pos.elisa" "L38 value backed by global \"other_alias_stored\" cannot be returned by value with a region-less type"
-run_case global_storage_return_nested_owner pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_owner.pos.elisa" "L41 value backed by global \"parent_alias_stored\" cannot be returned by value with a region-less type"
+run_case global_storage_return_owner_return pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.owner_return.pos.elisa" "L8 value backed by global \"Other.stored\" cannot be returned by value with a region-less type"
+run_case global_storage_return_owner_return pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.owner_return.pos.elisa" "L11 value backed by global \"Other.stored\" cannot be returned by value with a region-less type"
+run_case global_storage_return_nested_owner pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_owner.pos.elisa" "L32 value backed by global \"Outer.Inner.nested_stored\" cannot be returned by value with a region-less type"
+run_case global_storage_return_nested_owner pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_owner.pos.elisa" "L35 value backed by global \"Outer.Inner.alias_stored\" cannot be returned by value with a region-less type"
+run_case global_storage_return_nested_owner pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_owner.pos.elisa" "L38 value backed by global \"Outer.Inner.other_alias_stored\" cannot be returned by value with a region-less type"
+run_case global_storage_return_nested_owner pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_owner.pos.elisa" "L41 value backed by global \"Outer.Inner.parent_alias_stored\" cannot be returned by value with a region-less type"
 run_case global_storage_return_nested_owner pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_owner.pos.elisa" "L44 value backed by global \"root_stored\" cannot be returned by value with a region-less type"
-run_case global_storage_return_nested_owner pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_owner.pos.elisa" "L61 value backed by global \"relative_stored\" cannot be returned by value with a region-less type"
+run_case global_storage_return_nested_owner pos "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_owner.pos.elisa" "L61 value backed by global \"Outer.relative_stored\" cannot be returned by value with a region-less type"
 run_case global_storage_return_nested_collision neg "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_collision.neg.elisa" "value backed by global \"results\" cannot be returned by value with a region-less type"
 run_case global_storage_return_nested_collision neg "$FIXTURES/storage_dependencies/owned_returns/global_storage_return.nested_collision.neg.elisa" "value backed by global \"alias_results\" cannot be returned by value with a region-less type"
 echo

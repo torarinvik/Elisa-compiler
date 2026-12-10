@@ -317,9 +317,9 @@ EXPECTS=(
     "raise requires the current function to return an error union"
     "region annotation \`@owner\` is only valid on a function return type; named values do not carry an independent region"
     "cannot be returned with a region-less type"
-    "cannot infer region parameter \"__rg_queue\" for call to \"relay\""
-    "return type expects darray[i32, row], got darray[i32, shape_out#1]"
-    "argument 2 to \"same\" expects darray[i32, pair], got darray[i32, shape_after#3]"
+    "cannot infer the region of parameter \"queue\" for call to \"relay\""
+    "return type expects darray[i32, row], got darray[i32, shape_out]"
+    "argument 2 to \"same\" expects darray[i32, pair], got darray[i32, shape_after]"
     "region dependency facts were invalidated by destroy of region \"scratch\""
     "cannot allocate from destroyed region \"scratch\""
     "storage dependency facts were invalidated by darray push"
@@ -487,7 +487,7 @@ EXPECTS=(
     "enum \"Shape\" has no variant \"Nope\""
     "enum \"Shape\" has no variant \"Nope\""
     "non-exhaustive catch over Problem; missing Problem.Second"
-    "header (docs/119 E5): its captured values are written back only when the block ends"
+    "may not jump out of a value block (docs/119 E5); a block ends only in its tail value"
     "undefined identifier \"z\""
     "value block may not mutate the outer binding \"x\" (docs/119 E4)"
     "undefined assignment target \"_\" (use = to introduce a new local; <- requires an existing mutable target)"
@@ -534,7 +534,7 @@ EXPECTS=(
     "returning an aggregate or helper result that contains a reference into function-local storage"
     "returning an aggregate or helper result that contains a reference into function-local storage"
     "returning an aggregate or helper result that contains a reference into function-local storage"
-    "storage dependency facts were invalidated for interior reference \"r\""
+    "storage dependency facts were invalidated by reassignment of xs"
     "cannot mutate \"xs\" while it is being iterated: reassignment of xs"
     "cannot mutate \"xs\" while it is being iterated: darray push of xs"
     "items\" while it is being iterated"
@@ -543,13 +543,13 @@ EXPECTS=(
     'value in region "scratch" is stored into longer-lived region'
     'by mutable reference while "p.items" is being iterated: the callee may push/clear/replace it through "p"'
     'cannot pass "xs" by mutable reference while it is being iterated: the callee may push/clear/relocate its buffer'
-    "storage dependency facts were invalidated for interior reference \"r\""
+    "view \"r\" cannot be used: storage dependency facts were invalidated by reassignment of"
     "variable \"g\" expects fn(i64) -> i64, got fn(i64) -> i64 can[Global]"
     "argument 1 to \"apply\" expects fn(i64) -> i64, got fn(i64) -> i64 can[Memory]"
     'storing a reference to function-local storage into longer-lived storage'
     'mutation of `lmut` value "report.cache" must be a reassignment'
-    'view "source" cannot be used: storage dependency facts were invalidated by darray push of doc'
-    "return type expects mutable Node&, got Node&"
+    'view "source" cannot be used: storage dependency facts were invalidated by mutable borrow of doc by Tracks.grow'
+    "return type expects mutable Node& | MemoryError, got Node&"
     'unknown type "Nested::Count"'
     'unknown type "Missing::Count"'
     'linear value "g" must be consumed before scope exit'

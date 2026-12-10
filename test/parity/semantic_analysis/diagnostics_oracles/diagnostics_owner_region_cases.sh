@@ -197,16 +197,20 @@ run_case while_true_tail_no_exit neg "$FIXTURES/control_flow/loop_values_and_fun
 run_case while_true_tail_can_break pos "$FIXTURES/control_flow/loop_values_and_function_tails/while_true_tail_can_break.pos.elisa" "may fall through without returning a value"
 
 echo "-- view_return_escape --"
-region_return_msg="value backed by a short-lived region escapes via return; the region ends at scope exit"
-for escape_shape in darray binding tail tuple struct_field; do
+region_return_msg="value escapes its inferred region via return; the region is freed at scope exit"
+inferred_dependency_msg="cannot return value: region dependency facts include an inferred local region"
+for escape_shape in darray binding tail tuple; do
     run_case "view_return_escape_$escape_shape" pos "$FIXTURES/escape_analysis/view_escapes/view_return_escape_$escape_shape.pos.elisa" "$region_return_msg"
+    run_case "view_return_escape_$escape_shape" pos "$FIXTURES/escape_analysis/view_escapes/view_return_escape_$escape_shape.pos.elisa" "$inferred_dependency_msg"
 done
+# A view inside a returned struct literal is reported through the return's dependency facts only.
+run_case view_return_escape_struct_field pos "$FIXTURES/escape_analysis/view_escapes/view_return_escape_struct_field.pos.elisa" "$inferred_dependency_msg"
 run_case view_return_escape neg "$FIXTURES/escape_analysis/view_escapes/view_return_escape.neg.elisa" "$region_return_msg"
 run_case region_param_container_return pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return.pos.elisa" 'return contract @r cannot carry storage tied to independent region parameter "s"'
 run_case region_param_container_return neg "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return.neg.elisa" "$region_return_msg"
 run_case region_param_container_return_reference_element pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_reference_element.pos.elisa" 'value allocated in region "inner" escapes via return'
-run_case region_param_container_return_inferred_new pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inferred_new.pos.elisa" 'variable "values" expects darray, got reference'
-run_case region_param_container_return_inner_new pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inner_new.pos.elisa" 'variable "values" expects darray, got reference'
+run_case region_param_container_return_inferred_new pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inferred_new.pos.elisa" 'variable "values" expects darray[i64], got mutable darray[i64]&'
+run_case region_param_container_return_inner_new pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inner_new.pos.elisa" 'variable "values" expects darray[i64], got mutable darray[i64]& @inner'
 run_case region_param_container_return_inner_ref pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inner_ref.pos.elisa" 'cannot return reference: region dependency facts include local region "inner"'
 run_case region_param_container_return_auto_move pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_auto_move.pos.elisa" 'value in region "<inferred>" is stored into longer-lived region "r"'
 run_case region_param_container_return_inner_move pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inner_move.pos.elisa" 'value in region "inner" is stored into longer-lived region "r"'
@@ -226,7 +230,7 @@ require_region_control() {
     fi
 }
 require_region_control region_param_container_return_inferred_new "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inferred_new.pos.elisa" '`new[auto]` is deprecated'
-require_region_control region_param_container_return_inferred_new "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inferred_new.pos.elisa" 'variable "values" expects darray, got reference'
+require_region_control region_param_container_return_inferred_new "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inferred_new.pos.elisa" 'variable "values" expects darray[i64], got mutable darray[i64]&'
 inferred_region_store='value in region "<inferred>" is stored into longer-lived region "r"'
 require_region_control region_param_container_return_auto_move "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_auto_move.pos.elisa" "$inferred_region_store"
 run_case region_param_container_return_same_region_store neg "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return.neg.elisa" "$inferred_region_store"
@@ -277,7 +281,7 @@ for local_view_fixture in local_view_escape local_view_escape_binding local_view
 done
 run_case view_return_escape neg "$FIXTURES/escape_analysis/view_escapes/view_return_escape.neg.elisa" "escapes via return; the array dies at scope exit"
 run_case local_view_escape_struct_field pos "$FIXTURES/escape_analysis/view_escapes/local_view_escape_struct_field.pos.elisa" "view of local \"s\" escapes via return; the array dies at scope exit"
-run_case local_view_escape_view_call pos "$FIXTURES/escape_analysis/view_escapes/local_view_escape_view_call.pos.elisa" "value backed by a short-lived region escapes via return"
+run_case local_view_escape_view_call pos "$FIXTURES/escape_analysis/view_escapes/local_view_escape_view_call.pos.elisa" "value escapes its inferred region via return"
 run_case auto_region_store_escape_nested pos "$FIXTURES/regions/region_blocks_and_qualifiers/auto_region_store_escape_nested.pos.elisa" 'value escapes its inferred region via store into longer-lived storage; the region is freed at scope exit. Give it an explicit lifetime — copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region'
 run_case auto_region_store_escape_nested pos "$FIXTURES/regions/region_blocks_and_qualifiers/auto_region_store_escape_nested.pos.elisa" 'value in region "<inferred>" is stored into longer-lived region "__rg_dst" via a by-value copy; region "<inferred>" is freed first, leaving a dangling element. Copy it into region "__rg_dst" (or a region that outlives "__rg_dst") before storing'
 run_case auto_region_store_escape_nested pos "$FIXTURES/regions/region_blocks_and_qualifiers/auto_region_store_escape_nested.pos.elisa" 'value in region "<inferred>" is stored into longer-lived region "__rg_h" via a by-value copy; region "<inferred>" is freed first, leaving a dangling element. Copy it into region "__rg_h" (or a region that outlives "__rg_h") before storing'
