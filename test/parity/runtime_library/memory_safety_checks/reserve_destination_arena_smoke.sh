@@ -29,6 +29,9 @@ done
 ELISA_STAGE1_BIN="$COMPILER" bash "$ROOT/scripts/elisac_stage1.sh" -O0 -emit llvm \
     -o "$WORK/reserve_destination_arena.ll" "$ROOT/test/parity/runtime_library/memory_safety_checks/reserve_destination_arena_native.elisa" \
     >"$WORK/reserve_destination_arena-llvm.log" 2>&1
+# Every darray growth goes through one helper, __elisa_darray_grow(items, capacity, element
+# size, arena); its last operand is the arena the new storage comes from. The helper must
+# allocate and reallocate in that operand.
 python3 - "$WORK/reserve_destination_arena.ll" <<'PYCODE'
 from pathlib import Path
 import re, sys
@@ -37,19 +40,21 @@ def body(name):
     match = re.search(r"define[^\n]* @" + name + r"\([^\n]*\).*?\n}", ir, re.S)
     assert match, name
     return match.group(0)
-def operands(text, kind):
-    return re.findall(r"%reserve\." + kind + r"\w* = call ptr @arena_" + kind + r"\(ptr ([^,]+),", text)
+def grow_arenas(text):
+    return re.findall(r"call void @__elisa_darray_grow\(ptr [^,]+, i64 [^,]+, i64 [^,]+, ptr ([^)]+)\)", text)
+grow = body("__elisa_darray_grow")
+grow_parameters = re.findall(r"ptr (%[\w.]+)", grow.splitlines()[0])
+assert len(grow_parameters) == 2, grow_parameters
+for kind in ("alloc", "realloc"):
+    assert re.search(r"call ptr @arena_" + kind + r"\(ptr " + re.escape(grow_parameters[1]) + r",", grow), kind
 main = body("main")
 assert "%owner = alloca" in main, "destination owner declaration missing"
-for kind in ("alloc", "realloc"):
-    found = operands(main, kind)
-    assert len(found) == 6 and all(x == "%owner" for x in found), (kind, found)
+found = grow_arenas(main)
+assert len(found) >= 6 and all(x == "%owner" for x in found), found
 helper = body("reserve_from_inner")
 parameters = re.findall(r"ptr (%[\w.]+)", helper.splitlines()[0])
 assert len(parameters) == 4, parameters
-for kind in ("alloc", "realloc"):
-    found = operands(helper, kind)
-    assert found == parameters[2:], (kind, found, parameters)
+assert grow_arenas(helper) == parameters[2:], (grow_arenas(helper), parameters)
 print("reserve arena operands OK: owner for locals/fields, caller arenas for refs")
 PYCODE
 echo "reserve destination ownership OK at O0/O2"
