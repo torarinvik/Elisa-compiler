@@ -22,6 +22,9 @@
 #   elisac_stage1.sh --seed          # seed build using the selected bootstrap compiler
 #   elisac_stage1.sh --rebuild       # seed build using a snapshot of this checkout's stage1 product
 #   elisac_stage1.sh --emit-driver   # only build the product binary (needs seed elisac)
+#
+# The bootstrap compiler is ELISACORE_BIN when set, else ELISA_CORE/compiler/bin/elisac when
+# ELISA_CORE names an Elisa-core checkout, else the Elisa-core checkout beside this one.
 set -euo pipefail
 
 # macOS upgrades can leave the selected Xcode SDK/linker in a state that
@@ -78,9 +81,12 @@ fi
 # and a nested profiler worktree. The old `../stage0/.../elisac-local` default
 # named a worktree that no longer exists, while a single fixed `../../` depth is
 # wrong for `elisa-compiler-worktrees/profiler`. Callers can still select an
-# explicit compiler with ELISACORE_BIN.
+# explicit compiler with ELISACORE_BIN, or an Elisa-core checkout with ELISA_CORE, as the
+# other build scripts do.
 if [[ -n "${ELISACORE_BIN:-}" ]]; then
   BOOTSTRAP_BIN="$ELISACORE_BIN"
+elif [[ -n "${ELISA_CORE:-}" ]]; then
+  BOOTSTRAP_BIN="$ELISA_CORE/compiler/bin/elisac"
 else
   BOOTSTRAP_BIN=""
   # Inside a linked worktree (.claude/worktrees/*) the relative paths below miss; the main
