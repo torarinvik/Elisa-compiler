@@ -209,8 +209,8 @@ run_case view_return_escape neg "$FIXTURES/escape_analysis/view_escapes/view_ret
 run_case region_param_container_return pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return.pos.elisa" 'return contract @r cannot carry storage tied to independent region parameter "s"'
 run_case region_param_container_return neg "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return.neg.elisa" "$region_return_msg"
 run_case region_param_container_return_reference_element pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_reference_element.pos.elisa" 'value allocated in region "inner" escapes via return'
-run_case region_param_container_return_inferred_new pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inferred_new.pos.elisa" 'variable "values" expects darray, got reference'
-run_case region_param_container_return_inner_new pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inner_new.pos.elisa" 'variable "values" expects darray, got reference'
+run_case region_param_container_return_inferred_new pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inferred_new.pos.elisa" 'variable "values" expects darray[i64], got mutable darray[i64]&'
+run_case region_param_container_return_inner_new pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inner_new.pos.elisa" 'variable "values" expects darray[i64], got mutable darray[i64]& @inner'
 run_case region_param_container_return_inner_ref pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inner_ref.pos.elisa" 'cannot return reference: region dependency facts include local region "inner"'
 run_case region_param_container_return_auto_move pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_auto_move.pos.elisa" 'value in region "<inferred>" is stored into longer-lived region "r"'
 run_case region_param_container_return_inner_move pos "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inner_move.pos.elisa" 'value in region "inner" is stored into longer-lived region "r"'
@@ -230,7 +230,7 @@ require_region_control() {
     fi
 }
 require_region_control region_param_container_return_inferred_new "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inferred_new.pos.elisa" '`new[auto]` is deprecated'
-require_region_control region_param_container_return_inferred_new "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inferred_new.pos.elisa" 'variable "values" expects darray, got reference'
+require_region_control region_param_container_return_inferred_new "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_inferred_new.pos.elisa" 'variable "values" expects darray[i64], got mutable darray[i64]&'
 inferred_region_store='value in region "<inferred>" is stored into longer-lived region "r"'
 require_region_control region_param_container_return_auto_move "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return_auto_move.pos.elisa" "$inferred_region_store"
 run_case region_param_container_return_same_region_store neg "$FIXTURES/regions/region_parameter_container_returns/region_param_container_return.neg.elisa" "$inferred_region_store"
