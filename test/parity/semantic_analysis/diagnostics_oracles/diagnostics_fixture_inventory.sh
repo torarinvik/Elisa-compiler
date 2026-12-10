@@ -225,6 +225,7 @@ NAMES=(
     references/reference_capabilities/ref_cast_capability
     references/reference_capabilities/ref_cast_argument
     references/reference_arguments_and_values/ref_cstr_out_param
+    references/reference_bindings/ref_binding_from_value
     types/strings/string_family_decl
     types/strings/string_family_assign
     types/strings/string_family_arg
@@ -510,6 +511,7 @@ EXPECTS=(
     "cannot assign void& to mutable void&?"
     "argument 1 to \"poke\" expects mutable void&, got void&"
     "cannot assign int to cstr"
+    'variable "scan" expects Scan&, got Scan'
     "variable \"a\" expects sview, got cstr"
     "cannot assign sview to cstr"
     "argument 1 to \"take\" expects darray[u8], got cstr"
