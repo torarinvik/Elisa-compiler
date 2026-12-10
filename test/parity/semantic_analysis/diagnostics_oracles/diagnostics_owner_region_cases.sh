@@ -197,7 +197,7 @@ run_case while_true_tail_no_exit neg "$FIXTURES/control_flow/loop_values_and_fun
 run_case while_true_tail_can_break pos "$FIXTURES/control_flow/loop_values_and_function_tails/while_true_tail_can_break.pos.elisa" "may fall through without returning a value"
 
 echo "-- view_return_escape --"
-region_return_msg="value backed by a short-lived region escapes via return; the region ends at scope exit"
+region_return_msg="value escapes its inferred region via return; the region is freed at scope exit"
 for escape_shape in darray binding tail tuple struct_field; do
     run_case "view_return_escape_$escape_shape" pos "$FIXTURES/escape_analysis/view_escapes/view_return_escape_$escape_shape.pos.elisa" "$region_return_msg"
 done
@@ -277,7 +277,7 @@ for local_view_fixture in local_view_escape local_view_escape_binding local_view
 done
 run_case view_return_escape neg "$FIXTURES/escape_analysis/view_escapes/view_return_escape.neg.elisa" "escapes via return; the array dies at scope exit"
 run_case local_view_escape_struct_field pos "$FIXTURES/escape_analysis/view_escapes/local_view_escape_struct_field.pos.elisa" "view of local \"s\" escapes via return; the array dies at scope exit"
-run_case local_view_escape_view_call pos "$FIXTURES/escape_analysis/view_escapes/local_view_escape_view_call.pos.elisa" "value backed by a short-lived region escapes via return"
+run_case local_view_escape_view_call pos "$FIXTURES/escape_analysis/view_escapes/local_view_escape_view_call.pos.elisa" "value escapes its inferred region via return"
 run_case auto_region_store_escape_nested pos "$FIXTURES/regions/region_blocks_and_qualifiers/auto_region_store_escape_nested.pos.elisa" 'value escapes its inferred region via store into longer-lived storage; the region is freed at scope exit. Give it an explicit lifetime — copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region'
 run_case auto_region_store_escape_nested pos "$FIXTURES/regions/region_blocks_and_qualifiers/auto_region_store_escape_nested.pos.elisa" 'value in region "<inferred>" is stored into longer-lived region "__rg_dst" via a by-value copy; region "<inferred>" is freed first, leaving a dangling element. Copy it into region "__rg_dst" (or a region that outlives "__rg_dst") before storing'
 run_case auto_region_store_escape_nested pos "$FIXTURES/regions/region_blocks_and_qualifiers/auto_region_store_escape_nested.pos.elisa" 'value in region "<inferred>" is stored into longer-lived region "__rg_h" via a by-value copy; region "<inferred>" is freed first, leaving a dangling element. Copy it into region "__rg_h" (or a region that outlives "__rg_h") before storing'

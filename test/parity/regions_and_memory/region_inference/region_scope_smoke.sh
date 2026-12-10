@@ -52,7 +52,7 @@ if grep -q '^S 1$' <<< "$param_owner_out"; then
     fail "parameter-owner fixture has a semantic error: $param_owner_out"
 fi
 local_view_owner_out="$(cat "$REPO_ROOT/test/repro/regions_and_arenas/region_owner_identity/local_view_return_region_owner_offset.elisa" | "$RPT")"
-grep -q 'value backed by a short-lived region escapes via return' <<< "$local_view_owner_out" || fail "same-line sibling function supplied a caller-region return annotation: $local_view_owner_out"
+grep -q 'value escapes its inferred region via return' <<< "$local_view_owner_out" || fail "same-line sibling function supplied a caller-region return annotation: $local_view_owner_out"
 
 out=$(printf 'def f() -> void:\n    value: i32&? @missing = null\n' | "$RPT")
 grep -q 'unknown region qualifier "missing"' <<< "$out" || fail "unknown local region qualifier was not flagged: $out"
