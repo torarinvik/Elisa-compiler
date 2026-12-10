@@ -1,0 +1,154 @@
+"""
+A view parameter with no region, stored into storage of a program-lived region.
+
+    global region source
+    struct Note:
+        name: sview @source
+    def report(subject: sview) -> Note:
+        Note{name: subject}        # `subject` is only known to outlive the call
+
+The caller may pass a view of a local string, which dies before region `source` does.
+Annotating the parameter (`subject: sview @source`) makes every caller prove the longer
+lifetime. stage0 reports the store at the stored value, naming the parameter and the region.
+
+The check covers the store stage0 makes into a struct literal field whose declared type
+carries a global region, when the stored value is the parameter itself or a slice of it.
+Values that reach the field through a local are left to stage0.
+"""
+
+extend Semantic:
+    private:
+        # What one function's walk needs: its `sview` parameters that carry no region, and
+        # the program's global regions.
+        struct ParamViewStoreScope:
+            view_parameters: darray[sview @source]
+            global_regions: darray[sview @source]
+
+        # The global regions the file declares (`global region source`).
+        def param_view_store_global_regions(annotations: darray[Ast::EnumAnnotation]&) -> darray[sview @source]:
+            can Memory.Allocate, Abort.Panic:
+                [annotation.name for annotation in annotations if annotation.owner == "__global_region"]
+
+        # Whether PARAMETER of the function declared at FUNCTION_LINE is a bare `sview` with no
+        # region (`@r`) of its own.
+        def param_view_store_is_plain_view(parameter: Ast::ParamDecl, function_line: u32, regions: darray[Ast::LocalRegionAnnotation]&) -> bool:
+            can Abort.Panic:
+                is_view: bool = match parameter.type_expression:
+                    Expr.Ident(type_name, _): type_name == "sview"
+                    _: false
+                is_view and not (any annotation in regions where annotation.name == parameter.name and annotation.line == function_line and annotation.region != "")
+
+        # The parameter a stored VALUE borrows from: `subject` or `subject[low:high]`, when
+        # `subject` is one of the region-less view parameters. "" otherwise.
+        def param_view_store_source(value: Ast::Expr, store_scope: ParamViewStoreScope&) -> sview @source:
+            can Abort.Panic:
+                name: sview @source = match value:
+                    Expr.Ident(ident_name, _): ident_name
+                    Expr.Slice(Expr.Ident(sliced_name, _), _, _, _): sliced_name
+                    Expr.Paren(inner, _): param_view_store_source(inner, store_scope)
+                    _: ""
+                name if name != "" and (any parameter in store_scope.view_parameters where parameter == name) else ""
+
+        def param_view_store_check_construct(type_expression: Ast::Expr, fields: darray[Ast::FieldInit]&, store_scope: ParamViewStoreScope&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                owner: sview = ident_name_of(type_expression)
+                return if owner == ""
+                for field in fields |table| -> table:
+                    parameter: sview @source = param_view_store_source(field.value, store_scope)
+                    if parameter != "":
+                        field_region: (found: bool, region: sview, module: sview) = region_escape_field_region_info(owner, field.name, table)
+                        is_global: bool = field_region.found and (any region in store_scope.global_regions where region == field_region.region)
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UnannotatedParamViewStore, name: parameter, pos: Ast::expr_pos(field.value), line: Ast::expr_pos(field.value).line, expected: field_region.region, actual: ""}) if is_global
+
+        def param_view_store_expressions(expressions: darray[Ast::Expr]&, store_scope: ParamViewStoreScope&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for expression in expressions |table| -> table:
+                    table <- param_view_store_expression(expression, store_scope, table)
+
+        def param_view_store_expression(expression: Ast::Expr, store_scope: ParamViewStoreScope&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Construct(type_expression, fields, _):
+                        table <- param_view_store_check_construct(type_expression, fields, store_scope, table)
+                        for field in fields |table| -> table:
+                            table <- param_view_store_expression(field.value, store_scope, table)
+                    Expr.RecordUpdate(base, fields, _):
+                        table <- param_view_store_expression(base, store_scope, table)
+                        for field in fields |table| -> table:
+                            table <- param_view_store_expression(field.value, store_scope, table)
+                    Expr.Call(callee, arguments, _, _):
+                        table <- param_view_store_expression(callee, store_scope, table)
+                        table <- param_view_store_expressions(arguments, store_scope, table)
+                    Expr.Field(object, _, _) | Expr.Unary(_, object, _) | Expr.Move(object, _) | Expr.Paren(object, _):
+                        table <- param_view_store_expression(object, store_scope, table)
+                    Expr.Index(object, index, _) | Expr.Binary(object, _, index, _):
+                        table <- param_view_store_expression(object, store_scope, table)
+                        table <- param_view_store_expression(index, store_scope, table)
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _):
+                        table <- param_view_store_expressions(elements, store_scope, table)
+                    Expr.If(condition, then_expression, else_expression, _):
+                        table <- param_view_store_expression(condition, store_scope, table)
+                        table <- param_view_store_expression(then_expression, store_scope, table)
+                        table <- param_view_store_expression(else_expression, store_scope, table)
+                    Expr.Match(scrutinee, arms, _):
+                        table <- param_view_store_expression(scrutinee, store_scope, table)
+                        for arm in arms |table| -> table:
+                            table <- param_view_store_statements(arm.body, store_scope, table)
+                    Expr.Block(statements, value, _, _):
+                        table <- param_view_store_statements(statements, store_scope, table)
+                        table <- param_view_store_expression(value, store_scope, table)
+                    _:
+                        pass
+
+        def param_view_store_statements(statements: darray[Ast::Stmt]&, store_scope: ParamViewStoreScope&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table| -> table:
+                    match statement:
+                        Stmt.Expr(expression, _):
+                            table <- param_view_store_expression(expression, store_scope, table)
+                        Stmt.Return(value, _):
+                            table <- param_view_store_expression(returned, store_scope, table) if value is returned
+                        Stmt.VarDecl(_, _, value, _):
+                            table <- param_view_store_expression(value, store_scope, table)
+                        Stmt.Assign(target, _, value, _):
+                            table <- param_view_store_expression(target, store_scope, table)
+                            table <- param_view_store_expression(value, store_scope, table)
+                        Stmt.If(condition, then_body, else_body, _):
+                            table <- param_view_store_expression(condition, store_scope, table)
+                            table <- param_view_store_statements(then_body, store_scope, table)
+                            table <- param_view_store_statements(else_body, store_scope, table)
+                        Stmt.While(condition, body, _):
+                            table <- param_view_store_expression(condition, store_scope, table)
+                            table <- param_view_store_statements(body, store_scope, table)
+                        Stmt.For(_, _, iterable, body, _):
+                            table <- param_view_store_expression(iterable, store_scope, table)
+                            table <- param_view_store_statements(body, store_scope, table)
+                        Stmt.Block(_, _, _, body, _):
+                            table <- param_view_store_statements(body, store_scope, table)
+                        Stmt.Match(scrutinee, arms, _):
+                            table <- param_view_store_expression(scrutinee, store_scope, table)
+                            for arm in arms |table| -> table:
+                                table <- param_view_store_statements(arm.body, store_scope, table)
+                        _:
+                            pass
+
+        def param_view_store_declarations(declarations: darray[Ast::Decl]&, global_regions: darray[sview @source]&, regions: darray[Ast::LocalRegionAnnotation]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table| -> table:
+                    match declaration:
+                        Decl.Func(_, parameters, _, body, _, _, position):
+                            view_parameters: darray[sview @source] = [parameter.name for parameter in parameters if param_view_store_is_plain_view(parameter, position.line, regions)]
+                            store_scope: ParamViewStoreScope = ParamViewStoreScope{view_parameters: view_parameters, global_regions: [region for region in global_regions]}
+                            table <- param_view_store_statements(body, store_scope, table) if store_scope.view_parameters.count > 0
+                        Decl.Module(_, module_body, _):
+                            table <- param_view_store_declarations(module_body, global_regions, regions, table)
+                        Decl.Scoped(scoped_body, _):
+                            table <- param_view_store_declarations(scoped_body, global_regions, regions, table)
+                        _:
+                            pass
+
+        def check_unannotated_param_view_store(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                global_regions: darray[sview @source] = param_view_store_global_regions(file.enum_annotations)
+                return if global_regions.count == 0
+                table <- param_view_store_declarations(file.top_decls, global_regions, file.local_region_annotations, table)

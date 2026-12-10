@@ -288,6 +288,16 @@ NAMES=(
     declarations/fields/sview_count_field
     collections/containers/comprehension_into_reference_field
     types/optionals_and_null/optional_bind_requires_optional
+    declarations/fields/sview_length_field
+    ownership/value_threading/value_block_call_in_assignment
+    ownership/value_threading/value_block_capture_body_local
+    ownership/value_threading/lmut_argument_indexed_alias
+    references/reference_authority_and_writes/parameter_field_arg_to_mutable_ref
+    regions/region_store_escapes/unannotated_param_view_store
+    declarations/string_constant_fields/string_literal_field
+    declarations/string_constant_fields/constant_view_field
+    references/reference_authority_and_writes/struct_copy_arg_to_allocating_callee
+    ownership/value_threading/module_struct_copy_argument
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -574,5 +584,15 @@ EXPECTS=(
     'struct "StringView" has no field "count"'
     'comprehension has no region to allocate in'
     'requires an optional or nullable reference (refstate fact nullable), got'
+    "struct \"StringView\" has no field \"length\""
+    "value block may not mutate the outer binding \"table\" through a call (docs/119 E4)"
+    "capture \"size\" names no binding in scope (docs/119 E11)"
+    '`lmut` argument "table" aliases another argument of the same call'
+    "argument 1 to \"note\" expects mutable Rows&, got Rows"
+    "parameter \"subject\" is borrowed from the caller with no region, so it is not known to outlive region \"source\""
+    "field access requires struct type, got u8"
+    'struct "StringView" has no field "length"'
+    'cannot infer the region of parameter "rows" for call to "note"'
+    'argument 1 to "Demo.note" expects mutable Demo.Rows&, got Demo.Rows'
 )
 
