@@ -2,7 +2,7 @@ echo "-- caller_arena_view --"
 run_case caller_arena_view neg "$FIXTURES/escape_analysis/view_escapes/local_field_view_bound_return.pos.elisa" "via return"
 
 echo "-- joined_view_lifetime --"
-require_diagnostic_count joined_view_lifetime "$FIXTURES/ownership/task_submission/submit_local_mutable_ref.pos.elisa" 'argument to "pool_submit1" is not structurally shareable across threads: non-static reference' 2
+require_diagnostic_count joined_view_lifetime "$FIXTURES/ownership/task_submission/submit_local_mutable_ref.pos.elisa" 'argument to "pool_submit1" is not structurally shareable across threads: ' 2
 
 echo "-- affine_move_sites --"
 run_case affine_move_nested_call pos "$FIXTURES/ownership/affine_moves/affine_move_nested_call.pos.elisa" 'linear value "t" must be moved explicitly before argument to call "sink"'

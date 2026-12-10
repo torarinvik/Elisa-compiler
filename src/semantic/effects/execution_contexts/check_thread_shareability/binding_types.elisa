@@ -1,0 +1,130 @@
+"""
+The written types of the bindings the shareability walk sees, so a payload that cannot cross a
+thread boundary is reported with its type, as stage0 spells it: `i64&` for a reference
+parameter, `T` for a struct value holding one, and `stack i64&` (or `stack mutable i64&`) for
+the address of a local.
+
+A row records the slot the binding takes in the walk's name stack, its written type, whether
+the binding is mutable, and whether it is a parameter. A loop variable gets the element type of
+the iterable it walks, when that iterable is a binding with a row. Rows above a slot count are
+dropped when the walk leaves the scope that pushed them.
+"""
+
+extend Semantic:
+    private:
+        struct ThreadBindingTypes:
+            slots: mutable darray[usize]
+            types: mutable darray[Ast::Expr]
+            mutable_bindings: mutable darray[bool]
+            parameters: mutable darray[bool]
+
+        def thread_binding_types_restore(rows: mutable ThreadBindingTypes&, count: usize) -> void:
+            can Abort.Panic:
+                kept: usize = for index in 0..<rows.slots.count |kept: mutable usize = 0| -> kept:
+                    kept <- index + 1 if rows.slots[index] < count
+                rows.slots <- rows.slots.truncate(kept)
+                rows.types <- rows.types.truncate(kept)
+                rows.mutable_bindings <- rows.mutable_bindings.truncate(kept)
+                rows.parameters <- rows.parameters.truncate(kept)
+
+        def thread_binding_types_note(rows: mutable ThreadBindingTypes&, slot: usize, type_expression: Ast::Expr, binding_mutable: bool, parameter: bool) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if (type_expression is Ast::Expr.Absent) or (type_expression is Ast::Expr.Invalid)
+                rows.slots.push(slot)
+                rows.types.push(type_expression)
+                rows.mutable_bindings.push(binding_mutable)
+                rows.parameters.push(parameter)
+
+        # The row of the binding at SLOT, or the row count when it has none.
+        def thread_binding_types_row(rows: ThreadBindingTypes&, slot: usize) -> usize:
+            can Abort.Panic:
+                for index in 0..<rows.slots.count |found: mutable usize = rows.slots.count| -> found:
+                    found <- index if rows.slots[index] == slot
+
+        # The element type a loop over a value of TYPE_EXPRESSION binds: `X` for `X[N]`,
+        # `darray[X]` and either behind a reference. Absent when it is not one of those.
+        def thread_element_type(type_expression: Ast::Expr) -> Ast::Expr:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Unary(operator, inner, _) if operator == TokenKind.Ampersand or operator == TokenKind.Mutable:
+                        return thread_element_type(inner)
+                    Expr.Paren(inner, _):
+                        return thread_element_type(inner)
+                    Expr.Index(Expr.Ident(name, _), element, _) if name == "darray":
+                        return element
+                    Expr.Index(element, Expr.IntLit(_, _), _):
+                        return element
+                    _:
+                        return Ast::Expr.Absent
+
+        def thread_type_keyword(operator: TokenKind) -> sview:
+            return match operator:
+                TokenKind.Mutable: "mutable "
+                TokenKind.Lmut: "lmut "
+                TokenKind.Static: "static "
+                TokenKind.Heap: "heap "
+                TokenKind.Stack: "stack "
+                _: ""
+
+        # Appends the spelling of TYPE_EXPRESSION; false when part of it has no spelling here.
+        def thread_type_spelling(type_expression: Ast::Expr, bytes: mutable darray[u8]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Ident(name, _):
+                        bytes.extend(name)
+                        return true
+                    Expr.Paren(inner, _):
+                        return thread_type_spelling(inner, bytes)
+                    Expr.Unary(operator, inner, _) if operator == TokenKind.Ampersand:
+                        spelled: bool = thread_type_spelling(inner, bytes)
+                        bytes.push(38)
+                        return spelled
+                    Expr.Unary(operator, inner, _):
+                        keyword: sview = thread_type_keyword(operator)
+                        return false if keyword == ""
+                        bytes.extend(keyword)
+                        return thread_type_spelling(inner, bytes)
+                    Expr.Index(object, index, _):
+                        object_spelled: bool = thread_type_spelling(object, bytes)
+                        bytes.push(91)
+                        index_spelled: mutable bool = true
+                        match index:
+                            Expr.IntLit(value, _):
+                                push_int(bytes, value)
+                            _:
+                                index_spelled <- thread_type_spelling(index, bytes)
+                        bytes.push(93)
+                        return object_spelled and index_spelled
+                    _:
+                        return false
+
+        def thread_strip_mutable(type_expression: Ast::Expr) -> (stripped: Ast::Expr, was_mutable: bool):
+            match type_expression:
+                Expr.Unary(operator, inner, _) if operator == TokenKind.Mutable:
+                    return (inner, true)
+                Expr.Paren(inner, _):
+                    return thread_strip_mutable(inner)
+                _:
+                    return (type_expression, false)
+
+        # The type of a thread PAYLOAD as stage0 prints it, or "" when the walk does not know it.
+        def thread_payload_type_spelling(payload: Ast::Expr, names: darray[sview @source]&, callbacks: ThreadCallbackIndex&, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                addressed: (name: sview, address: bool) = match payload:
+                    Expr.Unary(operator, Expr.Ident(name, _), _) if operator == TokenKind.Ampersand: (name, true)
+                    Expr.Ident(name, _): (name, false)
+                    _: ("", false)
+                return "" if addressed.name == ""
+                slot: usize = thread_binding_slot(names, addressed.name)
+                return "" if slot == names.count
+                row: usize = thread_binding_types_row(callbacks.binding_types, slot)
+                return "" if row == callbacks.binding_types.slots.count
+                return "" if addressed.address and callbacks.binding_types.parameters[row]
+                stripped: (stripped: Ast::Expr, was_mutable: bool) = thread_strip_mutable(callbacks.binding_types.types[row])
+                bytes: mutable darray[u8] = []
+                if addressed.address:
+                    bytes.extend("stack ")
+                    bytes.extend("mutable ") if stripped.was_mutable or callbacks.binding_types.mutable_bindings[row]
+                spelled: bool = thread_type_spelling(stripped.stripped if addressed.address else callbacks.binding_types.types[row], bytes)
+                bytes.push(38) if addressed.address
+                return intern_joined_text(bytes, table) if spelled else ""
