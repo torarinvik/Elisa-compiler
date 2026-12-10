@@ -2,11 +2,9 @@
 # Gate profiles and recorded check times, sourced by test/parity/run_all.sh after it has read
 # GATE_PROFILE. Needs REPO_ROOT.
 #
-# The full gate is the right cost before a COMMIT and the wrong cost for a one-line
-# iteration, so `--profile NAME` runs a targeted subset. Every profile prints what it does NOT
-# cover: a partial gate that reads like a full one is how a regression gets waved through, and
-# the whole point of this suite is that it must not cry wolf OR go quiet. Keep `fast` to
-# genuinely cheap checks: a profile called "fast" that is not fast will simply be avoided.
+# The full gate is the right cost before a commit and the wrong cost for a one-line change, so
+# `--profile NAME` runs a subset. Every profile prints what it does not cover, so a partial run
+# is never read as a full one. Keep `fast` to checks that are cheap.
 #
 # A sharded check (see push_smoke in run_all.sh) belongs to a profile when its whole check
 # does: `opt_pipeline_smoke.sh [3/8]` matches the patterns as `opt_pipeline_smoke.sh`.
@@ -36,12 +34,9 @@
 # time the fast check ran it (after an edit, with the caches the fix loop has), and a check
 # it never ran runs once. A cold full gate's times say nothing about that.
 #
-# `answers` deserves its name: those two checks are the only ones in the entire suite that
-# compare what the compiler COMPUTES rather than what it accepts. Every other profile can be
-# fully green while stage1 silently returns a different number — which is exactly how the
-# overload and const-enum wrong answers survived a 141-check gate and a byte-identical
-# fixpoint. Treat a green partial profile as "I have not broken the obvious things", never
-# as "this is correct".
+# `answers` holds the only checks that compare what the two compilers' programs compute rather
+# than what the compilers accept. Every other profile can pass while Stage1 returns a different
+# number, so a passing partial profile never shows that a change is correct.
 
 # name-glob patterns per profile; a check runs when its NAME matches any pattern
 profile_patterns() {
