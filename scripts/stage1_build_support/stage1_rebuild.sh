@@ -112,16 +112,18 @@ adopt_sibling_product() {
     [[ "$worktree" == "$ROOT" ]] && continue
     candidate="$worktree/bin/elisac-stage1"
     runtime_object="$worktree/build/runtime/elisacore_runtime.o"
-    [[ -x "$candidate" && -f "$candidate.provenance.json" && -f "$runtime_object" ]] || continue
+    [[ -x "$candidate" && -f "$candidate.provenance.json" && -f "$runtime_object" && -s "$runtime_object.inputs.sha256" ]] || continue
     mkdir -p "$ROOT/bin" "$ROOT/build/runtime"
     cp "$candidate.provenance.json" "$BIN.provenance.json"
     cp "$runtime_object" "$ROOT/build/runtime/elisacore_runtime.o"
+    # The runtime's freshness stamp (hashes of its inputs) travels with it.
+    cp "$runtime_object.inputs.sha256" "$ROOT/build/runtime/elisacore_runtime.o.inputs.sha256"
     cp "$candidate" "$BIN"
     if product_is_fresh; then
       echo "rebuild: adopted the current product of $worktree" >&2
       return 0
     fi
-    rm -f -- "$BIN" "$BIN.provenance.json" "$ROOT/build/runtime/elisacore_runtime.o"
+    rm -f -- "$BIN" "$BIN.provenance.json" "$ROOT/build/runtime/elisacore_runtime.o" "$ROOT/build/runtime/elisacore_runtime.o.inputs.sha256"
   done < <(git -C "$ROOT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
   return 1
 }
