@@ -15,6 +15,10 @@ PYTHONPATH=build/python python3 -c 'import fastmath; print(fastmath.add(20, 22))
 Compile with the same Python version that will import the module. To generate
 only the interface, use `-emit pymodule-pyi` with a `.pyi` output path.
 
+A module that calls a library, through `extern` functions, names it with
+`-l` and the folder it is in with `-L`. `-link` hands the linker anything
+else, such as `-link "-framework Accelerate"`.
+
 The interface declares every record of the unit's own sources. A record of the
 standard library is declared only where an exported function or constant
 reaches it, through a parameter, a result or a field of a declared record.
