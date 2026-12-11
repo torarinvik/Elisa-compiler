@@ -14,6 +14,10 @@ LLVM_CONFIG="${LLVM_CONFIG:-llvm-config}"
 mkdir -p "$(dirname "$OUT")"
 "$CLANG" -O2 -fno-omit-frame-pointer -c -o "$OUT.hooks.o" "$ROOT/tools/memprof/elisa_memprof.c"
 libdir="$("$LLVM_CONFIG" --libdir)"
-"$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$OUT" "$OBJ" "$OUT.hooks.o" -L"$libdir" $ELISA_LLVM_LIBS $ELISA_LINK_EXE_FLAGS -Wl,-rpath,"$libdir"
+# The compiler's C++ LLVM helpers (ElisaLLVM*), built beside the seed product.
+# and the Elisa runtime the product links against.
+BRIDGE="${ELISA_LLVM_BRIDGE_OBJ:-$ROOT/build/llvm_bridge.o}"
+RUNTIME="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
+"$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$OUT" "$OBJ" "$BRIDGE" "$RUNTIME" "$OUT.hooks.o" -L"$libdir" $ELISA_LLVM_LIBS $ELISA_LINK_EXE_FLAGS $ELISA_CXX_STDLIB -Wl,-rpath,"$libdir"
 rm -f "$OUT.hooks.o"
 echo "wrote $OUT"
