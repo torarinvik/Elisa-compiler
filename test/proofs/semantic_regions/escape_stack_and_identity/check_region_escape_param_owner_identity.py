@@ -15,7 +15,7 @@ def compact(text: str) -> str:
 
 walk = compact(WALK)
 parser = compact(PARSER)
-if "region_escape_has_active_region_param(annotations,clause[0],line.offset)" not in walk:
+if "region_escape_has_active_region_param(annotations,clause[0],line.offset,table)" not in walk:
     raise SystemExit("in-region block classification must query the exact block source offset")
 if "annotation.owner_offset<=block_offset" not in walk or \
         "annotation.end_offset!=0" not in walk or \

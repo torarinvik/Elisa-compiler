@@ -15,7 +15,7 @@ POS="$REPO_ROOT/test/repro/ownership_and_borrowing/references_and_optionals/hand
 fail() { echo "handler_capture_region_smoke: FAIL: $*" >&2; exit 1; }
 
 neg_out="$("$ELISACORE_BIN" -emit semantic "$NEG" 2>&1 || true)"
-grep -Eq "handler_capture_local_escape\.neg\.elisa:[0-9]+:[0-9-]+: value in region .* is stored into longer-lived region \"__rg_parser\"" <<< "$neg_out" \
+grep -Eq "handler_capture_local_escape\.neg\.elisa:[0-9]+:[0-9-]+: value in region .* is stored into longer-lived region \"<region of parser>\"" <<< "$neg_out" \
     || fail "stage0 accepted the local-container escape"
 pos_out="$("$ELISACORE_BIN" -emit semantic "$POS" 2>&1 || true)"
 if grep -E "\.pos\.elisa:[0-9]+:[0-9-]+: " <<< "$pos_out" | grep -vq "warning:"; then

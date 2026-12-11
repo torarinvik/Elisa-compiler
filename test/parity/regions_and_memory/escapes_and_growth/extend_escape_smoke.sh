@@ -38,7 +38,7 @@ expect_rejection() {
 for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers; do
   expect_run "$fixture"
 done
-expect_rejection reject_local_rows 'reject_local_rows.elisa:9:23-27: value in region "<inferred>" is stored into longer-lived region "__rg_buffer"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "__rg_buffer" (or a region that outlives "__rg_buffer") before storing'
+expect_rejection reject_local_rows 'reject_local_rows.elisa:9:23-27: value in region "<inferred>" is stored into longer-lived region "<region of buffer>"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "<region of buffer>" (or a region that outlives "<region of buffer>") before storing'
 
 [ "$failures" -eq 0 ] || { echo "extend escape smoke: $failures failure(s)" >&2; exit 1; }
 echo "extend escape smoke OK: 4 extends of returned darrays run, the local-rows extend matches stage0"

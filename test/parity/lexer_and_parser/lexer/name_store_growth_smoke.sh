@@ -22,11 +22,13 @@ long="$(printf 'Q%.0s' $(seq 1 3000))"
     echo "def main() -> i32:"
     echo "    return 0"
 } > "$work/long.elisa"
-if ! "$bin" -emit obj -o "$work/long.o" "$work/long.elisa" > "$work/err" 2>&1 || [ ! -s "$work/long.o" ]; then
+# The module functions are unused, so they are internal and an object file drops them;
+# the LLVM module still defines each one under its qualified name.
+if ! "$bin" -emit llvm -o "$work/long.ll" "$work/long.elisa" > "$work/err" 2>&1 || [ ! -s "$work/long.ll" ]; then
     echo "name_store_growth_smoke FAIL: compile"; cat "$work/err"; exit 1
 fi
-for i in $(seq 0 39); do echo "_${long}A::${long}${i}.f${i}"; done | sort > "$work/want"
-nm "$work/long.o" | awk '{print $NF}' | grep '::' | sed 's/^_*/_/' | sort > "$work/got"
+for i in $(seq 0 39); do echo "${long}A::${long}${i}.f${i}"; done | sort > "$work/want"
+grep '^define ' "$work/long.ll" | grep -o '@"[^"]*::[^"]*"' | sed 's/^@"//; s/"$//' | sort > "$work/got"
 if ! cmp -s "$work/want" "$work/got"; then
     echo "name_store_growth_smoke FAIL: qualified symbols differ ($(wc -l < "$work/got") emitted)"; exit 1
 fi
