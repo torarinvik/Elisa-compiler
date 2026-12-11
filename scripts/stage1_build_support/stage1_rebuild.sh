@@ -19,7 +19,9 @@
 # run with ELISACORE_BIN naming another compiler compares the product against that
 # compiler instead, and calls it stale; unset ELISACORE_BIN to use a rebuilt product.
 #
-#   ELISA_STAGE1_SEED_OPT_LEVEL   optimisation of the product (default -O1)
+#   ELISA_STAGE1_SEED_OPT_LEVEL   optimisation of the product (default -O2: as fast to rebuild as
+#                                 -O1 once the partition cache is warm, and its product compiles
+#                                 about 3% faster; -O3 makes each rebuild take minutes)
 #   ELISA_STAGE1_JOBS             object emission processes (default half the cores)
 #   ELISA_STAGE1_PARTITION_OPTIMIZE  1 (default) optimises each emission process's functions
 #                                 there, a faster build of a slightly slower product; 0
@@ -92,7 +94,7 @@ print(json.load(open(sys.argv[1]))["seed_configuration"]["bootstrap_compiler"]["
 # snapshot at the requested optimisation and partition mode. Editing nothing since the last
 # rebuild then costs a provenance check instead of a whole self-compile.
 product_is_rebuilt() {
-  "$PYTHON" - "$BIN.provenance.json" "${ELISA_STAGE1_SEED_OPT_LEVEL:--O1}" "${ELISA_STAGE1_PARTITION_OPTIMIZE:-1}" <<'PY'
+  "$PYTHON" - "$BIN.provenance.json" "${ELISA_STAGE1_SEED_OPT_LEVEL:--O2}" "${ELISA_STAGE1_PARTITION_OPTIMIZE:-1}" <<'PY'
 import json, sys
 seed = json.load(open(sys.argv[1]))["seed_configuration"]
 wanted_partition = sys.argv[3] == "1"
@@ -180,7 +182,7 @@ ELISACORE_BIN="$bootstrap" \
 ELISA_STAGE1_SEED_BOOTSTRAP_KIND=stage1 \
 ELISA_STAGE1_SEED_RUNTIME_OBJ="$runtime" \
 ELISA_STAGE1_SEED_RUNTIME_SHA256="$(file_sha256 "$runtime")" \
-ELISA_STAGE1_SEED_OPT_LEVEL="${ELISA_STAGE1_SEED_OPT_LEVEL:--O1}" \
+ELISA_STAGE1_SEED_OPT_LEVEL="${ELISA_STAGE1_SEED_OPT_LEVEL:--O2}" \
 ELISA_STAGE1_JOBS="${ELISA_STAGE1_JOBS:-$(( ELISA_NPROC > 1 ? ELISA_NPROC / 2 : 1 ))}" \
 ELISA_STAGE1_PARTITION_OPTIMIZE="${ELISA_STAGE1_PARTITION_OPTIMIZE:-1}" \
   bash "$ROOT/scripts/elisac_stage1.sh" --seed || status=$?
