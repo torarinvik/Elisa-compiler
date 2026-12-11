@@ -42,13 +42,13 @@ expect_accepted() {
 # Both invalid fixtures must be rejected by Stage1 before object generation, including when
 # the callee is brought into scope with `using`.
 expect_rejected stage0 "$STAGE0" semantic hierarchical_optional_enum_payload_mismatch.neg 'got Probe.Expr?'
-expect_rejected stage1 "$STAGE1" obj hierarchical_optional_enum_payload_mismatch.neg 'got optional'
+expect_rejected stage1 "$STAGE1" obj hierarchical_optional_enum_payload_mismatch.neg 'got Probe.Expr?'
 expect_rejected stage0 "$STAGE0" semantic imported_consumer_optional_enum_payload_mismatch.neg 'got Expr?'
-expect_rejected stage1 "$STAGE1" obj imported_consumer_optional_enum_payload_mismatch.neg 'got optional'
+expect_rejected stage1 "$STAGE1" obj imported_consumer_optional_enum_payload_mismatch.neg 'got Expr?'
 expect_rejected stage0 "$STAGE0" semantic imported_optional_enum_payload_expression_mismatch.neg 'got Expr?'
-expect_rejected stage1 "$STAGE1" obj imported_optional_enum_payload_expression_mismatch.neg 'got optional'
+expect_rejected stage1 "$STAGE1" obj imported_optional_enum_payload_expression_mismatch.neg 'got Expr?'
 expect_rejected stage0 "$STAGE0" semantic hierarchical_optional_enum_payload_mismatch_named.neg 'got Probe.Expr?'
-expect_rejected stage1 "$STAGE1" obj hierarchical_optional_enum_payload_mismatch_named.neg 'got optional'
+expect_rejected stage1 "$STAGE1" obj hierarchical_optional_enum_payload_mismatch_named.neg 'got Probe.Expr?'
 
 # Keep compatible optional forwarding, exact non-optional payloads, and generic/overloaded
 # calls accepted; the added gate must not become a blanket rejection of match-bound values.
