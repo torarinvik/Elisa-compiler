@@ -67,6 +67,22 @@ assert result["text"] == ["fresh-text"]
 assert result["objects"][0] is payload
 assert result["bytes"] == b"xy"
 
+# A buffer of a view's own numbers is read where it lies, and let go of after the call.
+from array import array
+
+numbers = array("q", [1, 2, 3])
+borrowed = {"values": numbers, "text": [], "objects": [], "bytes": b"ABC"}
+assert struct_views.values_address(borrowed) == numbers.buffer_info()[0]
+assert struct_views.values_address(borrowed | {"values": memoryview(numbers)[1:]}) == numbers.buffer_info()[0] + 8
+assert struct_views.values_address(borrowed | {"values": array("q")}) == 0
+assert struct_views.total(borrowed) == 6
+assert struct_views.roundtrip(borrowed)["bytes"] == b"ABC"
+numbers.append(4)
+assert struct_views.total(borrowed) == 10
+# Any other buffer is converted: one of other numbers, and one whose numbers lie apart.
+assert struct_views.total(borrowed | {"values": array("i", [5, 6])}) == 11
+assert struct_views.total(borrowed | {"values": memoryview(numbers)[::2]}) == 4
+
 for bad in ({"values": [1], "text": [], "objects": [], "bytes": [256]}, batch | {"values": ["nope"]}):
     try:
         struct_views.roundtrip(bad)

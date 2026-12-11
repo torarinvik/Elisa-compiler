@@ -87,4 +87,20 @@ assert target_owner_line_zero.first_constant == 111
 assert target_owner_line_zero.second_constant == 222
 PY
 
+PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
+    bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
+    -o "$WORK/qualified_struct.cpython-314-darwin.so" \
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_qualified_struct.elisa" >/dev/null
+
+PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
+from array import array
+
+import qualified_struct
+
+values = array("f", [1.0, 2.0, 3.0])
+assert qualified_struct.fill({"values": values, "start": 1}, 9.0) == 2
+assert values.tolist() == [1.0, 9.0, 9.0]
+assert qualified_struct.flip({"x": 1, "y": 2}) == {"x": 2, "y": 1}
+PY
+
 echo "pymodule qualified-targets smoke OK"
