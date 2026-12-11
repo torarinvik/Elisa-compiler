@@ -88,6 +88,11 @@ DEFAULT_SELF_HOST_PROBE_TIMEOUT_SECONDS=600
 # -O0 gen2 needs well over 600 s for stage B alone (the whole check took 2600 s with a 3600 s
 # bound and passed every stage), so 600 s reported a healthy bootstrap as "closure BROKE".
 if [[ "$(uname -s)" == "Linux" ]]; then DEFAULT_SELF_HOST_PROBE_TIMEOUT_SECONDS=3600; fi
+# A cold compile of the whole compiler by an unoptimised generation takes about three minutes
+# alone and about three times that at the gate's background priority, past the 300-second
+# guard for ordinary cold compiles. The guard stays a hang detector, sized for this input.
+export ELISA_STAGE1_COLD_SECONDS="${ELISA_STAGE1_COLD_SECONDS:-1800}"
+if [[ "$(uname -s)" == "Linux" ]]; then export ELISA_STAGE1_COLD_SECONDS=3600; fi
 DEFAULT_SELF_HOST_PROBE_POLL_SECONDS=0.05
 SELF_HOST_PROBE_TIMEOUT_SECONDS=30
 SELF_HOST_PROBE_POLL_SECONDS="${SELF_HOST_PROBE_POLL_SECONDS:-$DEFAULT_SELF_HOST_PROBE_POLL_SECONDS}"

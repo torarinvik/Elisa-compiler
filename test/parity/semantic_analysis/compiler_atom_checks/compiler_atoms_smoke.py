@@ -30,11 +30,13 @@ if any(atom not in ATOMS for atom in selected_atoms):
 def run(args, **kwargs):
     # Stage0 may save an analysis checkpoint and exit 75 ("rerun the same build to
     # continue"); the same command then resumes from it.
+    # The bound catches a hang. An atom compiles a slice of the compiler, which takes a few
+    # seconds alone and well past 30 under a loaded gate.
     while True:
         try:
-            result = subprocess.run(args, capture_output=True, text=True, timeout=30, **kwargs)
+            result = subprocess.run(args, capture_output=True, text=True, timeout=300, **kwargs)
         except subprocess.TimeoutExpired:
-            raise SystemExit(f"30-second timeout: {args[0]}")
+            raise SystemExit(f"300-second timeout: {args[0]}")
         if result.returncode != 75 or args[0] != COMPILER:
             break
     if result.returncode:

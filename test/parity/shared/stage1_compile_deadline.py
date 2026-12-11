@@ -10,7 +10,8 @@ The record of the last successful compile is the file `warm.stamp` in the cache 
 
 A compile that is cold by design, such as a full self-compile measured against clang or a
 build by a freshly built compiler, takes no incremental cache at all and always runs under
-the 300-second guard (stage1_cold_deadline).
+the 300-second guard (stage1_cold_deadline). A check whose cold compile is far larger by
+design, such as a compiler compiling itself, widens the guard with ELISA_STAGE1_COLD_SECONDS.
 """
 import hashlib
 import os
@@ -18,7 +19,7 @@ import sys
 from pathlib import Path
 
 WARM_SECONDS = 5
-COLD_SECONDS = 300
+COLD_SECONDS = int(os.environ.get("ELISA_STAGE1_COLD_SECONDS") or 300)
 STAMP_NAME = "warm.stamp"
 REPOSITORY = Path(__file__).resolve().parents[3]
 
