@@ -24,7 +24,14 @@
 #             matches the spaces inside a named check). test/parity/fast_check.sh runs the
 #             checks a change reaches this way: `--profile 'only:opt_pipeline_smoke.sh'`
 #             runs that sweep's shards on the pool with both caches.
-#   full      everything. The ONLY profile a commit may rely on.
+#   full      every check except the nightly-only share below. The profile a commit relies on.
+#   nightly   everything: full plus the gen3 fixpoint and the whole differential corpus. Run
+#             it about every other day in the background, never to verify one change.
+#
+# `full` leaves out the two longest checks. The gen3 fixpoint (three self-compiles in a row)
+# runs only nightly. The differential corpus runs one share of its shards a day,
+# NIGHTLY_CORPUS_SHARES days covering every shard, so successive full gates still reach each
+# program. ELISA_GATE_DAY sets the day number the share is picked by.
 #
 # ELISA_GATE_MAX_SECONDS caps any profile the way ELISA_GATE_QUICK_MAX caps `quick`: a check
 # whose last measured time is over that many seconds is left out, and the run lists it first.
@@ -90,9 +97,27 @@ gate_recorded_time() {
   printf '%s' "$found"
 }
 
+# `SECONDS  NAME` for each check full leaves to the nightly gate.
+NIGHTLY_SKIPPED=()
+NIGHTLY_CORPUS_SHARES=4
+GATE_DAY="${ELISA_GATE_DAY:-$(( $(date +%s) / 86400 ))}"
+
+# Is NAME one the full profile leaves to the nightly gate?
+nightly_only() {
+  [[ "$1" == self_host_gen3_smoke.sh ]] && return 0
+  if [[ "$1" =~ ^behavioural\ differential\ corpus.*\[([0-9]+)/[0-9]+\]$ ]]; then
+    (( (BASH_REMATCH[1] - 1) % NIGHTLY_CORPUS_SHARES != GATE_DAY % NIGHTLY_CORPUS_SHARES )) && return 0
+  fi
+  return 1
+}
+
 # Does NAME belong to the active profile?
 in_profile() {
   profile_names "$1" || return 1
+  if [[ "$GATE_PROFILE" == full ]] && nightly_only "$1"; then
+    NIGHTLY_SKIPPED+=("$(printf '%6ss  %s' "$(gate_recorded_time "$1")" "$1")")
+    return 1
+  fi
   [[ -z "$GATE_MAX_SECONDS" ]] && return 0
   local measured
   measured="$(gate_recorded_time "$1" ${GATE_SKIP_TIMINGS:+"$GATE_SKIP_TIMINGS"})"
@@ -105,7 +130,7 @@ in_profile() {
 PROFILE_PATTERNS=() PROFILE_PATTERNS_FOR=""
 # Does the active profile name NAME, whatever its measured time?
 profile_names() {
-  [[ "$GATE_PROFILE" == full || "$GATE_PROFILE" == quick ]] && return 0
+  [[ "$GATE_PROFILE" == full || "$GATE_PROFILE" == nightly || "$GATE_PROFILE" == quick ]] && return 0
   local pattern base_name="$1"
   # A shard `opt_pipeline_smoke.sh [3/8]` belongs where `opt_pipeline_smoke.sh` does.
   [[ "$base_name" =~ ^(.*)\ \[[0-9]+/[0-9]+\]$ ]] && base_name="${BASH_REMATCH[1]}"

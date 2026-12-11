@@ -377,6 +377,9 @@ if [[ ${#MANUAL_CHECKS[@]} -gt 0 ]]; then
   echo "  NOT RUN, manual checks: ${#MANUAL_CHECKS[@]} (ELISA_GATE_MANUAL=1 runs them)"
   printf '   %s\n' "${MANUAL_CHECKS[@]}"
 fi
+if [[ ${#NIGHTLY_SKIPPED[@]} -gt 0 ]]; then
+  echo "  LEFT TO THE NIGHTLY GATE: ${#NIGHTLY_SKIPPED[@]} checks (--profile nightly runs them)"
+fi
 if [[ ${#SLOW_SKIPPED[@]} -gt 0 ]]; then
   echo "  SKIPPING ${#SLOW_SKIPPED[@]} checks measured over ${GATE_MAX_SECONDS}s (run --profile full before committing):"
   printf '%s\n' "${SLOW_SKIPPED[@]}" | sort -rn | sed 's/^/   /'
@@ -483,7 +486,7 @@ if [[ -n "${ELISA_S0_CACHE_STATS:-}" && -f "$ELISA_S0_CACHE_STATS" ]]; then
 fi
 echo "----------------------------------------"
 if [[ $fail -eq 0 ]]; then
-  if [[ "$GATE_PROFILE" == full ]]; then
+  if [[ "$GATE_PROFILE" == full || "$GATE_PROFILE" == nightly ]]; then
     echo "stage1 parity gate OK: $pass checks passed"
   else
     echo "stage1 parity gate [$GATE_PROFILE] OK: $pass checks passed — PARTIAL, not a commit gate"

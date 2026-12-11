@@ -14,6 +14,15 @@ test/parity/run_all.sh --profile full
 The product smoke compiles and runs native fixtures and checks that an
 installed snapshot can emit an object. The full parity suite exercises
 diagnostics, code generation, and self-hosting using Stage0 as a reference.
+
+The full suite leaves its two longest checks to the nightly suite: the gen3
+self-hosting fixpoint, and three quarters of the differential corpus (it runs a
+different quarter each day, so four days cover every program). Run the nightly
+suite about every other day, in the background:
+
+```sh
+test/parity/run_all.sh --profile nightly
+```
 Some tests also need host tools such as Z3, Node.js, or CPython development
 headers. The [CI workflow](../../.github/workflows/parity.yml) documents the
 toolchain used for the hosted lexer and code generation checks.
