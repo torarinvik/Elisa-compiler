@@ -28,8 +28,9 @@
 #   nightly   everything: full plus the gen3 fixpoint and the whole differential corpus. Run
 #             it about every other day in the background, never to verify one change.
 #
-# `full` leaves out the two longest checks. The gen3 fixpoint (three self-compiles in a row)
-# runs only nightly. The differential corpus runs one share of its shards a day,
+# `full` leaves out the two longest checks and part of a third. The gen3 fixpoint (three
+# self-compiles in a row) runs only nightly; opt_pipeline checks -O3 on a quarter of its
+# fixtures a day. The differential corpus runs one share of its shards a day,
 # NIGHTLY_CORPUS_SHARES days covering every shard, so successive full gates still reach each
 # program. ELISA_GATE_DAY sets the day number the share is picked by.
 #
@@ -101,6 +102,10 @@ gate_recorded_time() {
 NIGHTLY_SKIPPED=()
 NIGHTLY_CORPUS_SHARES=4
 GATE_DAY="${ELISA_GATE_DAY:-$(( $(date +%s) / 86400 ))}"
+# Checks that rotate a share of their own work by day read the same day number. The full
+# profile checks -O3 on a quarter of the opt_pipeline fixtures (opt_pipeline_smoke.sh).
+export ELISA_GATE_DAY="$GATE_DAY"
+[[ "$GATE_PROFILE" == full ]] && export ELISA_OPT_PIPELINE_O3_SHARES=4
 
 # Is NAME one the full profile leaves to the nightly gate?
 nightly_only() {

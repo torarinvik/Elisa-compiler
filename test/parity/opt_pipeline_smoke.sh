@@ -39,6 +39,14 @@ RUN_TIMED() {
     return $status
 }
 
+# -O3 runs on every fixture, except in the full gate: it sets ELISA_OPT_PIPELINE_O3_SHARES=4
+# and checks -O3 on a different quarter of the fixtures each day (ELISA_GATE_DAY), so four
+# days of full gates, or one nightly gate, reach every fixture at -O3.
+O3_SHARES="${ELISA_OPT_PIPELINE_O3_SHARES:-1}"
+[[ "$O3_SHARES" =~ ^[1-9][0-9]*$ ]] || { echo "ELISA_OPT_PIPELINE_O3_SHARES must be a positive integer" >&2; exit 2; }
+O3_DAY="${ELISA_GATE_DAY:-0}"
+o3_checked=0
+
 checked=0
 failed=0
 # gate-shards: 8 — the gate runs this sweep as 8 checks of an eighth of the programs each
@@ -46,8 +54,11 @@ failed=0
 source "$ROOT/test/repro/regression_programs.sh"
 regression_sweep
 verified=0
+program_index=0
 for src in "${SWEEP_PROGRAMS[@]}"; do
     name="$(basename "$src" .elisa)"
+    program_index=$((program_index + 1))
+    run_o3=$(( program_index % O3_SHARES == O3_DAY % O3_SHARES ))
     # -O0 (the baseline the corpus already validates against stage0), for every program. The
     # object path runs LLVM's verifier on the module before it emits anything, and refuses a
     # module the verifier rejects with "backend generated invalid LLVM IR": that refusal is a
@@ -68,7 +79,9 @@ for src in "${SWEEP_PROGRAMS[@]}"; do
     if [ "$compile_only" -eq 1 ]; then
         # Some source-shape repros intentionally enter trusted undefined behavior from main.
         # They still exercise codegen at every optimization level, but are compile/link-only.
-        for level in O2 O3; do
+        levels=(O2)
+        (( run_o3 )) && levels+=(O3)
+        for level in "${levels[@]}"; do
             if ! bash "$ROOT/scripts/elisac_stage1.sh" -"$level" -o "$WORK/$name.$level.o" "$src" >/dev/null 2>&1; then
                 echo "  FAIL $name: -$level compile failed where -O0 succeeded"
                 failed=$((failed + 1)); break
@@ -98,6 +111,8 @@ for src in "${SWEEP_PROGRAMS[@]}"; do
     # rather than invalid under opaque pointers, so `opt -passes=verify` reads it as clean --
     # the set membership helper was called with 2 arguments where its instantiation declared
     # 3, and only -O3 ever noticed, by dying with SIGBUS.
+    (( run_o3 )) || continue
+    o3_checked=$((o3_checked + 1))
     if ! bash "$ROOT/scripts/elisac_stage1.sh" -O3 -o "$WORK/$name.o3.o" "$src" >/dev/null 2>&1; then
         echo "  FAIL $name: -O3 compile failed where -O0 succeeded"
         failed=$((failed + 1)); continue
@@ -139,4 +154,4 @@ if [ "$failed" -gt 0 ]; then
     echo "opt_pipeline FAILED: $failed failures over $checked fixtures"
     exit 1
 fi
-echo "opt_pipeline OK: $verified modules verify; $checked fixtures agree at -O0, -O2 and -O3; -emit llvm round-trips"
+echo "opt_pipeline OK: $verified modules verify; $checked fixtures agree at -O0 and -O2, $o3_checked of them at -O3 too; -emit llvm round-trips"
