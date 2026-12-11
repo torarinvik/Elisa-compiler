@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-. "$(dirname "${BASH_SOURCE[0]}")/platform.sh"  # host flags/paths: scripts/platform.sh
+_elisac_script="${BASH_SOURCE[0]}"; [[ "$_elisac_script" == */* ]] || _elisac_script="./$_elisac_script"
+. "${_elisac_script%/*}/platform.sh"  # host flags/paths: scripts/platform.sh
 # Host-facing entry point for the stage1 product compiler.
 #
 # Since §4.6 this parses NOTHING. `bin/elisac-stage1` is the compiler's only front door:
@@ -31,11 +32,11 @@ set -euo pipefail
 # requires an interactive license agreement. Prefer the installed Command Line
 # Tools for headless compiler gates unless the caller explicitly selected a
 # developer directory.
-if [[ "$(uname -s)" == Darwin && -z "${DEVELOPER_DIR:-}" && -d /Library/Developer/CommandLineTools ]]; then
+if [[ "$ELISA_HOST_OS" == Darwin && -z "${DEVELOPER_DIR:-}" && -d /Library/Developer/CommandLineTools ]]; then
   export DEVELOPER_DIR=/Library/Developer/CommandLineTools
 fi
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd -- "${_elisac_script%/*}/.." && pwd)"
 if [[ "${1:-}" == "--rebuild" ]]; then
   exec bash "$ROOT/scripts/stage1_build_support/stage1_rebuild.sh"
 fi
