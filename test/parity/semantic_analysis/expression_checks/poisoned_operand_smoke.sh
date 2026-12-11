@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Two-compiler parity for the OPERATOR diagnostics stage0 raises over an `<invalid>` operand.
+# Two-compiler parity for the OPERATOR diagnostics over an `<invalid>` operand.
 #
-# A name stage0 cannot resolve is typed `<invalid>`, and an arithmetic or ordering operator
-# over such an operand draws a SECOND diagnostic on the same line:
+# A name stage0 cannot resolve is typed `<invalid>`. Once that error is reported, an
+# arithmetic or ordering operator over the operand adds nothing:
 #   error: undefined identifier "nosuch"
-#   error: operator requires numeric operands
-# stage1 reported only the first. check_poisoned_operand.elisa adds the second; this smoke
-# pins both halves of the rule -- the operators that must carry it, and the ones that must
-# not, where equality tolerates `<invalid>` and a RESOLVED call's return type is known
-# whatever its arguments are.
+# stage1 still records the operator row internally (check_poisoned_operand.elisa), so the
+# statement around it stays silent, and drops it from its output. This smoke pins that
+# neither compiler prints "operator/comparison requires numeric operands" for these cases.
 #
 # Only these two sentences are compared: the fixtures deliberately also carry the poisoning
 # error, and pinning the whole message set here would duplicate diagnostics_diff.sh.
@@ -44,7 +42,7 @@ check_case() {
     fi
 }
 
-# FIRES: an operand stage0 types `<invalid>`.
+# SILENT since stage0 stopped cascading: an operand stage0 types `<invalid>`.
 check_case arith_undefined $'def f(x: i64) -> i64:\n    return nosuch + 1\n'
 check_case ordering_undefined $'def f(x: i64) -> bool:\n    return nosuch > other_missing\n'
 check_case nested_arith $'def f(x: i64) -> i64:\n    return nosuch - missing2 * other3\n'

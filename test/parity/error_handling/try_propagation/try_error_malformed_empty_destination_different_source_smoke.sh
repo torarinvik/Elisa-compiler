@@ -28,7 +28,7 @@ set -e
     || fail "Stage0 added a secondary Try mismatch for the malformed destination:\n$stage0_output"
 
 stage1_output="$("$RPT" < "$FIXTURE")"
-grep -q '^D 4$' <<< "$stage1_output" \
+grep -q '^D 2$' <<< "$stage1_output" \
     || fail "Stage1 reported an unexpected diagnostic count:\n$stage1_output"
 [[ $(grep -cF 'error[...] requires at least one qualified error tag' <<< "$stage1_output") -eq 2 ]] \
     || fail "Stage1 did not preserve the two primary malformed-set diagnostics:\n$stage1_output"

@@ -96,8 +96,9 @@ PY
   out=$("$RPT" < "$deep_source")
   grep -q 'undefined identifier "missing"' <<< "$out" || fail "deep expression skipped its $placement operand: $out"
   if [[ "$placement" == first ]]; then
+    # The undefined name is the only error: an operator over an invalid operand adds none.
     count=$(grep -c 'operator requires numeric operands' <<< "$out" || true)
-    [[ "$count" -eq 767 ]] || fail "expected 767 propagated operand diagnostics, got $count"
+    [[ "$count" -eq 0 ]] || fail "expected no operand diagnostics after the undefined name, got $count"
   fi
 done
 python3 - "$deep_source" <<'PY'
