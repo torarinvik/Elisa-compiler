@@ -17,8 +17,9 @@ series or `gfx942` for the Instinct MI300; `rocminfo` lists the installed
 GPU's name. A code object runs only on the GPU it names.
 
 The compiler writes the target's object file and links it into the code
-object with `ld.lld`. Set `ELISA_LD_LLD` to the linker's path when it is not
-on the `PATH`; ROCm ships one at `/opt/rocm/llvm/bin/ld.lld`.
+object with the installed LLVM's `ld.lld`, or the one on the `PATH`. Set
+`ELISA_LD_LLD` to the linker's path when it is somewhere else; ROCm ships one
+at `/opt/rocm/llvm/bin/ld.lld`.
 
 ## Writing a kernel
 

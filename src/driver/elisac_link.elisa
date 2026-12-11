@@ -66,17 +66,28 @@ def write_executable_callback_fallback(path: darray[u8]&) -> bool can[Abort.Pani
 
 
 
+# The host's clang: ELISA_CLANG (the LLVM-matched clang the wrapper and the gate already
+# select) when set. Otherwise Linux, whose packages install clang under a versioned name that
+# is not plain `clang` on PATH, takes the one beside LLVM; elsewhere PATH's links ordinary
+# objects fine, Apple's included.
+def append_host_clang(command: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    selected: mutable darray[u8] = []
+    if env_value("ELISA_CLANG", &selected):
+        carchive_push_quoted(command, selected)
+        return
+    static if ELISA_TARGET_OS_LINUX:
+        LlvmTools::push_tool(&selected, "clang")
+        carchive_push_quoted(command, selected)
+    static else:
+        command.extend("clang")
+
+
+
+
 def append_native_link_driver(command: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-    # The host linker driver: ELISA_CLANG (the LLVM-matched clang the wrapper and the gate
-    # already select) when set, else whatever `clang` is on PATH — Apple's links ordinary
-    # objects fine. This is the same link line the wrapper used to run from bash for
-    # `-emit exe` (§4.3); the wrapper now passes `exe` through to here.
-    clang_storage: mutable darray[u8] = []
-    if env_value("ELISA_CLANG", &clang_storage):
-        carchive_push_quoted(command, clang_storage)
-    else:
-        for clang_index in 0..<("clang").len |command|:
-            command.push(("clang")[clang_index])
+    # This is the same link line the wrapper used to run from bash for `-emit exe` (§4.3);
+    # the wrapper now passes `exe` through to here.
+    append_host_clang(command)
     # Linux runtime objects are not PIC; GNU/LLVM linkers also use a different
     # dead-section option from Apple's linker. Never try Darwin flags on Linux.
     # MinGW links through lld, whose PE driver takes the GNU spelling and the stack size;
@@ -107,12 +118,19 @@ def lto_requested() -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast
     return lto_mode_requested(&mode)
 
 
+# How clang spells the CPU to generate code for: it has no `-mcpu` for x86.
+static if ELISA_TARGET_ARCH_X86_64:
+    const CLANG_CPU_FLAG: sview = " -march="
+static else:
+    const CLANG_CPU_FLAG: sview = " -mcpu="
+
+
 # The CPU code generation targets (stage0 resolvedNativeTargetCPU): an explicit `-mcpu`,
 # else `native` for a host build, else nothing (generic, for an explicit triple).
 def append_lto_cpu_flag(command: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
     cpu: mutable darray[u8] = []
     if env_value("ELISACORE_TARGET_CPU", &cpu):
-        emit_tokens_push_sview(command, " -mcpu=")
+        emit_tokens_push_sview(command, CLANG_CPU_FLAG)
         if Backend::target_cpu_request_is_native(cpu):
             emit_tokens_push_sview(command, "native")
         else:
@@ -120,7 +138,8 @@ def append_lto_cpu_flag(command: mutable darray[u8]&) -> void can[Abort.Panic, M
         return
     triple: mutable darray[u8] = []
     if not env_value("ELISA_STAGE1_TRIPLE", &triple):
-        emit_tokens_push_sview(command, " -mcpu=native")
+        emit_tokens_push_sview(command, CLANG_CPU_FLAG)
+        emit_tokens_push_sview(command, "native")
 
 
 def append_lto_target_flag(command: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -146,7 +165,14 @@ def append_lto_link_flags(command: mutable darray[u8]&) -> void can[Abort.Panic,
     append_lto_cpu_flag(command)
     static if ELISA_TARGET_OS_LINUX:
         # GNU ld needs the LLVMgold plugin; use lld when it is installed.
-        if (system_hiding_line_map("command -v ld.lld >/dev/null 2>&1") can Global{Read,Write}) == 0:
+        linker: mutable darray[u8] = []
+        LlvmTools::push_tool(&linker, "ld.lld")
+        probe: mutable darray[u8] = []
+        emit_tokens_push_sview(&probe, "command -v ")
+        carchive_push_quoted(&probe, linker)
+        emit_tokens_push_sview(&probe, " >/dev/null 2>&1")
+        probe.push(0)
+        if (system_hiding_line_map((&probe[0]).cast[cstr] can Unsafe.PointerCast) can Global{Read,Write}) == 0:
             emit_tokens_push_sview(command, " -fuse-ld=lld")
     static elif ELISA_TARGET_OS_WINDOWS:
         # The link driver already selects lld, which runs LTO itself.
@@ -177,11 +203,7 @@ def write_lto_object(machine: void&, m: LLVMModuleRef, path: darray[u8]&) -> boo
     bitcode_cstr: cstr = (&bitcode_c[0]).cast[cstr] can Unsafe.PointerCast
     return false if LLVMWriteBitcodeToFile(m, bitcode_cstr) != 0
     command: mutable darray[u8] = []
-    clang_storage: mutable darray[u8] = []
-    if env_value("ELISA_CLANG", &clang_storage):
-        carchive_push_quoted(&command, clang_storage)
-    else:
-        emit_tokens_push_sview(&command, "clang")
+    append_host_clang(&command)
     append_lto_target_flag(&command)
     emit_tokens_push_sview(&command, " -c -O0 -Wno-override-module -flto=")
     for mode_index in 0..<mode.count |command, mode|:
@@ -315,7 +337,7 @@ def report_foreign_target_intrinsics(module_handle: LLVMModuleRef) -> u32 can[Ab
 """
 Writes `m` as an AMD GPU code object at `path`, the form HIP's module loader
 takes: the target's relocatable object, linked into a shared object by
-`ld.lld`, or by the linker `ELISA_LD_LLD` names. Prints the linker's output and
+LLVM's `ld.lld`, or by the linker `ELISA_LD_LLD` names. Prints the linker's output and
 returns false when either step fails.
 """
 def write_amd_gpu_code_object(machine: void&, m: LLVMModuleRef, path: darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
@@ -333,7 +355,8 @@ def write_amd_gpu_code_object(machine: void&, m: LLVMModuleRef, path: darray[u8]
     if env_value("ELISA_LD_LLD", &linker_storage):
         carchive_push_quoted(&command, linker_storage)
     else:
-        emit_tokens_push_sview(&command, "ld.lld")
+        LlvmTools::push_tool(&linker_storage, "ld.lld")
+        carchive_push_quoted(&command, linker_storage)
     emit_tokens_push_sview(&command, " -shared --no-undefined -o ")
     carchive_push_quoted(&command, code_object_path)
     command.push(32)
@@ -343,7 +366,7 @@ def write_amd_gpu_code_object(machine: void&, m: LLVMModuleRef, path: darray[u8]
     _ = unlink(object_cstr)
     if status != 0:
         message: mutable darray[u8] = []
-        emit_tokens_push_sview(message, "error: linking the AMD GPU code object failed; `-emit hsaco` needs `ld.lld` on the PATH, or its path in ELISA_LD_LLD\n")
+        emit_tokens_push_sview(message, "error: linking the AMD GPU code object failed; `-emit hsaco` needs LLVM's `ld.lld`, or its path in ELISA_LD_LLD\n")
         write_stderr(message)
     status == 0
 
