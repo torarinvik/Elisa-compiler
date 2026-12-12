@@ -1,4 +1,6 @@
-# Bottom-up allocation of every tree node, with explicit recursive reclamation.
+# Every tree is built in a pool of nodes allocated once for it, and the trees of one depth
+# are checked in parallel blocks that each reuse one pool, as the fastest entries do with
+# arenas.
 include "common.elisa"
 extern malloc(size: usize) -> mutable heap void&? can[Memory.Allocate]
 extern free(pointer: mutable heap void&) -> void
@@ -8,17 +10,6 @@ struct BenchTreeNode:
     left: mutable heap BenchTreeNode&?
     right: mutable heap BenchTreeNode&?
 
-def tree_make(depth: usize) -> mutable heap BenchTreeNode& can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
-    raw: mutable heap void&? = malloc(size_of(BenchTreeNode))
-    assert raw != null
-    node: mutable heap BenchTreeNode& = raw.cast[mutable heap BenchTreeNode&] can Unsafe.PointerCast
-    node[0] <- BenchTreeNode{left: null, right: null}
-    if depth > 0:
-        child_depth: usize = depth - 1
-        node.left <- tree_make(child_depth)
-        node.right <- tree_make(child_depth)
-    return node
-
 def tree_check(node: mutable heap BenchTreeNode&) -> i64:
     result: mutable i64 = 1
     if node.left != null:
@@ -27,35 +18,62 @@ def tree_check(node: mutable heap BenchTreeNode&) -> i64:
         result <- result + tree_check(node.right)
     return result
 
-def tree_free(node: mutable heap BenchTreeNode&) -> void:
-    if node.left != null:
-        tree_free(node.left)
-    if node.right != null:
-        tree_free(node.right)
-    raw: mutable heap void& = node.cast[mutable heap void&] can Unsafe.PointerCast
-    free(raw)
+# Builds a tree of DEPTH in POOL starting at slot NEXT, children after their parent, and
+# returns the slot after its last node. A tree of depth d fills 2^(d+1) - 1 slots.
+def tree_make_pooled(pool: mutable heap BenchTreeNode&, next: usize, depth: usize) -> usize can[Abort.Panic, Unsafe.PointerCast]:
+    pool[next] <- BenchTreeNode{left: null, right: null}
+    return next + 1 if depth == 0
+    left_slot: usize = next + 1
+    right_slot: usize = tree_make_pooled(pool, left_slot, depth - 1)
+    end_slot: usize = tree_make_pooled(pool, right_slot, depth - 1)
+    pool[next].left <- &pool[left_slot]
+    pool[next].right <- &pool[right_slot]
+    end_slot
 
-def main(argc: i64, argv: mutable void&) -> i64 can[Console, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.RawExtern]:
+# A pool for one tree of DEPTH: 2^(depth+1) - 1 nodes.
+def tree_pool_new(depth: usize) -> mutable heap BenchTreeNode& can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    raw: mutable heap void&? = malloc(((1.usize() << (depth + 1)) - 1) * size_of(BenchTreeNode))
+    assert raw != null
+    raw.cast[mutable heap BenchTreeNode&] can Unsafe.PointerCast
+
+def tree_pool_free(pool: mutable heap BenchTreeNode&) -> void can[Unsafe.PointerCast]:
+    free(pool.cast[mutable heap void&] can Unsafe.PointerCast)
+
+# The total check of trees TREE_FIRST up to TREE_END (exclusive) of one depth. Every tree is
+# built in the same pool, which a whole tree fills, so building one replaces the last.
+def tree_block_check(depth: usize, tree_first: usize, tree_end: usize) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    pool: mutable heap BenchTreeNode& = tree_pool_new(depth)
+    check: i64 = for _ in tree_first..<tree_end |check: mutable i64 = 0, pool| -> check:
+        _ = tree_make_pooled(pool, 0, depth)
+        check <- check + tree_check(pool)
+    tree_pool_free(pool)
+    check
+
+# Trees per parallel block: enough to outweigh handing a block to a worker.
+const TREES_PER_BLOCK: usize = 256
+
+def main(argc: i64, argv: mutable void&) -> i64 can[Console, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.RawExtern, Parallel]:
     requested: usize = benchmark_argument(argc, argv, 10).usize()
     max_depth: mutable usize = requested
     max_depth <- 6 if max_depth < 6
     stretch_depth: usize = max_depth + 1
-    stretch: mutable heap BenchTreeNode& = tree_make(stretch_depth)
+    stretch: mutable heap BenchTreeNode& = tree_pool_new(stretch_depth)
+    _ = tree_make_pooled(stretch, 0, stretch_depth)
     _ = printf("stretch tree of depth %lld\t check: %lld\n", stretch_depth.i64(), tree_check(stretch))
-    tree_free(stretch)
+    tree_pool_free(stretch)
 
-    long_lived: mutable heap BenchTreeNode& = tree_make(max_depth)
+    long_lived: mutable heap BenchTreeNode& = tree_pool_new(max_depth)
+    _ = tree_make_pooled(long_lived, 0, max_depth)
     depth: mutable usize = 4
     while depth <= max_depth |depth, max_depth| -> depth:
         iterations: usize = 1.usize() << (max_depth - depth + 4)
-        check: mutable i64 = 0
-        end_index: usize = iterations + 1
-        for index in 1.usize()..<end_index |check, depth| -> check:
-            tree: mutable heap BenchTreeNode& = tree_make(depth)
-            check <- check + tree_check(tree)
-            tree_free(tree)
+        # The trees of one depth are independent, so blocks of them are checked in parallel.
+        block_count: usize = (iterations + TREES_PER_BLOCK - 1) / TREES_PER_BLOCK
+        block_checks: darray[i64] = [tree_block_check(depth, block * TREES_PER_BLOCK, (block * TREES_PER_BLOCK + TREES_PER_BLOCK if block * TREES_PER_BLOCK + TREES_PER_BLOCK < iterations else iterations)) for block in 0..<block_count by par]
+        check: i64 = for block_check in block_checks |total: mutable i64 = 0| -> total:
+            total <- total + block_check
         _ = printf("%lld\t trees of depth %lld\t check: %lld\n", iterations.i64(), depth.i64(), check)
         depth <- depth + 2
     _ = printf("long lived tree of depth %lld\t check: %lld\n", max_depth.i64(), tree_check(long_lived))
-    tree_free(long_lived)
+    tree_pool_free(long_lived)
     return 0
