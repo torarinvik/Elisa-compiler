@@ -26,4 +26,17 @@ if [[ "$result" -ne 42 ]]; then
     exit 1
 fi
 
+# Unlike the threaded parameter above, a local accumulator belongs to
+# the function. Both an early return and the loop yield release it.
+bash "$ROOT/scripts/elisac_stage1.sh" -Wnever-leak=strict -emit llvm -O0 -o "$WORK/owned.ll" \
+    "$ROOT/test/differential/cases/loops_and_control_flow/owned_loop_return.elisa"
+awk '
+    /^define .*@count_to\(/ { inside = 1 }
+    inside && /^[^ ]+:/ { releases = 0 }
+    inside && /call void @arena_free\(/ { releases++ }
+    inside && /ret i64 / { exits++; if (releases != 1) bad = 1 }
+    /^}/ { inside = 0 }
+    END { exit (bad || exits != 2) }
+' "$WORK/owned.ll" || { echo "missing or duplicate owned region release on loop exit" >&2; exit 1; }
+
 echo "threaded region ownership smoke OK"
