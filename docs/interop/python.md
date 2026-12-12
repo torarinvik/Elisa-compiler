@@ -15,6 +15,11 @@ PYTHONPATH=build/python python3 -c 'import fastmath; print(fastmath.add(20, 22))
 Compile with the same Python version that will import the module. To generate
 only the interface, use `-emit pymodule-pyi` with a `.pyi` output path.
 
+When building an extension from separate objects, link the matching Elisa
+runtime once. Its arena caches and locks are shared by the module's collection
+operations and the wrapper that releases each call's temporary storage.
+The `pymodule-so` driver handles this link automatically.
+
 A module that calls a library, through `extern` functions, names it with
 `-l` and the folder it is in with `-L`. `-link` hands the linker anything
 else, such as `-link "-framework Accelerate"`.

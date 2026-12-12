@@ -32,6 +32,13 @@ env -u ELISA_LLVM_BIN_DIR -u LLVM_CONFIG -u ELISA_CLANG -u ELISA_LLVM_NM -u ELIS
     "$DRIVER" -emit pymodule-so -o "$WORK/owncollections.so" \
     "$ROOT/test/repro/python_modules/exports_and_names/pymodule_own_collections.elisa" >/dev/null
 
-PYTHONPATH="$WORK" "$PYTHON_BIN" -c 'import owncollections; assert owncollections.sum_of_squares(1001) == 333833500'
+PYTHONPATH="$WORK" "$PYTHON_BIN" - <<'PYTHON'
+import owncollections
+
+assert owncollections.sum_of_squares(1001) == 333833500
+# Exceed the region cache so stale collection entries refer to released storage.
+for _ in range(1024):
+    assert owncollections.round_trip(50) == list(range(50))
+PYTHON
 
 echo "pymodule-so own collections smoke OK"
