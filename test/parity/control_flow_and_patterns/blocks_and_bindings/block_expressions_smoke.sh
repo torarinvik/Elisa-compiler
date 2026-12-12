@@ -49,19 +49,34 @@ for fixture in ('block_optional_guard_match', 'block_expression_scope', 'block_e
             assert all(name in ('pair', 'llvm.sadd.with.overflow.i64', 'llvm.trap') for name in calls), (compiler, calls)
         print('tuple_function_tail: implicit/explicit optimized LLVM identical PASS', flush=True)
     if fixture in ('block_reference_threading', 'block_state_threading', 'with_collection_append'):
-        function = 'forward' if fixture == 'block_reference_threading' else 'update'
+        functions = {
+            'block_reference_threading': ('forward',),
+            'block_state_threading': ('update', 'choose'),
+            'with_collection_append': ('update',),
+        }[fixture]
         for compiler in (stage0, stage1):
             ir = work / f'{Path(compiler).name}-reference-threading.ll'
             subprocess.run([compiler, '-emit', 'llvm', '-O0', '-o', str(ir), str(source)], check=True, timeout=60)
             text = ir.read_text()
-            match = re.search(rf'define[^\n]*@{function}\([^\n]*\)\s*#?\d*\s*\{{(.*?)\n\}}', text, re.S)
-            assert match, (compiler, f'missing {function}() in LLVM IR')
-            body = match.group(1)
-            if fixture == 'with_collection_append':
-                assert not re.search(r'\b(?:load|store)\s+%[^,\n]*State', body), (compiler, body)
-                continue
-            assert not re.search(r'\b(?:load|store)\s+%[^,\n]*LargeState|@(?:llvm\.)?mem(?:cpy|move)', body), (compiler, body)
+            for function in functions:
+                match = re.search(rf'define[^\n]*@{function}\([^\n]*\)\s*#?\d*\s*\{{(.*?)\n\}}', text, re.S)
+                assert match, (compiler, f'missing {function}() in LLVM IR')
+                body = match.group(1)
+                if fixture == 'with_collection_append':
+                    assert not re.search(r'\b(?:load|store)\s+%[^,\n]*State', body), (compiler, body)
+                    continue
+                assert not re.search(r'\b(?:load|store)\s+%[^,\n]*LargeState|@(?:llvm\.)?mem(?:cpy|move)', body), (compiler, body)
         print(f'{fixture}: O0 LLVM has no aggregate load/store', flush=True)
+# The updated record is implicit. The second mutable argument needs a capture.
+example = Path(root) / 'test/differential/cases/block_expressions/block_state_threading.elisa'
+uncaptured = work / 'missing_call_capture.elisa'
+uncaptured.write_text(example.read_text().replace('state <- |calls|', 'state <-'))
+for compiler in (stage0, stage1):
+    rejection = subprocess.run([compiler, '-emit', 'obj', '-o', str(work/'invalid.o'), str(uncaptured)],
+                               capture_output=True, timeout=60)
+    assert rejection.returncode == 1 and b'may not mutate the outer binding "calls"' in rejection.stderr, (
+        compiler, rejection.returncode, rejection.stderr)
+print('conditional calls: missing capture rejected PASS', flush=True)
 # Keep lexical boundaries and capture checking enforced while widening valid forms.
 state_prefix = 'struct State:\n    value: mutable i64\n\nstruct Handle:\n    kind: i64\n\n'
 for name, body in {

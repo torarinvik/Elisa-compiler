@@ -138,6 +138,28 @@ this rule does not turn arbitrary record-valued assignments into mutations.
 The condition-binding cleanup in `codegen_condition.elisa` and
 `codegen_stmt_match_switch.elisa` uses this form.
 
+### Conditional calls that update one binding
+
+When each branch updates the same binding, place the assignment before
+the conditional. Each branch can end with a void call that threads the
+assignment target through an `lmut` parameter. List any additional mutable
+bindings in the capture header.
+
+```elisa
+def choose(fast: bool, calls: mutable i64&, state: lmut LargeState) -> void:
+    state <- |calls|
+        if fast:
+            advance(4, calls, state)
+        else:
+            advance(1, calls, state)
+```
+
+Here `advance` updates both `calls` and `state`. When only `state` is
+updated, omit `|calls|`. Every branch must thread the same target,
+including any `elif` branches. The implicit permission applies to the
+final call in each branch. Conditions and earlier statements follow
+the usual capture rules.
+
 ## 5. `rebind`
 
 `rebind` explicitly threads a value back into existing mutables and can bind a
