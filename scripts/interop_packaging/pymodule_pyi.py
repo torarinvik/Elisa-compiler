@@ -270,7 +270,10 @@ def render_error_payload_annotations(
             fallback = f"{qualified_type_symbol('dict', type_context)}[{qualified_type_symbol('str', type_context)}, {qualified_type_symbol('Any', type_context)}]"
             annotations[family] = payload_aliases.get(family, fallback)
         elif isinstance(payload, str) and payload:
-            annotations[family] = python_type(payload, struct_aliases, type_context=type_context)
+            annotation = python_type(payload, struct_aliases, type_context=type_context)
+            if function.get("payload_optional") and " | None" not in annotation:
+                annotation = f"{annotation} | None"
+            annotations[family] = annotation
         else:
             # The generated runtime initializes every no-payload exception with
             # ``payload = None``. Keep the family-specific stub precise while the

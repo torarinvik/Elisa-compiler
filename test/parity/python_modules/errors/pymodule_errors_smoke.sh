@@ -248,11 +248,19 @@ PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     -o "$WORK/payload_errors.cpython-314-darwin.so" \
     "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload.elisa" >/dev/null
 
+grep -A1 -F 'class MixedPayloadError(ElisaError):' "$WORK/payload_errors.pyi" | grep -Fq 'payload: int | None'
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import payload_errors
 import sys
 
 assert payload_errors.maybe(4) == 4
+for variant, (status, payload) in enumerate(((1, None), (2, 37), (3, None))):
+    try:
+        payload_errors.fail_mixed(variant)
+    except payload_errors.MixedPayloadError as exc:
+        assert (exc.code, exc.payload) == (status, payload)
+    else:
+        raise AssertionError("expected mixed-family error")
 for fn, value in ((payload_errors.fail, 7), (payload_errors.maybe, -9)):
     try:
         fn(value)
