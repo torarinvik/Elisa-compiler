@@ -5,8 +5,8 @@ an array by slicing it, whole or in part:
 
 ```elisa
 def total(values: view[i64]) -> i64:
-    for place in 0..<values.len |sum: i64 = 0| -> sum:
-        sum <- sum + values[place]
+    for value in values |sum: mutable i64 = 0| -> sum:
+        sum += value
 
 def sums() -> i64 can[Memory.Allocate]:
     runs: darray[i64] = [1, 2, 3, 4]
@@ -15,6 +15,11 @@ def sums() -> i64 can[Memory.Allocate]:
 ```
 
 A half-open range written as the subscript is the same slice: `runs[1..<3]` is `runs[1:3]`.
+
+Use `for index, value in values.enumerate():` to read both the position and
+the element. Positions start at zero within the view, including when its
+first element lies partway through the original array. An empty view runs
+the loop zero times.
 
 An array itself is not a view. That holds for a dynamic array (`darray[T]`), a fixed-size
 array (`T[N]`), a reference to either and an array literal. Wherever a `view[T]` is expected,
