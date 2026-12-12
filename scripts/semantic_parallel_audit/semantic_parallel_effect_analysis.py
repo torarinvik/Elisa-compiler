@@ -411,10 +411,8 @@ def _analyze_definitions(arguments, names):
                         )
                     ) or (not defs.get(callee) and callee not in _services['cast_hook_target_types']()):
                         # With no matching user hook, scalar/const-enum conversions
-                        # are built-in. When no function of this name exists and no
-                        # __cast__ hook in the compiler or its standard library returns
-                        # this numeric type, the call is the built-in conversion whatever
-                        # the receiver's type: it reads its receiver and writes nothing. A table-field receiver with a statically Copy
+                        # are built-in, as is any conversion no function or __cast__ hook
+                        # provides (semantic_parallel_pure_calls.py), whatever the receiver. A table-field receiver with a statically Copy
                         # value type is also safe to pass through this conversion: it
                         # cannot expose a mutable table alias. Exact __cast__ overloads
                         # were handled above using their selected-effect summaries.
