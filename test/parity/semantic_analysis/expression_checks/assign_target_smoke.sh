@@ -35,6 +35,10 @@ grep -q "undefined assignment target \"y\"" <<< "$out" || fail "compound-assign 
 # 2e. Read-only view and string-derived places cannot be written through.
 out=$(printf 'def f(src: mutable darray[i64]&) -> void:\n    ro: view[i64] = src[0:2]\n    ro[0] <- 1\n' | "$RPT")
 grep -q "cannot assign to read-only view index result" <<< "$out" || fail "readonly view index not flagged: $out"
+for half in left right; do
+    out=$(printf 'def f(src: mutable view[i64]) -> void:\n    pair: mutable SplitView[i64] = src.split_at(1)\n    pair.%s[0] <- 1\n' "$half" | "$RPT")
+    grep -q "cannot assign to read-only view index result" <<< "$out" || fail "writable split half $half: $out"
+done
 out=$(printf 'def f(src: mutable darray[i64]&) -> void:\n    rw: mutable view[i64] = src[0:2]\n    rw[0] <- 1\n' | "$RPT")
 grep -q "cannot assign to read-only view index result" <<< "$out" && fail "mutable view index false positive: $out"
 out=$(printf 'def f(text: cstr[row], view: sview) -> void:\n    text[0] <- 1\n    view[0] <- 1\n    text.len <- 1\n' | "$RPT")
