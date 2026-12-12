@@ -15,11 +15,13 @@ The product smoke compiles and runs native fixtures and checks that an
 installed snapshot can emit an object. The full parity suite exercises
 diagnostics, code generation, and self-hosting using Stage0 as a reference.
 
-The full suite leaves part of its longest work to the nightly suite: the gen3
-self-hosting fixpoint, three quarters of the differential corpus, and the -O3
-builds of three quarters of the optimisation-pipeline fixtures. The corpus and
-the -O3 builds cover a different quarter each day, so four days of full runs
-reach every program. Run the nightly suite about every other day, in the
+The full suite and the fast check leave part of their longest work to the
+nightly suite: the gen3 self-hosting fixpoint, three quarters of the
+differential corpus, the -O3 builds of three quarters of the
+optimisation-pipeline fixtures, and the pipeline fixtures that include the
+compiler's own sources (each compiles half the compiler). The corpus and the
+-O3 builds cover a different quarter each day, so four days of full runs reach
+every program. Run the nightly suite about every other day, in the
 background:
 
 ```sh

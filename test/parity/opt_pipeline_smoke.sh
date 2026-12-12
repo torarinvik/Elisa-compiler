@@ -39,12 +39,14 @@ RUN_TIMED() {
     return $status
 }
 
-# -O3 runs on every fixture, except in the full gate: it sets ELISA_OPT_PIPELINE_O3_SHARES=4
-# and checks -O3 on a different quarter of the fixtures each day (ELISA_GATE_DAY), so four
-# days of full gates, or one nightly gate, reach every fixture at -O3.
+# -O3 runs on every fixture when this script runs alone or in the nightly gate. Every other
+# gate profile sets ELISA_OPT_PIPELINE_O3_SHARES=4 and checks -O3 on a different quarter of
+# the fixtures each day (ELISA_GATE_DAY), so four days of gates, or one nightly gate, reach
+# every fixture at -O3.
 O3_SHARES="${ELISA_OPT_PIPELINE_O3_SHARES:-1}"
 [[ "$O3_SHARES" =~ ^[1-9][0-9]*$ ]] || { echo "ELISA_OPT_PIPELINE_O3_SHARES must be a positive integer" >&2; exit 2; }
 O3_DAY="${ELISA_GATE_DAY:-0}"
+COMPILER_PROBES="${ELISA_OPT_PIPELINE_COMPILER_PROBES:-1}"
 o3_checked=0
 
 checked=0
@@ -55,9 +57,18 @@ source "$ROOT/test/repro/regression_programs.sh"
 regression_sweep
 verified=0
 program_index=0
+compiler_probes=0
 for src in "${SWEEP_PROGRAMS[@]}"; do
     name="$(basename "$src" .elisa)"
     program_index=$((program_index + 1))
+    # A probe that includes the compiler's own sources compiles half the compiler: about nine
+    # seconds a level, most of a shard. Every product rebuild already compiles that code at
+    # -O2, so gate profiles other than nightly set ELISA_OPT_PIPELINE_COMPILER_PROBES=0 and
+    # leave them to the nightly gate.
+    if [[ "$COMPILER_PROBES" == 0 ]] && grep -q '^include "[./]*src/' "$src"; then
+        compiler_probes=$((compiler_probes + 1))
+        continue
+    fi
     run_o3=$(( program_index % O3_SHARES == O3_DAY % O3_SHARES ))
     # -O0 (the baseline the corpus already validates against stage0), for every program. The
     # object path runs LLVM's verifier on the module before it emits anything, and refuses a
@@ -154,4 +165,4 @@ if [ "$failed" -gt 0 ]; then
     echo "opt_pipeline FAILED: $failed failures over $checked fixtures"
     exit 1
 fi
-echo "opt_pipeline OK: $verified modules verify; $checked fixtures agree at -O0 and -O2, $o3_checked of them at -O3 too; -emit llvm round-trips"
+echo "opt_pipeline OK: $verified modules verify; $checked fixtures agree at -O0 and -O2, $o3_checked of them at -O3 too; -emit llvm round-trips ($compiler_probes compiler-source probes left to the nightly gate)"

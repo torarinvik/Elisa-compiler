@@ -30,7 +30,7 @@
 #
 # `full` leaves out the two longest checks and part of a third. The gen3 fixpoint (three
 # self-compiles in a row) runs only nightly; opt_pipeline checks -O3 on a quarter of its
-# fixtures a day. The differential corpus runs one share of its shards a day,
+# fixtures a day and leaves its compiler-source probes out (in every profile but nightly). The differential corpus runs one share of its shards a day,
 # NIGHTLY_CORPUS_SHARES days covering every shard, so successive full gates still reach each
 # program. ELISA_GATE_DAY sets the day number the share is picked by.
 #
@@ -102,10 +102,19 @@ gate_recorded_time() {
 NIGHTLY_SKIPPED=()
 NIGHTLY_CORPUS_SHARES=4
 GATE_DAY="${ELISA_GATE_DAY:-$(( $(date +%s) / 86400 ))}"
-# Checks that rotate a share of their own work by day read the same day number. The full
-# profile checks -O3 on a quarter of the opt_pipeline fixtures (opt_pipeline_smoke.sh).
+# Checks that rotate a share of their own work by day read the same day number. Every
+# profile but nightly checks -O3 on a quarter of the opt_pipeline fixtures
+# (opt_pipeline_smoke.sh), so the fast check is not wider than the full gate; a caller's own
+# ELISA_OPT_PIPELINE_O3_SHARES is kept.
 export ELISA_GATE_DAY="$GATE_DAY"
-[[ "$GATE_PROFILE" == full ]] && export ELISA_OPT_PIPELINE_O3_SHARES=4
+if [[ "$GATE_PROFILE" != nightly && -z "${ELISA_OPT_PIPELINE_O3_SHARES:-}" ]]; then
+  export ELISA_OPT_PIPELINE_O3_SHARES=4
+fi
+# The opt_pipeline probes that include the compiler's own sources (about 25 s of compiling
+# each) run only nightly.
+if [[ "$GATE_PROFILE" != nightly && -z "${ELISA_OPT_PIPELINE_COMPILER_PROBES:-}" ]]; then
+  export ELISA_OPT_PIPELINE_COMPILER_PROBES=0
+fi
 
 # Is NAME one the full profile leaves to the nightly gate?
 nightly_only() {
