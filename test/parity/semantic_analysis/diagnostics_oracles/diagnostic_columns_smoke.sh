@@ -41,19 +41,39 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 # its first four words so the pairing survives the wording gaps the other gate tracks. The
 # object goes to a path nothing is at: the Stage0 answer cache (tools/s0cache) stores and
 # replays a rejection only then, since a rejection could leave an earlier object in place.
-positions() { # <compiler> <fixture>
-    rm -f "$WORK/out.o"
-    "$1" -emit obj "$2" -o "$WORK/out.o" 2>&1 \
+positions() { # <compiler> <fixture> <object path>
+    rm -f "$3"
+    "$1" -emit obj "$2" -o "$3" 2>&1 \
         | grep -vE '^[^:]*:[0-9]+(:[0-9-]+)*: warning:' \
         | sed -nE 's#^[^:]*:([0-9]+):([0-9]+-[0-9]+)?:?[[:space:]]*(([^ ]+ ){0,3}).*#\1|\2|\3#p'
 }
 
+# The fixtures sit in topic folders below $FIXTURES. Both compilers' positions are gathered
+# first, ELISA_JOBS fixtures at a time, then compared in fixture order.
+find "$FIXTURES" -name '*.elisa' | LC_ALL=C sort | gate_shard_lines > "$WORK/fixtures"
+source "$ROOT/test/parity/shared/host_jobs.sh"
+gather_positions() { # <fixture index> <fixture>
+    positions "$EC" "$2" "$WORK/$1.stage0.o" > "$WORK/$1.a" 2>/dev/null
+    positions "$BIN" "$2" "$WORK/$1.stage1.o" > "$WORK/$1.b" 2>/dev/null
+}
+running=()
+fixture_index=0
+while IFS= read -r fixture; do
+    fixture_index=$((fixture_index + 1))
+    gather_positions "$fixture_index" "$fixture" &
+    running+=("$!")
+    if (( ${#running[@]} >= $(elisa_host_jobs) )); then
+        wait "${running[0]}"
+        running=("${running[@]:1}")
+    fi
+done < "$WORK/fixtures"
+for pid in ${running[@]+"${running[@]}"}; do
+    wait "$pid"
+done
+
 agree=0; pending=0; diverged=0; fixtures=0
-# The fixtures sit in topic folders below $FIXTURES.
 while IFS= read -r fixture <&3; do
     fixtures=$((fixtures + 1))
-    positions "$EC" "$fixture" > "$WORK/a" 2>/dev/null
-    positions "$BIN" "$fixture" > "$WORK/b" 2>/dev/null
     counts=$(awk -F'|' -v fx="${fixture##*/}" -v shown="$diverged" '
         NR == FNR { key = $1 "|" $3; seen[key]++; span[key, seen[key]] = $2; next }
         {
@@ -70,12 +90,12 @@ while IFS= read -r fixture <&3; do
             }
         }
         END { printf "%d %d %d", agree + 0, pending + 0, diverged + 0 }
-    ' "$WORK/a" "$WORK/b")
+    ' "$WORK/$fixtures.a" "$WORK/$fixtures.b")
     agree=$((agree + ${counts%% *}))
     rest="${counts#* }"
     pending=$((pending + ${rest%% *}))
     diverged=$((diverged + ${rest##* }))
-done 3< <(find "$FIXTURES" -name '*.elisa' | LC_ALL=C sort | gate_shard_lines)
+done 3< "$WORK/fixtures"
 
 echo "diagnostic_columns_smoke: shard $GATE_SHARD_NUMBER/$GATE_SHARD_COUNT, $fixtures fixtures — $agree agreeing, $pending pending (line only), $diverged diverged"
 if [ "$diverged" -ne 0 ]; then
