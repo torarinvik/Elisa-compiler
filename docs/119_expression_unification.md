@@ -109,6 +109,16 @@ binding must exist and be mutable. Mutation of an uncaptured outer binding is
 rejected by the value-block checker. Captures are lexical names carried in the
 block expression's `captures` side-table.
 
+A wildcard block still requires captures for mutations in its last call.
+The call runs once before deferred cleanup, with the block locals in scope.
+
+```elisa
+values: mutable darray[i64] = []
+_ = |values|
+    item: i64 = 3
+    values.push(item)
+```
+
 ### In-place state-threading assignments
 
 A bare `<-` block can update fields of its assignment target and yield that

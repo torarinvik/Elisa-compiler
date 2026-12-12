@@ -16,7 +16,7 @@ from pathlib import Path
 import os, re, subprocess, sys
 root, stage0, stage1, work, runtime = sys.argv[1:]
 work = Path(work)
-for fixture in ('block_optional_guard_match', 'block_expression_scope', 'block_expression_cleanup', 'block_expression_values', 'block_expression_drop', 'block_expression_tuple', 'tuple_function_tail', 'block_reference_threading', 'block_state_threading', 'with_collection_append'):
+for fixture in ('block_optional_guard_match', 'block_expression_scope', 'block_expression_cleanup', 'block_expression_values', 'block_expression_drop', 'block_expression_tuple', 'tuple_function_tail', 'block_reference_threading', 'block_state_threading', 'with_collection_append', 'wildcard_block_assignment'):
     outputs = []
     for stage, compiler in enumerate((stage0, stage1)):
         for level in ('-O0', '-O2'):
@@ -91,6 +91,7 @@ for name, body in {
     'state_mixed_result': '    state: mutable State = zeroed\n    other: State = zeroed\n    state <-\n        state.value <- 2\n        if state.value == 2:\n            state\n        else:\n            other\n    return 0\n',
     'state_leaked_local': '    state: mutable State = zeroed\n    state <-\n        hidden: i64 = 2\n        state.value <- hidden\n        state\n    return hidden\n',
     'leaked_local': '    value: i64 =\n        hidden: i64 = 42\n        hidden\n    return hidden\n',
+    'uncaptured_tail_method': '    outer: mutable darray[i64] = []\n    _ =\n        item: i64 = 7\n        outer.push(item)\n    return 0\n',
     'uncaptured_mutation': '    outer: mutable i64 = 0\n    value: i64 =\n        outer <- 42\n        outer\n    return value\n',
     'immutable_capture': '    outer: i64 = 1\n    value: i64 = |outer|\n        outer <- 42\n        outer\n    return value\n',
 }.items():
