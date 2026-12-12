@@ -142,6 +142,18 @@ standalone [LLVM pass tests](../../test/llvm/) exercise individual backend rewri
 The [proof admission checks](../../test/proofs/README.md) bind Elisa proof models to the compiler
 source they describe; their README explains how to run them and how their folders are organized.
 
+## Linked test program cache
+
+macOS scans each newly written program the first time it runs, which takes 50 to
+200 ms, often longer than compiling and linking a small test program.
+[`test/parity/shared/cached_link.sh`](../../test/parity/shared/cached_link.sh)
+links through a cache in `build/linked-exe-cache`, keyed by the bytes of the
+objects and the link flags, and gives the check a hard link to the cached
+program. A program whose bytes did not change then runs from a file the system
+has already scanned. `backend_native_smoke.sh` links its programs this way, which
+cut it from about 120 s to 65 s. Programs not used for a week are removed;
+`ELISA_LINK_CACHE=0` links without the cache.
+
 ## Stage0 answer cache
 
 Most parity checks ask Stage0 and Stage1 the same question and compare the

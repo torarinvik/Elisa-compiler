@@ -70,6 +70,8 @@ if "$ELISACORE_BIN" -emit c-archive -o "$RUNTIME_DIR/probe.a" "$RUNTIME_DIR/prob
     ( cd "$RUNTIME_DIR" && ar x probe.a elisacore_runtime.o 2>/dev/null )
 fi
 RUNTIME_OBJ="$RUNTIME_DIR/elisacore_runtime.o"
+. "$ROOT/test/parity/shared/cached_link.sh"
+elisa_cached_link_prune
 if [ ! -f "$RUNTIME_OBJ" ]; then
     echo "backend_native_smoke FAILED: could not extract elisacore_runtime.o"; exit 1
 fi

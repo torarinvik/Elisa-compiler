@@ -26,9 +26,11 @@ run_case_now() {
     # Keep the linker's first lines so a link failure names its reason.
     # One retry: a host linker that fails under memory pressure in a loaded gate is not a
     # compiler verdict.
-    if ! clang -o "$exe" "$obj" "$RUNTIME_OBJ" $ELISA_LINK_EXE_FLAGS 2>"$exe.linkerr"; then
+    # Linked through the cache (shared/cached_link.sh), so an unchanged case reruns a
+    # program the system has already scanned.
+    if ! elisa_cached_link "$exe" "$obj" "$RUNTIME_OBJ" -- $ELISA_LINK_EXE_FLAGS; then
         sleep 1
-        if ! clang -o "$exe" "$obj" "$RUNTIME_OBJ" $ELISA_LINK_EXE_FLAGS 2>"$exe.linkerr"; then
+        if ! elisa_cached_link "$exe" "$obj" "$RUNTIME_OBJ" -- $ELISA_LINK_EXE_FLAGS; then
             echo "  FAIL $name: link failed: $(head -3 "$exe.linkerr" 2>/dev/null | tr '\n' ' ' | cut -c1-240)"; return
         fi
     fi

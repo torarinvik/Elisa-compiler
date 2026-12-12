@@ -37,7 +37,7 @@ stripped_case_now() {
     # Bash 3.2 with nounset treats an empty array as unbound.
     set --
     if [ "$ELISA_HOST_OS" = Linux ]; then set -- -no-pie; fi
-    if clang -o "$exe" "$obj" "$RUNTIME_OBJ" "$@" 2>/dev/null; then
+    if elisa_cached_link "$exe" "$obj" "$RUNTIME_OBJ" -- "$@"; then
         echo "  FAIL stripped_$name: linked a binary despite the unmodeled helper"; return
     fi
     pass=$((pass + 1))

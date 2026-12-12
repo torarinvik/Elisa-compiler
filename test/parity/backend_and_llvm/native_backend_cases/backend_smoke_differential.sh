@@ -24,14 +24,14 @@ diff_object_case_now() {
         echo "  FAIL diff_$name: stage1 declined to emit"; return
     fi
     "$LLC" -filetype=obj "$ll" -o "$BUILD/diff_$name.o" 2>/dev/null || { echo "  FAIL diff_$name: llc rejected stage1 IR"; return; }
-    clang -o "$BUILD/diff_${name}_s1" "$BUILD/diff_$name.o" $ELISA_LINK_EXE_FLAGS 2>/dev/null || { echo "  FAIL diff_$name: stage1 link"; return; }
+    elisa_cached_link "$BUILD/diff_${name}_s1" "$BUILD/diff_$name.o" -- $ELISA_LINK_EXE_FLAGS || { echo "  FAIL diff_$name: stage1 link"; return; }
     RUN "$BUILD/diff_${name}_s1"; local got1=$?
 
     printf '%b' "$src" > "$BUILD/diff_$name.elisa"
     if ! "$ELISACORE_BIN" -emit obj -o "$BUILD/diff_${name}_s0.o" "$BUILD/diff_$name.elisa" 2>/dev/null; then
         echo "  FAIL diff_$name: stage0 rejected standalone object program"; return
     fi
-    clang -o "$BUILD/diff_${name}_s0" "$BUILD/diff_${name}_s0.o" $ELISA_LINK_EXE_FLAGS 2>/dev/null || { echo "  FAIL diff_$name: stage0 link"; return; }
+    elisa_cached_link "$BUILD/diff_${name}_s0" "$BUILD/diff_${name}_s0.o" -- $ELISA_LINK_EXE_FLAGS || { echo "  FAIL diff_$name: stage0 link"; return; }
     RUN "$BUILD/diff_${name}_s0"; local got0=$?
 
     if [ "$got1" -eq 124 ] || [ "$got0" -eq 124 ]; then
@@ -59,7 +59,7 @@ diff_case_now() {
         echo "  FAIL diff_$name: stage1 declined to emit"; return
     fi
     "$LLC" -filetype=obj "$ll" -o "$BUILD/diff_$name.o" 2>/dev/null || { echo "  FAIL diff_$name: llc rejected stage1 IR"; return; }
-    clang -o "$BUILD/diff_${name}_s1" "$BUILD/diff_$name.o" "$RUNTIME_OBJ" $ELISA_LINK_EXE_FLAGS 2>/dev/null || { echo "  FAIL diff_$name: stage1 link"; return; }
+    elisa_cached_link "$BUILD/diff_${name}_s1" "$BUILD/diff_$name.o" "$RUNTIME_OBJ" -- $ELISA_LINK_EXE_FLAGS || { echo "  FAIL diff_$name: stage1 link"; return; }
     RUN "$BUILD/diff_${name}_s1"; local got1=$?
 
     # The stage0 reference is built with -emit c-archive, NOT -emit obj: a program that
@@ -73,7 +73,7 @@ diff_case_now() {
         cat "$BUILD/diff_${name}_s0.err" >&2
         return
     fi
-    clang -o "$BUILD/diff_${name}_s0" "$BUILD/diff_${name}_s0.a" $ELISA_LINK_EXE_FLAGS 2>/dev/null || { echo "  FAIL diff_$name: stage0 link"; return; }
+    elisa_cached_link "$BUILD/diff_${name}_s0" "$BUILD/diff_${name}_s0.a" -- $ELISA_LINK_EXE_FLAGS || { echo "  FAIL diff_$name: stage0 link"; return; }
     RUN "$BUILD/diff_${name}_s0"; local got0=$?
 
     if [ "$got1" -eq 124 ] || [ "$got0" -eq 124 ]; then
