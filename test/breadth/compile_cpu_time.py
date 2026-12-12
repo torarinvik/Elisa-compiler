@@ -65,8 +65,10 @@ def main():
     # same machine state they do, and the middle sample is used.
     samples = [reference_cpu(work)]
     best = None
-    # Two runs, keep the FASTER: one slow sample from a scheduling hiccup should not fail a
-    # guard whose whole point is catching a systematic change.
+    # Up to two runs, keep the FASTER: one slow sample from a scheduling hiccup should not
+    # fail a guard whose whole point is catching a systematic change. The second run is
+    # needed only when the first is over the limit; a passing first run is the answer.
+    baseline_ratio = float(BASELINE.read_text().strip()) if BASELINE.exists() else None
     for _ in range(2):
         before = child_cpu()
         r = subprocess.run(command, stdout=subprocess.DEVNULL,
@@ -78,6 +80,10 @@ def main():
             return 1
         best = used if best is None else min(best, used)
         samples.append(reference_cpu(work))
+        if None in samples or baseline_ratio is None:
+            break
+        if best / sorted(samples)[len(samples) // 2] / baseline_ratio <= LIMIT:
+            break
     if None in samples:
         print("compile_cpu SKIP: clang could not build the reference workload")
         return 0
