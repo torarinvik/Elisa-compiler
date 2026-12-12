@@ -1,0 +1,127 @@
+# The `-emit iface` report's index of the parser's annotation table, keyed by owner.
+#
+# The report asks the table about every function, law, struct and enum it prints: is this a
+# law callable, a generated typestate function, a packed enum, an `impl` block? Each
+# question scanned the whole table, which grows with the unit, so the report was quadratic:
+# about 80 seconds and 10 GB for the compiler's own `-emit iface`. The rows are now chained
+# by the hash of their owner once per table (keyed by its buffer address and count, like
+# emit_ast_tokens_line_sorted), and a question visits only the rows whose owner hashes like
+# the one it asks about, in table order. Callers still compare the real fields, so a hash
+# collision can only cost a comparison. The backend keeps the same kind of chains for its
+# own questions (codegen_annotation_row_index.elisa).
+
+const EMIT_IFACE_OWNER_NONE: i64 = -1
+const EMIT_IFACE_OWNER_HASH_OFFSET: u64 = 14695981039346656037
+const EMIT_IFACE_OWNER_HASH_PRIME: u64 = 1099511628211
+
+# The first row of each bucket, and after each row the next row of its bucket.
+global mutable emit_iface_owner_heads: darray[i64] @source
+global mutable emit_iface_owner_next: darray[i64] @source
+global mutable emit_iface_owner_base: uintptr
+global mutable emit_iface_owner_count: usize
+
+
+# FNV-1a over the bytes of TEXT.
+def emit_iface_owner_hash(text: sview) -> u64:
+    for byte in text |hash: mutable u64 = EMIT_IFACE_OWNER_HASH_OFFSET| -> hash:
+        hash <- (hash ^ byte.u64()) * EMIT_IFACE_OWNER_HASH_PRIME
+
+
+# The bucket of OWNER among BUCKET_COUNT buckets (a power of two).
+def emit_iface_owner_bucket(owner: sview, bucket_count: usize) -> usize:
+    requires bucket_count > 0
+    (emit_iface_owner_hash(owner) & (bucket_count - 1).u64()).usize()
+
+
+# The first row of ANNOTATIONS whose owner is OWNER, or EMIT_IFACE_OWNER_NONE.
+def emit_iface_owner_first(annotations: darray[Ast::EnumAnnotation]&, owner: sview) -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    return EMIT_IFACE_OWNER_NONE if annotations.count == 0
+    # Only a function that stores into the chains pays for re-homing them on exit
+    # (codegen_global_rehome.elisa), so the check that they are current only reads them.
+    emit_iface_owner_index_refresh(annotations) can Global{Read,Write} if not (emit_iface_owner_index_current(annotations) can Global.Read)
+    can Global.Read:
+        head: i64 = emit_iface_owner_heads[emit_iface_owner_bucket(owner, emit_iface_owner_heads.count)]
+        emit_iface_owner_match_from(annotations, owner, head)
+
+
+# The row after ROW whose owner is OWNER, or EMIT_IFACE_OWNER_NONE. ROW came from
+# emit_iface_owner_first or from this function for the same table.
+def emit_iface_owner_following(annotations: darray[Ast::EnumAnnotation]&, owner: sview, row: i64) -> i64 can[Abort.Panic]:
+    can Global.Read:
+        emit_iface_owner_match_from(annotations, owner, emit_iface_owner_next[row.usize()])
+
+
+# The first row from ROW on along its chain whose owner is OWNER.
+def emit_iface_owner_match_from(annotations: darray[Ast::EnumAnnotation]&, owner: sview, row: i64) -> i64 can[Abort.Panic]:
+    can Global.Read:
+        while row >= 0 and annotations[row.usize()].owner != owner |row: mutable i64 = row| -> row:
+            row <- emit_iface_owner_next[row.usize()]
+
+
+# The name of the first row (the last, with KEEP_LAST) owned by OWNER at marker line LINE,
+# or "" when there is none.
+def emit_iface_owner_name_at(annotations: darray[Ast::EnumAnnotation]&, owner: sview, line: u32, keep_last: bool) -> sview can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first: i64 = emit_iface_owner_first(annotations, owner) can Global{Read,Write}
+    found: (name: sview, row: i64) = while row >= 0 |name: mutable sview = "", row: mutable i64 = first| -> (name, row):
+        if annotations[row.usize()].line == line:
+            name <- annotations[row.usize()].name
+            break if not keep_last
+        row <- emit_iface_owner_following(annotations, owner, row) can Global.Read
+    found.name
+
+
+# Whether a row owned by OWNER has the name NAME.
+def emit_iface_owner_has_name(annotations: darray[Ast::EnumAnnotation]&, owner: sview, name: sview) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first: i64 = emit_iface_owner_first(annotations, owner) can Global{Read,Write}
+    found: i64 = while row >= 0 and annotations[row.usize()].name != name |row: mutable i64 = first| -> row:
+        row <- emit_iface_owner_following(annotations, owner, row) can Global.Read
+    found >= 0
+
+
+# Whether a row owned by OWNER sits at marker line LINE.
+def emit_iface_owner_has_line(annotations: darray[Ast::EnumAnnotation]&, owner: sview, line: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    first: i64 = emit_iface_owner_first(annotations, owner) can Global{Read,Write}
+    found: i64 = while row >= 0 and annotations[row.usize()].line != line |row: mutable i64 = first| -> row:
+        row <- emit_iface_owner_following(annotations, owner, row) can Global.Read
+    found >= 0
+
+
+# Whether the chains index ANNOTATIONS (a table with at least one row).
+def emit_iface_owner_index_current(annotations: darray[Ast::EnumAnnotation]&) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+    base: uintptr = (&annotations[0]).cast[uintptr] can Unsafe.PointerCast
+    can Global.Read:
+        base == emit_iface_owner_base and annotations.count == emit_iface_owner_count
+
+
+# Rebuild the chains for ANNOTATIONS (a table with at least one row). Rows are linked from
+# the last to the first, so each chain runs in table order.
+def emit_iface_owner_index_refresh(annotations: darray[Ast::EnumAnnotation]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    base: uintptr = (&annotations[0]).cast[uintptr] can Unsafe.PointerCast
+    can Global{Read,Write}:
+        bucket_count: usize = for _ in 0..<64 |count: mutable usize = 1024| -> count:
+            break if count >= annotations.count
+            count <- count * 2
+        emit_iface_owner_heads.truncate(0)
+        emit_iface_owner_next.truncate(0)
+        for _ in 0..<bucket_count:
+            emit_iface_owner_heads.push(EMIT_IFACE_OWNER_NONE)
+        for _ in 0..<annotations.count:
+            emit_iface_owner_next.push(EMIT_IFACE_OWNER_NONE)
+        for step in 0..<annotations.count:
+            row: usize = annotations.count - 1 - step
+            bucket: usize = emit_iface_owner_bucket(annotations[row].owner, bucket_count)
+            emit_iface_owner_next[row] <- emit_iface_owner_heads[bucket]
+            emit_iface_owner_heads[bucket] <- row.i64()
+        emit_iface_owner_base <- base
+        emit_iface_owner_count <- annotations.count
+
+
+# Whether ANNOTATIONS mark NAME as a law callable: the same answer as
+# emit_ast_is_law_callable(NAME, ANNOTATIONS).
+def emit_iface_is_law_callable(name: sview, annotations: darray[Ast::EnumAnnotation]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    emit_iface_owner_has_line(annotations, name, EMIT_AST_LAW_CALLABLE_ROW) can Global{Read,Write}
+
+
+# Whether ANNOTATIONS mark LINE as the header of an `impl ... for ...:` block.
+def emit_iface_line_opens_impl(annotations: darray[Ast::EnumAnnotation]&, line: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+    emit_iface_owner_has_line(annotations, "__impl_scope", line) can Global{Read,Write}
