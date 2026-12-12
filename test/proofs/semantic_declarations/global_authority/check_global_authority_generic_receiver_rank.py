@@ -44,7 +44,7 @@ if "generic_param_owner_offsets: darray[u32]" not in parser_types or not all(fra
     "offset: function_offset",
 )):
     raise SystemExit("parser generic owner offsets must remain aligned with function generic rows")
-if "generic_owner_offsets: darray[u32] = []" not in authority:
+if "generic_owner_offsets: mutable darray[u32] = []" not in authority:
     raise SystemExit("GlobalAuthority must retain the generic owner-offset column")
 if "generic_owner_offsets: file.generic_param_owner_offsets" not in incremental or \
         "generic_owner_offsets: file.generic_param_owner_offsets" not in permissions or not all(fragment in canonical_context for fragment in (
