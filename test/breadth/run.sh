@@ -21,8 +21,8 @@
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 # PARALLEL (Phase T, 2026-09-06): one `parse_report` per file, files independent, so the scan
-# fans out under `xargs -P` (ELISA_BREADTH_JOBS, default = core count) via `--one <out> <file>`;
-# each worker appends one observation line to its own file and the parent merges them in
+# fans out under `xargs -P` (ELISA_BREADTH_JOBS, default = core count) via `--one <out> <file>...`;
+# each worker writes one observation line per file to its own file and the parent merges them in
 # path order (the baseline is sorted anyway).
 one_file() {
     local f="$1" report p diag relative_f
@@ -51,7 +51,13 @@ if [ "${1:-}" = "--one" ]; then
     exec </dev/null
     # mktemp names the worker's file: a name spelled from the scanned path can pass the
     # 255-byte file-name limit once the files sit a few folders deep.
-    one_file "$3" > "$(mktemp "$2/observation.XXXXXX")"
+    observation="$(mktemp "$2/observation.XXXXXX")"
+    shift 2
+    # A worker reports a batch of files: starting one shell per file cost more than the
+    # reports themselves.
+    for file in "$@"; do
+        one_file "$file"
+    done > "$observation"
     exit 0
 fi
 STAGE1_BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
@@ -100,14 +106,17 @@ fi
 obs_dir="$(mktemp -d)"
 source "$REPO_ROOT/test/parity/shared/host_jobs.sh"
 JOBS="${ELISA_BREADTH_JOBS:-$(elisa_host_jobs)}"
+# Files per worker process.
+BREADTH_BATCH=8
+# Skip corpus files parked as stale/unmaintained: a path SEGMENT named `_unused`
+# (…/_unused/…) or a basename ending `_unused.elisa`. Deliberately NOT the bare
+# substring `_unused` — that would also swallow legitimate source like
+# check_unused_expression.elisa if this sweep is ever pointed at src/. Every folder's
+# files go through one fan-out, so small folders do not leave workers idle.
 for d in "$@"; do
-    # Skip corpus files parked as stale/unmaintained: a path SEGMENT named `_unused`
-    # (…/_unused/…) or a basename ending `_unused.elisa`. Deliberately NOT the bare
-    # substring `_unused` — that would also swallow legitimate source like
-    # check_unused_expression.elisa if this sweep is ever pointed at src/.
-    find "${d%/}" -name '*.elisa' 2>/dev/null | grep -v '/_unused/' | grep -v '_unused\.elisa$' | tr '\n' '\0' \
-      | xargs -0 -P "$JOBS" -n 1 env RPT="$RPT" ROOT="$ROOT" STAGE1_BIN="$STAGE1_BIN" bash "$0" --one "$obs_dir"
-done
+    find "${d%/}" -name '*.elisa' 2>/dev/null
+done | grep -v '/_unused/' | grep -v '_unused\.elisa$' | tr '\n' '\0' \
+  | xargs -0 -P "$JOBS" -n "$BREADTH_BATCH" env RPT="$RPT" ROOT="$ROOT" STAGE1_BIN="$STAGE1_BIN" bash "$0" --one "$obs_dir"
 cat "$obs_dir"/observation.* 2>/dev/null | sort > "$obs_dir/all.tsv"
 rm -f "$obs_dir"/observation.*
 while IFS=$'\t' read -r relative_f diag p; do
