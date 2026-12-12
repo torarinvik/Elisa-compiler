@@ -28,6 +28,20 @@ The interface declares every record of the unit's own sources. A record of the
 standard library is declared only where an exported function or constant
 reaches it, through a parameter, a result or a field of a declared record.
 
+## Blocking and concurrent calls
+
+Mark an exported Elisa function with `@python_release_gil` to release CPython's
+global interpreter lock (GIL) while its native body runs. Imports, argument
+conversion, result conversion, error construction and cleanup execute with
+the GIL held. Unmarked exports retain the GIL across the call.
+
+The annotation asserts that the function and everything it invokes can run
+concurrently and without CPython's C API. The caller must synchronize any
+shared mutable state and keep borrowed input buffers and containers unchanged
+for the duration of the call. Apply the annotation to blocking native I/O or
+computation that satisfies this contract. Direct Elisa and C callers keep their
+ordinary calling convention.
+
 ## Type conversion
 
 Use records for structured results rather than packing unrelated values into
