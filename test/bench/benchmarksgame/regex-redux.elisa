@@ -15,10 +15,6 @@ struct RegexMatch:
     start: isize
     end: isize
 
-def regex_append_span(output: mutable darray[u8]&, input: darray[u8], start: usize, end: usize) -> void can[Memory.Allocate, Abort.Panic]:
-    for index in start..<end |output| -> output:
-        output.push(input[index])
-
 def regex_compile(pattern: cstr) -> mutable heap void&? can[Memory.Allocate]:
     raw: mutable heap void&? = malloc(2048)
     return null if raw == null
@@ -26,26 +22,44 @@ def regex_compile(pattern: cstr) -> mutable heap void&? can[Memory.Allocate]:
     _ = regcomp(regex, pattern, 1)
     return raw
 
-# How many times PATTERN matches the NUL-terminated text TEXT, without overlaps.
-def regex_count_matches(text: ReadView[u8], pattern: cstr) -> usize can[Abort.Panic, Memory.Allocate]:
-    return 0 if text.len() == 0
+# The part of a count one chunk produced: its matches, and where its scan stopped.
+struct CountedChunk:
+    count: usize
+    resume: usize
+
+# How many matches of PATTERN start in [FROM, UNTIL) of the NUL-terminated TEXT, scanning
+# from FROM as a whole-text scan would after reaching it. Every count pattern matches
+# exactly REGEX_COUNT_MATCH_LENGTH bytes, so the search never needs to look further.
+def regex_count_range(text: ReadView[u8], pattern: cstr, from: usize, until: usize) -> CountedChunk can[Abort.Panic, Memory.Allocate]:
     regex_opt: mutable heap void&? = regex_compile(pattern)
-    return 0 if regex_opt == null
+    return CountedChunk{count: 0, resume: from} if regex_opt == null
     regex: mutable heap void& = regex_opt
     logical_length: usize = text.len() - 1
+    search_end: usize = until + REGEX_COUNT_MATCH_LENGTH - 1 if until + REGEX_COUNT_MATCH_LENGTH - 1 < logical_length else logical_length
     whole: cstr = text.base.cast[cstr] can Unsafe.PointerCast
-    count: usize = while cursor < logical_length |cursor: mutable usize = 0, count: mutable usize = 0| -> count:
-        region_match: mutable RegexMatch = RegexMatch{start: cursor.isize(), end: logical_length.isize()}
+    counted: CountedChunk = while cursor < until |cursor: mutable usize = from, count: mutable usize = 0| -> CountedChunk{count: count, resume: cursor if cursor > until else until}:
+        region_match: mutable RegexMatch = RegexMatch{start: cursor.isize(), end: search_end.isize()}
         match_pointer: mutable void& = (&region_match).cast[mutable void&] can Unsafe.PointerCast
         status: i32 = regexec(regex, whole, 1, match_pointer, REGEX_STARTEND)
-        break if status != 0
-        start: usize = region_match.start.usize()
-        finish: usize = region_match.end.usize()
+        break if status != 0 or region_match.start.usize() >= until
         count <- count + 1
-        cursor <- finish + 1 if finish == start else finish
+        cursor <- region_match.end.usize() + 1 if region_match.end == region_match.start else region_match.end.usize()
     regfree(regex)
     free(regex)
-    count
+    counted
+
+const REGEX_COUNT_MATCH_LENGTH: usize = 8
+const REGEX_COUNT_CHUNKS: usize = 8
+
+# How many times count pattern PATTERN_INDEX matches TEXT without overlaps, from the
+# chunk counts in COUNTED. A chunk the previous one's last match ran into is counted again
+# from where that match ended.
+def regex_join_counts(text: ReadView[u8], pattern_index: usize, counted: darray[CountedChunk]&, bounds: darray[usize]&) -> usize can[Abort.Panic, Memory.Allocate]:
+    for chunk in 0..<REGEX_COUNT_CHUNKS |total: mutable usize = 0, resume: mutable usize = 0| -> total:
+        own: CountedChunk = counted[pattern_index * REGEX_COUNT_CHUNKS + chunk]
+        part: CountedChunk = own if resume <= bounds[chunk] else regex_count_range(text, regex_count_pattern(pattern_index), resume, bounds[chunk + 1])
+        total <- total + part.count
+        resume <- part.resume
 
 const REGEX_COUNT_PATTERNS: usize = 9
 
@@ -61,35 +75,73 @@ def regex_count_pattern(pattern_index: usize) -> cstr:
         7 -> "agggta[cgt]a|t[acg]taccct"
         _ -> "agggtaa[cgt]|[acg]ttaccct"
 
-def regex_replace_all(input: darray[u8], pattern: cstr, replacement: sview) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-    return input if input.count == 0
-    regex_opt: mutable heap void&? = regex_compile(pattern)
-    return input if regex_opt == null
-    regex: mutable heap void& = regex_opt
-    logical_length: usize = input.count - 1
-    # The output is usually about the input's size, so starting at that capacity avoids most
-    # regrowth (and the outgrown buffers it leaves). "<2>" lengthens two-byte matches, so
-    # the output may still grow past it.
+# The part of a replacement one chunk produced: its output, and where its scan stopped. A
+# match that starts in the chunk may run past its end, so RESUME can lie in the next chunk.
+struct ReplacedChunk:
+    output: darray[u8]
+    resume: usize
+
+const REGEX_REPLACE_CHUNKS: usize = 32
+
+def regex_append_view_span(output: mutable darray[u8]&, text: ReadView[u8], start: usize, end: usize) -> void can[Memory.Allocate, Abort.Panic]:
+    for index in start..<end |output| -> output:
+        output.push(text.get(index))
+
+# The longest match a replacement pattern can make, or REGEX_UNBOUNDED_MATCH.
+const REGEX_UNBOUNDED_MATCH: usize = 0
+
+# Replaces the matches of PATTERN that start in [FROM, UNTIL) of the NUL-terminated TEXT,
+# scanning from FROM as a whole-text scan would after reaching it. A match is at most
+# LONGEST_MATCH bytes, so the search stops that far past UNTIL.
+def regex_replace_range(text: ReadView[u8], pattern: cstr, replacement: sview, longest_match: usize, from: usize, until: usize) -> ReplacedChunk can[Abort.Panic, Memory.Allocate]:
     output: mutable darray[u8] = []
-    output.reserve(input.count)
-    cursor: mutable usize = 0
-    whole: cstr = (&input[0]).cast[cstr] can Unsafe.PointerCast
-    while cursor < logical_length |cursor, output| -> cursor, output:
-        region_match: mutable RegexMatch = RegexMatch{start: cursor.isize(), end: logical_length.isize()}
+    regex_opt: mutable heap void&? = regex_compile(pattern)
+    return ReplacedChunk{output: output, resume: from} if regex_opt == null
+    regex: mutable heap void& = regex_opt
+    logical_length: usize = text.len() - 1
+    search_end: usize = logical_length if longest_match == REGEX_UNBOUNDED_MATCH or until + longest_match - 1 >= logical_length else until + longest_match - 1
+    output.reserve(until - from + until / 64 - from / 64 if until > from else 0)
+    whole: cstr = text.base.cast[cstr] can Unsafe.PointerCast
+    cursor: usize = while cursor < until |cursor: mutable usize = from, output| -> cursor:
+        region_match: mutable RegexMatch = RegexMatch{start: cursor.isize(), end: search_end.isize()}
         match_pointer: mutable void& = (&region_match).cast[mutable void&] can Unsafe.PointerCast
         status: i32 = regexec(regex, whole, 1, match_pointer, REGEX_STARTEND)
-        break if status != 0
-        start: usize = region_match.start.usize()
+        start: usize = region_match.start.usize() if status == 0 else logical_length
+        if start >= until:
+            regex_append_view_span(&output, text, cursor, until)
+            cursor <- until
+            break
         finish: usize = region_match.end.usize()
-        regex_append_span(&output, input, cursor, start)
+        regex_append_view_span(&output, text, cursor, start)
         benchmark_append_view(&output, replacement)
-        cursor <- finish
-        cursor <- cursor + 1 if finish == start
-    regex_append_span(&output, input, cursor, logical_length)
-    output.push(0)
+        cursor <- finish + 1 if finish == start else finish
     regfree(regex)
     free(regex)
-    return output
+    ReplacedChunk{output: output, resume: cursor}
+
+# Every match of PATTERN in the NUL-terminated INPUT replaced by REPLACEMENT, as one scan from
+# the start would leave it. Chunks are replaced in parallel; a chunk the previous one's last
+# match ran into is replaced again from where that match ended, which is where one scan resumes.
+# A pattern with no longest match is replaced in one chunk: a chunk that finds no match
+# would otherwise search on to the end of the text.
+def regex_replace_all(input: darray[u8], pattern: cstr, replacement: sview, longest_match: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Parallel]:
+    return input if input.count <= 1
+    text: ReadView[u8] = read_view(input)
+    logical_length: usize = input.count - 1
+    chunk_count: usize = 1 if longest_match == REGEX_UNBOUNDED_MATCH else REGEX_REPLACE_CHUNKS
+    chunk_length: usize = (logical_length + chunk_count - 1) / chunk_count
+    chunk_bounds: darray[usize] = [(chunk * chunk_length if chunk * chunk_length < logical_length else logical_length) for chunk in 0..=chunk_count]
+    chunks: darray[ReplacedChunk] = [regex_replace_range(text, pattern, replacement, longest_match, chunk_bounds[chunk], chunk_bounds[chunk + 1]) for chunk in 0..<chunk_count by par]
+    joined: darray[u8] = for chunk in 0..<chunk_count |output: mutable darray[u8] = [], resume: mutable usize = 0| -> output:
+        if chunk == 0:
+            output.reserve(input.count + input.count / 16)
+        part: ReplacedChunk = chunks[chunk] if resume <= chunk_bounds[chunk] else regex_replace_range(text, pattern, replacement, longest_match, resume, chunk_bounds[chunk + 1])
+        for byte in part.output |output| -> output:
+            output.push(byte)
+        resume <- part.resume
+    output_with_end: mutable darray[u8] = joined
+    output_with_end.push(0)
+    output_with_end
 
 def regex_emit_count(output: mutable darray[u8]&, pattern: sview, count: usize) -> void can[Abort.Panic, Memory.Allocate]:
     benchmark_append_view(output, pattern)
@@ -127,19 +179,24 @@ def main() -> i64 can[Console, Memory.Allocate, Abort.Panic, Unsafe.PointerCast,
     sequence: mutable darray[u8] = regex_strip_fasta(input)
     sequence_length: usize = sequence.count - 1
 
-    # Each pattern compiles its own regex and only reads the sequence, so the nine counts
-    # run in parallel.
+    # Each pattern is counted over chunks of the sequence, every chunk with its own compiled
+    # regex, so the counts of all nine patterns run in parallel.
     sequence_view: ReadView[u8] = read_view(sequence)
-    counts: darray[usize] = [regex_count_matches(sequence_view, regex_count_pattern(pattern_index)) for pattern_index in 0..<REGEX_COUNT_PATTERNS by par]
+    count_chunk_length: usize = (sequence_length + REGEX_COUNT_CHUNKS - 1) / REGEX_COUNT_CHUNKS
+    count_bounds: darray[usize] = [(chunk * count_chunk_length if chunk * count_chunk_length < sequence_length else sequence_length) for chunk in 0..=REGEX_COUNT_CHUNKS]
+    counted: darray[CountedChunk] = [regex_count_range(sequence_view, regex_count_pattern(task / REGEX_COUNT_CHUNKS), count_bounds[task % REGEX_COUNT_CHUNKS], count_bounds[task % REGEX_COUNT_CHUNKS + 1]) for task in 0..<REGEX_COUNT_PATTERNS * REGEX_COUNT_CHUNKS by par]
+    counts: darray[usize] = [regex_join_counts(sequence_view, pattern_index, counted, count_bounds) for pattern_index in 0..<REGEX_COUNT_PATTERNS]
     for pattern_index in 0..<REGEX_COUNT_PATTERNS |output| -> output:
         pattern: cstr = regex_count_pattern(pattern_index)
         regex_emit_count(&output, pattern[0:pattern.len], counts[pattern_index])
 
-    sequence <- regex_replace_all(sequence, "tHa[Nt]", "<4>")
-    sequence <- regex_replace_all(sequence, "aND|caN|Ha[DS]|WaS", "<3>")
-    sequence <- regex_replace_all(sequence, "a[NSt]|BY", "<2>")
-    sequence <- regex_replace_all(sequence, "<[^>]*>", "|")
-    sequence <- regex_replace_all(sequence, "[|][^|][^|]*[|]", "-")
+    sequence <- regex_replace_all(sequence, "tHa[Nt]", "<4>", 4)
+    sequence <- regex_replace_all(sequence, "aND|caN|Ha[DS]|WaS", "<3>", 3)
+    sequence <- regex_replace_all(sequence, "a[NSt]|BY", "<2>", 2)
+    # The sequence has no '<' or '>' of its own, so every "<...>" is one of the three
+    # replacements just inserted.
+    sequence <- regex_replace_all(sequence, "<[^>]*>", "|", 3)
+    sequence <- regex_replace_all(sequence, "[|][^|][^|]*[|]", "-", REGEX_UNBOUNDED_MATCH)
     # The three lengths follow the counts, after a blank line: input, cleaned, replaced.
     output.push('\n'.u8())
     benchmark_append_usize(&output, raw_length)
