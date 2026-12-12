@@ -23,16 +23,31 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -x "$DRI
     exit 0
 fi
 
-(
+# Building the same source twice must keep intermediates separate and
+# preserve any ordinary object the caller has already built from the source.
+SOURCE="$WORK/probe.elisa"
+cp "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_bytes_probe.elisa" "$SOURCE"
+printf 'existing object\n' > "$SOURCE.o"
+mkdir "$WORK/first" "$WORK/second"
+build_at() (
     cd "$ROOT/bin"
     env -u ELISA_STAGE1_ROOT -u ELISA_STAGE1_SELF -u ELISA_RUNTIME_OBJ \
         PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
         ELISA_PYMODULE_AUTO_RUNTIME=0 \
-        ./elisac-stage1 -emit pymodule-so -o "$WORK/bytesprobe.cpython-314-darwin.so" \
-        "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_bytes_probe.elisa" >/dev/null
+        ./elisac-stage1 -emit pymodule-so -o "$1/bytesprobe.cpython-314-darwin.so" "$SOURCE" >/dev/null
 )
+build_at "$WORK/first" &
+first=$!
+build_at "$WORK/second" &
+second=$!
+status=0
+wait "$first" || status=$?
+wait "$second" || status=$?
+test "$status" -eq 0
+test "$(cat "$SOURCE.o")" = "existing object"
+test -f "$WORK/second/bytesprobe.cpython-314-darwin.so"
 
-PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
+PYTHONPATH="$WORK/first" "$PYTHON_BIN" -P - <<'PY'
 import bytesprobe
 
 assert bytesprobe.count(b"abc\x00xyz") == 7
