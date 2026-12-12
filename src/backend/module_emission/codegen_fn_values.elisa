@@ -3,6 +3,10 @@
 # Part of `module Backend` (see codegen.elisa).
 
 global mutable lifted_lambda_counter: i64
+# The variable of the `by par` comprehension whose transform lambda is about to be emitted,
+# or empty. That lambda runs on worker threads and its result outlives it, so it hands its
+# region to the comprehension's region instead of leaking it (see emit_lambda_value).
+global mutable parallel_comprehension_lambda_variable: sview = ""
 
 extend Backend:
     private:
@@ -75,8 +79,20 @@ extend Backend:
                     capture_llvms.push(capture_llvm)
                     capture_values.push(LLVMBuildLoad2(builder, capture_llvm, local_scope.slots[capture_probe], "lambda.capture"))
                 capture_probe <- capture_probe + 1
+            # A `by par` comprehension's transform returns storage built in its own region,
+            # which no caller frees. It carries the comprehension's region as one more env
+            # field and hands its blocks to it on the way out, so they live exactly as long
+            # as the comprehension's result. Only that lambda does: it cannot outlive the
+            # region, as a lambda stored elsewhere could.
+            pending_parallel_variable: sview = parallel_comprehension_lambda_variable can Global.Read
+            can Global.Write:
+                parallel_comprehension_lambda_variable <- ""
+            adopts_into_comprehension: bool = pending_parallel_variable != "" and lambda_params.count == 1 and lambda_params[0] == pending_parallel_variable and value_type_returns_caller_region(return_type, structs) and not llvm_value_is_null(runtime.arena)
+            if adopts_into_comprehension:
+                capture_llvms.push(pointer_type)
+                capture_values.push(runtime.arena)
             # Build + fill the env (null when nothing is captured).
-            has_env: bool = capture_names.count > 0
+            has_env: bool = capture_llvms.count > 0
             env_struct_type: mutable LLVMTypeRef? = null
             env_pointer: mutable LLVMValueRef = LLVMConstNull(pointer_type)
             malloc_param_types: mutable darray[LLVMTypeRef] = [int64_type]
@@ -85,13 +101,13 @@ extend Backend:
             malloc_fn: LLVMValueRef = declare_or_get_named(m, "malloc", malloc_type)
             if has_env:
                 env_fields_pointer: void& = (&capture_llvms[0]).cast[void&] can Unsafe.PointerCast
-                env_struct_type <- LLVMStructTypeInContext(ctx, env_fields_pointer, capture_names.count.u32(), 0)
+                env_struct_type <- LLVMStructTypeInContext(ctx, env_fields_pointer, capture_llvms.count.u32(), 0)
                 if env_struct_type is lambda_env_type:
                     env_malloc_args: mutable darray[LLVMValueRef] = [LLVMSizeOf(lambda_env_type)]
                     env_malloc_pointer: void& = (&env_malloc_args[0]).cast[void&] can Unsafe.PointerCast
                     env_pointer <- LLVMBuildCall2(builder, malloc_type, malloc_fn, env_malloc_pointer, 1, "lambda.env")
                     store_probe: mutable usize = 0
-                    while store_probe < capture_names.count |store_probe, lambda_env_type, env_pointer, capture_values, builder|:
+                    while store_probe < capture_values.count |store_probe, lambda_env_type, env_pointer, capture_values, builder|:
                         store_field: LLVMValueRef = LLVMBuildStructGEP2(builder, lambda_env_type, env_pointer, store_probe.u32(), "lambda.env.field")
                         _ = LLVMBuildStore(builder, capture_values[store_probe], store_field)
                         store_probe <- store_probe + 1
@@ -140,7 +156,8 @@ extend Backend:
                 # region storage (a darray, or a struct holding one) is built in this region.
                 # Freeing it on return would hand the caller freed memory, so such a lambda
                 # leaves the region to the result, as a by-par comprehension's workers need.
-                lifted_runtime.owns_arena <- not value_type_returns_caller_region(return_type, structs)
+                lifted_runtime.owns_arena <- adopts_into_comprehension or not value_type_returns_caller_region(return_type, structs)
+                lifted_runtime.adopting_regions <- []
                 lifted_runtime.stack_block_names <- []
                 lifted_runtime.stack_block_arenas <- []
                 lifted_runtime.debug_active <- false
@@ -152,7 +169,7 @@ extend Backend:
                 # Load each capture from the env param into a fresh local.
                 env_param: LLVMValueRef = LLVMGetParam(lifted_fn, 1 if lambda_is_error else 0)
                 load_probe: mutable usize = 0
-                if capture_names.count > 0:
+                if capture_llvms.count > 0:
                     if env_struct_type is lambda_capture_env_type:
                         while load_probe < capture_names.count |load_probe, lambda_capture_env_type, env_param, capture_llvms, capture_names, capture_types, lifted_scope, builder|:
                             load_field: LLVMValueRef = LLVMBuildStructGEP2(builder, lambda_capture_env_type, env_param, load_probe.u32(), "lambda.cap.ptr")
@@ -161,6 +178,9 @@ extend Backend:
                             _ = LLVMBuildStore(builder, loaded_capture, capture_slot)
                             declare_local(&lifted_scope, capture_names[load_probe], capture_slot, capture_types[load_probe])
                             load_probe <- load_probe + 1
+                        if adopts_into_comprehension:
+                            parent_field: LLVMValueRef = LLVMBuildStructGEP2(builder, lambda_capture_env_type, env_param, capture_names.count.u32(), "lambda.parent.region.ptr")
+                            lifted_runtime.adopting_regions <- [LLVMBuildLoad2(builder, pointer_type, parent_field, "lambda.parent.region"), lifted_arena_slot]
                     else:
                         strip_function_body(lifted_fn)
                         return null

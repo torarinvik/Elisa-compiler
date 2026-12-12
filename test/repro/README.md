@@ -73,7 +73,7 @@ Regions and arenas: where values are allocated, and the views that must not outl
 | Folder | Programs | What the programs check |
 |---|---|---|
 | `arena_reset_leaks` | 19 | Views that must become invalid when an arena is reset through an alias, a helper, a callback or a wrapper. |
-| `arena_runtime` | 12 | The arena runtime itself: reuse of reclaimed spans, rewind, tail growth and concurrent region caches. |
+| `arena_runtime` | 13 | The arena runtime itself: reuse of reclaimed spans, rewind, tail growth, concurrent region caches and the regions of parallel comprehension results. |
 | `arena_use_after_free` | 11 | Closures, JSON handles and views used after their arena is freed, reset or rewound. |
 | `destroyed_region_views` | 18 | Views and pool values read after their region is destroyed, in every expression position. |
 | `region_blocks_and_growth` | 19 | Region blocks, region parameters and which region a growing container allocates from. |

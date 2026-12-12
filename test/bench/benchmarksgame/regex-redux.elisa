@@ -1,7 +1,7 @@
 # regex-redux on the standard library's regex engine (a lazily built DFA, see
 # elisacore_std/elisacore_regex.elisa). The nine variant patterns are counted in
-# parallel, each with its own compiled regex; the five substitutions then run in order,
-# each one linear pass over the sequence.
+# parallel, each with its own compiled regex. The five substitutions run in order; one
+# whose matches have a bounded length is split into chunks replaced in parallel.
 include "common.elisa"
 include "../../../elisacore_std/elisacore_regex.elisa"
 
@@ -54,14 +54,65 @@ def regex_pattern_count(text: darray[u8]&, pattern_index: usize) -> usize can[Ab
     _ = regex_compile(&regex, pattern[0:pattern.len])
     regex_count(&regex, text)
 
-# TEXT with every match of PATTERN replaced by REPLACEMENT.
-def regex_replaced(text: darray[u8], pattern: sview, replacement: sview) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+# The part of a replacement one chunk produced: its output, and where its scan stopped. A
+# match that starts in the chunk may run past its end, so RESUME can lie in the next chunk.
+struct ReplacedChunk:
+    output: darray[u8]
+    resume: usize
+
+const REGEX_REPLACE_CHUNKS: usize = 32
+
+# The longest match a replacement pattern can make, or REGEX_UNBOUNDED_MATCH.
+const REGEX_UNBOUNDED_MATCH: usize = 0
+
+def regex_append_span(output: mutable darray[u8]&, text: darray[u8]&, start: usize, end: usize) -> void can[Memory.Allocate, Abort.Panic]:
+    for index in start..<end |output| -> output:
+        output.push(text[index])
+
+# Replaces the matches of PATTERN that start in [FROM, UNTIL) of TEXT, scanning from FROM
+# as a whole-text scan would after reaching it. A match is at most LONGEST_MATCH bytes, so
+# the chunk's own copy of the text ends that far past UNTIL.
+def regex_replace_range(text: darray[u8]&, pattern: sview, replacement: sview, longest_match: usize, from: usize, until: usize) -> ReplacedChunk can[Abort.Panic, Memory.Allocate]:
+    window_end: usize = until + longest_match - 1 if until + longest_match - 1 < text.count else text.count
+    window: darray[u8] = [text[index] for index in from..<window_end]
+    stop: usize = until - from
     regex: mutable Regex = regex_new()
     _ = regex_compile(&regex, pattern)
+    regex_scan_begin(&regex, &window)
     output: mutable darray[u8] = []
-    output.reserve(text.count + text.count / 8)
-    regex_replace_all(&regex, &text, replacement, &output)
-    output
+    output.reserve(stop + stop / 8)
+    cursor: usize = while cursor < stop |cursor: mutable usize = 0, output, regex| -> cursor:
+        found: RegexMatch = regex_scan_next(&regex, &window, cursor)
+        if not found.found or found.first >= stop:
+            regex_append_span(&output, &window, cursor, stop)
+            cursor <- stop
+            break
+        regex_append_span(&output, &window, cursor, found.first)
+        benchmark_append_view(&output, replacement)
+        cursor <- found.last
+    ReplacedChunk{output: output, resume: from + cursor}
+
+# TEXT with every match of PATTERN replaced by REPLACEMENT, as one scan from the start would
+# leave it. Chunks are replaced in parallel; a chunk the previous one's last match ran into
+# is replaced again from where that match ended, which is where one scan resumes. A pattern
+# with no longest match is replaced in one pass.
+def regex_replaced(text: darray[u8], pattern: sview, replacement: sview, longest_match: usize) -> darray[u8] can[Abort.Panic, Memory.Allocate, Parallel]:
+    if longest_match == REGEX_UNBOUNDED_MATCH:
+        regex: mutable Regex = regex_new()
+        _ = regex_compile(&regex, pattern)
+        whole: mutable darray[u8] = []
+        whole.reserve(text.count)
+        regex_replace_all(&regex, &text, replacement, &whole)
+        return whole
+    chunk_length: usize = (text.count + REGEX_REPLACE_CHUNKS - 1) / REGEX_REPLACE_CHUNKS
+    bounds: darray[usize] = [(chunk * chunk_length if chunk * chunk_length < text.count else text.count) for chunk in 0..=REGEX_REPLACE_CHUNKS]
+    chunks: darray[ReplacedChunk] = [regex_replace_range(text, pattern, replacement, longest_match, bounds[chunk], bounds[chunk + 1]) for chunk in 0..<REGEX_REPLACE_CHUNKS by par]
+    for chunk in 0..<REGEX_REPLACE_CHUNKS |output: mutable darray[u8] = [], resume: mutable usize = 0| -> output:
+        output.reserve(text.count + text.count / 8) if chunk == 0
+        part: ReplacedChunk = chunks[chunk] if resume <= bounds[chunk] else regex_replace_range(text, pattern, replacement, longest_match, resume, bounds[chunk + 1])
+        for byte in part.output |output| -> output:
+            output.push(byte)
+        resume <- part.resume
 
 def main() -> i64 can[Console, Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Parallel]:
     input: mutable darray[u8] = benchmark_read_all()
@@ -75,11 +126,13 @@ def main() -> i64 can[Console, Memory.Allocate, Abort.Panic, Unsafe.PointerCast,
     for pattern_index in 0..<REGEX_COUNT_PATTERNS |output| -> output:
         pattern: cstr = regex_count_pattern(pattern_index)
         regex_emit_count(&output, pattern[0:pattern.len], counts[pattern_index])
-    sequence <- regex_replaced(sequence, "tHa[Nt]", "<4>")
-    sequence <- regex_replaced(sequence, "aND|caN|Ha[DS]|WaS", "<3>")
-    sequence <- regex_replaced(sequence, "a[NSt]|BY", "<2>")
-    sequence <- regex_replaced(sequence, "<[^>]*>", "|")
-    sequence <- regex_replaced(sequence, "[|][^|][^|]*[|]", "-")
+    sequence <- regex_replaced(sequence, "tHa[Nt]", "<4>", 4)
+    sequence <- regex_replaced(sequence, "aND|caN|Ha[DS]|WaS", "<3>", 3)
+    sequence <- regex_replaced(sequence, "a[NSt]|BY", "<2>", 2)
+    # The sequence has no '<' or '>' of its own, so every "<...>" is one of the three
+    # replacements just inserted, at most three bytes long.
+    sequence <- regex_replaced(sequence, "<[^>]*>", "|", 3)
+    sequence <- regex_replaced(sequence, "[|][^|][^|]*[|]", "-", REGEX_UNBOUNDED_MATCH)
     output.push('\n'.u8())
     benchmark_append_usize(&output, raw_length)
     output.push('\n'.u8())
