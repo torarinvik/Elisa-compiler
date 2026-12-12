@@ -51,6 +51,19 @@ def total(values: Slice[usize]) -> usize:
     return reduce(values, 0.usize(), add)
 ```
 
+A list comprehension marked `by par` maps in parallel and returns a new `darray`. Its
+source can be a `darray` or an index range with `usize` bounds; a range is never turned
+into an array of its indices first. Each worker fills several bands spread across the
+result, so a range whose later indices cost more still keeps every worker busy.
+
+```elisa
+def square(index: usize) -> u64:
+    (index * index).u64()
+
+def squares(count: usize) -> darray[u64] can[Memory.Allocate, Abort.Panic, Parallel]:
+    [square(index) for index in 0..<count by par]
+```
+
 A `pool` or `nursery` block that leaves its pool idle sets the workers aside, and the next
 block of the same width takes them over, so blocks opened one after another do not each
 spawn threads. A pool made with `pool_new` is not set aside: `pool_shutdown` joins its workers.
