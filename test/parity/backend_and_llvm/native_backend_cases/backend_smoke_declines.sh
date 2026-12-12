@@ -43,6 +43,10 @@ stripped_case_now() {
     pass=$((pass + 1))
 }
 
+# The status return can be well formed while the success out-parameter
+# receives the wrong type. Reject the unit before writing any object.
+stripped_case wrong_fallible_return_payload 'error Failure:\n    Missing\n\ndef ranks(flag: bool) -> darray[i64] error[Failure] can[Memory.Allocate, Abort.Panic]:\n    for position in 0..<2 |result: mutable darray[i64] = []| -> result:\n        index: i64 =\n            for candidate in 0..<2 |missing: i64 = -1| -> missing:\n                return candidate if flag\n        result.push(index)\n\ndef main() -> i32 can[Memory.Allocate, Abort.Panic]:\n    can Memory.Allocate, Abort.Panic:\n        catch ranks(true):\n            values:\n                values.count.i32()\n            error failure:\n                99\n'
+
 # A value local shadows a same-named hidden `@region` slot. The selector must not silently
 # bind to the hidden arena and turn the invalid local selector into a valid allocation.
 stripped_case new_shadowed_region_parameter 'def allocate[@owner](seed: i64& @owner) -> i64& @owner:\n    owner: i64 = 0\n    return new[owner] 7\ndef main() -> i64:\n    region arena(64):\n        seed: i64& @arena = new[arena] 42\n        result: i64& @arena = allocate(seed)\n        return result[0]\n'
