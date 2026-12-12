@@ -418,23 +418,45 @@ class SemanticParallelFlowTests(unittest.TestCase):
     def test_tree_analysis_is_reused_until_a_source_changes(self):
         import tempfile
         import semantic_parallel_analysis_cache as analysis_cache
+        import semantic_parallel_effect_analysis as effects
 
         with tempfile.TemporaryDirectory(prefix="audit-analysis-cache-") as root:
             source = Path(root) / "src" / "one.elisa"
             source.parent.mkdir()
-            source.write_text("def one() -> i64:\n    return 1\n")
-            analyses = []
-            services = {
-                "ROOT": root,
-                "elisa_files": lambda: [str(source)],
-                "parse_functions": lambda: (source.read_text(),),
-                "analyze": lambda text: analyses.append(text) or {"one": (set(), False, {text})},
-            }
-            first = analysis_cache.tree_analysis(services)
-            again = analysis_cache.tree_analysis(services)
-            self.assertEqual(again, first)
-            self.assertEqual(len(analyses), 1, "an unchanged tree was analysed again")
-            source.write_text("def one() -> i64:\n    return 2\n")
-            changed = analysis_cache.tree_analysis(services)
-            self.assertEqual(len(analyses), 2, "an edited tree reused the stored analysis")
-            self.assertNotEqual(changed, first)
+            source.write_text("    return 1\n")
+
+            def parse_functions():
+                bodies = (("one", source.read_text()), ("two", "    table.duplicates <- table.duplicates + 1\n"))
+                definitions = {name: [definition("table: lmut SymbolTable", f"def {name}(table: lmut SymbolTable):\n" + body)]
+                               for name, body in bodies}
+                return (definitions, {"global_calls"}, set(), {}, TABLE_FIELD_TYPES, {}, {})
+
+            analysed = []
+            original = effects._analyze_definitions
+
+            def counting(arguments, names):
+                analysed.extend(names)
+                return original(arguments, names)
+
+            def fresh():
+                effects._analyze_definitions = original
+                try:
+                    return audit.analyze(*parse_functions())
+                finally:
+                    effects._analyze_definitions = counting
+
+            services = dict(vars(audit), ROOT=root, elisa_files=lambda: [str(source)], parse_functions=parse_functions)
+            effects._analyze_definitions = counting
+            try:
+                first = analysis_cache.tree_analysis(services)
+                self.assertEqual(first, fresh())
+                self.assertEqual(sorted(analysed), ["one", "two"])
+                self.assertEqual(analysis_cache.tree_analysis(services), first)
+                self.assertEqual(sorted(analysed), ["one", "two"], "an unchanged tree was analysed again")
+                source.write_text("    global_calls <- global_calls + 1\n")
+                changed = analysis_cache.tree_analysis(services)
+                self.assertEqual(sorted(analysed), ["one", "one", "two"], "an unedited definition was analysed again")
+                self.assertEqual(changed, fresh())
+                self.assertNotEqual(changed, first)
+            finally:
+                effects._analyze_definitions = original
