@@ -267,6 +267,9 @@ run_case generic_struct_nested 'struct Inner[T]:\n    v: mutable T\n\nstruct Out
 # One instantiation reused across two locals: emitted ONCE (a duplicate type would still
 # link, but the memo is what keeps `Box[i64]` a single type).
 run_case generic_struct_reuse  'struct Box[T]:\n    value: mutable T\n\ndef main() -> i64:\n    a: mutable Box[i64] = Box[i64]{value: 40}\n    b: mutable Box[i64] = Box[i64]{value: 2}\n    return a.value + b.value\n'  42
+# Repeated UFCS receiver inference used to retype every prefix exponentially.
+run_case ufcs_callback_chain 'def and_then(status: i32, check: fn() -> i32) -> i32:\n    check() if status == 0 else status\n\ndef success() -> i32:\n    0\n\ndef failure() -> i32:\n    42\n\ndef main() -> i32:\n    (success()\n        .and_then(success)\n        .and_then(success)\n        .and_then(success)\n        .and_then(success)\n        .and_then(success)\n        .and_then(success)\n        .and_then(success)\n        .and_then(success)\n        .and_then(success)\n        .and_then(success)\n        .and_then(success)\n        .and_then(success)\n        .and_then(success)\n        .and_then(failure)\n        .and_then(success))\n' 42
+
 # A generic UFCS call returning a large aggregate uses the hidden sret slot. The first
 # parameter is the receiver, so this exercises the generic-ufcs path as well as the
 # optional-presence handling for its result and destination slot.
