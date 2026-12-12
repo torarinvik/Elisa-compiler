@@ -14,7 +14,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
     exit 0
 fi
 
-bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/optional_errors.json" +    "$ROOT/test/repro/python_modules/errors/pymodule_optional_errors.elisa" >/dev/null
+bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule -o "$WORK/optional_errors.json" "$ROOT/test/repro/python_modules/errors/pymodule_optional_errors.elisa" >/dev/null
 "$PYTHON_BIN" - "$WORK/optional_errors.json" <<'PY'
 import json
 import sys
@@ -26,6 +26,8 @@ assert [(row["name"], row["return"]) for row in manifest["functions"]] == [
     ("value", "i64?"),
     ("flag", "bool?"),
     ("payload", "i64?"),
+    ("checked", "f64"),
+    ("plain", "f64"),
 ]
 PY
 
@@ -45,12 +47,14 @@ assert optional_errors.flag(0) is None
 assert optional_errors.payload(4) == 4
 assert optional_errors.payload(0) is None
 
-for function in (optional_errors.value, optional_errors.flag):
+assert optional_errors.checked(9) == 9.0
+assert optional_errors.plain(-9) == -9.0
+for function in (optional_errors.value, optional_errors.flag, optional_errors.checked):
     try:
         function(-1)
     except optional_errors.ElisaError as exc:
         assert exc.code != 0
-        assert exc.function in {"value", "flag"}
+        assert exc.function in {"value", "flag", "checked"}
     else:
         raise AssertionError("negative optional-error input should raise ElisaError")
 
