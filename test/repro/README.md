@@ -223,7 +223,7 @@ Dynamic arrays, dictionaries, fixed arrays, JSON documents and queries.
 
 Atomics and threads: memory orders, atomic slots and values shared between threads.
 
-It holds 12 programs directly.
+It holds 16 programs directly.
 
 ### `foreign_interfaces`
 
