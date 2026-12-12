@@ -11,7 +11,7 @@
 
 * Use expression based style that can be enforced by the compiler such as loop expressions and block expressions, first use comprehensions like array comprehensions(or any other collection comprehension eg. dict comprehension) or fold comprehension if it evaluates to a single value. When they aren't flexible enough use expression based loops that return a value for both while loops and for loops. If none of them makes sense because of practical reasons a loop that returns void is fine, but you should have a good reason to do so.
 
-* Use expression based style that can be enforced by the compiler such as loop expressions and block expressions
+* When every branch updates the same binding, write one assignment with a multiline `if` expression on the right. Each branch yields the value or threads the binding through its final call. Include `elif` branches.
 * Use modules including submodules with good public/private hygiene
 
 * Make sure functions are reasonably sized and no larger than necessary
