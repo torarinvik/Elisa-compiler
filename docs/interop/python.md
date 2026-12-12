@@ -32,8 +32,10 @@ Supported scalar, text, nested-record and array fields use the ordinary record
 converters. Arrays become independently owned lists, including nested rows;
 text becomes `str`, and Python object fields retain their references. Conversion
 finishes before temporary native arenas and input owners are released.
-Throwing functions retain the ordinary typed Elisa exception interface, with
-`None` representing successful absence rather than an error. Nullable record
+A function returning `Result error[Failure]` produces the same record on
+success and raises the generated `Failure` exception on error. The wrapper
+checks the status before reading any fields of the success record. Optional
+results use `None` for successful absence. Nullable record
 inputs and nullable record-valued fields are not yet supported.
 
 Python has no 16-bit float, so an exported function cannot take or return an
