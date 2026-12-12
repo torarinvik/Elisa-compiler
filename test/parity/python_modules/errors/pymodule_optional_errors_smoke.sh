@@ -28,6 +28,7 @@ assert [(row["name"], row["return"]) for row in manifest["functions"]] == [
     ("payload", "i64?"),
     ("checked", "f64"),
     ("plain", "f64"),
+    ("validate", "void"),
 ]
 PY
 
@@ -47,14 +48,15 @@ assert optional_errors.flag(0) is None
 assert optional_errors.payload(4) == 4
 assert optional_errors.payload(0) is None
 
+assert optional_errors.validate(1) is None
 assert optional_errors.checked(9) == 9.0
 assert optional_errors.plain(-9) == -9.0
-for function in (optional_errors.value, optional_errors.flag, optional_errors.checked):
+for function in (optional_errors.value, optional_errors.flag, optional_errors.checked, optional_errors.validate):
     try:
         function(-1)
     except optional_errors.ElisaError as exc:
         assert exc.code != 0
-        assert exc.function in {"value", "flag", "checked"}
+        assert exc.function in {"value", "flag", "checked", "validate"}
     else:
         raise AssertionError("negative optional-error input should raise ElisaError")
 
