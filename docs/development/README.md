@@ -142,6 +142,22 @@ standalone [LLVM pass tests](../../test/llvm/) exercise individual backend rewri
 The [proof admission checks](../../test/proofs/README.md) bind Elisa proof models to the compiler
 source they describe; their README explains how to run them and how their folders are organized.
 
+## Finding an optimisation fault
+
+When a program runs correctly at `-O0` but not at `-O1` or above, these settings
+help find the LLVM pass involved:
+
+- `ELISA_DUMP_PREOPT_IR=<file>` writes the module exactly as it enters LLVM's
+  optimisation pipeline, so it can be replayed with LLVM's `opt`.
+- `ELISA_LLVM_OPTIONS="<option> ..."` passes LLVM options to the compiler, for
+  example `-opt-bisect-limit=N` to run only the first N optional passes, or
+  `-print-before=ipsccp` to print the module before one pass.
+
+If `opt` does not reproduce a fault that the compiler shows with the same pipeline,
+the compiler's in-memory IR holds something the text form does not, such as a
+malformed constant; round-tripping the module through bitcode before optimising
+shows whether that is the case.
+
 ## Linked test program cache
 
 macOS scans each newly written program the first time it runs, which takes 50 to
