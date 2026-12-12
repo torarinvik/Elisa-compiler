@@ -260,6 +260,7 @@ Code generation for each target: aggregates and calls, WebAssembly, GPU and host
 |---|---|---|
 | `aggregates_and_calls` | 11 | Large aggregates, structure returns and argument counts at call boundaries, and libm calls kept under strict floating point. |
 | `gpu_and_host_targets` | 11 | GPU kernels (Metal, PTX), target selection, clocks and profile-guided builds. |
+| `narrow_integer_constants` | 1 | Negative constants of types narrower than 64 bits, which LLVM must receive truncated to their width or it optimises them wrongly. |
 | `ported_program_shapes` | 11 | Shapes reduced from a ported C program (the `wolf_` files) that once miscompiled: bit flags, pointer globals, matches and optional conditions. |
 | `webassembly` | 17 | Programs compiled to WebAssembly and WebAssembly components. |
 
