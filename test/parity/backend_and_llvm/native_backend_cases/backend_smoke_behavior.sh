@@ -536,3 +536,8 @@ run_case lambda_returns_owned_darray 'struct Part:\n    bytes: darray[u8]\n    t
 # An element store into a mutable global darray indexes through the global's header in
 # place, like the read; it was declined (main@N (assignment)).
 run_case global_darray_element_store 'global mutable numbers: darray[i64]\n\ndef main() -> i64 can[Memory.Allocate, Abort.Panic]:\n    can Global{Read,Write}:\n        numbers.push(1)\n        numbers.push(2)\n        numbers[1] <- 40\n        numbers[0] <- numbers[0] + 1\n        numbers[0] + numbers[1]\n' 42
+# Indexing straight through a pointer cast addresses an element of the buffer even when the
+# element is itself a darray: `(base.cast[darray[u8]&])[i]` is the i-th darray, as Slice's
+# generic accessors use it, not element i of one darray. The store declined and the read
+# treated the buffer as one darray header, so a parallel comprehension of darrays trapped.
+run_case cast_index_of_darray_elements 'def put(base: uintptr, index: usize, value: darray[u8]) -> void:\n    trusted Unsafe.PointerCast:\n        (base.cast[mutable darray[u8]&])[index] <- value\n\ndef take(base: uintptr, index: usize) -> darray[u8]:\n    trusted Unsafe.PointerCast:\n        (base.cast[darray[u8]&])[index]\n\ndef main() -> i64 can[Memory.Allocate, Unsafe.PointerCast]:\n    rows: mutable darray[darray[u8]] = [[1.u8()], [2.u8()], [3.u8()]]\n    base: uintptr = (&rows[0]).cast[uintptr]\n    put(base, 1, [7.u8(), 8.u8(), 9.u8()])\n    second: darray[u8] = take(base, 1)\n    second.count.i64() * 10 + second[2].i64() + take(base, 2)[0].i64() * 1\n' 42

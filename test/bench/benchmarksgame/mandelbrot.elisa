@@ -2,14 +2,21 @@
 # the optimizer turns into vector arithmetic, and escape is tested every five steps, as the
 # fastest reference programs do. A point whose |z| passes 2 keeps growing (to infinity or
 # NaN), so testing |z|^2 <= 4 after all 50 steps marks the same points as testing each step.
+# Bands of rows are computed in parallel; along a row the early escape test is skipped after
+# a byte with a point inside the set, as in the reference programs, since its neighbours
+# rarely all escape early either.
 include "common.elisa"
 
 const MANDELBROT_LANES: usize = 8
 const MANDELBROT_STEP_GROUPS: usize = 10
 const MANDELBROT_STEPS_PER_GROUP: usize = 5
+# Rows per parallel task: enough to keep the tasks few, few enough to balance the workers.
+const MANDELBROT_BAND_ROWS: usize = 16
 
 # The P4 byte for eight pixels starting at real parts REAL, on imaginary part IMAGINARY.
-def mandelbrot_byte(real: f64[8], imaginary: f64) -> u8:
+# TEST_ESCAPE stops early when all eight escape; it is left off where the previous byte of
+# the row had a point inside the set, since its neighbours rarely all escape early either.
+def mandelbrot_byte(real: f64[8], imaginary: f64, test_escape: bool) -> u8:
     zr: mutable f64[8] = []
     zi: mutable f64[8] = []
     zr_squared: mutable f64[8] = []
@@ -21,29 +28,42 @@ def mandelbrot_byte(real: f64[8], imaginary: f64) -> u8:
                 zr[lane] <- zr_squared[lane] - zi_squared[lane] + real[lane]
                 zr_squared[lane] <- zr[lane] * zr[lane]
                 zi_squared[lane] <- zi[lane] * zi[lane]
-        all_escaped: bool = for lane in 0..<MANDELBROT_LANES |all_escaped: mutable bool = true| -> all_escaped:
-            all_escaped <- all_escaped and not (zr_squared[lane] + zi_squared[lane] <= 4.0)
-        return 0 if all_escaped
+        if test_escape:
+            all_escaped: bool = for lane in 0..<MANDELBROT_LANES |all_escaped: mutable bool = true| -> all_escaped:
+                all_escaped <- all_escaped and not (zr_squared[lane] + zi_squared[lane] <= 4.0)
+            return 0 if all_escaped
     for lane in 0..<MANDELBROT_LANES |packed_bits: mutable u8 = 0| -> packed_bits:
         packed_bits <- packed_bits * 2 + (1 if zr_squared[lane] + zi_squared[lane] <= 4.0 else 0)
 
-# The P4 byte at BYTE_INDEX of an N by N bitmap whose rows are ROW_BYTES bytes long.
-def mandelbrot_bitmap_byte(byte_index: usize, n: usize, row_bytes: usize) -> u8:
-    y: usize = byte_index / row_bytes
-    x: usize = (byte_index - y * row_bytes) * MANDELBROT_LANES
-    imaginary: f64 = 2.0 * y.f64() / n.f64() - 1.0
-    real: f64[8] = [2.0 * (x + lane).f64() / n.f64() - 1.5 for lane in 0..<MANDELBROT_LANES]
-    # Pixels past the right edge pad the last byte with zero bits.
+# Eight pixels of a row: their real parts and the mask of those inside the bitmap. Pixels
+# past the right edge pad the last byte of a row with zero bits.
+struct MandelbrotColumn:
+    real: f64[8]
+    edge_mask: u8
+
+def mandelbrot_column(byte: usize, n: usize) -> MandelbrotColumn:
+    x: usize = byte * MANDELBROT_LANES
     columns: usize = n - x if n - x < MANDELBROT_LANES else MANDELBROT_LANES
-    edge_mask: u8 = (255 - ((1 << (MANDELBROT_LANES - columns)) - 1)).u8()
-    mandelbrot_byte(real, imaginary) & edge_mask
+    MandelbrotColumn{real: [2.0 * (x + lane).f64() / n.f64() - 1.5 for lane in 0..<MANDELBROT_LANES], edge_mask: (255 - ((1 << (MANDELBROT_LANES - columns)) - 1)).u8()}
+
+# Rows FIRST..<FIRST + MANDELBROT_BAND_ROWS of an N by N bitmap (fewer past the bottom). Within
+# a row each byte knows whether the previous one had a point inside the set.
+def mandelbrot_band(first: usize, n: usize, columns: darray[MandelbrotColumn]&) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+    stop: usize = first + MANDELBROT_BAND_ROWS if first + MANDELBROT_BAND_ROWS < n else n
+    for y in first..<stop |band: mutable darray[u8] = []| -> band:
+        imaginary: f64 = 2.0 * y.f64() / n.f64() - 1.0
+        for column in columns |band, previous: mutable u8 = 0| -> band:
+            previous <- mandelbrot_byte(column.real, imaginary, previous == 0) & column.edge_mask
+            band.push(previous)
 
 def main(argc: i64, argv: mutable void&) -> i64 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Console, Parallel]:
     n: mutable usize = benchmark_argument(argc, argv, 200).usize()
     n <- 1 if n == 0
     row_bytes: usize = (n + MANDELBROT_LANES - 1) / MANDELBROT_LANES
-    # Every byte is independent, so the bytes are computed in parallel bands.
-    bitmap: darray[u8] = [mandelbrot_bitmap_byte(byte_index, n, row_bytes) for byte_index in 0..<n * row_bytes by par]
+    columns: darray[MandelbrotColumn] = [mandelbrot_column(byte, n) for byte in 0..<row_bytes]
+    # Every row is independent, so bands of rows are computed in parallel.
+    band_count: usize = (n + MANDELBROT_BAND_ROWS - 1) / MANDELBROT_BAND_ROWS
+    bands: darray[darray[u8]] = [mandelbrot_band(band * MANDELBROT_BAND_ROWS, n, columns) for band in 0..<band_count by par]
     header: mutable darray[u8] = []
     benchmark_append_view(&header, "P4\n")
     benchmark_append_usize(&header, n)
@@ -51,5 +71,6 @@ def main(argc: i64, argv: mutable void&) -> i64 can[Memory.Allocate, Abort.Panic
     benchmark_append_usize(&header, n)
     header.push('\n'.u8())
     benchmark_write(header)
-    benchmark_write(bitmap)
+    for band in bands:
+        benchmark_write(band)
     return 0
