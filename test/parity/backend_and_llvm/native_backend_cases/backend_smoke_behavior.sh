@@ -146,6 +146,10 @@ run_case tuple_local_field 'def main() -> i64:\n    r: (x: i64, y: i64) = (3, 42
 run_case tuple_field_x     'def main() -> i64:\n    r: (x: i64, y: i64) = (40, 2)\n    return r.x + 2\n'  42
 run_case tuple_from_return 'def swap(a: i64, b: i64) -> (x: i64, y: i64):\n    return (b, a)\n\ndef main() -> i64:\n    r: (x: i64, y: i64) = swap(42, 7)\n    return r.y\n'  42
 run_case tuple_expr_fields 'def main() -> i64:\n    a: i64 = 20\n    r: (x: i64, y: i64) = (a, a + 2)\n    return r.x + r.y\n'  42
+# An inline value `if` whose branches are tuples, destructured into fresh names and into
+# existing locals.
+run_case tuple_inline_if_bind 'def pick(flag: bool) -> i64:\n    place, worth = (2, 40) if flag else (5, 30)\n    place + worth\n\ndef main() -> i64:\n    return pick(true) + pick(false) - 35\n'  42
+run_case tuple_inline_if_rebind 'def main() -> i64:\n    a: mutable i64 = 1\n    b: mutable i64 = 2\n    a, b <- (b, a) if a < b else (a, b)\n    return a * 20 + b\n'  41
 
 # Atomics: match the standard operation signatures, including MemoryOrder. Calls with
 # these canonical shapes lower to LLVM atomics instead of the deliberately non-atomic
