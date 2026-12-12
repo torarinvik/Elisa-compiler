@@ -59,6 +59,7 @@ for entry in "${rejected[@]}"; do
   grep -qF "$expected" "$work/$name.log" || fail "$name: wrong rejection: $(grep -v warning "$work/$name.log" | head -1)"
 done
 accepted=(
+  "nested_accumulator|    n: i64 = 3\n    rows: darray[darray[i64]] =\n        for i in 0..<n |result: darray[darray[i64]] = [[0 for _ in 0..<n] for _ in 0..<n]| -> result:\n            result[i][i] <- i\n    return rows[2][2].i32()"
   "typed_binding|    xs: darray[i64] = [x.i64() for x in 0..<3]\n    return total(&xs).i32()"
   "inferred_binding|    xs = [x.i64() for x in 0..<3]\n    return xs.count.i32()"
   "struct_field|    h: Holder = Holder{items: [x.i64() for x in 0..<3]}\n    return h.items.count.i32()"

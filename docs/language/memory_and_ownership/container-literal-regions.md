@@ -15,6 +15,11 @@ positions supply one:
 - for a comprehension only, the single argument of `xs.extend(...)`, which appends straight
   into `xs`. `xs.push([...])` and `xs.extend(&[...])` still need a destination.
 
+A nested comprehension used as an element inherits the outer container's
+destination. For example, `rows: darray[darray[i64]] = [[0 for _ in 0..<n] for _ in 0..<n]`
+allocates the rows in the destination region. Iterables, filters and arguments
+to calls within an element expression do not inherit it.
+
 Everywhere else there is no destination, and both compilers reject the expression:
 
 ```
