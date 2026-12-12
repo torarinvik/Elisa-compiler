@@ -46,29 +46,47 @@ check_stdin_rejection() {
     fi
 }
 
+# The six compiles are independent and mostly front end, so they run ELISA_JOBS at a time
+# before any program runs.
+compile_program() {
+    local source="$1" output="$2" optimization="$3"
+    if ! elisa_run_timeout 300 "$STAGE1" -emit exe "-O${optimization}" -o "$output" "$source" >"$output.compile.log" 2>&1; then
+        echo "easm layout extent overflow smoke: failed to compile $(basename "$source") at O$optimization" >&2
+        cat "$output.compile.log" >&2
+        return 1
+    fi
+}
+source "$ROOT/test/parity/shared/host_jobs.sh"
+compile_jobs="$(elisa_host_jobs)"
+running=()
+compile_failed=0
+for optimization in 0 2; do
+    for source in "$ROOT/test/breadth/easm/parsing/easm_layout_extent_overflow_smoke.elisa" \
+                  "$ROOT/test/breadth/easm/parsing/easm_checked_decimal_parse_smoke.elisa" \
+                  "$ROOT/test/breadth/easm_verify_stdin.elisa"; do
+        compile_program "$source" "$WORK/$(basename "$source" .elisa)-O${optimization}" "$optimization" &
+        running+=("$!")
+        if (( ${#running[@]} >= compile_jobs )); then
+            wait "${running[0]}" || compile_failed=1
+            running=("${running[@]:1}")
+        fi
+    done
+done
+for pid in ${running[@]+"${running[@]}"}; do
+    wait "$pid" || compile_failed=1
+done
+(( compile_failed == 0 )) || exit 1
+
 for optimization in 0 2; do
     for source_name in easm_layout_extent_overflow_smoke easm_checked_decimal_parse_smoke; do
         fixture="$WORK/${source_name}-O${optimization}"
-        fixture_log="$fixture.compile.log"
-        if ! elisa_run_timeout 300 "$STAGE1" -emit exe "-O${optimization}" -o "$fixture" "$ROOT/test/breadth/easm/parsing/${source_name}.elisa" >"$fixture_log" 2>&1; then
-            echo "easm layout extent overflow smoke: failed to compile $source_name at O$optimization" >&2
-            cat "$fixture_log" >&2
-            exit 1
-        fi
         if ! elisa_run_timeout 30 "$fixture" >"$WORK/${source_name}-O${optimization}.run.log" 2>&1; then
             echo "easm layout extent overflow smoke: $source_name failed at O$optimization" >&2
             cat "$WORK/${source_name}-O${optimization}.run.log" >&2
             exit 1
         fi
     done
-
-    stdin_driver="$WORK/easm-verify-stdin-O${optimization}"
-    stdin_log="$stdin_driver.compile.log"
-    if ! elisa_run_timeout 300 "$STAGE1" -emit exe "-O${optimization}" -o "$stdin_driver" "$ROOT/test/breadth/easm_verify_stdin.elisa" >"$stdin_log" 2>&1; then
-        echo "easm layout extent overflow smoke: failed to compile stdin verifier at O$optimization" >&2
-        cat "$stdin_log" >&2
-        exit 1
-    fi
+    stdin_driver="$WORK/easm_verify_stdin-O${optimization}"
     check_stdin_rejection "$stdin_driver" "malformed-required-size-O${optimization}" "$WORK/malformed-required-size.easm" "invalid-layout-required-size"
     check_stdin_rejection "$stdin_driver" "overflow-required-size-O${optimization}" "$WORK/overflow-required-size.easm" "invalid-layout-required-size"
     check_stdin_rejection "$stdin_driver" "overflow-field-extent-O${optimization}" "$WORK/overflow-field-extent.easm" "layout-field-extent-overflow"

@@ -8,6 +8,9 @@ if [[ -n "${ELISA_STAGE1_BIN:-}" ]]; then
     bash "$ROOT/scripts/assert_stage1_fresh.sh" "$COMPILER"
     RUNTIME_OBJ="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
     ELISA_RUNTIME_OBJ="$RUNTIME_OBJ" bash "$ROOT/scripts/build_runtime_object.sh" --check
+    # The program includes the whole semantic layer; optimising and emitting it on one
+    # thread took most of this check. Two workers keep within the gate's core budget.
+    export ELISA_STAGE1_JOBS="${ELISA_STAGE1_JOBS:-2}" ELISA_STAGE1_PARTITION_OPTIMIZE="${ELISA_STAGE1_PARTITION_OPTIMIZE:-1}"
 else
     COMPILER="${ELISACORE_BIN:?Pin a fresh Stage0 oracle explicitly}"
     bash "$ROOT/scripts/assert_stage0_fresh.sh" "$COMPILER"
