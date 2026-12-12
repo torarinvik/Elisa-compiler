@@ -56,15 +56,26 @@ with tempfile.TemporaryDirectory(prefix="elisa-compiler-atoms-") as work:
     env["ELISACORE_TRUSTED_RUNTIME_SOURCE"] = str(ROOT / "elisacore_std/elisacore_runtime_concurrency.elisa")
     env.setdefault("ELISACORE_SMT_CACHE_DIR", str(Path.home() / ".cache/elisac-smt-proofs"))
     env.setdefault("ELISACORE_SMT_CACHE_DECLINED", "1")
+    # The Stage0 cache (tools/s0cache, which the gate puts in ELISACORE_BIN) stores object
+    # builds only for an explicit worker count, and keys them on the source's path. Each
+    # slice therefore keeps one path from run to run below build/, replaced only when its
+    # text changes, so an atom whose compiler functions did not change is answered from
+    # the cache instead of compiled again (about four seconds an atom).
+    env.setdefault("ELISACORE_CODEGEN_JOBS", str(os.cpu_count() or 1))
+    slices = ROOT / "build/compiler-atoms"
+    slices.mkdir(parents=True, exist_ok=True)
     for atom in selected_atoms:
         started = time.perf_counter()
         unit = ROOT / ("src/backend/codegen.elisa" if atom == "backend" else "src/driver/elisac.elisa" if atom == "pymodule_struct_typedef" else "src/semantic/semantic.elisa")
-        source, obj, binary = (work / f"{atom}{ext}" for ext in (".elisa", ".o", ""))
+        fresh, obj, binary = (work / f"{atom}{ext}" for ext in (".elisa", ".o", ""))
+        source = slices / f"{atom}.elisa"
         probe_name = f"compiler_{atom}.elisa" if atom in ("semantic", "backend") else f"{atom}.elisa"
         # Each probe sits in one topic folder below test/atoms, and its name occurs once there.
         probe = next((ROOT / "test/atoms").glob(f"*/{probe_name}"))
         run([sys.executable, str(ROOT / "scripts/development_probes/compiler_atom_slice.py"), str(unit),
-             str(probe), str(source)])
+             str(probe), str(fresh)])
+        if not source.is_file() or source.read_bytes() != fresh.read_bytes():
+            shutil.copyfile(fresh, source)
         proof_mode = "-strict" if atom in ("pymodule_struct_typedef", "try_fallback_source", "authority_coverage", "authority_annotation_index", "iterator_alias_resolution", "lmut_scope", "loop_program_view", "type_region_suffix", "holder_view_depth", "holder_view_wrappers", "foreign_handle_flow", "holder_comprehension_alias", "try_fallible_entry", "type_path_alias", "destructured_store", "binding_alias_metadata", "module_alias_scope") else "-permissive"
         run([COMPILER, "-emit", "obj", proof_mode, "-O0", "-o", str(obj), str(source)], env=env)
         flags = ["-Wl,-dead_strip"] if sys.platform == "darwin" else ["-Wl,--gc-sections"]
