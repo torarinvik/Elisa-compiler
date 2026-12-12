@@ -183,7 +183,18 @@ def emit(_services, info):
             raise ValueError("; ".join(errors))
         safe_ids = {record["id"] for record in dispatch if _services['append_only'](info, record["name"])[0]}
         out = list(lines)
+        # Adjacent calls over contiguous pass ranges are one batch that an earlier audit
+        # split; merge them back so passes that became safe since then run together.
+        merged = []
         for call in generated_calls:
+            previous = merged[-1] if merged else None
+            if previous and call["line"] == previous["last_line"] + 1 and call["start"] == previous["start"] + previous["count"]:
+                previous["count"] += call["count"]
+                previous["last_line"] = call["line"]
+                out[call["line"]] = None
+                continue
+            merged.append({"line": call["line"], "last_line": call["line"], "start": call["start"], "count": call["count"], "match": call["match"]})
+        for call in merged:
             match = call["match"]
             out[call["line"]] = "\n".join(
                 match.group(1) + "table <- par_pass_run(file, flags, table, shared_pool, loop_view, "
@@ -192,10 +203,10 @@ def emit(_services, info):
             )
         initializer = "flags: ParPassFlags = ParPassFlags{%s}" % ", ".join("%s: %s" % (flag, flag) for flag in flags)
         for i, line in enumerate(out):
-            if start <= i < end and re.match(r"\s*flags: ParPassFlags\s*=\s*ParPassFlags\{", line):
+            if line is not None and start <= i < end and re.match(r"\s*flags: ParPassFlags\s*=\s*ParPassFlags\{", line):
                 indent = line[:len(line) - len(line.lstrip())]
                 out[i] = indent + initializer
-        out = [line for i, line in enumerate(out) if not (start <= i < end and re.match(r"\s*\w+:\s*mutable darray\[ParPassScratch\[", line))]
+        out = [line for i, line in enumerate(out) if line is not None and not (start <= i < end and re.match(r"\s*\w+:\s*mutable darray\[ParPassScratch\[", line))]
         return "\n".join(out).split("\n"), flags, [], []
     out = list(lines)
     calls = []

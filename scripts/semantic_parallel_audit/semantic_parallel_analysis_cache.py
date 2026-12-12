@@ -40,7 +40,10 @@ def tree_key(_services):
     """A digest of everything the tree analysis depends on."""
     digest = hashlib.sha256(f"{CACHE_VERSION}\0{sys.version}\0".encode())
     audit_sources = (os.path.join(AUDIT_FOLDER, name) for name in os.listdir(AUDIT_FOLDER) if name.endswith(".py"))
-    for path in sorted(_services['elisa_files']()) + sorted(audit_sources):
+    # The standard library's __cast__ hooks decide which conversions are built-in.
+    standard_library = os.path.join(_services['ROOT'], "elisacore_std")
+    standard_sources = (os.path.join(directory, name) for directory, _dirs, files in os.walk(standard_library) for name in files if name.endswith(".elisa"))
+    for path in sorted(_services['elisa_files']()) + sorted(standard_sources) + sorted(audit_sources):
         digest.update(os.path.relpath(path, _services['ROOT']).encode() + b"\0")
         with open(path, "rb") as stream:
             digest.update(hashlib.sha256(stream.read()).digest())

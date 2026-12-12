@@ -409,9 +409,12 @@ def _analyze_definitions(arguments, names):
                             type_aliases,
                             struct_field_types,
                         )
-                    ):
+                    ) or (not defs.get(callee) and callee not in _services['cast_hook_target_types']()):
                         # With no matching user hook, scalar/const-enum conversions
-                        # are built-in. A table-field receiver with a statically Copy
+                        # are built-in. When no function of this name exists and no
+                        # __cast__ hook in the compiler or its standard library returns
+                        # this numeric type, the call is the built-in conversion whatever
+                        # the receiver's type: it reads its receiver and writes nothing. A table-field receiver with a statically Copy
                         # value type is also safe to pass through this conversion: it
                         # cannot expose a mutable table alias. Exact __cast__ overloads
                         # were handled above using their selected-effect summaries.
@@ -446,6 +449,7 @@ def _analyze_definitions(arguments, names):
                         defs,
                         enum_variants,
                     )
+                    and callee not in _services['read_only_receiver_methods']()
                 ):
                     writes.add("unknown-receiver-call:" + callee)
             # Reject calls through global function values, including nested indexing

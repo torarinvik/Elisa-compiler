@@ -41,7 +41,13 @@ class SemanticParallelCallsTests(unittest.TestCase):
         self.assertTrue(audit.append_only(info, "root")[0], audit.append_only(info, "root"))
 
     def test_untyped_or_conflicting_loop_variable_casts_fail_closed(self):
+        # A source function named u32 may take over the method call on an untyped receiver.
         info = analyze({
+            "u32": [definition(
+                "item: Opaque",
+                "def u32(item: Opaque) -> u32:\n"
+                "    return 0\n",
+            )],
             "root": [definition(
                 "table: lmut SymbolTable, items: Opaque",
                 "def root(table: lmut SymbolTable, items: Opaque):\n"
@@ -250,7 +256,15 @@ class SemanticParallelCallsTests(unittest.TestCase):
         self.assertNotIn("inspect", info["root"][2])
 
     def test_unknown_numeric_receiver_conversion_fails_closed(self):
+        # A function named i64 may take over the conversion on a receiver of unknown type,
+        # so its effects (here an unknown call) decide.
         info = analyze({
+            "i64": [definition(
+                "object: ExternalObject",
+                "def i64(object: ExternalObject) -> i64:\n"
+                "    mystery()\n"
+                "    return 0\n",
+            )],
             "root": [definition(
                 "table: lmut SymbolTable, object: ExternalObject",
                 "def root(table: lmut SymbolTable, object: ExternalObject):\n"
@@ -259,6 +273,30 @@ class SemanticParallelCallsTests(unittest.TestCase):
         })
 
         self.assertFalse(audit.append_only(info, "root")[0])
+
+    def test_unhooked_numeric_conversion_is_built_in(self):
+        # With no function of that name and no __cast__ hook returning the type, the call
+        # can only be the built-in conversion, whatever the receiver's type.
+        info = analyze({
+            "root": [definition(
+                "table: lmut SymbolTable, object: ExternalObject",
+                "def root(table: lmut SymbolTable, object: ExternalObject):\n"
+                "    object.i64()\n",
+            )],
+        })
+
+        self.assertTrue(audit.append_only(info, "root")[0], audit.append_only(info, "root"))
+
+    def test_read_only_get_on_unknown_receiver_is_a_read(self):
+        info = analyze({
+            "root": [definition(
+                "table: lmut SymbolTable, object: ExternalObject",
+                "def root(table: lmut SymbolTable, object: ExternalObject):\n"
+                "    object.get(0)\n",
+            )],
+        })
+
+        self.assertTrue(audit.append_only(info, "root")[0], audit.append_only(info, "root"))
 
     def test_nested_enum_pattern_is_not_an_unknown_receiver_method(self):
         info = analyze(
