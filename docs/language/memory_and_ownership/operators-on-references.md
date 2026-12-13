@@ -9,9 +9,10 @@ def difference(left: u8&, right: u8&) -> i32:
 ```
 
 With `left` referring to 105 and `right` to 104 this is 1. The result has the type of the
-value, not of the reference. A comparison between a reference and a value reads through the
-reference in the same way. A narrowed optional reference and a reference held in a field
-behave like any other reference.
+value, not of the reference. `<`, `<=`, `>` and `>=` read through in the same way, so
+`left < right` orders the two values, and so does any comparison between a reference and a
+value. A narrowed optional reference and a reference held in a field behave like any other
+reference.
 
 `==` and `!=` between two references are different: they ask whether both refer to the same
 place. Compare the values by copying one of them out first (`value: u8 = left`).

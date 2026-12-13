@@ -2,7 +2,8 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # An operator between two references computes on what they refer to, byte references
 # included: only an integer offset beside a byte pointer moves an address. Stage1 once took
-# the right-hand `u8&` of `left - right` as an offset from the left-hand address.
+# the right-hand `u8&` of `left - right` as an offset from the left-hand address, and ordered
+# two references to numbers by address.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
@@ -33,4 +34,4 @@ for function in byte_difference byte_sum optional_difference holder_difference; 
         exit 1
     fi
 done
-echo 'reference operand arithmetic smoke OK: reference pairs, mixed operands, optional and field references at O0/O2'
+echo 'reference operand arithmetic smoke OK: reference pairs and their ordering, mixed operands, optional and field references at O0/O2'
