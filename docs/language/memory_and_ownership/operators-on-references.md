@@ -1,0 +1,33 @@
+# Operators on references
+
+An arithmetic or bitwise operator reads through a reference to a number and computes on the
+value it refers to. This holds for a reference on either side and for two references:
+
+```elisa
+def difference(left: u8&, right: u8&) -> i32:
+    (left - right).i32()
+```
+
+With `left` referring to 105 and `right` to 104 this is 1. The result has the type of the
+value, not of the reference. A comparison between a reference and a value reads through the
+reference in the same way. A narrowed optional reference and a reference held in a field
+behave like any other reference.
+
+`==` and `!=` between two references are different: they ask whether both refer to the same
+place. Compare the values by copying one of them out first (`value: u8 = left`).
+
+## Moving a byte pointer
+
+One form computes an address instead. `+` or `-` between a byte pointer (`u8&` or `void&`)
+and an integer offset gives the pointer moved by that many bytes, and `offset + pointer` does
+the same:
+
+```elisa
+def next_byte(base: u8&) -> i32:
+    can Unsafe.PointerArithmetic:
+        return (base + 1).i32()
+```
+
+A `# strict` file must grant `Unsafe.PointerArithmetic` around it. The other operand has to
+be an integer: two byte references never form an address computation, so `left - right`
+above needs no grant.
