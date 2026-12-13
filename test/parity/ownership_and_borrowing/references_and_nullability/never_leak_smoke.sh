@@ -3,7 +3,8 @@
 # src/driver/never_leak_lint/elisac_never_leak*.elisa.
 #
 #   - OFF by default: illegal.elisa draws no finding without the flag (every gate unaffected).
-#   - legal.elisa draws none in either mode. fixed.elisa (illegal.elisa with each STRICT rewrite
+#   - legal.elisa and fold_pinned_item.elisa (the item an eight-lane fold declares) draw none
+#     in either mode. fixed.elisa (illegal.elisa with each STRICT rewrite
 #     applied verbatim) draws none under gentle and, under strict, only the candidates an edit can
 #     still fix: the accumulator `seen` and the 2 side-effect-only value-threading calls. A borrow,
 #     a field of a borrow, a global and an arena local keep their in-place call by design and are
@@ -37,7 +38,7 @@ check "$FIXTURES/illegal.elisa"
 [[ "$status" -eq 0 ]] || fail "illegal.elisa without the flag exited $status: $output"
 [[ "$output" != *"never-leak"* ]] || fail "the lint ran without being requested: $output"
 
-for legal in legal fixed; do
+for legal in legal fixed fold_pinned_item; do
     for flag in -Wnever-leak -Wnever-leak=strict; do
         check "$flag" "$FIXTURES/$legal.elisa"
         [[ "$status" -eq 0 ]] || fail "$legal.elisa ($flag) exited $status: $output"
