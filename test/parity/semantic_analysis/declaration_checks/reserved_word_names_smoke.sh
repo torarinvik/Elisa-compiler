@@ -35,6 +35,11 @@ for word in to stack heap tail error packed; do
 done
 expect "def g() -> i64:\n    packed = 3\n    packed\n" packed 2
 expect "def h(value: mutable i64) -> i64:\n    value <- 1\n    error <- 4\n    value\n" error 1
+# `scope` and `nursery` are reserved in statement position only, as in stage0: their
+# declaration is reported once, and their later use is an ordinary name.
+for word in scope nursery; do
+  expect "def s(value: i64) -> i64:\n    ${word}: i64 = value + 1\n    ${word} * 2\n" "$word" 1
+done
 # Parameters, fields and struct-literal labels go through the name expectation.
 expect "def p(stack: i64) -> i64:\n    stack + 1\n" stack 2
 expect "struct Node:\n    tail: i64\n\ndef n() -> Node:\n    Node{tail: 1}\n" tail 2
