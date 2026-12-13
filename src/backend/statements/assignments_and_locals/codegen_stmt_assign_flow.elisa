@@ -19,7 +19,7 @@ extend Backend:
             target_names: mutable darray[sview @source] = []
             target_types: mutable darray[ValueType] = []
             target_slots: mutable darray[LLVMValueRef] = []
-            for target in targets |target_names, target_types, target_slots, local_scope|:
+            for target in targets |target_names, target_types, target_slots, local_scope, structs|:
                 if target is Expr.Ident(target_name, _):
                     target_names.push(target_name)
                     target_types.push(lookup_type(local_scope, target_name) if operator == TokenKind.LArrow else unmodeled_type())
@@ -32,6 +32,15 @@ extend Backend:
                         else:
                             return EmitStatus.Declined
                     target_slots.push(target_slot)
+                elif operator == TokenKind.LArrow:
+                    # A place target (`marks[index]`, `record.field`) receives its value in a
+                    # hidden slot like a name; assign_tuple_places stores it into the place once
+                    # every value is evaluated, so the right side still reads the old places.
+                    place_type: ValueType = expression_type(target, local_scope, fns, structs, generics)
+                    return EmitStatus.Declined if place_type.kind == TypeKind.Unmodeled
+                    target_names.push("__tuple_place")
+                    target_types.push(place_type)
+                    target_slots.push(build_entry_alloca(builder, llvm_type_of(place_type, structs, ctx), "tuple_place"))
                 else:
                     return EmitStatus.Declined
             leading: mutable darray[Stmt] = []
@@ -49,7 +58,8 @@ extend Backend:
                 if branch_status == EmitStatus.Open and operator == TokenKind.LArrow:
                     for branch_target_name in target_names:
                         clear_local_callable_aliases(local_scope, branch_target_name)
-                return branch_status if branch_status != EmitStatus.Open or operator == TokenKind.LArrow
+                    return assign_tuple_places(targets, target_types, target_slots, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                return branch_status if branch_status != EmitStatus.Open
                 for branch_declare in 0..<targets.count |local_scope, structs|:
                     continue if target_names[branch_declare] == "_" or not branch_have_slots[branch_declare]
                     declare_local(local_scope, target_names[branch_declare], target_slots[branch_declare], target_types[branch_declare])
@@ -97,8 +107,22 @@ extend Backend:
                         _ = LLVMBuildStore(builder, values[index], slot)
                         declare_local(local_scope, target_names[index], slot, target_types[index])
                         register_drop_cleanup(target_names[index], target_types[index], slot, line, local_scope, structs, ctx, builder)
+                return assign_tuple_places(targets, target_types, target_slots, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write} if operator == TokenKind.LArrow
                 return EmitStatus.Open
             return EmitStatus.Declined
+
+        # Assign each place target of a parallel `<-` from the hidden slot that received its
+        # value, in target order, through the single-target path that owns element and field
+        # stores. Only one hidden name, `__tuple_place`, is in scope at a time.
+        def assign_tuple_places(targets: darray[Expr]&, types: darray[ValueType]&, slots: darray[LLVMValueRef]&, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for index in 0..<targets.count |status: mutable EmitStatus = EmitStatus.Open, local_scope, loops, regions, structs, generics| -> status:
+                continue if targets[index] is Expr.Ident(_, _)
+                place_position: Ast::Pos = Ast::expr_pos(targets[index])
+                place_mark: usize = scope_mark(local_scope)
+                declare_local(local_scope, "__tuple_place", slots[index], types[index])
+                status <- emit_statement((Stmt.Assign(targets[index], TokenKind.LArrow, Expr.Ident("__tuple_place", place_position), place_position)), return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                scope_restore(local_scope, place_mark)
+                break if status != EmitStatus.Open
 
         # docs/119 §2.1/§4: a tuple-yielding VALUE destructured into per-position slots — the
         # `lo, hi =` / `rebind a, b: T =` forms whose value is a value `if`/`match` rather than a
