@@ -341,6 +341,11 @@ run_case clone_struct_darray 'struct Box:\n    items: darray[i64]\n\ndef main() 
 run_case clone_sview_bytes 'def main() -> i64:\n    text: sview = "AB"\n    bytes: darray[u8] = clone[darray[u8]](text)\n    return bytes[0].i64() + bytes[1].i64() - 65 - 66 + 42\n' 42
 run_case clone_view_darray 'def main() -> i64:\n    source: mutable darray[i64] = []\n    source.push(42)\n    window: view[i64] = source[0:1]\n    copy: darray[i64] = clone[darray[i64]](window)\n    return copy[0]\n' 42
 run_case clone_array_darray 'def main() -> i64:\n    source: i64[2] = [7, 35]\n    copy: darray[i64] = clone[darray[i64]](source)\n    return copy[0] + copy[1]\n' 42
+# A STRING VIEW given for a read-only `view[u8]` is the same bytes and length rebuilt as the
+# runtime's `DynArrayView`: as an argument (a local, a slice, a literal, a call's result), a
+# method call's receiver, a typed local and a struct field. The argument passed the string's
+# own `{ptr, i64}` where the callee takes `%DynArrayView`, which LLVM rejects as invalid IR.
+run_case string_view_as_byte_view 'struct Holder:\n    bytes: view[u8]\n\ndef total(bytes: view[u8]) -> i64 can[Abort.Panic]:\n    for byte in bytes |sum: i64 = 0| -> sum:\n        sum <- sum + byte.i64()\n\ndef name() -> sview:\n    "ab"\n\ndef main() -> i64 can[Abort.Panic]:\n    text: sview = "abc"\n    local: view[u8] = text\n    holder: Holder = Holder{bytes: text[1:3]}\n    return total(text) - total(text[1:3]) - total("a") + total(name()) - text.total() + local[2].i64() + holder.bytes.len.i64() * 21\n' 42
 run_case clone_error_union_success 'error E:\n    X\n\ndef make() -> i64 error[E]:\n    return 7\n\ndef main() -> i64:\n    source: i64 error[E] = make()\n    copy: i64 error[E] = clone[i64 error[E]](source)\n    return 42\n' 42
 run_case clone_error_union_failure 'error E:\n    X\n\ndef fail() -> i64 error[E]:\n    raise E.X\n\ndef main() -> i64:\n    source: i64 error[E] = fail()\n    copy: i64 error[E] = clone[i64 error[E]](source)\n    return 42\n' 42
 run_case clone_error_union_struct_field 'error E:\n    X\n\nstruct Box:\n    value: i64 error[E]\n\ndef make() -> i64 error[E]:\n    return 7\n\ndef main() -> i64:\n    source: Box = Box{value: make()}\n    copy: Box = clone[Box](source)\n    return 42\n' 42

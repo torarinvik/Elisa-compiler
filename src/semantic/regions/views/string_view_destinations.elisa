@@ -1,0 +1,106 @@
+# A string given where a `view[T]` is expected: as an argument, as a method call's receiver,
+# to a typed local and in a struct literal's field.
+#
+# A string view (`sview`) is a byte pointer and a length, the pair a view is, and nothing
+# writes through it: a string literal's bytes live in read-only memory. So a string view, a
+# slice of a string and a string literal stand for a read-only `view[u8]`, and the backend
+# passes their bytes and length as one. They stand for no other view: a `view[i64]` would
+# read the bytes as 64-bit numbers, with the byte count as their number, and a `mutable
+# view[u8]` may write them. A `cstr` has no length, so it is no view of any kind. A `dstr` is
+# a growable string that owns its bytes, as a `darray[u8]` does, and like one it becomes a
+# view only by slicing it.
+#
+# view_argument_walk.elisa finds the destinations; array_view_arguments.elisa knows the
+# locals in scope.
+
+extend Semantic:
+    private:
+        # What a value given for a view is, as far as strings go.
+        const enum StringValueKind of u8:
+            NotString
+            # An `sview`, or a slice of any string: a byte pointer and a length.
+            StringView
+            # A string literal, whose bytes live in read-only memory.
+            Literal
+            # A `cstr`: a pointer to NUL-terminated bytes, with no length.
+            Terminated
+            # A `dstr`: a growable string that owns its bytes.
+            Growable
+
+        # The kind of string the string type NAME holds.
+        def string_kind_of_type_name(name: sview) -> StringValueKind:
+            when name:
+                "sview" -> StringValueKind.StringView
+                "cstr" -> StringValueKind.Terminated
+                "dstr" -> StringValueKind.Growable
+                _ -> StringValueKind.NotString
+
+        # The kind of string a value of the interned row TYPE_ID is.
+        def string_kind_of_row(type_id: u32, table: SymbolTable&) -> StringValueKind:
+            can Abort.Panic:
+                return StringValueKind.NotString if interned_kind(type_id, table) != SemTypeKind.String
+                string_kind_of_type_name(interned_name(type_id, table))
+
+        # The kind of string VALUE is: a string-typed local, struct field or call result, a
+        # slice of a string or a string literal. NotString where VALUE is not known to be one.
+        def string_value_kind(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> StringValueKind:
+            can Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        return string_value_kind(inner, locals, globals, table)
+                    Expr.StringLit(_, _):
+                        return StringValueKind.Literal
+                    Expr.Slice(sliced, _, _, _):
+                        return StringValueKind.StringView if string_value_kind(sliced, locals, globals, table) != StringValueKind.NotString
+                    Expr.Ident(name, _):
+                        bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
+                        return string_kind_of_type_name(bound.place.spelling) if bound.found and bound.place.shape == ViewArgumentShape.Text
+                    Expr.Field(object, field_name, _):
+                        return string_kind_of_row(local_struct_field_type_id(object, field_name, locals, globals, table), table)
+                    Expr.Call(callee, _, _, _):
+                        called: sview @source = ident_name_of(callee)
+                        return StringValueKind.NotString if called == "" or callee_is_lexical_binding(callee, table) or direct_function_count(table, called) != 1
+                        return string_kind_of_row(function_return_type_id(table, called), table)
+                    _:
+                        pass
+                StringValueKind.NotString
+
+        # Elisa-core's spelling of a string of KIND: a `dstr` is its `darray[u8]` and a
+        # literal is the `static u8&` to its bytes.
+        def string_kind_spelling(kind: StringValueKind) -> sview @source:
+            when kind:
+                StringValueKind.StringView -> "sview"
+                StringValueKind.Literal -> "static u8&"
+                StringValueKind.Terminated -> "cstr"
+                StringValueKind.Growable -> "darray[u8]"
+                _ -> ""
+
+        # Whether a string of KIND stands for the view VIEW_ID, writable when WRITABLE: a
+        # string view, a slice or a literal stands for a read-only `view[u8]`, and for no
+        # `view[T]` of a type parameter T, which nothing binds to `u8` from a string.
+        def string_stands_for_view(kind: StringValueKind, view_id: u32, writable: bool, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if writable or (kind != StringValueKind.StringView and kind != StringValueKind.Literal)
+                element: u32 = interned_elem(view_id, 0, table)
+                interned_kind(element, table) == SemTypeKind.Int and interned_name(element, table) == "u8"
+
+        # How the string VALUE given for the view VIEW_ID, writable when WRITABLE, is refused:
+        # Elisa-core's spelling of the string and the view's, `mutable view[T]` when it is
+        # writable. Both are "" where VALUE is no string or stands for the view.
+        def string_view_refusal(value: Ast::Expr, view_id: u32, writable: bool, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> (actual: sview @source, expected: sview @source):
+            can Memory.Allocate, Abort.Panic:
+                kind: StringValueKind = string_value_kind(value, locals, globals, table)
+                return ("", "") if kind == StringValueKind.NotString or string_stands_for_view(kind, view_id, writable, table)
+                view_spelling: sview @source = view_parameter_spelling(view_id, table) can Global{Read,Write}
+                bytes: mutable darray[u8] = []
+                bytes.extend("mutable ") if writable
+                bytes.extend(view_spelling)
+                (string_kind_spelling(kind), intern_joined_text(bytes, table) can Global{Read,Write})
+
+        # Refuses the string VALUE given to the view VIEW_ID, writable when WRITABLE, unless it
+        # stands for that view, as the destination FORM names NAME, at POS.
+        def check_string_view_destination(value: Ast::Expr, view_id: u32, writable: bool, form: ValueDestination, name: sview @source, pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                refusal: (actual: sview @source, expected: sview @source) = string_view_refusal(value, view_id, writable, locals, globals, table) can Global{Read,Write}
+                return if refusal.actual == ""
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DestinationTypeMismatch, name: name, pos: pos, line: pos.line, expected: refusal.expected, actual: refusal.actual, state_code: form.u32()})

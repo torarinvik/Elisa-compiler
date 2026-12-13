@@ -12,6 +12,14 @@
 # view_destinations_sliced.elisa and nested_expression_arrays_sliced.elisa), as do slices in a
 # lambda's body and in set and dict literals, in a program that includes the standard library
 # for its collections (nested_expression_arrays_sliced_with_std.elisa).
+#
+# A string view, a slice of a string and a string literal stand for a read-only `view[u8]`
+# in Stage1 alone, which passes the string's bytes and length as the view's
+# (string_views_read.elisa runs to the same result). Both compilers refuse a string for a
+# view of another element type and a `cstr` or `dstr` for any view, in the same words
+# (string_views_refused.elisa). A `mutable view[u8]` may write the bytes it sees, so Stage1
+# refuses a string for one and names its `mutable` (string_views_writable_refused.elisa);
+# Elisa-core refuses every string given for a view.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -37,11 +45,17 @@ compile_object() {
     fi
 }
 
-# Both compilers must refuse FIXTURE (a name in FIXTURES, without .elisa) with exactly the
-# errors in $WORK/FIXTURE.expected. WHAT names the refused values in the messages.
+# "both compilers VERB" for COMPILERS "stage0 stage1", else "COMPILER VERBs".
+compilers_say() {
+    if [[ "$1" == "stage0 stage1" ]]; then echo "both compilers $2"; else echo "$1 ${2}s"; fi
+}
+
+# The COMPILERS given (default both, "stage0 stage1") must refuse FIXTURE (a name in
+# FIXTURES, without .elisa) with exactly the errors in $WORK/FIXTURE.expected. WHAT names
+# the refused values in the messages.
 expect_refusals() {
-    local fixture="$1" what="$2" compiler
-    for compiler in stage0 stage1; do
+    local fixture="$1" what="$2" compilers="${3:-stage0 stage1}" compiler
+    for compiler in $compilers; do
         compile_object "$compiler" "$FIXTURES/$fixture.elisa" "$WORK/$fixture.$compiler.o" "$WORK/$fixture.$compiler.log" &&
             fail "$compiler accepted $what"
         grep -v 'warning:' "$WORK/$fixture.$compiler.log" | grep -o "$fixture\.elisa:.*" | LC_ALL=C sort >"$WORK/$fixture.$compiler.errors" || true
@@ -50,14 +64,15 @@ expect_refusals() {
             fail "$compiler does not refuse $what in the expected words"
         }
     done
-    echo "  both compilers refuse $what in the same words"
+    echo "  $(compilers_say "$compilers" refuse) $what in the expected words"
 }
 
-# Both compilers must accept FIXTURE, and the program must return 28 when a runtime object is
-# there to link it with. WHAT names the slices in the messages.
+# The COMPILERS given (default both, "stage0 stage1") must accept FIXTURE, and the program
+# must return 28 when a runtime object is there to link it with. WHAT names the slices in the
+# messages.
 expect_sliced_run() {
-    local fixture="$1" what="$2" compiler status
-    for compiler in stage0 stage1; do
+    local fixture="$1" what="$2" compilers="${3:-stage0 stage1}" compiler status
+    for compiler in $compilers; do
         compile_object "$compiler" "$FIXTURES/$fixture.elisa" "$WORK/$fixture.$compiler.o" "$WORK/$fixture.$compiler.log" || {
             cat "$WORK/$fixture.$compiler.log" >&2
             fail "$compiler refused $what"
@@ -70,7 +85,7 @@ expect_sliced_run() {
         fi
     done
     [[ -x "$CLANG" && -f "$RUNTIME" ]] || echo "  no runtime object to link: $fixture was not run"
-    echo "  both compilers accept $what"
+    echo "  $(compilers_say "$compilers" accept) $what"
 }
 
 # Both compilers must accept FIXTURE, a program that includes the standard library, and it must
@@ -171,6 +186,30 @@ nested_expression_arrays_refused.elisa:57:12-16: argument 1 to "first" expects v
 nested_expression_arrays_refused.elisa:60:15-19: argument 1 to "first" expects view[i64], got darray[i64]
 TEXT
 
+cat >"$WORK/string_views_refused.expected" <<'TEXT'
+string_views_refused.elisa:31:12-16: argument 1 to "widths" expects view[i64], got sview
+string_views_refused.elisa:35:18-22: argument 1 to "Probe.spans" expects view[i64], got sview
+string_views_refused.elisa:38:17-18: argument 1 to "widths" expects view[i64], got sview
+string_views_refused.elisa:42:17-18: argument 1 to "widths" expects view[i64], got sview
+string_views_refused.elisa:46:10-14: argument 1 to "size" expects view[T], got sview
+string_views_refused.elisa:50:5-12: variable "numbers" expects view[i64], got sview
+string_views_refused.elisa:54:5-12: variable "numbers" expects view[i64], got static u8&
+string_views_refused.elisa:59:40-44: struct literal field "values" expects view[i64], got sview
+string_views_refused.elisa:64:11-15: argument 1 to "first" expects view[u8], got cstr
+string_views_refused.elisa:68:5-10: variable "bytes" expects view[u8], got cstr
+string_views_refused.elisa:74:11-15: argument 1 to "first" expects view[u8], got darray[u8]
+string_views_refused.elisa:79:5-10: variable "bytes" expects view[u8], got darray[u8]
+TEXT
+
+cat >"$WORK/string_views_writable_refused.expected" <<'TEXT'
+string_views_writable_refused.elisa:14:10-14: argument 1 to "poke" expects mutable view[u8], got sview
+string_views_writable_refused.elisa:17:10-15: argument 1 to "poke" expects mutable view[u8], got static u8&
+string_views_writable_refused.elisa:21:14-15: argument 1 to "poke" expects mutable view[u8], got sview
+string_views_writable_refused.elisa:25:5-9: argument 1 to "poke" expects mutable view[u8], got sview
+string_views_writable_refused.elisa:29:5-10: variable "bytes" expects mutable view[u8], got sview
+string_views_writable_refused.elisa:34:36-40: struct literal field "bytes" expects mutable view[u8], got sview
+TEXT
+
 expect_refusals fixed_array_refused "each fixed-size array given for a view"
 expect_sliced_run fixed_array_sliced "slices of a fixed-size array given for a view"
 expect_refusals dynamic_array_refused "each dynamic array given for a view"
@@ -180,4 +219,7 @@ expect_sliced_run view_destinations_sliced "slices kept where a view is expected
 expect_refusals nested_expression_arrays_refused "each dynamic array given for a view inside an expression"
 expect_sliced_run nested_expression_arrays_sliced "slices given for a view inside an expression"
 expect_sliced_run_with_std nested_expression_arrays_sliced_with_std 6 "slices given for a view in a lambda and a set or dict literal"
+expect_refusals string_views_refused "each string given for a view other than a read-only view[u8]"
+expect_refusals string_views_writable_refused "each string given for a mutable view[u8]" stage1
+expect_sliced_run string_views_read "strings given for a read-only view[u8]" stage1
 echo "array view arguments smoke OK"
