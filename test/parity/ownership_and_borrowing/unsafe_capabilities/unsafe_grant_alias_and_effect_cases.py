@@ -1,6 +1,24 @@
 """Unsafe grant regression cases for alias and effect."""
 
 CASES = {
+    # A postfix grant's names are checked as a row's are. Inside a tuple the comma
+    # continues the grant, so `state.failure` is read as a permission and refused.
+    "postfix grant names a known permission": (
+        "def bumped(amount: i64) -> i64 can[Abort.Panic]:\n    amount\n"
+        "def main() -> i64 can[Abort.Panic]:\n"
+        "    total, failure = ((bumped(3) can Abort.Panic), 4)\n"
+        "    total + failure - 7\n",
+        None,
+    ),
+    "postfix grant in a tuple swallows the next element": (
+        "struct State:\n    failure: mutable i64\n"
+        "def bumped(amount: i64) -> i64 can[Abort.Panic]:\n    amount\n"
+        "def main() -> i64 can[Abort.Panic]:\n"
+        "    state: State = State{failure: 0}\n"
+        "    total, failure = (bumped(3) can Abort.Panic, state.failure)\n"
+        "    total + failure\n",
+        'unknown permission "state"',
+    ),
     "alias unrelated grant": (
         "# strict\n"
         "def pair(a: mutable i64&, b: mutable i64&) -> void:\n    return\n"
