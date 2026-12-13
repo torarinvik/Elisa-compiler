@@ -70,6 +70,7 @@ NAMES=(
     operators/comparisons/constant_comparison
     control_flow/conditions/constant_condition
     declarations/constants_and_constructors/construct_field_type
+    declarations/constants_and_constructors/construct_field_container
     collections/dicts_and_sets/dict_key_mismatch
     collections/dicts_and_sets/dict_value_mismatch
     values/unused_values/discarded_call_result
@@ -362,6 +363,7 @@ EXPECTS=(
     "constant comparison is always false"
     "condition is always true"
     "struct literal field \"a\" expects i64, got static u8"
+    "struct literal field \"rows\" expects darray[darray[i64]], got darray[darray[darray[i64]]]"
     "dict literal key 0 has type static u8&, expected i64"
     "dict literal value 0 has type static u8&, expected i64"
     "result of \"compute\" (returns i64) is discarded; assign it or discard explicitly with _ ="
