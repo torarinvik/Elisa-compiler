@@ -292,8 +292,8 @@ NAMES=(
     references/reference_authority_and_writes/struct_copy_arg_to_allocating_callee
     ownership/value_threading/module_struct_copy_argument
     references/reference_authority_and_writes/call_result_arg_to_mutable_ref
-    references/reference_authority_and_writes/call_result_arg_to_mutable_ref
     collections/array_literals/destructured_empty_array
+    declarations/duplicates_and_shadowing/destructured_duplicate_local
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -584,8 +584,8 @@ EXPECTS=(
     'cannot infer the region of parameter "rows" for call to "note"'
     'argument 1 to "Demo.note" expects mutable Demo.Rows&, got Demo.Rows'
     'argument 1 to "bump" expects mutable S&, got S'
-    'argument 1 to "bump" expects mutable S&, got S'
     "empty list literal requires an expected array or darray type"
+    'duplicate local "first" (already defined as local)'
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"
