@@ -23,5 +23,8 @@ compile -O3 -emit llvm -o "$WORK/default.ll" "$SOURCE"
 grep -Eq 'llvm\.(sin|cos)\.|sincos' "$WORK/default.ll" || fail "a default build lost the intrinsics"
 compile -fstrict-fp -emit exe -o "$WORK/run" "$SOURCE"
 "$WORK/run" || fail "the program exited $?"
+# The outward-rounding bindings: fma's residual signs, nextafter, log1p and expm1.
+compile -fstrict-fp -emit exe -o "$WORK/residuals" "$ROOT/test/repro/code_generation/aggregates_and_calls/exact_residuals_libm.elisa"
+"$WORK/residuals" || fail "the exact residual program exited $?"
 
 echo "strict fp libm smoke OK"
