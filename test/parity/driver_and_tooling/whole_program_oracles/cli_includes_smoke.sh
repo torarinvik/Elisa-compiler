@@ -256,6 +256,63 @@ else
     ok
 fi
 
+# `-I DIR` (repeatable): a relative include missing beside its including file is looked for in
+# each directory in turn, the first readable one winning, as stage0's project system does with
+# its include directories. The file beside the includer still wins over every directory.
+mkdir -p "$WORK/search/root" "$WORK/search/first/library" "$WORK/search/second/library"
+printf 'def searched() -> i64:\n    return 1\n' > "$WORK/search/first/library/searched.elisa"
+printf 'def searched() -> i64:\n    return 2\n' > "$WORK/search/second/library/searched.elisa"
+printf 'def only_second() -> i64:\n    return 3\n' > "$WORK/search/second/library/only_second.elisa"
+printf 'include "library/searched.elisa"\ninclude "library/only_second.elisa"\ndef main() -> i64:\n    return searched() + only_second()\n' > "$WORK/search/root/entry.elisa"
+search_deps() { RUN "$BIN" -emit deps -o "$WORK/search/$1.deps" "${@:2}" "$WORK/search/root/entry.elisa" >"$WORK/search/$1.stderr" 2>&1; }
+
+total=$((total + 1))
+if search_deps ordered -I "$WORK/search/first" -I "$WORK/search/second" \
+   && grep -q "first/library/searched.elisa" "$WORK/search/ordered.deps" \
+   && ! grep -q "second/library/searched.elisa" "$WORK/search/ordered.deps" \
+   && grep -q "second/library/only_second.elisa" "$WORK/search/ordered.deps"; then
+    ok
+else
+    fail "include_directories_in_order: the first -I directory holding a file did not win"
+fi
+
+total=$((total + 1))
+if ( cd "$WORK/search" && RUN "$BIN" -emit deps -o "$WORK/search/relative.deps" -I second "$WORK/search/root/entry.elisa" >/dev/null 2>&1 ) \
+   && grep -q "second/library/searched.elisa" "$WORK/search/relative.deps"; then
+    ok
+else
+    fail "include_directory_relative: a relative -I directory did not resolve from the working directory"
+fi
+
+mkdir -p "$WORK/search/root/library"
+printf 'def searched() -> i64:\n    return 4\n' > "$WORK/search/root/library/searched.elisa"
+total=$((total + 1))
+if search_deps beside -I "$WORK/search/first" -I "$WORK/search/second" \
+   && grep -q "root/library/searched.elisa" "$WORK/search/beside.deps" \
+   && ! grep -q "first/library/searched.elisa" "$WORK/search/beside.deps"; then
+    ok
+else
+    fail "include_beside_wins: an -I directory shadowed the file beside its includer"
+fi
+
+total=$((total + 1))
+if search_deps unsearched -I "$WORK/search/first"; then
+    fail "include_directory_missing_file: a file in no directory was accepted"
+elif grep -q 'could not read source or included file' "$WORK/search/unsearched.stderr"; then
+    ok
+else
+    fail "include_directory_missing_file: the unreadable include was not reported"
+fi
+
+total=$((total + 1))
+if RUN "$BIN" -emit deps -o "$WORK/search/novalue.deps" "$WORK/search/root/entry.elisa" -I >"$WORK/search/novalue.stderr" 2>&1; then
+    fail "include_directory_without_value: a trailing -I was accepted"
+elif grep -q 'missing value after -I' "$WORK/search/novalue.stderr"; then
+    ok
+else
+    fail "include_directory_without_value: the missing value was not reported"
+fi
+
 if [ "$pass" -ne "$total" ]; then
     echo "cli_includes_smoke FAILED: passed=$pass total=$total"
     exit 1

@@ -28,3 +28,23 @@ same source in either compiler, though the paths a compiler reports, as with `-e
 point into its own copy.
 
 Checked by `test/parity/driver_and_tooling/intermediate_formats_and_projects/std_include_prefix_smoke.sh`.
+
+## Including a library installed elsewhere
+
+A library of Elisa sources that is installed apart from the program, such as a package's
+source folder, is named by an include directory. `elisac-stage1 -I DIR` may be given more than
+once. A relative include that cannot be read beside the file that writes it is looked for in
+each directory, in the order given, and the first readable file wins. The file beside the
+includer always comes first, so an include directory never changes what an include that already
+resolves means. A relative `DIR` is taken from the working directory of the command. A project
+manifest's `includeDirs` field follows the same rule in both compilers.
+
+```sh
+elisac-stage1 -I "$LIBRARY_SOURCES" -o program.o program.elisa
+```
+
+```elisa
+include "estimation/linear.elisa"
+```
+
+Checked by `test/parity/driver_and_tooling/whole_program_oracles/cli_includes_smoke.sh`.
