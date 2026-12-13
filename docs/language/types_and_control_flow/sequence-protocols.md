@@ -1,0 +1,121 @@
+# Sequence protocols: `Iterable[T]` and `Seq[T]`
+
+Two built-in protocols say what a `for` loop, a comprehension, a fold and a query can read.
+They are declared in the runtime prelude (`elisacore_std/runtime.elisa`), beside the operator
+protocols.
+
+- **`Iterable[T]`** is anything that hands out values of type `T` one after another.
+- **`Seq[T]`** is an `Iterable[T]` that also knows its length and can be read at a position.
+
+Both are resolved for the concrete type when the program is compiled. Nothing is boxed and no
+call goes through a table: a loop over a `darray` compiles to the same code whether the
+function names `darray[i64]` or a type bound by `Seq[i64]`.
+
+## Which types satisfy them
+
+| Type | `Iterable[T]` | `Seq[T]` | `T` |
+| --- | --- | --- | --- |
+| `darray[T]`, `T[N]`, `view[T]`, `mutable view[T]` | yes | yes | the element |
+| `sview`, a string literal, `dstr` | yes | yes | `u8` |
+| `cstr` | yes | no: it has no stored length | `u8` |
+| a range, `a..<b` or `a..=b` | yes | no | the counter |
+| `set[T]` | yes | no: it has no positions | the element |
+| `dict[K, V]` | yes | no | `K` with one loop variable, `K` and `V` with two |
+| `source.enumerate()` | yes | no | a position and the element, as two loop variables |
+| `rev(source)` | yes | no | the element |
+
+A reference to one of these types satisfies what the type satisfies.
+
+## One length
+
+Every built-in type with a length answers `value.len`, a `usize`. `value.count` is accepted
+on the same types and means the same thing, so existing code keeps compiling; new code and
+the documentation use `len`. This holds for `darray`, `dstr`, `dict`, `set`, fixed-size
+arrays, views and string views. A `cstr` has no stored length: `value.len` on it counts the
+bytes up to the terminator, as before.
+
+Before this, a `darray` had only `count` and a view only `len`, so a function could not be
+written once for both, and a fold over a view failed because its lowering read `count`.
+
+## Slices without an end
+
+A slice may leave out either bound: `values[start:]` runs to the end, `values[:end]` starts
+at zero, and `values[:]` is the whole collection. The result is the same view that
+`values[start:values.len]` makes.
+
+## How a user type joins
+
+A type joins `Seq[T]` by saying how long it is and what is at a position:
+
+```elisa
+struct Ring:
+    slots: i64[8]
+    used: usize
+
+impl Seq[i64] for Ring:
+    def __len__(self: Ring&) -> usize:
+        self.used
+
+    def __at__(self: Ring&, position: usize) -> i64:
+        self.slots[position]
+```
+
+That is enough for `for slot in ring:`, for comprehensions, folds and queries over `ring`,
+and for `ring.len`. A `Seq[T]` needs no separate `Iterable[T]` implementation: the compiler
+walks it by position.
+
+A type without positions joins `Iterable[T]` with a cursor: a small value that marks where
+the walk stands.
+
+```elisa
+struct Countdown:
+    from: i64
+
+impl Iterable[i64] for Countdown:
+    type Cursor = i64
+
+    def __start__(self: Countdown&) -> i64:
+        self.from
+
+    def __more__(self: Countdown&, cursor: i64) -> bool:
+        cursor > 0
+
+    def __item__(self: Countdown&, cursor: i64) -> i64:
+        cursor
+
+    def __advance__(self: Countdown&, cursor: i64) -> i64:
+        cursor - 1
+```
+
+`for value in countdown:` then reads as this loop, and compiles to it:
+
+```elisa
+cursor: mutable Cursor = countdown.__start__()
+while countdown.__more__(cursor):
+    value = countdown.__item__(cursor)
+    ...
+    cursor <- countdown.__advance__(cursor)
+```
+
+The cursor is passed and returned by value, so a walk holds no reference into the collection
+and needs no allocation.
+
+## As a bound
+
+Either protocol bounds a type parameter, or stands in a parameter's type as shorthand for
+one (see [protocol parameters](protocol-parameters.md)):
+
+```elisa
+def total(values: Seq[i64]&) -> i64:
+    (sum + value for value in values with sum: i64 = 0)
+```
+
+`total` accepts a reference to a `darray[i64]`, an `i64[4]` or a `Ring`, and a separate copy
+of it is compiled for each.
+
+## What Stage0 accepts
+
+The Go reference compiler reads the two protocol declarations, because the prelude is shared,
+but it has none of the rest: there `len` on a `darray` and `count` on a view are still
+refused, as are open-ended slices and `impl Seq[T] for ...`. The checks for these forms run
+on Stage1 only.
