@@ -43,4 +43,26 @@ def main() -> int:
 EOF
 expect_failure_with_diagnostic include "$WORK/with-missing-include.elisa" "$WORK/include.o" || exit 1
 
-echo "include-read-failure OK: missing roots and includes are diagnosed and produce no object"
+# The diagnostic names the file that could not be read, however deep it was included.
+expect_naming() {
+    local label="$1" missing="$2"
+    if ! grep -q "cannot read .*$(basename "$missing")" "$WORK/$label.stderr"; then
+        echo "include-read-failure FAILED: $label did not name $missing" >&2
+        sed -n '1,20p' "$WORK/$label.stderr" >&2
+        return 1
+    fi
+}
+expect_naming include "$WORK/missing-include.elisa" || exit 1
+
+cat >"$WORK/nested-parent.elisa" <<EOF
+include "$WORK/deeply-missing.elisa"
+EOF
+cat >"$WORK/with-nested-missing-include.elisa" <<EOF
+include "$WORK/nested-parent.elisa"
+def main() -> int:
+    return 0
+EOF
+expect_failure_with_diagnostic nested "$WORK/with-nested-missing-include.elisa" "$WORK/nested.o" || exit 1
+expect_naming nested "$WORK/deeply-missing.elisa" || exit 1
+
+echo "include-read-failure OK: missing roots and includes are diagnosed, named and produce no object"
