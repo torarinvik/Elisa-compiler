@@ -67,7 +67,7 @@ Name resolution and every semantic check. `semantic.elisa` is the hub, and the e
 | `contracts` | 0 | Design-by-contract checks: preconditions, postconditions, refinement types, frame conditions, invariants, termination measures and performance contracts. |
 | `contracts/call_and_return_refinements` | 14 | Refinement types on call arguments and function returns, proved with interval reasoning, and refinement facts invalidated before they are used. |
 | `contracts/frames_invariants_and_assertions` | 12 | Frame conditions (`changes` and `preserves`), function and loop invariants, and `assert` statements with their proof holes. |
-| `contracts/local_and_field_refinements` | 13 | Refinement types and `where` predicates on local variables and struct fields, checked at initialization, assignment and construction. |
+| `contracts/local_and_field_refinements` | 14 | Refinement types and `where` predicates on local variables and struct fields, checked at initialization, assignment and construction, including field predicates that name other fields. |
 | `contracts/performance` | 14 | Performance contracts such as `@hot`, `@noalloc`, `@nolock`, `@inbounds` and `NoBoundsChecks`, plus lints for loops that could use `extend` or a reserve. |
 | `contracts/postconditions` | 16 | Proving `ensure` postconditions, including the strict-mode prover and the decidable shapes that show a postcondition is violated. |
 | `contracts/preconditions` | 16 | Call sites whose arguments cannot satisfy, or provably violate, the callee's `requires` or `where` preconditions. |

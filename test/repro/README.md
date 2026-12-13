@@ -76,7 +76,7 @@ Regions and arenas: where values are allocated, and the views that must not outl
 | `arena_runtime` | 13 | The arena runtime itself: reuse of reclaimed spans, rewind, tail growth, concurrent region caches and the regions of parallel comprehension results. |
 | `arena_use_after_free` | 11 | Closures, JSON handles and views used after their arena is freed, reset or rewound. |
 | `destroyed_region_views` | 18 | Views and pool values read after their region is destroyed, in every expression position. |
-| `region_blocks_and_growth` | 19 | Region blocks, region parameters and which region a growing container allocates from. |
+| `region_blocks_and_growth` | 20 | Region blocks, region parameters and which region a growing container allocates from. |
 | `region_owner_identity` | 18 | Region facts attached to the right declaration when names and source lines repeat. |
 | `region_pools_and_new` | 15 | Region pools after release and `new[r]` allocation into a region. |
 
@@ -118,6 +118,7 @@ Contracts, refinement types, laws and the facts the checker keeps about them.
 | `fact_filtering` | 13 | Checks that must still fire after the checker filters or compacts its facts. |
 | `field_refinement_scopes` | 13 | Refined struct fields whose facts go stale or are shadowed. |
 | `refinements_and_laws` | 13 | Refinement arguments, quantified contracts, laws and frame contracts. |
+| `relational_field_refinements` | 3 | Field refinements that name an earlier field, proved at every write from the values the fields will hold. |
 | `zeroed_field_refinements` | 15 | Refined struct fields that `zeroed` would violate, through every way a value can be built. |
 
 ### `typestate_and_protocols`

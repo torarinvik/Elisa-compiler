@@ -80,6 +80,16 @@ for variant in pos neg; do
   "$stage1" -emit obj -o "$work/block-s1.o" "$fixture" || fail "stage1 could not lower block tails ($variant)"
 done
 
+# 3b. A callee named by a module path supplies no region either. Stage1 once checked only plain
+# callee names, so `Packed::width([...])` passed the checker and the backend declined it.
+module_call="$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/module_call_container_literal.neg.elisa"
+if "$stage1" -emit obj -o "$work/module-call.o" "$module_call" >"$work/module-call.log" 2>&1; then
+  fail "stage1 compiled a darray literal passed to a module-path callee: $(cat "$work/module-call.log")"
+fi
+grep -qE "module_call_container_literal\.neg\.elisa:20:[0-9]+-[0-9]+: darray literal has no region to allocate in" "$work/module-call.log" \
+  || fail "a darray literal passed to a module-path callee lost its diagnostic: $(cat "$work/module-call.log")"
+grep -Fq "backend declined" "$work/module-call.log" && fail "the backend, not the checker, rejected the module-path call: $(cat "$work/module-call.log")"
+
 # 4. No user-facing "in <arena>: scope" text survives anywhere in stage0's sources, and stage1's
 #    one mirrored message is byte-identical to stage0's helper output.
 # Count only CODE lines: diagnostic_messages.go documents the wording it replaced, in a
@@ -93,4 +103,4 @@ grep -Fq 'darray push has no region to grow into; a region is inferred from wher
   "$REPO_ROOT/src/semantic/semantic_api/diagnostic_messages/views_and_regions.elisa" \
   || fail "stage1's DarrayPushArenaRequired text has drifted from stage0's NoGrowthRegionMessage"
 
-echo "container-region-message smoke OK: darray/dict/set literals positioned + actionable, 3 valid destinations compile, 0 deprecated-wording sites, stage1 text in sync"
+echo "container-region-message smoke OK: darray/dict/set literals positioned + actionable, module-path callees checked, 3 valid destinations compile, 0 deprecated-wording sites, stage1 text in sync"

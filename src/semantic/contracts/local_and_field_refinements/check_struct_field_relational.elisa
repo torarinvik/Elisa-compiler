@@ -1,0 +1,320 @@
+# Relational struct field refinements. A field's `where` predicate may name the field itself and
+# earlier fields (`limit: i64 where limit > first`). A value entering such a field through a
+# construction, a record update, a field store or a parallel store is checked by putting the
+# values the fields will hold in place of the field names and proving the resulting instance
+# from integer constants and the facts on the path: `assert`, `requires`, an enclosing `if`
+# condition, and the failed condition of a `raise ... if` guard. A write to a field also
+# re-proves the refinements of the fields whose predicates name it. The prover reasons only
+# about integer fields, where `not (a <= b)` is `a > b`; anything else fails closed.
+#
+# A read of a refined field does not bring its refinement as a fact, for one field or several:
+# a mutable reference into a field (`alias: mutable i64& = &range.first`) writes it without
+# this check, so the refinement need not hold when the field is read.
+extend Semantic:
+    private:
+        # The row of `field` of `struct_name` in the refined-field table, or -1.
+        def sfcr_row(struct_name: sview, field: sview, struct_names: darray[sview]&, field_names: darray[sview]&) -> i64:
+            can Abort.Panic:
+                for index in 0..<struct_names.count |row: i64 = -1| -> row:
+                    row <- index.i64() if row < 0 and struct_names[index] == struct_name and field_names[index] == field
+
+        def sfcr_is_negation(operator: TokenKind) -> bool:
+            can Abort.Panic:
+                operator == TokenKind.Not or operator == TokenKind.Bang
+
+        def sfcr_negation(condition: Ast::Expr, pos: Ast::Pos) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                (Ast::Expr.Unary(TokenKind.Not, condition, pos))
+
+        # The comparison that holds exactly when `operator` fails, between integers.
+        def sfcr_complement(operator: TokenKind) -> TokenKind:
+            can Abort.Panic:
+                return when operator:
+                    TokenKind.Lt -> TokenKind.GtEq
+                    TokenKind.LtEq -> TokenKind.Gt
+                    TokenKind.Gt -> TokenKind.LtEq
+                    TokenKind.GtEq -> TokenKind.Lt
+                    TokenKind.EqEq -> TokenKind.BangEq
+                    TokenKind.BangEq -> TokenKind.EqEq
+                    _ -> operator
+
+        # Whether `fact` between two terms implies `goal` between the same two terms.
+        def sfcr_operator_implies(fact: TokenKind, goal: TokenKind) -> bool:
+            can Abort.Panic:
+                return true if fact == goal
+                return when fact:
+                    TokenKind.Lt -> goal == TokenKind.LtEq or goal == TokenKind.BangEq
+                    TokenKind.Gt -> goal == TokenKind.GtEq or goal == TokenKind.BangEq
+                    TokenKind.EqEq -> goal == TokenKind.LtEq or goal == TokenKind.GtEq
+                    _ -> false
+
+        # Whether `operator` joins two facts that both hold: `a and b`, or `not (a or b)`.
+        def sfcr_joins_both(operator: TokenKind, negated: bool) -> bool:
+            can Abort.Panic:
+                (operator == TokenKind.And and not negated) or (operator == TokenKind.Or and negated)
+
+        # A name, or a field path below one: an expression that reads the same storage each time.
+        def sfcr_is_place(expression: Ast::Expr) -> bool:
+            can Abort.Panic:
+                return match expression:
+                    Expr.Ident(_, _): true
+                    Expr.Field(object, _, _): sfcr_is_place(object)
+                    Expr.Paren(inner, _): sfcr_is_place(inner)
+                    _: false
+
+        # The receiver of a field store `receiver.field <- value`, when it is a place.
+        def sfcr_store_receiver(target: Ast::Expr) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                match target:
+                    Expr.Field(object, _, _):
+                        return object if sfcr_is_place(object)
+                    _:
+                        pass
+                (Ast::Expr.Absent)
+
+        # Whether a branch never continues past its last statement.
+        def sfcr_statements_leave(statements: darray[Ast::Stmt]&) -> bool:
+            can Abort.Panic:
+                return false if statements.count == 0
+                return match statements[statements.count - 1]:
+                    Stmt.Return(_, _) | Stmt.Break(_, _) | Stmt.Continue(_, _): true
+                    Stmt.Expr(expression, _): sfcr_is_leaving_call(expression)
+                    _: false
+
+        def sfcr_is_leaving_call(expression: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match expression:
+                    Expr.Call(callee, _, _, _):
+                        keyword: sview = ident_name_of(callee)
+                        return keyword == "raise" or keyword == "panic"
+                    _:
+                        return false
+
+        # Whether every name the predicate reads is an integer-typed field of `struct_name`.
+        # Only then may a failed comparison be read as its complement: for floating-point
+        # values NaN makes `a <= b` and `a > b` both false.
+        def sfcr_integer_fields_only(predicate: Ast::Expr, struct_name: sview, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return match predicate:
+                    Expr.Ident(name, _): interned_kind(field_type_id_of(table, struct_name, name), table) == SemTypeKind.Int
+                    Expr.IntLit(_, _): true
+                    Expr.BoolLit(_, _): true
+                    Expr.Paren(inner, _): sfcr_integer_fields_only(inner, struct_name, table)
+                    Expr.Unary(_, operand, _): sfcr_integer_fields_only(operand, struct_name, table)
+                    Expr.Binary(left, _, right, _): sfcr_integer_fields_only(left, struct_name, table) and sfcr_integer_fields_only(right, struct_name, table)
+                    _: false
+
+        # The predicate with every field name replaced by the value the field holds: `names[i]`
+        # by `values[i]`, and any other field by `receiver.field` when there is a receiver.
+        # Incomplete when a field has no value or the predicate has a shape the prover lacks.
+        def sfcr_instance(predicate: Ast::Expr, names: darray[sview]&, values: darray[Ast::Expr]&, receiver: Ast::Expr) -> (complete: bool, instance: Ast::Expr):
+            can Memory.Allocate, Abort.Panic:
+                match predicate:
+                    Expr.Ident(name, pos):
+                        for index in 0..<names.count:
+                            return (true, values[index]) if names[index] == name
+                        return (false, predicate) if receiver is Expr.Absent
+                        return (true, (Ast::Expr.Field(receiver, name, pos)))
+                    Expr.IntLit(_, _) | Expr.BoolLit(_, _):
+                        return (true, predicate)
+                    Expr.Paren(inner, pos):
+                        inner_instance: (complete: bool, instance: Ast::Expr) = sfcr_instance(inner, names, values, receiver)
+                        return (inner_instance.complete, (Ast::Expr.Paren(inner_instance.instance, pos)))
+                    Expr.Field(object, field, pos):
+                        object_instance: (complete: bool, instance: Ast::Expr) = sfcr_instance(object, names, values, receiver)
+                        return (object_instance.complete, (Ast::Expr.Field(object_instance.instance, field, pos)))
+                    Expr.Unary(operator, operand, pos):
+                        operand_instance: (complete: bool, instance: Ast::Expr) = sfcr_instance(operand, names, values, receiver)
+                        return (operand_instance.complete, (Ast::Expr.Unary(operator, operand_instance.instance, pos)))
+                    Expr.Binary(left, operator, right, pos):
+                        left_instance: (complete: bool, instance: Ast::Expr) = sfcr_instance(left, names, values, receiver)
+                        right_instance: (complete: bool, instance: Ast::Expr) = sfcr_instance(right, names, values, receiver)
+                        return (left_instance.complete and right_instance.complete, (Ast::Expr.Binary(left_instance.instance, operator, right_instance.instance, pos)))
+                    _:
+                        return (false, predicate)
+
+        # Structural equality of side-effect-free integer terms: names, field paths, constants
+        # and their arithmetic. Calls and indexing never match: two evaluations need not agree.
+        def sfcr_same(left: Ast::Expr, right: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                left_constant: (found: bool, value: i64) = fold_const_int(left)
+                right_constant: (found: bool, value: i64) = fold_const_int(right)
+                return left_constant.found and right_constant.found and left_constant.value == right_constant.value if left_constant.found or right_constant.found
+                bare_right: Ast::Expr = emz_unparen(right)
+                match emz_unparen(left):
+                    Expr.Ident(left_name, _):
+                        return match bare_right:
+                            Expr.Ident(right_name, _): left_name == right_name
+                            _: false
+                    Expr.Field(left_object, left_field, _):
+                        return match bare_right:
+                            Expr.Field(right_object, right_field, _): left_field == right_field and sfcr_same(left_object, right_object)
+                            _: false
+                    Expr.Unary(left_operator, left_operand, _):
+                        return match bare_right:
+                            Expr.Unary(right_operator, right_operand, _): left_operator == right_operator and sfcr_same(left_operand, right_operand)
+                            _: false
+                    Expr.Binary(left_left, left_operator, left_right, _):
+                        return match bare_right:
+                            Expr.Binary(right_left, right_operator, right_right, _): left_operator == right_operator and sfcr_same(left_left, right_left) and sfcr_same(left_right, right_right)
+                            _: false
+                    _:
+                        return false
+
+        # Whether `fact`, read as its negation when `negated`, implies `left goal right`.
+        def sfcr_fact_implies(fact: Ast::Expr, negated: bool, left: Ast::Expr, goal: TokenKind, right: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match fact:
+                    Expr.Paren(inner, _):
+                        return sfcr_fact_implies(inner, negated, left, goal, right)
+                    Expr.Unary(operator, operand, _):
+                        return sfcr_is_negation(operator) and sfcr_fact_implies(operand, not negated, left, goal, right)
+                    Expr.Binary(fact_left, operator, fact_right, _):
+                        return (sfcr_fact_implies(fact_left, negated, left, goal, right) or sfcr_fact_implies(fact_right, negated, left, goal, right)) if sfcr_joins_both(operator, negated)
+                        return false if not is_where_comparison(operator)
+                        held: TokenKind = sfcr_complement(operator) if negated else operator
+                        return true if sfcr_same(fact_left, left) and sfcr_same(fact_right, right) and sfcr_operator_implies(held, goal)
+                        return sfcr_same(fact_left, right) and sfcr_same(fact_right, left) and sfcr_operator_implies(flip_comparison(held), goal)
+                    _:
+                        return false
+
+        # `apply_bound_comparison`, with `==` read as both bounds.
+        def sfcr_apply_bound(operator: TokenKind, value: i64, lo_ref: mutable i64&, hi_ref: mutable i64&, any_ref: mutable bool&) -> void:
+            can Abort.Panic:
+                if operator == TokenKind.EqEq:
+                    apply_bound_comparison(TokenKind.GtEq, value, lo_ref, hi_ref, any_ref)
+                    apply_bound_comparison(TokenKind.LtEq, value, lo_ref, hi_ref, any_ref)
+                else:
+                    apply_bound_comparison(operator, value, lo_ref, hi_ref, any_ref)
+
+        # Narrow [lo, hi] by the constant bounds `fact` (or its negation) places on `value`.
+        def sfcr_accumulate_bounds(fact: Ast::Expr, negated: bool, value: Ast::Expr, lo_ref: mutable i64&, hi_ref: mutable i64&, any_ref: mutable bool&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match fact:
+                    Expr.Paren(inner, _):
+                        sfcr_accumulate_bounds(inner, negated, value, lo_ref, hi_ref, any_ref)
+                    Expr.Unary(operator, operand, _):
+                        sfcr_accumulate_bounds(operand, not negated, value, lo_ref, hi_ref, any_ref) if sfcr_is_negation(operator)
+                    Expr.Binary(fact_left, operator, fact_right, _):
+                        if sfcr_joins_both(operator, negated):
+                            sfcr_accumulate_bounds(fact_left, negated, value, lo_ref, hi_ref, any_ref)
+                            sfcr_accumulate_bounds(fact_right, negated, value, lo_ref, hi_ref, any_ref)
+                        elif is_where_comparison(operator):
+                            held: TokenKind = sfcr_complement(operator) if negated else operator
+                            right_constant: (found: bool, value: i64) = fold_const_int(fact_right)
+                            left_constant: (found: bool, value: i64) = fold_const_int(fact_left)
+                            sfcr_apply_bound(held, right_constant.value, lo_ref, hi_ref, any_ref) if right_constant.found and sfcr_same(fact_left, value)
+                            sfcr_apply_bound(flip_comparison(held), left_constant.value, lo_ref, hi_ref, any_ref) if left_constant.found and sfcr_same(fact_right, value)
+                    _:
+                        pass
+
+        # The interval the facts confine `value` to; the full i64 range when they say nothing.
+        def sfcr_interval(value: Ast::Expr, facts: darray[Ast::Expr]&) -> (lo: i64, hi: i64):
+            can Memory.Allocate, Abort.Panic:
+                constant: (found: bool, value: i64) = fold_const_int(value)
+                return (constant.value, constant.value) if constant.found
+                lo: mutable i64 = -9223372036854775807 - 1
+                hi: mutable i64 = 9223372036854775807
+                any_bound: mutable bool = false
+                for fact in facts |lo, hi, any_bound|:
+                    sfcr_accumulate_bounds(fact, false, value, lo, hi, any_bound)
+                (lo, hi)
+
+        def sfcr_comparison_holds(left: Ast::Expr, operator: TokenKind, right: Ast::Expr, facts: darray[Ast::Expr]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if any fact in facts where sfcr_fact_implies(fact, false, left, operator, right)
+                left_range: (lo: i64, hi: i64) = sfcr_interval(left, facts)
+                right_range: (lo: i64, hi: i64) = sfcr_interval(right, facts)
+                return when operator:
+                    TokenKind.Gt -> left_range.lo > right_range.hi
+                    TokenKind.GtEq -> left_range.lo >= right_range.hi
+                    TokenKind.Lt -> left_range.hi < right_range.lo
+                    TokenKind.LtEq -> left_range.hi <= right_range.lo
+                    TokenKind.EqEq -> left_range.lo == left_range.hi and right_range.lo == right_range.hi and left_range.lo == right_range.lo
+                    TokenKind.BangEq -> left_range.hi < right_range.lo or right_range.hi < left_range.lo
+                    _ -> false
+
+        # Whether the facts prove `goal`, or its negation when `negated`.
+        def sfcr_holds(goal: Ast::Expr, negated: bool, facts: darray[Ast::Expr]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match goal:
+                    Expr.Paren(inner, _):
+                        return sfcr_holds(inner, negated, facts)
+                    Expr.BoolLit(truth, _):
+                        return truth != negated
+                    Expr.Unary(operator, operand, _):
+                        return sfcr_is_negation(operator) and sfcr_holds(operand, not negated, facts)
+                    Expr.Binary(left, operator, right, _):
+                        return (sfcr_holds(left, negated, facts) and sfcr_holds(right, negated, facts)) if sfcr_joins_both(operator, negated)
+                        return (sfcr_holds(left, negated, facts) or sfcr_holds(right, negated, facts)) if sfcr_joins_both(operator, not negated)
+                        return false if not is_where_comparison(operator)
+                        held: TokenKind = sfcr_complement(operator) if negated else operator
+                        return sfcr_comparison_holds(left, held, right, facts)
+                    _:
+                        return false
+
+        # Whether the refinement of `field` of `struct_name` holds once the fields in `names`
+        # hold `values` and, when there is a receiver, every other field keeps its value there.
+        def sfcr_field_proven(struct_name: sview, field: sview, names: darray[sview]&, values: darray[Ast::Expr]&, receiver: Ast::Expr, struct_names: darray[sview]&, field_names: darray[sview]&, field_predicates: darray[Ast::Expr]&, established: darray[Ast::Expr]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                row: i64 = sfcr_row(struct_name, field, struct_names, field_names)
+                return false if row < 0
+                predicate: Ast::Expr = field_predicates[row.usize()]
+                return false if not sfcr_integer_fields_only(predicate, struct_name, table)
+                instance: (complete: bool, instance: Ast::Expr) = sfcr_instance(predicate, names, values, receiver)
+                return false if not instance.complete
+                sfcr_holds(instance.instance, false, established)
+
+        # Report every refined field of `struct_name` that a write leaves unproven although the
+        # write does not name it: its predicate names a written field. The written fields are
+        # decided where their values are checked. A compound write is never proved here.
+        def sfcr_check_dependents(struct_name: sview, names: darray[sview]&, values: darray[Ast::Expr]&, receiver: Ast::Expr, pos: Ast::Pos, compound: bool, struct_names: darray[sview]&, field_names: darray[sview]&, field_predicates: darray[Ast::Expr]&, established: darray[Ast::Expr]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for row in 0..<struct_names.count |table| -> table:
+                    continue if struct_names[row] != struct_name or (any name in names where name == field_names[row])
+                    continue if not (any name in names where refinement_mentions_name(field_predicates[row], name))
+                    proven: bool = not compound and sfcr_field_proven(struct_name, field_names[row], names, values, receiver, struct_names, field_names, field_predicates, established, table)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.StructFieldRefinementUnproven, name: field_names[row], pos: pos, line: pos.line, expected: struct_name, actual: ""}) if not proven
+
+        # The positions of a multi-target store's side: `a, b <- x, y` holds both sides as
+        # arrays and `a, b <- (x, y)` its values as a tuple. None for any other expression.
+        def sfcr_positions(expression: Ast::Expr) -> darray[Ast::Expr]:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _):
+                        return [element for element in elements]
+                    Expr.Paren(inner, _):
+                        return sfcr_positions(inner)
+                    _:
+                        return []
+
+        # A parallel store `a.first, a.limit <- x, y` writes its fields together, so each
+        # receiver's refinements are proved with all of its written fields replaced at once.
+        # Values that are not written out position by position prove nothing.
+        def sfcr_check_parallel_store(target: Ast::Expr, value: Ast::Expr, pos: Ast::Pos, struct_names: darray[sview]&, field_names: darray[sview]&, field_lo: darray[i64]&, field_hi: darray[i64]&, field_predicates: darray[Ast::Expr]&, established: darray[Ast::Expr]&, param_names: darray[sview]&, param_types: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                targets: darray[Ast::Expr] = sfcr_positions(target)
+                return if targets.count == 0
+                supplied: darray[Ast::Expr] = sfcr_positions(value)
+                values: darray[Ast::Expr] = supplied if supplied.count == targets.count else [(Ast::Expr.Absent) for target_element in targets]
+                for index in 0..<targets.count |table| -> table:
+                    receiver: Ast::Expr = sfcr_store_receiver(targets[index])
+                    continue if receiver is Expr.Absent
+                    # Each receiver is checked once, at its first written field.
+                    checked_before: bool = for earlier in 0..<index |repeated: bool = false| -> repeated:
+                        repeated <- true if sfcr_same(sfcr_store_receiver(targets[earlier]), receiver)
+                    continue if checked_before
+                    owner: sview = sfcu_expr_struct_type(receiver, param_names, param_types, table)
+                    continue if owner == ""
+                    names: mutable darray[sview] = []
+                    written: mutable darray[Ast::Expr] = []
+                    for other in 0..<targets.count |names, written|:
+                        if sfcr_same(sfcr_store_receiver(targets[other]), receiver):
+                            names.push(sfcu_store_field(targets[other]))
+                            written.push(values[other])
+                    for slot in 0..<names.count |table| -> table:
+                        continue if not sfcu_field_refined(owner, names[slot], struct_names, field_names)
+                        window: (lo: i64, hi: i64) = sfcu_field_window(owner, names[slot], struct_names, field_names, field_lo, field_hi)
+                        proven: bool = sfcu_value_within_window(written[slot], window.lo, window.hi, established) or sfcr_field_proven(owner, names[slot], names, written, receiver, struct_names, field_names, field_predicates, established, table)
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.StructFieldRefinementUnproven, name: names[slot], pos: pos, line: pos.line, expected: owner, actual: ""}) if not proven
+                    table <- sfcr_check_dependents(owner, names, written, receiver, pos, false, struct_names, field_names, field_predicates, established, table)

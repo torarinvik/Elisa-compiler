@@ -51,4 +51,36 @@ module-qualified alias (`-> Cli::ExitStatus`) is checked like a bare one.
 
 Under SMT, a `requires` that mentions the value can supply the proof.
 
+## Fields that name earlier fields
+
+A field refinement may name another integer field of the same struct:
+
+```elisa
+error Failure:
+    Empty
+
+struct Range:
+    first: mutable i64
+    limit: mutable i64 where limit > first
+
+def make(first: i64, limit: i64) -> Range error[Failure]:
+    raise Failure.Empty if limit <= first
+    return Range{first: first, limit: limit}
+```
+
+- Every write that can change the relation is proved: a construction, a record update
+  (`range{first = 0}`), a store (`range.first <- x`) and a parallel store. A store to `first`
+  re-proves `limit`, which depends on it.
+- The proof substitutes the values the fields will hold and uses the facts on the path: a
+  `raise ... if` or `return ... if` guard, an `if` condition (and its negation in `else`), a
+  `requires`, an `assert` and constants. A call or a write to a named value drops the facts.
+- A compound write (`range.first += 1`) to a field that another field's refinement names is
+  never proved.
+- Only integer fields take part: the complement of a float comparison does not hold for NaN.
+- A read of a refined field brings no fact, as for single-field refinements: a mutable reference
+  into the field can write it without the check. State the relation with `requires` where it
+  is needed.
+
+Regression fixture: `test/parity/contracts_and_proofs/contracts_and_refinements/relational_field_refinement_smoke.sh`.
+
 Regression fixture: `test/parity/contracts_and_proofs/contracts_and_refinements/refinement_gaps_smoke.sh`.
