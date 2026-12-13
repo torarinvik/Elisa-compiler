@@ -1,0 +1,270 @@
+# Stage1 backend — the darray methods that update their receiver in place and return it:
+# `push`, `reserve`, `truncate`, `clear` and `extend`, lowered on the receiver's address, and
+# their use as values, which yields the updated receiver.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # The darray methods that update their receiver through its address, with the number
+        # of arguments each takes.
+        def darray_address_update(method: sview, argument_count: usize) -> bool:
+            (argument_count == 1 and (method == "push" or method == "reserve" or method == "truncate" or method == "extend")) or (argument_count == 0 and method == "clear")
+
+        # Updates the darray at the place OBJECT in place by `push`, `reserve`, `truncate`,
+        # `clear` or `extend`, and gives its address; null when OBJECT is no addressable darray,
+        # the method is another, or a part declines. `truncate(n)` shrinks to min(count, n), and
+        # `clear` keeps the backing: darray elements are plain values in an arena. LINE places
+        # the expressions `extend` builds.
+        def emit_darray_update_in_place(object: Expr, method: sview, arguments: darray[Expr]&, line: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            update_type: ValueType = darray_type_behind_expr(object, local_scope, structs)
+            return null if update_type.kind != TypeKind.DArray or not darray_address_update(method, arguments.count)
+            if (darray_address_of_expr(object, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is slot:
+                # Growth comes from the arena the container was DECLARED under, not the
+                # ambient one (see growth_arena_for).
+                growth: mutable Runtime = growth_runtime_for(object, local_scope, runtime)
+                if method == "push":
+                    return slot if (emit_darray_push(slot, update_type, arguments[0], local_scope, fns, structs, generics, &growth, m, ctx, builder) can Global{Read,Write})
+                    return null
+                if method == "extend":
+                    return slot if (emit_darray_extend(object, update_type, arguments[0], line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) == EmitStatus.Open
+                    return null
+                if method == "reserve":
+                    if (emit_reserve_bound(arguments[0], local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is bound:
+                        return slot if (emit_darray_reserve(slot, update_type, bound, structs, growth, m, ctx, builder, ReserveGrowth.Doubling) can Global{Read,Write})
+                    return null
+                pointer_bits: u32 = structs.target.target_pointer_bits
+                count_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, darray_llvm_type(structs, ctx), slot, 1, "darray.update.count.pointer")
+                if method == "clear":
+                    darray_store_size(builder, llvm_constant_integer(LLVMInt64TypeInContext(ctx), 0, 0), count_pointer, ctx, pointer_bits)
+                    return slot
+                if (emit_expression(arguments[0], ValueType{kind: TypeKind.Unsigned, bits: pointer_bits}, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is limit_value:
+                    limit: LLVMValueRef = darray_size_value_i64(limit_value, ctx, builder, "truncate.limit")
+                    count: LLVMValueRef = darray_load_size_i64(count_pointer, ctx, builder, "truncate.count", pointer_bits)
+                    smaller: LLVMValueRef = LLVMBuildICmp(builder, 36, limit, count, "truncate.smaller")
+                    darray_store_size(builder, LLVMBuildSelect(builder, smaller, limit, count, "truncate.new"), count_pointer, ctx, pointer_bits)
+                    return slot
+            null
+
+        # `OBJECT.METHOD(ARGUMENTS)`, where OBJECT is a darray place or a chain of these updates
+        # on one, such as `xs.truncate(n).push(v)`, used as a value: an element of the tuple a
+        # multi-name `rebind` binds, say. Each step updates the chain's receiver in place, and
+        # the value is the receiver afterwards, the same container, as the methods return.
+        # Null for another method, and when a step declines.
+        def emit_darray_update_value(object: Expr, method: sview, arguments: darray[Expr]&, line: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if not darray_address_update(method, arguments.count)
+            if object is Expr.Call(prefix_callee, prefix_arguments, _, prefix_line):
+                if prefix_callee is Expr.Field(prefix_object, prefix_method, _):
+                    if is_darray_address_update(object):
+                        return null if (emit_darray_update_value(prefix_object, prefix_method, prefix_arguments, prefix_line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) == null
+            if (emit_darray_update_in_place(threaded_chain_receiver(object), method, arguments, line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is slot:
+                return LLVMBuildLoad2(builder, darray_llvm_type(structs, ctx), slot, "darray.updated")
+            null
+
+        # Whether EXPRESSION is a call of one of the in-place updates darray_address_update
+        # names, such as `xs.truncate(n)`.
+        def is_darray_address_update(expression: Expr) -> bool:
+            if expression is Expr.Call(callee, arguments, _, _):
+                if callee is Expr.Field(_, method, _):
+                    return darray_address_update(method, arguments.count)
+            false
+
+        # The receiver of a method call, or the expression itself when it is none.
+        def call_receiver(expression: Expr) -> Expr:
+            if expression is Expr.Call(callee, _, _, _):
+                if callee is Expr.Field(receiver, _, _):
+                    return receiver
+            expression
+
+        # The place a chain of in-place darray updates starts from: `xs` in
+        # `xs.truncate(n).push(v)`.
+        def threaded_chain_receiver(expression: Expr) -> Expr:
+            while is_darray_address_update(receiver) |receiver: mutable Expr = expression| -> receiver:
+                receiver <- call_receiver(receiver)
+
+        # `xs.extend(ys)` — append every element of the source darray to the
+        # target. Lowered as a push loop over the source's elements (behaviourally
+        # identical to stage0's grow+copy; exit-code-verified). The per-element
+        # value rides as a synthesized `ys[__extend_idx]` index expression so it
+        # reuses emit_darray_push (which handles growth) and the index-read path.
+        # TARGET is the darray place, of type TARGET_TYPE, and SOURCE what is appended; LINE
+        # places the expressions the lowering builds.
+        def emit_darray_extend(target: Expr, target_type: ValueType, source: Expr, line: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            ext_source_type: mutable ValueType = darray_type_behind_expr(source, local_scope, structs)
+            ext_source_type <- expression_type(source, local_scope, fns, structs, generics) if ext_source_type.kind == TypeKind.Unmodeled
+            # `darray[u8].extend(sview)` is the byte-copy form used by the
+            # compiler's header/parser tooling (`out.extend(text)`). A string
+            # view is not a darray, so the darray-only path below would decline
+            # every such helper and leave its body as an unresolved declaration.
+            # A STRING-LITERAL source (`domain_storage.extend("elisa.disjoint.")`)
+            # emits as an sview `{ptr, len}` at expected SView, so it reuses this path.
+            ext_source_is_strlit: mutable bool = false
+            match source:
+                Expr.StringLit(ext_strlit_text, _):
+                    ext_source_is_strlit <- true
+                _:
+                    pass
+            # A LITERAL source (`sb.extend([0.u8()])`, how the std terminates a
+            # string builder). A literal has no address, so both loop paths below
+            # declined on darray_address_of_expr. There is nothing to loop over
+            # either — the element count is known here, so push each element
+            # expression straight through emit_darray_push (which handles growth).
+            match source:
+                Expr.Array(ext_lit_elements, ext_lit_line):
+                    if (darray_address_of_expr(target, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ext_lit_target_slot:
+                        ext_lit_growth_runtime: Runtime = growth_runtime_for(target, local_scope, runtime)
+                        ext_lit_declined: mutable bool = false
+                        for ext_lit_element in ext_lit_elements |ext_lit_declined, ext_lit_target_slot, target_type, local_scope, fns, structs, generics, ext_lit_growth_runtime, m, ctx, builder|:
+                            ext_lit_declined <- true if not (emit_darray_push(ext_lit_target_slot, target_type, ext_lit_element, local_scope, fns, structs, generics, &ext_lit_growth_runtime, m, ctx, builder) can Global{Read,Write})
+                        return EmitStatus.Declined if ext_lit_declined
+                        return EmitStatus.Open
+                    return EmitStatus.Declined
+                _:
+                    pass
+            # `xs.extend(v)` where v is a `view[T]` — a VIEW source. Same shape
+            # as the sview byte-copy below (loop the length, push `src[i]`),
+            # but element-typed rather than fixed to u8, and the element types
+            # must agree. Indexing a view is already lowered, so the loop
+            # reuses it exactly as the sview path does.
+            if ext_source_type.kind == TypeKind.View and target_type.kind == TypeKind.DArray:
+                ext_view_element: ValueType = view_element_of(ext_source_type, structs)
+                ext_view_target_element: ValueType = darray_element_of(target_type, structs)
+                return EmitStatus.Declined if:
+                    ext_view_element.kind == TypeKind.Unmodeled or ext_view_target_element.kind == TypeKind.Unmodeled
+                    ext_view_element.kind != ext_view_target_element.kind or ext_view_element.bits != ext_view_target_element.bits
+                ext_view_struct: ValueType = view_struct_type(ext_source_type, structs)
+                return EmitStatus.Declined if ext_view_struct.kind == TypeKind.Unmodeled
+                if (darray_address_of_expr(target, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ext_view_target_slot:
+                    ext_view_growth_runtime: Runtime = growth_runtime_for(target, local_scope, runtime)
+                    if (emit_expression(source, ext_view_struct, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ext_view_value:
+                        ext_view_i64: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+                        ext_view_len: LLVMValueRef = darray_size_value_i64(LLVMBuildExtractValue(builder, ext_view_value, 1, "extend.view.len.raw"), ctx, builder, "extend.view.len")
+                        # Plain numeric elements: grow once and memmove (see emit_darray_append_copy).
+                        if append_copy_element_ok(ext_view_element, ext_view_target_element):
+                            ext_view_data: LLVMValueRef = LLVMBuildExtractValue(builder, ext_view_value, 0, "extend.view.data")
+                            return EmitStatus.Open if (emit_darray_append_copy(ext_view_target_slot, target_type, ext_view_len, ext_view_data, false, structs, ext_view_growth_runtime, m, ctx, builder) can Global{Read,Write})
+                            return EmitStatus.Declined
+                        ext_view_index_slot: LLVMValueRef = build_entry_alloca(builder, ext_view_i64, "extend.view.i")
+                        _ = LLVMBuildStore(builder, llvm_constant_integer(ext_view_i64, 0, 0), ext_view_index_slot)
+                        declare_local(local_scope, "__extend_view_idx", ext_view_index_slot, ValueType{kind: TypeKind.Signed, bits: 64})
+                        ext_view_function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+                        ext_view_cond: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, ext_view_function, "extend.view.cond")
+                        ext_view_body: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, ext_view_function, "extend.view.body")
+                        ext_view_done: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, ext_view_function, "extend.view.done")
+                        _ = LLVMBuildBr(builder, ext_view_cond)
+                        LLVMPositionBuilderAtEnd(builder, ext_view_cond)
+                        ext_view_index: LLVMValueRef = LLVMBuildLoad2(builder, ext_view_i64, ext_view_index_slot, "extend.view.cur")
+                        ext_view_more: LLVMValueRef = LLVMBuildICmp(builder, 36, ext_view_index, ext_view_len, "extend.view.more")
+                        _ = LLVMBuildCondBr(builder, ext_view_more, ext_view_body, ext_view_done)
+                        LLVMPositionBuilderAtEnd(builder, ext_view_body)
+                        ext_view_index_expr: Expr = Expr.Index(source, Expr.Ident("__extend_view_idx", line), line)
+                        if (emit_darray_push(ext_view_target_slot, target_type, ext_view_index_expr, local_scope, fns, structs, generics, &ext_view_growth_runtime, m, ctx, builder) can Global{Read,Write}):
+                            ext_view_next: LLVMValueRef = LLVMBuildAdd(builder, ext_view_index, llvm_constant_integer(ext_view_i64, 1, 0), "extend.view.next")
+                            _ = LLVMBuildStore(builder, ext_view_next, ext_view_index_slot)
+                            _ = LLVMBuildBr(builder, ext_view_cond)
+                            LLVMPositionBuilderAtEnd(builder, ext_view_done)
+                            return EmitStatus.Open
+                        return EmitStatus.Declined
+                return EmitStatus.Declined
+            if (ext_source_type.kind == TypeKind.SView or ext_source_is_strlit) and target_type.kind == TypeKind.DArray:
+                ext_byte_element: ValueType = darray_element_of(target_type, structs)
+                return EmitStatus.Declined if ext_byte_element.kind != TypeKind.Unsigned or ext_byte_element.bits != 8
+                ext_sview_source_type: ValueType = ValueType{kind: TypeKind.SView, bits: 0}
+                if (darray_address_of_expr(target, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ext_sview_target_slot:
+                    ext_sview_growth_runtime: Runtime = growth_runtime_for(target, local_scope, runtime)
+                    if (emit_expression(source, ext_sview_source_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ext_sview_value:
+                        ext_sview_len: LLVMValueRef = LLVMBuildExtractValue(builder, ext_sview_value, 1, "extend.sview.len")
+                        # A byte copy: grow once and memmove (see emit_darray_append_copy).
+                        ext_sview_data: LLVMValueRef = LLVMBuildExtractValue(builder, ext_sview_value, 0, "extend.sview.data")
+                        # A negative `.len` denotes an empty view. 40 = SLT.
+                        ext_sview_negative: LLVMValueRef = LLVMBuildICmp(builder, 40, ext_sview_len, llvm_constant_integer(LLVMTypeOf(ext_sview_len), 0, 0), "extend.sview.neg")
+                        ext_sview_count: LLVMValueRef = LLVMBuildSelect(builder, ext_sview_negative, llvm_constant_integer(LLVMTypeOf(ext_sview_len), 0, 0), ext_sview_len, "extend.sview.count")
+                        return EmitStatus.Open if (emit_darray_append_copy(ext_sview_target_slot, target_type, ext_sview_count, ext_sview_data, false, structs, ext_sview_growth_runtime, m, ctx, builder) can Global{Read,Write})
+                        return EmitStatus.Declined
+                return EmitStatus.Declined
+            # `dst.extend([x for x in xs])` — a COMPREHENSION source, the shape the
+            # semantic layer's scope walkers use (`bound.extend([p for p in params])`).
+            # A comprehension is a VALUE with no address, so the darray path below
+            # could not take one and declined. Materializing it matters beyond just
+            # getting an address: the loop re-emits the source expression once per
+            # iteration as `src[__extend_idx]`, so handing it the comprehension
+            # directly would REBUILD THE WHOLE LIST on every element — quadratic,
+            # and each rebuild allocates. Emit it ONCE into a temp local and let the
+            # ordinary loop read that local by name.
+            # Only an Ident / Field / Index names storage we can take the address
+            # of. Every other darray-valued argument is a VALUE — a comprehension
+            # (`bound.extend([p for p in params])`), a call (`buffer.extend(f"...")`,
+            # since an f-string desugars to `__fstr(chunks…)` returning darray[u8]),
+            # a ternary between two f-strings, a block. Those all declined here.
+            #
+            # Materializing matters beyond just getting an address: the loop below
+            # re-emits its source once per element as `src[__extend_idx]`, so passing
+            # a value expression straight through would RE-EVALUATE IT PER BYTE —
+            # quadratic, allocating each time, and calling any side-effecting callee
+            # once per element. Emit it ONCE into a temp local instead.
+            ext_src_expr: mutable Expr = source
+            ext_addressable: mutable bool = false
+            match source:
+                Expr.Ident(ext_a_name, ext_a_line):
+                    ext_addressable <- true
+                _:
+                    pass
+            match source:
+                Expr.Field(ext_f_head, ext_f_name, ext_f_line):
+                    ext_addressable <- true
+                _:
+                    pass
+            match source:
+                Expr.Index(ext_i_obj, ext_i_idx, ext_i_line):
+                    ext_addressable <- true
+                _:
+                    pass
+            if not ext_addressable:
+                ext_value_type: mutable ValueType = expression_type(source, local_scope, fns, structs, generics)
+                ext_value_type <- target_type if ext_value_type.kind != TypeKind.DArray
+                if ext_value_type.kind == TypeKind.DArray:
+                    if (emit_expression(source, ext_value_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ext_materialized:
+                        ext_tmp_slot: LLVMValueRef = build_entry_alloca(builder, darray_llvm_type(structs, ctx), "extend.value.tmp")
+                        _ = LLVMBuildStore(builder, ext_materialized, ext_tmp_slot)
+                        declare_local(local_scope, "__extend_value", ext_tmp_slot, ext_value_type)
+                        ext_src_expr <- Expr.Ident("__extend_value", line)
+                        ext_source_type <- ext_value_type
+                    else:
+                        return EmitStatus.Declined
+            return EmitStatus.Declined if ext_source_type.kind != TypeKind.DArray
+            if (darray_address_of_expr(target, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ext_target_slot:
+                if (darray_address_of_expr(ext_src_expr, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ext_source_slot:
+                    ext_growth_runtime: Runtime = growth_runtime_for(target, local_scope, runtime)
+                    ext_i64: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+                    ext_header: LLVMTypeRef = darray_llvm_type(structs, ctx)
+                    # Snapshot the source count before the loop (a self-extend then
+                    # copies only the original elements, matching a grow+copy).
+                    ext_count_ptr: LLVMValueRef = LLVMBuildStructGEP2(builder, ext_header, ext_source_slot, 1, "extend.src.cnt.ptr")
+                    ext_count: LLVMValueRef = darray_load_size_i64(ext_count_ptr, ctx, builder, "extend.src.cnt", structs.target.target_pointer_bits)
+                    # Plain numeric elements: grow once and memmove (see emit_darray_append_copy).
+                    # The source's items pointer is read after the growth, so a self-extend
+                    # copies from the reallocated backing.
+                    if append_copy_element_ok(darray_element_of(ext_source_type, structs), darray_element_of(target_type, structs)):
+                        return EmitStatus.Open if (emit_darray_append_copy(ext_target_slot, target_type, ext_count, ext_source_slot, true, structs, ext_growth_runtime, m, ctx, builder) can Global{Read,Write})
+                        return EmitStatus.Declined
+                    ext_idx_slot: LLVMValueRef = build_entry_alloca(builder, ext_i64, "extend.i")
+                    _ = LLVMBuildStore(builder, llvm_constant_integer(ext_i64, 0, 0), ext_idx_slot)
+                    declare_local(local_scope, "__extend_idx", ext_idx_slot, ValueType{kind: TypeKind.Signed, bits: 64})
+                    ext_function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+                    ext_cond: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, ext_function, "extend.cond")
+                    ext_bodyb: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, ext_function, "extend.body")
+                    ext_done: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, ext_function, "extend.done")
+                    _ = LLVMBuildBr(builder, ext_cond)
+                    LLVMPositionBuilderAtEnd(builder, ext_cond)
+                    ext_cur: LLVMValueRef = LLVMBuildLoad2(builder, ext_i64, ext_idx_slot, "extend.cur")
+                    ext_more: LLVMValueRef = LLVMBuildICmp(builder, 40, ext_cur, ext_count, "extend.more")
+                    _ = LLVMBuildCondBr(builder, ext_more, ext_bodyb, ext_done)
+                    LLVMPositionBuilderAtEnd(builder, ext_bodyb)
+                    ext_index_expr: Expr = Expr.Index(ext_src_expr, Expr.Ident("__extend_idx", line), line)
+                    if (emit_darray_push(ext_target_slot, target_type, ext_index_expr, local_scope, fns, structs, generics, &ext_growth_runtime, m, ctx, builder) can Global{Read,Write}):
+                        _ = LLVMBuildStore(builder, LLVMBuildAdd(builder, ext_cur, llvm_constant_integer(ext_i64, 1, 0), "extend.next"), ext_idx_slot)
+                        _ = LLVMBuildBr(builder, ext_cond)
+                        LLVMPositionBuilderAtEnd(builder, ext_done)
+                        return EmitStatus.Open
+                    return EmitStatus.Declined
+                return EmitStatus.Declined
+            return EmitStatus.Declined
