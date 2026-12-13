@@ -48,9 +48,9 @@ extend Backend:
             while tuple_value is Expr.Block(nested_statements, nested_value, _, _) |leading, tuple_value|:
                 leading.extend(nested_statements)
                 tuple_value <- nested_value
-            # A value `if`/`match` yielding one tuple per branch (docs/119 §2.1/§4): each branch
-            # destructures into the shared target slots, and `=` targets bind after the join.
-            if tuple_value is Expr.If or tuple_value is Expr.Match or tuple_value is Expr.Call or tuple_value is Expr.Ident or tuple_value is Expr.Field or tuple_value is Expr.Index:
+            # A value `if`/`match`/`catch` yielding one tuple per branch (docs/119 §2.1/§4): each
+            # branch destructures into the shared target slots, and `=` targets bind after the join.
+            if tuple_value is Expr.If or tuple_value is Expr.Match or tuple_value is Expr.Catch or tuple_value is Expr.Call or tuple_value is Expr.Ident or tuple_value is Expr.Field or tuple_value is Expr.Index:
                 branch_have_slots: mutable darray[bool] = []
                 for branch_target_name in target_names |branch_have_slots|:
                     branch_have_slots.push(operator == TokenKind.LArrow and branch_target_name != "_")
@@ -199,7 +199,7 @@ extend Backend:
                     # them from shadowing the real targets past this point.
                     slot_match_types: mutable darray[ValueType] = []
                     for slot_type_index in 0..<slots.count |slot_match_types, local_scope, structs, generics|:
-                        slot_match_types.push(match_arm_tuple_type(slot_arms, slot_type_index, types[slot_type_index], slots.count, slot_scrutinee, slot_match_pos, local_scope, fns, structs, generics))
+                        slot_match_types.push(match_arm_tuple_type(slot_arms, slot_type_index, types[slot_type_index], slots.count, slot_scrutinee, slot_match_pos, false, local_scope, fns, structs, generics))
                     slot_match_unmodeled: mutable bool = false
                     for slot_match_type in slot_match_types |slot_match_unmodeled|:
                         slot_match_unmodeled <- true if slot_match_type.kind == TypeKind.Unmodeled
@@ -220,8 +220,11 @@ extend Backend:
                 _:
                     # A named tuple returned by a call (or held in a local) is already
                     # an LLVM aggregate. Evaluate it once and extract each component;
-                    # no heap box or repeated call is needed for destructuring.
-                    aggregate_type: ValueType = expression_type(value, local_scope, fns, structs, generics)
+                    # no heap box or repeated call is needed for destructuring. A value
+                    # `catch` has no tuple type of its own: each position is typed from
+                    # the arms projected onto it, as for a value `match`, and the catch
+                    # is emitted once as that tuple.
+                    aggregate_type: ValueType = caught_tuple_type(value, types, local_scope, fns, structs, generics) if value is Expr.Catch(_, _, _) else expression_type(value, local_scope, fns, structs, generics)
                     return EmitStatus.Declined if aggregate_type.kind != TypeKind.Struct
                     aggregate_index: usize = aggregate_type.bits.usize()
                     return EmitStatus.Declined if structs.records.names[aggregate_index] != "" or structs.records.field_count[aggregate_index] != names.count
@@ -338,7 +341,9 @@ extend Backend:
 
         # Position `index`'s type for a tuple-yielding `match`: the known type, else the first
         # single-expression arm whose tuple has one element per position.
-        def match_arm_tuple_type(arms: darray[MatchArm]&, index: usize, known: ValueType, width: usize, scrutinee: Expr, match_pos: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        # The type of position INDEX of the tuples a value `match` (or, with CAUGHT, a value
+        # `catch`) over SCRUTINEE yields, or KNOWN where the target already has a type.
+        def match_arm_tuple_type(arms: darray[MatchArm]&, index: usize, known: ValueType, width: usize, scrutinee: Expr, match_pos: Ast::Pos, caught: bool, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return (copied_type(known)) if known.kind != TypeKind.Unmodeled
             # Project every tuple-yielding arm onto position `index` and type that single-value
             # match: expression_type gives each arm its payload binders and leading locals, so
@@ -357,10 +362,22 @@ extend Backend:
                             literal_type <- ValueType{kind: TypeKind.Signed, bits: 64}
                         elif literal_type.kind == TypeKind.Unmodeled and arithmetic_tree_contains_float_literal(arm_elements[index]):
                             literal_type <- ValueType{kind: TypeKind.Float, bits: 64}
-            projected_type: ValueType = expression_type(Expr.Match(scrutinee, projected_arms, match_pos), local_scope, fns, structs, generics)
+            projected: Expr = Expr.Catch(scrutinee, projected_arms, match_pos) if caught else Expr.Match(scrutinee, projected_arms, match_pos)
+            projected_type: ValueType = expression_type(projected, local_scope, fns, structs, generics)
             return projected_type if projected_type.kind != TypeKind.Unmodeled
             # Every arm yields an untyped literal here: stage0's i64/f64 default.
             return literal_type
+
+        # The positional tuple a value `catch` yields into the destructured TYPES, typed one
+        # position at a time; Unmodeled where some position has no type.
+        def caught_tuple_type(value: Expr, types: darray[ValueType]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if value is Expr.Catch(caught_guarded, caught_arms, caught_pos):
+                position_types: mutable darray[ValueType] = []
+                for position in 0..<types.count |position_types, local_scope, structs, generics|:
+                    position_types.push(match_arm_tuple_type(caught_arms, position, types[position], types.count, caught_guarded, caught_pos, true, local_scope, fns, structs, generics))
+                return unmodeled_type() if any position_type in position_types where position_type.kind == TypeKind.Unmodeled
+                return positional_tuple_type(position_types, structs)
+            unmodeled_type()
 
         # A fresh `=` target's slot is born at the first value stored into it (entry block, so
         # it dominates every branch that stores and the join that reads).
