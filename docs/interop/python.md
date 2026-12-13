@@ -107,3 +107,11 @@ An object can also expose a nested record through a read-only Python property.
 For example, a layer's `state` property can return an object whose `weights`
 attribute is an `array('f')`. The generated input protocol accepts that object
 and Elisa can update the elements through the writable buffer.
+
+A call may not write memory that another of its arguments reads or writes.
+Elisa refuses that among its own callers, and each generated wrapper checks
+it for Python: after converting the arguments it compares every borrowed
+buffer, top-level views and record fields alike, and raises `ValueError`
+naming the two arguments when one that the call writes overlaps another.
+Passing one buffer twice and passing two overlapping `memoryview` slices are
+both refused; arguments that are only read may share memory.

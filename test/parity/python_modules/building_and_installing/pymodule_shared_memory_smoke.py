@@ -1,0 +1,47 @@
+"""Run against a compiled pymodule_shared_memory fixture on PYTHONPATH."""
+from array import array
+
+from shared_memory import add, copy, copy_twice
+
+
+def refused(call, *arguments: object, names: tuple[str, str]) -> None:
+    try:
+        call(*arguments)
+    except ValueError as error:
+        assert all(f"'{name}'" in str(error) for name in names), error
+        assert "share" in str(error), error
+    else:
+        raise AssertionError(f"expected {names} to be refused as shared memory")
+
+
+def main() -> None:
+    left, right, total = array("q", [1, 2]), array("q", [10, 20]), array("q", [0, 0])
+    add(left, right, total)
+    assert list(total) == [11, 22]
+    # Two arguments that only read may share memory.
+    add(left, left, total)
+    assert list(total) == [2, 4]
+    refused(add, total, right, total, names=("left", "total"))
+    refused(add, left, memoryview(total)[0:2], memoryview(total)[0:2], names=("right", "total"))
+    # Views of one buffer that overlap in part are refused; ones that touch only are not.
+    numbers = array("q", [1, 2, 3, 4, 5])
+    refused(add, memoryview(numbers)[0:2], right, memoryview(numbers)[1:3], names=("left", "total"))
+    add(memoryview(numbers)[0:2], right, memoryview(numbers)[2:4])
+    assert list(numbers) == [1, 2, 11, 22, 5]
+    numbers.append(6)  # Refused and accepted calls released their exports.
+
+    source, target = array("q", [7, 8]), array("q", [0, 0])
+    copy({"read": source, "written": target})
+    assert list(target) == [7, 8]
+    refused(copy, {"read": target, "written": target}, names=("pair", "pair"))
+    again = array("q", [0, 0])
+    copy_twice({"read": source, "written": target}, again)
+    assert list(again) == [7, 8]
+    refused(copy_twice, {"read": source, "written": target}, target, names=("again", "pair"))
+    refused(copy_twice, {"read": again, "written": target}, again, names=("again", "pair"))
+    target.append(0)
+    again.append(0)
+
+
+if __name__ == "__main__":
+    main()
