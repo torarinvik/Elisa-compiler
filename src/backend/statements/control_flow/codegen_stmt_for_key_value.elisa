@@ -1,5 +1,18 @@
+# Stage1 backend — the `for` shapes that bind two things or walk a hash table:
+# `for position, item in source.enumerate()`, `for key, value in table`, `for key in table`
+# and `for item in a_set`. A dict and a set store buckets of the same shape (`key`, `state`,
+# and for a dict `value`), so one walk over the occupied buckets serves all three.
+# Part of `module Backend` (see codegen.elisa).
 extend Backend:
     private:
+        # Whether ITERABLE is a dict or a set, or a reference to one.
+        def iterable_is_hash_table(iterable: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            iterable_type: ValueType = expression_type(iterable, local_scope, fns, structs, generics)
+            table_type: ValueType = ref_target_of(iterable_type, structs) if iterable_type.kind == TypeKind.Ref else iterable_type
+            return false if table_type.kind != TypeKind.Struct
+            table_name: sview = structs.records.names[table_type.bits.usize()]
+            table_name == "DynDict" or table_name == "DynSet"
+
         def emit_for_key_value_pairs(for_bind: sview, for_variables: darray[sview @source]&, for_iterable: Expr, for_body: darray[Stmt]&, for_line: Ast::Pos, for_interleave_count: u32, fast_push_cursor_mark: usize, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, matched: mutable bool&, for_scope_mark: usize) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             # Match enumerate before dictionary traversal. The same read-only
             # source as a comprehension handles views, fixed arrays and darrays.
@@ -70,7 +83,12 @@ extend Backend:
             dict_iter_type <- ref_target_of(dict_iter_type, structs) if dict_iter_type.kind == TypeKind.Ref
             return EmitStatus.Declined if dict_iter_type.kind != TypeKind.Struct
             dict_slot: usize = dict_iter_type.bits.usize()
-            return EmitStatus.Declined if structs.records.names[dict_slot] != "DynDict"
+            # A set binds one variable, its element. A dict binds its key, and its value
+            # too when a second variable asks for it.
+            walks_set: bool = structs.records.names[dict_slot] == "DynSet"
+            binds_value: bool = for_variables.count == 2
+            return EmitStatus.Declined if structs.records.names[dict_slot] != "DynDict" and not walks_set
+            return EmitStatus.Declined if walks_set and binds_value
             dict_items_index: mutable i64 = field_index_of(structs, dict_slot, "items")
             bare_dict: bool = dict_items_index < 0
             dict_items_index <- field_index_of(structs, dict_slot, "buckets") if bare_dict
@@ -90,9 +108,9 @@ extend Backend:
             dict_key_index: i64 = field_index_of(structs, dict_bucket_slot, "key")
             dict_value_index: i64 = field_index_of(structs, dict_bucket_slot, "value")
             dict_state_index: i64 = field_index_of(structs, dict_bucket_slot, "state")
-            return EmitStatus.Declined if dict_key_index < 0 or dict_value_index < 0 or dict_state_index < 0
+            return EmitStatus.Declined if dict_key_index < 0 or dict_state_index < 0 or (binds_value and dict_value_index < 0)
             dict_key_type: ValueType = copied_type(structs.records.field_types[structs.records.field_start[dict_bucket_slot] + dict_key_index.usize()])
-            dict_value_type: ValueType = copied_type(structs.records.field_types[structs.records.field_start[dict_bucket_slot] + dict_value_index.usize()])
+            dict_value_type: ValueType = copied_type(structs.records.field_types[structs.records.field_start[dict_bucket_slot] + dict_value_index.usize()]) if binds_value else unmodeled_type()
             if (struct_chain_address(for_iterable, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is dict_address:
                 dict_llvm: LLVMTypeRef = llvm_type_of(dict_iter_type, structs, ctx)
                 dict_optional_llvm: LLVMTypeRef = llvm_type_of(dict_items_field_type, structs, ctx)
@@ -112,8 +130,8 @@ extend Backend:
                 dict_key_slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(dict_key_type, structs, ctx), sview_to_cstr(for_variables[0], dict_key_storage))
                 declare_local(local_scope, for_variables[0], dict_key_slot, dict_key_type)
                 dict_value_storage: mutable darray[u8] = []
-                dict_value_slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(dict_value_type, structs, ctx), sview_to_cstr(for_variables[1], dict_value_storage))
-                declare_local(local_scope, for_variables[1], dict_value_slot, dict_value_type)
+                dict_value_slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(dict_value_type, structs, ctx), sview_to_cstr(for_variables[1], dict_value_storage)) if binds_value else dict_key_slot
+                declare_local(local_scope, for_variables[1], dict_value_slot, dict_value_type) if binds_value
                 dict_function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
                 dict_head: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, dict_function, "dict.head")
                 dict_check: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, dict_function, "dict.check")
@@ -138,8 +156,9 @@ extend Backend:
                 LLVMPositionBuilderAtEnd(builder, dict_body)
                 dict_key_ptr: LLVMValueRef = LLVMBuildStructGEP2(builder, dict_bucket_llvm, dict_bucket_ptr, dict_key_index.u32(), "dict.key.ptr")
                 _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, llvm_type_of(dict_key_type, structs, ctx), dict_key_ptr, "dict.key"), dict_key_slot)
-                dict_value_ptr: LLVMValueRef = LLVMBuildStructGEP2(builder, dict_bucket_llvm, dict_bucket_ptr, dict_value_index.u32(), "dict.value.ptr")
-                _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, llvm_type_of(dict_value_type, structs, ctx), dict_value_ptr, "dict.value"), dict_value_slot)
+                if binds_value:
+                    dict_value_ptr: LLVMValueRef = LLVMBuildStructGEP2(builder, dict_bucket_llvm, dict_bucket_ptr, dict_value_index.u32(), "dict.value.ptr")
+                    _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, llvm_type_of(dict_value_type, structs, ctx), dict_value_ptr, "dict.value"), dict_value_slot)
                 loops.exits <- loops.exits.push(dict_exit)
                 loops.defer_marks <- loops.defer_marks.push(local_scope.deferred.count)
                 loops.continues <- loops.continues.push(dict_step)

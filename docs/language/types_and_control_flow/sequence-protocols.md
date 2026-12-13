@@ -28,9 +28,10 @@ A reference to one of these types satisfies what the type satisfies.
 
 ## One length
 
-Every built-in type with a length answers `value.len`, a `usize`. `value.count` is accepted
-on the same types and means the same thing, so existing code keeps compiling; new code and
-the documentation use `len`. This holds for `darray`, `dstr`, `dict`, `set`, fixed-size
+Every built-in type with a length answers `value.len`. `value.count` is accepted on the same
+types and means the same thing, so existing code keeps compiling; new code and the
+documentation use `len`. The length is a `usize`, except on a string view, where it stays the
+`i64` it has always been. This holds for `darray`, `dstr`, `dict`, `set`, fixed-size
 arrays, views and string views. A `cstr` has no stored length: `value.len` on it counts the
 bytes up to the terminator, as before.
 
@@ -62,7 +63,8 @@ impl Seq[i64] for Ring:
 
 That is enough for `for slot in ring:`, for comprehensions, folds and queries over `ring`,
 and for `ring.len`. A `Seq[T]` needs no separate `Iterable[T]` implementation: the compiler
-walks it by position.
+walks it by position. Joining `Seq[T]` does not give the type `ring[position]`; that spelling
+belongs to the `Index` protocol, which a type may implement beside this one.
 
 A type without positions joins `Iterable[T]` with a cursor: a small value that marks where
 the walk stands.
@@ -93,9 +95,11 @@ impl Iterable[i64] for Countdown:
 cursor: mutable Cursor = countdown.__start__()
 while countdown.__more__(cursor):
     value = countdown.__item__(cursor)
-    ...
     cursor <- countdown.__advance__(cursor)
+    ...
 ```
+
+The cursor moves on before the body runs, so `continue` in the body cannot skip the step.
 
 The cursor is passed and returned by value, so a walk holds no reference into the collection
 and needs no allocation.
@@ -112,6 +116,16 @@ def total(values: Seq[i64]&) -> i64:
 
 `total` accepts a reference to a `darray[i64]`, an `i64[4]` or a `Ring`, and a separate copy
 of it is compiled for each.
+
+## Limits
+
+- A bound is checked by protocol name. `Seq[i64]` and `Seq[u8]` are not yet told apart at the
+  call, so a wrong element type is reported inside the function's copy, not at the call.
+- Built-in types are not checked against a bound at all, and a struct passed by reference is
+  not either: a type that has not joined the protocol is refused when its copy of the
+  function is compiled.
+- `sum` and `product` queries read positions and do not yet walk a `set`, a `dict` or a type
+  that joined `Iterable[T]`; a fold does.
 
 ## What Stage0 accepts
 

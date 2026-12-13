@@ -37,7 +37,8 @@ the compiler refuses the array rather than turning it into a view behind your ba
 A reference is spelled the way it was declared or made: `darray[i64]&` for a reference
 parameter, `mutable darray[i64]&` for a mutable one, and `stack darray[i64]&` for `&runs`
 where `runs` is a local. The fix is the same everywhere: pass, keep or return a slice such as
-`runs[0:runs.count]`.
+`runs[0:runs.count]`, which Stage1 also accepts as `runs[:]`
+(see [the sequence protocols](../types_and_control_flow/sequence-protocols.md)).
 
 ## Strings as byte views
 

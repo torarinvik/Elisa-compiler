@@ -1,0 +1,93 @@
+# Stage1 backend — a `for` over a user type that joined `Seq[T]` or `Iterable[T]`
+# (docs/language/types_and_control_flow/sequence-protocols.md). The loop is rewritten into the
+# loop a programmer would write against the impl, and that loop is emitted the ordinary way,
+# so overload resolution, generic instantiation and inlining stay where they already are:
+#
+#     for item in ring: BODY            for __sequence_position in 0..<ring.__len__():
+#                                           item = ring.__at__(__sequence_position)
+#                                           BODY
+#
+#     for item in countdown: BODY       __sequence_cursor = countdown.__start__()
+#                                       while countdown.__more__(__sequence_cursor):
+#                                           item = countdown.__item__(__sequence_cursor)
+#                                           __sequence_cursor <- countdown.__advance__(__sequence_cursor)
+#                                           BODY
+#
+# The cursor advances before BODY runs, so a `continue` in BODY cannot skip it.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Whether RECEIVER, a struct or a reference to one, has a method METHOD that takes
+        # nothing but the receiver: `__len__` marks a `Seq[T]`, `__start__` an `Iterable[T]`.
+        # A generic impl (`impl[T] Seq[T] for Ring[T]`) lives in the generic table and counts
+        # when its type parameters can be inferred from RECEIVER.
+        def receiver_declares_method(receiver: Expr, method: sview, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            receiver_type: ValueType = expression_type(receiver, local_scope, fns, structs, generics)
+            receiver_struct: ValueType = ref_target_of(receiver_type, structs) if receiver_type.kind == TypeKind.Ref else receiver_type
+            return false if receiver_struct.kind != TypeKind.Struct
+            function_cursor: mutable i64 = first_function_named(fns, method)
+            while function_cursor >= 0 |function_cursor, fns, method, receiver_struct, structs|:
+                function_index: usize = function_cursor.usize()
+                function_cursor <- next_function_named(fns, method, function_cursor)
+                continue if fns.param_count[function_index] != 1.usize()
+                declared: ValueType = fns.param_types[fns.param_start[function_index]]
+                declared_struct: ValueType = ref_target_of(declared, structs) if declared.kind == TypeKind.Ref else declared
+                return true if declared_struct.kind == TypeKind.Struct and declared_struct.bits == receiver_struct.bits
+            no_arguments: darray[Expr] = []
+            generic_cursor: mutable i64 = name_chain_first(generics.name_buckets, generics.name_next, generics.names, method)
+            while generic_cursor >= 0 |generic_cursor, generics, method, receiver, no_arguments, local_scope, fns, structs|:
+                generic_slot: usize = generic_cursor.usize()
+                generic_cursor <- name_chain_next(generics.name_buckets, generics.name_next, generics.names, method, generic_cursor)
+                inferred: darray[ValueType] = infer_generic_args_ufcs(generic_slot, receiver, no_arguments, local_scope, fns, structs, generics)
+                return true if inferred.count == generics.param_count[generic_slot] and generics.param_count[generic_slot] > 0.usize()
+            false
+
+        # Whether `receiver.field` is the length of a user type that joined `Seq[T]`: FIELD is
+        # `len` or `count`, the struct declares no field of that name, and it has a `__len__`.
+        def sequence_length_is_method(receiver: Expr, field: sview, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if field != "len" and field != "count"
+            receiver_type: ValueType = expression_type(receiver, local_scope, fns, structs, generics)
+            receiver_struct: ValueType = ref_target_of(receiver_type, structs) if receiver_type.kind == TypeKind.Ref else receiver_type
+            return false if receiver_struct.kind != TypeKind.Struct
+            return false if field_index_of(structs, receiver_struct.bits.usize(), field) >= 0
+            receiver_declares_method(receiver, "__len__", local_scope, fns, structs, generics)
+
+        # `receiver.method()` or `receiver.method(argument)`, as the call a programmer writes.
+        def protocol_method_call(receiver: Expr, method: sview @source, argument: Expr, position: Ast::Pos) -> Expr can[Memory.Allocate]:
+            callee: Expr = (Expr.Field(receiver, method, position))
+            return (Expr.Call(callee, [], [], position)) if argument is Expr.Absent
+            (Expr.Call(callee, [argument], [""], position))
+
+        # Emit `for VARIABLE in ITERABLE: BODY` when ITERABLE's type joined a sequence
+        # protocol. `matched` says whether it did; a matched loop may still decline.
+        def emit_statement_for_sequence_protocol(variable: sview @source, iterable: Expr, body: darray[Stmt]&, position: Ast::Pos, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, matched: mutable bool&) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            by_position: bool = receiver_declares_method(iterable, "__len__", local_scope, fns, structs, generics)
+            by_cursor: bool = false if by_position else receiver_declares_method(iterable, "__start__", local_scope, fns, structs, generics)
+            joined: bool = by_position or by_cursor
+            matched <- joined
+            return EmitStatus.Declined if not joined
+            # A receiver that is more than a path is evaluated once, into a local.
+            plain_receiver: bool = field_object_is_plain_path(iterable)
+            source: Expr = iterable if plain_receiver else (Expr.Ident("__sequence_source", position))
+            absent: Expr = (Expr.Absent)
+            no_type: Expr = (Expr.Invalid)
+            statements: mutable darray[Stmt] @source = []
+            statements.push((Stmt.VarDecl("__sequence_source", no_type, iterable, position))) if not plain_receiver
+            loop_body: mutable darray[Stmt] @source = []
+            if by_position:
+                place: Expr = (Expr.Ident("__sequence_position", position))
+                loop_body.push((Stmt.VarDecl(variable, no_type, protocol_method_call(source, "__at__", place, position), position)))
+                for statement in body |loop_body|:
+                    loop_body.push(statement)
+                positions: Expr = (Expr.Binary((Expr.IntLit(0, position)), TokenKind.RangeLt, protocol_method_call(source, "__len__", absent, position), position))
+                statements.push((Stmt.For("", ["__sequence_position"], positions, loop_body, position)))
+            else:
+                cursor: Expr = (Expr.Ident("__sequence_cursor", position))
+                statements.push((Stmt.VarDecl("__sequence_cursor", no_type, protocol_method_call(source, "__start__", absent, position), position)))
+                loop_body.push((Stmt.VarDecl(variable, no_type, protocol_method_call(source, "__item__", cursor, position), position)))
+                loop_body.push((Stmt.Assign(cursor, TokenKind.LArrow, protocol_method_call(source, "__advance__", cursor, position), position)))
+                for statement in body |loop_body|:
+                    loop_body.push(statement)
+                statements.push((Stmt.While(protocol_method_call(source, "__more__", cursor, position), loop_body, position)))
+            emit_statements_scoped(statements, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
