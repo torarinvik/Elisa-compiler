@@ -6,6 +6,7 @@
 #   fold_destructured_items.elisa    two loop variables: `enumerate()` positions, dict pairs
 #   fold_several_accumulators.elisa  several accumulators, updated together, yielding a tuple
 #   fold_early_stop.elisa            `while CONDITION` ends the walk early
+#   fold_wildcard_item.elisa         a wildcard loop variable, in the eight-lane form too
 #   fold_body_count_rejected.elisa   a fold needs one body for each accumulator
 #
 # Each accepted program checks its own results: stage1 builds it at -O0 and -O2 and it must
