@@ -5,6 +5,8 @@
 # as an argument and as the receiver of a method call (test/parity/fixtures/view_arguments/
 # fixed_array_refused.elisa and dynamic_array_refused.elisa), kept in a typed local, an
 # assignment, a returned value or a struct literal's field (view_destinations_refused.elisa),
+# an array literal however its elements are written, `[]` included
+# (literal_arrays_refused.elisa),
 # and as an argument inside any expression that can hold a call
 # (nested_expression_arrays_refused.elisa). Both compilers must refuse each one in the same
 # words. Slices of the same arrays are accepted, and the programs built from them run to the
@@ -116,6 +118,12 @@ expect_sliced_run_with_std() {
     echo "  both compilers accept $what"
 }
 
+cat >"$WORK/literal_arrays_refused.expected" <<'TEXT'
+literal_arrays_refused.elisa:14:11-12: empty list literal requires an expected array or darray type
+literal_arrays_refused.elisa:17:11-12: argument 1 to "total" expects view[i64], got i64[2]
+literal_arrays_refused.elisa:20:11-12: argument 1 to "total" expects view[i64], got i64[1]
+TEXT
+
 cat >"$WORK/fixed_array_refused.expected" <<'TEXT'
 fixed_array_refused.elisa:20:11-15: argument 1 to "total" expects view[u32], got u32[2]
 fixed_array_refused.elisa:24:11-15: argument 1 to "total" expects view[u32], got array[u32, 2]
@@ -211,6 +219,7 @@ string_views_writable_refused.elisa:34:36-40: struct literal field "bytes" expec
 TEXT
 
 expect_refusals fixed_array_refused "each fixed-size array given for a view"
+expect_refusals literal_arrays_refused "each array literal given for a view, empty or of elements spelled by the view"
 expect_sliced_run fixed_array_sliced "slices of a fixed-size array given for a view"
 expect_refusals dynamic_array_refused "each dynamic array given for a view"
 expect_sliced_run dynamic_array_sliced "slices of a dynamic array given for a view"
