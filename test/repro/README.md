@@ -209,6 +209,7 @@ Loops, blocks, conditionals, `defer`, pattern matching and state machines.
 |---|---|---|
 | `loops_blocks_and_conditionals` | 12 | Loops, `defer`, block values and conditional expressions. |
 | `matching_and_state_machines` | 9 | `match` and `when`, pattern bindings and state machines. |
+| `fold_forms` | 4 | Fold comprehensions with two loop variables, several accumulators and an early `while` stop. |
 
 ### `collections`
 
@@ -218,6 +219,7 @@ Dynamic arrays, dictionaries, fixed arrays, JSON documents and queries.
 |---|---|---|
 | `dynamic_arrays_and_dictionaries` | 16 | Dynamic arrays and dictionaries: growth, extension, global arrays and checked lookup. |
 | `fixed_arrays_json_and_queries` | 13 | Fixed arrays, the JSON document API and query expressions. |
+| `sequence_protocols` | 8 | The sequence protocols `Iterable[T]` and `Seq[T]`: length spellings, open-ended slices, and loops, folds, comprehensions and queries over every source. |
 
 ### `concurrency`
 

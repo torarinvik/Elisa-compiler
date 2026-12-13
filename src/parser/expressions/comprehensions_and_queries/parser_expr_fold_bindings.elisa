@@ -1,6 +1,8 @@
-# Bound fold comprehensions: `(name [: T] = value, body for item in source
-# [if condition] with accumulator [: T] = initial)`. Head bindings are
-# evaluated inside each iteration, before the filter and accumulator update.
+# Fold comprehensions: `(name [: T] = value, body for item in source [while condition]
+# [if condition] with accumulator [: T] = initial)`. Head bindings are evaluated inside each
+# iteration, before the conditions and the accumulator update. A fold may bind two loop
+# variables and carry several accumulators, each with its own body
+# (parser_expr_fold_accumulators.elisa; docs/language/types_and_control_flow/fold-comprehensions.md).
 extend Parser:
     private:
         # A labelled tuple reaches a top-level comma or closing parenthesis before
@@ -45,17 +47,37 @@ extend Parser:
                 bindings.push((Ast::Stmt.VarDecl(Lexer::text_or_empty(binding_token, parser.source, parser.source_length), binding_type, binding_value, Ast::pos_of_token(binding_token))))
                 parser, _ <- parser.expect(TokenKind.Comma)
             rebind body: Ast::Expr, parser = parser.fold_component() can Global{Read,Write}
-            rebind result: Ast::Expr, parser = parser.finish_fold_expression(opening, body, bindings) can Global{Read,Write}
+            bodies: mutable darray[Ast::Expr] @source = [body]
+            while parser.peek() == TokenKind.Comma |parser, bodies|:
+                parser, _ <- parser.advance()
+                rebind later_body: Ast::Expr, parser = parser.fold_component() can Global{Read,Write}
+                bodies.push(later_body)
+            rebind result: Ast::Expr, parser = parser.finish_fold_expression(opening, bodies, bindings) can Global{Read,Write}
             return result
 
-        def finish_fold_expression(parser: lmut Parser, opening: Token, body: Ast::Expr, bindings: mutable darray[Ast::Stmt]& @source) -> Ast::Expr:
+        # The fold from `for` to its closing parenthesis. BODIES are the expressions before
+        # `for`, one for each accumulator.
+        def finish_fold_expression(parser: lmut Parser, opening: Token, bodies: darray[Ast::Expr]& @source, bindings: mutable darray[Ast::Stmt]& @source) -> Ast::Expr:
+            body: Ast::Expr = bodies[0]
             for_token: Token = parser.cursor()
             is_for: bool = parser.peek() == TokenKind.Ident and Lexer::text_or_empty(for_token, parser.source, parser.source_length) == "for"
             parser <- parser.error_at(Ast::ParseErrorKind.UnexpectedToken, for_token) if not is_for
             parser, _ <- parser.expect(TokenKind.Ident)
             rebind item_token: Token, parser = parser.expect(TokenKind.Ident)
+            item_name: sview @source = Lexer::text_or_empty(item_token, parser.source, parser.source_length)
+            # `for position, item in source.enumerate()` and `for key, value in table`.
+            loop_variables: mutable darray[sview @source] @source = [item_name]
+            rebind paired: bool, parser = parser.accept(TokenKind.Comma)
+            if paired:
+                rebind second_token: Token, parser = parser.expect(TokenKind.Ident)
+                loop_variables.push(Lexer::text_or_empty(second_token, parser.source, parser.source_length))
             parser, _ <- parser.expect(TokenKind.In)
             rebind iterable: Ast::Expr, parser = parser.fold_component() can Global{Read,Write}
+            stop_condition: mutable Ast::Expr = (Ast::Expr.Absent)
+            rebind has_stop: bool, parser = parser.accept(TokenKind.While)
+            if has_stop:
+                rebind parsed_stop: Ast::Expr, parser = parser.fold_component() can Global{Read,Write}
+                stop_condition <- parsed_stop
             condition: mutable Ast::Expr = (Ast::Expr.Absent)
             rebind has_filter: bool, parser = parser.accept(TokenKind.If)
             if has_filter:
@@ -74,7 +96,20 @@ extend Parser:
                 accumulator_type <- get parsed_acc_type else (Ast::Expr.Invalid)
             parser, _ <- parser.expect(TokenKind.Assign)
             rebind seed: Ast::Expr, parser = parser.fold_component() can Global{Read,Write}
-            item_name: sview @source = Lexer::text_or_empty(item_token, parser.source, parser.source_length)
+            accumulator_position: Ast::Pos = Ast::pos_of_token(accumulator_token)
+            # Further accumulators: `with low: i64 = a, high: i64 = b`.
+            declarations: mutable darray[Ast::Stmt] @source = [(Ast::Stmt.VarDecl(accumulator, accumulator_type, seed, accumulator_position))]
+            while parser.peek() == TokenKind.Comma |parser, declarations|:
+                parser, _ <- parser.advance()
+                rebind later_declaration: Ast::Stmt, parser = parser.fold_accumulator_declaration() can Global{Read,Write}
+                declarations.push(later_declaration)
+            if bodies.count != declarations.count:
+                parser <- parser.error_removed(opening, "a fold needs one body for each accumulator")
+                parser, _ <- parser.expect(TokenKind.RParen)
+                return (Ast::Expr.Invalid)
+            # The eight-lane and parallel forms below are for one accumulator over one loop
+            # variable, with nothing that can end the walk early.
+            plain_walk: bool = declarations.count == 1 and not paired and not has_stop
             # A parallel reduction is valid only for an associative operation with
             # the accumulator as a whole operand, an identifier source, no filter,
             # and no per-element head bindings.
@@ -95,7 +130,7 @@ extend Parser:
                         transform <- right if left_acc else left
             plain_source: bool = iterable is Ast::Expr.Ident(_, _)
             independent_transform: bool = not machine_expr_mentions_ident(transform, accumulator)
-            parallel_shape: bool = bindings.count == 0 and not has_filter and plain_source and associative and independent_transform
+            parallel_shape: bool = plain_walk and bindings.count == 0 and not has_filter and plain_source and associative and independent_transform
             pinned_candidate: bool = parallel_shape and (seed is Ast::Expr.IntLit(_, _) or seed is Ast::Expr.FloatLit(_, _)) and not fold_pinned_name_conflict(iterable, item_name, accumulator, transform)
             cloned_transform: Ast::Expr? = fold_clone_transform(transform) if pinned_candidate else null
             pinned_supported: bool = cloned_transform is not null
@@ -112,19 +147,10 @@ extend Parser:
             parser <- parser.error_removed(opening, "pinned fold transform is not yet supported") if pinned_candidate and not pinned_supported and not scalar_fallback and not has_by
             parser, _ <- parser.expect(TokenKind.RParen)
             position: Ast::Pos = Ast::pos_of_token(opening)
-            accumulator_position: Ast::Pos = Ast::pos_of_token(accumulator_token)
             return parallel_fold_expression(iterable, item_name, seed, transform, fold_operator, position) if parallel
             if pinned_candidate and pinned_supported and not has_by:
                 first_transform: Ast::Expr = get cloned_transform else (Ast::Expr.Invalid)
                 rebind pinned: Ast::Expr, parser = parser.pinned_fold(iterable, item_name, accumulator, accumulator_type, seed, transform, first_transform, fold_operator, position, accumulator_position)
                 return pinned
-            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: accumulator, name: "__loop_header_accumulator", line: accumulator_token.line, offset: accumulator_position.offset})
-            update: Ast::Stmt = (Ast::Stmt.Assign((Ast::Expr.Ident(accumulator, accumulator_position)), TokenKind.LArrow, body, position))
-            if has_filter:
-                bindings.push((Ast::Stmt.If(condition, [update], [], position)))
-            else:
-                bindings.push(update)
-            loop_body: darray[Ast::Stmt] @source = [statement for statement in bindings]
-            loop: Ast::Stmt = (Ast::Stmt.For("", [item_name], iterable, loop_body, position))
-            declaration: Ast::Stmt = (Ast::Stmt.VarDecl(accumulator, accumulator_type, seed, accumulator_position))
-            return (Ast::Expr.Block([declaration, loop], (Ast::Expr.Ident(accumulator, accumulator_position)), [], position))
+            rebind block: Ast::Expr, parser = parser.fold_block(opening, loop_variables, iterable, stop_condition, condition, declarations, bodies, bindings) can Global{Read,Write}
+            return block
