@@ -291,6 +291,7 @@ NAMES=(
     declarations/string_constant_fields/constant_view_field
     references/reference_authority_and_writes/struct_copy_arg_to_allocating_callee
     ownership/value_threading/module_struct_copy_argument
+    references/reference_authority_and_writes/call_result_arg_to_mutable_ref
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -580,6 +581,7 @@ EXPECTS=(
     'struct "StringView" has no field "length"'
     'cannot infer the region of parameter "rows" for call to "note"'
     'argument 1 to "Demo.note" expects mutable Demo.Rows&, got Demo.Rows'
+    'argument 1 to "bump" expects mutable S&, got S'
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"
