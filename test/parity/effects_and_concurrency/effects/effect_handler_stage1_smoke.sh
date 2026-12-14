@@ -276,6 +276,7 @@ if effect_smoke_phase native; then
 run_native_contract "helper_mutual_recursive.elisa"
 run_native_result "handler_reply.elisa" 42
 run_native_result "helper_namespace.elisa" 22
+run_native_contract "helper_clone_call_grants.elisa"
 run_native_result "nested_install_same_line_identity.elisa" 42
 run_native_result "handler_same_leaf_effect_identity.elisa" 42
 run_native_result "operation_identity_same_leaf_signature.elisa" 42
