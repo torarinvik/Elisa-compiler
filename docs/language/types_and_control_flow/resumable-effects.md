@@ -51,6 +51,29 @@ the same handler may reply immediately. Stage1 implements this subset:
 - An answer may own region storage, such as a `darray`: it is built in the
   installation's region, which the caller's region adopts.
 
+A handler may take type parameters, each of which must be a whole argument
+of the effect it handles. An installation determines them from the effect it
+installs, so one declaration serves every instantiation:
+
+```elisa
+handler static Feed[Item](take: fn(Item) -> bool) for Yield[Item]:
+    def yield(item: Item, rest: Effects::Resume[void, i64]) -> i64:
+        if take(item):
+            return 1 + Effects::proceed(move rest)
+        Effects::cancel(move rest)
+        0
+
+def taken() -> i64:
+    can Yield[i64] with Feed(fn(value: i64) -> bool => value < 10):
+        return naturals(0)
+```
+
+Each operation clause becomes a generic function over the handler's
+parameters, called with the installation's arguments; a resumable handler's
+suspension points are generated once per instantiation. A capture of
+function type gives the installation's local that type, so it accepts a
+named function or a lambda.
+
 The following sections specify the complete one-shot suspension extension.
 
 ## Operations and answers
