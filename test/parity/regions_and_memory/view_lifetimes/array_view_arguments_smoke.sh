@@ -8,7 +8,8 @@
 # an array literal however its elements are written, `[]` included
 # (literal_arrays_refused.elisa),
 # and as an argument inside any expression that can hold a call
-# (nested_expression_arrays_refused.elisa). Both compilers must refuse each one in the same
+# (nested_expression_arrays_refused.elisa), also where the call names a generic function's
+# type arguments (generic_type_arguments_refused.elisa). Both compilers must refuse each one in the same
 # words. Slices of the same arrays are accepted, and the programs built from them run to the
 # same result on both compilers (fixed_array_sliced.elisa, dynamic_array_sliced.elisa,
 # view_destinations_sliced.elisa and nested_expression_arrays_sliced.elisa), as do slices in a
@@ -161,6 +162,9 @@ dynamic_array_refused.elisa:49:11-12: struct "DynArray" has no field "first"
 dynamic_array_refused.elisa:52:11-12: struct "DynArray" has no field "first"
 TEXT
 
+cat >"$WORK/generic_type_arguments_refused.expected" <<'TEXT'
+generic_type_arguments_refused.elisa:6:18-24: argument 1 to "counted" expects view[f32], got darray[f32]
+TEXT
 cat >"$WORK/view_destinations_refused.expected" <<'TEXT'
 view_destinations_refused.elisa:24:5-11: variable "window" expects view[i64], got darray[i64]
 view_destinations_refused.elisa:29:5-11: variable "window" expects view[i64], got darray[i64]
@@ -224,6 +228,7 @@ expect_refusals literal_arrays_refused "each array literal given for a view, emp
 expect_sliced_run fixed_array_sliced "slices of a fixed-size array given for a view"
 expect_refusals dynamic_array_refused "each dynamic array given for a view"
 expect_sliced_run dynamic_array_sliced "slices of a dynamic array given for a view"
+expect_refusals generic_type_arguments_refused "a dynamic array given for a view of a type parameter the call names"
 expect_refusals view_destinations_refused "each array kept where a view is expected"
 expect_sliced_run view_destinations_sliced "slices kept where a view is expected"
 expect_refusals nested_expression_arrays_refused "each dynamic array given for a view inside an expression"
