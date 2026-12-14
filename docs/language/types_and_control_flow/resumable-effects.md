@@ -84,7 +84,11 @@ Each operation clause becomes a generic function over the handler's
 parameters, called with the installation's arguments; a resumable handler's
 suspension points are generated once per instantiation. A capture of
 function type gives the installation's local that type, so it accepts a
-named function or a lambda.
+named function or a lambda. The functions generated for an installation inside
+a module belong to that module, so its handlers, operations and generators may
+use the module's private types. Captures, operation arguments, replies and
+answers of any size are held by value in the suspended computation's records,
+also where the calling convention passes them by pointer.
 
 An installation names a handler declared in a module by its path, as in
 `with Generators::Each(...)`. `std:generators.elisa` provides generators and

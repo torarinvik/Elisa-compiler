@@ -25,17 +25,22 @@ extend Backend:
             _ = LLVMBuildStore(builder, arena, delimiter_field(builder, context, delimiter, ResumableField::ARENA_TOP))
             arena_bytes: u64 = ResumableArena::UNITS.u64() * ResumableArena::UNIT_BYTES
             _ = LLVMBuildStore(builder, byte_offset(builder, context, arena, llvm_constant_integer(LLVMInt64TypeInContext(context), arena_bytes, 0)), delimiter_field(builder, context, delimiter, ResumableField::ARENA_END))
-            for index in 0..<capture_count |builder, layout, delimiter, begin|:
-                _ = LLVMBuildStore(builder, LLVMGetParam(begin, index), LLVMBuildStructGEP2(builder, layout, delimiter, ResumableField::HEADER_COUNT + index, ""))
+            for index in 0..<capture_count |builder, module, context, layout, delimiter, begin|:
+                store_parameter_value(builder, module, context, begin, index, LLVMGetParam(begin, index), LLVMBuildStructGEP2(builder, layout, delimiter, ResumableField::HEADER_COUNT + index, ""))
+            result: LLVMValueRef = LLVMBuildStructGEP2(builder, layout, delimiter, ResumableField::HEADER_COUNT + capture_count, "")
+            root_first: u32 = first_value_parameter(root)
             arguments: mutable darray[LLVMValueRef] = [delimiter]
-            for index in 0..<LLVMCountParams(begin) |arguments, begin|:
-                arguments.push(LLVMGetParam(begin, index))
+            arguments.push(result) if root_first > 0
+            # A capture passed by pointer is handed on from the delimiter's own copy.
+            for index in 0..<LLVMCountParams(begin) |arguments, begin, builder, layout, delimiter, capture_count|:
+                by_pointer: bool = index < capture_count and pointed_value_type(begin, index, "byref") is present
+                arguments.push(LLVMBuildStructGEP2(builder, layout, delimiter, ResumableField::HEADER_COUNT + index, "") if by_pointer else LLVMGetParam(begin, index))
             # A root whose result owns region storage takes one more argument than `begin`:
             # the region it builds that result in.
-            if LLVMCountParams(root) > LLVMCountParams(begin):
+            if LLVMCountParams(root) - root_first > LLVMCountParams(begin):
                 arguments.push(delimiter_field(builder, context, delimiter, ResumableField::REGION))
             if not is_void_type(function_return_type(root)):
-                arguments.push(LLVMBuildStructGEP2(builder, layout, delimiter, ResumableField::HEADER_COUNT + capture_count, ""))
+                arguments.push(result)
             _ = LLVMBuildCall2(builder, LLVMGlobalGetValueType(root_coroutine), root_coroutine, (&arguments[0]).cast[void&], arguments.count.u32(), "")
             _ = LLVMBuildRet(builder, LLVMBuildPtrToInt(builder, delimiter, LLVMInt64TypeInContext(context), ""))
 
@@ -84,14 +89,18 @@ extend Backend:
             _ = LLVMBuildRet(builder, llvm_constant_integer(word, 0, 0))
 
         # `capture`, `argument` and `result`: read field INDEX of the record of type LAYOUT
-        # at ADDRESS and return it; `result` also frees the delimiter, after handing the
+        # at ADDRESS and return it, or copy it to where a large value is returned through;
+        # `result` also frees the delimiter, after handing the
         # region its value was built in to the caller's region, its last parameter.
         def build_field_read_body(function: LLVMValueRef, layout: LLVMTypeRef, address: LLVMValueRef, index: u32, release: LLVMValueRef?, module: LLVMModuleRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             result_type: LLVMTypeRef = function_return_type(function)
-            value: LLVMValueRef? = LLVMBuildLoad2(builder, result_type, LLVMBuildStructGEP2(builder, layout, address, index, ""), "") if not is_void_type(result_type) else null
+            field: LLVMValueRef = LLVMBuildStructGEP2(builder, layout, address, index, "")
+            if returned_through_pointer(function) is returned:
+                copy_value(builder, module, context, LLVMGetParam(function, 0), field, returned)
+            value: LLVMValueRef? = LLVMBuildLoad2(builder, result_type, field, "") if not is_void_type(result_type) else null
             if release is delimiter:
                 pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
-                if LLVMCountParams(function) > 1:
+                if LLVMCountParams(function) > first_value_parameter(function) + 1:
                     adopt_parameters: mutable darray[LLVMTypeRef] = [pointer, pointer]
                     adopt_type: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(context), (&adopt_parameters[0]).cast[void&], 2, 0)
                     adopt_arguments: darray[LLVMValueRef] = [LLVMGetParam(function, LLVMCountParams(function) - 1), delimiter_field(builder, context, delimiter, ResumableField::REGION)]
@@ -107,13 +116,13 @@ extend Backend:
 
         # `reply`: store the reply where the suspended operation reads it, unless the
         # operation returns nothing (`elisa.effect.discards`).
-        def build_reply_body(reply: LLVMValueRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def build_reply_body(reply: LLVMValueRef, module: LLVMModuleRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             replace_placeholder_body(reply, context, builder)
             delimiter: LLVMValueRef = state_delimiter(builder, reply, context)
             if LLVMCountParams(reply) > 1 and effect_number(reply, "elisa.effect.discards") == 0:
                 pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
                 slot: LLVMValueRef = LLVMBuildLoad2(builder, pointer, delimiter_field(builder, context, delimiter, ResumableField::REPLY), "")
-                _ = LLVMBuildStore(builder, LLVMGetParam(reply, 1), slot)
+                store_parameter_value(builder, module, context, reply, 1, LLVMGetParam(reply, 1), slot)
             _ = LLVMBuildRetVoid(builder)
 
         # `cancel`: destroy the top frame until none is left, then free the result's region
@@ -150,7 +159,7 @@ extend Backend:
             if role == EffectRole.RUN:
                 build_run_body(function, module, context, builder)
             elif role == EffectRole.REPLY:
-                build_reply_body(function, context, builder)
+                build_reply_body(function, module, context, builder)
             elif role == EffectRole.CANCEL:
                 build_cancel_body(function, module, context, builder)
             elif role == EffectRole.BEGIN:
