@@ -1,0 +1,86 @@
+# Resumable effects
+
+This is the semantic contract for the one-shot extension. Current static
+handlers support a final zero-argument `resume()` for a void operation.
+That form returns directly. The rules below specify the extension under
+development. They do not imply support in either bootstrap stage.
+
+## Operations and answers
+
+An operation accepts an argument A and produces a reply B at its call site.
+The protected computation returns R. Its handler maps normal return to an
+answer H. The handler's operation clause receives A and an exclusive right
+to resume with B and obtain H. These four types can differ. For example,
+a generator sends an item, receives a void reply, returns a count and
+answers each consumer step with either a suspended item or a final count.
+
+A clause must produce H. It may resume immediately, return an answer carrying
+the suspended computation, or finish without resuming. In the last case it
+cancels any unconsumed resumption before leaving. A resumed computation can
+suspend again and issue a fresh right. Every expression before the operation,
+including argument evaluation, runs once. Execution continues with the reply
+as the operation result. Errors follow the protected computation's ordinary
+error union and propagation rules. A fallible producer exposes terminal
+failure separately from a yield or successful completion.
+
+## Scope
+
+Installation delimits the protected expression. Resolve each operation to
+the innermost matching instantiated effect, including its type arguments.
+Capture the pending work through that installation, including intervening
+handlers. Execute the operation clause outside the captured prefix. An
+operation performed by the clause therefore reaches the next enclosing
+matching handler. An explicit inner installation can handle it locally.
+Forwarding performs the outer operation and uses its reply to resume the
+inner computation. Unhandled operations must appear in the enclosing effect
+requirements.
+
+Resumption reinstalls the captured prefix, including the matching handler,
+until the next suspension or completion. The consumer supplies the return
+point for that answer. Captured dependencies on outer handlers must remain
+live. Resuming under a different lexical grant cannot redirect a captured
+operation or widen authority. The clause, its cleanup and the consumer
+each require their own permissions. Validate requirements after generic
+substitution and through helper calls, including indirect calls.
+
+## Ownership and exit
+
+- Suspension transfers the active frame chain to exactly one owner. Resume
+  and cancel consume that owner before calling any user code. Re-entry,
+  copying, double use and use after move are invalid. Safe handles are local
+  to one thread. An external caller must serialize access and validate owner,
+  generation and state before dispatch. Never recycle a live identity.
+- All captured borrows and arenas must outlive the last possible use,
+  including cleanup. Preserve exclusive access across suspension. A loan
+  into producer storage prevents resume, cancellation and destruction for
+  its duration. Reject a loan that can escape those bounds. Pin frames with
+  interior references unless relocation is proven safe.
+- Suspension runs no deferred actions. On return, error, early termination,
+  cancellation or destruction, unwind only the exiting frames, innermost
+  first. Run registered actions in reverse registration order, exactly once.
+  Drop only initialized, still owned values. Consumer failure or loop exit
+  drops the producer unless ownership was transferred. Reject cleanup that
+  may suspend or let an error escape. Fallible cleanup must handle errors
+  locally. Process termination lies outside the cleanup guarantee.
+- Reserve space before moving ownership into a frame. If reservation fails,
+  propagate a declared resource error and unwind the still-owned state.
+  Bounded storage must expose its capacity and alignment. A direct handler
+  requires no resumption storage.
+- Propagate possible suspension across the entire call chain. A foreign
+  call must return before suspension crosses its boundary. Use an explicit
+  typed step protocol for independently compiled participants. Keep their
+  code loaded until every outstanding frame has been destroyed.
+
+## Reference traces
+
+With handlers installed from outermost to innermost as A1, A2, B, performing
+A captures B and A2. A performed by the A2 clause reaches A1. Resuming
+restores B and A2. Cancelling the original suspension instead cleans up B
+then A2, leaving A1 active. After resume, even a second suspension at the
+same source location cannot make the original handle valid again.
+
+The [Lean model](../../../test/semantics/Resumption.lean) verifies stack
+restoration, stale ticket exclusion and cleanup accounting for one sequential
+machine. Its effect numbers stand for resolved identities. It assumes valid
+borrows, distinct registrations and terminating cleanup. It does not prove
+type checking, code generation, cleanup implementations or the foreign ABI.
