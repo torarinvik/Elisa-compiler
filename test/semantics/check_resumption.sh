@@ -21,6 +21,11 @@ for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
         exit 1
     fi
     grep -Fq '"held" cannot be used' "$work/error" || { cat "$work/error" >&2; exit 1; }
+    if "$compiler" -emit obj -o "$work/invalid.o" suspension_unconsumed.neg.elisa > "$work/error" 2>&1; then
+        echo "accepted unconsumed suspension" >&2
+        exit 1
+    fi
+    grep -Fq 'linear value "held" must be consumed' "$work/error" || { cat "$work/error" >&2; exit 1; }
     for invalid in callback_signature.neg.elisa suspension_reply.neg.elisa suspension_context.neg.elisa; do
         if "$compiler" -emit obj -o "$work/invalid.o" "$invalid" > "$work/error" 2>&1; then
             echo "accepted incompatible callback in $invalid" >&2

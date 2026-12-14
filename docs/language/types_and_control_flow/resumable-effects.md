@@ -143,3 +143,17 @@ propagate that owner explicitly.
 For portability, spell the reply and context types as matching simple
 or qualified names. Stage1 checks these names before generating callbacks.
 The final parameter must have type `mutable Context&`.
+
+### Scoped replies
+
+Use `Resumption::respond(move pending, consumer, &context)` when the
+consumer can decide synchronously. It reads the request from the context
+and returns an optional reply through an error union. A present reply
+(including `false`) resumes the producer and returns its answer. Returning
+`null` cancels and yields `null`. Raising cancels before propagating the
+consumer's error. The consumer never receives the suspension itself.
+
+For delayed decisions, transfer the owner or explicitly call `resume` or
+`cancel`. Both compilers reject an unconsumed local at scope exit. An
+explicit discard with `_ = move pending` currently bypasses that check and
+runs no cleanup. The scoped guarantee applies once `respond` owns the value.
