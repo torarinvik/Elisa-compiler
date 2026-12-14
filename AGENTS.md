@@ -1,5 +1,8 @@
 # Repository instructions
 
+Read and apply the [Elisa language design principles](DESIGN_PRINCIPLES.md)
+when changing the language, compiler, runtime or standard library.
+
 - Keep every source file at or below 600 lines. Split larger files by responsibility.
 - Organize code into subfolder whenever a folder contains more than 20 files
 - Regularly clean up repo to make it look as professional as possible

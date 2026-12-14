@@ -115,6 +115,7 @@ with the source that triggered it.
 
 ## Explore Elisa
 
+- Read the [Elisa language design principles](DESIGN_PRINCIPLES.md).
 - [Language style guide](STYLE_GUIDE.md) covers common syntax and idioms.
 - [Python extensions](docs/interop/python.md) explains native modules and generated type stubs.
 - [WebAssembly](docs/interop/wasm.md) shows how to export a function and call it from JavaScript.
