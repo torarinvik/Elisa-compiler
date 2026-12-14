@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Stage1 must reject the marker-only form that Stage0 rejects during error-set resolution.
+# One error each: the union left invalid by the empty group is not reported again, as in Stage0.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -41,7 +42,9 @@ grep -q '^D 1$' <<< "$field_subset_report"
 grep -q 'error\[...\] requires at least one qualified error tag' <<< "$field_subset_report"
 
 multiline_subset_report=$("$RPT" < "$ROOT/test/fixtures/diagnostics/error_handling/empty_error_sets/empty_multiline_error_set_subset.elisa")
-grep -q '^D 2$' <<< "$multiline_subset_report"
+# Only the second set is refused. In the first, `error[Good,\n    Fault{}]`, the empty group
+# sits beside the whole `Good` family, so the set still names tags; Elisa-core accepts it.
+grep -q '^D 1$' <<< "$multiline_subset_report"
 grep -q 'error\[...\] requires at least one qualified error tag' <<< "$multiline_subset_report"
 
 echo "empty error-set subset diagnostic smoke OK" >&2
