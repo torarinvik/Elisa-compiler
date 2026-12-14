@@ -33,7 +33,9 @@ handler static Twice(offset: i64) for Ask:
 
 `Effects::resume(rest, reply)` runs the computation from the operation, with
 the reply as its result, to its next operation or its end, and returns the
-installation's answer. `Effects::cancel(rest)` releases it. `Resume` is
+installation's answer. For an operation that returns nothing the clause takes
+`Effects::Resume[void, Answer]` and continues with `Effects::proceed(rest)`.
+`Effects::cancel(rest)` releases it. `Resume` is
 linear, so a clause must use its continuation exactly once. Other clauses of
 the same handler may reply immediately. Stage1 implements this subset:
 
@@ -42,8 +44,12 @@ the same handler may reply immediately. Stage1 implements this subset:
 - The helper and the functions it calls through the effect are compiled as
   LLVM switched-resume coroutines, at every optimization level. Handlers
   without a `Resume` clause keep their direct calls.
-- Each suspended helper frame is a heap allocation. Cancellation releases the
-  frames without running the helpers' deferred actions.
+- Suspended helper frames live in a fixed arena inside the installation's
+  delimiter; deeper chains spill to the heap. Cancellation runs the deferred
+  actions and destructors live at each suspension, innermost first, then
+  releases the frames and the installation's region.
+- An answer may own region storage, such as a `darray`: it is built in the
+  installation's region, which the caller's region adopts.
 
 The following sections specify the complete one-shot suspension extension.
 
