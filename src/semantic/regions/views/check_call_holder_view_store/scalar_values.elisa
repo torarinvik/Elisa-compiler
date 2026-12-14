@@ -260,6 +260,35 @@ extend Semantic:
                         _:
                             pass
 
+        def chv_collection_fields(declarations: darray[Ast::Decl], aliases: darray[sview]&, table: SymbolTable&) -> darray[CHVCollectionField]:
+            can Memory.Allocate, Abort.Panic:
+                owners: mutable darray[sview] = []
+                members: mutable darray[darray[Ast::StructMember]] = []
+                chv_collect_structs(declarations, owners, members)
+                for index, owner in owners.enumerate() |fields: mutable darray[CHVCollectionField] = []| -> fields:
+                    continue if any alias in aliases where alias == owner
+                    identity = chv_unique_scalar_field_owner(owner, table)
+                    continue if not identity.known
+                    for member in members[index] |fields|:
+                        if member.type_expression is Expr.Index(Expr.Ident(head, _), element, _):
+                            if head == "darray" or head == "view":
+                                fields.push(CHVCollectionField{owner: owner, name: member.name, element: element})
+
+        def chv_bind_field_element(flow: mutable CHVViewFlow&, binding: sview, receiver: sview, field: sview) -> void:
+            can Abort.Panic:
+                root: usize = chv_flow_latest(flow, receiver)
+                return if root >= flow.names.count or not flow.binding_type_known[root]
+                if flow.binding_types[root] is annotation:
+                    owner: sview = chv_plain_nominal_type(annotation, 0)
+                    return if owner == ""
+                    for candidate in flow.scalar_calls.fields.collections |flow|:
+                        if candidate.owner == owner and candidate.name == field:
+                            slot: usize = chv_flow_latest(flow, binding)
+                            if slot < flow.names.count:
+                                flow.binding_types[slot] <- candidate.element
+                                flow.binding_type_known[slot] <- true
+                            return
+
         def chv_scalar_fields(mask: u64, declarations: darray[Ast::Decl], table: SymbolTable&, annotations: darray[Ast::EnumAnnotation]&) -> CHVScalarFields:
             can Memory.Allocate, Abort.Panic:
                 count: usize = table.struct_field_owner.count
@@ -275,7 +304,8 @@ extend Semantic:
                 names: mutable darray[sview] = []
                 lookup: mutable dict[u64, usize] = {}
                 pointer_free: darray[sview] = chv_pointer_free_structs(mask, table, aliases)
-                for row in 0..<count |owners, names, lookup, table, mask, aliases, pointer_free|:
+                types: mutable darray[sview] = []
+                for row in 0..<count |owners, names, lookup, table, mask, aliases, pointer_free, types|:
                     field_type: sview = table.struct_field_type[row]
                     continue if (mask & chv_scalar_type_bit(field_type)) == 0 and not (any proven in pointer_free where proven == field_type)
                     owner: sview = table.struct_field_owner[row]
@@ -290,29 +320,38 @@ extend Semantic:
                         lookup <- lookup.put(hash, names.count) can Global{Read,Write}
                     owners.push(owner)
                     names.push(field)
+                    types.push(field_type)
                 payloads: mutable CHVVariantPayloads = CHVVariantPayloads{}
                 chv_collect_variant_payloads(declarations, aliases, payloads)
-                return CHVScalarFields{owners: owners, names: names, lookup: lookup, pointer_free: pointer_free, payloads: payloads}
+                return CHVScalarFields{collections: chv_collection_fields(declarations, aliases, table), types: types, owners: owners, names: names, lookup: lookup, pointer_free: pointer_free, payloads: payloads}
 
-        def chv_field_is_known_scalar(receiver: Ast::Expr, field: sview, flow: CHVViewFlow&) -> bool:
+        # Resolve nested projections one declared field at a time. Only fields
+        # already proven pointer-free are indexed. Unknown owners fail closed.
+        def chv_scalar_field_type(receiver: Ast::Expr, field: sview, flow: CHVViewFlow&, depth: u32) -> sview:
             can Abort.Panic:
-                match receiver:
-                    Expr.Ident(name, _):
-                        row: usize = chv_flow_latest(flow, name)
-                        return false if row >= flow.names.count or row >= flow.binding_types.count or not flow.binding_type_known[row]
-                        if flow.binding_types[row] is type_expression:
-                            return true if field == "count" and chv_type_is_builtin_darray(type_expression, flow.scalar_type_mask)
-                            owner: sview = chv_plain_nominal_type(type_expression, 0)
-                            return false if owner == ""
-                            fields: CHVScalarFields = flow.scalar_calls.fields
-                            if fields.lookup.get(struct_field_pair_hash(owner, field)) is slot:
-                                if slot < fields.names.count and slot < fields.owners.count:
-                                    return fields.owners[slot] == owner and fields.names[slot] == field
-                                for index in 0..<fields.names.count |fields, owner, field|:
-                                    return true if index < fields.owners.count and fields.owners[index] == owner and fields.names[index] == field
-                        return false
-                    _:
-                        return false
+                return "" if depth > 64
+                owner: sview =
+                    match receiver:
+                        Expr.Ident(name, _):
+                            row: usize = chv_flow_latest(flow, name)
+                            return "" if row >= flow.names.count or row >= flow.binding_types.count or not flow.binding_type_known[row]
+                            if flow.binding_types[row] is type_expression:
+                                return "usize" if field == "count" and chv_type_is_builtin_darray(type_expression, flow.scalar_type_mask)
+                                chv_plain_nominal_type(type_expression, 0)
+                            else:
+                                ""
+                        Expr.Field(parent, member, _):
+                            chv_scalar_field_type(parent, member, flow, depth + 1)
+                        _:
+                            ""
+                return "" if owner == ""
+                fields: CHVScalarFields = flow.scalar_calls.fields
+                if fields.lookup.get(struct_field_pair_hash(owner, field)) is slot:
+                    if slot < fields.names.count:
+                        return fields.types[slot] if fields.owners[slot] == owner and fields.names[slot] == field else ""
+                    for index, name in fields.names.enumerate():
+                        return fields.types[index] if fields.owners[index] == owner and name == field
+                ""
 
         def chv_type_is_known_scalar(type_expression: Ast::Expr, flow: CHVViewFlow&, depth: u32) -> bool:
             can Abort.Panic:
@@ -356,7 +395,7 @@ extend Semantic:
                                 return chv_type_is_known_scalar(type_expression, flow, depth + 1)
                         return false
                     Expr.Field(receiver, field, _):
-                        return chv_field_is_known_scalar(receiver, field, flow)
+                        return chv_scalar_field_type(receiver, field, flow, depth) != ""
                     Expr.Index(Expr.Ident(name, _), _, _):
                         # A scalar element of a builtin darray has no storage to view.
                         row: usize = chv_flow_latest(flow, name)
