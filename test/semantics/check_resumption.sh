@@ -14,6 +14,10 @@ export LEAN_PATH="$work${LEAN_PATH:+:$LEAN_PATH}"
     echo
     lean --run ResumptionCases.lean
 } > "$work/check.elisa"
+# Keep the large-depth stress test separate from the small stack-storage control.
+sed -e "1c\\
+include \"$root/elisacore_std/resumption.elisa\"
+" -e 's/4096/64/g' recursive_suspension.elisa > "$work/bounded.elisa"
 stage0="${ELISACORE_BIN:-$HOME/.elisac/elisac-stage0}"
 for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
     if "$compiler" -emit obj -o "$work/invalid.o" suspension_reuse.neg.elisa > "$work/error" 2>&1; then
@@ -51,7 +55,12 @@ for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
         grep -Eq 'argument [12] to .* expects fn|callback signature does not match|@resumable requires Suspension' "$work/error" ||
             { cat "$work/error" >&2; exit 1; }
     done
-    for source in "$work/check.elisa" suspension.elisa generated_suspension.elisa nested_suspension.elisa; do
+    "$compiler" -O3 -emit llvm -o "$work/bounded.ll" "$work/bounded.elisa"
+    if grep -Eq '(call|invoke).*@(malloc|calloc|realloc|aligned_alloc)\(' "$work/bounded.ll"; then
+        echo "unexpected heap allocation in bounded descent" >&2
+        exit 1
+    fi
+    for source in "$work/check.elisa" suspension.elisa generated_suspension.elisa nested_suspension.elisa recursive_suspension.elisa; do
         for level in -O0 -O1 -O2 -O3; do
             "$compiler" "$level" -emit obj -o "$work/check.o" "$source"
             "${ELISA_CLANG:-clang}" "$work/check.o" "${ELISA_RUNTIME_OBJ:-$root/build/runtime/elisacore_runtime.o}" -o "$work/check"

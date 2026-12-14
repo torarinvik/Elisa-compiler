@@ -183,3 +183,28 @@ also reject `_ = move pending` outside the owning module. Discarding a
 linear value with private fields requires access to its representation.
 Discarding a borrow leaves the owner and its cleanup obligation intact.
 The scoped guarantee applies once `respond` owns the value.
+
+### Bounded recursive descent
+
+Use `Resumption::descend` for a runtime number of levels with one frame
+type and a common reply and answer type. The [executable example](../../../test/semantics/recursive_suspension.elisa)
+supplies a mutable view of vacant `Slot[Frame, Value, Context]` records.
+
+1. Before each level, check for a free slot. Call `enter(input, context)`
+   once and transfer its suspension into that slot.
+2. `child(saved)` gives the next input or `null` at the leaf. Only the leaf
+   invokes the consumer. It returns a reply or `null` to cancel.
+3. Remove each slot before calling its tail or cleanup, from leaf to root.
+   On exhaustion, skip the consumer, cancel the initialized prefix and
+   raise `FrameError.Exhausted`. No slot is reserved for a rejected level.
+
+The caller lends the buffer exclusively until the call returns. Use plain
+copyable frames. The scope cannot escape and the callbacks cannot raise.
+This interface uses an explicit child function. It does not yet transform
+ordinary recursive calls or allow a tail to suspend again.
+
+For the example's 64-bit layout, each slot occupies 32 bytes, aligned to
+8 bytes. The 64-slot control uses 2 KiB. The regression script checks
+optimized IR for direct allocator calls. The 4,096-slot stress case uses
+128 KiB. On arm64 macOS, Stage0 places that large local on the heap and
+Stage1 on the stack. Descent itself uses the supplied storage throughout.
