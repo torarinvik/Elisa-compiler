@@ -38,6 +38,11 @@ for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
     fi
     grep -Fq '"first" cannot be used' "$work/error" &&
         grep -Fq '"second" must be consumed' "$work/error" || { cat "$work/error" >&2; exit 1; }
+    if "$compiler" -emit obj -o "$work/invalid.o" readonly_storage.neg.elisa > "$work/error" 2>&1; then
+        echo "accepted read-only storage for a writable buffer" >&2
+        exit 1
+    fi
+    [[ $(grep -c 'mutable view' "$work/error") == 2 ]] || { cat "$work/error" >&2; exit 1; }
     for invalid in callback_signature.neg.elisa suspension_reply.neg.elisa suspension_context.neg.elisa; do
         if "$compiler" -emit obj -o "$work/invalid.o" "$invalid" > "$work/error" 2>&1; then
             echo "accepted incompatible callback in $invalid" >&2
