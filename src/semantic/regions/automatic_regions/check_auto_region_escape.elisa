@@ -206,7 +206,7 @@ extend Semantic:
                                 _: ""
                             stores_index: bool = operator == TokenKind.LArrow and indexed_owner != "" and (any bp in active_whole where bp == indexed_owner)
                             escaping: bool = (stores_bare or stores_index) and value_is_directly_local(value, active_locals, container_fns)
-                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AutoRegionStoreEscape, name: "", line: line.line, expected: "", actual: "inferred"}) if escaping
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AutoRegionStoreEscape, name: "", pos: Ast::expr_pos(value), line: line.line, expected: "", actual: "inferred"}) if escaping
                             if escaping and stores_index and oe_strip(value) is Expr.Call(_, _, _, _):
                                 table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscapeVia, name: indexed_owner, pos: Ast::expr_pos(value), line: line.line, expected: "by-value copy", actual: "<inferred>"})
                             # `_ = dst.put("k", make_item())` parses as an ASSIGN to `_`, so
@@ -297,6 +297,10 @@ extend Semantic:
                         return any fn_name in container_fns where fn_name == callee_name
                     Expr.Paren(inner, paren_line):
                         return value_is_directly_local(inner, local_containers, container_fns)
+                    # `Box{values: row}.values` is the local `row` itself: the literal only passes
+                    # it through. A call's result there is built in the caller's region instead.
+                    Expr.Field(Expr.Construct(_, field_inits, _), field_name, _):
+                        return any field_init in field_inits where field_init.name == field_name and (any local_name in local_containers where local_name == ident_name_of(field_init.value))
                     _:
                         return false
 
@@ -330,7 +334,13 @@ extend Semantic:
                                 #                        1 ref param   2 ref params
                                 #   field assign            reject        reject
                                 #   push WRAPPED literal    ACCEPT        reject
-                                #   push DIRECT call        reject          -
+                                #   push DIRECT call        ACCEPT        reject
+                                #   push DIRECT local       reject        reject
+                                #
+                                # (A call's result is built in the region the caller hands the
+                                # callee, which is the lone parameter's when that parameter is the
+                                # receiver itself; through a field chain such as `h.rows.push(make())`
+                                # Elisa-core still rejects it. Re-measured 2026-12-14.)
                                 #
                                 # (The field-assign row is the Stmt.Assign path above, which
                                 # is unchanged.) Making wrappers opaque UNCONDITIONALLY was
@@ -355,16 +365,35 @@ extend Semantic:
                                 # argument), so nothing escapes whatever the element type: stage0 never
                                 # flags it. Flagging it rejected `buffer.extend(message(...))`.
                                 return if method == "extend" and oe_strip(stored_value) is Expr.Call(_, _, _, _)
-                                escaping: bool = value_is_directly_local(stored_value, local_containers, container_fns) if caller_params.count <= 1 else value_is_locally_created(stored_value, local_containers, container_fns)
+                                lone_param_call: bool = caller_params.count <= 1 and ident_name_of(object) != "" and oe_strip(stored_value) is Expr.Call(_, _, _, _)
+                                escaping: bool = not lone_param_call and (value_is_directly_local(stored_value, local_containers, container_fns) or (caller_params.count > 1 and value_is_locally_created(stored_value, local_containers, container_fns)))
                                 # An extend of a LOCAL container of references copies those references
                                 # into the parameter's storage; stage0 reports that as a store into the
                                 # parameter's region, at the argument.
                                 if escaping and method == "extend":
                                     table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscape, name: receiver, pos: Ast::expr_pos(stored_value), line: line, expected: "__param_region", actual: "<inferred>"})
                                     return
-                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AutoRegionStoreEscape, name: "", line: line, expected: "", actual: "inferred"}) if escaping
-                                if escaping and oe_strip(stored_value) is Expr.Call(_, _, _, _):
-                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscapeVia, name: receiver, pos: Ast::expr_pos(stored_value), line: line, expected: "by-value copy", actual: "<inferred>"})
+                                return if not escaping
+                                # Elisa-core reports the stored value itself. A local container is
+                                # stored into the receiver's region; when more than one parameter
+                                # could own it, also through a by-value copy out of its inferred
+                                # region. A call's fresh result escapes only through the copy. A
+                                # field of a struct literal holding the local is a store alone.
+                                stored_pos: Ast::Pos = Ast::expr_pos(stored_value)
+                                if oe_strip(stored_value) is Expr.Call(_, _, _, _):
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscapeVia, name: receiver, pos: stored_pos, line: line, expected: "by-value copy", actual: "<inferred>"})
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AutoRegionStoreEscape, name: "", pos: stored_pos, line: line, expected: "", actual: ""})
+                                elif oe_strip(stored_value) is Expr.Construct(literal_type, field_inits, _):
+                                    # A struct literal is a fresh container, reported at its type
+                                    # name; one holding a local is a store of that local too.
+                                    literal_pos: Ast::Pos = Ast::expr_pos(literal_type)
+                                    holds_local: bool = any field_init in field_inits where (any local_name in local_containers where local_name == ident_name_of(field_init.value))
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscape, name: receiver, pos: literal_pos, line: line, expected: "__param_region", actual: "<inferred>"}) if holds_local
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscapeVia, name: receiver, pos: literal_pos, line: line, expected: "fresh container", actual: "<inferred>"})
+                                elif caller_params.count <= 1 or oe_strip(stored_value) is Expr.Field(_, _, _):
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscape, name: receiver, pos: stored_pos, line: line, expected: "__param_region", actual: "<inferred>"})
+                                else:
+                                    table <- hce_report_by_value(line, stored_pos, receiver, table)
                             _:
                                 pass
                     _:
