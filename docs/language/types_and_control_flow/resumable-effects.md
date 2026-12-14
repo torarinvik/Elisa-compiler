@@ -227,3 +227,26 @@ stop or error, `close` runs once after any pending cleanup.
 Use copyable items and explicit state. This driver calls the consumer
 synchronously and creates a fresh one-shot suspension per item. It does
 not expose a detachable iterator or capture an arbitrary producer loop.
+
+### Parking a suspension across calls
+
+Use a linear `ResumptionCell` when a local consumer needs to return control
+to its caller before choosing a reply. Start with `vacant`. Each successful
+`park` consumes a suspension and returns a generation ticket. If the cell
+is occupied or its 64-bit generation counter is exhausted, `park` cancels
+the incoming suspension and returns `null`. The previous occupant survives.
+
+Keep each ticket with its original cell and context. Two cells can issue
+the same number. The ticket alone grants no exclusive ownership. With a
+matching live ticket, `deliver` clears the slot before invoking the reply
+callback and `withdraw` clears it before cleanup. A stale or repeated claim
+returns `null` or `false`, respectively. Consume the cell with `dispose`
+before leaving scope to cancel any remaining suspension.
+
+The [scoped producer example](../../../test/semantics/parked_suspension.elisa)
+keeps the item and ticket in a copyable cursor. Advancing replies to the
+current offer. A short-circuiting query closes the cursor and cancels the
+last offer without requesting another. The adapter explicitly starts each
+offer and dispatches through stored callbacks. It requires serialized local
+access and supplies the mutable context at each call. It provides neither
+automatic capture of a producer loop nor cross-thread synchronization.

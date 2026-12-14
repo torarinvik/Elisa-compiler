@@ -80,10 +80,12 @@ for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
     if [[ "$compiler" == "$stage0" ]]; then
         support="$work/hooks.o"
     fi
-    for level in -O0 -O1 -O2 -O3; do
-        "$compiler" "$level" -emit obj -o "$work/scoped.o" ../repro/collections/sequence_protocols/scoped_iteration.elisa
-        "${ELISA_CLANG:-clang}" "$work/scoped.o" "$support" -o "$work/scoped"
-        "$work/scoped"
+    for source in ../repro/collections/sequence_protocols/scoped_iteration.elisa parked_suspension.elisa; do
+        for level in -O0 -O1 -O2 -O3; do
+            "$compiler" "$level" -emit obj -o "$work/scoped.o" "$source"
+            "${ELISA_CLANG:-clang}" "$work/scoped.o" "$support" -o "$work/scoped"
+            "$work/scoped"
+        done
     done
     for source in "$work/check.elisa" suspension.elisa generated_suspension.elisa nested_suspension.elisa recursive_suspension.elisa exchange.elisa zero_argument_overload.elisa; do
         for level in -O0 -O1 -O2 -O3; do
