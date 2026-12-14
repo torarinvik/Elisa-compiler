@@ -24,6 +24,13 @@ stage0="${ELISACORE_BIN:-$HOME/.elisac/elisac-stage0}"
 bash "$root/scripts/write_profiler_hook_fallbacks.sh" --host-callbacks > "$work/hooks.c"
 "${ELISA_CLANG:-clang}" -fno-builtin -c "$work/hooks.c" -o "$work/hooks.o"
 for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
+    if "$compiler" -emit obj -o "$work/invalid.o" suspension_transfer.neg.elisa > "$work/error" 2>&1; then
+        echo "accepted a local suspension across a thread boundary" >&2
+        exit 1
+    fi
+    for direction in 'argument to' 'result of'; do
+        grep -Fq "$direction "'"task" is not structurally shareable across threads' "$work/error" || { cat "$work/error" >&2; exit 1; }
+    done
     if "$compiler" -emit obj -o "$work/invalid.o" suspension_reuse.neg.elisa > "$work/error" 2>&1; then
         echo "accepted resume after cancellation" >&2
         exit 1
