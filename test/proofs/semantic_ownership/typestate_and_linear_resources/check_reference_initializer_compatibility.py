@@ -26,9 +26,9 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=not ARGS.source_only)
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
-POLICY = ROOT / "src/semantic/resolution/types/reference_initializer_compatibility.elisa"
-UNIQUE_POLICY = ROOT / "src/semantic/resolution/types/reference_initializer_typestate_unique.elisa"
-INITIALIZERS = ROOT / "src/semantic/resolution/types/resolve_types_initializers.elisa"
+POLICY = ROOT / "src/semantic/resolution/types/initializers/reference_initializer_compatibility.elisa"
+UNIQUE_POLICY = ROOT / "src/semantic/resolution/types/initializers/reference_initializer_typestate_unique.elisa"
+INITIALIZERS = ROOT / "src/semantic/resolution/types/initializers/resolve_types_initializers.elisa"
 SEMANTIC_TYPES = ROOT / "src/semantic/symbol_table/semantic_types.elisa"
 SYMBOL_TABLE_SOURCE = ROOT / "src/semantic/symbol_table/semantic_types_symbol_table.elisa"
 POSITIVE = HERE / "reference_initializer_compatibility.elisa"
@@ -239,9 +239,9 @@ for path, shapes in ((POSITIVE, POSITIVE_SHAPES), (NEGATIVE, NEGATIVE_SHAPES)):
         if compact(function_section(source, name)) != compact(expected):
             raise SystemExit(f"reference-initializer theorem changed its exact claim: {name}")
 
-if 'include "../../../../src/semantic/resolution/types/reference_initializer_compatibility.elisa"' not in POSITIVE.read_text():
+if 'include "../../../../src/semantic/resolution/types/initializers/reference_initializer_compatibility.elisa"' not in POSITIVE.read_text():
     raise SystemExit("reference-initializer proof no longer imports the production widening policy")
-if 'include "../../../../src/semantic/resolution/types/reference_initializer_typestate_unique.elisa"' not in POSITIVE.read_text():
+if 'include "../../../../src/semantic/resolution/types/initializers/reference_initializer_typestate_unique.elisa"' not in POSITIVE.read_text():
     raise SystemExit("reference-initializer proof no longer imports the production uniqueness scan")
 if 'include "./reference_initializer_compatibility.elisa"' not in NEGATIVE.read_text():
     raise SystemExit("reference-initializer false controls no longer inherit the positive claims")

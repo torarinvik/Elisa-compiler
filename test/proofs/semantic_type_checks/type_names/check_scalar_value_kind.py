@@ -17,7 +17,7 @@ PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).r
 HERE = Path(__file__).resolve().parent
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve(strict=True)
 HELPER = ROOT / "src/semantic/resolution/types/scalar_value_kind.elisa"
-CONSUMER = ROOT / "src/semantic/resolution/types/resolve_types_initializers.elisa"
+CONSUMER = ROOT / "src/semantic/resolution/types/initializers/resolve_types_initializers.elisa"
 POSITIVE = HERE / "scalar_value_kind.elisa"
 NEGATIVE = HERE / "scalar_value_kind_rejected.elisa"
 MANIFEST = BIN.with_name(BIN.name + ".manifest.json")
