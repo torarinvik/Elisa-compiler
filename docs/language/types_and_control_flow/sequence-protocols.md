@@ -104,6 +104,26 @@ The cursor moves on before the body runs, so `continue` in the body cannot skip 
 The cursor is passed and returned by value, so a walk holds no reference into the collection
 and needs no allocation.
 
+## Demand-driven iteration with ScopedIterable[T]
+
+Use [ScopedIterable](../../../test/repro/collections/sequence_protocols/scoped_iteration.elisa)
+for a producer that must wait until the consumer asks for another item.
+Implement `__open_cursor__` in place of `__start__`, plus `__more__`,
+`__item__`, `__advance__` and `__close_cursor__`. The close method takes
+the receiver and current cursor and returns void. Choose one iteration
+protocol per type. Positional and ordinary cursor iteration take precedence.
+
+Stage1 opens once per walk and tests the initial cursor before reading.
+After each body, including a `continue`, the next request advances once.
+A `break`, short-circuit query, return or propagated error closes the
+current cursor without advancing. Exhaustion closes the terminal cursor,
+even for an empty source. The compiler registers that cleanup as a block
+defer around the loop.
+
+The cursor is still a copyable value. Keep resources in the producer's
+context and use a cursor that identifies the current position. This
+protocol alone does not enforce linear ownership of a copied cursor.
+
 ## As a bound
 
 Either protocol bounds a type parameter, or stands in a parameter's type as shorthand for

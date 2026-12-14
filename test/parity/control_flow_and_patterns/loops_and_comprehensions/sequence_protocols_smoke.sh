@@ -10,6 +10,7 @@
 #   fold_over_each_source.elisa            a fold comprehension over each of them
 #   comprehensions_over_each_source.elisa  array, set and dict comprehensions over each of them
 #   queries_over_each_source.elisa         `any`, `all` and `count` over each of them
+#   scoped_iteration.elisa                 demand, short circuits and cursor cleanup
 #   sequence_bounds.elisa                  `Seq[T]` as a bound and as a parameter's type
 #   unjoined_struct_loop_rejected.elisa    a struct that joined neither protocol is no loop source
 #
@@ -42,7 +43,7 @@ for source in "$PROGRAMS"/*.elisa; do
     done
     accepted=$((accepted + 1))
 done
-[[ "$accepted" -ge 7 ]] || fail "expected at least 7 accepted programs, found $accepted"
+[[ "$accepted" -ge 8 ]] || fail "expected at least 8 accepted programs, found $accepted"
 
 rejected="$PROGRAMS/unjoined_struct_loop_rejected.elisa"
 if bash "$WRAPPER" -emit exe -o "$WORK/rejected" "$rejected" >"$WORK/rejected.log" 2>&1; then
