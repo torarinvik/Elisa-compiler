@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Run the Lean transition oracle against both compilers without writing
+# generated fixtures or Lean build products into the checkout.
+set -euo pipefail
+cd "$(dirname "$0")"
+root="$(cd ../.. && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+lean -o "$work/Resumption.olean" Resumption.lean
+export LEAN_PATH="$work${LEAN_PATH:+:$LEAN_PATH}"
+{
+    printf 'include "%s/elisacore_std/resumption.elisa"\n' "$root"
+    cat resumption_checks.elisa
+    echo
+    lean --run ResumptionCases.lean
+} > "$work/check.elisa"
+for compiler in "${ELISACORE_BIN:-$HOME/.elisac/elisac-stage0}" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
+    for level in -O0 -O1 -O2 -O3; do
+        "$compiler" "$level" -emit obj -o "$work/check.o" "$work/check.elisa"
+        "${ELISA_CLANG:-clang}" "$work/check.o" "${ELISA_RUNTIME_OBJ:-$root/build/runtime/elisacore_runtime.o}" -o "$work/check"
+        "$work/check"
+    done
+done

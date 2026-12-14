@@ -101,3 +101,12 @@ restoration, stale ticket exclusion and cleanup accounting for one sequential
 machine. Its effect numbers stand for resolved identities. It assumes valid
 borrows, distinct registrations and terminating cleanup. It does not prove
 type checking, code generation, cleanup implementations or the foreign ABI.
+
+Run `bash test/semantics/check_resumption.sh` with Lean 4, both compilers
+and the Stage1 runtime built. The oracle generates cases for nested and
+shadowed handlers, missing operations, cancellation and stale replies.
+It compares the [Elisa control header](../../../elisacore_std/resumption.elisa)
+with the model at each optimization level. The header records a delimiter
+depth and generation. It is copyable metadata, so it cannot serve as an
+owned continuation. The check covers the unwind boundary for one action
+per frame. Executing deferred actions requires a separate frame owner.
