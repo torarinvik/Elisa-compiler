@@ -283,6 +283,8 @@ run_native_result "install_same_name_handler_identity.elisa" 42
 run_native_result "module_local_handler_helper_cross_module.elisa" 42
 run_native_result "chained_module_alias_effect_identity.elisa" 42
 run_native_result "helper_explicit_chain.elisa" 31
+run_native_contract "handler_capture_keeps_region.elisa"
+run_negative "handler_capture_resets_region.neg.elisa" 'region dependency facts were invalidated by destroy of region "owner"'
 run_native_result "helper_qualified_chain.elisa" 47
 run_native_result "helper_multiple_effects.elisa" 33
 run_native_result "helper_nested_capture.elisa" 22
