@@ -80,7 +80,7 @@ for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
     if [[ "$compiler" == "$stage0" ]]; then
         support="$work/hooks.o"
     fi
-    for source in ../repro/collections/sequence_protocols/scoped_iteration.elisa parked_suspension.elisa; do
+    for source in ../repro/collections/sequence_protocols/scoped_iteration.elisa parked_suspension.elisa cooperative_race.elisa; do
         for level in -O0 -O1 -O2 -O3; do
             "$compiler" "$level" -emit obj -o "$work/scoped.o" "$source"
             "${ELISA_CLANG:-clang}" "$work/scoped.o" "$support" -o "$work/scoped"

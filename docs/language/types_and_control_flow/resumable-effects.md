@@ -250,3 +250,17 @@ last offer without requesting another. The adapter explicitly starts each
 offer and dispatches through stored callbacks. It requires serialized local
 access and supplies the mutable context at each call. It provides neither
 automatic capture of a producer loop nor cross-thread synchronization.
+
+### Scheduling local replies from worker readiness
+
+The [cooperative race](../../../test/semantics/cooperative_race.elisa)
+parks two computations on the calling thread. Workers receive integer keys
+and return integer replies. The scheduler polls both joinable handles with
+[`poll_ready`](../../compiler/thread-readiness.md), yielding while neither
+is ready. If both report completion in one round, the first wins.
+
+The scheduler joins the winner, cancels the losing continuation and delivers
+the winning reply. Cancellation only unwinds the local computation. The
+other worker still runs to completion and must be joined before leaving the
+scope. This bounds each race to two handles and two suspensions. Polling
+with a yield can still consume CPU while waiting.
