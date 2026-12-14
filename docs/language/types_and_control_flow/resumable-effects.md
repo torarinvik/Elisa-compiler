@@ -136,13 +136,37 @@ the tail. Cancellation invokes cleanup directly. Both receive the named
 frame by value and use the final parameter as the context lent at exit.
 Keep all live local data in the named frame.
 
-This initial form requires a single top-level suspension and explicit
-consumption. It does not capture a caller's stack. The effect operation
-itself returns immediately with an owner, so callers still have to
-propagate that owner explicitly.
+Each producer currently has one top-level suspension point. A caller
+can propagate the owner unchanged or attach its own continuation.
 For portability, spell the reply and context types as matching simple
 or qualified names. Stage1 checks these names before generating callbacks.
 The final parameter must have type `mutable Context&`.
+
+### Nested calls with a known depth
+
+The [three-frame example](../../../test/semantics/nested_suspension.elisa)
+uses a Boolean reply at the leaf and integer answers between callers.
+
+```elisa
+saved: i64 = value + 1
+defer block:
+    trace.events <- trace.events * 10 + 5
+answer: i64 = suspend(saved, leaf(value, trace))
+answer + saved
+```
+
+Both compilers evaluate the child once and combine its suspension with the
+caller's tail using `Resumption::chain`. The combined owner accepts the
+child's reply. The child completes and cleans up before its answer enters
+the caller. Cancellation runs the same cleanups inside out, skipping the
+tails. Each callback borrows the context supplied at consumption.
+
+The frame type is `Chain[Inner, Outer, Reply, Value, Answer, Context]`.
+`Inner` is the child's frame, `Outer` is the caller's saved value and
+`Value` is the child's answer. A chain stores both frames and their
+callbacks by value. Its size grows with the statically declared depth.
+This representation requires explicit frames and cannot express recursion
+of runtime-dependent depth.
 
 ### Scoped replies
 

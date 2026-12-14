@@ -46,7 +46,7 @@ for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
         grep -Eq 'argument [12] to .* expects fn|callback signature does not match|@resumable requires Suspension' "$work/error" ||
             { cat "$work/error" >&2; exit 1; }
     done
-    for source in "$work/check.elisa" suspension.elisa generated_suspension.elisa; do
+    for source in "$work/check.elisa" suspension.elisa generated_suspension.elisa nested_suspension.elisa; do
         for level in -O0 -O1 -O2 -O3; do
             "$compiler" "$level" -emit obj -o "$work/check.o" "$source"
             "${ELISA_CLANG:-clang}" "$work/check.o" "${ELISA_RUNTIME_OBJ:-$root/build/runtime/elisacore_runtime.o}" -o "$work/check"
