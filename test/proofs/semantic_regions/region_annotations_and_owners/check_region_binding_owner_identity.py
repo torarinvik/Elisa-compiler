@@ -136,19 +136,27 @@ if "use_offset: u32" not in scope or "annotation.owner_offset > use_offset" not 
         "local_region_is_in_scope(file.local_region_annotations, annotation.region, annotation.line, annotation.owner_offset)" not in local_region_entry or \
         "local_region_is_in_scope(shadows, annotation.name, annotation.line, annotation.offset)" not in loop_roots:
     raise SystemExit("region qualifier and loop-shadow checks must use exact source scope bounds")
-if not all(fragment in local_annotation_lookup for fragment in (
-    "before_offset: u32 = 0",
-    "before_offset_known: bool = false",
-    "query_position: u32 = before_offset if before_offset_known else before_line",
-    "for row in 0..<annotations.count |found, found_offset|:",
-    "candidate_offset: u32 = annotations[row].owner_offset if before_offset_known else annotations[row].line",
-    "continue if candidate_offset > query_position or candidate_offset < found_offset",
-    "end_offset: u32 = annotations[row].end_offset if before_offset_known else 0",
-    "continue if before_offset >= end_offset",
-    "continue if end_line != 0 and before_line > end_line",
-    "continue if annotations[row].name != name",
-    "found_offset <- candidate_offset",
-)):
+# With a known offset the lookup binary-searches the first row that starts past the query
+# (rows are in source order) and walks back: the first active row of that name is the newest.
+local_annotation_at_offset = function_source(local_region, "local_region_annotation_at_offset")
+if "return local_region_annotation_at_offset(annotations, name, before_line, before_offset) if before_offset_known" not in local_annotation_lookup or \
+        not all(fragment in local_annotation_lookup for fragment in (
+            "before_offset: u32 = 0",
+            "before_offset_known: bool = false",
+            "candidate_line: u32 = annotations[row].line",
+            "continue if candidate_line > before_line or candidate_line < found_line",
+            "continue if end_line != 0 and before_line > end_line",
+            "continue if annotations[row].name != name",
+        )) or not all(fragment in local_annotation_at_offset for fragment in (
+            "if annotations[middle].owner_offset <= before_offset:",
+            "low <- middle + 1",
+            "row <- row - 1",
+            "continue if before_offset >= end_offset",
+            "continue if end_line != 0 and before_line > end_line",
+            "continue if annotations[row].name != name",
+            "found <- annotations[row]",
+            "break",
+        )):
     raise SystemExit("local value-region lookup must choose the newest annotation active at the exact source offset")
 if not all(fragment in region_escape for fragment in (
     "Expr.Ident(name, ident_line):",
