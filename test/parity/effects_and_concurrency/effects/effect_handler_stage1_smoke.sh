@@ -358,7 +358,7 @@ run_zero_overhead_ir "helper_sibling_capture.elisa"
 run_zero_overhead_ir "helper_multiple_effects.elisa"
 run_zero_overhead_ir "helper_module_install.elisa"
 run_zero_overhead_ir "helper_nested_capture.elisa"
-grep -Eq 'call i64 @__effect__emit__Sink__14__src_[0-9]+__at_[0-9]+\(' "$WORK/helper_namespace.ll" || {
+grep -Eq 'call i64 @B\.__effect__emit__Sink__14__src_[0-9]+__at_[0-9]+\(' "$WORK/helper_namespace.ll" || {
     echo "qualified helper selected the wrong module" >&2
     exit 1
 }
