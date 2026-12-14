@@ -62,6 +62,10 @@ def main() -> i64:
 EOF
 }
 
+# A diagnostic line is `PATH:LINE:COLUMN[-END]: message`, as Stage0 prints it; it
+# carries no severity word, so filter by this shape plus the name a check expects.
+DIAGNOSTIC_LINE_PATTERN='^.+:[0-9]+:[0-9]+(-[0-9]+)?: '
+
 fail() {
     echo "incremental semantic-session control FAILED: $1" >&2
     if [[ -f "$WORK/server.stderr" ]]; then
@@ -296,8 +300,10 @@ empty_surface_report="$(tail -n 1 "$REPORTS")"
     || fail "complete-empty declaration edit did not commit both new literal bodies: $empty_surface_report"
 [[ "$empty_surface_report" =~ function_body_facts_restored=0([[:space:]]|$) ]] \
     || fail "complete-empty declaration edit restored a SourceInput-dependent body: $empty_surface_report"
-[[ "$empty_surface_report" =~ cold_body_scans=1([[:space:]]|$) ]] \
-    || fail "complete-empty declaration edit did not cold-scan its ordinary call body: $empty_surface_report"
+# The lint and captured_lint bodies (typed locals, `<-` to a local) are outside the
+# supported body grammar, so every request scans them cold on top of its call bodies.
+[[ "$empty_surface_report" =~ cold_body_scans=3([[:space:]]|$) ]] \
+    || fail "complete-empty declaration edit did not cold-scan its ordinary call body and the two lint bodies: $empty_surface_report"
 
 # Exercise both dependency-shape transitions. Literal -> call changes [] to
 # [SourceInput], while call -> literal changes it back. In each direction the
@@ -339,8 +345,8 @@ post_broad_surface_report="$(tail -n 1 "$REPORTS")"
     || fail "post-broad declaration edit restored SourceInput-dependent bodies: $post_broad_surface_report"
 [[ "$post_broad_surface_report" =~ body_query_publish_skips=0([[:space:]]|$) ]] \
     || fail "post-broad declaration edit skipped a SourceInput-dependent publication: $post_broad_surface_report"
-[[ "$post_broad_surface_report" =~ cold_body_scans=2([[:space:]]|$) ]] \
-    || fail "post-broad declaration edit did not cold-scan both call bodies: $post_broad_surface_report"
+[[ "$post_broad_surface_report" =~ cold_body_scans=4([[:space:]]|$) ]] \
+    || fail "post-broad declaration edit did not cold-scan both call bodies and the two lint bodies: $post_broad_surface_report"
 
 write_surface_transition_source literal 1
 send_check 0
@@ -379,8 +385,8 @@ post_transition_surface_report="$(tail -n 1 "$REPORTS")"
     || fail "post-transition declaration edit restored a SourceInput-dependent body: $post_transition_surface_report"
 [[ "$post_transition_surface_report" =~ body_query_publish_skips=0([[:space:]]|$) ]] \
     || fail "post-transition declaration edit skipped a SourceInput-dependent publication: $post_transition_surface_report"
-[[ "$post_transition_surface_report" =~ cold_body_scans=1([[:space:]]|$) ]] \
-    || fail "post-transition declaration edit did not cold-scan its ordinary call body: $post_transition_surface_report"
+[[ "$post_transition_surface_report" =~ cold_body_scans=3([[:space:]]|$) ]] \
+    || fail "post-transition declaration edit did not cold-scan its ordinary call body and the two lint bodies: $post_transition_surface_report"
 
 # Grow request and retained snapshot vectors, plus the include identity key. Then
 # repeat the large check after the previous request region has ended; it must read
@@ -403,7 +409,9 @@ EOF
 write_growth_source
 send_check 0
 send_check 0
-large_repeat_report="$(sed -n '5p' "$REPORTS")"
+# Requests 1-8 above are the seed, its repeat, the shifted edit and five surface
+# transitions; the large source is request 9 and its repeat request 10.
+large_repeat_report="$(sed -n '10p' "$REPORTS")"
 [[ "$large_repeat_report" =~ session=hit([[:space:]]|$) ]] || fail "expected the repeated large-source request to hit its retained snapshot: $large_repeat_report"
 if [[ "$large_repeat_report" =~ eligible_bodies=([0-9]+) ]]; then
     large_eligible_bodies="${BASH_REMATCH[1]}"
@@ -443,20 +451,20 @@ EOF
 invalid_cold_status=0
 "$STAGE1" -emit check "$SOURCE" >"$WORK/invalid-cold.stdout" 2>"$WORK/invalid-cold.stderr" || invalid_cold_status=$?
 [[ "$invalid_cold_status" -ne 0 ]] || fail "cold check unexpectedly accepted the unresolved-name source"
-cold_unknown_diagnostic="$(grep -F 'error:' "$WORK/invalid-cold.stderr" | grep -F 'unknown_name' || true)"
+cold_unknown_diagnostic="$(grep -E "$DIAGNOSTIC_LINE_PATTERN" "$WORK/invalid-cold.stderr" | grep -F 'unknown_name' || true)"
 [[ -n "$cold_unknown_diagnostic" ]] || fail "cold check did not report the unresolved name: $(tail -n 8 "$WORK/invalid-cold.stderr")"
-cold_unknown_count="$(grep -F 'error:' "$WORK/invalid-cold.stderr" | grep -Fc 'unknown_name' || true)"
+cold_unknown_count="$(grep -E "$DIAGNOSTIC_LINE_PATTERN" "$WORK/invalid-cold.stderr" | grep -Fc 'unknown_name' || true)"
 [[ "$cold_unknown_count" -eq 1 ]] || fail "expected one cold unresolved-name diagnostic, got $cold_unknown_count"
 send_check 1
 invalid_report="$(tail -n 1 "$REPORTS")"
 assert_body_walker_skips "$invalid_report" "the errorful source" 1
-first_warm_unknown_diagnostic="$(grep -F 'error:' "$WORK/server.stderr" | grep -F 'unknown_name' | tail -n 1 || true)"
-first_warm_unknown_count="$(grep -F 'error:' "$WORK/server.stderr" | grep -Fc 'unknown_name' || true)"
+first_warm_unknown_diagnostic="$(grep -E "$DIAGNOSTIC_LINE_PATTERN" "$WORK/server.stderr" | grep -F 'unknown_name' | tail -n 1 || true)"
+first_warm_unknown_count="$(grep -E "$DIAGNOSTIC_LINE_PATTERN" "$WORK/server.stderr" | grep -Fc 'unknown_name' || true)"
 [[ "$first_warm_unknown_count" -eq 1 && "$first_warm_unknown_diagnostic" == "$cold_unknown_diagnostic" ]] \
     || fail "first warm diagnostic differs from cold or has wrong multiplicity: cold=[$cold_unknown_diagnostic] warm_count=$first_warm_unknown_count warm=[$first_warm_unknown_diagnostic]"
 send_check 1
-second_warm_unknown_diagnostic="$(grep -F 'error:' "$WORK/server.stderr" | grep -F 'unknown_name' | tail -n 1 || true)"
-second_warm_unknown_count="$(grep -F 'error:' "$WORK/server.stderr" | grep -Fc 'unknown_name' || true)"
+second_warm_unknown_diagnostic="$(grep -E "$DIAGNOSTIC_LINE_PATTERN" "$WORK/server.stderr" | grep -F 'unknown_name' | tail -n 1 || true)"
+second_warm_unknown_count="$(grep -E "$DIAGNOSTIC_LINE_PATTERN" "$WORK/server.stderr" | grep -Fc 'unknown_name' || true)"
 [[ "$second_warm_unknown_count" -eq 2 && "$second_warm_unknown_diagnostic" == "$cold_unknown_diagnostic" ]] \
     || fail "repeated warm diagnostic differs from cold or has wrong multiplicity: cold=[$cold_unknown_diagnostic] warm_count=$second_warm_unknown_count warm=[$second_warm_unknown_diagnostic]"
 
@@ -483,12 +491,14 @@ EOF
 signature_cold_status=0
 "$STAGE1" -emit check "$SOURCE" >"$WORK/signature-cold.stdout" 2>"$WORK/signature-cold.stderr" || signature_cold_status=$?
 [[ "$signature_cold_status" -ne 0 ]] || fail "cold check accepted an argument that no longer matches the edited signature"
-signature_cold_diagnostic="$(grep -F 'error:' "$WORK/signature-cold.stderr" | tail -n 1 || true)"
+signature_cold_diagnostic="$(grep -E "$DIAGNOSTIC_LINE_PATTERN" "$WORK/signature-cold.stderr" | tail -n 1 || true)"
 [[ -n "$signature_cold_diagnostic" ]] || fail "cold check reported no diagnostic for the signature edit"
 send_check 1
 signature_edit_report="$(tail -n 1 "$REPORTS")"
-assert_no_graph_restore "$signature_edit_report" "the signature edit" 2
-signature_warm_diagnostic="$(grep -F 'error:' "$WORK/server.stderr" | tail -n 1 || true)"
+# signature_helper's literal body is complete-empty and needs no scan; main's call
+# with an argument is outside the supported grammar and scans cold.
+assert_no_graph_restore "$signature_edit_report" "the signature edit" 1
+signature_warm_diagnostic="$(grep -E "$DIAGNOSTIC_LINE_PATTERN" "$WORK/server.stderr" | tail -n 1 || true)"
 [[ "$signature_warm_diagnostic" == "$signature_cold_diagnostic" ]] \
     || fail "signature-edit diagnostic differs from cold: cold=[$signature_cold_diagnostic] warm=[$signature_warm_diagnostic]"
 
@@ -501,7 +511,7 @@ def main() -> i64:
 EOF
 send_check 0
 signature_recovery_report="$(tail -n 1 "$REPORTS")"
-assert_no_graph_restore "$signature_recovery_report" "the recovered signature edit" 2
+assert_no_graph_restore "$signature_recovery_report" "the recovered signature edit" 1
 
 printf 'quit\n' >&3 || fail "could not send quit command"
 exec 3>&-
@@ -515,14 +525,17 @@ exec 4<&-
 [[ -s "$WORK/server.stderr" ]] || fail "expected diagnostics and cache reports on stderr"
 grep -Fq 'unknown_name' "$WORK/server.stderr" || fail "missing diagnostic for edited unresolved name"
 lint_warning_count="$(grep -Fc 'assignment to "value" has no effect: target and value are identical' "$WORK/server.stderr" || true)"
-[[ "$lint_warning_count" -eq 8 ]] || fail "expected the current self-assignment warning on all eight requests containing that function, got $lint_warning_count"
+# Eleven requests contain lint and captured_lint: the eight above the large source,
+# the two errorful requests (warnings print beside errors, as -emit check prints
+# them), and the include cases' write_valid_source request.
+[[ "$lint_warning_count" -eq 11 ]] || fail "expected the current self-assignment warning on all eleven requests containing that function, got $lint_warning_count"
 captured_lint_warning_count="$(grep -Fc 'assignment to "state" has no effect: target and value are identical' "$WORK/server.stderr" || true)"
-[[ "$captured_lint_warning_count" -eq 8 ]] || fail "expected the captured-loop warning on all eight requests containing that function, got $captured_lint_warning_count"
+[[ "$captured_lint_warning_count" -eq 11 ]] || fail "expected the captured-loop warning on all eleven requests containing that function, got $captured_lint_warning_count"
 count_warning_at() {
     local name="$1"
     local line="$2"
     awk -v line="$line" -v name="$name" '
-        $0 ~ ("/session[.]elisa:" line ":[0-9]+: warning: assignment to \"" name "\" has no effect: target and value are identical") {
+        $0 ~ ("/session[.]elisa:" line ":[0-9]+(-[0-9]+)?: assignment to \"" name "\" has no effect: target and value are identical") {
             count++
         }
         END { print count + 0 }
@@ -534,11 +547,12 @@ value_line9_count="$(count_warning_at value 9)"
 state_line12_count="$(count_warning_at state 12)"
 state_line13_count="$(count_warning_at state 13)"
 state_line15_count="$(count_warning_at state 15)"
-[[ "$value_line6_count" -eq 2 && "$value_line7_count" -eq 1 && "$value_line9_count" -eq 5 ]] || fail "unexpected straight-line warning anchors after adding complete-empty surface cases: $value_line6_count/$value_line7_count/$value_line9_count"
-[[ "$state_line12_count" -eq 2 && "$state_line13_count" -eq 1 && "$state_line15_count" -eq 5 ]] || fail "unexpected captured-loop warning anchors after adding complete-empty surface cases: $state_line12_count/$state_line13_count/$state_line15_count"
+[[ "$value_line6_count" -eq 2 && "$value_line7_count" -eq 4 && "$value_line9_count" -eq 5 ]] || fail "unexpected straight-line warning anchors after adding complete-empty surface cases: $value_line6_count/$value_line7_count/$value_line9_count"
+[[ "$state_line12_count" -eq 2 && "$state_line13_count" -eq 4 && "$state_line15_count" -eq 5 ]] || fail "unexpected captured-loop warning anchors after adding complete-empty surface cases: $state_line12_count/$state_line13_count/$state_line15_count"
 shifted_report="$(sed -n '3p' "$REPORTS")"
 [[ "$shifted_report" =~ session=edit([[:space:]]|$) ]] || fail "expected the inserted-line request to reuse the prior semantic snapshot: $shifted_report"
-assert_graph_body_edit "$shifted_report" "the shifted helper edit" 3
+# helper's literal body is complete-empty; only the two lint bodies scan cold.
+assert_graph_body_edit "$shifted_report" "the shifted helper edit" 2
 [[ "$shifted_report" =~ self_assignment_bodies_reused=2([[:space:]]|$) ]] || fail "expected exactly two complete self-assignment body ranges to reuse on the inserted-line request: $shifted_report"
 cold_report="$(sed -n '1p' "$REPORTS")"
 if [[ "$cold_report" =~ visited=([0-9]+) ]]; then
