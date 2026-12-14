@@ -44,13 +44,24 @@ source += lexer_cache[lexer_cache.index("static if ELISA_TARGET_OS_WINDOWS:"):]
 source += function((ROOT / "src/driver/elisac_cli.elisa").read_text(), "env_value")
 for name in ("append_decimal", "push_source_path", "driver_line_map_value"):
     source += function(diag, name)
-source += diag[diag.index("def source_line_of("):diag.index("def push_diagnostic_span(")]
+includes = (ROOT / "src/driver/elisac_includes.elisa").read_text()
+capture = (ROOT / "src/driver/elisac_includes_capture.elisa").read_text()
+source += next(line for line in includes.splitlines(True) if line.startswith("const ELISAC_LINE_FEED_BYTE:"))
+source += capture[:capture.index("def append_include_source_span(")]
+source += (ROOT / "src/driver/diagnostic_rows.elisa").read_text()
+source += diag[diag.index("def flat_line_to_original("):diag.index("def push_diagnostic_span(")]
 source += r'''
+handler static FirstTwo(seen: mutable u32&) for DiagnosticRows:
+    def emit_row(row: DriverLineMapEntry) -> bool:
+        seen <- seen * 100 + row.flat_line
+        resume(seen < 100)
+
 def compare_locations() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Global.Read]:
     can Global.Read:
         for line in 0..<40:
             flat: u32 = line.u32()
             return 1 if source_line_of(flat) != source_line_of_uncached(flat)
+            return 37 if flat_line_to_original(flat) != source_line_of(flat)
             cached: mutable darray[u8] = []
             uncached: mutable darray[u8] = []
             push_diagnostic_location(&cached, flat)
@@ -69,6 +80,10 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Global{R
         first: mutable darray[u8] = []
         # Unsorted entries, duplicate FLAT (last wins), zero FLAT, empty path, no final newline.
         first.extend("1:20:first.elisa\n15:7:other.elisa\n5:30:old.elisa\n5:40:new.elisa\n0:9:zero.elisa\n25:8:")
+        seen: mutable u32 = 0
+        can DiagnosticRows with FirstTwo(&seen):
+            walk_diagnostic_map(&first)
+        return 36 if seen != 115
         Lexer::line_map_publish(first)
         return 12 if driver_line_map_cached()
         return 13 if compare_locations() != 0
