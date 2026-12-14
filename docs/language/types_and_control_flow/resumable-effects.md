@@ -166,6 +166,15 @@ substitution and through helper calls, including indirect calls.
   drops the producer unless ownership was transferred. Reject cleanup that
   may suspend or let an error escape. Fallible cleanup must handle errors
   locally. Process termination lies outside the cleanup guarantee.
+- A helper that can fail makes its installation fail with the same error set:
+  `return try helper(arguments)` inside a function declaring that set. A
+  raise finishes the computation; the installation releases its frames and
+  raises the error, with its payload, to its caller. Because a continuation
+  continued inside a clause could not pass the error on, such an
+  installation's clauses continue only by `return Effects::resume(...)` or
+  `return Effects::proceed(...)` in tail position, where the installation's
+  driver continues the computation. Any other continuation is refused at
+  compile time; a clause may still cancel or answer.
 - Reserve space before moving ownership into a frame. If reservation fails,
   propagate a declared resource error and unwind the still-owned state.
   Bounded storage must expose its capacity and alignment. A direct handler

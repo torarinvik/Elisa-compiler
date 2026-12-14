@@ -17,7 +17,7 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
 
-for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop resumable_cancel_drops resumable_cancel_drops_in_loop resumable_region_answer resumable_no_reply resumable_generators_library resumable_module_large_values resumable_borrowed_capture_scoped; do
+for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop resumable_cancel_drops resumable_cancel_drops_in_loop resumable_region_answer resumable_no_reply resumable_generators_library resumable_module_large_values resumable_borrowed_capture_scoped resumable_fallible_production; do
   for level in -O0 -O2; do
     if ! "$ELISAC" "$level" -emit obj -o "$work/$program.o" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1; then
       fail "$program $level: rejected: $(head -1 "$work/out.txt")"
@@ -40,7 +40,7 @@ peak_bytes() {
   fi
 }
 # Each program would pass 150 MB if cancelled frames kept their regions.
-for program in resumable_cancel_releases resumable_generator_early_stop resumable_region_answer; do
+for program in resumable_cancel_releases resumable_generator_early_stop resumable_region_answer resumable_fallible_production; do
   for level in -O0 -O2; do
     "$ELISAC" "$level" -emit exe -o "$work/releases" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1 || {
       fail "$program $level: rejected: $(head -1 "$work/out.txt")"; continue; }
@@ -62,7 +62,8 @@ expect_refusal resumable_install_shape.neg 'resumable_install_shape.neg.elisa:16
 expect_refusal resumable_resume_twice.neg 'resumable_resume_twice.neg.elisa:9: linear value "rest" cannot be used: usage facts were consumed by argument to call "Effects.resume"'
 expect_refusal resumable_dropped.neg 'resumable_dropped.neg.elisa:8:5-8: linear value "rest" must be consumed before scope exit'
 expect_refusal resumable_borrowed_capture.neg 'resumable_borrowed_capture.neg.elisa:12: resumable handler "Into" captures a reference or view, and its continuation can outlive the installation through its answer, a capture or a global; capture values only'
+expect_refusal resumable_fallible_resume.neg 'resumable_fallible_resume.neg.elisa:21: resumable handler "Doubling" is installed around a helper that can fail, so its clauses may continue the computation only by `return Effects::resume(...)` or `return Effects::proceed(...)` in tail position, where the installation raises the failure; cancel, or answer, otherwise'
 expect_refusal resumable_effect_role_source.neg 'resumable_effect_role_source.neg.elisa:2:2-14: unknown function annotation @elisa_effect on "pretend"'
 
 [ "$failures" -eq 0 ] || { echo "resumable effect smoke: $failures failure(s)" >&2; exit 1; }
-echo "resumable effect smoke OK: deep, cancelled and mixed resumptions run at -O0 and -O2, cancellation releases owned regions; misuse is refused"
+echo "resumable effect smoke OK: deep, cancelled and mixed resumptions run at -O0 and -O2, cancellation releases owned regions, a failing producer raises through its installation; misuse is refused"
