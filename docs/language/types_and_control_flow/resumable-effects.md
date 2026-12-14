@@ -136,6 +136,13 @@ depth and generation. It is copyable metadata, so it cannot serve as an
 owned continuation. The check covers the unwind boundary for one action
 per frame. Executing deferred actions requires a separate frame owner.
 
+Run `bash test/semantics/check_resumable_effects.sh` with Lean 4 and Stage1
+built to hold the compiler's resumable handlers to the same model. The model's
+`cancel` gives the cleanup order of a computation cancelled at each of its
+suspension points, up to five frames deep, and the compiled
+[checks](../../../test/semantics/resumable_effect_checks.elisa) must run the
+destructors of the abandoned frames in exactly that order at -O0 and -O2.
+
 The [explicit suspension example](../../../test/semantics/suspension.elisa)
 uses a linear owner with private fields. It stores a plain frame by value,
 a typed reply function and a cancellation function. Each exit consumes the
