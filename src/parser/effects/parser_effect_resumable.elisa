@@ -97,11 +97,85 @@ extend Parser:
                     last: usize = rewritten.count - 1
                     continuation: Ast::ParamDecl = rewritten[last]
                     rewritten[last] <- Ast::parameter_with_type(continuation, without_void_reply(continuation.type_expression))
+                    if return_type is answer and clause_resumes_from_driver(parameters, body):
+                        driven_return: Ast::Expr = Ast::Expr.Unary(TokenKind.Question, answer, Ast::pos_at_line(0))
+                        return Ast::Decl.Func(name, rewritten, driven_return, with_tail_resumptions(body, true), effects, decorators, position)
                     return Ast::Decl.Func(name, rewritten, return_type, body, effects, decorators, position)
                 Decl.Scoped(nested, position):
                     return Ast::Decl.Scoped(with_value_replies(nested), position)
                 _:
                     return member
+
+        # A clause that resumes in tail position, as `return Effects::proceed(move rest)`,
+        # would continue the rest from inside itself: every item of a generator would
+        # nest one more clause and driver on the stack, and a long one would overflow it.
+        # Such a clause instead returns `Answer?`. Its tail resumes become
+        # `Effects::tail_resume` and `Effects::tail_proceed`, which only deliver the reply
+        # and answer null, and the installation's driver continues the rest in a loop
+        # (resumable_dispatch_branch). The clause's own storage is released before the
+        # rest runs, so a clause keeps nested resumption when its reply borrows or when
+        # deferred code or an `ensure` must see the rest finish.
+        def clause_resumes_from_driver(parameters: darray[Ast::ParamDecl], body: darray[Ast::Stmt]&) -> bool:
+            return false if not clause_is_resumable(parameters)
+            reply_borrows: bool = match parameters[parameters.count - 1].type_expression:
+                Expr.IndexN(_, arguments, _): arguments.count == 0 or type_borrows(arguments[0])
+                _: true
+            not reply_borrows and not statements_wait_for_rest(body)
+
+        def statements_wait_for_rest(body: darray[Ast::Stmt]&) -> bool:
+            any statement in body where statement_waits_for_rest(statement)
+
+        def statement_waits_for_rest(statement: Ast::Stmt) -> bool:
+            match statement:
+                Stmt.Block(kind, _, _, nested, _): kind == "defer" or statements_wait_for_rest(nested)
+                Stmt.Contract(kind, _, _): kind == "ensure"
+                Stmt.If(_, then_body, else_body, _): statements_wait_for_rest(then_body) or statements_wait_for_rest(else_body)
+                Stmt.While(_, nested, _): statements_wait_for_rest(nested)
+                Stmt.For(_, _, _, nested, _): statements_wait_for_rest(nested)
+                Stmt.Match(_, arms, _): any arm in arms where statements_wait_for_rest(arm.body)
+                _: false
+
+        # BODY with each tail resume delivering its reply only: every `return` of a
+        # resume, and the last statement when AT_END and it is a resume.
+        def with_tail_resumptions(body: darray[Ast::Stmt] @source, at_end: bool) -> darray[Ast::Stmt] @source:
+            [tail_resumption(body[index], at_end and index + 1 == body.count) for index in 0..<body.count]
+
+        def tail_resumption(statement: Ast::Stmt, is_last: bool) -> Ast::Stmt:
+            match statement:
+                Stmt.Return(value, position):
+                    if value is returned:
+                        if delivering_call(returned) is delivering:
+                            return Ast::Stmt.Return(delivering, position)
+                    return statement
+                Stmt.Expr(expression, position):
+                    if is_last:
+                        if delivering_call(expression) is delivering:
+                            return Ast::Stmt.Return(delivering, position)
+                    return statement
+                Stmt.If(condition, then_body, else_body, position):
+                    return Ast::Stmt.If(condition, with_tail_resumptions(then_body, false), with_tail_resumptions(else_body, false), position)
+                Stmt.While(condition, nested, position):
+                    return Ast::Stmt.While(condition, with_tail_resumptions(nested, false), position)
+                Stmt.For(bind, variables, iterable, nested, position):
+                    return Ast::Stmt.For(bind, variables, iterable, with_tail_resumptions(nested, false), position)
+                Stmt.Match(scrutinee, arms, position):
+                    rewritten_arms: darray[Ast::MatchArm] @source = [Ast::arm_with_body(arm, with_tail_resumptions(arm.body, false)) for arm in arms]
+                    return Ast::Stmt.Match(scrutinee, rewritten_arms, position)
+                _:
+                    return statement
+
+        # `Effects::resume(...)` as `Effects::tail_resume(...)` and `Effects::proceed(...)`
+        # as `Effects::tail_proceed(...)`; null for any other expression.
+        def delivering_call(expression: Ast::Expr) -> Ast::Expr?:
+            if expression is Expr.Call(callee, arguments, argument_names, position):
+                if callee is Expr.Scope(base, name, scope_position):
+                    names_effects: bool = match base:
+                        Expr.Ident(module_name, _): module_name == "Effects"
+                        _: false
+                    if names_effects and (name == "resume" or name == "proceed"):
+                        delivering_name: sview = "tail_resume" if name == "resume" else "tail_proceed"
+                        return Ast::Expr.Call(Ast::Expr.Scope(base, delivering_name, scope_position), arguments, argument_names, position)
+            null
 
         # Whether any operation clause of a handler body takes a continuation.
         def handler_body_is_resumable(members: darray[Ast::Decl]&) -> bool:

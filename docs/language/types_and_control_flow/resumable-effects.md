@@ -50,6 +50,12 @@ the same handler may reply immediately. Stage1 implements this subset:
   releases the frames and the installation's region.
 - An answer may own region storage, such as a `darray`: it is built in the
   installation's region, which the caller's region adopts.
+- A resume in tail position (`return Effects::resume(...)`,
+  `return Effects::proceed(...)`, or either as the clause's last statement)
+  ends the clause and its storage, then the installation's driver loop runs
+  the rest. A generator of any length therefore runs in constant stack. A
+  clause keeps nested resumption when its reply borrows, or when it has a
+  `defer` block or an `ensure`, since those must see the rest finish.
 
 A handler may take type parameters, each of which must be a whole argument
 of the effect it handles. An installation determines them from the effect it
