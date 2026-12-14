@@ -161,6 +161,8 @@ run_case non_atomic_fence_overload 'def fence(value: i64) -> i64:\n    return va
 
 # for-range loops, break/continue, bitwise, bool.
 run_case for_range        'def main() -> i64:\n    total: mutable i64 = 0\n    for i in 0..<10:\n        total <- total + i\n    return total\n'   45
+# A bound read through a reference counts in the referenced integer type.
+run_case for_reference_bound 'def summed(start: mutable i64&, stop: i64) -> i64:\n    total: mutable i64 = 0\n    for i in start..<stop:\n        total <- total + i\n    start <- stop\n    return total\n\ndef main() -> i64:\n    start: mutable i64 = 2\n    total: i64 = summed(&start, 5)\n    return total + start\n' 14
 run_case for_inclusive    'def main() -> i64:\n    total: mutable i64 = 0\n    for i in 1..=5:\n        total <- total + i\n    return total\n'     15
 # `break if` must leave the loop: without it this would sum 0..99 == 4950.
 run_case for_break        'def main() -> i64:\n    total: mutable i64 = 0\n    for i in 0..<100:\n        break if i > 5\n        total <- total + i\n    return total\n'  15
