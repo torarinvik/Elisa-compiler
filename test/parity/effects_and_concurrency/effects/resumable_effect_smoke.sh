@@ -60,6 +60,7 @@ expect_refusal() {
 expect_refusal resumable_install_shape.neg 'resumable_install_shape.neg.elisa:16: resumable handler "Twice" must be installed around a single `return helper(arguments)` statement, outside any other handler installation'
 expect_refusal resumable_resume_twice.neg 'resumable_resume_twice.neg.elisa:9: linear value "rest" cannot be used: usage facts were consumed by argument to call "Effects.resume"'
 expect_refusal resumable_dropped.neg 'resumable_dropped.neg.elisa:8:5-8: linear value "rest" must be consumed before scope exit'
+expect_refusal resumable_borrowed_capture.neg 'resumable_borrowed_capture.neg.elisa:12: resumable handler "Into" captures a reference or view; its continuation can outlive the installation, so capture values only'
 expect_refusal resumable_effect_role_source.neg 'resumable_effect_role_source.neg.elisa:2:2-14: unknown function annotation @elisa_effect on "pretend"'
 
 [ "$failures" -eq 0 ] || { echo "resumable effect smoke: $failures failure(s)" >&2; exit 1; }
