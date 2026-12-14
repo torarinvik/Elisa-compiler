@@ -56,7 +56,9 @@ success and raises the generated `Failure` exception on error. The wrapper
 checks the status before reading any fields of the success record. The
 exception's `variant` is the name of the variant raised, such as `"Empty"`
 for `Failure.Empty`, and its `code` the variant's position in the
-declaration plus one. For an
+declaration plus one. The class's `variants` holds the family's variant
+names in declaration order, so `Failure.variants[code - 1]` names a code an
+Elisa function returned as a value; `ElisaError.variants` is empty. For an
 error family with one payload field and fieldless variants, exceptions for
 the fieldless variants have `payload = None`. Optional results use `None`
 for successful absence. Nullable record

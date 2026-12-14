@@ -81,6 +81,7 @@ grep -Fq '    parameter: str | None' "$WORK/errors.pyi"
 grep -Fq '    expected: str | None' "$WORK/errors.pyi"
 grep -Fq '    path: str | None' "$WORK/errors.pyi"
 grep -Fq '    variant: str | None' "$WORK/errors.pyi"
+grep -Fq '    variants: tuple[str, ...]' "$WORK/errors.pyi"
 grep -Fq 'payload: None' "$WORK/errors.pyi"
 grep -Fq 'def float(value: _elisa_builtins.float) -> _elisa_builtins.float: ...' "$WORK/errors.pyi"
 

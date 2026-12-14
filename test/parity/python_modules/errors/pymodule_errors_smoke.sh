@@ -142,6 +142,8 @@ except errors.ElisaError as exc:
     assert exc.function == "checked_dict"
     # The exception names the variant raised: its status code is the variant's position plus one.
     assert exc.code == 1 and exc.variant == "Zero"
+    assert errors.DivideError.variants == ("Zero",) and errors.ElisaError.variants == ()
+    assert errors.DivideError.variants[exc.code - 1] == exc.variant
     assert "failed with DivideError.Zero (error code 1)" in str(exc), str(exc)
 else:
     raise AssertionError("dictionary error target should raise ElisaError")
