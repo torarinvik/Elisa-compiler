@@ -15,9 +15,16 @@ export LEAN_PATH="$work${LEAN_PATH:+:$LEAN_PATH}"
     lean --run ResumptionCases.lean
 } > "$work/check.elisa"
 for compiler in "${ELISACORE_BIN:-$HOME/.elisac/elisac-stage0}" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
-    for level in -O0 -O1 -O2 -O3; do
-        "$compiler" "$level" -emit obj -o "$work/check.o" "$work/check.elisa"
-        "${ELISA_CLANG:-clang}" "$work/check.o" "${ELISA_RUNTIME_OBJ:-$root/build/runtime/elisacore_runtime.o}" -o "$work/check"
-        "$work/check"
+    if "$compiler" -emit obj -o "$work/invalid.o" suspension_reuse.neg.elisa > "$work/error" 2>&1; then
+        echo "accepted resume after cancellation" >&2
+        exit 1
+    fi
+    grep -Fq '"held" cannot be used' "$work/error" || { cat "$work/error" >&2; exit 1; }
+    for source in "$work/check.elisa" suspension.elisa; do
+        for level in -O0 -O1 -O2 -O3; do
+            "$compiler" "$level" -emit obj -o "$work/check.o" "$source"
+            "${ELISA_CLANG:-clang}" "$work/check.o" "${ELISA_RUNTIME_OBJ:-$root/build/runtime/elisacore_runtime.o}" -o "$work/check"
+            "$work/check"
+        done
     done
 done

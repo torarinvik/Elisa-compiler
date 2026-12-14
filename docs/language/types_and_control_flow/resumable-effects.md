@@ -110,3 +110,16 @@ with the model at each optimization level. The header records a delimiter
 depth and generation. It is copyable metadata, so it cannot serve as an
 owned continuation. The check covers the unwind boundary for one action
 per frame. Executing deferred actions requires a separate frame owner.
+
+The [explicit suspension example](../../../test/semantics/suspension.elisa)
+uses a linear owner with private fields. It stores a plain frame by value,
+a typed reply function and a cancellation function. Each exit consumes the
+owner before calling user code. The consumer lends mutable context for
+that call only. The test checks two live owners, cleanup on both exits
+and rejection of a reply after cancellation.
+
+This interface requires explicit consumption. It does not insert cleanup
+when code deliberately discards a value with `_ = move`, infer captures,
+or transfer a suspended stack between threads. The example covers plain
+copyable frame fields and callbacks with no ambient effects. Resource-owning
+captures need separate destruction and lifetime checks.
