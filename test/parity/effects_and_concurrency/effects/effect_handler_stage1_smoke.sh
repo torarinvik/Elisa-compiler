@@ -274,6 +274,7 @@ fi
 
 if effect_smoke_phase native; then
 run_native_contract "helper_mutual_recursive.elisa"
+run_native_result "handler_reply.elisa" 42
 run_native_result "helper_namespace.elisa" 22
 run_native_result "nested_install_same_line_identity.elisa" 42
 run_native_result "handler_same_leaf_effect_identity.elisa" 42
@@ -468,6 +469,8 @@ run_negative "nested_install_same_line_capture_count.neg.elisa" 'effect handler 
 run_negative "handler_unresolved_effect_target_identity.neg.elisa" 'unknown interface "Tick"'
 run_negative "install_handler_outside_module.neg.elisa" 'undefined identifier "H"'
 run_negative "handler_nested_resume.neg.elisa" 'handler "Bad" operation "ping" is outside the zero-overhead resumable subset'
+run_negative "handler_reply_twice.neg.elisa" 'handler "Answer" operation "get" is outside the zero-overhead resumable subset'
+run_negative "handler_reply_type.neg.elisa" 'return type expects i64, got bool'
 run_negative "handler_resume_non_tail.neg.elisa" 'handler "Bad" operation "ping" is outside the zero-overhead resumable subset'
 run_negative "handler_resume_nonvoid.neg.elisa" 'handler "Bad" operation "ping" is outside the zero-overhead resumable subset'
 run_negative "effectful_helper_unhandled.neg.elisa" 'abstract effect operation Tick.ping requires an installed handler'

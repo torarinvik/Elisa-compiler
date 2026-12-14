@@ -1,9 +1,26 @@
 # Resumable effects
 
-This is the semantic contract for the one-shot extension. Current static
-handlers support a final zero-argument `resume()` for a void operation.
-That form returns directly. The rules below specify the extension under
-development. They do not imply support in either bootstrap stage.
+Both compilers support immediate replies in static handlers. Write
+`resume()` for a void operation or `resume(value)` for a value-returning
+operation. Use exactly one such call as the final statement of the handler
+method. The compiler checks its positional argument as an ordinary return
+value. The caller continues directly without allocating a continuation.
+
+```elisa
+effect Ask:
+    def get() -> i64
+
+handler static Answer() for Ask:
+    def get() -> i64:
+        resume(40 + 2)
+
+def main() -> i64:
+    can Ask with Answer:
+        return Ask.get()
+```
+
+The following sections specify the one-shot suspension extension under
+development. Immediate replies alone cannot suspend a computation.
 
 ## Operations and answers
 
