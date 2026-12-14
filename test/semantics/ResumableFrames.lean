@@ -5,7 +5,9 @@ Run with lean test/semantics/ResumableFrames.lean.
 A delimiter holds the chain of live coroutine frames, innermost first. Entering a
 resumable function allocates a fresh frame and pushes it; finishing pops the top
 frame and releases it; the driver only ever resumes the top frame; cancellation
-releases every live frame, innermost first, and leaves the chain empty. Frames are
+releases every live frame, innermost first, and leaves the chain empty; so does a
+failure of a fallible root, whose error the installation raises once the frames
+are released. Frames are
 numbered in allocation order. `released` lists releases in the order they happen.
 -/
 namespace ResumableFrames
@@ -20,6 +22,7 @@ inductive Event where
   | enter
   | finish
   | cancel
+  | fail
 
 def step (d : Delimiter) : Event → Option Delimiter
   | .enter => some ⟨d.next + 1, d.next :: d.chain, d.released⟩
@@ -28,6 +31,7 @@ def step (d : Delimiter) : Event → Option Delimiter
     | [] => none
     | top :: rest => some ⟨d.next, rest, d.released ++ [top]⟩
   | .cancel => some ⟨d.next, [], d.released ++ d.chain⟩
+  | .fail => some ⟨d.next, [], d.released ++ d.chain⟩
 
 def run (d : Delimiter) : List Event → Option Delimiter
   | [] => some d
@@ -65,6 +69,10 @@ theorem stepAccounted {d e : Delimiter} {event : Event}
     simp only [step, Option.some.injEq] at h
     subst h
     simpa using hd
+  | fail =>
+    simp only [step, Option.some.injEq] at h
+    subst h
+    simpa using hd
 
 theorem runAccounted {d e : Delimiter} {events : List Event}
     (h : run d events = some e) (hd : Accounted d) : Accounted e := by
@@ -88,6 +96,11 @@ theorem releasedOnce {e : Delimiter} {events : List Event}
 -- Cancellation releases the live chain innermost first and nothing else.
 theorem cancelReleasesChain (d : Delimiter) :
     step d .cancel = some ⟨d.next, [], d.released ++ d.chain⟩ := rfl
+
+-- A failing fallible root releases the live chain as cancellation does, so by
+-- `releasedOnce` every frame of a failed computation is released exactly once.
+theorem failReleasesChain (d : Delimiter) :
+    step d .fail = some ⟨d.next, [], d.released ++ d.chain⟩ := rfl
 
 -- Live frames are distinct, so the frame the driver resumes is live exactly once.
 theorem chainNodup {e : Delimiter} {events : List Event}
@@ -125,6 +138,10 @@ theorem stepOrdered {d e : Delimiter} {event : Event}
     simp only [step, Option.some.injEq] at h
     subst h
     exact ⟨List.Pairwise.nil, fun f hf => by simp at hf⟩
+  | fail =>
+    simp only [step, Option.some.injEq] at h
+    subst h
+    exact ⟨List.Pairwise.nil, fun f hf => by simp at hf⟩
 
 theorem runOrdered {d e : Delimiter} {events : List Event}
     (h : run d events = some e) (hd : Ordered d) : Ordered e := by
@@ -147,4 +164,6 @@ theorem finishReleasesNewest {e : Delimiter} {events : List Event} {top : Nat} {
 example : run start [.enter, .enter, .cancel] = some ⟨2, [], [1, 0]⟩ := by decide
 -- The inner frame finishes first; the driver then resumes the outer one.
 example : (run start [.enter, .enter, .finish]).bind resumed = some 0 := by decide
+-- A failure at the inner of two frames releases both, innermost first.
+example : run start [.enter, .enter, .fail] = some ⟨2, [], [1, 0]⟩ := by decide
 end ResumableFrames

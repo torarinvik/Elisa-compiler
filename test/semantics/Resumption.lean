@@ -41,6 +41,30 @@ theorem restoreScope {op : Nat} {stack inner outer : Stack}
         obtain ⟨rfl, rfl⟩ := h
         simp [ih e]
 
+-- The saved prefix ends at the handler that matched the operation.
+theorem splitEndsAtHandler {op : Nat} {stack inner outer : Stack}
+    (h : split op stack = some (inner, outer)) :
+    ∃ f, inner.getLast? = some f ∧ f.effect = op := by
+  induction stack generalizing inner outer with
+  | nil => simp [split] at h
+  | cons g rest ih =>
+    simp only [split] at h
+    split at h
+    · rename_i hg
+      cases h
+      exact ⟨g, rfl, hg⟩
+    · cases e : split op rest with
+      | none => simp [e] at h
+      | some pair =>
+        obtain ⟨xs, ys⟩ := pair
+        simp [e] at h
+        obtain ⟨rfl, rfl⟩ := h
+        obtain ⟨f, hlast, hf⟩ := ih e
+        refine ⟨f, ?_, hf⟩
+        cases xs with
+        | nil => simp at hlast
+        | cons x xs' => simpa [List.getLast?_cons_cons] using hlast
+
 inductive State where
   | running (generation : Nat) (stack : Stack)
   | suspended (generation : Nat) (inner outer : Stack)
@@ -102,6 +126,27 @@ theorem oneShot {n : Nat} {inner outer : Stack} {es : List Event} {t : State}
     change n + 1 ≤ m at bound
     simp [step, Nat.ne_of_lt bound]
   | _ => exact ⟨rfl, rfl⟩
+
+-- Scope: once the delimited computation has been cancelled, no continuation of it can be
+-- used again, under any ticket; the closed state is terminal.
+theorem closedTerminal (n : Nat) (cleanup : List Nat) (outer : Stack) (e : Event) :
+    step (.closed n cleanup outer) e = none := by
+  cases e <;> rfl
+
+-- Scope: a running computation holds no continuation, so no ticket resumes or cancels it.
+theorem runningHoldsNone (n : Nat) (stack : Stack) (t : Nat) :
+    step (.running n stack) (.resume t) = none ∧ step (.running n stack) (.cancel t) = none :=
+  ⟨rfl, rfl⟩
+
+-- Scope: a suspension captures exactly the frames up to and including the matching handler,
+-- never a frame outside the delimiter, and resuming reinstates precisely the stack it left.
+theorem suspensionWithinDelimiter {op n : Nat} {stack : Stack} {t : State}
+    (h : step (.running n stack) (.request op) = some t) :
+    ∃ inner outer, t = .suspended n inner outer ∧ inner ++ outer = stack ∧
+      (∃ f, inner.getLast? = some f ∧ f.effect = op) := by
+  simp only [step, Option.map_eq_some_iff] at h
+  obtain ⟨⟨inner, outer⟩, hsplit, rfl⟩ := h
+  exact ⟨inner, outer, rfl, restoreScope hsplit, splitEndsAtHandler hsplit⟩
 
 theorem cancelOnce (n : Nat) (inner outer : Stack) (e : Event) :
     step (.suspended n inner outer) (.cancel n) =
