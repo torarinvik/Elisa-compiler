@@ -17,7 +17,7 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
 
-for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop resumable_cancel_drops resumable_cancel_drops_in_loop; do
+for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop resumable_cancel_drops resumable_cancel_drops_in_loop resumable_region_answer; do
   for level in -O0 -O2; do
     if ! "$ELISAC" "$level" -emit obj -o "$work/$program.o" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1; then
       fail "$program $level: rejected: $(head -1 "$work/out.txt")"
@@ -40,7 +40,7 @@ peak_bytes() {
   fi
 }
 # Each program would pass 150 MB if cancelled frames kept their regions.
-for program in resumable_cancel_releases resumable_generator_early_stop; do
+for program in resumable_cancel_releases resumable_generator_early_stop resumable_region_answer; do
   for level in -O0 -O2; do
     "$ELISAC" "$level" -emit exe -o "$work/releases" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1 || {
       fail "$program $level: rejected: $(head -1 "$work/out.txt")"; continue; }
