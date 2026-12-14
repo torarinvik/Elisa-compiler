@@ -43,7 +43,7 @@ BUILTIN_TYPE_NAMES = {
     "memoryview", "object", "RuntimeError", "set", "str",
 }
 TYPING_TYPE_NAMES = {
-    "Any", "Final", "Iterable", "Literal", "Mapping", "NotRequired", "Protocol",
+    "Any", "Callable", "Final", "Iterable", "Literal", "Mapping", "NotRequired", "Protocol",
     "Sequence", "TypedDict",
 }
 
@@ -111,6 +111,14 @@ def python_type(
         )
     if type_name in PRIMITIVES:
         return qualified_type_symbol(PRIMITIVES[type_name], type_context)
+    if type_name.startswith("fn(") and ")->" in type_name:
+        # A callable parameter: Elisa passes it results and receives its value, so its
+        # parameters read as results and its result as an input.
+        parameters, result = type_name[3:].split(")->", 1)
+        arguments = ", ".join(python_type(part, known_structs, type_context=type_context)
+                              for part in parameters.split(",") if part)
+        returned = python_type(result, known_structs, input_position=True, type_context=type_context)
+        return f"{qualified_type_symbol('Callable', type_context)}[[{arguments}], {returned}]"
     if type_name.startswith("array[") and type_name.endswith("]"):
         # Borrowed fixed-array inputs accept validated sequence-like values; fixed-array
         # returns are fresh owning lists, matching ordinary darray returns.
@@ -393,7 +401,7 @@ def render(manifest: dict) -> str:
     if uses_buffers({**manifest, "structs": structs}):
         type_context["Buffer"] = buffer_alias
 
-    typing_imports = [name for name in ("Any", "Final", "Iterable", "Literal", "Mapping", "Protocol", "Sequence", "TypedDict")
+    typing_imports = [name for name in ("Any", "Callable", "Final", "Iterable", "Literal", "Mapping", "Protocol", "Sequence", "TypedDict")
                       if name not in reserved_names]
     lines = [
         "from __future__ import annotations",
