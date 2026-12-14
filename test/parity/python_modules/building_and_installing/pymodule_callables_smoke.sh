@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # A `fn(...) -> R` parameter of an exported function takes a Python callable: integers, floats,
 # bools and `py::Object` cross both ways, an object a callable returns outlives the call, and a
-# raise inside the callable (or a result of the wrong type) reaches the caller.
+# raise inside the callable (or a result of the wrong type) reaches the caller. A view part is a
+# typed memoryview of a copy, read-only for a `view`, copied back for a `mutable view` unless the
+# callable raised, and safe to keep after the call.
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 set -euo pipefail
 
@@ -53,6 +55,53 @@ except TypeError:
 else:
     raise AssertionError("a non-callable was called")
 
+def answer(input, output, chance):
+    assert input.readonly and not output.readonly and chance.format == "d"
+    output[0] = input[0] ^ 255
+    output[1] = len(input)
+    chance[0] = 0.75
+    return 2
+assert callables.answered(b"\x07\x02\x03", answer) == 2351
+assert callables.answered(b"", lambda input, output, chance: len(input)) == 0
+assert callables.summed(lambda small, single, wide: sum(small) + sum(single) + sum(wide)) == 1003.0
+assert callables.summed(lambda small, single, wide: float(small.format + single.format + wide.format == "ifq")) == 1.0
+kept = []
+def keep(input, output, chance):
+    kept.append(output[0:2])
+    output[0] = 9
+    return 0
+assert callables.answered(b"\x01", keep) == 9
+kept[0][0] = 5
+assert list(kept[0]) == [5, 0]
+
+def write_input(input, output, chance):
+    input[0] = 1
+    return 0
+
+def raise_after_writing(input, output, chance):
+    output[0] = 200
+    raise KeyError("raised after writing")
+
+def resize(input, output, chance):
+    store = output.obj
+    output.release()
+    store.append(1)
+    return 0
+
+for callable_, expected in ((write_input, TypeError), (raise_after_writing, KeyError), (resize, ValueError)):
+    try:
+        callables.answered(b"\x01", callable_)
+    except expected:
+        pass
+    else:
+        raise AssertionError(f"{expected.__name__} did not reach the caller")
+
+lent = b"\x01\x02"
+before = sys.getrefcount(lent)
+for _ in range(1000):
+    callables.answered(lent, answer)
+assert sys.getrefcount(lent) == before
+
 held = ("held",)
 before = sys.getrefcount(held)
 for _ in range(1000):
@@ -62,4 +111,6 @@ PY
 
 grep -q 'def total(count: int, step: Callable\[\[int\], int\]) -> int' "$WORK/callables.pyi" \
     || { echo "pymodule callables smoke FAIL: the stub does not type the callable" >&2; exit 1; }
+grep -q 'answer: Callable\[\[memoryview, memoryview, memoryview\], int\]) -> int' "$WORK/callables.pyi" \
+    || { echo "pymodule callables smoke FAIL: the stub does not type a callable's views" >&2; exit 1; }
 echo "pymodule callables smoke OK"

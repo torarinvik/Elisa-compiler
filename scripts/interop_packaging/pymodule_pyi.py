@@ -115,7 +115,10 @@ def python_type(
         # A callable parameter: Elisa passes it results and receives its value, so its
         # parameters read as results and its result as an input.
         parameters, result = type_name[3:].split(")->", 1)
-        arguments = ", ".join(python_type(part, known_structs, type_context=type_context)
+        # A view part is a typed memoryview of a copy of Elisa's numbers.
+        arguments = ", ".join(qualified_type_symbol("memoryview", type_context)
+                              if part.startswith(("view[", "mutable view["))
+                              else python_type(part, known_structs, type_context=type_context)
                               for part in parameters.split(",") if part)
         returned = python_type(result, known_structs, input_position=True, type_context=type_context)
         return f"{qualified_type_symbol('Callable', type_context)}[[{arguments}], {returned}]"

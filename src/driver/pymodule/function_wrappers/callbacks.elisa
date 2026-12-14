@@ -4,19 +4,46 @@
 # must outlive the call by, and whether it raised. A trampoline takes the GIL, calls the callable and
 # converts its result. After a raise it calls Python no more and returns a zero value; the outer
 # wrapper then raises the pending exception and drops whatever the call returned.
+#
+# A view part reaches Python as a memoryview typed by its element's format, over a copy of the
+# numbers in Python's memory: bytes for a `view`, so writes raise, and a bytearray for a `mutable
+# view`, copied back into Elisa's memory when the callable returns without raising. A callable may
+# keep either; nothing it keeps points into Elisa's memory, and what it writes after returning stays
+# its own.
 
 
-# The C type of one callback part: `i64`, `f64`, `bool` or `py::Object`.
+# The C type of one callback part: `i64`, `f64`, `bool`, `py::Object` or a view.
 def pymodule_callback_c_type(type_name: sview) -> sview:
+    return "ElisaView" if pymodule_callback_view_element(type_name) != ""
     when type_name:
         "i64" -> "int64_t"
         "f64" -> "double"
         "bool" -> "bool"
         _ -> "PyObject *"
 
+# The element of a view part, `view[T]` or `mutable view[T]`, or "" for any other part.
+def pymodule_callback_view_element(type_name: sview) -> sview:
+    return type_name[13..<type_name.len - 1] if type_name.len > 14 and type_name[0:13] == "mutable view[" and type_name[type_name.len - 1] == 93
+    return type_name[5..<type_name.len - 1] if type_name.len > 6 and type_name[0:5] == "view[" and type_name[type_name.len - 1] == 93
+    ""
+
+# The struct-module format and the size in bytes of a view part's element.
+def pymodule_callback_view_format(element: sview) -> (format: sview, size: sview):
+    when element:
+        "u8" -> ("B", "1")
+        "i8" -> ("b", "1")
+        "u16" -> ("H", "2")
+        "i16" -> ("h", "2")
+        "u32" -> ("I", "4")
+        "i32" -> ("i", "4")
+        "u64" -> ("Q", "8")
+        "i64" -> ("q", "8")
+        "f32" -> ("f", "4")
+        _ -> ("d", "8")
+
 # Emit the callback state, its binder and one trampoline for each function type the file names.
 def emit_pymodule_callback_support(buffer: mutable darray[u8]&, file: Ast::File&) -> void can[Abort.Panic, Memory.Allocate]:
-    emit_tokens_push_sview(buffer, "/* A Python callable passed as an Elisa function value: the closure {code, env} Elisa calls as\n   code(env, arguments...), with env the state itself. */\ntypedef struct ElisaPyCallbackState { void *code; void *env; PyObject *callable; PyObject *kept; int failed; } ElisaPyCallbackState;\nstatic void *elisa_pymodule_callback_bind(ElisaPyCallbackState *state, PyObject *callable, void *code) {\n    state->code = code; state->env = state; state->callable = callable;\n    return (void *)((uintptr_t)state | 1u);\n}\n")
+    emit_tokens_push_sview(buffer, "/* A Python callable passed as an Elisa function value: the closure {code, env} Elisa calls as\n   code(env, arguments...), with env the state itself. */\ntypedef struct ElisaPyCallbackState { void *code; void *env; PyObject *callable; PyObject *kept; int failed; } ElisaPyCallbackState;\nstatic void *elisa_pymodule_callback_bind(ElisaPyCallbackState *state, PyObject *callable, void *code) {\n    state->code = code; state->env = state; state->callable = callable;\n    return (void *)((uintptr_t)state | 1u);\n}\n/* A typed memoryview of a copy of a view's numbers, kept in *store: bytes, or a bytearray when the callable may write it. */\nstatic PyObject *elisa_pymodule_callback_view(ElisaView view, Py_ssize_t size, const char *format, int writable, PyObject **store) {\n    Py_ssize_t length = (Py_ssize_t)view.len * size;\n    *store = writable ? PyByteArray_FromStringAndSize((const char *)view.data, length) : PyBytes_FromStringAndSize((const char *)view.data, length);\n    if (*store == NULL) return NULL;\n    PyObject *bytes = PyMemoryView_FromObject(*store);\n    if (bytes == NULL || format[0] == 'B') return bytes;\n    PyObject *typed = PyObject_CallMethod(bytes, \"cast\", \"s\", format);\n    Py_DECREF(bytes);\n    return typed;\n}\n/* Copy a writable view's numbers back unless the call failed, then drop the copy; below zero when the callable resized it. */\nstatic int elisa_pymodule_callback_returned(PyObject *view, PyObject *store, ElisaView target, Py_ssize_t size, int failed) {\n    int status = 0;\n    if (store != NULL && !failed && PyByteArray_Check(store)) {\n        if (PyByteArray_GET_SIZE(store) != (Py_ssize_t)target.len * size) { PyErr_SetString(PyExc_ValueError, \"a callable resized a view Elisa lent it\"); status = -1; }\n        else if (target.len > 0) memcpy(target.data, PyByteArray_AS_STRING(store), (size_t)target.len * (size_t)size);\n    }\n    Py_XDECREF(view);\n    Py_XDECREF(store);\n    return status;\n}\n")
     for index in 0..<file.pymodule_type_name_starts.count |buffer, file|:
         type_name: sview = bytes_view_range(file.pymodule_type_name_bytes, file.pymodule_type_name_starts[index], file.pymodule_type_name_lengths[index])
         continue if not pymodule_is_function_type(type_name)
@@ -28,23 +55,57 @@ def emit_pymodule_callback_support(buffer: mutable darray[u8]&, file: Ast::File&
         emit_tokens_push_sview(buffer, "(void *env")
         format: mutable darray[u8] = []
         arguments: mutable darray[u8] = []
-        for position in 0..<type_name.len |buffer, type_name, format, arguments|:
+        # Copying each view into Python memory before the call, and back after it.
+        viewing: mutable darray[u8] = []
+        releasing: mutable darray[u8] = []
+        for position in 0..<type_name.len |buffer, type_name, format, arguments, viewing, releasing|:
             part: sview = pymodule_function_type_parameter(type_name, position)
             break if part == ""
             emit_tokens_push_sview(buffer, ", ")
             emit_tokens_push_sview(buffer, pymodule_callback_c_type(part))
             emit_tokens_push_sview(buffer, " a")
             append_decimal(buffer, position.i64())
+            element: sview = pymodule_callback_view_element(part)
             emit_tokens_push_sview(&format, "L" if part == "i64" else ("d" if part == "f64" else "O"))
             emit_tokens_push_sview(&arguments, ", ")
-            emit_tokens_push_sview(&arguments, "(a" if part == "bool" else "a")
+            emit_tokens_push_sview(&arguments, "(a" if part == "bool" else ("view" if element != "" else "a"))
             append_decimal(&arguments, position.i64())
             emit_tokens_push_sview(&arguments, " ? Py_True : Py_False)" if part == "bool" else "")
+            if element != "":
+                layout: (format: sview, size: sview) = pymodule_callback_view_format(element)
+                emit_tokens_push_sview(&viewing, "        PyObject *store")
+                append_decimal(&viewing, position.i64())
+                emit_tokens_push_sview(&viewing, " = NULL;\n        PyObject *view")
+                append_decimal(&viewing, position.i64())
+                emit_tokens_push_sview(&viewing, " = viewed ? elisa_pymodule_callback_view(a")
+                append_decimal(&viewing, position.i64())
+                emit_tokens_push_sview(&viewing, ", ")
+                emit_tokens_push_sview(&viewing, layout.size)
+                emit_tokens_push_sview(&viewing, ", \"")
+                emit_tokens_push_sview(&viewing, layout.format)
+                emit_tokens_push_sview(&viewing, "\", ")
+                emit_tokens_push_sview(&viewing, "1" if part[0:8] == "mutable " else "0")
+                emit_tokens_push_sview(&viewing, ", &store")
+                append_decimal(&viewing, position.i64())
+                emit_tokens_push_sview(&viewing, ") : NULL;\n        viewed = viewed && view")
+                append_decimal(&viewing, position.i64())
+                emit_tokens_push_sview(&viewing, " != NULL;\n")
+                emit_tokens_push_sview(&releasing, "        if (elisa_pymodule_callback_returned(view")
+                append_decimal(&releasing, position.i64())
+                emit_tokens_push_sview(&releasing, ", store")
+                append_decimal(&releasing, position.i64())
+                emit_tokens_push_sview(&releasing, ", a")
+                append_decimal(&releasing, position.i64())
+                emit_tokens_push_sview(&releasing, ", ")
+                emit_tokens_push_sview(&releasing, layout.size)
+                emit_tokens_push_sview(&releasing, ", state->failed) < 0) state->failed = 1;\n")
         emit_tokens_push_sview(buffer, ") {\n    ElisaPyCallbackState *state = (ElisaPyCallbackState *)env;\n    ")
         emit_tokens_push_sview(buffer, pymodule_callback_c_type(result))
         emit_tokens_push_sview(buffer, " value = ")
         emit_tokens_push_sview(buffer, "Py_None" if result == "py::Object" else "0")
-        emit_tokens_push_sview(buffer, ";\n    PyGILState_STATE gil = PyGILState_Ensure();\n    if (!state->failed) {\n        PyObject *result = PyObject_CallFunction(state->callable, \"(")
+        emit_tokens_push_sview(buffer, ";\n    PyGILState_STATE gil = PyGILState_Ensure();\n    if (!state->failed) {\n        int viewed = 1;\n")
+        emit_tokens_push_sview(buffer, bytes_view_range(viewing, 0, viewing.count))
+        emit_tokens_push_sview(buffer, "        PyObject *result = !viewed ? NULL : PyObject_CallFunction(state->callable, \"(")
         emit_tokens_push_sview(buffer, bytes_view_range(format, 0, format.count))
         emit_tokens_push_sview(buffer, ")\"")
         emit_tokens_push_sview(buffer, bytes_view_range(arguments, 0, arguments.count))
@@ -57,7 +118,11 @@ def emit_pymodule_callback_support(buffer: mutable darray[u8]&, file: Ast::File&
         emit_tokens_push_sview(buffer, conversion)
         emit_tokens_push_sview(buffer, "            Py_DECREF(result);\n            if (PyErr_Occurred()) { state->failed = 1; value = ")
         emit_tokens_push_sview(buffer, "Py_None" if result == "py::Object" else "0")
-        emit_tokens_push_sview(buffer, "; }\n        }\n    }\n    PyGILState_Release(gil);\n    return value;\n}\n")
+        emit_tokens_push_sview(buffer, "; }\n        }\n")
+        emit_tokens_push_sview(buffer, bytes_view_range(releasing, 0, releasing.count))
+        emit_tokens_push_sview(buffer, "        if (state->failed) value = ")
+        emit_tokens_push_sview(buffer, "Py_None" if result == "py::Object" else "0")
+        emit_tokens_push_sview(buffer, ";\n    }\n    PyGILState_Release(gil);\n    return value;\n}\n")
 
 # Whether an exported function takes a callable parameter.
 def pymodule_params_take_callbacks(file: Ast::File&, params: darray[Ast::ParamDecl]&) -> bool can[Abort.Panic, Memory.Allocate]:

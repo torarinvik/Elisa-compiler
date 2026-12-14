@@ -120,3 +120,20 @@ buffer, top-level views and record fields alike, and raises `ValueError`
 naming the two arguments when one that the call writes overlaps another.
 Passing one buffer twice and passing two overlapping `memoryview` slices are
 both refused; arguments that are only read may share memory.
+
+## Callable parameters
+
+A parameter of a function type, such as `step: fn(i64) -> i64`, takes a
+Python callable, typed `Callable[[int], int]` in the interface. Its
+parameters and result may be `i64`, `f64`, `bool` or `py::Object`, and its
+parameters may also be numeric views, `view[T]` or `mutable view[T]`. An
+exception the callable raises, or a result of the wrong type, stops Elisa
+from calling it again and reaches the caller of the exported function.
+
+A view reaches the callable as a `memoryview` of the element's format
+(`"B"` for `u8`, `"d"` for `f64`) over a copy of the numbers in Python's
+memory. A `view` is read-only. A `mutable view` is writable, and what the
+callable writes is copied back into Elisa's memory when it returns without
+raising; a callable that resizes the memory raises `ValueError`. Since
+nothing the callable is given points into Elisa's memory, it may keep the
+`memoryview` or a slice of it; writes after it returns stay its own.
