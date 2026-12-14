@@ -167,7 +167,9 @@ LINK_INPUTS=("$RUNTIME_TMP" "$HOOK_OBJECT")
 if [[ "${ELISA_HOST_OS:-}" == Windows ]]; then
   elisa_archive_objects "$TMP" "${LINK_INPUTS[@]}"
 else
-  "$ELISA_CLANG_TOOL" -r -o "$TMP" "${LINK_INPUTS[@]}"
+  # A partial link merges objects and nothing more: without -nostdlib the macOS driver adds
+  # -lSystem, which `ld -r` ignores with a warning on every build.
+  "$ELISA_CLANG_TOOL" -nostdlib -r -o "$TMP" "${LINK_INPUTS[@]}"
 fi
 wait "$RECHECK_PID"
 RECHECK_PID=""

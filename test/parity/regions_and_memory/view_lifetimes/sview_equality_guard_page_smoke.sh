@@ -22,13 +22,15 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$CANDIDATE"
 # The parity gate hands every smoke one runtime object, built with the candidate. The
 # fixture includes the runtime source, so each object carries its own Elisa runtime and
 # links only the shared C helpers from that object. Name both choices explicitly, as the
-# resolver asks, unless the caller already did.
-if [[ -n "${ELISA_RUNTIME_OBJ:-}" ]]; then
-    : "${ELISA_SVIEW_BASELINE_RUNTIME:=$ELISA_RUNTIME_OBJ}"
-    : "${ELISA_SVIEW_CANDIDATE_RUNTIME:=$ELISA_RUNTIME_OBJ}"
+# resolver asks, unless the caller already did. Run on its own, the smoke uses the
+# runtime object the Stage1 build leaves, as the gate does.
+if [[ -z "${ELISA_SVIEW_BASELINE_RUNTIME:-}${ELISA_SVIEW_CANDIDATE_RUNTIME:-}" ]]; then
+    runtime_object="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
+    : "${ELISA_SVIEW_BASELINE_RUNTIME:=$runtime_object}"
+    : "${ELISA_SVIEW_CANDIDATE_RUNTIME:=$runtime_object}"
     export ELISA_SVIEW_BASELINE_RUNTIME ELISA_SVIEW_CANDIDATE_RUNTIME
-    unset ELISA_RUNTIME_OBJ
 fi
+unset ELISA_RUNTIME_OBJ
 source "$ROOT/scripts/compiler_regression_tests/sview_guard_page_runtime_inputs.sh"
 sview_guard_page_resolve_runtimes "$ROOT" "$BASELINE" "$CANDIDATE"
 
