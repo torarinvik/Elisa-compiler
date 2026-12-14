@@ -95,7 +95,7 @@ if "installed_install_id <- (parser.effect_install_lines.count + 1.usize()).u32(
         "effect_active_install <- installed_install_id" not in parser_block or \
         "parser.effect_active_install <- saved_effect_install" not in parser_block:
     raise SystemExit("parser block entry/restore must maintain a unique, nested install identity")
-if "consume_can_handler_clause(clause, installed_effect, installed_handler, installed_arguments, first_token.start)" not in parser_block:
+if "consume_can_handler_clause(clause, installed_effect, installed_handler, installed_handler_namespace, installed_arguments, first_token.start)" not in parser_block:
     raise SystemExit("the install annotation producer must receive the exact block token offset")
 for marker in (
     'owner: "__effect_install"',
