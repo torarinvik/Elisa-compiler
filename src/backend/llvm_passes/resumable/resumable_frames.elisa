@@ -48,7 +48,16 @@ const module ResumableField:
     OPERATION: u32 = 2
     TOP: u32 = 3
     FINISHED: u32 = 4
-    HEADER_COUNT: u32 = 5
+    ARENA_TOP: u32 = 5
+    ARENA_END: u32 = 6
+    HEADER_COUNT: u32 = 7
+
+# Frames are released in reverse allocation order (test/semantics/ResumableFrames.lean),
+# so each delimiter carries a stack arena: a frame that fits is taken from its top and
+# released by moving the top back. A frame that does not fit comes from the heap.
+const module ResumableArena:
+    UNITS: u32 = 1024
+    UNIT_BYTES: u64 = 16
 
 # Values of `llvm.coro.suspend`: resumed, destroyed; anything else returns to the caller.
 const module ResumableSuspend:
@@ -101,11 +110,24 @@ extend Backend:
             storage: mutable darray[u8] = []
             LLVMGetNamedFunction(module, sview_to_cstr(unsafe_sview_bounded_bytes(bytes, length.usize()), storage))
 
-        # The delimiter header type: reply slot, argument record, operation, top, finished.
-        def resumable_header_type(context: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        # The delimiter header fields: reply slot, argument record, operation, top,
+        # finished, arena top and arena end.
+        def resumable_header_fields(context: LLVMContextRef) -> darray[LLVMTypeRef] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
-            fields: mutable darray[LLVMTypeRef] = [pointer, pointer, LLVMInt64TypeInContext(context), pointer, pointer]
+            [pointer, pointer, LLVMInt64TypeInContext(context), pointer, pointer, pointer, pointer]
+
+        def resumable_header_type(context: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            fields: darray[LLVMTypeRef] = resumable_header_fields(context)
             LLVMStructTypeInContext(context, (&fields[0]).cast[void&], fields.count.u32(), 0)
+
+        # The arena's storage type, aligned for any frame.
+        def resumable_arena_type(context: LLVMContextRef) -> LLVMTypeRef:
+            LLVMArrayType(LLVMIntTypeInContext(context, 128), ResumableArena::UNITS)
+
+        # ADDRESS advanced by OFFSET bytes.
+        def byte_offset(builder: LLVMBuilderRef, context: LLVMContextRef, address: LLVMValueRef, offset: LLVMValueRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            indices: darray[LLVMValueRef] = [offset]
+            LLVMBuildGEP2(builder, LLVMInt8TypeInContext(context), address, (&indices[0]).cast[void&], 1, "")
 
     private:
         # A function's return type, from its function type.
@@ -156,6 +178,60 @@ extend Backend:
             LLVMBuildStructGEP2(builder, resumable_header_type(context), delimiter, field, "")
 
     private:
+        # Frame memory of SIZE bytes for a coroutine of DELIMITER: the arena's top when the
+        # frame fits, otherwise the heap. Leaves the builder where both paths meet.
+        def allocate_frame(builder: LLVMBuilderRef, module: LLVMModuleRef, context: LLVMContextRef, coroutine: LLVMValueRef, delimiter: LLVMValueRef, size: LLVMValueRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
+            word: LLVMTypeRef = LLVMInt64TypeInContext(context)
+            arena_top_field: LLVMValueRef = delimiter_field(builder, context, delimiter, ResumableField::ARENA_TOP)
+            arena_top: LLVMValueRef = LLVMBuildLoad2(builder, pointer, arena_top_field, "")
+            arena_end: LLVMValueRef = LLVMBuildLoad2(builder, pointer, delimiter_field(builder, context, delimiter, ResumableField::ARENA_END), "")
+            unit_mask: u64 = ResumableArena::UNIT_BYTES - 1
+            rounded: LLVMValueRef = LLVMBuildAnd(builder, LLVMBuildAdd(builder, size, llvm_constant_integer(word, unit_mask, 0), ""), llvm_constant_integer(word, 18446744073709551615 - unit_mask, 0), "")
+            next: LLVMValueRef = byte_offset(builder, context, arena_top, rounded)
+            fits: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::ULE, next, arena_end, "")
+            from_arena: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.frame.arena")
+            from_heap: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.frame.heap")
+            ready: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.frame.ready")
+            _ = LLVMBuildCondBr(builder, fits, from_arena, from_heap)
+            LLVMPositionBuilderAtEnd(builder, from_arena)
+            _ = LLVMBuildStore(builder, next, arena_top_field)
+            _ = LLVMBuildBr(builder, ready)
+            LLVMPositionBuilderAtEnd(builder, from_heap)
+            allocate_parameters: mutable darray[LLVMTypeRef] = [word]
+            allocate_type: LLVMTypeRef = LLVMFunctionType(pointer, (&allocate_parameters[0]).cast[void&], 1, 0)
+            allocate_arguments: darray[LLVMValueRef] = [size]
+            heap_memory: LLVMValueRef = call_runtime_function(builder, module, "malloc", allocate_type, allocate_arguments)
+            _ = LLVMBuildBr(builder, ready)
+            LLVMPositionBuilderAtEnd(builder, ready)
+            memory: LLVMValueRef = LLVMBuildPhi(builder, pointer, "")
+            incoming_values: darray[LLVMValueRef] = [arena_top, heap_memory]
+            incoming_blocks: darray[LLVMBasicBlockRef] = [from_arena, from_heap]
+            LLVMAddIncoming(memory, (&incoming_values[0]).cast[void&], (&incoming_blocks[0]).cast[void&], 2)
+            memory
+
+        # Release frame memory FREED of DELIMITER, then continue at AFTER: an arena frame
+        # moves the arena's top back to itself, a heap frame is freed.
+        def release_frame(builder: LLVMBuilderRef, module: LLVMModuleRef, context: LLVMContextRef, coroutine: LLVMValueRef, delimiter: LLVMValueRef, freed: LLVMValueRef, after: LLVMBasicBlockRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
+            word: LLVMTypeRef = LLVMInt64TypeInContext(context)
+            arena_end: LLVMValueRef = LLVMBuildLoad2(builder, pointer, delimiter_field(builder, context, delimiter, ResumableField::ARENA_END), "")
+            arena_bytes: u64 = ResumableArena::UNITS.u64() * ResumableArena::UNIT_BYTES
+            arena_base: LLVMValueRef = byte_offset(builder, context, arena_end, llvm_constant_integer(word, 18446744073709551615 - arena_bytes + 1, 0))
+            inside: LLVMValueRef = LLVMBuildAnd(builder, LLVMBuildICmp(builder, LLVMIntPredicate::UGE, freed, arena_base, ""), LLVMBuildICmp(builder, LLVMIntPredicate::ULT, freed, arena_end, ""), "")
+            to_arena: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.release.arena")
+            to_heap: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.release.heap")
+            _ = LLVMBuildCondBr(builder, inside, to_arena, to_heap)
+            LLVMPositionBuilderAtEnd(builder, to_arena)
+            _ = LLVMBuildStore(builder, freed, delimiter_field(builder, context, delimiter, ResumableField::ARENA_TOP))
+            _ = LLVMBuildBr(builder, after)
+            LLVMPositionBuilderAtEnd(builder, to_heap)
+            release_parameters: mutable darray[LLVMTypeRef] = [pointer]
+            release_type: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(context), (&release_parameters[0]).cast[void&], 1, 0)
+            release_arguments: darray[LLVMValueRef] = [freed]
+            _ = call_runtime_function(builder, module, "free", release_type, release_arguments)
+            _ = LLVMBuildBr(builder, after)
+
         # Move FUNCTION's blocks into COROUTINE and give it the coroutine prologue and the
         # final, cleanup and returning blocks.
         def build_resumable_frame(module: LLVMModuleRef, function: LLVMValueRef, coroutine: LLVMValueRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> ResumableFrame can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -192,13 +268,10 @@ extend Backend:
             size_overloads: darray[LLVMTypeRef] = [LLVMInt64TypeInContext(context)]
             no_arguments: darray[LLVMValueRef] = []
             size: LLVMValueRef = call_coroutine_intrinsic(builder, module, "llvm.coro.size", size_overloads, no_arguments)
-            allocate_parameters: mutable darray[LLVMTypeRef] = [LLVMInt64TypeInContext(context)]
-            allocate_type: LLVMTypeRef = LLVMFunctionType(pointer, (&allocate_parameters[0]).cast[void&], 1, 0)
-            allocate_arguments: darray[LLVMValueRef] = [size]
-            memory: LLVMValueRef = call_runtime_function(builder, module, "malloc", allocate_type, allocate_arguments)
+            delimiter: LLVMValueRef = LLVMGetParam(coroutine, 0)
+            memory: LLVMValueRef = allocate_frame(builder, module, context, coroutine, delimiter, size)
             begin_arguments: darray[LLVMValueRef] = [identifier, memory]
             handle: LLVMValueRef = call_coroutine_intrinsic(builder, module, "llvm.coro.begin", no_overloads, begin_arguments)
-            delimiter: LLVMValueRef = LLVMGetParam(coroutine, 0)
             top: LLVMValueRef = delimiter_field(builder, context, delimiter, ResumableField::TOP)
             _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, pointer, top, ""), previous_slot)
             _ = LLVMBuildStore(builder, handle, top)
@@ -225,11 +298,7 @@ extend Backend:
             _ = LLVMBuildStore(builder, restored, cleanup_top)
             free_arguments: darray[LLVMValueRef] = [identifier, handle]
             freed: LLVMValueRef = call_coroutine_intrinsic(builder, module, "llvm.coro.free", no_overloads, free_arguments)
-            release_parameters: mutable darray[LLVMTypeRef] = [pointer]
-            release_type: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(context), (&release_parameters[0]).cast[void&], 1, 0)
-            release_arguments: darray[LLVMValueRef] = [freed]
-            _ = call_runtime_function(builder, module, "free", release_type, release_arguments)
-            _ = LLVMBuildBr(builder, returning)
+            release_frame(builder, module, context, coroutine, delimiter, freed, returning)
             LLVMPositionBuilderAtEnd(builder, returning)
             end_arguments: darray[LLVMValueRef] = [handle, LLVMConstInt(LLVMInt1TypeInContext(context), 0, 0), LLVMConstNull(LLVMTokenTypeInContext(context))]
             _ = call_coroutine_intrinsic(builder, module, "llvm.coro.end", no_overloads, end_arguments)
