@@ -67,7 +67,7 @@ for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
             exit 1
         fi
     done
-    for source in "$work/check.elisa" suspension.elisa generated_suspension.elisa nested_suspension.elisa recursive_suspension.elisa exchange.elisa; do
+    for source in "$work/check.elisa" suspension.elisa generated_suspension.elisa nested_suspension.elisa recursive_suspension.elisa exchange.elisa zero_argument_overload.elisa; do
         for level in -O0 -O1 -O2 -O3; do
             "$compiler" "$level" -emit obj -o "$work/check.o" "$source"
             "${ELISA_CLANG:-clang}" "$work/check.o" "${ELISA_RUNTIME_OBJ:-$root/build/runtime/elisacore_runtime.o}" -o "$work/check"
