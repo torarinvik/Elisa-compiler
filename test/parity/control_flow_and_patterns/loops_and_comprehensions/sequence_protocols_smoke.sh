@@ -16,8 +16,8 @@
 #
 # Each accepted program checks its own results: stage1 builds it at -O0 and -O2 and it must
 # exit 0. The rejected program must be refused with the loop-source diagnostic.
-# stage1 only: stage0 has neither protocol's impls, one length spelling per type and no
-# open-ended slice.
+# The full suite needs Stage1 for Seq and open-ended slices. The scoped
+# iteration fixture also runs on Stage0 in test/semantics/check_resumption.sh.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"

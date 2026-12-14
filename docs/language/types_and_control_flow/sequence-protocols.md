@@ -113,7 +113,7 @@ Implement `__open_cursor__` in place of `__start__`, plus `__more__`,
 the receiver and current cursor and returns void. Choose one iteration
 protocol per type. Positional and ordinary cursor iteration take precedence.
 
-Stage1 opens once per walk and tests the initial cursor before reading.
+The compiler opens once per walk and tests the initial cursor before reading.
 After each body, including a `continue`, the next request advances once.
 A `break`, short-circuit query, return or propagated error closes the
 current cursor without advancing. Exhaustion closes the terminal cursor,
@@ -149,7 +149,9 @@ of it is compiled for each.
 
 ## What Stage0 accepts
 
-The Go reference compiler reads the two protocol declarations, because the prelude is shared,
-but it has none of the rest: there `len` on a `darray` and `count` on a view are still
-refused, as are open-ended slices and `impl Seq[T] for ...`. The checks for these forms run
-on Stage1 only.
+Stage0 supports concrete implementations of `Iterable[T]` and
+`ScopedIterable[T]` with a single forward value binding. The shared
+scoped iteration fixture checks loops, a short-circuit query, a fold and
+a list comprehension. Dynamic arrays also accept `len` as an alias for
+`count`. The full sequence suite, including positional `Seq[T]` iteration
+and open-ended slices, remains Stage1-only.

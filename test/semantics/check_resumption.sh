@@ -19,6 +19,10 @@ sed -e "1c\\
 include \"$root/elisacore_std/resumption.elisa\"
 " -e 's/4096/64/g' recursive_suspension.elisa > "$work/bounded.elisa"
 stage0="${ELISACORE_BIN:-$HOME/.elisac/elisac-stage0}"
+# Scoped iteration includes the full standard library. Stage0 emits the
+# runtime in the object itself, so link only the native hooks in that case.
+bash "$root/scripts/write_profiler_hook_fallbacks.sh" --host-callbacks > "$work/hooks.c"
+"${ELISA_CLANG:-clang}" -fno-builtin -c "$work/hooks.c" -o "$work/hooks.o"
 for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
     if "$compiler" -emit obj -o "$work/invalid.o" suspension_reuse.neg.elisa > "$work/error" 2>&1; then
         echo "accepted resume after cancellation" >&2
@@ -66,6 +70,15 @@ for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
             echo "unexpected heap allocation in $source" >&2
             exit 1
         fi
+    done
+    support="${ELISA_RUNTIME_OBJ:-$root/build/runtime/elisacore_runtime.o}"
+    if [[ "$compiler" == "$stage0" ]]; then
+        support="$work/hooks.o"
+    fi
+    for level in -O0 -O1 -O2 -O3; do
+        "$compiler" "$level" -emit obj -o "$work/scoped.o" ../repro/collections/sequence_protocols/scoped_iteration.elisa
+        "${ELISA_CLANG:-clang}" "$work/scoped.o" "$support" -o "$work/scoped"
+        "$work/scoped"
     done
     for source in "$work/check.elisa" suspension.elisa generated_suspension.elisa nested_suspension.elisa recursive_suspension.elisa exchange.elisa zero_argument_overload.elisa; do
         for level in -O0 -O1 -O2 -O3; do
