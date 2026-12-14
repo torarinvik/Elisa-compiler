@@ -74,6 +74,23 @@ suspension points are generated once per instantiation. A capture of
 function type gives the installation's local that type, so it accepts a
 named function or a lambda.
 
+An installation names a handler declared in a module by its path, as in
+`with Generators::Each(...)`. `std:generators.elisa` provides generators and
+two-way coroutines on these handlers:
+
+- `Generate[Item, Final]` is performed by a generator for each item; it
+  returns its final value.
+- `Each(visit, stopped)` passes items to `visit` while it returns true. It
+  answers the final value, or `stopped` after stopping the generator.
+- `Collect(&items)` appends every item.
+- `Exchange[Out, In, Final]` and `Respond(respond)` answer each
+  `exchange(out)` with `respond(out)`.
+
+```elisa
+can Generators::Generate[i64, i64] with Generators::Each(fn(value: i64) -> bool => value < 10, -1):
+    return naturals(0)
+```
+
 The following sections specify the complete one-shot suspension extension.
 
 ## Operations and answers
