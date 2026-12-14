@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
 
-for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses; do
+for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants; do
   for level in -O0 -O2; do
     if ! "$ELISAC" "$level" -emit obj -o "$work/$program.o" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1; then
       fail "$program $level: rejected: $(head -1 "$work/out.txt")"
@@ -28,6 +28,21 @@ for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses
       [ "$status" -eq 0 ] || fail "$program $level: exited $status"
     fi
   done
+done
+
+# Peak resident memory of a run, in bytes.
+peak_bytes() {
+  if [ "$(uname)" = Darwin ]; then
+    /usr/bin/time -l "$1" 2>&1 >/dev/null | awk '/maximum resident set size/ {print $1}'
+  else
+    /usr/bin/time -v "$1" 2>&1 >/dev/null | awk -F': ' '/Maximum resident set size/ {print $2 * 1024}'
+  fi
+}
+for level in -O0 -O2; do
+  "$ELISAC" "$level" -emit exe -o "$work/releases" "$FIXTURES/resumable_cancel_releases.elisa" > "$work/out.txt" 2>&1 || {
+    fail "resumable_cancel_releases $level: rejected: $(head -1 "$work/out.txt")"; continue; }
+  peak="$(peak_bytes "$work/releases")"
+  [ -n "$peak" ] && [ "$peak" -lt 67108864 ] || fail "resumable_cancel_releases $level: peak $peak bytes, cancelled frames kept their regions"
 done
 
 expect_refusal() {
@@ -45,4 +60,4 @@ expect_refusal resumable_dropped.neg 'resumable_dropped.neg.elisa:8:5-8: linear 
 expect_refusal resumable_effect_role_source.neg 'resumable_effect_role_source.neg.elisa:2:2-14: unknown function annotation @elisa_effect on "pretend"'
 
 [ "$failures" -eq 0 ] || { echo "resumable effect smoke: $failures failure(s)" >&2; exit 1; }
-echo "resumable effect smoke OK: deep, cancelled and mixed resumptions run at -O0 and -O2; misuse is refused"
+echo "resumable effect smoke OK: deep, cancelled and mixed resumptions run at -O0 and -O2, cancellation releases owned regions; misuse is refused"

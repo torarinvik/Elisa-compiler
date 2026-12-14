@@ -42,6 +42,14 @@ enum EffectRole:
     RESULT
     CANCEL
 
+# Why the resumable lowering refused a module.
+const module ResumableRefusal:
+    # A placeholder names a function the module does not define.
+    MISSING_FUNCTION: i64 = -1
+    # A resumable function stores into a global: its stored values are re-homed only
+    # when it returns, so it cannot be abandoned at an operation.
+    STORES_GLOBAL: i64 = -2
+
 const module ResumableField:
     REPLY: u32 = 0
     ARGUMENTS: u32 = 1
@@ -73,6 +81,8 @@ struct ResumableFrame:
     entry: LLVMBasicBlockRef
     returning: LLVMBasicBlockRef
     cleanup: LLVMBasicBlockRef
+    # Where a frame destroyed at an operation goes: it releases what the body owns.
+    unwind: LLVMBasicBlockRef
 
 extend Backend:
     public:
@@ -284,7 +294,8 @@ extend Backend:
             LLVMPositionBuilderAtEnd(builder, final_block)
             _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, pointer, previous_slot, ""), delimiter_field(builder, context, delimiter, ResumableField::TOP))
             _ = LLVMBuildStore(builder, handle, delimiter_field(builder, context, delimiter, ResumableField::FINISHED))
-            frame: ResumableFrame = ResumableFrame{coroutine: coroutine, delimiter: delimiter, identifier: identifier, handle: handle, entry: entry, returning: returning, cleanup: cleanup}
+            unwind: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.unwind")
+            frame: ResumableFrame = ResumableFrame{coroutine: coroutine, delimiter: delimiter, identifier: identifier, handle: handle, entry: entry, returning: returning, cleanup: cleanup, unwind: unwind}
             build_suspension(builder, module, context, frame, true, trap)
             LLVMPositionBuilderAtEnd(builder, trap)
             _ = call_coroutine_intrinsic(builder, module, "llvm.trap", no_overloads, no_arguments)
@@ -303,6 +314,7 @@ extend Backend:
             end_arguments: darray[LLVMValueRef] = [handle, LLVMConstInt(LLVMInt1TypeInContext(context), 0, 0), LLVMConstNull(LLVMTokenTypeInContext(context))]
             _ = call_coroutine_intrinsic(builder, module, "llvm.coro.end", no_overloads, end_arguments)
             _ = LLVMBuildRet(builder, handle)
+            build_unwind(builder, module, context, frame)
             rewrite_resumable_returns(builder, context, frame, blocks, final_block)
             frame
 
@@ -315,7 +327,31 @@ extend Backend:
             byte: LLVMTypeRef = LLVMInt8TypeInContext(context)
             dispatch: LLVMValueRef = LLVMBuildSwitch(builder, state, frame.returning, 2)
             LLVMAddCase(dispatch, llvm_constant_integer(byte, ResumableSuspend::RESUMED, 0), resumed)
-            LLVMAddCase(dispatch, llvm_constant_integer(byte, ResumableSuspend::DESTROYED, 0), frame.cleanup)
+            LLVMAddCase(dispatch, llvm_constant_integer(byte, ResumableSuspend::DESTROYED, 0), frame.cleanup if is_final else frame.unwind)
+
+        # Whether FUNCTION's entry block has an alloca carrying metadata KIND.
+        def function_has_marked_alloca(function: LLVMValueRef, kind: u32) -> bool:
+            entry: LLVMBasicBlockRef = get LLVMGetFirstBasicBlock(function) else return false
+            cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(entry)
+            while cursor is instruction |cursor, kind|:
+                cursor <- LLVMGetNextInstruction(instruction)
+                return true if LLVMIsAAllocaInst(instruction) != null and LLVMGetMetadata(instruction, kind) != null
+            false
+
+        # The unwind block: release the function's own regions as its returns would, then
+        # free the frame. A region the body never allocated in is still zero, and releasing
+        # it does nothing. A finished frame already released them and skips this block.
+        def build_unwind(builder: LLVMBuilderRef, module: LLVMModuleRef, context: LLVMContextRef, frame: ResumableFrame) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            LLVMPositionBuilderAtEnd(builder, frame.unwind)
+            if LLVMGetNamedFunction(module, "arena_free") is release:
+                kind: u32 = released_region_metadata_kind(context)
+                cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(frame.entry)
+                while cursor is instruction |cursor, builder, release, kind|:
+                    cursor <- LLVMGetNextInstruction(instruction)
+                    if LLVMIsAAllocaInst(instruction) != null and LLVMGetMetadata(instruction, kind) != null:
+                        arguments: darray[LLVMValueRef] = [instruction]
+                        _ = LLVMBuildCall2(builder, LLVMGlobalGetValueType(release), release, (&arguments[0]).cast[void&], 1, "")
+            _ = LLVMBuildBr(builder, frame.cleanup)
 
         # Every `ret` of the moved body stores its value in the result parameter and goes
         # to the final suspension.
