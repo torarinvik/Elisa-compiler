@@ -424,6 +424,7 @@ def render(manifest: dict) -> str:
         f"    parameter: {qualified_type_symbol('str', type_context)} | {qualified_type_symbol('None', type_context)}",
         f"    expected: {qualified_type_symbol('str', type_context)} | {qualified_type_symbol('None', type_context)}",
         f"    path: {qualified_type_symbol('str', type_context)} | {qualified_type_symbol('None', type_context)}",
+        f"    variant: {qualified_type_symbol('str', type_context)} | {qualified_type_symbol('None', type_context)}",
         f"    payload: {qualified_type_symbol('Any', type_context)}",
         "",
     ])

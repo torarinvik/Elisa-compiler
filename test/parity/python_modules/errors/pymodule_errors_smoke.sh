@@ -38,6 +38,7 @@ bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$WORK/errors.c" \
     "$ROOT/test/repro/python_modules/errors/pymodule_errors.elisa" >/dev/null
 grep -Fq 'PyObject_SetAttrString(elisa_error_type, "parameter", Py_None)' "$WORK/errors.c"
 grep -Fq 'PyObject_SetAttrString(elisa_error_type, "expected", Py_None)' "$WORK/errors.c"
+grep -Fq 'PyObject_SetAttrString(elisa_error_type, "variant", Py_None)' "$WORK/errors.c"
 
 # A scalar error payload can still fail after a borrowed darray& input has created the wrapper
 # arena. The generated failure path must release that arena before propagating Python errors.
@@ -139,6 +140,9 @@ try:
 except errors.ElisaError as exc:
     assert isinstance(exc, errors.DivideError)
     assert exc.function == "checked_dict"
+    # The exception names the variant raised: its status code is the variant's position plus one.
+    assert exc.code == 1 and exc.variant == "Zero"
+    assert "failed with DivideError.Zero (error code 1)" in str(exc), str(exc)
 else:
     raise AssertionError("dictionary error target should raise ElisaError")
 assert errors.checked_view([4, 5]) == [4, 5]
@@ -171,6 +175,8 @@ except errors.ElisaError as exc:
     assert isinstance(exc, errors.ListPayloadError)
     assert exc.function == "checked_list_payload"
     assert exc.payload == 0
+    assert exc.variant == "Empty"
+    assert "failed with ListPayloadError.Empty (error code 1, payload: 0)" in str(exc), str(exc)
 else:
     raise AssertionError("darray-return payload error target should raise ElisaError")
 assert errors.checked_bytes_result(b"abc") == b"abc"
