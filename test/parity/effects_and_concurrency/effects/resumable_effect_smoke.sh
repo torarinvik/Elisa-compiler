@@ -2,7 +2,8 @@
 # Resumable handlers: a clause that takes `Effects::Resume[Reply, Answer]` receives the rest
 # of the installed computation as a one-shot continuation. Each positive program suspends a
 # recursive helper and must exit 0 at -O0 and -O2 (it subtracts its expected answer). Each
-# negative program must be refused with its one diagnostic.
+# negative program must be refused with its one diagnostic. Cancellation runs the
+# destructors and releases the regions of every abandoned frame.
 #
 # Usage: test/parity/effects_and_concurrency/effects/resumable_effect_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -16,7 +17,7 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
 
-for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop; do
+for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop resumable_cancel_drops resumable_cancel_drops_in_loop; do
   for level in -O0 -O2; do
     if ! "$ELISAC" "$level" -emit obj -o "$work/$program.o" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1; then
       fail "$program $level: rejected: $(head -1 "$work/out.txt")"

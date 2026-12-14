@@ -1,0 +1,89 @@
+# Cancellation exits of a resumable function.
+#
+# A resumable function (`elisa.effect` = `resumable`) can be abandoned while it is suspended
+# at a call to an operation or to another resumable function: its continuation was
+# cancelled. It then leaves the way an early `return` would, running its deferred actions,
+# the compiler-inserted `__drop__` calls among them, and releasing its regions. After each
+# such call a guard asks `__elisa_resumable_cancelled()` and, when it answers true, takes
+# that exit. The resumable lowering (llvm_passes/resumable) answers the question from the
+# frame and sends the exit's `ret` to the frame's release instead of its final suspension.
+extend Backend:
+    private:
+        # The placeholder a guard calls to ask whether its frame is being cancelled.
+        def resumable_cancelled_function(m: LLVMModuleRef, ctx: LLVMContextRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return existing if LLVMGetNamedFunction(m, "__elisa_resumable_cancelled") is existing
+            no_parameters: darray[LLVMTypeRef] = [LLVMInt1TypeInContext(ctx)]
+            type: LLVMTypeRef = LLVMFunctionType(LLVMInt1TypeInContext(ctx), (&no_parameters[0]).cast[void&], 0, 0)
+            function: LLVMValueRef = LLVMAddFunction(m, "__elisa_resumable_cancelled", type)
+            add_function_string_attribute(function, "elisa.effect", "cancelled", ctx)
+            function
+
+        def cancellation_guard_metadata_kind(ctx: LLVMContextRef) -> u32:
+            LLVMGetMDKindIDInContext(ctx, "elisa.cancellation.guarded", 26)
+
+        # Whether CALL suspends its resumable function and has no guard yet.
+        def needs_cancellation_guard(call: LLVMValueRef, kind: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            callee: LLVMValueRef = get resumable_direct_callee(call) else return false
+            return false if LLVMGetMetadata(call, kind) != null
+            role: EffectRole = effect_role(callee)
+            role == EffectRole.RESUMABLE or role == EffectRole.SUSPEND
+
+        # The calls in FUNCTION that suspend it and have no guard yet.
+        def unguarded_suspensions(function: LLVMValueRef, kind: u32) -> darray[LLVMValueRef] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            block_cursor: mutable LLVMBasicBlockRef? = LLVMGetFirstBasicBlock(function)
+            while block_cursor is block |block_cursor, calls: mutable darray[LLVMValueRef] = []| -> calls:
+                block_cursor <- LLVMGetNextBasicBlock(block)
+                instruction_cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(block)
+                while instruction_cursor is instruction |instruction_cursor, calls|:
+                    instruction_cursor <- LLVMGetNextInstruction(instruction)
+                    calls.push(instruction) if needs_cancellation_guard(instruction, kind)
+
+        def holds_value(values: darray[LLVMValueRef]&, wanted: LLVMValueRef) -> bool:
+            for value in values |held: mutable bool = false| -> held:
+                held <- held or value == wanted
+
+        # The unguarded calls that can suspend the function being emitted, before a
+        # statement: that statement guards only calls it adds. Empty outside a resumable
+        # function.
+        def pending_suspensions(ctx: LLVMContextRef, builder: LLVMBuilderRef) -> darray[LLVMValueRef] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            return [] if effect_role(function) != EffectRole.RESUMABLE
+            unguarded_suspensions(function, cancellation_guard_metadata_kind(ctx))
+
+        """
+        Guard the calls that can suspend the current function, were added by the statement
+        just emitted (they are not in EARLIER) and have no guard yet, with the cleanup in
+        scope when that statement began: LOCAL_SCOPE's first LIVE deferred actions, since a
+        value the statement declares does not exist yet while it is evaluated, and REGIONS. Called after
+        each statement of a resumable function, so a call is guarded by the innermost
+        statement that holds it; a deferred body emitted inside a statement does not take
+        that statement's calls, which were already pending when it began. Returns false
+        when a deferred action cannot be emitted, so the statement declines.
+        """
+        def guard_resumable_suspensions[@scope_region, @regions_region, @fns_region, @structs_region, @generics_region, @runtime_region](earlier: darray[LLVMValueRef]&, live: usize, local_scope: Scope& @scope_region, regions: RegionStack& @regions_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime& @runtime_region, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            current: LLVMBasicBlockRef = LLVMGetInsertBlock(builder)
+            function: LLVMValueRef = LLVMGetBasicBlockParent(current)
+            return true if effect_role(function) != EffectRole.RESUMABLE
+            kind: u32 = cancellation_guard_metadata_kind(ctx)
+            calls: darray[LLVMValueRef] = [call for call in unguarded_suspensions(function, kind) if not holds_value(earlier, call)]
+            return true if calls.count == 0
+            asked: LLVMValueRef = resumable_cancelled_function(m, ctx)
+            marker: darray[LLVMMetadataRef] = [LLVMMDStringInContext2(ctx, "elisa.cancellation.guarded", 26)]
+            resume_at: LLVMBasicBlockRef = for call in calls |resume_at: mutable LLVMBasicBlockRef = current, structs, generics| -> resume_at:
+                LLVMSetMetadata(call, kind, LLVMMetadataAsValue(ctx, LLVMMDNodeInContext2(ctx, (&marker[0]).cast[void&], 1)))
+                block: LLVMBasicBlockRef = LLVMGetInstructionParent(call)
+                continuation: LLVMBasicBlockRef = split_after_call(call, ctx, builder)
+                resume_at <- continuation if block == resume_at
+                cancelled: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "resumable.cancelled")
+                LLVMPositionBuilderAtEnd(builder, block)
+                no_arguments: darray[LLVMValueRef] = [asked]
+                answer: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(asked), asked, (&no_arguments[0]).cast[void&], 0, "resumable.is.cancelled")
+                _ = LLVMBuildCondBr(builder, answer, cancelled, continuation)
+                LLVMPositionBuilderAtEnd(builder, cancelled)
+                return false if not (emit_deferred_actions_between(local_scope, 0, live, false, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+                (emit_region_unwind(regions, runtime, builder) can Global{Read,Write})
+                # The lowering sends this `ret` to the frame's release; its value is never read.
+                result_type: LLVMTypeRef = LLVMGetReturnType(LLVMGlobalGetValueType(function))
+                _ = LLVMBuildRetVoid(builder) if is_void_type(result_type) else LLVMBuildRet(builder, LLVMGetUndef(result_type))
+            LLVMPositionBuilderAtEnd(builder, resume_at)
+            true

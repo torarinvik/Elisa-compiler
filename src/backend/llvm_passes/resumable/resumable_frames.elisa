@@ -12,7 +12,11 @@
 #     until the driver resumes it after the callee finished;
 #   - a call to an operation placeholder (`elisa.effect` = `suspend`) spills its
 #     arguments into a frame record, publishes the record, the reply slot and the
-#     operation number in the delimiter, and suspends until a reply was written.
+#     operation number in the delimiter, and suspends until a reply was written;
+#   - a frame destroyed at one of these suspensions, by a cancellation, sets its
+#     `cancelling` slot and continues after the call, where the guard the code generator
+#     placed there (codegen_resumable_cancellation.elisa) runs the body's cleanup and
+#     returns; that return releases the frame instead of taking the final suspension.
 #
 # The delimiter starts with the header `{reply, arguments, operation, top, finished}`;
 # `resumable_intrinsics.elisa` drives it. LLVM's coroutine passes then split each
@@ -41,6 +45,8 @@ enum EffectRole:
     REPLY
     RESULT
     CANCEL
+    # Asks whether the frame is being cancelled; answered from the frame.
+    CANCELLED
 
 # Why the resumable lowering refused a module.
 const module ResumableRefusal:
@@ -49,6 +55,9 @@ const module ResumableRefusal:
     # A resumable function stores into a global: its stored values are re-homed only
     # when it returns, so it cannot be abandoned at an operation.
     STORES_GLOBAL: i64 = -2
+    # A call that can suspend has no cancellation guard, so a cancelled frame could not
+    # run its cleanup.
+    UNGUARDED_SUSPENSION: i64 = -3
 
 const module ResumableField:
     REPLY: u32 = 0
@@ -81,8 +90,8 @@ struct ResumableFrame:
     entry: LLVMBasicBlockRef
     returning: LLVMBasicBlockRef
     cleanup: LLVMBasicBlockRef
-    # Where a frame destroyed at an operation goes: it releases what the body owns.
-    unwind: LLVMBasicBlockRef
+    # Set when the frame is destroyed at a suspension; read by the cancellation guards.
+    cancelling: LLVMValueRef
 
 extend Backend:
     public:
@@ -102,6 +111,7 @@ extend Backend:
                 "reply" -> EffectRole.REPLY
                 "result" -> EffectRole.RESULT
                 "cancel" -> EffectRole.CANCEL
+                "cancelled" -> EffectRole.CANCELLED
                 _ -> EffectRole.NONE
 
         # The decimal number in FUNCTION's attribute KEY, or 0 when it has none.
@@ -271,6 +281,8 @@ extend Backend:
                 LLVMInsertIntoBuilder(builder, alloca)
             pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
             previous_slot: LLVMValueRef = LLVMBuildAlloca(builder, pointer, "resumable.previous")
+            cancelling: LLVMValueRef = LLVMBuildAlloca(builder, LLVMInt1TypeInContext(context), "resumable.cancelling")
+            _ = LLVMBuildStore(builder, LLVMConstInt(LLVMInt1TypeInContext(context), 0, 0), cancelling)
             null_pointer: LLVMValueRef = LLVMConstNull(pointer)
             no_overloads: darray[LLVMTypeRef] = []
             identifier_arguments: darray[LLVMValueRef] = [llvm_constant_integer(LLVMInt32TypeInContext(context), 0, 0), null_pointer, null_pointer, null_pointer]
@@ -294,8 +306,7 @@ extend Backend:
             LLVMPositionBuilderAtEnd(builder, final_block)
             _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, pointer, previous_slot, ""), delimiter_field(builder, context, delimiter, ResumableField::TOP))
             _ = LLVMBuildStore(builder, handle, delimiter_field(builder, context, delimiter, ResumableField::FINISHED))
-            unwind: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.unwind")
-            frame: ResumableFrame = ResumableFrame{coroutine: coroutine, delimiter: delimiter, identifier: identifier, handle: handle, entry: entry, returning: returning, cleanup: cleanup, unwind: unwind}
+            frame: ResumableFrame = ResumableFrame{coroutine: coroutine, delimiter: delimiter, identifier: identifier, handle: handle, entry: entry, returning: returning, cleanup: cleanup, cancelling: cancelling}
             build_suspension(builder, module, context, frame, true, trap)
             LLVMPositionBuilderAtEnd(builder, trap)
             _ = call_coroutine_intrinsic(builder, module, "llvm.trap", no_overloads, no_arguments)
@@ -314,7 +325,6 @@ extend Backend:
             end_arguments: darray[LLVMValueRef] = [handle, LLVMConstInt(LLVMInt1TypeInContext(context), 0, 0), LLVMConstNull(LLVMTokenTypeInContext(context))]
             _ = call_coroutine_intrinsic(builder, module, "llvm.coro.end", no_overloads, end_arguments)
             _ = LLVMBuildRet(builder, handle)
-            build_unwind(builder, module, context, frame)
             rewrite_resumable_returns(builder, context, frame, blocks, final_block)
             frame
 
@@ -327,7 +337,7 @@ extend Backend:
             byte: LLVMTypeRef = LLVMInt8TypeInContext(context)
             dispatch: LLVMValueRef = LLVMBuildSwitch(builder, state, frame.returning, 2)
             LLVMAddCase(dispatch, llvm_constant_integer(byte, ResumableSuspend::RESUMED, 0), resumed)
-            LLVMAddCase(dispatch, llvm_constant_integer(byte, ResumableSuspend::DESTROYED, 0), frame.cleanup if is_final else frame.unwind)
+            LLVMAddCase(dispatch, llvm_constant_integer(byte, ResumableSuspend::DESTROYED, 0), frame.cleanup if is_final else cancelled_resumption(builder, context, frame, resumed))
 
         # Whether FUNCTION's entry block has an alloca carrying metadata KIND.
         def function_has_marked_alloca(function: LLVMValueRef, kind: u32) -> bool:
@@ -338,29 +348,29 @@ extend Backend:
                 return true if LLVMIsAAllocaInst(instruction) != null and LLVMGetMetadata(instruction, kind) != null
             false
 
-        # The unwind block: release the function's own regions as its returns would, then
-        # free the frame. A region the body never allocated in is still zero, and releasing
-        # it does nothing. A finished frame already released them and skips this block.
-        def build_unwind(builder: LLVMBuilderRef, module: LLVMModuleRef, context: LLVMContextRef, frame: ResumableFrame) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            LLVMPositionBuilderAtEnd(builder, frame.unwind)
-            if LLVMGetNamedFunction(module, "arena_free") is release:
-                kind: u32 = released_region_metadata_kind(context)
-                cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(frame.entry)
-                while cursor is instruction |cursor, builder, release, kind|:
-                    cursor <- LLVMGetNextInstruction(instruction)
-                    if LLVMIsAAllocaInst(instruction) != null and LLVMGetMetadata(instruction, kind) != null:
-                        arguments: darray[LLVMValueRef] = [instruction]
-                        _ = LLVMBuildCall2(builder, LLVMGlobalGetValueType(release), release, (&arguments[0]).cast[void&], 1, "")
-            _ = LLVMBuildBr(builder, frame.cleanup)
+        # Where a frame destroyed at a suspension goes: it notes the cancellation and
+        # continues at RESUMED, where the call's guard leaves through the body's cleanup.
+        def cancelled_resumption(builder: LLVMBuilderRef, context: LLVMContextRef, frame: ResumableFrame, resumed: LLVMBasicBlockRef) -> LLVMBasicBlockRef:
+            saved: LLVMBasicBlockRef = LLVMGetInsertBlock(builder)
+            block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, frame.coroutine, "resumable.cancelling")
+            LLVMPositionBuilderAtEnd(builder, block)
+            _ = LLVMBuildStore(builder, LLVMConstInt(LLVMInt1TypeInContext(context), 1, 0), frame.cancelling)
+            _ = LLVMBuildBr(builder, resumed)
+            LLVMPositionBuilderAtEnd(builder, saved)
+            block
 
         # Every `ret` of the moved body stores its value in the result parameter and goes
-        # to the final suspension.
+        # to the final suspension; one taken while cancelling releases the frame instead.
         def rewrite_resumable_returns(builder: LLVMBuilderRef, context: LLVMContextRef, frame: ResumableFrame, blocks: darray[LLVMBasicBlockRef]&, final_block: LLVMBasicBlockRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             result_index: u32 = LLVMCountParams(frame.coroutine) - 1
             for block in blocks |builder, frame, final_block, result_index|:
                 terminator: LLVMValueRef = get LLVMGetBasicBlockTerminator(block) else continue
                 continue if LLVMGetInstructionOpcode(terminator) != LLVMOpcode::RET
+                finishing: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, frame.coroutine, "resumable.returned")
                 LLVMPositionBuilderBefore(builder, terminator)
+                cancelled: LLVMValueRef = LLVMBuildLoad2(builder, LLVMInt1TypeInContext(context), frame.cancelling, "")
+                _ = LLVMBuildCondBr(builder, cancelled, frame.cleanup, finishing)
+                LLVMPositionBuilderAtEnd(builder, finishing)
                 if LLVMGetNumOperands(terminator) > 0:
                     _ = LLVMBuildStore(builder, LLVMGetOperand(terminator, 0), LLVMGetParam(frame.coroutine, result_index))
                 _ = LLVMBuildBr(builder, final_block)
