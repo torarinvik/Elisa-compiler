@@ -21,12 +21,12 @@ for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
         exit 1
     fi
     grep -Fq '"held" cannot be used' "$work/error" || { cat "$work/error" >&2; exit 1; }
-    for invalid in suspension_reply.neg.elisa suspension_context.neg.elisa; do
+    for invalid in callback_signature.neg.elisa suspension_reply.neg.elisa suspension_context.neg.elisa; do
         if "$compiler" -emit obj -o "$work/invalid.o" "$invalid" > "$work/error" 2>&1; then
             echo "accepted incompatible callback in $invalid" >&2
             exit 1
         fi
-        grep -Eq 'Resumption.suspended" expects fn|@resumable requires Suspension' "$work/error" ||
+        grep -Eq 'argument [12] to .* expects fn|callback signature does not match|@resumable requires Suspension' "$work/error" ||
             { cat "$work/error" >&2; exit 1; }
     done
     for source in "$work/check.elisa" suspension.elisa generated_suspension.elisa; do
