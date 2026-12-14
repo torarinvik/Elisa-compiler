@@ -42,6 +42,11 @@ for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
     fi
     grep -Fq '"first" cannot be used' "$work/error" &&
         grep -Fq '"second" must be consumed' "$work/error" || { cat "$work/error" >&2; exit 1; }
+    if "$compiler" -emit obj -o "$work/invalid.o" callback_owner.neg.elisa > "$work/error" 2>&1; then
+        echo "lost ownership of a callback result" >&2
+        exit 1
+    fi
+    grep -Fq 'linear value "pending" must be consumed' "$work/error" || { cat "$work/error" >&2; exit 1; }
     if "$compiler" -emit obj -o "$work/invalid.o" readonly_storage.neg.elisa > "$work/error" 2>&1; then
         echo "accepted read-only storage for a writable buffer" >&2
         exit 1
