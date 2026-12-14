@@ -60,6 +60,54 @@ extend Semantic:
                         return false
 
 
+        # Whether a type annotation is a `darray[...]` of plain values (numbers, `bool`, `char`),
+        # looking through `&` and `mutable`. Extending storage from one copies values and keeps
+        # no reference to the region the darray lives in. `sview` elements are views, so a
+        # `darray[sview]` is not one: its views can point into that region.
+        def annotation_is_value_darray(type_expression: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Index(object, index, line):
+                        return false if ident_name_of(object) != "darray"
+                        return when ident_name_of(index):
+                            "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "isize" | "usize" | "f16" | "f32" | "f64" | "bool" | "char" -> true
+                            _ -> false
+                    Expr.Unary(operator, operand, line):
+                        return annotation_is_value_darray(operand)
+                    Expr.Paren(inner, paren_line):
+                        return annotation_is_value_darray(inner)
+                    _:
+                        return false
+
+
+        # Names of functions whose declared return type is a darray of plain values, so a local
+        # initialized from a call to one is a value darray even without an annotation.
+        def collect_value_darray_returning_fns(declarations: darray[Ast::Decl], out: mutable darray[sview]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |out|:
+                    match declaration:
+                        Decl.Func(name, parameters, return_type, body, effects, decorators, line):
+                            if return_type is declared_return:
+                                out.push(name) if annotation_is_value_darray(declared_return)
+                        Decl.Module(module_name, module_body, module_line):
+                            collect_value_darray_returning_fns(module_body, out)
+                        Decl.Scoped(scoped_body, scoped_line):
+                            collect_value_darray_returning_fns(scoped_body, out)
+                        _:
+                            pass
+
+
+        # Whether VALUE is a call to a function that returns a darray of plain values.
+        def call_returns_value_darray(value: Ast::Expr, value_darray_fns: darray[sview]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match oe_strip(value):
+                    Expr.Call(callee, arguments, argument_names, call_line):
+                        callee_name: sview = ident_name_of(callee)
+                        return callee_name != "" and (any fn_name in value_darray_fns where fn_name == callee_name)
+                    _:
+                        return false
+
+
         # Names of top-level functions whose declared return type is a container, so a call
         # to one produces a value living in the CALLEE's inferred region.
         def collect_container_returning_fns(declarations: darray[Ast::Decl], module: sview @source, enum_names: darray[sview]&, table: SymbolTable&, out: mutable darray[ContainerFunction]&) -> void:
@@ -114,7 +162,7 @@ extend Semantic:
                         return false
 
 
-        def auto_escape_walk(body: darray[Ast::Stmt], caller_params: darray[sview]&, whole_params: darray[sview]&, local_containers: darray[sview]&, scalar_containers: darray[sview]&, container_fns: darray[sview]&, table: lmut SymbolTable) -> void:
+        def auto_escape_walk(body: darray[Ast::Stmt], caller_params: darray[sview]&, whole_params: darray[sview]&, local_containers: darray[sview]&, scalar_containers: darray[sview]&, container_fns: darray[sview]&, value_darray_fns: darray[sview]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 active_params: mutable darray[sview] = [name for name in caller_params]
                 active_whole: mutable darray[sview] = [name for name in whole_params]
@@ -133,7 +181,10 @@ extend Semantic:
                             external_name: sview = ident_name_of(value)
                             copied_external: bool = external_name != "" and not initializer_local
                             active_locals.push(name) if (annotation_is_container(type_expression) and not copied_external) or initializer_local
-                            active_scalars.push(name) if annotation_is_scalar_darray(type_expression) and not initializer_local and not copied_external
+                            # A darray of plain values stays a local container for `push` (the darray
+                            # itself would escape) but is scalar for `extend`, which copies values.
+                            holds_values: bool = annotation_is_value_darray(type_expression) or call_returns_value_darray(value, value_darray_fns)
+                            active_scalars.push(name) if holds_values or (annotation_is_scalar_darray(type_expression) and not initializer_local and not copied_external)
                             active_params <- [param for param in active_params if param != name]
                             active_whole <- [param for param in active_whole if param != name]
                         # `b.field <- local_container` on a caller-owned struct param.
@@ -167,6 +218,7 @@ extend Semantic:
                                 active_locals <- [local_name for local_name in active_locals if local_name != binding_name]
                                 active_scalars <- [local_name for local_name in active_scalars if local_name != binding_name]
                                 active_locals.push(binding_name) if binding_name != "" and assigned_local
+                                active_scalars.push(binding_name) if binding_name != "" and assigned_local and call_returns_value_darray(value, value_darray_fns)
                                 active_params <- [param for param in active_params if param != binding_name]
                                 active_whole <- [param for param in active_whole if param != binding_name]
                         Stmt.Block(kind, clause, binding, block_body, block_line):
@@ -174,12 +226,12 @@ extend Semantic:
                             block_whole: darray[sview] = [param for param in active_whole if param != binding]
                             block_locals: darray[sview] = [name for name in active_locals if name != binding]
                             block_scalars: darray[sview] = [name for name in active_scalars if name != binding]
-                            table <- auto_escape_walk(block_body, block_params, block_whole, block_locals, block_scalars, container_fns, table)
+                            table <- auto_escape_walk(block_body, block_params, block_whole, block_locals, block_scalars, container_fns, value_darray_fns, table)
                         Stmt.If(condition, then_body, else_body, if_line):
-                            table <- auto_escape_walk(then_body, active_params, active_whole, active_locals, active_scalars, container_fns, table)
-                            table <- auto_escape_walk(else_body, active_params, active_whole, active_locals, active_scalars, container_fns, table)
+                            table <- auto_escape_walk(then_body, active_params, active_whole, active_locals, active_scalars, container_fns, value_darray_fns, table)
+                            table <- auto_escape_walk(else_body, active_params, active_whole, active_locals, active_scalars, container_fns, value_darray_fns, table)
                         Stmt.While(condition, while_body, while_line):
-                            table <- auto_escape_walk(while_body, active_params, active_whole, active_locals, active_scalars, container_fns, table)
+                            table <- auto_escape_walk(while_body, active_params, active_whole, active_locals, active_scalars, container_fns, value_darray_fns, table)
                         # A store in a loop body or a match arm escapes exactly like a
                         # straight-line one (stage0 walks every nested body).
                         Stmt.For(for_bind, for_variables, for_iterable, for_body, for_line):
@@ -187,7 +239,7 @@ extend Semantic:
                             loop_whole: darray[sview] = [param for param in active_whole if not (any variable in for_variables where variable == param)]
                             loop_locals: darray[sview] = [name for name in active_locals if not (any variable in for_variables where variable == name)]
                             loop_scalars: darray[sview] = [name for name in active_scalars if not (any variable in for_variables where variable == name)]
-                            table <- auto_escape_walk(for_body, loop_params, loop_whole, loop_locals, loop_scalars, container_fns, table)
+                            table <- auto_escape_walk(for_body, loop_params, loop_whole, loop_locals, loop_scalars, container_fns, value_darray_fns, table)
                         Stmt.Match(match_scrutinee, match_arms, match_line):
                             for arm in match_arms |table| -> table:
                                 arm_binders: mutable darray[sview @source] = []
@@ -196,7 +248,7 @@ extend Semantic:
                                 arm_whole: darray[sview] = [param for param in active_whole if not (any binder in arm_binders where binder == param)]
                                 arm_locals: darray[sview] = [name for name in active_locals if not (any binder in arm_binders where binder == name)]
                                 arm_scalars: darray[sview] = [name for name in active_scalars if not (any binder in arm_binders where binder == name)]
-                                table <- auto_escape_walk(arm.body, arm_params, arm_whole, arm_locals, arm_scalars, container_fns, table)
+                                table <- auto_escape_walk(arm.body, arm_params, arm_whole, arm_locals, arm_scalars, container_fns, value_darray_fns, table)
                         _:
                             pass
 
@@ -319,7 +371,7 @@ extend Semantic:
                         pass
 
 
-        def check_auto_region_escape_walk(declarations: darray[Ast::Decl], module: sview @source, annotations: darray[Ast::LocalRegionAnnotation]&, all_container_fns: darray[ContainerFunction]&, table: lmut SymbolTable) -> void:
+        def check_auto_region_escape_walk(declarations: darray[Ast::Decl], module: sview @source, annotations: darray[Ast::LocalRegionAnnotation]&, all_container_fns: darray[ContainerFunction]&, value_darray_fns: darray[sview]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 # The ones a bare call in this module can run.
                 container_fns: darray[sview] = [function.name for function in all_container_fns if bare_call_can_run(function, module)]
@@ -349,11 +401,11 @@ extend Semantic:
                                 whole_params.push(whole_parameter.name) if (any caller_name in caller_params where caller_name == whole_parameter.name) and annotation_is_container(whole_parameter.type_expression)
                             local_containers: mutable darray[sview] = []
                             scalar_containers: mutable darray[sview] = []
-                            table <- auto_escape_walk(body, caller_params, whole_params, local_containers, scalar_containers, container_fns, table)
+                            table <- auto_escape_walk(body, caller_params, whole_params, local_containers, scalar_containers, container_fns, value_darray_fns, table)
                         Decl.Module(module_name, module_body, module_line):
-                            table <- check_auto_region_escape_walk(module_body, module_name, annotations, all_container_fns, table)
+                            table <- check_auto_region_escape_walk(module_body, module_name, annotations, all_container_fns, value_darray_fns, table)
                         Decl.Scoped(scoped_body, scoped_line):
-                            table <- check_auto_region_escape_walk(scoped_body, module, annotations, all_container_fns, table)
+                            table <- check_auto_region_escape_walk(scoped_body, module, annotations, all_container_fns, value_darray_fns, table)
                         _:
                             pass
 
@@ -373,4 +425,6 @@ extend Semantic:
                 enum_names.extend([candidate_enum for candidate_enum in all_enum_names if any packed_name in table.packed_enum_names where packed_name == candidate_enum])
                 container_fns: mutable darray[ContainerFunction] = []
                 collect_container_returning_fns(file.top_decls, "", enum_names, table, container_fns)
-                table <- check_auto_region_escape_walk(file.top_decls, "", file.local_region_annotations, container_fns, table)
+                value_darray_fns: mutable darray[sview] = []
+                collect_value_darray_returning_fns(file.top_decls, value_darray_fns)
+                table <- check_auto_region_escape_walk(file.top_decls, "", file.local_region_annotations, container_fns, value_darray_fns, table)

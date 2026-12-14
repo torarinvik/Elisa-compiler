@@ -2,8 +2,10 @@
 # `dst.extend(make())` copies a call's elements into a parameter's storage. The call is bound
 # to the parameter's region (the callee takes it as a hidden argument), so nothing escapes,
 # whatever the element type: stage0 accepts every such extend and so must stage1, and the
-# programs must run. Extending with a LOCAL container of references does escape; stage1 must
-# print stage0's line and span.
+# programs must run. The same holds when the returned darray of plain values is bound to a local
+# first. Extending with a LOCAL container of references or views does escape; stage1 must print
+# stage0's line and span. Pushing a bound byte darray stores the darray itself and must be
+# rejected (stage1's wording for that store still differs from stage0's).
 #
 # Usage: test/parity/regions_and_memory/escapes_and_growth/extend_escape_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -35,10 +37,18 @@ expect_rejection() {
   actual:   $actual"
 }
 
-for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers; do
+expect_rejected() {
+  local fixture="$1" status=0
+  "$ELISAC" -emit obj -o "$work/out.o" "$FIXTURES/$fixture.elisa" > "$work/out.txt" 2>&1 || status=$?
+  [ "$status" -eq 1 ] || fail "$fixture: rc=$status, expected a rejection"
+}
+
+for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers accept_bound_bytes; do
   expect_run "$fixture"
 done
 expect_rejection reject_local_rows 'reject_local_rows.elisa:9:23-27: value in region "<inferred>" is stored into longer-lived region "<region of buffer>"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "<region of buffer>" (or a region that outlives "<region of buffer>") before storing'
+expect_rejection reject_bound_views 'reject_bound_views.elisa:12:23-28: value in region "<inferred>" is stored into longer-lived region "<region of buffer>"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "<region of buffer>" (or a region that outlives "<region of buffer>") before storing'
+expect_rejected reject_bound_bytes_push
 
 [ "$failures" -eq 0 ] || { echo "extend escape smoke: $failures failure(s)" >&2; exit 1; }
-echo "extend escape smoke OK: 4 extends of returned darrays run, the local-rows extend matches stage0"
+echo "extend escape smoke OK: 5 extends of returned darrays run, the local-rows and bound-views extends match stage0, the bound push is rejected"
