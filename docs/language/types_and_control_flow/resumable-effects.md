@@ -154,6 +154,8 @@ and returns an optional reply through an error union. A present reply
 consumer's error. The consumer never receives the suspension itself.
 
 For delayed decisions, transfer the owner or explicitly call `resume` or
-`cancel`. Both compilers reject an unconsumed local at scope exit. An
-explicit discard with `_ = move pending` currently bypasses that check and
-runs no cleanup. The scoped guarantee applies once `respond` owns the value.
+`cancel`. Both compilers reject an unconsumed local at scope exit. They
+also reject `_ = move pending` outside the owning module. Discarding a
+linear value with private fields requires access to its representation.
+Discarding a borrow leaves the owner and its cleanup obligation intact.
+The scoped guarantee applies once `respond` owns the value.
