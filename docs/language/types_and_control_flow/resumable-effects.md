@@ -50,6 +50,12 @@ the same handler may reply immediately. Stage1 implements this subset:
   releases the frames and the installation's region.
 - An answer may own region storage, such as a `darray`: it is built in the
   installation's region, which the caller's region adopts.
+- A resumable handler may capture a reference or view only where its
+  continuation cannot outlive the installation. The continuation is linear,
+  so it outlives the installation only by moving into the answer, into
+  storage a capture reaches, or into a global. An installation is refused
+  when the answer or a capture type can hold an `Effects::Resume`, directly
+  or through a struct, enum or alias, or when a clause may write a global.
 - A resume in tail position (`return Effects::resume(...)`,
   `return Effects::proceed(...)`, or either as the clause's last statement)
   ends the clause and its storage, then the installation's driver loop runs
