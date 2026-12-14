@@ -299,6 +299,7 @@ NAMES=(
     regions/region_store_escapes/threaded_receiver_view
     regions/region_store_escapes/scalar_darray_growth
     error_handling/catch_and_propagation/recovery_return_type
+    collections/darrays/darray_push_nested_element
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -596,6 +597,7 @@ EXPECTS=(
     "value escapes its inferred region via store into longer-lived storage through argument 1"
     "value in region \"<inferred>\" is stored into longer-lived region \"<region of views>\""
     "return type expects i64, got bool"
+    "darray push expects darray[i64], got int"
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"
