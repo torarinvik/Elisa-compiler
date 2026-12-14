@@ -16,8 +16,12 @@
 # resolve_types_initializers already own them through the interned spelling (which survives
 # for floats), and reporting both would emit two diagnostics where stage0 emits one.
 #
-# Fires on USE (an index read or an index-assign target), never on the bare declaration:
-# stage0 accepts `d: mutable dict[sview, i64] = {}` on its own.
+# Fires on USE, never on the bare declaration: stage0 accepts `d: mutable dict[sview, i64] = {}`
+# on its own. MEASURED uses, Elisa-core 2026-12-14:
+#     d[k] / d[k] <- v                  at `d`
+#     d.put(k, v) / d.clear() ...       at `d`, for every method call
+#     d.count, ok: bool = d.contains(k) at the `.` as well, for a member whose value is used;
+#                                       a call statement and `_ = d.contains(k)` drop it.
 
 extend Semantic:
     private:
@@ -65,9 +69,23 @@ extend Semantic:
                 table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RuntimeDictKeyUnsupported, name: "", pos: Ast::expr_pos(object), line: line, expected: dict_reported_spelling(key_spelling), actual: dict_reported_spelling(parallel_lookup_first(names, values, indexed_name))})
 
 
+        # Report `d.member` at its `.` when `d` names a tracked dict binding.
+        def dict_key_check_member(object: Ast::Expr, member_pos: Ast::Pos, names: darray[sview]&, keys: darray[sview @source]&, values: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                member_owner: sview = ident_name_of(object)
+                return if member_owner == ""
+                key_spelling: sview = parallel_lookup_first(names, keys, member_owner)
+                return if key_spelling == ""
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RuntimeDictKeyUnsupported, name: "", pos: member_pos, line: member_pos.line, expected: dict_reported_spelling(key_spelling), actual: parallel_lookup_first(names, values, member_owner)})
+
+        # EXPRESSION's value is used. A call whose result is dropped goes through
+        # dict_key_check_discarded instead.
         def dict_key_check_expression(expression: Ast::Expr, names: darray[sview]&, keys: darray[sview @source]&, values: darray[sview @source]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
+                    Expr.Field(member_object, member_name, member_pos):
+                        table <- dict_key_check_member(member_object, member_pos, names, keys, values, table)
+                        table <- dict_key_check_expression(member_object, names, keys, values, table)
                     Expr.Index(object, index, line):
                         table <- dict_key_check_index_target(object, line.line, names, keys, values, table)
                         table <- dict_key_check_expression(object, names, keys, values, table)
@@ -79,21 +97,49 @@ extend Semantic:
                         table <- dict_key_check_expression(operand, names, keys, values, table)
                     Expr.Paren(inner, paren_line):
                         table <- dict_key_check_expression(inner, names, keys, values, table)
+                    # `get GUARDED else FALLBACK` parses to Refinement(FALLBACK, GUARDED).
+                    Expr.Refinement(fallback, guarded, _):
+                        table <- dict_key_check_expression(guarded, names, keys, values, table)
+                        table <- dict_key_check_expression(fallback, names, keys, values, table)
+                    Expr.GetElse(guarded, recovery, _):
+                        table <- dict_key_check_expression(guarded, names, keys, values, table)
+                        table <- dict_key_check_statements(recovery, false, names, keys, values, table)
                     Expr.Call(callee, arguments, argument_names, call_line):
-                        for argument in arguments |table| -> table:
-                            table <- dict_key_check_expression(argument, names, keys, values, table)
+                        table <- dict_key_check_discarded(expression, names, keys, values, table)
+                        table <- dict_key_check_expression(callee, names, keys, values, table) if callee is Expr.Field(_, _, _)
                     _:
                         pass
 
-
-        def dict_key_check_statements(statements: darray[Ast::Stmt], names: darray[sview]&, keys: darray[sview @source]&, values: darray[sview @source]&, table: lmut SymbolTable) -> void:
+        # EXPRESSION's value is dropped: a call statement or `_ = call`. A method call on a
+        # tracked dict is reported at the receiver only; its arguments are used values.
+        def dict_key_check_discarded(expression: Ast::Expr, names: darray[sview]&, keys: darray[sview @source]&, values: darray[sview @source]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                for statement in statements |table| -> table:
+                match expression:
+                    Expr.Call(callee, arguments, argument_names, call_line):
+                        match callee:
+                            Expr.Field(receiver, method_name, method_pos):
+                                table <- dict_key_check_index_target(receiver, Ast::expr_pos(receiver).line, names, keys, values, table)
+                            _:
+                                pass
+                        for argument in arguments |table| -> table:
+                            table <- dict_key_check_expression(argument, names, keys, values, table)
+                    _:
+                        table <- dict_key_check_expression(expression, names, keys, values, table)
+
+
+        # VALUE_TAIL: the last of STATEMENTS yields the function's result, so its value is used.
+        def dict_key_check_statements(statements: darray[Ast::Stmt], value_tail: bool, names: darray[sview]&, keys: darray[sview @source]&, values: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement_index in 0..<statements.count |table| -> table:
+                    statement: Ast::Stmt = statements[statement_index]
+                    yields_result: bool = value_tail and statement_index + 1 == statements.count
                     match statement:
                         Stmt.Expr(expression, line):
-                            table <- dict_key_check_expression(expression, names, keys, values, table)
+                            table <- dict_key_check_expression(expression, names, keys, values, table) if yields_result
+                            table <- dict_key_check_discarded(expression, names, keys, values, table) if not yields_result
                         Stmt.VarDecl(name, type_expression, value, line):
-                            table <- dict_key_check_expression(value, names, keys, values, table)
+                            table <- dict_key_check_expression(value, names, keys, values, table) if name != "_"
+                            table <- dict_key_check_discarded(value, names, keys, values, table) if name == "_"
                         Stmt.Assign(target, operator, value, line):
                             # An index TARGET is a use too (`d[k] <- v`), and the target is not
                             # walked as a value expression.
@@ -103,7 +149,10 @@ extend Semantic:
                                     table <- dict_key_check_expression(assign_index, names, keys, values, table)
                                 _:
                                     pass
-                            table <- dict_key_check_expression(value, names, keys, values, table)
+                            # `_ = call` drops the call's result.
+                            discards: bool = ident_name_of(target) == "_"
+                            table <- dict_key_check_expression(value, names, keys, values, table) if not discards
+                            table <- dict_key_check_discarded(value, names, keys, values, table) if discards
                         Stmt.Contract(kind, expression, line):
                             table <- dict_key_check_expression(expression, names, keys, values, table)
                         Stmt.Return(value, line):
@@ -111,20 +160,20 @@ extend Semantic:
                                 table <- dict_key_check_expression(returned, names, keys, values, table)
                         Stmt.If(condition, then_body, else_body, line):
                             table <- dict_key_check_expression(condition, names, keys, values, table)
-                            table <- dict_key_check_statements(then_body, names, keys, values, table)
-                            table <- dict_key_check_statements(else_body, names, keys, values, table)
+                            table <- dict_key_check_statements(then_body, yields_result, names, keys, values, table)
+                            table <- dict_key_check_statements(else_body, yields_result, names, keys, values, table)
                         Stmt.While(condition, body, line):
                             table <- dict_key_check_expression(condition, names, keys, values, table)
-                            table <- dict_key_check_statements(body, names, keys, values, table)
+                            table <- dict_key_check_statements(body, false, names, keys, values, table)
                         Stmt.For(bind, variables, iterable, body, line):
                             table <- dict_key_check_expression(iterable, names, keys, values, table)
-                            table <- dict_key_check_statements(body, names, keys, values, table)
+                            table <- dict_key_check_statements(body, false, names, keys, values, table)
                         Stmt.Block(block_kind, clause, binding, body, line):
-                            table <- dict_key_check_statements(body, names, keys, values, table)
+                            table <- dict_key_check_statements(body, yields_result, names, keys, values, table)
                         Stmt.Match(scrutinee, arms, line):
                             table <- dict_key_check_expression(scrutinee, names, keys, values, table)
                             for arm in arms |table| -> table:
-                                table <- dict_key_check_statements(arm.body, names, keys, values, table)
+                                table <- dict_key_check_statements(arm.body, yields_result, names, keys, values, table)
                         _:
                             pass
 
@@ -168,7 +217,11 @@ extend Semantic:
                                     keys.push(param_key)
                                     values.push(dict_type_argument_at(param.type_expression, 1))
                             dict_key_collect_locals(body, names, keys, values)
-                            table <- dict_key_check_statements(body, names, keys, values, table) if names.count > 0
+                            # A function with a non-void result yields its last expression statement.
+                            value_result: mutable bool = false
+                            if return_type is declared_result:
+                                value_result <- ident_name_of(declared_result) != "void"
+                            table <- dict_key_check_statements(body, value_result, names, keys, values, table) if names.count > 0
                         Decl.Module(module_name, body, line):
                             table <- check_runtime_dict_key_decls(body, table)
                         Decl.Scoped(body, line):
