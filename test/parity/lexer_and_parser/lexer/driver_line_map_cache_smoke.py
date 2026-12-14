@@ -40,11 +40,11 @@ source += "module Lexer:\n    public:\n"
 for name in ("line_map_publish", "line_map_override_copy", "line_map_suspend", "line_map_clear", "line_map_resume"):
     source += textwrap.indent(function(lexer_cache, name), "        ")
 source += "    private:\n" + textwrap.indent(function((ROOT / "src/lexer/lexer.elisa").read_text(), "source_line_map_value"), "        ")
-source += lexer_cache[lexer_cache.index('@link_name("unsetenv")'):]
+source += lexer_cache[lexer_cache.index("static if ELISA_TARGET_OS_WINDOWS:"):]
 source += function((ROOT / "src/driver/elisac_cli.elisa").read_text(), "env_value")
 for name in ("append_decimal", "push_source_path", "driver_line_map_value"):
     source += function(diag, name)
-source += diag[diag.index("def source_line_of("):diag.index("def report_diagnostic(")]
+source += diag[diag.index("def source_line_of("):diag.index("def push_diagnostic_span(")]
 source += r'''
 def compare_locations() -> i32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Global.Read]:
     can Global.Read:
