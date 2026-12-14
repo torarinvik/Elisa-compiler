@@ -208,3 +208,22 @@ For the example's 64-bit layout, each slot occupies 32 bytes, aligned to
 optimized IR for direct allocator calls. The 4,096-slot stress case uses
 128 KiB. On arm64 macOS, Stage0 places that large local on the heap and
 Stage1 on the stack. Descent itself uses the supplied storage throughout.
+
+### Scoped bidirectional exchange
+
+[The exchange example](../../../test/semantics/exchange.elisa) uses
+`Resumption::exchange(initial, produce, pause, consume, close, context)`.
+The producer receives the current state. Returning `null` completes the
+exchange with that state as its final value. For each item, `pause` creates
+one suspension and `consume` sees the item. Its reply determines the next
+state. Production waits for that reply, so even an unbounded producer has
+at most one outstanding item.
+
+A consumer returning `null` cancels the pending suspension and the exchange
+returns `null`. Producer and consumer errors share an error family. A
+consumer error unwinds the suspension before propagating. On completion,
+stop or error, `close` runs once after any pending cleanup.
+
+Use copyable items and explicit state. This driver calls the consumer
+synchronously and creates a fresh one-shot suspension per item. It does
+not expose a detachable iterator or capture an arbitrary producer loop.

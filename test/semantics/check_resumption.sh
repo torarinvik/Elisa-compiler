@@ -60,12 +60,14 @@ for compiler in "$stage0" "${ELISA_STAGE1_BIN:-$root/bin/elisac-stage1}"; do
         grep -Eq 'argument [12] to .* expects fn|callback signature does not match|@resumable requires Suspension' "$work/error" ||
             { cat "$work/error" >&2; exit 1; }
     done
-    "$compiler" -O3 -emit llvm -o "$work/bounded.ll" "$work/bounded.elisa"
-    if grep -Eq '(call|invoke).*@(malloc|calloc|realloc|aligned_alloc)\(' "$work/bounded.ll"; then
-        echo "unexpected heap allocation in bounded descent" >&2
-        exit 1
-    fi
-    for source in "$work/check.elisa" suspension.elisa generated_suspension.elisa nested_suspension.elisa recursive_suspension.elisa; do
+    for source in "$work/bounded.elisa" exchange.elisa; do
+        "$compiler" -O3 -emit llvm -o "$work/control.ll" "$source"
+        if grep -Eq '(call|invoke).*@(malloc|calloc|realloc|aligned_alloc)\(' "$work/control.ll"; then
+            echo "unexpected heap allocation in $source" >&2
+            exit 1
+        fi
+    done
+    for source in "$work/check.elisa" suspension.elisa generated_suspension.elisa nested_suspension.elisa recursive_suspension.elisa exchange.elisa; do
         for level in -O0 -O1 -O2 -O3; do
             "$compiler" "$level" -emit obj -o "$work/check.o" "$source"
             "${ELISA_CLANG:-clang}" "$work/check.o" "${ELISA_RUNTIME_OBJ:-$root/build/runtime/elisacore_runtime.o}" -o "$work/check"
