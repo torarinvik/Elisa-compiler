@@ -124,13 +124,13 @@ or transfer a suspended stack between threads. The example covers plain
 copyable frame fields and callbacks with no ambient effects. Resource-owning
 captures need separate destruction and lifetime checks.
 
-### Stage0 explicit suspension
+### Explicit suspension
 
 The [single-point example](../../../test/semantics/generated_suspension.elisa)
 returns a suspension as the result of an ordinary handled operation.
 In an `@resumable` producer returning `Suspension[Frame, Reply, Answer, Context]`,
 place a `defer block` immediately before `reply: Reply = suspend(saved)`.
-The code before the binding runs once. Stage0 splits the tail and cleanup
+The code before the binding runs once. Each compiler splits the tail and cleanup
 into separate functions. The reply path registers cleanup before running
 the tail. Cancellation invokes cleanup directly. Both receive the named
 frame by value and use the final parameter as the context lent at exit.
@@ -139,4 +139,7 @@ Keep all live local data in the named frame.
 This initial form requires a single top-level suspension and explicit
 consumption. It does not capture a caller's stack. The effect operation
 itself returns immediately with an owner, so callers still have to
-propagate that owner explicitly. Stage1 does not yet lower this form.
+propagate that owner explicitly.
+For portability, spell the reply and context types as matching simple
+or qualified names. Stage1 checks these names before generating callbacks.
+The final parameter must have type `mutable Context&`.
