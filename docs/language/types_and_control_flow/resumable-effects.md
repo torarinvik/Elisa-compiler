@@ -19,8 +19,33 @@ def main() -> i64:
         return Ask.get()
 ```
 
-The following sections specify the one-shot suspension extension under
-development. Immediate replies alone cannot suspend a computation.
+Immediate replies alone cannot suspend a computation. A clause that takes
+the rest of the computation as its last parameter, of type
+`Effects::Resume[Reply, Answer]` from `std:effects.elisa`, suspends it:
+
+```elisa
+include "std:effects.elisa"
+
+handler static Twice(offset: i64) for Ask:
+    def get(seed: i64, rest: Effects::Resume[i64, i64]) -> i64:
+        Effects::resume(move rest, seed + offset) + 1
+```
+
+`Effects::resume(rest, reply)` runs the computation from the operation, with
+the reply as its result, to its next operation or its end, and returns the
+installation's answer. `Effects::cancel(rest)` releases it. `Resume` is
+linear, so a clause must use its continuation exactly once. Other clauses of
+the same handler may reply immediately. Stage1 implements this subset:
+
+- The installation body is one `return helper(arguments)` statement, outside
+  any other installation. The answer type is the helper's return type.
+- The helper and the functions it calls through the effect are compiled as
+  LLVM switched-resume coroutines, at every optimization level. Handlers
+  without a `Resume` clause keep their direct calls.
+- Each suspended helper frame is a heap allocation. Cancellation releases the
+  frames without running the helpers' deferred actions.
+
+The following sections specify the complete one-shot suspension extension.
 
 ## Operations and answers
 

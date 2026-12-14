@@ -7,6 +7,7 @@ root="$(cd ../.. && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 lean -o "$work/Resumption.olean" Resumption.lean
+lean ResumableFrames.lean
 export LEAN_PATH="$work${LEAN_PATH:+:$LEAN_PATH}"
 {
     printf 'include "%s/elisacore_std/resumption.elisa"\n' "$root"

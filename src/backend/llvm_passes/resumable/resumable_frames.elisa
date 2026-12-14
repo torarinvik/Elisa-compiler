@@ -1,0 +1,297 @@
+# Resumable functions as LLVM switched-resume coroutines.
+#
+# The parser marks the effect clones made for a resumable installation with the string
+# attribute `elisa.effect` = `resumable`. Each such `f(params) -> T` gets a coroutine
+# `f.resumable(delimiter, params, result) -> handle` that keeps every local in its frame:
+#
+#   - entry: allocate the frame, push its handle on `delimiter.top`, remember the old top;
+#   - each return stores the value in `result`, pops `top`, names itself in `finished`
+#     and takes the final suspension;
+#   - a call to another resumable function runs that callee's ramp; when the callee
+#     finished inside it, its frame is destroyed at once, otherwise this frame suspends
+#     until the driver resumes it after the callee finished;
+#   - a call to an operation placeholder (`elisa.effect` = `suspend`) spills its
+#     arguments into a frame record, publishes the record, the reply slot and the
+#     operation number in the delimiter, and suspends until a reply was written.
+#
+# The delimiter starts with the header `{reply, arguments, operation, top, finished}`;
+# `resumable_intrinsics.elisa` drives it. LLVM's coroutine passes then split each
+# coroutine into ramp, resume and destroy functions.
+include "../ir/llvm_ir_queries.elisa"
+include "../ir/ir_editing.elisa"
+
+extern LLVMAppendExistingBasicBlock(function: LLVMValueRef, block: LLVMBasicBlockRef) -> void
+extern LLVMRemoveBasicBlockFromParent(block: LLVMBasicBlockRef) -> void
+extern LLVMInstructionRemoveFromParent(instruction: LLVMValueRef) -> void
+extern LLVMBuildSwitch(b: LLVMBuilderRef, value: LLVMValueRef, otherwise: LLVMBasicBlockRef, case_count: u32) -> LLVMValueRef
+extern LLVMAddCase(switch_instruction: LLVMValueRef, on_value: LLVMValueRef, destination: LLVMBasicBlockRef) -> void
+extern LLVMTokenTypeInContext(context: LLVMContextRef) -> LLVMTypeRef
+extern LLVMGetStringAttributeValue(attribute: LLVMAttributeRef, length: mutable u32&) -> u8&
+
+# Fields of the delimiter header, shared by every installation.
+# What a function generated around a resumable installation is for (its `elisa.effect`).
+enum EffectRole:
+    NONE
+    RESUMABLE
+    SUSPEND
+    BEGIN
+    RUN
+    CAPTURE
+    ARGUMENT
+    REPLY
+    RESULT
+    CANCEL
+
+const module ResumableField:
+    REPLY: u32 = 0
+    ARGUMENTS: u32 = 1
+    OPERATION: u32 = 2
+    TOP: u32 = 3
+    FINISHED: u32 = 4
+    HEADER_COUNT: u32 = 5
+
+# Values of `llvm.coro.suspend`: resumed, destroyed; anything else returns to the caller.
+const module ResumableSuspend:
+    RESUMED: u64 = 0
+    DESTROYED: u64 = 1
+
+# The pieces every rewrite inside one coroutine refers to.
+struct ResumableFrame:
+    coroutine: LLVMValueRef
+    delimiter: LLVMValueRef
+    identifier: LLVMValueRef
+    handle: LLVMValueRef
+    entry: LLVMBasicBlockRef
+    returning: LLVMBasicBlockRef
+    cleanup: LLVMBasicBlockRef
+
+extend Backend:
+    public:
+        # The `elisa.effect` role of FUNCTION; EffectRole.NONE for an ordinary function.
+        def effect_role(function: LLVMValueRef) -> EffectRole can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            attribute: LLVMAttributeRef = get LLVMGetStringAttributeAtIndex(function, 4294967295, "elisa.effect", 12) else return EffectRole.NONE
+            length: mutable u32 = 0
+            bytes: u8& = LLVMGetStringAttributeValue(attribute, &length)
+            role: sview = unsafe_sview_bounded_bytes(bytes, length.usize())
+            when role:
+                "resumable" -> EffectRole.RESUMABLE
+                "suspend" -> EffectRole.SUSPEND
+                "begin" -> EffectRole.BEGIN
+                "run" -> EffectRole.RUN
+                "capture" -> EffectRole.CAPTURE
+                "argument" -> EffectRole.ARGUMENT
+                "reply" -> EffectRole.REPLY
+                "result" -> EffectRole.RESULT
+                "cancel" -> EffectRole.CANCEL
+                _ -> EffectRole.NONE
+
+        # The decimal number in FUNCTION's attribute KEY, or 0 when it has none.
+        def effect_number(function: LLVMValueRef, key: cstr) -> u32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            attribute: LLVMAttributeRef = get LLVMGetStringAttributeAtIndex(function, 4294967295, key, strlen(key).u32()) else return 0
+            length: mutable u32 = 0
+            bytes: u8& = LLVMGetStringAttributeValue(attribute, &length)
+            for byte in unsafe_sview_bounded_bytes(bytes, length.usize()) |value: u32 = 0| -> value:
+                value <- value * 10 + (byte - 48).u32()
+
+        # The function of MODULE that FUNCTION's attribute KEY names.
+        def effect_function(module: LLVMModuleRef, function: LLVMValueRef, key: cstr) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            attribute: LLVMAttributeRef = get LLVMGetStringAttributeAtIndex(function, 4294967295, key, strlen(key).u32()) else return null
+            length: mutable u32 = 0
+            bytes: u8& = LLVMGetStringAttributeValue(attribute, &length)
+            storage: mutable darray[u8] = []
+            LLVMGetNamedFunction(module, sview_to_cstr(unsafe_sview_bounded_bytes(bytes, length.usize()), storage))
+
+        # The delimiter header type: reply slot, argument record, operation, top, finished.
+        def resumable_header_type(context: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
+            fields: mutable darray[LLVMTypeRef] = [pointer, pointer, LLVMInt64TypeInContext(context), pointer, pointer]
+            LLVMStructTypeInContext(context, (&fields[0]).cast[void&], fields.count.u32(), 0)
+
+    private:
+        # A function's return type, from its function type.
+        def function_return_type(function: LLVMValueRef) -> LLVMTypeRef:
+            LLVMGetReturnType(LLVMGlobalGetValueType(function))
+
+        def is_void_type(type: LLVMTypeRef) -> bool:
+            LLVMGetTypeKind(type) == LLVMTypeKindValue::VOID
+
+        # The parameter types of FUNCTION.
+        def function_parameter_types(function: LLVMValueRef) -> darray[LLVMTypeRef] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function_type: LLVMTypeRef = LLVMGlobalGetValueType(function)
+            count: u32 = LLVMCountParamTypes(function_type)
+            types: mutable darray[LLVMTypeRef] = [LLVMTypeOf(LLVMGetParam(function, index)) for index in 0..<count]
+            types
+
+        # Declare the coroutine for FUNCTION: (delimiter, parameters..., [result]) -> handle.
+        def declare_resumable_coroutine(module: LLVMModuleRef, function: LLVMValueRef, context: LLVMContextRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
+            parameters: mutable darray[LLVMTypeRef] = [pointer]
+            parameters.extend(function_parameter_types(function))
+            parameters.push(pointer) if not is_void_type(function_return_type(function))
+            coroutine_type: LLVMTypeRef = LLVMFunctionType(pointer, (&parameters[0]).cast[void&], parameters.count.u32(), 0)
+            name: darray[u8] = suffixed_name(function, ".resumable")
+            coroutine: LLVMValueRef = LLVMAddFunction(module, (&name[0]).cast[cstr], coroutine_type)
+            LLVMSetLinkage(coroutine, 8)
+            add_function_attribute(coroutine, "presplitcoroutine", context)
+            coroutine
+
+        # Call the intrinsic NAME declared for the overload types OVERLOADS.
+        def call_coroutine_intrinsic(builder: LLVMBuilderRef, module: LLVMModuleRef, name: sview, overloads: darray[LLVMTypeRef]&, arguments: darray[LLVMValueRef]&) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name_storage: mutable darray[u8] = []
+            identifier: u32 = LLVMLookupIntrinsicID(sview_to_cstr(name, name_storage), name.len)
+            overload_pointer: void&? = (&overloads[0]).cast[void&] if overloads.count > 0 else null
+            intrinsic: LLVMValueRef = LLVMGetIntrinsicDeclaration(module, identifier, overload_pointer, overloads.count)
+            argument_pointer: void&? = (&arguments[0]).cast[void&] if arguments.count > 0 else null
+            LLVMBuildCall2(builder, LLVMGlobalGetValueType(intrinsic), intrinsic, argument_pointer, arguments.count.u32(), "")
+
+        # Call the C function NAME, declaring it with TYPE when the module lacks it.
+        def call_runtime_function(builder: LLVMBuilderRef, module: LLVMModuleRef, name: sview, type: LLVMTypeRef, arguments: darray[LLVMValueRef]&) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name_storage: mutable darray[u8] = []
+            function: LLVMValueRef = declare_or_get_named(module, sview_to_cstr(name, name_storage), type)
+            argument_pointer: void&? = (&arguments[0]).cast[void&] if arguments.count > 0 else null
+            LLVMBuildCall2(builder, type, function, argument_pointer, arguments.count.u32(), "")
+
+        # The address of header field FIELD of DELIMITER.
+        def delimiter_field(builder: LLVMBuilderRef, context: LLVMContextRef, delimiter: LLVMValueRef, field: u32) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            LLVMBuildStructGEP2(builder, resumable_header_type(context), delimiter, field, "")
+
+    private:
+        # Move FUNCTION's blocks into COROUTINE and give it the coroutine prologue and the
+        # final, cleanup and returning blocks.
+        def build_resumable_frame(module: LLVMModuleRef, function: LLVMValueRef, coroutine: LLVMValueRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> ResumableFrame can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            blocks: mutable darray[LLVMBasicBlockRef] = []
+            cursor: mutable LLVMBasicBlockRef? = LLVMGetFirstBasicBlock(function)
+            while cursor is block |cursor, blocks|:
+                cursor <- LLVMGetNextBasicBlock(block)
+                blocks.push(block)
+            for block in blocks |coroutine|:
+                LLVMRemoveBasicBlockFromParent(block)
+                LLVMAppendExistingBasicBlock(coroutine, block)
+            parameter_count: u32 = LLVMCountParams(function)
+            for index in 0..<parameter_count |function, coroutine|:
+                LLVMReplaceAllUsesWith(LLVMGetParam(function, index), LLVMGetParam(coroutine, index + 1))
+            body_entry: LLVMBasicBlockRef = blocks[0]
+            entry: LLVMBasicBlockRef = LLVMInsertBasicBlockInContext(context, body_entry, "resumable.entry")
+            # Static allocas belong in the entry block, where the coroutine passes place
+            # them in the frame.
+            LLVMPositionBuilderAtEnd(builder, entry)
+            allocas: mutable darray[LLVMValueRef] = []
+            instruction_cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(body_entry)
+            while instruction_cursor is instruction |instruction_cursor, allocas|:
+                instruction_cursor <- LLVMGetNextInstruction(instruction)
+                allocas.push(instruction) if LLVMIsAAllocaInst(instruction) != null
+            for alloca in allocas |builder|:
+                LLVMInstructionRemoveFromParent(alloca)
+                LLVMInsertIntoBuilder(builder, alloca)
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
+            previous_slot: LLVMValueRef = LLVMBuildAlloca(builder, pointer, "resumable.previous")
+            null_pointer: LLVMValueRef = LLVMConstNull(pointer)
+            no_overloads: darray[LLVMTypeRef] = []
+            identifier_arguments: darray[LLVMValueRef] = [llvm_constant_integer(LLVMInt32TypeInContext(context), 0, 0), null_pointer, null_pointer, null_pointer]
+            identifier: LLVMValueRef = call_coroutine_intrinsic(builder, module, "llvm.coro.id", no_overloads, identifier_arguments)
+            size_overloads: darray[LLVMTypeRef] = [LLVMInt64TypeInContext(context)]
+            no_arguments: darray[LLVMValueRef] = []
+            size: LLVMValueRef = call_coroutine_intrinsic(builder, module, "llvm.coro.size", size_overloads, no_arguments)
+            allocate_parameters: mutable darray[LLVMTypeRef] = [LLVMInt64TypeInContext(context)]
+            allocate_type: LLVMTypeRef = LLVMFunctionType(pointer, (&allocate_parameters[0]).cast[void&], 1, 0)
+            allocate_arguments: darray[LLVMValueRef] = [size]
+            memory: LLVMValueRef = call_runtime_function(builder, module, "malloc", allocate_type, allocate_arguments)
+            begin_arguments: darray[LLVMValueRef] = [identifier, memory]
+            handle: LLVMValueRef = call_coroutine_intrinsic(builder, module, "llvm.coro.begin", no_overloads, begin_arguments)
+            delimiter: LLVMValueRef = LLVMGetParam(coroutine, 0)
+            top: LLVMValueRef = delimiter_field(builder, context, delimiter, ResumableField::TOP)
+            _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, pointer, top, ""), previous_slot)
+            _ = LLVMBuildStore(builder, handle, top)
+            _ = LLVMBuildBr(builder, body_entry)
+            returning: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.return")
+            cleanup: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.cleanup")
+            final_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.final")
+            trap: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.resumed.after.final")
+            # The final suspension: pop this frame and report it finished.
+            LLVMPositionBuilderAtEnd(builder, final_block)
+            _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, pointer, previous_slot, ""), delimiter_field(builder, context, delimiter, ResumableField::TOP))
+            _ = LLVMBuildStore(builder, handle, delimiter_field(builder, context, delimiter, ResumableField::FINISHED))
+            frame: ResumableFrame = ResumableFrame{coroutine: coroutine, delimiter: delimiter, identifier: identifier, handle: handle, entry: entry, returning: returning, cleanup: cleanup}
+            build_suspension(builder, module, context, frame, true, trap)
+            LLVMPositionBuilderAtEnd(builder, trap)
+            _ = call_coroutine_intrinsic(builder, module, "llvm.trap", no_overloads, no_arguments)
+            _ = LLVMBuildUnreachable(builder)
+            # Destruction frees the frame. A frame destroyed while it is still the top, by a
+            # cancellation, first pops itself so the next frame out becomes the top.
+            LLVMPositionBuilderAtEnd(builder, cleanup)
+            cleanup_top: LLVMValueRef = delimiter_field(builder, context, delimiter, ResumableField::TOP)
+            still_top: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, LLVMBuildLoad2(builder, pointer, cleanup_top, ""), handle, "")
+            restored: LLVMValueRef = LLVMBuildSelect(builder, still_top, LLVMBuildLoad2(builder, pointer, previous_slot, ""), LLVMBuildLoad2(builder, pointer, cleanup_top, ""), "")
+            _ = LLVMBuildStore(builder, restored, cleanup_top)
+            free_arguments: darray[LLVMValueRef] = [identifier, handle]
+            freed: LLVMValueRef = call_coroutine_intrinsic(builder, module, "llvm.coro.free", no_overloads, free_arguments)
+            release_parameters: mutable darray[LLVMTypeRef] = [pointer]
+            release_type: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(context), (&release_parameters[0]).cast[void&], 1, 0)
+            release_arguments: darray[LLVMValueRef] = [freed]
+            _ = call_runtime_function(builder, module, "free", release_type, release_arguments)
+            _ = LLVMBuildBr(builder, returning)
+            LLVMPositionBuilderAtEnd(builder, returning)
+            end_arguments: darray[LLVMValueRef] = [handle, LLVMConstInt(LLVMInt1TypeInContext(context), 0, 0), LLVMConstNull(LLVMTokenTypeInContext(context))]
+            _ = call_coroutine_intrinsic(builder, module, "llvm.coro.end", no_overloads, end_arguments)
+            _ = LLVMBuildRet(builder, handle)
+            rewrite_resumable_returns(builder, context, frame, blocks, final_block)
+            frame
+
+        # Suspend at the builder's position: on resume continue at RESUMED, on destruction
+        # clean up, otherwise return the handle to whoever resumed or started this frame.
+        def build_suspension(builder: LLVMBuilderRef, module: LLVMModuleRef, context: LLVMContextRef, frame: ResumableFrame, is_final: bool, resumed: LLVMBasicBlockRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            no_overloads: darray[LLVMTypeRef] = []
+            arguments: darray[LLVMValueRef] = [LLVMConstNull(LLVMTokenTypeInContext(context)), LLVMConstInt(LLVMInt1TypeInContext(context), (1 if is_final else 0).u64(), 0)]
+            state: LLVMValueRef = call_coroutine_intrinsic(builder, module, "llvm.coro.suspend", no_overloads, arguments)
+            byte: LLVMTypeRef = LLVMInt8TypeInContext(context)
+            dispatch: LLVMValueRef = LLVMBuildSwitch(builder, state, frame.returning, 2)
+            LLVMAddCase(dispatch, llvm_constant_integer(byte, ResumableSuspend::RESUMED, 0), resumed)
+            LLVMAddCase(dispatch, llvm_constant_integer(byte, ResumableSuspend::DESTROYED, 0), frame.cleanup)
+
+        # Every `ret` of the moved body stores its value in the result parameter and goes
+        # to the final suspension.
+        def rewrite_resumable_returns(builder: LLVMBuilderRef, context: LLVMContextRef, frame: ResumableFrame, blocks: darray[LLVMBasicBlockRef]&, final_block: LLVMBasicBlockRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            result_index: u32 = LLVMCountParams(frame.coroutine) - 1
+            for block in blocks |builder, frame, final_block, result_index|:
+                terminator: LLVMValueRef = get LLVMGetBasicBlockTerminator(block) else continue
+                continue if LLVMGetInstructionOpcode(terminator) != LLVMOpcode::RET
+                LLVMPositionBuilderBefore(builder, terminator)
+                if LLVMGetNumOperands(terminator) > 0:
+                    _ = LLVMBuildStore(builder, LLVMGetOperand(terminator, 0), LLVMGetParam(frame.coroutine, result_index))
+                _ = LLVMBuildBr(builder, final_block)
+                LLVMInstructionEraseFromParent(terminator)
+
+        # Move every instruction after CALL into a new block that follows CALL's block, and
+        # make the successors' phis come from the new block. Returns the new block.
+        def split_after_call(call: LLVMValueRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMBasicBlockRef can[Abort.Panic, Memory.Allocate]:
+            block: LLVMBasicBlockRef = LLVMGetInstructionParent(call)
+            following: LLVMBasicBlockRef? = LLVMGetNextBasicBlock(block)
+            continuation: LLVMBasicBlockRef = LLVMInsertBasicBlockInContext(context, following, "resumable.continue") if following is next_block else LLVMAppendBasicBlockInContext(context, LLVMGetBasicBlockParent(block), "resumable.continue")
+            moved: mutable darray[LLVMValueRef] = []
+            cursor: mutable LLVMValueRef? = LLVMGetNextInstruction(call)
+            while cursor is instruction |cursor, moved|:
+                cursor <- LLVMGetNextInstruction(instruction)
+                moved.push(instruction)
+            LLVMPositionBuilderAtEnd(builder, continuation)
+            for instruction in moved |builder|:
+                LLVMInstructionRemoveFromParent(instruction)
+                LLVMInsertIntoBuilder(builder, instruction)
+            if LLVMGetBasicBlockTerminator(continuation) is terminator:
+                for index in 0..<LLVMGetNumSuccessors(terminator) |terminator, block, continuation|:
+                    replace_phi_incoming_blocks(LLVMGetSuccessor(terminator, index), block, continuation)
+            continuation
+
+        # The function a call names directly, if it is one.
+        def resumable_direct_callee(call: LLVMValueRef) -> LLVMValueRef?:
+            return null if not is_llvm_instruction_with_opcode(call, LLVMOpcode::CALL)
+            callee: LLVMValueRef = LLVMGetCalledValue(call)
+            return null if LLVMIsAFunction(callee) == null
+            callee
+
+        # An alloca of TYPE in the coroutine's entry block, so it lives in the frame.
+        def frame_slot(builder: LLVMBuilderRef, frame: ResumableFrame, type: LLVMTypeRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if LLVMGetBasicBlockTerminator(frame.entry) is terminator:
+                LLVMPositionBuilderBefore(builder, terminator)
+            else:
+                LLVMPositionBuilderAtEnd(builder, frame.entry)
+            LLVMBuildAlloca(builder, type, "resumable.slot")

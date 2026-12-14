@@ -1,0 +1,149 @@
+# Stage1 parser — RESUMABLE handler installations. A handler whose operation clauses take
+# a final `Effects::Resume[Reply, Answer]` parameter receives, at each operation, the rest
+# of the handled computation up to its installation. The installation
+#
+#     can E with H(captures): return helper(arguments)
+#
+# keeps its block and returns `__effect_start__H__N(captures, arguments)`. The functions
+# generated around it are ordinary Elisa declarations; those marked `@elisa_effect(...)`
+# are completed by the backend's resumable lowering (resumable_effects.elisa):
+#
+#   __effect_root__H__N       resumable: returns the helper clone's value
+#   __effect_begin__H__N      allocates the delimiter and starts the root
+#   __effect_start__H__N      begin, then drive
+#   __effect_drive__H__N      run to the next operation or the end, then dispatch
+#   __effect_dispatch__H__N   call the clause of the pending operation, or read the result
+#   __effect_capture__H__N__J / __effect_result__H__N   read the delimiter
+#   __effect_suspend__H__OP   the operation inside a clone: suspends with its arguments
+#   __effect_argument__H__OP__I / __effect_reply__H__OP   an operation's argument and reply
+#   __effect_run / __effect_cancel                          shared by every installation
+#
+# Part of `module Parser` (see parser.elisa).
+
+extend Parser:
+    private:
+        # Whether TYPE_EXPRESSION names the continuation type, `Resume[...]` or `Effects::Resume[...]`.
+        def type_names_resume(type_expression: Ast::Expr) -> bool:
+            match type_expression:
+                Expr.IndexN(object, _, _):
+                    return type_names_resume(object)
+                Expr.Index(object, _, _):
+                    return type_names_resume(object)
+                Expr.Scope(_, name, _):
+                    return name == "Resume"
+                Expr.Ident(name, _):
+                    return name == "Resume"
+                _:
+                    return false
+
+        # Whether an operation clause takes the continuation as its last parameter.
+        def clause_is_resumable(parameters: darray[Ast::ParamDecl]) -> bool:
+            parameters.count > 0 and type_names_resume(parameters[parameters.count - 1].type_expression)
+
+        # Whether any operation clause of a handler body takes a continuation.
+        def handler_body_is_resumable(members: darray[Ast::Decl]&) -> bool:
+            for member in members:
+                if member is Decl.Func(_, parameters, _, _, _, _, _):
+                    return true if clause_is_resumable(parameters)
+                elif member is Decl.Scoped(nested, _):
+                    return true if handler_body_is_resumable(nested)
+            false
+
+        # Whether the handler with this name and identity is resumable.
+        def handler_identity_is_resumable(parser: Parser&, handler_name: sview, handler_identity_id: u32) -> bool:
+            any annotation in parser.enum_annotations where annotation.owner == "__handler_resumable" and annotation.name == handler_name and annotation.identity_id == handler_identity_id
+
+        def handler_is_resumable(parser: Parser&, handler_name: sview) -> bool:
+            parser.handler_identity_is_resumable(handler_name, parser.handler_rewrite_identity(handler_name))
+
+        # A generated name: PREFIX, then the hidden operation name without `__handler`, or
+        # the handler name and NUMBER, then an optional numeric SUFFIX.
+        def resumable_name[@r](parser: mutable Parser& @r, prefix: sview, middle: sview, number: usize, suffix: usize, has_suffix: bool) -> sview @source:
+            name_bytes: mutable darray[u8] = []
+            append_handler_name_text(name_bytes, prefix)
+            append_handler_name_text(name_bytes, middle)
+            if number != 0:
+                append_handler_name_text(name_bytes, "__")
+                append_handler_capture_number(name_bytes, number)
+            if has_suffix:
+                append_handler_name_text(name_bytes, "__")
+                append_handler_capture_number(name_bytes, suffix)
+            NameStore::append(&parser.handler_name_store, name_bytes, parser.name_store_chunk())
+
+        # The operation part of a hidden clause name: `__handler__H__op` gives `__H__op`.
+        def hidden_operation_tail(hidden_name: sview) -> sview:
+            prefix_length: usize = 9
+            hidden_name[prefix_length:hidden_name.len] if hidden_name.len > prefix_length else hidden_name
+
+        def decimal_text[@r](parser: mutable Parser& @r, value: usize) -> sview @source:
+            digits: mutable darray[u8] = []
+            append_handler_capture_number(digits, value)
+            NameStore::append(&parser.handler_name_store, digits, parser.name_store_chunk())
+
+        # `@elisa_effect(ARGUMENTS...)`, synthesized (line 0) so no source may spell it.
+        def effect_role_decorator(parser: lmut Parser, arguments: darray[sview @source]) -> darray[Ast::Annotation] @source:
+            start: u32 = parser.annotation_args.count.u32()
+            for argument in arguments |parser|:
+                parser.annotation_args <- parser.annotation_args.push(argument)
+            decorators: mutable darray[Ast::Annotation] @source = []
+            decorators.push(Ast::Annotation{name: "elisa_effect", arg_start: start, arg_count: arguments.count.u32()})
+            decorators
+
+        def generated_identifier(name: sview @source) -> Ast::Expr:
+            Ast::Expr.Ident(name, Ast::pos_at_line(0))
+
+        def generated_parameter(name: sview @source, type_expression: Ast::Expr) -> Ast::ParamDecl:
+            Ast::ParamDecl{name: name, type_expression: type_expression, is_mutable: false, has_default: false, default_value: Ast::Expr.Invalid}
+
+        # `NAME(ARGUMENTS...)` with positional arguments.
+        def generated_call(callee: Ast::Expr, arguments: darray[Ast::Expr] @source) -> Ast::Expr:
+            names: mutable darray[sview @source] @source = []
+            for _ in arguments |names|:
+                names.push("")
+            Ast::Expr.Call(callee, arguments, names, Ast::pos_at_line(0))
+
+        # A call of NAME with the parameters of PARAMETERS, in order.
+        def forwarding_call(name: sview @source, parameters: darray[Ast::ParamDecl]) -> Ast::Expr:
+            arguments: mutable darray[Ast::Expr] @source = []
+            for parameter in parameters |arguments|:
+                arguments.push(generated_identifier(parameter.name))
+            generated_call(generated_identifier(name), arguments)
+
+        # A placeholder: its body only calls itself, and the backend replaces it.
+        def placeholder_function(name: sview @source, parameters: darray[Ast::ParamDecl] @source, return_type: Ast::Expr?, decorators: darray[Ast::Annotation] @source) -> Ast::Decl:
+            body: mutable darray[Ast::Stmt] @source = []
+            if return_type is present:
+                body.push(Ast::Stmt.Return(forwarding_call(name, parameters), Ast::pos_at_line(0)))
+            else:
+                body.push(Ast::Stmt.Expr(forwarding_call(name, parameters), Ast::pos_at_line(0)))
+            no_effects: darray[sview @source] @source = []
+            Ast::Decl.Func(name, parameters, return_type, body, no_effects, decorators, Ast::pos_at_line(0))
+
+        # `(state: u64)`.
+        def state_parameters() -> darray[Ast::ParamDecl] @source:
+            parameters: mutable darray[Ast::ParamDecl] @source = []
+            parameters.push(generated_parameter("state", generated_identifier("u64")))
+            parameters
+
+        # `NAME(state)`.
+        def state_call(name: sview @source) -> Ast::Expr:
+            arguments: mutable darray[Ast::Expr] @source = []
+            arguments.push(generated_identifier("state"))
+            generated_call(generated_identifier(name), arguments)
+
+        # The declaration of the function named NAME, searched through modules and scopes,
+        # or `Decl.Invalid` when there is none.
+        def resumable_function_named(declarations: darray[Ast::Decl]&, name: sview) -> Ast::Decl:
+            for declaration in declarations |name|:
+                match declaration:
+                    Decl.Func(function_name, _, _, _, _, _, _):
+                        return declaration if function_name == name
+                    Decl.Module(_, body, _):
+                        found: Ast::Decl = resumable_function_named(body, name)
+                        return found if not (found is Decl.Invalid)
+                    Decl.Scoped(body, _):
+                        found_scoped: Ast::Decl = resumable_function_named(body, name)
+                        return found_scoped if not (found_scoped is Decl.Invalid)
+                    _:
+                        pass
+            Ast::Decl.Invalid

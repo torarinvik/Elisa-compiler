@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Resumable handlers: a clause that takes `Effects::Resume[Reply, Answer]` receives the rest
+# of the installed computation as a one-shot continuation. Each positive program suspends a
+# recursive helper and must exit 0 at -O0 and -O2 (it subtracts its expected answer). Each
+# negative program must be refused with its one diagnostic.
+#
+# Usage: test/parity/effects_and_concurrency/effects/resumable_effect_smoke.sh   (ELISAC overrides bin/elisac-stage1)
+set -euo pipefail
+REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+ELISAC="${ELISAC:-$REPO_ROOT/bin/elisac-stage1}"
+FIXTURES="$REPO_ROOT/test/fixtures/effects/resumable"
+RUNTIME="$REPO_ROOT/build/runtime/elisacore_runtime.o"
+work="$(mktemp -d "${TMPDIR:-/tmp}/resumable-effect.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+failures=0
+fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
+
+for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses; do
+  for level in -O0 -O2; do
+    if ! "$ELISAC" "$level" -emit obj -o "$work/$program.o" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1; then
+      fail "$program $level: rejected: $(head -1 "$work/out.txt")"
+    elif ! cc "$work/$program.o" "$RUNTIME" -o "$work/$program" 2> "$work/link.txt"; then
+      fail "$program $level: does not link: $(head -1 "$work/link.txt")"
+    else
+      status=0
+      "$work/$program" || status=$?
+      [ "$status" -eq 0 ] || fail "$program $level: exited $status"
+    fi
+  done
+done
+
+expect_refusal() {
+  local program="$1" expected="$2" status=0
+  "$ELISAC" -emit obj -o "$work/refused.o" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1 || status=$?
+  local actual
+  actual="$(grep -v 'warning:' "$work/out.txt" | sed "s|^$FIXTURES/||" || true)"
+  [ "$status" -ne 0 ] && [ "$actual" == "$expected" ] || fail "$program: rc=$status
+  expected: $expected
+  actual:   $actual"
+}
+expect_refusal resumable_install_shape.neg 'resumable_install_shape.neg.elisa:16: resumable handler "Twice" must be installed around a single `return helper(arguments)` statement, outside any other handler installation'
+expect_refusal resumable_resume_twice.neg 'resumable_resume_twice.neg.elisa:9: linear value "rest" cannot be used: usage facts were consumed by argument to call "Effects.resume"'
+expect_refusal resumable_dropped.neg 'resumable_dropped.neg.elisa:8:5-8: linear value "rest" must be consumed before scope exit'
+expect_refusal resumable_effect_role_source.neg 'resumable_effect_role_source.neg.elisa:2:2-14: unknown function annotation @elisa_effect on "pretend"'
+
+[ "$failures" -eq 0 ] || { echo "resumable effect smoke: $failures failure(s)" >&2; exit 1; }
+echo "resumable effect smoke OK: deep, cancelled and mixed resumptions run at -O0 and -O2; misuse is refused"

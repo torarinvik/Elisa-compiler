@@ -1,0 +1,133 @@
+# Lowering of resumable effect handlers: the coroutine call protocol and the small
+# placeholder functions the parser generates around a resumable installation.
+#
+# Placeholders are ordinary Elisa functions whose bodies only call themselves; the parser
+# gives each the string attribute `elisa.effect` naming its role, and this pass replaces
+# the body (or, for an operation, every call):
+#
+#   suspend   `__effect_suspend__…(arguments) -> Reply`   (`elisa.effect.operation` = number)
+#   begin     `(captures..., parameters...) -> u64`        allocate the delimiter, start the root
+#             (`elisa.effect.root` = root function, `elisa.effect.captures` = capture count)
+#   run       `(state: u64) -> u64`        resume until an operation (its number) or the end (0)
+#   capture   `(state: u64) -> Capture`    (`elisa.effect.begin`, `elisa.effect.index`)
+#   argument  `(state: u64) -> Argument`   (`elisa.effect.suspend`, `elisa.effect.index`)
+#   reply     `(state: u64, reply: Reply) -> void`
+#   result    `(state: u64) -> Answer`     the root's value; frees the delimiter
+#   cancel    `(state: u64) -> void`       destroy every live frame and free the delimiter
+#
+# The delimiter of a `begin` is `{header, captures..., result}`; see resumable_frames.elisa.
+include "./resumable_frames.elisa"
+
+extend Backend:
+    private:
+        # Remove FUNCTION's placeholder body and give it a fresh entry block.
+        def replace_placeholder_body(function: LLVMValueRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> void:
+            while LLVMGetFirstBasicBlock(function) is block:
+                LLVMDeleteBasicBlock(block)
+            LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(context, function, "entry"))
+
+        # The delimiter address held in the `state: u64` parameter of a placeholder.
+        def state_delimiter(builder: LLVMBuilderRef, function: LLVMValueRef, context: LLVMContextRef) -> LLVMValueRef:
+            LLVMBuildIntToPtr(builder, LLVMGetParam(function, 0), LLVMPointerTypeInContext(context, 0), "")
+
+        # The layout of BEGIN's delimiter: the header, its captures and the root's result.
+        def delimiter_layout(begin: LLVMValueRef, root: LLVMValueRef, context: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
+            fields: mutable darray[LLVMTypeRef] = [pointer, pointer, LLVMInt64TypeInContext(context), pointer, pointer]
+            capture_count: u32 = effect_number(begin, "elisa.effect.captures")
+            parameter_types: darray[LLVMTypeRef] = function_parameter_types(begin)
+            for index in 0..<capture_count |fields, parameter_types|:
+                fields.push(parameter_types[index.usize()])
+            result_type: LLVMTypeRef = function_return_type(root)
+            fields.push(result_type if not is_void_type(result_type) else LLVMInt8TypeInContext(context))
+            LLVMStructTypeInContext(context, (&fields[0]).cast[void&], fields.count.u32(), 0)
+
+        # The record an operation's arguments are spilled into: one field per parameter.
+        def argument_record_type(suspend: LLVMValueRef, context: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            fields: mutable darray[LLVMTypeRef] = function_parameter_types(suspend)
+            fields.push(LLVMInt8TypeInContext(context)) if fields.count == 0
+            LLVMStructTypeInContext(context, (&fields[0]).cast[void&], fields.count.u32(), 0)
+
+        # Replace CALL, at a call site in FRAME's coroutine, by a call to the coroutine of a
+        # resumable callee, completing synchronously when it can.
+        def rewrite_resumable_call(call: LLVMValueRef, callee_coroutine: LLVMValueRef, callee: LLVMValueRef, frame: ResumableFrame, module: LLVMModuleRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            result_type: LLVMTypeRef = function_return_type(callee)
+            has_result: bool = not is_void_type(result_type)
+            slot: LLVMValueRef? = frame_slot(builder, frame, result_type) if has_result else null
+            LLVMPositionBuilderBefore(builder, call)
+            arguments: mutable darray[LLVMValueRef] = [frame.delimiter]
+            for index in 0..<LLVMGetNumArgOperands(call) |arguments, call|:
+                arguments.push(LLVMGetOperand(call, index))
+            if slot is result_slot:
+                arguments.push(result_slot)
+            child: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(callee_coroutine), callee_coroutine, (&arguments[0]).cast[void&], arguments.count.u32(), "")
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
+            finished_field: LLVMValueRef = delimiter_field(builder, context, frame.delimiter, ResumableField::FINISHED)
+            completed: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, LLVMBuildLoad2(builder, pointer, finished_field, ""), child, "")
+            continuation: LLVMBasicBlockRef = split_after_call(call, context, builder)
+            coroutine: LLVMValueRef = frame.coroutine
+            synchronous: LLVMBasicBlockRef = LLVMInsertBasicBlockInContext(context, continuation, "resumable.completed")
+            waiting: LLVMBasicBlockRef = LLVMInsertBasicBlockInContext(context, continuation, "resumable.waiting")
+            LLVMPositionBuilderAtEnd(builder, LLVMGetInstructionParent(call))
+            _ = LLVMBuildCondBr(builder, completed, synchronous, waiting)
+            LLVMPositionBuilderAtEnd(builder, synchronous)
+            _ = LLVMBuildStore(builder, LLVMConstNull(pointer), finished_field)
+            no_overloads: darray[LLVMTypeRef] = []
+            destroy_arguments: darray[LLVMValueRef] = [child]
+            _ = call_coroutine_intrinsic(builder, module, "llvm.coro.destroy", no_overloads, destroy_arguments)
+            _ = LLVMBuildBr(builder, continuation)
+            LLVMPositionBuilderAtEnd(builder, waiting)
+            build_suspension(builder, module, context, frame, false, continuation)
+            finish_rewritten_call(call, slot, result_type, continuation, builder)
+
+        # Replace CALL to the operation placeholder SUSPEND by a suspension of FRAME.
+        def rewrite_operation_call(call: LLVMValueRef, suspend: LLVMValueRef, frame: ResumableFrame, module: LLVMModuleRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            reply_type: LLVMTypeRef = function_return_type(suspend)
+            has_reply: bool = not is_void_type(reply_type)
+            record_type: LLVMTypeRef = argument_record_type(suspend, context)
+            record: LLVMValueRef = frame_slot(builder, frame, record_type)
+            reply_slot: LLVMValueRef? = frame_slot(builder, frame, reply_type) if has_reply else null
+            LLVMPositionBuilderBefore(builder, call)
+            for index in 0..<LLVMGetNumArgOperands(call) |builder, record_type, record, call|:
+                _ = LLVMBuildStore(builder, LLVMGetOperand(call, index), LLVMBuildStructGEP2(builder, record_type, record, index, ""))
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
+            published_reply: LLVMValueRef = reply_slot if reply_slot is present_slot else LLVMConstNull(pointer)
+            _ = LLVMBuildStore(builder, published_reply, delimiter_field(builder, context, frame.delimiter, ResumableField::REPLY))
+            _ = LLVMBuildStore(builder, record, delimiter_field(builder, context, frame.delimiter, ResumableField::ARGUMENTS))
+            operation: u32 = effect_number(suspend, "elisa.effect.operation")
+            _ = LLVMBuildStore(builder, llvm_constant_integer(LLVMInt64TypeInContext(context), operation.u64(), 0), delimiter_field(builder, context, frame.delimiter, ResumableField::OPERATION))
+            continuation: LLVMBasicBlockRef = split_after_call(call, context, builder)
+            LLVMPositionBuilderAtEnd(builder, LLVMGetInstructionParent(call))
+            build_suspension(builder, module, context, frame, false, continuation)
+            finish_rewritten_call(call, reply_slot, reply_type, continuation, builder)
+
+        # Give CALL's users the value read from SLOT at the start of CONTINUATION, then
+        # remove CALL.
+        def finish_rewritten_call(call: LLVMValueRef, slot: LLVMValueRef?, type: LLVMTypeRef, continuation: LLVMBasicBlockRef, builder: LLVMBuilderRef) -> void:
+            if slot is result_slot:
+                first: LLVMValueRef = get LLVMGetFirstInstruction(continuation) else return
+                LLVMPositionBuilderBefore(builder, first)
+                LLVMReplaceAllUsesWith(call, LLVMBuildLoad2(builder, type, result_slot, ""))
+            LLVMInstructionEraseFromParent(call)
+
+        # Rewrite the resumable and operation calls in FRAME's coroutine.
+        def rewrite_frame_calls(frame: ResumableFrame, originals: darray[LLVMValueRef]&, coroutines: darray[LLVMValueRef]&, module: LLVMModuleRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            calls: mutable darray[LLVMValueRef] = []
+            block_cursor: mutable LLVMBasicBlockRef? = LLVMGetFirstBasicBlock(frame.coroutine)
+            while block_cursor is block |block_cursor, calls|:
+                block_cursor <- LLVMGetNextBasicBlock(block)
+                instruction_cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(block)
+                while instruction_cursor is instruction |instruction_cursor, calls|:
+                    instruction_cursor <- LLVMGetNextInstruction(instruction)
+                    if resumable_direct_callee(instruction) is callee:
+                        role: EffectRole = effect_role(callee)
+                        calls.push(instruction) if role == EffectRole.RESUMABLE or role == EffectRole.SUSPEND
+            for call in calls |frame, originals, coroutines, module, context, builder|:
+                callee: LLVMValueRef = get resumable_direct_callee(call) else continue
+                if effect_role(callee) == EffectRole.SUSPEND:
+                    rewrite_operation_call(call, callee, frame, module, context, builder)
+                    continue
+                for index in 0..<originals.count |call, callee, frame, originals, coroutines, module, context, builder|:
+                    if originals[index] == callee:
+                        rewrite_resumable_call(call, coroutines[index], callee, frame, module, context, builder)
+                        break
