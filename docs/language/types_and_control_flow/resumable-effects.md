@@ -84,7 +84,14 @@ Each operation clause becomes a generic function over the handler's
 parameters, called with the installation's arguments; a resumable handler's
 suspension points are generated once per instantiation. A capture of
 function type gives the installation's local that type, so it accepts a
-named function or a lambda. The functions generated for an installation inside
+named function or a lambda. A capture declared as a reference takes a
+reference: `with Count(&total)` or a reference parameter; a plain local is
+refused rather than copied, since the handler's writes would be lost. A
+generic helper may perform the effect at its own type parameter, as in
+`Arriving[Element].arrived(n)`, and each installation routes it by type to the
+handler instantiated for that installation's arguments; a bare effect name in
+the helper's module and the installation's qualified one name the same effect.
+The functions generated for an installation inside
 a module belong to that module, so its handlers, operations and generators may
 use the module's private types. Captures, operation arguments, replies and
 answers of any size are held by value in the suspended computation's records,
