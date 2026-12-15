@@ -44,7 +44,8 @@ The first level is a compiler area, the second a topic inside it. Each area fold
 
 - `test/parity/semantic_analysis/diagnostics_oracles/diagnostics_smoke.sh` checks each `.pos`/`.neg` twin for its expected message.
   Its list of names, `test/parity/semantic_analysis/diagnostics_oracles/diagnostics_fixture_inventory.sh`
-  together with `diagnostics_fixture_inventory_effects.sh`, gives each name with its
+  together with `diagnostics_fixture_inventory_effects.sh` and
+  `diagnostics_fixture_inventory_growth.sh`, gives each name with its
   folder (for example `operators/comparisons/self_comparison`), and
   `diagnostics_owner_region_cases.sh` and `diagnostics_affine_storage_cases.sh` name their
   files the same way.
@@ -72,5 +73,6 @@ and review the difference before committing it.
 Pick the area and topic that match the check under `src/semantic/` that raises the
 diagnostic, keep the `.pos` and `.neg` twins together, add the name with its folder to
 `test/parity/semantic_analysis/diagnostics_oracles/diagnostics_fixture_inventory.sh` (or, for an
-effect-permission fixture, to `diagnostics_fixture_inventory_effects.sh` beside it), and record its count in the area's table. When
+effect-permission fixture, to `diagnostics_fixture_inventory_effects.sh` beside it, and for a
+container-growth fixture to `diagnostics_fixture_inventory_growth.sh`), and record its count in the area's table. When
 a topic folder reaches 20 files, split it by topic.

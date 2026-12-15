@@ -168,8 +168,6 @@ NAMES=(
     regions/region_return_escapes/region_fixed_array_element_return_escape
     regions/region_return_escapes/region_match_local_return_escape
     regions/region_return_escapes/region_branch_tainted_aggregate_return
-    regions/growth_inside_regions/region_nested_growth_escape
-    regions/growth_inside_regions/region_param_growth_escape
     collections/containers/container_var_scalar_mismatch
     collections/containers/container_var_ordering
     types/optionals_and_null/optional_var_scalar_mismatch
@@ -190,7 +188,6 @@ NAMES=(
     error_handling/catch_and_propagation/try_propagation_module_scope
     regions/region_blocks_and_qualifiers/region_qualifier_out_of_scope
     types/optionals_and_null/optional_result_payload_compare
-    regions/growth_inside_regions/arena_grow_escape
     pattern_matching/patterns/top_level_or_pattern_bindings
     pattern_matching/match_scrutinees_and_arms/wildcard_arm_not_final
     pattern_matching/match_scrutinees_and_arms/unreachable_variant_arm
@@ -468,8 +465,6 @@ EXPECTS=(
     "cannot return value: region dependency facts include local region"
     "match requires an enum"
     "value backed by scope-owned region \"scratch\" escapes via return; the region is freed at block exit"
-    "darray push allocates into function-scoped region"
-    "darray push allocates into function-scoped region"
     "variable \"x\" expects i64, got darray[i64]"
     "comparison requires numeric operands"
     "variable \"y\" expects i64, got i64"
@@ -490,7 +485,6 @@ EXPECTS=(
     "cannot propagate AErr from a function returning BErr"
     "unknown region qualifier \"a\""
     "cannot compare i64? and i64: unwrap the optional first"
-    "grows a non-local darray from local arena \"arena\""
     "top-level or-pattern alternatives that bind names are not supported"
     "wildcard match arm must be the final arm"
     "is unreachable because an earlier arm already matches it"
@@ -605,3 +599,5 @@ EXPECTS=(
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"
+# The fixtures of containers that grow in the wrong region or in none.
+source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_growth.sh"

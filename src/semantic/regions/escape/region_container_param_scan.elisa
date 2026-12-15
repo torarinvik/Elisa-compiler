@@ -8,6 +8,20 @@
 # such a block are marked, because the ambient program region binds any region they need.
 extend Semantic:
     private:
+        # Which region a growth finds around it: none but the body's own, that of an enclosing
+        # `region` or `in` block, or program-lifetime storage.
+        const enum RegionContainerScope of u8:
+            Body
+            Owner
+            Program
+
+        # One call of a growth method: `receiver.method(...)`, at its opening parenthesis.
+        struct RegionContainerGrowth:
+            receiver: Ast::Expr
+            method: sview @source
+            position: Ast::Pos
+            scope: RegionContainerScope
+
         # The facts of one body. The call rows are parallel: one row per call argument whose
         # value, after `&`, parentheses and `move`, is a bare name.
         struct RegionContainerScan:
@@ -22,6 +36,14 @@ extend Semantic:
             call_in_program_region: mutable darray[bool] = []
             call_positions_in_source: mutable darray[Ast::Pos] = []
             argument_positions_in_source: mutable darray[Ast::Pos] = []
+            growths: mutable darray[RegionContainerGrowth] = []
+            # The callee names of the calls outside every `region` and `in` block.
+            callees: mutable darray[sview @source] = []
+            # The `for` statements outside every `region` and `in` block.
+            loops: mutable darray[Ast::Stmt] = []
+            returned_values: mutable darray[Ast::Expr] = []
+            # Whether the body builds a container or an allocating struct of its own.
+            allocates: mutable bool = false
 
         # EXPRESSION with parentheses and `move` peeled off.
         def rcs_unwrap_value(expression: Ast::Expr) -> Ast::Expr:
@@ -54,9 +76,50 @@ extend Semantic:
                 store: sview = clause[0]
                 store == "perm" or (any global_name in globals where global_name == store)
 
+        # The scope of the body of a block of KIND with CLAUSE, inside SCOPE.
+        def rcs_block_scope(kind: sview, clause: darray[sview], globals: darray[sview]&, scope: RegionContainerScope) -> RegionContainerScope:
+            can Abort.Panic:
+                return RegionContainerScope.Program if scope == RegionContainerScope.Program or (kind == "in" and rcs_program_lifetime_clause(clause, globals))
+                RegionContainerScope.Owner if kind == "in" or kind == "region" else scope
+
+        # Whether METHOD, called on a container, can enlarge its storage.
+        def rcs_is_growth_method(method: sview) -> bool:
+            can Abort.Panic:
+                rpf_is_grow_method(method) or method == "as_cstr" or method == "get_or_insert"
+
+        # Whether VALUE, bound to a local or returned, builds a container: a literal, a
+        # comprehension, or a tuple or conditional that holds one.
+        def rcs_builds_container(value: Ast::Expr) -> bool:
+            can Abort.Panic:
+                return match rcs_unwrap_value(value):
+                    Expr.Array(_, _): true
+                    Expr.DictLit(_, _): true
+                    Expr.SetLit(_, _): true
+                    Expr.Comprehension(_, _, _, _, position, scope_id): clr_builds_container(position, scope_id)
+                    Expr.Tuple(elements, _): any element in elements where rcs_builds_container(element)
+                    Expr.If(_, then_value, else_value, _): rcs_builds_container(then_value) or rcs_builds_container(else_value)
+                    _: false
+
+        # The function name a CALLEE ends in: `f`, `Module::f`, `receiver.f` or `f[T]`.
+        def rcs_callee_name(callee: Ast::Expr) -> sview @source:
+            return match callee:
+                Expr.Ident(name, _) | Expr.Field(_, name, _) | Expr.Scope(_, name, _): name
+                Expr.Index(object, _, _) | Expr.IndexN(object, _, _) | Expr.Paren(object, _): rcs_callee_name(object)
+                _: sview("", 0, 0)
+
+        # Records the callee of a call outside every region block. A container built for the
+        # call's argument needs a region of the body's own, except where the call appends it
+        # to its receiver.
+        def rcs_record_callee(callee: Ast::Expr, arguments: darray[Ast::Expr], scope: RegionContainerScope, scan: mutable RegionContainerScan&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if scope != RegionContainerScope.Body
+                name: sview = rcs_callee_name(callee)
+                scan.callees.push(name) if name != ""
+                scan.allocates <- true if not rcs_is_growth_method(name) and (any argument in arguments where rcs_builds_container(argument))
+
         # Records one call: its callee name and every argument rooted at a bare name. A method
         # call `receiver.m(arguments)` resolves like `m(receiver, arguments)`.
-        def rcs_record_call(callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview], position: Ast::Pos, in_program_region: bool, scan: mutable RegionContainerScan&) -> void:
+        def rcs_record_call(callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview], position: Ast::Pos, scope: RegionContainerScope, scan: mutable RegionContainerScan&) -> void:
             can Memory.Allocate, Abort.Panic:
                 shape: (name: sview, receiver: Ast::Expr, has_receiver: bool) = match callee:
                     Expr.Ident(name, _): (name, callee, false)
@@ -71,92 +134,96 @@ extend Semantic:
                         scan.call_positions.push(0)
                         scan.call_argument_names.push(sview("", 0, 0))
                         scan.call_roots.push(receiver_root)
-                        scan.call_in_program_region.push(in_program_region)
+                        scan.call_in_program_region.push(scope == RegionContainerScope.Program)
                         scan.call_positions_in_source.push(position)
                         scan.argument_positions_in_source.push(Ast::expr_pos(shape.receiver))
-                for index in 0..<arguments.count |scan, shape, offset, argument_names, arguments, in_program_region, position|:
+                for index in 0..<arguments.count |scan, shape, offset, argument_names, arguments, scope, position|:
                     root: sview = rcs_argument_root(arguments[index])
                     continue if root == ""
                     scan.call_callees.push(shape.name)
                     scan.call_positions.push(index.u32() + offset)
                     scan.call_argument_names.push(argument_names[index] if index < argument_names.count else sview("", 0, 0))
                     scan.call_roots.push(root)
-                    scan.call_in_program_region.push(in_program_region)
+                    scan.call_in_program_region.push(scope == RegionContainerScope.Program)
                     scan.call_positions_in_source.push(position)
                     scan.argument_positions_in_source.push(Ast::expr_pos(arguments[index]))
 
-        def rcs_scan_expressions(expressions: darray[Ast::Expr], in_program_region: bool, globals: darray[sview]&, scan: mutable RegionContainerScan&) -> void:
+        def rcs_scan_expressions(expressions: darray[Ast::Expr], scope: RegionContainerScope, globals: darray[sview]&, scan: mutable RegionContainerScan&) -> void:
             can Memory.Allocate, Abort.Panic:
-                for expression in expressions |scan, in_program_region, globals|:
-                    rcs_scan_expression(expression, in_program_region, globals, scan)
+                for expression in expressions |scan, scope, globals|:
+                    rcs_scan_expression(expression, scope, globals, scan)
 
-        def rcs_scan_arms(arms: darray[Ast::MatchArm], in_program_region: bool, globals: darray[sview]&, scan: mutable RegionContainerScan&) -> void:
+        def rcs_scan_arms(arms: darray[Ast::MatchArm], scope: RegionContainerScope, globals: darray[sview]&, scan: mutable RegionContainerScan&) -> void:
             can Memory.Allocate, Abort.Panic:
-                for arm in arms |scan, in_program_region, globals|:
-                    rcs_scan_statements(arm.body, in_program_region, globals, scan)
+                for arm in arms |scan, scope, globals|:
+                    rcs_scan_statements(arm.body, scope, globals, scan)
 
-        def rcs_scan_expression(expression: Ast::Expr, in_program_region: bool, globals: darray[sview]&, scan: mutable RegionContainerScan&) -> void:
+        def rcs_scan_expression(expression: Ast::Expr, scope: RegionContainerScope, globals: darray[sview]&, scan: mutable RegionContainerScan&) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
                     Expr.Call(callee, arguments, argument_names, position):
                         if callee is Expr.Field(object, method, _):
                             grown_name: sview = ident_name_of(object)
-                            scan.grown.push(grown_name) if grown_name != "" and rpf_is_grow_method(method) and not in_program_region
-                            rcs_scan_expression(object, in_program_region, globals, scan)
-                        rcs_record_call(callee, arguments, argument_names, position, in_program_region, scan)
-                        rcs_scan_expressions(arguments, in_program_region, globals, scan)
+                            scan.grown.push(grown_name) if grown_name != "" and rpf_is_grow_method(method) and scope != RegionContainerScope.Program
+                            scan.growths.push(RegionContainerGrowth{receiver: object, method: method, position: position, scope: scope}) if rcs_is_growth_method(method)
+                            rcs_scan_expression(object, scope, globals, scan)
+                        rcs_record_callee(callee, arguments, scope, scan)
+                        rcs_record_call(callee, arguments, argument_names, position, scope, scan)
+                        rcs_scan_expressions(arguments, scope, globals, scan)
                     Expr.Field(object, _, _):
-                        rcs_scan_expression(object, in_program_region, globals, scan)
+                        rcs_scan_expression(object, scope, globals, scan)
                     Expr.Index(object, index, _):
-                        rcs_scan_expression(object, in_program_region, globals, scan)
-                        rcs_scan_expression(index, in_program_region, globals, scan)
+                        rcs_scan_expression(object, scope, globals, scan)
+                        rcs_scan_expression(index, scope, globals, scan)
                     Expr.Slice(object, low, high, _):
-                        rcs_scan_expression(object, in_program_region, globals, scan)
-                        rcs_scan_expression(low, in_program_region, globals, scan)
-                        rcs_scan_expression(high, in_program_region, globals, scan)
+                        rcs_scan_expression(object, scope, globals, scan)
+                        rcs_scan_expression(low, scope, globals, scan)
+                        rcs_scan_expression(high, scope, globals, scan)
                     Expr.IndexN(object, arguments, _):
-                        rcs_scan_expression(object, in_program_region, globals, scan)
-                        rcs_scan_expressions(arguments, in_program_region, globals, scan)
+                        rcs_scan_expression(object, scope, globals, scan)
+                        rcs_scan_expressions(arguments, scope, globals, scan)
                     Expr.Binary(left, _, right, _):
-                        rcs_scan_expression(left, in_program_region, globals, scan)
-                        rcs_scan_expression(right, in_program_region, globals, scan)
+                        rcs_scan_expression(left, scope, globals, scan)
+                        rcs_scan_expression(right, scope, globals, scan)
                     Expr.Unary(_, operand, _):
-                        rcs_scan_expression(operand, in_program_region, globals, scan)
+                        rcs_scan_expression(operand, scope, globals, scan)
                     Expr.Move(operand, _):
-                        rcs_scan_expression(operand, in_program_region, globals, scan)
+                        rcs_scan_expression(operand, scope, globals, scan)
                     Expr.RegionNew(operand, _, _):
-                        rcs_scan_expression(operand, in_program_region, globals, scan)
+                        scan.allocates <- true
+                        rcs_scan_expression(operand, scope, globals, scan)
                     Expr.Paren(inner, _):
-                        rcs_scan_expression(inner, in_program_region, globals, scan)
+                        rcs_scan_expression(inner, scope, globals, scan)
                     Expr.Array(elements, _):
-                        rcs_scan_expressions(elements, in_program_region, globals, scan)
+                        rcs_scan_expressions(elements, scope, globals, scan)
                     Expr.Tuple(elements, _):
-                        rcs_scan_expressions(elements, in_program_region, globals, scan)
+                        rcs_scan_expressions(elements, scope, globals, scan)
                     Expr.SetLit(elements, _):
-                        rcs_scan_expressions(elements, in_program_region, globals, scan)
+                        rcs_scan_expressions(elements, scope, globals, scan)
                     Expr.Construct(_, fields, _):
-                        for field in fields |scan, in_program_region, globals|:
-                            rcs_scan_expression(field.value, in_program_region, globals, scan)
+                        scan.allocates <- true if auto_region_construct_allocates(expression)
+                        for field in fields |scan, scope, globals|:
+                            rcs_scan_expression(field.value, scope, globals, scan)
                     Expr.If(condition, then_expression, else_expression, _):
-                        rcs_scan_expression(condition, in_program_region, globals, scan)
-                        rcs_scan_expression(then_expression, in_program_region, globals, scan)
-                        rcs_scan_expression(else_expression, in_program_region, globals, scan)
+                        rcs_scan_expression(condition, scope, globals, scan)
+                        rcs_scan_expression(then_expression, scope, globals, scan)
+                        rcs_scan_expression(else_expression, scope, globals, scan)
                     Expr.Match(scrutinee, arms, _):
-                        rcs_scan_expression(scrutinee, in_program_region, globals, scan)
-                        rcs_scan_arms(arms, in_program_region, globals, scan)
+                        rcs_scan_expression(scrutinee, scope, globals, scan)
+                        rcs_scan_arms(arms, scope, globals, scan)
                     Expr.Catch(guarded, arms, _):
-                        rcs_scan_expression(guarded, in_program_region, globals, scan)
-                        rcs_scan_arms(arms, in_program_region, globals, scan)
+                        rcs_scan_expression(guarded, scope, globals, scan)
+                        rcs_scan_arms(arms, scope, globals, scan)
                     Expr.Comprehension(_, iterable, condition, body, _, _):
-                        rcs_scan_expression(iterable, in_program_region, globals, scan)
-                        rcs_scan_expression(condition, in_program_region, globals, scan)
-                        rcs_scan_expression(body, in_program_region, globals, scan)
+                        rcs_scan_expression(iterable, scope, globals, scan)
+                        rcs_scan_expression(condition, scope, globals, scan)
+                        rcs_scan_expression(body, scope, globals, scan)
                     Expr.GetElse(guarded, recovery, _):
-                        rcs_scan_expression(guarded, in_program_region, globals, scan)
-                        rcs_scan_statements(recovery, in_program_region, globals, scan)
+                        rcs_scan_expression(guarded, scope, globals, scan)
+                        rcs_scan_statements(recovery, scope, globals, scan)
                     Expr.Block(statements, value, _, _):
-                        rcs_scan_statements(statements, in_program_region, globals, scan)
-                        rcs_scan_expression(value, in_program_region, globals, scan)
+                        rcs_scan_statements(statements, scope, globals, scan)
+                        rcs_scan_expression(value, scope, globals, scan)
                     _:
                         pass
 
@@ -169,38 +236,44 @@ extend Semantic:
                 scan.alias_names.push(name)
                 scan.alias_sources.push(source)
 
-        def rcs_scan_statements(statements: darray[Ast::Stmt], in_program_region: bool, globals: darray[sview]&, scan: mutable RegionContainerScan&) -> void:
+        def rcs_scan_statements(statements: darray[Ast::Stmt], scope: RegionContainerScope, globals: darray[sview]&, scan: mutable RegionContainerScan&) -> void:
             can Memory.Allocate, Abort.Panic:
-                for statement in statements |scan, in_program_region, globals|:
+                for statement in statements |scan, scope, globals|:
                     match statement:
                         Stmt.Expr(expression, _):
-                            rcs_scan_expression(expression, in_program_region, globals, scan)
+                            rcs_scan_expression(expression, scope, globals, scan)
                         Stmt.VarDecl(name, type_expression, value, _):
                             rcs_record_alias(name, type_expression, value, scan)
-                            rcs_scan_expression(value, in_program_region, globals, scan)
-                        Stmt.Assign(target, _, value, _):
+                            scan.allocates <- true if rcs_builds_container(value) or (value is Expr.StringLit and emit_ast_expr_head_is_container(type_expression))
+                            rcs_scan_expression(value, scope, globals, scan)
+                        Stmt.Assign(target, operator, value, _):
+                            # `name = [...]` declares a local; `name <- [...]` refills a container.
+                            scan.allocates <- true if operator == TokenKind.Assign and rcs_builds_container(value)
                             target_name: sview = ident_name_of(target)
                             scan.fresh.push(target_name) if target_name != "" and rcs_allocates_fresh_backing(value)
-                            rcs_scan_expression(target, in_program_region, globals, scan)
-                            rcs_scan_expression(value, in_program_region, globals, scan)
+                            rcs_scan_expression(target, scope, globals, scan)
+                            rcs_scan_expression(value, scope, globals, scan)
                         Stmt.Return(value, _):
-                            rcs_scan_expression(returned, in_program_region, globals, scan) if value is returned
+                            if value is returned:
+                                scan.returned_values.push(returned)
+                                scan.allocates <- true if rcs_builds_container(returned)
+                                rcs_scan_expression(returned, scope, globals, scan)
                         Stmt.Block(kind, clause, _, body, _):
-                            program_block: bool = kind == "in" and rcs_program_lifetime_clause(clause, globals)
-                            rcs_scan_statements(body, in_program_region or program_block, globals, scan)
+                            rcs_scan_statements(body, rcs_block_scope(kind, clause, globals, scope), globals, scan)
                         Stmt.If(condition, then_body, else_body, _):
-                            rcs_scan_expression(condition, in_program_region, globals, scan)
-                            rcs_scan_statements(then_body, in_program_region, globals, scan)
-                            rcs_scan_statements(else_body, in_program_region, globals, scan)
+                            rcs_scan_expression(condition, scope, globals, scan)
+                            rcs_scan_statements(then_body, scope, globals, scan)
+                            rcs_scan_statements(else_body, scope, globals, scan)
                         Stmt.While(condition, body, _):
-                            rcs_scan_expression(condition, in_program_region, globals, scan)
-                            rcs_scan_statements(body, in_program_region, globals, scan)
+                            rcs_scan_expression(condition, scope, globals, scan)
+                            rcs_scan_statements(body, scope, globals, scan)
                         Stmt.For(_, _, iterable, body, _):
-                            rcs_scan_expression(iterable, in_program_region, globals, scan)
-                            rcs_scan_statements(body, in_program_region, globals, scan)
+                            scan.loops.push(statement) if scope == RegionContainerScope.Body
+                            rcs_scan_expression(iterable, scope, globals, scan)
+                            rcs_scan_statements(body, scope, globals, scan)
                         Stmt.Match(scrutinee, arms, _):
-                            rcs_scan_expression(scrutinee, in_program_region, globals, scan)
-                            rcs_scan_arms(arms, in_program_region, globals, scan)
+                            rcs_scan_expression(scrutinee, scope, globals, scan)
+                            rcs_scan_arms(arms, scope, globals, scan)
                         _:
                             pass
 
@@ -212,3 +285,24 @@ extend Semantic:
                     if scan.alias_sources[index] == name and (any grown in scan.grown where grown == scan.alias_names[index]):
                         found <- true
                         break
+
+        # Whether returning VALUE hands back NAME itself, also as the result of a block. With
+        # THROUGH_CALLS a call that is given NAME counts too: its callee may return it.
+        def rcs_yields_name(value: Ast::Expr, name: sview, through_calls: bool) -> bool:
+            can Abort.Panic:
+                return match rcs_unwrap_value(value):
+                    Expr.Ident(returned_name, _): returned_name == name
+                    Expr.Block(_, tail_value, _, _): rcs_yields_name(tail_value, name, through_calls)
+                    Expr.Call(callee, arguments, _, _): through_calls and ((any argument in arguments where rcs_argument_root(argument) == name) or rcs_method_receiver(callee) == name)
+                    _: false
+
+        # The bare receiver of the method CALLEE names, or "".
+        def rcs_method_receiver(callee: Ast::Expr) -> sview:
+            return match callee:
+                Expr.Field(object, _, _): rcs_argument_root(object)
+                _: sview("", 0, 0)
+
+        # Whether every return of SCAN's body hands back NAME, and there is one.
+        def rcs_returns_only(scan: RegionContainerScan&, name: sview, through_calls: bool) -> bool:
+            can Abort.Panic:
+                scan.returned_values.count > 0 and (all value in scan.returned_values where rcs_yields_name(value, name, through_calls))

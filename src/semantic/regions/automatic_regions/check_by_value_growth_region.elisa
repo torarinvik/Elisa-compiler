@@ -1,0 +1,189 @@
+# Growing a container parameter that was passed by value (stage0's region check on darray, dict
+# and set growth). Such a parameter copies the caller's header, and the copy names no region:
+#
+#     def count_after(bytes: mutable darray[u8]) -> usize:
+#         bytes.push(91)          # "darray push has no region to grow into; ..."
+#         bytes.count
+#
+# Three things give the growth a region, and then nothing is reported:
+#   - the parameter declares one (`mutable darray[u8] @r`);
+#   - every return hands the parameter back as the result, so both live in the caller's region;
+#   - the body has a region around the growth: a `region` or `in` block, or the region stage0
+#     infers for a body that builds a container of its own.
+#
+# The third never helps a call: `fill(&bytes)`, where `fill` grows its reference parameter, needs
+# the region of `bytes` itself ("cannot infer the region of parameter ..."), and only a
+# program-lifetime block supplies one.
+#
+# stage0 also reserves a loop's whole fill before the loop, and reports that reserve at `for`.
+#
+# A body that may get its region from a call returning fresh storage is left alone: which
+# functions do so takes stage0's call-graph classification, which stage1 does not compute.
+extend Semantic:
+    private:
+        # Whether a function returning WRITTEN_TYPE may hand back storage it allocated: anything
+        # but a number, a truth value, a borrow, or nothing.
+        def bvg_may_return_fresh_storage(written_type: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if type_marker_present_here(written_type, TokenKind.Ampersand)
+                when rpu_struct_head(written_type):
+                    "void" | "bool" | "char" | "int" | "uint" | "usize" | "isize" | "uintptr" -> false
+                    "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "f32" | "f64" -> false
+                    "sview" | "cstr" | "view" -> false
+                    _ -> true
+
+        # The names of the functions in DECLARATIONS that may return fresh storage, by hash. A
+        # function that hands back its own parameter allocates nothing of its own.
+        def bvg_collect_allocating_functions(declarations: darray[Ast::Decl], inference: RegionContainerInference&, names: mutable dict[u64, bool]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |inference, names|:
+                    match declaration:
+                        Decl.Func(name, parameters, return_type, _, _, _, _):
+                            allocates: bool = match return_type:
+                                written_type: bvg_may_return_fresh_storage(written_type)
+                                _: false
+                            row: i64 = rci_row(inference, name) can Global{Read,Write}
+                            hands_back: bool = row >= 0 and (any index in 0..<parameters.count where rci_is_mutable_container_value(parameters[index]) and bvg_carries_region(inference, row.usize(), index))
+                            continue if not allocates or hands_back
+                            names <- names.put(name_hash(name), true) can Global{Read,Write}
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            bvg_collect_allocating_functions(body, inference, names) can Global{Read,Write}
+                        _:
+                            pass
+
+        # Whether the parameter at INDEX of the function at ROW has an inferred region.
+        def bvg_carries_region(inference: RegionContainerInference&, row: usize, index: usize) -> bool:
+            can Abort.Panic:
+                index < inference.parameter_count[row].usize() and inference.needs_region[inference.parameter_start[row].usize() + index]
+
+        # The type of EXPRESSION when it is the parameter NAME of type PARAMETER_TYPE or an element
+        # of it, else Absent.
+        def bvg_receiver_type(expression: Ast::Expr, name: sview, parameter_type: Ast::Expr) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                return match expression:
+                    Expr.Ident(receiver_name, _): parameter_type if receiver_name == name else (Ast::Expr.Absent)
+                    Expr.Index(object, _, _): clr_element_type(bvg_receiver_type(object, name, parameter_type))
+                    _: (Ast::Expr.Absent)
+
+        # The kind stage0 names when METHOD grows a container of the kind CONTAINER (a `dstr` is
+        # a darray to it), or "" when the method does not grow it.
+        def bvg_grown_kind(container: sview, method: sview) -> sview:
+            can Abort.Panic:
+                when container:
+                    "darray" | "dstr" ->
+                        when method:
+                            "push" | "extend" | "reserve" | "resize" | "as_cstr" -> "darray"
+                            _ -> ""
+                    "dict" ->
+                        when method:
+                            "put" | "reserve" | "get_or_insert" -> "dict"
+                            _ -> ""
+                    "set" ->
+                        when method:
+                            "add" | "insert" | "reserve" -> "set"
+                            _ -> ""
+                    _ -> ""
+
+        # Reports METHOD growing a container of the kind KIND, named as the other growth checks
+        # name it: the method, and the kind beside it.
+        def bvg_report_growth(kind: sview @source, method: sview @source, position: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DarrayPushArenaRequired, name: method, pos: position, line: position.line, expected: kind, actual: ""})
+
+        # Whether ITERABLE is a darray or view among PARAMETERS other than NAME: a loop over one
+        # runs a number of times that is known before it starts.
+        def bvg_iterates_counted_parameter(iterable: Ast::Expr, parameters: darray[Ast::ParamDecl]&, name: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                source: sview = ident_name_of(iterable)
+                return false if source == "" or source == name
+                return any parameter in parameters where parameter.name == source and (is_darray_type(parameter.type_expression) or rpu_struct_head(parameter.type_expression) == "view")
+
+        # Reports the reserve stage0 places before LOOP when the loop fills the parameter NAME.
+        # A fill whose size depends on a name the loop introduces cannot be reserved there.
+        def bvg_check_loop(loop: Ast::Stmt, parameters: darray[Ast::ParamDecl]&, name: sview, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match loop:
+                    Stmt.For(_, variables, iterable, body, position):
+                        return if not counting_loop_bound(iterable, table).present and not bvg_iterates_counted_parameter(iterable, parameters, name)
+                        inner_names: mutable darray[sview] = []
+                        for variable in variables |inner_names|:
+                            inner_names.push(variable)
+                        cfr_collect_bound_names(body, inner_names)
+                        return if cfr_has_dependent_inner(body, inner_names, false)
+                        growth: GrowthScan = counting_fill_growth(body, table)
+                        return if not any grown in growth.names where grown == name
+                        table <- bvg_report_growth("darray", "reserve", position, table)
+                    _:
+                        pass
+
+        # Reports each growth of PARAMETER in a body without a region of its own.
+        def bvg_check_growths(scan: RegionContainerScan&, parameters: darray[Ast::ParamDecl]&, parameter: Ast::ParamDecl, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for growth in scan.growths |table| -> table:
+                    continue if growth.scope != RegionContainerScope.Body
+                    receiver_type: Ast::Expr = bvg_receiver_type(growth.receiver, parameter.name, parameter.type_expression)
+                    kind: sview = bvg_grown_kind(byvalue_grown_container_name(receiver_type), growth.method)
+                    table <- bvg_report_growth(kind, growth.method, growth.position, table) if kind != ""
+                return if not is_darray_type(parameter.type_expression)
+                for loop in scan.loops |table| -> table:
+                    table <- bvg_check_loop(loop, parameters, parameter.name, table)
+
+        # Reports each call that hands PARAMETER to a callee parameter with an inferred region.
+        def bvg_check_calls(inference: RegionContainerInference&, scan: RegionContainerScan&, parameter: sview, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for call in 0..<scan.call_roots.count |table| -> table:
+                    continue if scan.call_roots[call] != parameter or scan.call_in_program_region[call]
+                    binding: (binds: bool, column: i64) = rci_call_binds_region(inference, scan, call)
+                    continue if not binding.binds or not inference.needs_region[binding.column.usize()]
+                    position: Ast::Pos = scan.call_positions_in_source[call]
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionParamUninferable, name: scan.call_callees[call], pos: position, line: position.line, expected: "", actual: inference.parameter_names[binding.column.usize()]})
+
+        # Whether any function in DECLARATIONS takes a mutable container by value.
+        def bvg_has_candidate(declarations: darray[Ast::Decl]) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations:
+                    match declaration:
+                        Decl.Func(_, parameters, _, body, _, _, _):
+                            return true if body.count > 0 and (any parameter in parameters where rci_is_mutable_container_value(parameter))
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            return true if bvg_has_candidate(body)
+                        _:
+                            pass
+                return false
+
+        # TOP_LEVEL tells whether DECLARATIONS are the file's own: a call inside a module may
+        # name a member of that module, which the region inference does not know.
+        def bvg_check_declarations(declarations: darray[Ast::Decl], top_level: bool, file: Ast::File&, globals: darray[sview]&, inference: RegionContainerInference&, allocating: dict[u64, bool]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table| -> table:
+                    match declaration:
+                        Decl.Func(_, parameters, return_type, body, _, _, position):
+                            continue if body.count == 0 or not any parameter in parameters where rci_is_mutable_container_value(parameter)
+                            scan: mutable RegionContainerScan = RegionContainerScan{}
+                            rcs_scan_statements(body, RegionContainerScope.Body, globals, scan)
+                            builds_storage: bool = scan.allocates or (any callee in scan.callees where allocating.contains(name_hash(callee)))
+                            has_region: bool = (builds_storage and not auto_region_params_mention_arena(parameters)) or (auto_region_function_body_is_wrapped(file, parameters, body, position.line) can Global{Read,Write})
+                            for parameter in parameters |table| -> table:
+                                continue if not rci_is_mutable_container_value(parameter)
+                                continue if rci_parameter_declares_region(parameter.name, position, file.local_region_annotations) can Global{Read,Write}
+                                continue if rci_hands_back(parameter, return_type, position, scan, file.local_region_annotations, true) can Global{Read,Write}
+                                table <- bvg_check_growths(scan, parameters, parameter, table) if not has_region
+                                table <- bvg_check_calls(inference, scan, parameter.name, table) if top_level
+                        Decl.Module(_, body, _):
+                            table <- bvg_check_declarations(body, false, file, globals, inference, allocating, table) can Global{Read,Write}
+                        Decl.Scoped(body, _):
+                            table <- bvg_check_declarations(body, top_level, file, globals, inference, allocating, table) can Global{Read,Write}
+                        _:
+                            pass
+
+    public:
+        def check_by_value_growth_region(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not bvg_has_candidate(file.top_decls)
+                inference: mutable RegionContainerInference = RegionContainerInference{}
+                scans: mutable darray[RegionContainerScan] = []
+                infer_region_container_params(file, inference, scans) can Global{Read,Write}
+                allocating: mutable dict[u64, bool] = {}
+                bvg_collect_allocating_functions(file.top_decls, inference, allocating) can Global{Read,Write}
+                globals: darray[sview] = rci_global_names(file)
+                table <- bvg_check_declarations(file.top_decls, true, file, globals, inference, allocating, table) can Global{Read,Write}

@@ -90,8 +90,8 @@ grep -qE "module_call_container_literal\.neg\.elisa:20:[0-9]+-[0-9]+: darray lit
   || fail "a darray literal passed to a module-path callee lost its diagnostic: $(cat "$work/module-call.log")"
 grep -Fq "backend declined" "$work/module-call.log" && fail "the backend, not the checker, rejected the module-path call: $(cat "$work/module-call.log")"
 
-# 4. No user-facing "in <arena>: scope" text survives anywhere in stage0's sources, and stage1's
-#    one mirrored message is byte-identical to stage0's helper output.
+# 4. No user-facing "in <arena>: scope" text survives anywhere in stage0's sources, and stage1
+#    prints stage0's growth messages word for word and at the same columns.
 # Count only CODE lines: diagnostic_messages.go documents the wording it replaced, in a
 # comment, and that reference should survive.
 core_hits=$(grep -rn 'requires an active in <arena>: scope' --include='*.go' "$ELISA_CORE/compiler/src" 2>/dev/null \
@@ -99,8 +99,12 @@ core_hits=$(grep -rn 'requires an active in <arena>: scope' --include='*.go' "$E
   | sed 's/^[^:]*:[0-9]*://' \
   | grep -vc '^[[:space:]]*//' || true)
 [ "$core_hits" -eq 0 ] || fail "$core_hits stage0 sites still emit the deprecated in <arena>: scope wording"
-grep -Fq 'darray push has no region to grow into; a region is inferred from where the receiver is declared (a typed local, a parameter, or a struct field)' \
-  "$REPO_ROOT/src/semantic/semantic_api/diagnostic_messages/views_and_regions.elisa" \
-  || fail "stage1's DarrayPushArenaRequired text has drifted from stage0's NoGrowthRegionMessage"
+growth_fixture="$REPO_ROOT/test/fixtures/diagnostics/regions/growth_inside_regions/by_value_growth_region.pos.elisa"
+growth_lines() { grep -oE '[0-9]+:[0-9]+-[0-9]+: (darray|dict|set) [a-z_]+ has no region to grow into; .*' | sort; }
+stage0_growth="$("$ELISACORE_BIN" -emit semantic "$growth_fixture" 2>&1 | growth_lines)"
+stage1_growth="$("$stage1" -emit check "$growth_fixture" 2>&1 | growth_lines)"
+[ -n "$stage0_growth" ] || fail "stage0 no longer refuses growing a by-value container"
+[ "$stage1_growth" = "$stage0_growth" ] \
+  || fail "stage1's DarrayPushArenaRequired text has drifted from stage0's NoGrowthRegionMessage: $stage1_growth"
 
 echo "container-region-message smoke OK: darray/dict/set literals positioned + actionable, module-path callees checked, 3 valid destinations compile, 0 deprecated-wording sites, stage1 text in sync"
