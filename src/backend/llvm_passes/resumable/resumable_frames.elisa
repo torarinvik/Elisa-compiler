@@ -31,6 +31,7 @@ extern LLVMBuildSwitch(b: LLVMBuilderRef, value: LLVMValueRef, otherwise: LLVMBa
 extern LLVMAddCase(switch_instruction: LLVMValueRef, on_value: LLVMValueRef, destination: LLVMBasicBlockRef) -> void
 extern LLVMTokenTypeInContext(context: LLVMContextRef) -> LLVMTypeRef
 extern LLVMGetStringAttributeValue(attribute: LLVMAttributeRef, length: mutable u32&) -> u8&
+extern LLVMRemoveStringAttributeAtIndex(function: LLVMValueRef, index: u32, key: cstr, key_length: u32) -> void
 
 # Fields of the delimiter header, shared by every installation.
 # What a function generated around a resumable installation is for (its `elisa.effect`).
@@ -75,13 +76,13 @@ const module ResumableField:
     FINISHED: u32 = 4
     ARENA_TOP: u32 = 5
     ARENA_END: u32 = 6
-    # The region the root's result is built in, when that result owns region storage:
-    # `result` hands it to its caller's region and `cancel` frees it.
-    REGION: u32 = 7
-    # Where the last suspended operation that carries packed values keeps the store they
-    # are handles into (resumable_packed_stores.elisa).
-    STORE: u32 = 8
-    HEADER_COUNT: u32 = 9
+    # The caller's answer region and the installation's separate result region.
+    ANSWERS: u32 = 7
+    RESULT_REGION: u32 = 8
+    RELEASE_REGION: u32 = 9
+    # Storage for the packed values of the suspended operation.
+    STORE: u32 = 10
+    HEADER_COUNT: u32 = 11
 
 # Frames are released in reverse allocation order (test/semantics/ResumableFrames.lean),
 # so each delimiter carries a stack arena: a frame that fits is taken from its top and
@@ -152,8 +153,9 @@ extend Backend:
         def resumable_header_fields(module: LLVMModuleRef) -> darray[LLVMTypeRef] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             context: LLVMContextRef = LLVMGetModuleContext(module)
             pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
-            region: LLVMTypeRef = arena_llvm_type(context, LLVMPointerSize(LLVMGetModuleDataLayout(module)) * 8)
-            [pointer, pointer, LLVMInt64TypeInContext(context), pointer, pointer, pointer, pointer, region, pointer]
+            # Keep the same prefix as Stage0's HeaderField ABI. The owner
+            # of the delimiter chooses where the result's arena is allocated.
+            [pointer, pointer, LLVMInt64TypeInContext(context), pointer, pointer, pointer, pointer, pointer, pointer, pointer, pointer]
 
         def resumable_header_type(module: LLVMModuleRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             context: LLVMContextRef = LLVMGetModuleContext(module)
@@ -234,15 +236,30 @@ extend Backend:
             alignment: u32 = LLVMABIAlignmentOfType(data_layout, type)
             _ = LLVMBuildMemCpy(builder, destination, alignment, source, alignment, llvm_constant_integer(LLVMInt64TypeInContext(context), LLVMABISizeOfType(data_layout, type), 0))
 
-        # Declare the coroutine for FUNCTION: (delimiter, parameters..., [result]) -> handle.
-        def declare_resumable_coroutine(module: LLVMModuleRef, function: LLVMValueRef, context: LLVMContextRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        # The same entry signature is used for direct calls and method-table calls.
+        def coroutine_entry_type(source: LLVMTypeRef, context: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
+            count: usize = LLVMCountParamTypes(source).usize()
             parameters: mutable darray[LLVMTypeRef] = [pointer]
-            parameters.extend(function_parameter_types(function))
-            parameters.push(pointer) if not is_void_type(function_return_type(function))
-            coroutine_type: LLVMTypeRef = LLVMFunctionType(pointer, (&parameters[0]).cast[void&], parameters.count.u32(), 0)
+            if count != 0:
+                parameters.resize(count + 1)
+                LLVMGetParamTypes(source, (&parameters[1]).cast[void&])
+            parameters.push(pointer) if not is_void_type(LLVMGetReturnType(source))
+            LLVMFunctionType(pointer, (&parameters[0]).cast[void&], parameters.count.u32(), 0)
+
+        # A table may refer to a checked forward declaration of the coroutine.
+        def declare_resumable_coroutine(module: LLVMModuleRef, function: LLVMValueRef, context: LLVMContextRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            coroutine_type: LLVMTypeRef = coroutine_entry_type(LLVMGlobalGetValueType(function), context)
             name: darray[u8] = suffixed_name(function, ".resumable")
-            coroutine: LLVMValueRef = LLVMAddFunction(module, (&name[0]).cast[cstr], coroutine_type)
+            symbol: cstr = (&name[0]).cast[cstr]
+            if LLVMGetNamedFunction(module, symbol) is existing:
+                if LLVMGetStringAttributeAtIndex(existing, 4294967295, "elisa.resumable.entry", 21) != null:
+                    return null if LLVMIsDeclaration(existing) == 0 or LLVMGlobalGetValueType(existing) != coroutine_type
+                    LLVMRemoveStringAttributeAtIndex(existing, 4294967295, "elisa.resumable.entry", 21)
+                    LLVMSetLinkage(existing, LLVMGetLinkage(function))
+                    add_function_attribute(existing, "presplitcoroutine", context)
+                    return existing
+            coroutine: LLVMValueRef = LLVMAddFunction(module, symbol, coroutine_type)
             LLVMSetLinkage(coroutine, 8)
             add_function_attribute(coroutine, "presplitcoroutine", context)
             coroutine
@@ -266,6 +283,10 @@ extend Backend:
         # The address of header field FIELD of DELIMITER.
         def delimiter_field(builder: LLVMBuilderRef, context: LLVMContextRef, delimiter: LLVMValueRef, field: u32) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             LLVMBuildStructGEP2(builder, resumable_header_type(LLVMGetGlobalParent(LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder)))), delimiter, field, "")
+
+        def delimiter_result_region(builder: LLVMBuilderRef, context: LLVMContextRef, delimiter: LLVMValueRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            field: LLVMValueRef = delimiter_field(builder, context, delimiter, ResumableField::RESULT_REGION)
+            LLVMBuildLoad2(builder, LLVMPointerTypeInContext(context, 0), field, "resumable.result.region")
 
     private:
         # Frame memory of SIZE bytes for a coroutine of DELIMITER: the arena's top when the
@@ -481,6 +502,12 @@ extend Backend:
             callee: LLVMValueRef = LLVMGetCalledValue(call)
             return null if LLVMIsAFunction(callee) == null
             callee
+
+        def indirect_resumable_call(instruction: LLVMValueRef, context: LLVMContextRef) -> bool:
+            return false if not is_llvm_instruction_with_opcode(instruction, LLVMOpcode::CALL)
+            return false if LLVMIsAFunction(LLVMGetCalledValue(instruction)) != null
+            kind: u32 = LLVMGetMDKindIDInContext(context, "elisa.resumable.indirect", 24)
+            LLVMGetMetadata(instruction, kind) != null
 
         # An alloca of TYPE in the coroutine's entry block, so it lives in the frame.
         def frame_slot(builder: LLVMBuilderRef, frame: ResumableFrame, type: LLVMTypeRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:

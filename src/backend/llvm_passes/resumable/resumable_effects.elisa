@@ -44,6 +44,7 @@ extend Backend:
                 fields.push(parameter_types[index.usize()])
             result_type: LLVMTypeRef = returned_value_type(root)
             fields.push(result_type if not is_void_type(result_type) else LLVMInt8TypeInContext(context))
+            fields.push(arena_llvm_type(context, LLVMPointerSize(LLVMGetModuleDataLayout(LLVMGetGlobalParent(begin))) * 8))
             fields.push(resumable_arena_type(context))
             fields.push(function_return_type(root)) if is_fallible(root)
             LLVMStructTypeInContext(context, (&fields[0]).cast[void&], fields.count.u32(), 0)
@@ -57,8 +58,9 @@ extend Backend:
 
         # Replace CALL, at a call site in FRAME's coroutine, by a call to the coroutine of a
         # resumable callee, completing synchronously when it can.
-        def rewrite_resumable_call(call: LLVMValueRef, callee_coroutine: LLVMValueRef, callee: LLVMValueRef, frame: ResumableFrame, module: LLVMModuleRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            result_type: LLVMTypeRef = function_return_type(callee)
+        def rewrite_resumable_call(call: LLVMValueRef, callee_coroutine: LLVMValueRef, frame: ResumableFrame, module: LLVMModuleRef, context: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            call_type: LLVMTypeRef = LLVMGetCalledFunctionType(call)
+            result_type: LLVMTypeRef = LLVMGetReturnType(call_type)
             has_result: bool = not is_void_type(result_type)
             slot: LLVMValueRef? = frame_slot(builder, frame, result_type) if has_result else null
             LLVMPositionBuilderBefore(builder, call)
@@ -67,7 +69,7 @@ extend Backend:
                 arguments.push(LLVMGetOperand(call, index))
             if slot is result_slot:
                 arguments.push(result_slot)
-            child: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(callee_coroutine), callee_coroutine, (&arguments[0]).cast[void&], arguments.count.u32(), "")
+            child: LLVMValueRef = LLVMBuildCall2(builder, coroutine_entry_type(call_type, context), callee_coroutine, (&arguments[0]).cast[void&], arguments.count.u32(), "")
             pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
             finished_field: LLVMValueRef = delimiter_field(builder, context, frame.delimiter, ResumableField::FINISHED)
             completed: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, LLVMBuildLoad2(builder, pointer, finished_field, ""), child, "")
@@ -134,14 +136,20 @@ extend Backend:
             while block_cursor is block |block_cursor, calls|:
                 block_cursor <- LLVMGetNextBasicBlock(block)
                 instruction_cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(block)
-                while instruction_cursor is instruction |instruction_cursor, calls|:
+                while instruction_cursor is instruction |instruction_cursor, calls, context|:
                     instruction_cursor <- LLVMGetNextInstruction(instruction)
-                    if resumable_direct_callee(instruction) is callee:
+                    if indirect_resumable_call(instruction, context):
+                        calls.push(instruction)
+                    elif resumable_direct_callee(instruction) is callee:
                         role: EffectRole = effect_role(callee)
                         calls.push(instruction) if role == EffectRole.RESUMABLE or role == EffectRole.SUSPEND or role == EffectRole.CANCELLED
             guard_kind: u32 = cancellation_guard_metadata_kind(context)
             suspensions: mutable darray[LLVMValueRef] = []
             for call in calls |frame, guard_kind, context, builder, suspensions|:
+                if indirect_resumable_call(call, context):
+                    return false if LLVMGetMetadata(call, guard_kind) == null or LLVMIsFunctionVarArg(LLVMGetCalledFunctionType(call)) != 0
+                    suspensions.push(call)
+                    continue
                 callee: LLVMValueRef = get resumable_direct_callee(call) else continue
                 if effect_role(callee) == EffectRole.CANCELLED:
                     LLVMPositionBuilderBefore(builder, call)
@@ -151,12 +159,15 @@ extend Backend:
                 return false if LLVMGetMetadata(call, guard_kind) == null
                 suspensions.push(call)
             for call in suspensions |frame, originals, coroutines, module, context, builder|:
+                if indirect_resumable_call(call, context):
+                    rewrite_resumable_call(call, LLVMGetCalledValue(call), frame, module, context, builder)
+                    continue
                 callee: LLVMValueRef = get resumable_direct_callee(call) else continue
                 if effect_role(callee) == EffectRole.SUSPEND:
                     rewrite_operation_call(call, callee, frame, module, context, builder)
                     continue
                 for index in 0..<originals.count |call, callee, frame, originals, coroutines, module, context, builder|:
                     if originals[index] == callee:
-                        rewrite_resumable_call(call, coroutines[index], callee, frame, module, context, builder)
+                        rewrite_resumable_call(call, coroutines[index], frame, module, context, builder)
                         break
             true
