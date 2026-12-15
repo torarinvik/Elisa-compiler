@@ -33,7 +33,17 @@ def run(expert: dyn Expert) -> i32:
 
 Passing that state to a different package is a type error. Use the same stable package binding to open and consume its state.
 
+A generic function can bind the package's associated type in its signature.
+`def read_state[T](expert: dyn Expert[T]) -> T` can infer `T` from
+`expert.read_state()`. An explicit type argument must agree with the
+associated type carried by the package.
+
 A dynamic method can perform an operation declared in its effect row. The caller's handler can resume or cancel the computation. Hidden associated state survives a suspension, and cancellation drops an owned receiver as the suspended computation unwinds. The method table follows the same calling convention when Stage0 and Stage1 compile the provider and caller separately.
+
+A loop that drains a `darray[owned dyn Reader]` gives the current element to
+the iteration. If the loop is suspended and cancelled, cleanup drops that
+element if it is still owned and drops the unvisited elements. This also
+applies to a reversed drain with `rev(move readers)`.
 
 Receiverless protocol methods remain valid for operations that belong to a type. For instance operations, declare `self: Self` and pass a value. In elisa-ui, `UiPaint::replay(painter)` and `replay_range(painter, start, end)` now use the value receiver. Builtin backends expose `painter()` factories. AppKit and UIKit painter values capture their current graphics context; other backends retain their existing managed backend state.
 
