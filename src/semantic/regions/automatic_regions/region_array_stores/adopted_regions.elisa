@@ -1,0 +1,189 @@
+"""
+Whether a body builds its locals in the region of a reference parameter, and so may store
+them there:
+
+    def fill(rows: mutable darray[darray[i64]]&, given: darray[i64]) -> void:
+        copy = given.clone()        # built in the region of rows
+        rows.push(copy)
+
+The region of a struct is inferred where the body grows a container in it or stores a new one
+there, and that of a container where the body grows it. Stage0 adopts the region of a struct
+that is the only thing the body can write to, where the body stores a new value there
+(check_handler_capture_adoption.elisa gathers what that needs), and the region of the only
+container the body can write to, where the body adds a new array to it. A body that returns an
+array it built has the region of its result instead.
+
+The backend knows no such rule: it allocates in the region of the first parameter that takes
+one. A region is adopted here only where both hold (region_holders.elisa), so that no store is
+accepted whose array is freed.
+"""
+
+extend Semantic:
+    private:
+        # What is inferred for the region of a reference parameter.
+        struct ParameterRegion:
+            # A region is known for what the parameter refers to.
+            inferred: bool
+            # The body builds its locals in that region.
+            adopted: bool
+
+        # How many names and structs a value is followed through, as many as in Stage0.
+        const BUILT_VALUE_DEPTH: u32 = 16
+
+        # The locals of BODY initialized with something built in place.
+        def locals_built_in_place(body: darray[Ast::Stmt], parameter: sview) -> darray[sview]:
+            can Memory.Allocate, Abort.Panic:
+                locals: darray[HceLocal] = hce_body_locals(body, parameter, [])
+                [local.name for local in locals if is_built_in_place(local.value)]
+
+        def is_built_in_place(value: Ast::Expr) -> bool:
+            match value:
+                Expr.Paren(inner, _) | Expr.Move(inner, _):
+                    return is_built_in_place(inner)
+                Expr.Array(_, _) | Expr.SetLit(_, _) | Expr.DictLit(_, _) | Expr.Comprehension(_, _, _, _, _, _) | Expr.Construct(_, _, _):
+                    return true
+                _:
+                    return false
+
+        # Whether VALUE, stored in a field, shows that the field's region is the body's to
+        # allocate in: it is built there, by a function, or from a local of BUILT_LOCALS.
+        def is_new_to_parameter(value: Ast::Expr, built_locals: darray[sview]&) -> bool:
+            can Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return is_new_to_parameter(inner, built_locals)
+                    Expr.Call(callee, _, _, _):
+                        return ident_name_of(callee) != ""
+                    Expr.Ident(_, _) | Expr.Field(_, _, _):
+                        root: sview = field_path_root(value)
+                        return root != "" and any local in built_locals where local == root
+                    _:
+                        return is_built_in_place(value)
+
+        # The name VALUE is rooted at through fields alone, or "".
+        def field_path_root(value: Ast::Expr) -> sview:
+            can Abort.Panic:
+                match value:
+                    Expr.Field(object, _, _) | Expr.Paren(object, _):
+                        return field_path_root(object)
+                    _:
+                        return ident_name_of(value)
+
+        # Whether one of CALLS gives what PARAMETER refers to, to a function that needs a region
+        # for it.
+        def forwards_to_inferred_region(calls: darray[Ast::Expr]&, parameter: sview, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, visited: mutable NameSet&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                for call in calls |visited|:
+                    if call is Expr.Call(callee, arguments, argument_names, _):
+                        function_name: sview = match callee:
+                            Expr.Field(_, method, _): method if direct_function_count(table, method) == 1 else ""
+                            _: only_called_function(callee, table)
+                        row: i64 = name_set_index(facts.function_names, function_name) if function_name != "" else -1
+                        continue if row < 0 or name_set_contains(visited, function_name)
+                        if facts.functions[row.usize()] is Decl.Func(_, parameters, _, body, _, _, position):
+                            for index in 0..<parameters.count |visited|:
+                                continue if argument_place_root(given_argument(callee, arguments, argument_names, function_name, index, table)) != parameter
+                                name_set_add(visited, function_name)
+                                return true if region_is_inferred(index, parameters, body, position.line, file, facts, table, visited)
+                false
+
+        # What BODY does with PARAMETER.
+        def parameter_use(parameter: sview @source, body: darray[Ast::Stmt]) -> HceAdoptionScan:
+            can Memory.Allocate, Abort.Panic:
+                storage_locals: darray[sview] = hce_storage_locals(body, parameter)
+                hce_adoption_scan(body, parameter, storage_locals)
+
+        # Whether one of the values USE assigns to a field of PARAMETER is new to it.
+        def assigns_new_field(use: HceAdoptionScan&, parameter: sview @source, body: darray[Ast::Stmt]) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                built_locals: darray[sview] = locals_built_in_place(body, parameter)
+                any value in use.field_values where is_new_to_parameter(value, built_locals)
+
+        # Whether a region is inferred for parameter INDEX of the function with BODY declared
+        # at LINE. VISITED names the functions being looked into.
+        def region_is_inferred(index: usize, parameters: darray[Ast::ParamDecl], body: darray[Ast::Stmt], line: u32, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, visited: mutable NameSet&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                parameter: Ast::ParamDecl = parameters[index]
+                return false if auto_region_params_mention_arena(parameters) or not parameter_is_caller_storage(parameter, line, file)
+                use: HceAdoptionScan = parameter_use(parameter.name, body)
+                # A container parameter's region is that of its own growth.
+                container: bool = clr_container_head(parameter.type_expression) != ""
+                grown: bool = use.grows_whole if container else (use.grows_field or assigns_new_field(use, parameter.name, body))
+                grown or forwards_to_inferred_region(&use.passing_calls, parameter.name, file, facts, table, visited)
+
+        # Whether VALUE is an array built here, or holds one, as far as the first value LOCALS
+        # gives each name tells. DEPTH bounds names bound to each other.
+        def is_built_here(value: Ast::Expr, locals: darray[HceLocal]&, facts: RegionArrayFacts&, depth: u32) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if depth == 0
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return is_built_here(inner, locals, facts, depth)
+                    Expr.Array(_, _) | Expr.Comprehension(_, _, _, _, _, _):
+                        return true
+                    Expr.Construct(_, fields, _):
+                        return any field in fields where is_built_here(field.value, locals, facts, depth - 1)
+                    Expr.Ident(name, _):
+                        for local in locals:
+                            return is_built_here(local.value, locals, facts, depth - 1) if local.name == name
+                        return false
+                    Expr.Call(callee, _, _, _):
+                        return not (cloned_value(value) is Expr.Absent) or is_allocating_function(callee, facts)
+                    _:
+                        return false
+
+        # Whether CALL adds an array built here to the container PARAMETER, by itself or in the
+        # function called.
+        def call_adds_built_array(call: Ast::Expr, parameter: sview, locals: darray[HceLocal]&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match call:
+                    Expr.Call(callee, arguments, argument_names, _):
+                        if callee is Expr.Field(receiver, method, _):
+                            if hce_is_growth_method(method) and ident_name_of(receiver) == parameter:
+                                return any argument in arguments where is_built_here(argument, locals, facts, BUILT_VALUE_DEPTH)
+                        function_name: sview = kept_array_function(callee, facts, table)
+                        return false if function_name == ""
+                        for kept in facts.kept_arguments:
+                            continue if kept.function_name != function_name
+                            continue if argument_place_root(given_argument(callee, arguments, argument_names, function_name, kept.target, table)) != parameter
+                            return true if is_built_here(given_argument(callee, arguments, argument_names, function_name, kept.source, table), locals, facts, BUILT_VALUE_DEPTH)
+                        return false
+                    _:
+                        return false
+
+        # Whether Stage0 builds the locals of the body STORE_SCOPE is of in the region inferred
+        # for parameter INDEX.
+        def stage0_adopts_region(index: usize, store_scope: StoreScope&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                return false if store_scope.returns_built_array
+                parameter: Ast::ParamDecl = store_scope.parameters[index]
+                use: HceAdoptionScan = parameter_use(parameter.name, store_scope.body)
+                if clr_container_head(parameter.type_expression) != "":
+                    containers: usize = count other in store_scope.parameters where hce_writable_reference(other) and clr_container_head(other.type_expression) != ""
+                    locals: darray[HceLocal] = hce_body_locals(store_scope.body, parameter.name, [])
+                    return containers == 1 and any call in use.passing_calls where call_adds_built_array(call, parameter.name, locals, facts, table)
+                written: usize = count other in store_scope.parameters where hce_writable_reference(other)
+                written == 1 and (use.stores_local or assigns_new_field(use, parameter.name, store_scope.body))
+
+        # Whether what a called function builds and returns lies in the region of the parameter
+        # NAME: that is the only region the function STORE_SCOPE is of is handed.
+        def called_functions_build_in(name: sview, store_scope: StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                for index in 0..<store_scope.parameters.count:
+                    visited: mutable NameSet = empty_name_set()
+                    inferred: bool = region_is_inferred(index, store_scope.parameters, store_scope.body, store_scope.line, file, facts, table, &visited)
+                    named: bool = store_scope.parameters[index].name == name
+                    return false if inferred != named
+                    return false if named and not allocates_in_region_of(index, store_scope.parameters, store_scope.body, file, facts, table)
+                not store_scope.returns_built_array
+
+        # The region of the parameter NAME of the body STORE_SCOPE is of.
+        def named_parameter_region(name: sview, store_scope: StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> ParameterRegion:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                for index in 0..<store_scope.parameters.count:
+                    continue if store_scope.parameters[index].name != name
+                    visited: mutable NameSet = empty_name_set()
+                    inferred: bool = region_is_inferred(index, store_scope.parameters, store_scope.body, store_scope.line, file, facts, table, &visited)
+                    adopted: bool = inferred and stage0_adopts_region(index, store_scope, facts, table) and allocates_in_region_of(index, store_scope.parameters, store_scope.body, file, facts, table)
+                    return ParameterRegion{inferred: inferred, adopted: adopted}
+                ParameterRegion{inferred: false, adopted: false}
