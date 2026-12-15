@@ -244,7 +244,7 @@ extend Parser:
                     return declaration if not is_clause or not clause_resumes_from_driver(parameters, body, declarations)
                     answer: Ast::Expr = get return_type else return declaration
                     driven_return: Ast::Expr = Ast::Expr.Unary(TokenKind.Question, answer, Ast::pos_at_line(0))
-                    Ast::Decl.Func(name, parameters, driven_return, with_tail_resumptions(body, true), effects, decorators, position)
+                    Ast::Decl.Func(name, parameters, driven_return, with_tail_resumptions(body, true, clause_answer(answer, declarations)), effects, decorators, position)
                 Decl.Scoped(nested, position): Ast::Decl.Scoped(driven_declarations(nested, declarations), position)
                 Decl.Module(name, nested, position): Ast::Decl.Module(name, driven_declarations(nested, declarations), position)
                 _: declaration
@@ -257,8 +257,9 @@ extend Parser:
         # own loop.
         def clause_continues_elsewhere(parameters: darray[Ast::ParamDecl], return_type: Ast::Expr?, body: darray[Ast::Stmt] @source, declarations: darray[Ast::Decl]&) -> bool:
             return false if not clause_is_resumable(parameters)
-            return true if return_type == null or not clause_resumes_from_driver(parameters, body, declarations)
-            delivered: darray[Ast::Stmt] @source = with_tail_resumptions(body, true)
+            answer: Ast::Expr = get return_type else return true
+            return true if not clause_resumes_from_driver(parameters, body, declarations)
+            delivered: darray[Ast::Stmt] @source = with_tail_resumptions(body, true, clause_answer(answer, declarations))
             uses: usize = handler_resume_mentions_statements(delivered, ContinuationMention.Word(parameters[parameters.count - 1].name)) can Global{Read,Write}
             settled: usize = handler_resume_mentions_statements(delivered, ContinuationMention.Settled) can Global{Read,Write}
             uses != settled
@@ -276,34 +277,55 @@ extend Parser:
                 Stmt.Match(_, arms, _): any arm in arms where statements_wait_for_rest(arm.body)
                 _: false
 
-        # BODY with each tail resume delivering its reply only: every `return` of a
-        # resume, and the last statement when AT_END and it is a resume.
-        def with_tail_resumptions(body: darray[Ast::Stmt] @source, at_end: bool) -> darray[Ast::Stmt] @source:
-            [tail_resumption(body[index], at_end and index + 1 == body.count) for index in 0..<body.count]
+        # The type a clause was declared to answer, and whether its value has one owner, which
+        # gives it up only by `move`.
+        struct ClauseAnswer:
+            type_expression: Ast::Expr
+            has_one_owner: bool
 
-        def tail_resumption(statement: Ast::Stmt, is_last: bool) -> Ast::Stmt:
+        def clause_answer(type_expression: Ast::Expr, declarations: darray[Ast::Decl]&) -> ClauseAnswer:
+            ClauseAnswer{type_expression: type_expression, has_one_owner: type_may_hold(type_expression, HeldValue.UniqueOwner, declarations)}
+
+        # BODY with each tail resume delivering its reply only: every `return` of a
+        # resume, and the last statement when AT_END and it is a resume. Every other value is
+        # returned by way of a local of the type in ANSWER. A
+        # null that is the clause's answer is then a present one, unlike the null of a
+        # delivered reply, and a null that ANSWER does not have is refused.
+        def with_tail_resumptions(body: darray[Ast::Stmt] @source, at_end: bool, answer: ClauseAnswer) -> darray[Ast::Stmt] @source:
+            for index in 0..<body.count |rewritten: mutable darray[Ast::Stmt] @source = []| -> rewritten:
+                rewritten.extend(tail_resumption(body[index], at_end and index + 1 == body.count, answer))
+
+        def tail_resumption(statement: Ast::Stmt, is_last: bool, answer: ClauseAnswer) -> darray[Ast::Stmt] @source:
             match statement:
                 Stmt.Return(value, position):
                     if value is returned:
-                        if delivering_call(returned) is delivering:
-                            return Ast::Stmt.Return(delivering, position)
-                    return statement
+                        return clause_return(returned, position, answer)
+                    [statement]
                 Stmt.Expr(expression, position):
-                    if is_last:
-                        if delivering_call(expression) is delivering:
-                            return Ast::Stmt.Return(delivering, position)
-                    return statement
+                    return clause_return(expression, position, answer) if is_last
+                    [statement]
                 Stmt.If(condition, then_body, else_body, position):
-                    return Ast::Stmt.If(condition, with_tail_resumptions(then_body, false), with_tail_resumptions(else_body, false), position)
+                    [Ast::Stmt.If(condition, with_tail_resumptions(then_body, false, answer), with_tail_resumptions(else_body, false, answer), position)]
                 Stmt.While(condition, nested, position):
-                    return Ast::Stmt.While(condition, with_tail_resumptions(nested, false), position)
+                    [Ast::Stmt.While(condition, with_tail_resumptions(nested, false, answer), position)]
                 Stmt.For(bind, variables, iterable, nested, position):
-                    return Ast::Stmt.For(bind, variables, iterable, with_tail_resumptions(nested, false), position)
+                    [Ast::Stmt.For(bind, variables, iterable, with_tail_resumptions(nested, false, answer), position)]
                 Stmt.Match(scrutinee, arms, position):
-                    rewritten_arms: darray[Ast::MatchArm] @source = [Ast::arm_with_body(arm, with_tail_resumptions(arm.body, false)) for arm in arms]
-                    return Ast::Stmt.Match(scrutinee, rewritten_arms, position)
+                    rewritten_arms: darray[Ast::MatchArm] @source = [Ast::arm_with_body(arm, with_tail_resumptions(arm.body, false, answer)) for arm in arms]
+                    [Ast::Stmt.Match(scrutinee, rewritten_arms, position)]
+                Stmt.Block(kind, clause, binding, nested, position):
+                    [Ast::Stmt.Block(kind, clause, binding, with_tail_resumptions(nested, false, answer), position)]
                 _:
-                    return statement
+                    [statement]
+
+        def clause_return(returned: Ast::Expr, position: Ast::Pos, answer: ClauseAnswer) -> darray[Ast::Stmt] @source:
+            if delivering_call(returned) is delivering:
+                return [Ast::Stmt.Return(delivering, position)]
+            name: sview = "clause answer"
+            place: Ast::Pos = Ast::expr_pos(returned)
+            local: Ast::Expr = Ast::Expr.Ident(name, place)
+            given: Ast::Expr = Ast::Expr.Move(local, place) if answer.has_one_owner else local
+            [Ast::Stmt.VarDecl(name, answer.type_expression, returned, place), Ast::Stmt.Return(given, position)]
 
         # `Effects::resume(...)` as `Effects::tail_resume(...)` and `Effects::proceed(...)`
         # as `Effects::tail_proceed(...)`; null for any other expression.
