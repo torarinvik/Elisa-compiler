@@ -1,0 +1,310 @@
+"""
+What a function body's names stand for, as the region array store checks see them
+(check_region_array_stores.elisa, kept_array_arguments.elisa).
+
+An array a body builds lives in the region inferred for that body, or in the `region` block
+around it, and is freed with it. A store of that array is safe only in storage that is freed
+no later. So each name is recorded with the depth of the region that frees its storage:
+0 for storage the caller owns, 1 for the body's own region, one more for each `region` block.
+"""
+
+extend Semantic:
+    private:
+        const enum StoreBindingKind of u8:
+            # A name nothing is claimed about; it hides an outer binding of the same name.
+            Unknown
+            # A reference the body made, by a cast or from another reference. Its storage
+            # outlives the body, and no region is known to allocate in it.
+            MadeReference
+            # A reference parameter.
+            CallerReference
+            # A darray, dict or set whose elements the body allocated.
+            RegionArray
+            # A struct the body holds by value.
+            LocalValue
+
+        struct StoreBinding:
+            name: sview @source
+            kind: StoreBindingKind
+            type_expression: Ast::Expr
+            # The `region` block that frees the storage, "" for the body's own region.
+            region: sview @source
+            depth: u32
+
+        struct StoreScope:
+            bindings: mutable darray[StoreBinding] = []
+            # The innermost `region` block around the current statement, "" for none.
+            region: mutable sview @source = ""
+            depth: mutable u32 = 1
+            # Inside an `in OWNER:` block, which allocates in OWNER.
+            in_owner: mutable bool = false
+            # Whether the body allocates in a region of its own, as far as it has been walked:
+            # a call that returns an array gives it one.
+            has_body_region: mutable bool
+            # What is an error if the body turns out to have no region of its own.
+            unplaced: mutable darray[UnplacedAllocation] = []
+            # A function given an Arena allocates in it and never in a region of its own.
+            takes_arena: bool
+
+        # An allocation for a place reached through a reference the body made: VALUE stored in
+        # a place of type PLACE_TYPE, or where GROWTH_METHOD is not "", that method growing the
+        # array at POSITION.
+        struct UnplacedAllocation:
+            value: Ast::Expr
+            place_type: Ast::Expr
+            growth_method: sview @source
+            position: Ast::Pos
+
+        # An array allocated in the region REGION, freed at DEPTH.
+        struct RegionArrayOrigin:
+            found: bool
+            region: sview @source
+            depth: u32
+
+        # What a whole file says about its functions.
+        struct RegionArrayFacts:
+            # Functions that return an array they allocated, each the only one of its name.
+            fresh_functions: mutable NameSet
+            # Functions that return anything they allocated an array for, which the region of
+            # the calling body has to hold.
+            allocating_functions: mutable NameSet
+            kept_arguments: mutable darray[KeptArrayArgument] = []
+            kept_functions: mutable NameSet
+            globals: mutable darray[sview @source] = []
+
+        def no_region_array() -> RegionArrayOrigin:
+            RegionArrayOrigin{found: false, region: "", depth: 0}
+
+        def store_scope_row(store_scope: StoreScope&, name: sview) -> i64:
+            can Abort.Panic:
+                row: mutable usize = store_scope.bindings.count
+                while row > 0 |row|:
+                    row <- row - 1
+                    return row.i64() if store_scope.bindings[row].name == name
+                -1
+
+        # The name a place is rooted at, also through `&` and `move`.
+        def stored_place_root(expression: Ast::Expr) -> sview @source:
+            can Abort.Panic:
+                match expression:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return stored_place_root(inner)
+                    Expr.Unary(operator, operand, _):
+                        return stored_place_root(operand) if operator == TokenKind.Ampersand else sview("", 0, 0)
+                    _:
+                        return auto_escape_place_root(expression)
+
+        def bind_unknown(name: sview @source, store_scope: mutable StoreScope&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                store_scope.bindings.push(StoreBinding{name: name, kind: StoreBindingKind.Unknown, type_expression: (Ast::Expr.Absent), region: "", depth: 0}) if name != ""
+
+        # The reference type `x.cast[T&]` names, or Absent for any other expression.
+        def cast_reference_type(expression: Ast::Expr) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Paren(inner, _):
+                        return cast_reference_type(inner)
+                    Expr.Index(Expr.Field(_, method, _), target, _):
+                        return target if method == "cast" and type_marker_present_here(target, TokenKind.Ampersand)
+                        return (Ast::Expr.Absent)
+                    _:
+                        return (Ast::Expr.Absent)
+
+        # Whether EXPRESSION is storage reached through a cast, as `x.cast[T&].field` is.
+        def reaches_through_cast(expression: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if not (cast_reference_type(expression) is Expr.Absent)
+                return match expression:
+                    Expr.Paren(inner, _) | Expr.Field(inner, _, _) | Expr.Index(inner, _, _): reaches_through_cast(inner)
+                    Expr.Unary(operator, operand, _): operator == TokenKind.Ampersand and reaches_through_cast(operand)
+                    _: false
+
+        # The type of the reference VALUE makes to storage that is not the body's own, or
+        # Absent. DECLARED is the binding's written type, or Absent.
+        def made_reference_type(declared: Ast::Expr, value: Ast::Expr, store_scope: StoreScope&) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                typed: bool = not (declared is Expr.Absent)
+                return (Ast::Expr.Absent) if typed and not type_marker_present_here(declared, TokenKind.Ampersand)
+                return (declared if typed else cast_reference_type(value)) if reaches_through_cast(value)
+                row: i64 = store_scope_row(store_scope, stored_place_root(value))
+                return (Ast::Expr.Absent) if row < 0
+                source: StoreBinding = store_scope.bindings[row.usize()]
+                return (Ast::Expr.Absent) if source.kind != StoreBindingKind.MadeReference and source.kind != StoreBindingKind.CallerReference
+                return declared if typed
+                source.type_expression if ident_name_of(value) != "" else (Ast::Expr.Absent)
+
+        # Whether TYPE_EXPRESSION is a darray, dict or set held by value.
+        def is_owned_array_type(type_expression: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                clr_container_head(type_expression) != "" and chv_type_is_owned_container(type_expression)
+
+        # Whether CALLEE is a function that returns an array it allocated.
+        def is_fresh_array_function(callee: Ast::Expr, facts: RegionArrayFacts&) -> bool:
+            can Abort.Panic:
+                return match callee:
+                    Expr.Ident(name, _): name_set_contains(facts.fresh_functions, name)
+                    _: false
+
+        # The array in the region the body allocates in at this point.
+        def array_allocated_here(store_scope: StoreScope&) -> RegionArrayOrigin:
+            RegionArrayOrigin{found: not store_scope.in_owner and not (store_scope.takes_arena and store_scope.depth == 1), region: store_scope.region, depth: store_scope.depth}
+
+        # The region array a binding initialized with VALUE holds. TYPED tells that the binding
+        # declares a container type, which makes `[1, 2]` an array in the region rather than a
+        # fixed-size one on the stack.
+        def initialized_region_array(value: Ast::Expr, typed: bool, store_scope: mutable StoreScope&, facts: RegionArrayFacts&) -> RegionArrayOrigin:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return initialized_region_array(inner, typed, store_scope, facts)
+                    Expr.If(_, then_value, else_value, _):
+                        then_array: RegionArrayOrigin = initialized_region_array(then_value, typed, store_scope, facts)
+                        return then_array if then_array.found
+                        return initialized_region_array(else_value, typed, store_scope, facts)
+                    Expr.Array(_, _) | Expr.SetLit(_, _) | Expr.DictLit(_, _):
+                        return array_allocated_here(store_scope) if typed else no_region_array()
+                    Expr.Comprehension(_, _, _, _, comprehension_pos, scope_id):
+                        return array_allocated_here(store_scope) if clr_builds_container(comprehension_pos, scope_id) else no_region_array()
+                    Expr.Call(Expr.Field(_, method, _), arguments, _, _):
+                        return array_allocated_here(store_scope) if typed and method == "clone" and arguments.count == 0 else no_region_array()
+                    Expr.Call(callee, _, _, _):
+                        return array_allocated_here(store_scope) if is_fresh_array_function(callee, facts) else no_region_array()
+                    Expr.Ident(_, _):
+                        return passed_region_array(value, store_scope)
+                    Expr.Block(statements, result, _, _):
+                        mark: usize = store_scope.bindings.count
+                        for statement in statements |store_scope|:
+                            match statement:
+                                Stmt.VarDecl(name, type_expression, initializer, _):
+                                    bind_stored_value(name, type_expression, initializer, store_scope, facts)
+                                _:
+                                    pass
+                        built: RegionArrayOrigin = initialized_region_array(result, typed, store_scope, facts)
+                        store_scope.bindings.truncate(mark)
+                        return built
+                    _:
+                        return no_region_array()
+
+        # Records what the local NAME, declared as TYPE_EXPRESSION (Absent for none) with VALUE,
+        # stands for.
+        def bind_stored_value(name: sview @source, type_expression: Ast::Expr, value: Ast::Expr, store_scope: mutable StoreScope&, facts: RegionArrayFacts&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if name == "" or name == "_"
+                untyped: bool = type_expression is Expr.Absent
+                reference_type: Ast::Expr = made_reference_type(type_expression, value, store_scope)
+                if not (reference_type is Expr.Absent):
+                    store_scope.bindings.push(StoreBinding{name: name, kind: StoreBindingKind.MadeReference, type_expression: reference_type, region: "", depth: 0})
+                    return
+                aliased: i64 = store_scope_row(store_scope, stored_place_root(value)) if not untyped and type_marker_present_here(type_expression, TokenKind.Ampersand) else -1
+                if aliased >= 0 and store_scope.bindings[aliased.usize()].kind == StoreBindingKind.LocalValue:
+                    owner: StoreBinding = store_scope.bindings[aliased.usize()]
+                    store_scope.bindings.push(StoreBinding{name: name, kind: StoreBindingKind.LocalValue, type_expression: type_expression, region: owner.region, depth: owner.depth})
+                    return
+                typed_array: bool = not untyped and is_owned_array_type(type_expression)
+                array: RegionArrayOrigin = initialized_region_array(value, typed_array, store_scope, facts) if untyped or typed_array else no_region_array()
+                if array.found:
+                    store_scope.bindings.push(StoreBinding{name: name, kind: StoreBindingKind.RegionArray, type_expression: type_expression, region: array.region, depth: array.depth})
+                    return
+                holds_struct: bool = not untyped and not store_scope.in_owner and value is Expr.Construct(_, _, _) and not type_marker_present_here(type_expression, TokenKind.Ampersand)
+                if holds_struct:
+                    store_scope.bindings.push(StoreBinding{name: name, kind: StoreBindingKind.LocalValue, type_expression: type_expression, region: store_scope.region, depth: store_scope.depth})
+                    return
+                bind_unknown(name, store_scope)
+
+        # Whether PARAMETER of the function declared at LINE is a reference the function may
+        # write through, in no region the signature names.
+        def parameter_is_caller_storage(parameter: Ast::ParamDecl, line: u32, file: Ast::File&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                writable: bool = type_is_lmut(parameter.type_expression) or param_is_mutable_ref(parameter)
+                writable and not emit_ast_local_has_region(file.local_region_annotations, parameter.name, line)
+
+        # The scope a function body starts in.
+        def function_store_scope(parameters: darray[Ast::ParamDecl]&, has_body_region: bool, line: u32, file: Ast::File&) -> StoreScope:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                store_scope: mutable StoreScope = StoreScope{has_body_region: has_body_region, takes_arena: auto_region_params_mention_arena(parameters)}
+                for parameter in parameters |store_scope|:
+                    kind: StoreBindingKind = StoreBindingKind.CallerReference if parameter_is_caller_storage(parameter, line, file) else StoreBindingKind.Unknown
+                    store_scope.bindings.push(StoreBinding{name: parameter.name, kind: kind, type_expression: parameter.type_expression, region: "", depth: 0})
+                store_scope
+
+        # Collects the functions that return an array they allocated: the declared return type
+        # is a container, and one of the returned values is built in the body. Another such
+        # function's result counts, so a round that finds a function is followed by another.
+        # A function that returns an array inside a struct or tuple is only known to allocate.
+        def collect_array_returning_functions(functions: darray[Ast::Decl]&, file: Ast::File&, table: SymbolTable&, facts: mutable RegionArrayFacts&) -> void:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                candidates: mutable darray[Ast::Decl] = []
+                for function in functions |candidates, facts|:
+                    if function is Decl.Func(name, _, return_type, _, _, _, _):
+                        if return_type is declared:
+                            candidates.push(function) if is_owned_array_type(declared)
+                            searched: mutable NameSet = empty_name_set()
+                            name_set_add(&facts.allocating_functions, name) if holds_owned_array(declared, &searched, file)
+                more: mutable bool = true
+                while more |more, facts|:
+                    more <- false
+                    for function in candidates |more, facts|:
+                        if function is Decl.Func(name, parameters, _, body, _, _, position):
+                            continue if name_set_contains(facts.allocating_functions, name)
+                            store_scope: mutable StoreScope = function_store_scope(parameters, true, position.line, file)
+                            if returns_region_array(body, &store_scope, facts):
+                                name_set_add(&facts.allocating_functions, name)
+                                name_set_add(&facts.fresh_functions, name) if direct_function_count(table, name) == 1
+                                more <- true
+
+        # Whether a value of TYPE_EXPRESSION is a tuple or struct that holds a darray, dict or
+        # set by value, at any depth. SEARCHED names the structs already looked into, which ends
+        # the search in a struct that wrongly contains itself.
+        def holds_owned_array(type_expression: Ast::Expr, searched: mutable NameSet&, file: Ast::File&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Tuple(elements, _):
+                        return any element in elements where is_owned_array_type(element) or holds_owned_array(element, searched, file)
+                    Expr.Unary(operator, operand, _):
+                        return operator == TokenKind.Mutable and holds_owned_array(operand, searched, file)
+                    Expr.Ident(name, _):
+                        return false if name_set_contains(searched, name)
+                        name_set_add(searched, name)
+                        return struct_holds_owned_array(name, searched, file)
+                    _:
+                        return false
+
+        def struct_holds_owned_array(name: sview, searched: mutable NameSet&, file: Ast::File&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for struct_row in 0..<file.struct_names.count:
+                    continue if file.struct_names[struct_row] != name
+                    first: usize = file.struct_member_starts[struct_row]
+                    for member_row in first..<first + file.struct_member_counts[struct_row] |searched|:
+                        member_type: Ast::Expr = file.struct_member_rows[member_row].type_expression
+                        return true if is_owned_array_type(member_type) or holds_owned_array(member_type, searched, file)
+                    return false
+                false
+
+        def returns_region_array(statements: darray[Ast::Stmt], store_scope: mutable StoreScope&, facts: RegionArrayFacts&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                mark: usize = store_scope.bindings.count
+                owner: bool = store_scope.in_owner
+                found: mutable bool = false
+                for statement in statements |found, store_scope|:
+                    match statement:
+                        Stmt.VarDecl(name, type_expression, value, _):
+                            bind_stored_value(name, type_expression, value, store_scope, facts)
+                        Stmt.Return(returned, _):
+                            if returned is value:
+                                found <- initialized_region_array(value, true, store_scope, facts).found or found
+                        Stmt.If(_, then_body, else_body, _):
+                            found <- returns_region_array(then_body, store_scope, facts) or returns_region_array(else_body, store_scope, facts) or found
+                        Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _):
+                            found <- returns_region_array(body, store_scope, facts) or found
+                        Stmt.Match(_, arms, _):
+                            for arm in arms |found, store_scope|:
+                                found <- returns_region_array(arm.body, store_scope, facts) or found
+                        Stmt.Block(block_kind, _, _, body, _):
+                            # What an owner's block builds lives with that owner.
+                            store_scope.in_owner <- owner or block_kind == "in" or block_kind == "region"
+                            found <- returns_region_array(body, store_scope, facts) or found
+                            store_scope.in_owner <- owner
+                        _:
+                            pass
+                store_scope.bindings.truncate(mark)
+                found

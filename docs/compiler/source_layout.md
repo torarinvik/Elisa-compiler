@@ -104,7 +104,8 @@ Name resolution and every semantic check. `semantic.elisa` is the hub, and the e
 | `ownership/typestate` | 14 | Typestate and protocol states: a value's state must match what a call, field or scope exit expects, and only allowed transitions may change it. |
 | `ownership/value_threading` | 9 | Value threading and `lmut` parameters: a threaded value must be passed as a place, handed back by the callee, and not used after it was moved into the call. |
 | `regions` | 0 | Memory regions and views: a value or view must never outlive the region or buffer it points into. |
-| `regions/automatic_regions` | 10 | Regions the compiler infers for a function body: when a body is wrapped in an automatic region, how its region stacks are ordered, and containers or extracted values that would escape it. |
+| `regions/automatic_regions` | 11 | Regions the compiler infers for a function body: when a body is wrapped in an automatic region, how its region stacks are ordered, and containers or extracted values that would escape it. |
+| `regions/automatic_regions/region_array_stores` | 3 | Arrays of a function body's region stored in storage that outlives it, through a reference the body made or a call that keeps its argument, and arrays built for storage no region is known for. |
 | `regions/escape` | 14 | Values stored or returned out of the region they live in: nested-region stores, region-tied returns and region-parameter inference failures. |
 | `regions/explicit_regions` | 12 | Explicitly declared regions and region annotations on locals: valid annotations and backing strategies, use after `destroy`, owned regions, and linear values placed in regions. |
 | `regions/function_summaries` | 10 | Per-function summaries used at call sites: which parameter fields a function may grow, which arguments it stores through a reference, and which parameters its returned view points into. |

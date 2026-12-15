@@ -1,0 +1,266 @@
+"""
+Calls that store an array argument in a struct argument:
+
+    def keep(hold: mutable Hold&, sent: darray[i64]) -> void:
+        hold.items <- sent
+
+    def fill(hold: mutable Hold&) -> void:
+        sent: darray[i64] = [1, 2, 3]
+        keep(hold, sent)            # sent is freed when fill returns; hold.items is not
+
+`keep` is sound by itself, since both arguments are its caller's, so the caller is checked.
+A KeptArrayArgument row says that a function may store the array of one parameter in the
+struct another refers to, by itself or through a function it calls. Copying elements out of
+the array (`hold.items.extend(sent)`) keeps nothing of it.
+"""
+
+extend Semantic:
+    private:
+        # FUNCTION_NAME may store the array of parameter SOURCE in what parameter TARGET
+        # refers to.
+        struct KeptArrayArgument:
+            function_name: sview @source
+            target: usize
+            source: usize
+
+        # The function whose body is searched for a store in the parameter TARGET.
+        struct KeepingFunction:
+            target: sview @source
+            parameters: darray[Ast::ParamDecl]
+
+        # Whether PARAMETER of the function declared at LINE is a struct of the caller's, which
+        # an array can be stored in.
+        def keeps_in_parameter(parameter: Ast::ParamDecl, line: u32, file: Ast::File&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                clr_container_head(parameter.type_expression) == "" and parameter_is_caller_storage(parameter, line, file)
+
+        # Whether VALUE is, or may be, the array a name of HELD holds.
+        def carries_held_array(value: Ast::Expr, held: darray[sview]&) -> bool:
+            can Abort.Panic:
+                match value:
+                    Expr.Ident(name, _):
+                        return any held_name in held where held_name == name
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return carries_held_array(inner, held)
+                    Expr.If(_, then_value, else_value, _):
+                        return carries_held_array(then_value, held) or carries_held_array(else_value, held)
+                    _:
+                        return false
+
+        # The argument a call gives for parameter POSITION of FUNCTION_NAME, or Absent. A
+        # method call gives its receiver for the first.
+        def given_argument(callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview], function_name: sview, position: usize, table: SymbolTable&) -> Ast::Expr:
+            can Abort.Panic:
+                receivers: mutable usize = 0
+                if callee is Expr.Field(receiver, _, _):
+                    return receiver if position == 0
+                    receivers <- 1
+                for index in 0..<arguments.count:
+                    named: bool = index < argument_names.count and argument_names[index] != ""
+                    given: int = function_parameter_index(table, function_name, argument_names[index]) if named else (index + receivers).int()
+                    return arguments[index] if given == position.int()
+                (Ast::Expr.Absent)
+
+        # The one function CALLEE calls, also as a method of its first parameter, where it
+        # keeps an argument, or "".
+        def kept_array_function(callee: Ast::Expr, facts: RegionArrayFacts&, table: SymbolTable&) -> sview @source:
+            can Abort.Panic:
+                function_name: sview = match callee:
+                    Expr.Field(_, method, _): method
+                    _: only_called_function(callee, table)
+                function_name if function_name != "" and name_set_contains(facts.kept_functions, function_name) else sview("", 0, 0)
+
+        # Whether the call stores a HELD array in the target: as an element of a field
+        # (`hold.rows.push(sent)`), or through a function that keeps its argument.
+        def call_keeps_array(callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview], held: darray[sview]&, function: KeepingFunction&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if callee is Expr.Field(receiver, method, _):
+                    if method == "push" and arguments.count == 1 and auto_escape_place_root(receiver) == function.target and carries_held_array(arguments[0], held):
+                        grown: Ast::Expr = reference_store_place_type(receiver, function.parameters, file, &table.struct_field_types)
+                        return true if clr_container_head(grown) == "darray" and clr_container_head(clr_element_type(grown)) != ""
+                function_name: sview = kept_array_function(callee, facts, table)
+                return false if function_name == ""
+                for kept in facts.kept_arguments:
+                    continue if kept.function_name != function_name
+                    continue if stored_place_root(given_argument(callee, arguments, argument_names, function_name, kept.target, table)) != function.target
+                    return true if carries_held_array(given_argument(callee, arguments, argument_names, function_name, kept.source, table), held)
+                false
+
+        def expression_keeps_array(expression: Ast::Expr, held: darray[sview]&, function: KeepingFunction&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Call(callee, arguments, argument_names, _):
+                        return true if call_keeps_array(callee, arguments, argument_names, held, function, file, facts, table)
+                        return any argument in arguments where expression_keeps_array(argument, held, function, file, facts, table)
+                    Expr.Paren(inner, _) | Expr.Unary(_, inner, _):
+                        return expression_keeps_array(inner, held, function, file, facts, table)
+                    Expr.Binary(left, _, right, _):
+                        return expression_keeps_array(left, held, function, file, facts, table) or expression_keeps_array(right, held, function, file, facts, table)
+                    Expr.GetElse(guarded, _, _):
+                        return expression_keeps_array(guarded, held, function, file, facts, table)
+                    Expr.Block(statements, _, _, _):
+                        return statements_keep_array(statements, held, function, file, facts, table)
+                    _:
+                        return false
+
+        # HELD after NAME is bound to VALUE.
+        def held_after_binding(held: darray[sview], name: sview, value: Ast::Expr) -> darray[sview]:
+            can Memory.Allocate, Abort.Panic:
+                carries: bool = carries_held_array(value, held)
+                after: mutable darray[sview] = [held_name for held_name in held if held_name != name]
+                after.push(name) if carries
+                after
+
+        # Whether `PLACE <- VALUE` stores a HELD array in the target.
+        def assignment_keeps_array(place: Ast::Expr, operator: TokenKind, value: Ast::Expr, held: darray[sview]&, function: KeepingFunction&, file: Ast::File&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if operator != TokenKind.LArrow or ident_name_of(place) != "" or auto_escape_place_root(place) != function.target
+                return false if not carries_held_array(value, held)
+                clr_container_head(reference_store_place_type(place, function.parameters, file, &table.struct_field_types)) != ""
+
+        # Whether STATEMENTS of FUNCTION store the array a name of HELD holds in what its
+        # target parameter refers to.
+        def statements_keep_array(statements: darray[Ast::Stmt], held: darray[sview]&, function: KeepingFunction&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                holding: mutable darray[sview] = [name for name in held]
+                for statement in statements |holding|:
+                    match statement:
+                        Stmt.Assign(place, operator, value, _):
+                            return true if expression_keeps_array(value, holding, function, file, facts, table)
+                            return true if assignment_keeps_array(place, operator, value, holding, function, file, table)
+                            place_name: sview = ident_name_of(place)
+                            holding <- held_after_binding(holding, place_name, value) if place_name != ""
+                        Stmt.VarDecl(name, _, value, _):
+                            return true if expression_keeps_array(value, holding, function, file, facts, table)
+                            # A local of the target's name hides it for the rest of the block.
+                            return false if name == function.target
+                            holding <- held_after_binding(holding, name, value)
+                        Stmt.Expr(expression, _):
+                            return true if expression_keeps_array(expression, holding, function, file, facts, table)
+                        Stmt.Return(returned, _):
+                            if returned is value:
+                                return true if expression_keeps_array(value, holding, function, file, facts, table)
+                        Stmt.If(condition, then_body, else_body, _):
+                            return true if expression_keeps_array(condition, holding, function, file, facts, table)
+                            return true if statements_keep_array(then_body, holding, function, file, facts, table)
+                            return true if statements_keep_array(else_body, holding, function, file, facts, table)
+                        Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _) | Stmt.Block(_, _, _, body, _):
+                            return true if statements_keep_array(body, holding, function, file, facts, table)
+                        Stmt.Match(_, arms, _):
+                            return true if any arm in arms where statements_keep_array(arm.body, holding, function, file, facts, table)
+                        _:
+                            pass
+                false
+
+        def argument_is_kept(facts: RegionArrayFacts&, name: sview, target: usize, source: usize) -> bool:
+            can Abort.Panic:
+                any kept in facts.kept_arguments where kept.function_name == name and kept.target == target and kept.source == source
+
+        # Adds a row for each pair of parameters of FUNCTION found to keep an array, and tells
+        # whether it added one.
+        def add_kept_arguments(function: Ast::Decl, file: Ast::File&, table: SymbolTable&, facts: mutable RegionArrayFacts&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                added: mutable bool = false
+                match function:
+                    Decl.Func(name, parameters, _, body, _, _, position):
+                        for target in 0..<parameters.count |added, facts|:
+                            continue if not keeps_in_parameter(parameters[target], position.line, file)
+                            keeping: KeepingFunction = KeepingFunction{target: parameters[target].name, parameters: parameters}
+                            for source in 0..<parameters.count |added, facts|:
+                                continue if not is_owned_array_type(parameters[source].type_expression) or argument_is_kept(facts, name, target, source)
+                                held: darray[sview] = [parameters[source].name]
+                                if statements_keep_array(body, held, keeping, file, facts, table):
+                                    facts.kept_arguments.push(KeptArrayArgument{function_name: name, target: target, source: source})
+                                    name_set_add(&facts.kept_functions, name)
+                                    added <- true
+                    _:
+                        pass
+                added
+
+        # Whether FUNCTION takes both a struct to store in and an array to store, and is the
+        # only function of its name.
+        def may_keep_argument(function: Ast::Decl, file: Ast::File&, table: SymbolTable&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                match function:
+                    Decl.Func(name, parameters, _, _, _, _, position):
+                        takes: (array: bool, structure: bool) = for parameter in parameters |takes_array: mutable bool = false, takes_structure: mutable bool = false| -> (takes_array, takes_structure):
+                            takes_array <- takes_array or is_owned_array_type(parameter.type_expression)
+                            takes_structure <- takes_structure or keeps_in_parameter(parameter, position.line, file)
+                        return takes.array and takes.structure and direct_function_count(table, name) == 1
+                    _:
+                        return false
+
+        def region_array_facts(file: Ast::File&, table: SymbolTable&) -> RegionArrayFacts:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                facts: mutable RegionArrayFacts = RegionArrayFacts{fresh_functions: empty_name_set(), allocating_functions: empty_name_set(), kept_functions: empty_name_set()}
+                collect_mutable_globals(file.top_decls, facts.globals)
+                functions: mutable darray[Ast::Decl] = []
+                sts_collect_functions(file.top_decls, functions)
+                collect_array_returning_functions(functions, file, table, facts)
+                candidates: darray[Ast::Decl] = [function for function in functions if may_keep_argument(function, file, table)]
+                more: mutable bool = true
+                while more |more, facts|:
+                    more <- false
+                    for function in candidates |more, facts|:
+                        more <- add_kept_arguments(function, file, table, facts) or more
+                facts
+
+        # The region array ARGUMENT passes: a local one, on either side of a conditional. An
+        # array built in the argument itself is given the target's region.
+        def passed_region_array(argument: Ast::Expr, store_scope: StoreScope&) -> RegionArrayOrigin:
+            can Abort.Panic:
+                match argument:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return passed_region_array(inner, store_scope)
+                    Expr.If(_, then_value, else_value, _):
+                        then_array: RegionArrayOrigin = passed_region_array(then_value, store_scope)
+                        return then_array if then_array.found else passed_region_array(else_value, store_scope)
+                    Expr.Ident(name, _):
+                        row: i64 = store_scope_row(store_scope, name)
+                        return no_region_array() if row < 0 or store_scope.bindings[row.usize()].kind != StoreBindingKind.RegionArray
+                        return RegionArrayOrigin{found: true, region: store_scope.bindings[row.usize()].region, depth: store_scope.bindings[row.usize()].depth}
+                    _:
+                        return no_region_array()
+
+        def names_mutable_global(name: sview, facts: RegionArrayFacts&) -> bool:
+            can Abort.Panic:
+                any global_name in facts.globals where global_name == name
+
+        # The depth of the region that frees the struct ARGUMENT refers to, or -1 where it is
+        # not known.
+        def stored_struct_depth(argument: Ast::Expr, store_scope: StoreScope&, facts: RegionArrayFacts&) -> i64:
+            can Memory.Allocate, Abort.Panic:
+                return 0 if reaches_through_cast(argument)
+                root: sview = stored_place_root(argument)
+                row: i64 = store_scope_row(store_scope, root)
+                return (0 if names_mutable_global(root, facts) else -1) if row < 0
+                kind: StoreBindingKind = store_scope.bindings[row.usize()].kind
+                return -1 if kind == StoreBindingKind.Unknown or kind == StoreBindingKind.RegionArray
+                store_scope.bindings[row.usize()].depth.i64()
+
+        # Whether the receiver of a method call is the struct FUNCTION_NAME takes first, so that
+        # the call is `FUNCTION_NAME(receiver, ...)` and not a method of the receiver's own.
+        def receiver_is_first_parameter(receiver: Ast::Expr, function_name: sview, store_scope: StoreScope&, file: Ast::File&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                row: i64 = store_scope_row(store_scope, ident_name_of(receiver))
+                return false if row < 0
+                first: (found: bool, type_expression: Ast::Expr, module_name: sview @source) = declared_parameter(file.top_decls, function_name, 0, "")
+                type_name: sview = reference_store_type_name(store_scope.bindings[row.usize()].type_expression)
+                first.found and type_name != "" and type_name == reference_store_type_name(first.type_expression)
+
+        # Reports each array argument of a call that the call may store in storage freed later.
+        def check_kept_arguments(callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview], store_scope: StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                function_name: sview = kept_array_function(callee, facts, table)
+                return if function_name == ""
+                if callee is Expr.Field(receiver, _, _):
+                    return if not receiver_is_first_parameter(receiver, function_name, store_scope, file)
+                for kept in facts.kept_arguments |table| -> table:
+                    continue if kept.function_name != function_name
+                    source: Ast::Expr = given_argument(callee, arguments, argument_names, function_name, kept.source, table)
+                    array: RegionArrayOrigin = passed_region_array(source, store_scope)
+                    target_depth: i64 = stored_struct_depth(given_argument(callee, arguments, argument_names, function_name, kept.target, table), store_scope, facts)
+                    continue if not array.found or target_depth < 0 or array.depth.i64() <= target_depth
+                    region: sview = "<inferred>" if array.region == "" else array.region
+                    position: Ast::Pos = Ast::expr_pos(source)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscape, name: "", pos: position, line: position.line, expected: "", actual: region, expected_count: (kept.target + 1).u32(), state_code: 3})
