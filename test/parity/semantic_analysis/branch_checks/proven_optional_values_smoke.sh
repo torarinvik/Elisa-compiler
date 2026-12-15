@@ -4,14 +4,17 @@
 # a declaration, an argument, a result, an operand, a local without a type. So is a field, and an
 # optional whose copy was tested. Stage1 used to refuse it there.
 #
-# Both compilers must accept the two `_run.elisa` fixtures, and their programs must return 0 at -O0
-# and at -O2. Both must refuse every function of unproven_refused.elisa whose name ends in
-# `_refused`, where nothing shows the optional to hold a value of the expected type.
+# Where an optional number is expected, a reference to a number is read too; Stage1 used to give an
+# empty one.
 #
-# Stage1 must also refuse every such function of changed_field_refused.elisa, and
-# changed_before_branch_refused.elisa, whose reads are in a branch of a conditional, and
-# changed_in_loop_refused.elisa and changed_in_value_loop_refused.elisa. Stage0 accepts them, and
-# their programs read through null.
+# Both compilers must accept the fixtures whose names end in `_run`, and their programs must return
+# 0 at -O0 and at -O2. Both must refuse every function of unproven_refused.elisa whose name ends in
+# `_refused`, where nothing shows the optional to hold a value of the expected type. Stage1 used to
+# accept one in an assignment and in a field.
+#
+# Stage1 must also refuse the fixtures whose names start with `changed_`, where the optional may
+# have been emptied since the test. Stage0 accepts them, and their programs read through null.
+# kept_past_branch_run.elisa has the blocks after which a test still counts.
 #
 # Conditionals with an optional in a branch are owned_borrowed_branches_smoke.sh.
 set -euo pipefail
@@ -43,7 +46,7 @@ compile_object() {
     fi
 }
 
-for program in read_as_value_run read_in_other_forms_run; do
+for program in read_as_value_run read_as_optional_run read_in_other_forms_run kept_past_branch_run; do
     for compiler in stage0 stage1; do
         for level in -O0 -O2; do
             compile_object "$compiler" "$program" "$level" ||
@@ -63,7 +66,7 @@ done
 # The functions of FIXTURE that the checker named in LOG, in source order.
 refused_functions() {
     local fixture="$1" log="$2"
-    { grep -v 'warning:' "$log" || true; } | { grep -o "$fixture\.elisa:[0-9]*:.*expects" || true; } | cut -d: -f2 |
+    { grep -v 'warning:' "$log" || true; } | { grep -oE "$fixture\.elisa:[0-9]*:.*(expects|cannot assign)" || true; } | cut -d: -f2 |
         awk 'NR == FNR { refused[$1] = 1; next }
              /^def / { name = $2; sub(/\(.*/, "", name) }
              FNR in refused && !(name in shown) { shown[name] = 1; print name }' - "$FIXTURES/$fixture.elisa"
@@ -81,22 +84,16 @@ check_refused() {
 check_refused stage0 unproven_refused
 check_refused stage1 unproven_refused
 check_refused stage1 changed_field_refused
+check_refused stage1 changed_in_loop_refused
 
-compile_object stage1 changed_in_loop_refused && fail "stage1 accepted an optional that the loop empties"
-grep -q 'variable "size" expects i64, got optional' "$WORK/changed_in_loop_refused.stage1.log" ||
-    fail "stage1 refused the loop for another reason: $(cat "$WORK/changed_in_loop_refused.stage1.log")"
-
-value_loop=changed_in_value_loop_refused
-compile_object stage1 "$value_loop" && fail "stage1 accepted an optional that a loop value empties"
-for function in in_a_loop_value changed_by_an_inner_loop; do
-    grep -q "declined .*$function@" "$WORK/$value_loop.stage1.log" || fail "stage1 did not decline $function: $(cat "$WORK/$value_loop.stage1.log")"
+# The checker leaves these to the backend, which declines each function but `main`.
+for fixture in changed_in_value_loop_refused changed_before_branch_refused changed_in_branch_refused; do
+    log="$WORK/$fixture.stage1.log"
+    compile_object stage1 "$fixture" && fail "stage1 accepted an optional of $fixture that may be empty"
+    for function in $(grep -o '^def [a-z_]*' "$FIXTURES/$fixture.elisa" | cut -d' ' -f2 | grep -vx main); do
+        grep -q "declined .*$function@" "$log" || fail "stage1 did not decline $function: $(cat "$log")"
+    done
 done
 
-before_branch=changed_before_branch_refused
-compile_object stage1 "$before_branch" && fail "stage1 accepted an optional in a branch that a block before it empties"
-for function in $(grep -o '^def [a-z_]*_refused' "$FIXTURES/$before_branch.elisa" | cut -d' ' -f2); do
-    grep -q "declined .*$function@" "$WORK/$before_branch.stage1.log" || fail "stage1 did not decline $function: $(cat "$WORK/$before_branch.stage1.log")"
-done
-
-refused_count="$(cat "$FIXTURES/unproven_refused.elisa" "$FIXTURES/changed_field_refused.elisa" "$FIXTURES/changed_before_branch_refused.elisa" | grep -c '^def [a-z_]*_refused')"
+refused_count="$(cat "$FIXTURES"/*_refused.elisa | grep '^def ' | grep -c '_refused(')"
 echo "proven optional values smoke OK: proven optionals read as values, $refused_count unproven ones refused"

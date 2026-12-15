@@ -66,7 +66,8 @@ Narrow with either spelling:
 Inside, `e` is an ordinary borrow under the normal borrow rules.
 
 A null test narrows the optional under its own name. From there it is the value it holds, so it
-can be declared, passed or returned where one is expected, and used as an operand. A reference to
+can be declared, assigned, passed, returned or put in a field where one is expected, and used as an
+operand. Without a test each of these is refused, as in `cannot assign i64&? to i64`. A reference to
 a number is read:
 
 ```elisa
@@ -81,11 +82,14 @@ value (`i64?`, `Pair?`), and for a field: `if holder.held != null:` narrows `hol
 (`other: i64&? = held`) has the same value as the original, so a test of either narrows both,
 until the original is given another value.
 
+A reference to a number is read where an optional number is expected too: after the test,
+`size: i64? = held` holds the number.
+
 The test stops counting where its branch ends, and where the optional may have been given another
 value. For a local that is an assignment, or a call that takes it by `mutable &`. For a field it
 is also an assignment to the struct it is in, or to the same field through a reference to that
-struct. A loop that changes the optional is not covered by a test before the loop: test it again
-inside.
+struct. After an `if`, `match` or loop that may have changed the optional, test it again. A loop
+that changes it is not covered by a test before the loop either: test it again inside.
 
 Pass `&buffer` or `null` at the call site. An optional borrow can also be forwarded unchanged
 to another function that takes one.
