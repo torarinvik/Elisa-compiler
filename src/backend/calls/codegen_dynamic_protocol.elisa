@@ -11,18 +11,20 @@ extend Backend:
         struct ProtocolLayout:
             name: sview @source
             protocol_owner: sview @source
-            bindings: darray[sview @source]
+            bindings: darray[ValueType]
             record: u32
             owns_receiver: bool
 
-        def matching_bindings(left: darray[sview @source]&, right: darray[sview @source]&) -> bool can[Abort.Panic]:
-            left.count == right.count and all index in 0..<left.count where left[index] == right[index]
+        def matching_bindings(left: darray[ValueType]&, right: darray[ValueType]&) -> bool can[Abort.Panic]:
+            left.count == right.count and all index in 0..<left.count where value_type_identity_equal(left[index], right[index])
 
         def dynamic_package_type(spelling: sview @source, bindings: darray[sview @source], structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             name: sview @source = Ast::dynamic_protocol_name(spelling)
             shape: Ast::ProtocolShape = get Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, structs.visibility.current_owner) else return unmodeled_type()
+            concrete: darray[ValueType] = [annotation_ident_value_type(binding, 0, structs) for binding in bindings]
+            return unmodeled_type() if any binding in concrete where binding.kind == TypeKind.Unmodeled or binding.kind == TypeKind.Void
             for layout in structs.visibility.dynamic_layouts:
-                if layout.name == shape.name and layout.protocol_owner == shape.owner and layout.owns_receiver == Ast::owned_dynamic(spelling) and matching_bindings(layout.bindings, bindings):
+                if layout.name == shape.name and layout.protocol_owner == shape.owner and layout.owns_receiver == Ast::owned_dynamic(spelling) and matching_bindings(layout.bindings, concrete):
                     return ValueType{kind: TypeKind.Struct, bits: layout.record}
             # Keep a nominal identity even when all field layouts are equal.
             # Neither private field can be named in an Elisa source program.
@@ -31,7 +33,7 @@ extend Backend:
             pointer: ValueType = ValueType{kind: TypeKind.CStr, bits: 1}
             fields: darray[ValueType] = [pointer for label in labels]
             slot: i64 = register_record_layout(spelling, labels, fields, structs, structs.target.context)
-            structs.visibility.dynamic_layouts.push(ProtocolLayout{name: shape.name, protocol_owner: shape.owner, bindings: bindings, record: slot.u32(), owns_receiver: owns_receiver})
+            structs.visibility.dynamic_layouts.push(ProtocolLayout{name: shape.name, protocol_owner: shape.owner, bindings: concrete, record: slot.u32(), owns_receiver: owns_receiver})
             ValueType{kind: TypeKind.Struct, bits: slot.u32()}
 
         def dynamic_annotation(spelling: sview @source, arguments: darray[Expr], structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -235,12 +237,13 @@ extend Backend:
                 storage: LLVMValueRef = allocate_protocol_state(methods, update.method_slot, ctx, builder)
                 local_scope.protocol_outputs <- local_scope.protocol_outputs.push((update.offset, storage))
 
-        def dynamic_layout_matches(value: ValueType, receiver: sview, structs: StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
-            for layout in structs.visibility.dynamic_layouts:
-                continue if layout.record != value.bits
+        def dynamic_layout_matches(value: ValueType, receiver: sview, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            layouts: darray[ProtocolLayout] = [layout for layout in structs.visibility.dynamic_layouts if layout.record == value.bits]
+            for layout in layouts |structs|:
                 bindings: mutable darray[sview @source] @source = []
                 if implementation_bindings(layout.name, layout.protocol_owner, receiver, structs, bindings):
-                    return matching_bindings(layout.bindings, bindings)
+                    concrete: darray[ValueType] = [annotation_ident_value_type(binding, 0, structs) for binding in bindings]
+                    return matching_bindings(layout.bindings, concrete)
             false
 
         # Both compilers number methods by bytewise name order.
@@ -285,11 +288,11 @@ extend Backend:
                     return function_index_of_impl_member(fns, marker.name, line, offset)
             function_index_of_impl_member(fns, method, line, offset)
 
-        def dynamic_method_row(name: sview @source, owner: sview, receiver: ValueType, method: sview, fns: FnTable&, structs: StructTable&, package_type: ValueType) -> (row: i64, failure: sview @source) can[Abort.Panic, Memory.Allocate]:
+        def dynamic_method_row(name: sview @source, owner: sview, receiver: ValueType, method: sview, fns: FnTable&, structs: mutable StructTable&, package_type: ValueType) -> (row: i64, failure: sview @source) can[Abort.Panic, Memory.Allocate]:
             members: darray[Ast::EnumAnnotation] = [member for member in structs.visibility.dynamic_methods if member.owner == name and member.module == owner and member.name == method]
             return (-1, "dynamic protocol method declaration is missing or ambiguous") if members.count != 1
             receiver_mismatch: mutable bool = false
-            selected: i64 = for index in 0..<structs.visibility.impl_member_lines.count |selected: mutable i64 = -1, receiver_mismatch| -> selected:
+            selected: i64 = for index in 0..<structs.visibility.impl_member_lines.count |selected: mutable i64 = -1, receiver_mismatch, structs| -> selected:
                 continue if structs.visibility.impl_member_ifaces[index] != name or structs.visibility.impl_protocol_modules[index] != owner
                 concrete: sview = structs.visibility.impl_member_types[index]
                 continue if receiver.kind == TypeKind.Struct and structs.records.names[receiver.bits.usize()] != concrete
@@ -341,7 +344,7 @@ extend Backend:
                             continue if shape.associated_name(structs.visibility.dynamic_annotations, binding) != spelling
                             for layout in structs.visibility.dynamic_layouts:
                                 if layout.record == package_type.bits and binding < layout.bindings.count:
-                                    return layout.bindings[binding]
+                                    return spelling
                             return "$hidden"
                         return spelling
             ""
@@ -349,7 +352,18 @@ extend Backend:
         def declared_slot_type(package_type: ValueType, method: sview, slot: usize, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
             name: sview @source = declared_slot_name(package_type, method, slot, structs)
             return unmodeled_type() if name == ""
-            payload: ValueType = ValueType{kind: TypeKind.CStr, bits: 1} if name == "$hidden" else annotation_ident_value_type(name, 0, structs)
+            payload: ValueType = |structs|
+                if name == "$hidden":
+                    ValueType{kind: TypeKind.CStr, bits: 1}
+                else:
+                    resolved: mutable ValueType = unmodeled_type()
+                    protocol: sview @source = dynamic_interface(package_type, structs)
+                    if Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, protocol, dynamic_interface_owner(package_type, structs)) is shape:
+                        for index in 0..<shape.associated_count |resolved|:
+                            continue if shape.associated_name(structs.visibility.dynamic_annotations, index) != name
+                            for layout in structs.visibility.dynamic_layouts |resolved|:
+                                resolved <- copied_type(layout.bindings[index]) if layout.record == package_type.bits and index < layout.bindings.count
+                    annotation_ident_value_type(name, 0, structs) if resolved.kind == TypeKind.Unmodeled else resolved
             return payload if slot != 0 or payload.kind == TypeKind.Unmodeled
             if declared_method_family(dynamic_interface(package_type, structs), dynamic_interface_owner(package_type, structs), method, structs) is family:
                 return payload if family == ""
