@@ -16,6 +16,7 @@ extend Semantic:
             NoLiteral
             Integer
             Text
+            Null
 
         # The value of one branch: its type row (0 where it is not known, as for a string
         # literal), what Elisa-core writes before the type of a reference (`mutable `,
@@ -193,12 +194,15 @@ extend Semantic:
         def named_branch_value(name: sview, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
             can Memory.Allocate, Abort.Panic:
                 bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
-                return branch_value_of_row(0) if not bound.found or bound.place.type_id == 0
-                place: ViewArgumentLocal = bound.place
+                (local_branch_value(bound.place, table) can Global{Read,Write}) if bound.found else branch_value_of_row(0)
+
+        # The value the local or global PLACE holds.
+        def local_branch_value(place: ViewArgumentLocal, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                return branch_value_of_row(0) if place.type_id == 0
                 is_unsaid_reference: bool = place.reference_marks != "" and not is_borrowed_row(place.type_id, table)
                 type_id: u32 = (intern_type_one(SemTypeKind.Ref, "ref", place.type_id, table) can Global{Read,Write}) if is_unsaid_reference else place.type_id
-                is_owned_tuple: bool = interned_kind(place.type_id, table) == SemTypeKind.Tuple
-                BranchValue{type_id: type_id, reference_marks: place.reference_marks, written: place.spelling if is_owned_tuple else place.array_spelling, literal: BranchLiteral.NoLiteral}
+                BranchValue{type_id: type_id, reference_marks: place.reference_marks, written: place.array_spelling, literal: BranchLiteral.NoLiteral}
 
         # The value of the last expression of STATEMENTS followed by YIELDED, read with the
         # locals the statements declare.
@@ -218,8 +222,7 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 values: (then_branch: BranchValue, else_branch: BranchValue) = conditional_branch_values(condition, then_value, else_value, locals, globals, table) can Global{Read,Write}
                 agreement: BranchAgreement = branch_agreement(values.then_branch, values.else_branch, table) can Global{Read,Write}
-                return branch_value_of_row(0) if agreement != BranchAgreement.Agree
-                values.then_branch if values.then_branch.type_id != 0 else values.else_branch
+                joined_agreeing_value(values.then_branch, values.else_branch, table) if agreement == BranchAgreement.Agree else branch_value_of_row(0)
 
         # The values of the two branches of a conditional, the first read with the names its
         # condition binds and the second with those it shows to be present by failing.
@@ -249,6 +252,26 @@ extend Semantic:
                 literal: BranchValue = branch_value_of_row(intern_type_one(SemTypeKind.Container, "array", element.type_id, table) can Global{Read,Write})
                 BranchValue{..literal, written: intern_joined_text(bytes, table)}
 
+        # The value of the tuple literal of ELEMENTS, whose elements Elisa-core names by their
+        # places: `(_0: int, _1: bool)`.
+        def tuple_literal_value(elements: darray[Ast::Expr] @source, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                element_rows: mutable darray[u32] = []
+                bytes: mutable darray[u8] = []
+                bytes.push(40)
+                for element in elements |element_rows, bytes, locals, table|:
+                    held: BranchValue = branch_value(element, locals, globals, table) can Global{Read,Write}
+                    return branch_value_of_row(0) if held.type_id == 0
+                    bytes.extend(", ") if element_rows.count > 0
+                    bytes.push(95)
+                    push_int(&bytes, element_rows.count.i64())
+                    bytes.extend(": ")
+                    bytes.extend(branch_value_spelling(held, held, 0, table) can Global{Read,Write})
+                    element_rows.push(held.type_id)
+                bytes.push(41)
+                literal: BranchValue = branch_value_of_row(intern_type(SemTypeKind.Tuple, "tuple", element_rows, table) can Global{Read,Write})
+                BranchValue{..literal, written: intern_joined_text(bytes, table)}
+
         # What VALUE yields as a branch.
         def branch_value(value: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
             can Memory.Allocate, Abort.Panic:
@@ -267,6 +290,8 @@ extend Semantic:
                     Expr.StringLit(_, _):
                         return BranchValue{type_id: 0, reference_marks: "", written: "", literal: BranchLiteral.Text}
                     Expr.Ident(name, _):
+                        absent: BranchValue = branch_value_of_row(0)
+                        return BranchValue{..absent, literal: BranchLiteral.Null} if name == "null"
                         return named_branch_value(name, locals, globals, table) can Global{Read,Write}
                     Expr.Field(object, field_name, pos):
                         enum_name: sview @source = branch_enum_name(object, locals, table)
@@ -298,6 +323,10 @@ extend Semantic:
                         return joined_arm_value(arms, locals, globals, table) can Global{Read,Write}
                     Expr.Block(statements, yielded, _, _):
                         return block_branch_value(statements, yielded, locals, globals, table) can Global{Read,Write}
+                    Expr.GetElse(guarded, _, get_pos) | Expr.Refinement(_, guarded, get_pos):
+                        return recovered_branch_value(guarded, get_pos, locals, globals, table) can Global{Read,Write}
+                    Expr.Tuple(elements, _):
+                        return tuple_literal_value(elements, locals, globals, table) can Global{Read,Write}
                     Expr.Array(elements, _):
                         literal: BranchValue = branch_value_of_row(view_argument_value_row(value, locals, globals, table) can Global{Read,Write})
                         return BranchValue{..literal, written: array_literal_spelling(elements, locals, table)} if literal.type_id != 0 or elements.count == 0
@@ -346,8 +375,11 @@ extend Semantic:
                 return (interned_name(place, table) if place_kind == SemTypeKind.String else "static u8&") if value.literal == BranchLiteral.Text
                 return interned_name(place, table) if value.literal == BranchLiteral.Integer and place_kind == SemTypeKind.Int
                 held: u32 = held_row(value.type_id, table) can Global{Read,Write}
-                by_row: sview @source = definite_row_spelling(held, table)
+                return "null" if value.literal == BranchLiteral.Null
                 written: sview @source = value.written if value.written != "" else other.written
+                # A tuple's row does not hold the names of its elements.
+                is_named_tuple: bool = written != "" and interned_kind(held, table) == SemTypeKind.Tuple
+                by_row: sview @source = "" if is_named_tuple else definite_row_spelling(held, table)
                 bytes: mutable darray[u8] = []
                 is_borrowed: bool = is_borrowed_row(value.type_id, table)
                 bytes.extend(value.reference_marks) if is_borrowed

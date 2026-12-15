@@ -7,12 +7,21 @@
 # Both compilers must refuse each pair in owned_beside_borrowed_refused.elisa at the same
 # place and in the same words. They must accept agreeing_branches_run.elisa, whose branches
 # agree or are a number and a reference to one where the number is expected, and its program
-# must return 28 on both. Neither the frontend nor the standard library has such a pair.
+# must return 28 on both.
 #
 # An optional may stand beside a value. The conditional is then an optional
 # (value_beside_optional_run.elisa), or, where a null test has shown the optional to hold a
 # value, that value (proven_optional_run.elisa, narrowed_reference_run.elisa). Neither compiler
 # may make a program of an optional that nothing shows to hold one (unproven_optional_refused.elisa).
+#
+# The same holds for a value given to one place: a function declared to return a `Pair&` that
+# returned a `Pair` handed out the address of storage it had left, and a `get` took a fallback
+# of any type. mismatched_place_refused.elisa holds these with `null` beside a value, and
+# matching_place_run.elisa the forms that fit. Neither the frontend nor the standard library has
+# a refused pair, return or fallback.
+#
+# A float beside an integer makes a float (float_beside_integer_run.elisa). Stage1 took the
+# type of the first branch and cut the float short.
 #
 # Each program runs at -O0 and at -O2.
 set -euo pipefail
@@ -44,14 +53,20 @@ compile_object() {
     fi
 }
 
-refused=owned_beside_borrowed_refused
-for compiler in stage0 stage1; do
-    compile_object "$compiler" "$refused" && fail "$compiler accepted a value beside a reference"
-    grep -v 'warning:' "$WORK/$refused.$compiler.log" | grep -o "$refused\.elisa:.*" | LC_ALL=C sort >"$WORK/$compiler.errors" || true
-done
-pairs="$(grep -c 'are incompatible' "$WORK/stage0.errors" || true)"
-[[ "$pairs" == 22 ]] || fail "stage0 refuses $pairs pairs, not 22: $(cat "$WORK/stage0.errors")"
-diff "$WORK/stage0.errors" "$WORK/stage1.errors" >&2 || fail "stage1 does not refuse the pairs as stage0 does"
+# Both compilers must refuse FIXTURE with the same COUNT errors at the same places.
+expect_refusals() {
+    local fixture="$1" count="$2" compiler refused
+    for compiler in stage0 stage1; do
+        compile_object "$compiler" "$fixture" && fail "$compiler accepted $fixture"
+        grep -v 'warning:' "$WORK/$fixture.$compiler.log" | grep -o "$fixture\.elisa:.*" | LC_ALL=C sort >"$WORK/$compiler.errors" || true
+    done
+    refused="$(wc -l <"$WORK/stage0.errors" | tr -d ' ')"
+    [[ "$refused" == "$count" ]] || fail "stage0 gives $refused errors in $fixture, not $count: $(cat "$WORK/stage0.errors")"
+    diff "$WORK/stage0.errors" "$WORK/stage1.errors" >&2 || fail "stage1 does not refuse $fixture as stage0 does"
+}
+
+expect_refusals owned_beside_borrowed_refused 22
+expect_refusals mismatched_place_refused 42
 
 # Both compilers must accept FIXTURE, and its program must return EXPECTED, when a runtime object
 # is there to link it with.
@@ -73,6 +88,8 @@ expect_return() {
 }
 
 expect_return agreeing_branches_run 28
+expect_return matching_place_run 76
+expect_return float_beside_integer_run 0
 expect_return narrowed_reference_run 9
 expect_return value_beside_optional_run 0
 expect_return proven_optional_run 0
@@ -87,7 +104,7 @@ done
 
 source "$ROOT/test/parity/shared/build_parse_report.sh"
 source "$ROOT/test/parity/shared/source_reports.sh"
-false_positives="$(source_report_count 'arms are incompatible|branches are incompatible')"
-[[ "$false_positives" == 0 ]] || fail "$false_positives pairs reported across the frontend and the standard library"
+false_positives="$(source_report_count 'arms are incompatible|branches are incompatible|return type expects|get fallback expects')"
+[[ "$false_positives" == 0 ]] || fail "$false_positives mismatches reported across the frontend and the standard library"
 
-echo "owned and borrowed branches smoke OK: $pairs pairs refused as stage0 refuses them, agreeing branches run"
+echo "owned and borrowed branches smoke OK: 64 mismatches refused as stage0 refuses them, agreeing programs run"
