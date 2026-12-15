@@ -17,7 +17,7 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
 
-for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop resumable_cancel_drops resumable_cancel_drops_in_loop resumable_region_answer resumable_no_reply resumable_generators_library resumable_module_large_values resumable_borrowed_capture_scoped resumable_fallible_production; do
+for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop resumable_cancel_drops resumable_cancel_drops_in_loop resumable_region_answer resumable_no_reply resumable_generators_library resumable_module_large_values resumable_borrowed_capture_scoped resumable_fallible_production resumable_owned_values resumable_kept_arguments resumable_borrowed_reply; do
   for level in -O0 -O2; do
     if ! "$ELISAC" "$level" -emit obj -o "$work/$program.o" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1; then
       fail "$program $level: rejected: $(head -1 "$work/out.txt")"
@@ -62,8 +62,16 @@ expect_refusal resumable_install_shape.neg 'resumable_install_shape.neg.elisa:16
 expect_refusal resumable_resume_twice.neg 'resumable_resume_twice.neg.elisa:9: linear value "rest" cannot be used: usage facts were consumed by argument to call "Effects.resume"'
 expect_refusal resumable_dropped.neg 'resumable_dropped.neg.elisa:8:5-8: linear value "rest" must be consumed before scope exit'
 expect_refusal resumable_borrowed_capture.neg 'resumable_borrowed_capture.neg.elisa:12: resumable handler "Into" captures a reference or view, and its continuation can outlive the installation through its answer, a capture or a global; capture values only'
+expect_refusal resumable_owned_capture.neg 'resumable_owned_capture.neg.elisa:11: resumable handler "Offset" captures a value that owns storage, such as an array, and its continuation can outlive the installation and that storage through its answer, a capture or a global; pass the value to the helper or send it with an operation, which copy it'
+expect_refusal resumable_borrowed_argument.neg 'resumable_borrowed_argument.neg.elisa:12: "count" in this resumable installation is or holds a reference or view, and its continuation can outlive the installation through its answer, a capture or a global; pass values only'
+expect_refusal resumable_borrowed_field.neg 'resumable_borrowed_field.neg.elisa:17: "held" in this resumable installation is or holds a reference or view, and its continuation can outlive the installation through its answer, a capture or a global; pass values only'
+# Both sides of the pipe are refused: what the producer sends and the reply the consumer gets.
+expect_refusal resumable_borrowed_item.neg 'resumable_borrowed_item.neg.elisa:20: "item" in this resumable installation is or holds a reference or view, and its continuation can outlive the installation through its answer, a capture or a global; pass values only
+resumable_borrowed_item.neg.elisa:24: "receive" in this resumable installation is or holds a reference or view, and its continuation can outlive the installation through its answer, a capture or a global; pass values only'
+expect_refusal resumable_borrowed_module_answer.neg 'resumable_borrowed_module_answer.neg.elisa:13: resumable handler "Park" captures a reference or view, and its continuation can outlive the installation through its answer, a capture or a global; capture values only'
+expect_refusal resumable_nested_growth.neg 'resumable_nested_growth.neg.elisa:21: a clause of this resumable installation, "Gather__told", grows storage that its capture "items" borrows, but a clause that goes on after its resume is continued where the region of that storage is unknown; resume in tail position or cancel in every clause'
 expect_refusal resumable_fallible_resume.neg 'resumable_fallible_resume.neg.elisa:21: resumable handler "Doubling" is installed around a helper that can fail, so its clauses may continue the computation only by `return Effects::resume(...)` or `return Effects::proceed(...)` in tail position, where the installation raises the failure; cancel, or answer, otherwise'
 expect_refusal resumable_effect_role_source.neg 'resumable_effect_role_source.neg.elisa:2:2-14: unknown function annotation @elisa_effect on "pretend"'
 
 [ "$failures" -eq 0 ] || { echo "resumable effect smoke: $failures failure(s)" >&2; exit 1; }
-echo "resumable effect smoke OK: deep, cancelled and mixed resumptions run at -O0 and -O2, cancellation releases owned regions, a failing producer raises through its installation; misuse is refused"
+echo "resumable effect smoke OK: deep, cancelled and mixed resumptions run at -O0 and -O2, cancellation releases owned regions, a failing producer raises through its installation, parked routines and pipes run in turns; misuse and escaping borrows are refused"

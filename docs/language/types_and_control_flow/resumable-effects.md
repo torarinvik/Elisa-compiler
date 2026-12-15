@@ -50,12 +50,32 @@ the same handler may reply immediately. Stage1 implements this subset:
   releases the frames and the installation's region.
 - An answer may own region storage, such as a `darray`: it is built in the
   installation's region, which the caller's region adopts.
-- A resumable handler may capture a reference or view only where its
-  continuation cannot outlive the installation. The continuation is linear,
-  so it outlives the installation only by moving into the answer, into
-  storage a capture reaches, or into a global. An installation is refused
-  when the answer or a capture type can hold an `Effects::Resume`, directly
-  or through a struct, enum or alias, or when a clause may write a global.
+- A continuation may leave its installation. It is linear, so it does so only
+  by moving into the answer, into storage a capture reaches, or into a
+  global. Where the answer or a capture type can hold an `Effects::Resume`,
+  directly or through a struct, enum or alias, or where a clause may write a
+  global, nothing the suspended computation keeps may borrow: a reference or
+  view is refused as a handler capture, as an argument of the helper and as an
+  operation's parameter or reply, also inside a struct passed by value.
+  Elsewhere the installation outlives the continuation and all may borrow.
+- Storage an operation sends or receives belongs to whoever keeps it. A reply
+  that owns storage, such as a `darray`, is copied into the region the
+  computation uses it in, so the clause or the function that resumed may end
+  first. An argument that owns storage is copied for the clause where its
+  answer, or storage a capture borrows, may keep it; where neither can, as for
+  a numeric answer without borrowed captures, the clause reads it in place. A
+  dict, a set or an enum owning storage has no such copy and is refused.
+- Where a continuation may leave its installation, the computation copies the
+  arguments of its helper that own storage, since the function that built them
+  may return first. A handler capture that owns storage is refused there: pass
+  the value to the helper, or send it with an operation.
+- A clause may grow storage a capture borrows, such as a `darray` it collects
+  into, if every clause of its handler cancels or resumes in tail position.
+  A clause that goes on after its resume is continued from inside itself,
+  where the region of that storage is unknown, so the growth is refused.
+- To share storage with a computation that leaves its installation, pass its
+  address as a `uintptr` and cast it back under `trusted Unsafe.PointerCast`.
+  The program then vouches for the lifetime.
 - A resume in tail position (`return Effects::resume(...)`,
   `return Effects::proceed(...)`, or either as the clause's last statement)
   ends the clause and its storage, then the installation's driver loop runs
@@ -113,6 +133,50 @@ two-way coroutines on these handlers:
 can Generators::Generate[i64, i64] with Generators::Each(fn(value: i64) -> bool => value < 10, -1):
     return naturals(0)
 ```
+
+`std:scheduling.elisa` runs such parked computations in turns on one thread,
+with no runtime behind it:
+
+- A routine performs `Cooperate[Final].pause()` and returns `finished(value)`.
+  Installed with `Park()` it answers a linear `Routine[Final]`.
+  `round_robin(routines)` runs them until all have finished and returns their
+  values in finishing order; `abandon(routines)` cancels them.
+- A producer performs `Send[Item].send(item)` under `Offer()`, a consumer
+  performs `Receive[Item, Final].receive()` under `Await()`.
+  `piped(producer, consumer, capacity)` joins them by a queue of at most
+  `capacity` items: the producer waits while the queue is full, `receive`
+  answers null once the producer is exhausted, and a consumer that finishes
+  early cancels the producer.
+
+```elisa
+def countdown(name: i64, turns: i64) -> Scheduling::Routine[i64] can[Scheduling::Cooperate[i64]]:
+    for turn in 0..<turns:
+        Scheduling::Cooperate[i64].pause()
+    Scheduling::finished(name)
+
+def started(name: i64, turns: i64) -> Scheduling::Routine[i64]:
+    can Scheduling::Cooperate[i64] with Scheduling::Park():
+        return countdown(name, turns)
+```
+
+An installation names its effect with concrete types, so `started` cannot be
+generic over the routine's value.
+
+`std:parking.elisa` carries a parked computation across a foreign boundary. A
+computation may not be suspended through a foreign frame, and a C interface
+cannot own a linear value, so the library returns a ticket and keeps the
+computation:
+
+- `Parking::park(rest)` answers a `Ticket` of two numbers, or null after
+  cancelling `rest` where there is no memory.
+- `Parking::claim[Reply, Answer](ticket)` gives the computation back once. A
+  spent or stale ticket answers null.
+- `Parking::count()` is the number of computations parked.
+
+The ticket does not record its types: `claim` must name those the computation
+was parked with. Tickets belong to one thread and to the library that issued
+them. Every ticket must be claimed, then resumed or cancelled, before that
+library is unloaded.
 
 The following sections specify the complete one-shot suspension extension.
 
