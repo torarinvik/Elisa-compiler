@@ -783,6 +783,7 @@ generic_effect_fixture="$ROOT/test/parity/fixtures/generic_protocol_effects"
 check_separate_effect_callbacks "$generic_effect_fixture"
 check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_protocol" main
 check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_hidden_protocol" main
+check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_protocol_collection" main
 for compiler in "$STAGE0" "$STAGE1"; do
     if "$compiler" -emit obj -O0 -o "$WORK/missing-generic-callback.o" "$generic_effect_fixture/missing_instance.elisa" >"$WORK/missing-generic-callback.log" 2>&1; then
         echo "FAIL: $compiler used Adjust[i64] to satisfy the missing Adjust[i32] operation" >&2
