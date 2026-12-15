@@ -75,7 +75,7 @@ def wrong_arity(values: darray[i64]) -> void:
 ELISA
 )
 grep -q 'L6 function "consume" expects 1 arguments, got 2' <<< "$out" || fail "wrong-arity call diagnostic missing: $out"
-grep -q 'L4 argument 1 to "consume" expects bool, got container' <<< "$out" || fail "matching-arity call type diagnostic missing: $out"
+grep -Fq 'L4 argument 1 to "consume" expects bool, got darray[i64]' <<< "$out" || fail "matching-arity call type diagnostic missing: $out"
 grep -q 'L6 argument 1 to "consume"' <<< "$out" && fail "wrong-arity call used an inapplicable signature: $out"
 
 # 10. A by-reference darray parameter must be compared by its referent element type.
