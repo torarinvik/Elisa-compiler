@@ -52,6 +52,20 @@ PYTHON
         cmp "$WORK/output0" "$WORK/output1"
     done
 done
+# Explicit generic arguments must agree with the package's associated type.
+generic_fixture="$ROOT/test/differential/cases/protocols_and_impls/dynamic_protocol_generic_associated.elisa"
+sed 's/obtain\[i64\](wide)/obtain[i32](wide)/' "$generic_fixture" > "$WORK/wrong-associated-width.elisa"
+for compiler in "$STAGE0" "$STAGE1"; do
+    if "$compiler" -emit obj -O2 -o "$WORK/wrong-associated-width.o" "$WORK/wrong-associated-width.elisa" > "$WORK/compile.log" 2>&1; then
+        echo "accepted a dynamic protocol with the wrong associated type: $compiler" >&2
+        exit 1
+    fi
+    if [[ -e "$WORK/wrong-associated-width.o" ]] || ! grep -E 'argument 1 to "obtain" expects .*i32.*, got .*i64' "$WORK/compile.log"; then
+        cat "$WORK/compile.log" >&2
+        exit 1
+    fi
+done
+
 # A module's package cannot be passed to a same-named root protocol.
 awk '
     /^def main/ { print "def consume(reader: dyn Reader) -> i32:"; print "    reader.read()"; print "" }
