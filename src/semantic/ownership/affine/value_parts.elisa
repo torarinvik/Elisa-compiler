@@ -165,7 +165,7 @@ extend Semantic:
 
         # Records the parts of the local `name`, which starts a scope of its own.
         def affine_bind_parts(name: sview @source, source: AffineBindingSource, annotations: darray[Ast::EnumAnnotation]&, linear_types: darray[LinearDeclaration]&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, in_scope: mutable darray[sview]&, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 return if name == "" or name == "_"
                 labels: darray[sview] = affine_tuple_labels(source, annotations, table)
                 first: usize = table.affine_consumers.parts.count
@@ -180,14 +180,45 @@ extend Semantic:
                     in_scope.push(part.place) if part.linear
 
         # Records the parts of `whole`, a value of type `type_id`, and the parts of those.
-        def affine_add_parts(whole: sview @source, type_id: u32, labels: darray[sview]&, declared: Ast::Pos, depth: u32, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
+        def reject_affine_aggregate_copy(value: Ast::Expr, purpose: sview @source, table: lmut SymbolTable, target: sview @source = "", aggregate_only: bool = false) -> void:
             can Memory.Allocate, Abort.Panic:
+                place: sview @source = affine_moved_place(value, table)
+                return if not affine_has_parts(place, table) and (aggregate_only or not affine_is_part(place, table))
+                position: Ast::Pos = Ast::expr_pos(value)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineMoveRequired, name: place, line: position.line, pos: position, expected: purpose, actual: target, detail: "container"})
+
+        def check_affine_tuple_binding(targets: darray[Ast::Expr]&, operator: TokenKind, value: Ast::Expr, source: AffineBindingSource, annotations: darray[Ast::EnumAnnotation]&, linear_types: darray[LinearDeclaration]&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, in_scope: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                tuple_type: u32 = source.type_id
+                return if interned_kind(tuple_type, table) != SemTypeKind.Tuple
+                return if interned_elem_count(tuple_type, table).usize() != targets.count
+                return if operator != TokenKind.Assign
+                for index in 0..<targets.count |names, local_types, local_type_ids, flags, in_scope, table|:
+                    element: u32 = interned_elem(tuple_type, index.u32(), table)
+                    type_name: sview @source = interned_name(element, table)
+                    is_linear: bool = any declaration in linear_types where qualified_name_matches(type_name, declaration.module, declaration.name) or (type_name == declaration.name and struct_affinity_module_visible(table, declaration.module, type_name))
+                    if targets[index] is Expr.Ident(name, position):
+                        if name == "_":
+                            if is_linear:
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.LinearScopeExit, name: name, line: position.line, pos: position, expected: "", actual: ""})
+                            continue
+                        names.push(name)
+                        local_types.push(type_name)
+                        local_type_ids.push(element)
+                        flags.push(affine_interned_holds_handles(element, 0, table))
+                        table <- affine_bind_parts(name, AffineBindingSource{annotation: (Ast::Expr.Absent), value: (Ast::Expr.Absent), type_id: element, declared: position}, annotations, linear_types, names, local_types, local_type_ids, flags, in_scope, table)
+                        in_scope.push(name) if is_linear and not affine_has_parts(name, table)
+
+        def affine_add_parts(whole: sview @source, type_id: u32, labels: darray[sview]&, declared: Ast::Pos, depth: u32, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 return if type_id == 0 or depth > 16
                 kind: SemTypeKind = interned_kind(type_id, table)
                 if kind == SemTypeKind.Tuple:
                     for position in 0..<interned_elem_count(type_id, table) |table| -> table:
                         label: sview = labels[position.usize()] if position.usize() < labels.count else ""
                         table <- affine_add_part(whole, label, position.usize(), interned_elem(type_id, position.u32(), table), declared, depth, linear_types, table)
+                elif kind == SemTypeKind.Container and affine_interned_holds_handles(type_id, 0, table):
+                    table <- affine_add_generic_record_parts(whole, type_id, declared, depth, linear_types, table)
                 elif kind == SemTypeKind.Named and struct_is_affine(table, interned_name(type_id, table)):
                     owner: sview = interned_name(type_id, table)
                     row: mutable u32 = struct_field_owner_head(table, owner)
@@ -200,8 +231,37 @@ extend Semantic:
                             position <- position + 1
                         row <- table.struct_field_owner_next[row.usize()]
 
+        # An applied record owns the fields after substitution. An unused
+        # type argument alone does not make a record own anything.
+        def affine_add_generic_record_parts(whole: sview @source, type_id: u32, declared: Ast::Pos, depth: u32, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                application: sview = interned_name(type_id, table)
+                owner: sview = affine_last_segment(application)
+                argument_count: u32 = interned_elem_count(type_id, table)
+                return if argument_count == 0
+                declaration: Symbol? =
+                    for symbol in table.symbols |selected: Symbol? = null| -> selected:
+                        continue if symbol.kind != SymbolKind.Struct or symbol.name != owner
+                        continue if not qualified_name_matches(application, symbol.module_owner, owner) and not (application == owner and struct_affinity_module_visible(table, symbol.module_owner, owner))
+                        return if selected != null
+                        selected <- symbol
+                if declaration is record:
+                    formals: darray[sview @source] = [table.generic_param_names[row] for row in 0..<table.generic_param_names.count if table.generic_param_lines[row] == record.line and table.generic_param_owner_offsets[row] == record.offset]
+                    return if formals.count != argument_count.usize()
+                    arguments: darray[u32] = [interned_elem(type_id, index, table) for index in 0..<argument_count]
+                    row: mutable u32 = struct_field_owner_head(table, owner)
+                    position: mutable usize = 0
+                    while row != SYMBOL_INDEX_ROW_NONE |row, position, table|:
+                        slot: usize = row.usize()
+                        if table.struct_field_owner[slot] == owner and struct_field_module_at(table, slot) == record.module_owner:
+                            field: sview @source = table.struct_field_name[slot]
+                            applied_field: u32 = affine_call_substitute_alias_type_args(table.struct_field_type_id[slot], formals, arguments, 0, table)
+                            table <- affine_add_part(whole, field, position, applied_field, declared, depth, linear_types, table)
+                            position <- position + 1
+                        row <- table.struct_field_owner_next[slot]
+
         def affine_add_part(whole: sview @source, label: sview, position: usize, type_id: u32, declared: Ast::Pos, depth: u32, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 return if not affine_interned_holds_handles(type_id, 0, table)
                 path: mutable darray[u8] = []
                 path.extend(whole)

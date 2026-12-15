@@ -17,6 +17,12 @@ Use `dyn Painter` when the concrete painter is selected at runtime. `dyn Painter
 
 A method declared with `self: mutable Self&` requires an exclusive receiver. Pack a mutable binding with `dyn Counter(&counter)` to borrow it exclusively, or transfer a value into `owned dyn Counter` with `dyn Counter(move counter)`. The owned package moves as a unit and drops its receiver when it leaves scope.
 
+Records and tuples can hold owned packages. Move a field to transfer that field
+alone. The aggregate drops the remaining owned fields when it leaves scope,
+including when a suspended computation is cancelled. A generic record's
+ownership follows its instantiated fields, so an unused type parameter creates
+no ownership obligation.
+
 A collection such as `darray[dyn Expert]` can hold packages backed by different implementations of the same protocol. An explicit type such as `dyn Expert[Count]` fixes the associated `State` to `Count`. With `dyn Expert`, the compiler tracks the hidden state through the package that produced it.
 
 ```elisa

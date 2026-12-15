@@ -170,11 +170,47 @@ extend Backend:
         # and eliding there would skip a drop that is still owed. The flag is an entry
         # alloca with constant stores, so mem2reg folds it and the branch away whenever
         # the move is unconditional; only a genuinely conditional move pays for a branch.
+        def aggregate_owns_protocol(value: ValueType, structs: StructTable&, depth: usize = 0) -> bool can[Abort.Panic]:
+            return false if value.kind != TypeKind.Struct or value.bits.usize() >= structs.records.names.count or depth > 64
+            index: usize = value.bits.usize()
+            return false if type_has_drop_hook(structs, structs.records.names[index]) or dynamic_interface(value, structs) != ""
+            start: usize = structs.records.field_start[index]
+            count: usize = structs.records.field_count[index]
+            any field in structs.records.field_types[start..<start + count] where owned_package(field, structs) or aggregate_owns_protocol(field, structs, depth + 1)
+
+        # A zero destructor pointer marks a moved-out field. Whole-value moves
+        # disarm the existing scope flag. Fields can move independently.
+        def emit_owned_aggregate_drop(value: LLVMValueRef, value_type: ValueType, structs: StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if owned_package(value_type, structs):
+                destroy: LLVMValueRef = LLVMBuildExtractValue(builder, value, 2, "protocol.aggregate.destroy")
+                present: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::NE, destroy, LLVMConstNull(LLVMTypeOf(destroy)), "protocol.aggregate.live")
+                function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+                drop: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "protocol.aggregate.drop")
+                next: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "protocol.aggregate.after")
+                _ = LLVMBuildCondBr(builder, present, drop, next)
+                LLVMPositionBuilderAtEnd(builder, drop)
+                receiver: LLVMValueRef = LLVMBuildExtractValue(builder, value, 0, "protocol.aggregate.receiver")
+                arguments: darray[LLVMValueRef] = [receiver]
+                raw: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
+                _ = LLVMBuildCall2(builder, hidden_signature(1, ctx), destroy, raw, 1, "")
+                _ = LLVMBuildBr(builder, next)
+                LLVMPositionBuilderAtEnd(builder, next)
+                return
+            return if not aggregate_owns_protocol(value_type, structs)
+            slot: usize = value_type.bits.usize()
+            start: usize = structs.records.field_start[slot]
+            while remaining > 0 |remaining: usize = structs.records.field_count[slot]|:
+                remaining <- remaining - 1
+                element: ValueType = structs.records.field_types[start + remaining]
+                if owned_package(element, structs) or aggregate_owns_protocol(element, structs):
+                    item: LLVMValueRef = LLVMBuildExtractValue(builder, value, remaining.u32(), "protocol.aggregate.field")
+                    emit_owned_aggregate_drop(item, element, structs, ctx, builder)
+
         def register_drop_cleanup(var_name: sview @source, declared_type: ValueType, slot: LLVMValueRef, line: u32, local_scope: mutable Scope&, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return if:
                 declared_type.kind != TypeKind.Struct
                 declared_type.bits.usize() >= structs.records.names.count
-                not owned_package(declared_type, structs) and not type_has_drop_hook(structs, structs.records.names[declared_type.bits.usize()])
+                not owned_package(declared_type, structs) and not aggregate_owns_protocol(declared_type, structs) and not type_has_drop_hook(structs, structs.records.names[declared_type.bits.usize()])
             flag_type: ValueType = ValueType{kind: TypeKind.Bool, bits: 1}
             flag_llvm: LLVMTypeRef = llvm_type_of(flag_type, structs, ctx)
             # Armed at the declaration itself: the value is live from here. A path that
@@ -288,6 +324,42 @@ extend Backend:
 
         # `move x` hands the obligation to whoever receives the value, so the declaring
         # scope must not also drop it.
+        def protocol_aggregate_place(place: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match place:
+                Expr.Ident(name, _):
+                    return struct_address_of(name, local_scope, structs, ctx, builder) if aggregate_owns_protocol(lookup_type(local_scope, name), structs)
+                Expr.Paren(inner, _):
+                    return protocol_aggregate_place(inner, local_scope, fns, structs, generics, ctx, builder)
+                Expr.Field(object, field, _):
+                    receiver: ValueType = expression_type(object, local_scope, fns, structs, generics)
+                    return null if not aggregate_owns_protocol(receiver, structs)
+                    position: i64 = field_index_of(structs, receiver.bits.usize(), field)
+                    if position >= 0 and protocol_aggregate_place(object, local_scope, fns, structs, generics, ctx, builder) is base:
+                        return LLVMBuildStructGEP2(builder, llvm_type_of(receiver, structs, ctx), base, position.u32(), "protocol.aggregate.field")
+                Expr.Index(object, key, _):
+                    receiver: ValueType = expression_type(object, local_scope, fns, structs, generics)
+                    position: i64 = tuple_subscript(receiver, key, structs)
+                    if position >= 0 and protocol_aggregate_place(object, local_scope, fns, structs, generics, ctx, builder) is base:
+                        return LLVMBuildStructGEP2(builder, llvm_type_of(receiver, structs, ctx), base, position.u32(), "protocol.aggregate.field")
+                _:
+                    pass
+            null
+
+        def take_protocol_aggregate_field(place: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match place:
+                Expr.Paren(inner, _):
+                    return take_protocol_aggregate_field(inner, local_scope, fns, structs, generics, ctx, builder)
+                Expr.Field(_, _, _) | Expr.Index(_, _, _):
+                    field_type: ValueType = expression_type(place, local_scope, fns, structs, generics)
+                    if (owned_package(field_type, structs) or aggregate_owns_protocol(field_type, structs)) and protocol_aggregate_place(place, local_scope, fns, structs, generics, ctx, builder) is address:
+                        layout: LLVMTypeRef = llvm_type_of(field_type, structs, ctx)
+                        value: LLVMValueRef = LLVMBuildLoad2(builder, layout, address, "protocol.aggregate.take")
+                        _ = LLVMBuildStore(builder, LLVMConstNull(layout), address)
+                        return value
+                _:
+                    pass
+            null
+
         def suppress_drop_for_moved_local(local_scope: Scope&, moved: Expr, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             moved_name: mutable sview = ""
             match moved:
