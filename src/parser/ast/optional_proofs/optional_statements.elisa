@@ -1,0 +1,163 @@
+# The walk of optional_proofs.elisa over statements: assignments, branches and loops.
+extend OptionalProofs:
+    private:
+        # Whether a body that ends in STATEMENT goes nowhere past it.
+        def statement_leaves(statement: Ast::Stmt) -> bool:
+            can Abort.Panic:
+                match statement:
+                    Ast::Stmt.Return(_, _) | Ast::Stmt.Break(_, _) | Ast::Stmt.Continue(_, _): true
+                    Ast::Stmt.Expr(Ast::Expr.Call(callee, _, _, _), _): named_callee(callee) in {"panic", "abort", "raise"}
+                    Ast::Stmt.If(_, then_body, else_body, _): body_leaves(then_body) and body_leaves(else_body)
+                    Ast::Stmt.Block(kind, _, _, body, _): block_runs_once(kind) and body_leaves(body)
+                    _: false
+
+        def body_leaves(statements: darray[Ast::Stmt]) -> bool:
+            can Abort.Panic:
+                statements.count > 0 and statement_leaves(statements[statements.count - 1])
+
+        # Whether a block of KIND runs where it stands, from its start to its end. Any other may stop
+        # on the way, run later or not run, as `try:`, `defer:` and an `error` arm do.
+        def block_runs_once(kind: sview) -> bool:
+            can Abort.Panic:
+                kind in {"can", "trusted", "region", "in", "with", "loop", "scope", "label", "let", "move", "lock", "pool", "nursery"}
+
+        def walk_statements(statements: darray[Ast::Stmt], flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |flow|:
+                    flow <- walk_statement(statement, flow)
+
+        # Declares NAME with VALUE. A copy of a place holds the same value as the place.
+        def declare_with_value(name: sview @source, type_expression: Ast::Expr, value: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                source: usize = place_row(value, flow)
+                is_copy: bool = source < flow.places.count and field_count(value) == 0
+                is_typed: bool = not (type_expression is Ast::Expr.Invalid or type_expression is Ast::Expr.Absent)
+                borrowed: bool = type_has(type_expression, TokenKind.Ampersand) if is_typed else may_be_reference(value)
+                origin: sview @source = reach_of(storage_root(value), flow).origin if borrowed and storage_root(value) != "" else ""
+                held_value: u32 = flow.places[source].value if is_copy else flow.next_value
+                storage: sview @source = origin if borrowed else name
+                flow <- declare_place(name, Reach{origin: storage, borrowed: borrowed, moves: is_optional_type(type_expression)}, flow)
+                return if not is_copy
+                flow.places[flow.places.count - 1].value <- held_value
+                flow.places[flow.places.count - 1].source <- source
+                flow.places[flow.places.count - 1].watched <- true
+                flow.places[source].watched <- true
+
+        # `TARGET = VALUE` declares a local, and `TARGET <- VALUE` writes to a place. `+=` and the like
+        # write numbers, which are no optionals.
+        def walk_assignment(target: Ast::Expr, operator: TokenKind, value: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match target:
+                    Ast::Expr.Tuple(parts, _):
+                        for part in parts |flow|:
+                            flow <- walk_assignment(part, operator, Ast::Expr.Absent, flow)
+                    Ast::Expr.Ident(name, _) if operator == TokenKind.Assign:
+                        flow <- declare_with_value(name, Ast::Expr.Absent, value, flow)
+                    _:
+                        # A write replaces the optional itself, and reads only the path to it.
+                        flow <- walk_tested(target, flow) if operator == TokenKind.LArrow else walk_value(target, flow)
+                        flow <- change_written(target, flow) if operator == TokenKind.LArrow
+
+        # Whether a local that is declared with VALUE and no type may be a reference.
+        def may_be_reference(value: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match value:
+                    Ast::Expr.IntLit(_, _) | Ast::Expr.FloatLit(_, _) | Ast::Expr.BoolLit(_, _) | Ast::Expr.CharLit(_, _) | Ast::Expr.StringLit(_, _): false
+                    Ast::Expr.Binary(_, _, _, _) | Ast::Expr.Construct(_, _, _) | Ast::Expr.Array(_, _) | Ast::Expr.Comprehension(_, _, _, _, _, _): false
+                    _: true
+
+        def walk_if(condition: Ast::Expr, then_body: darray[Ast::Stmt], else_body: darray[Ast::Stmt], flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                flow <- walk_value(condition, flow)
+                flow <- follow_tested(condition, flow)
+                before: Knowledge = knowledge_of(flow.places.count, flow)
+                flow <- learn(condition, true, flow)
+                flow <- walk_statements(then_body, flow)
+                after_then: Knowledge = knowledge_of(before.values.count, flow)
+                flow <- restore_knowledge(before, flow)
+                flow <- learn(condition, false, flow)
+                flow <- walk_statements(else_body, flow)
+                after_else: Knowledge = knowledge_of(before.values.count, flow)
+                # A branch that leaves says nothing about what comes after.
+                if body_leaves(then_body):
+                    flow <- restore_knowledge(after_else, flow)
+                elif body_leaves(else_body):
+                    flow <- restore_knowledge(after_then, flow)
+                else:
+                    flow <- join_knowledge(after_then, after_else, flow)
+
+        # One turn of a loop over NAMES, which refer to ORIGIN: BODY and VALUE run where CONDITION
+        # holds.
+        def walk_turn(names: darray[sview @source], origin: sview @source, condition: Ast::Expr, body: darray[Ast::Stmt], value: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for name in names |flow|:
+                    flow <- declare_place(name, Reach{origin: origin, borrowed: true}, flow)
+                flow <- walk_value(condition, flow)
+                flow <- follow_tested(condition, flow)
+                flow <- learn(condition, true, flow)
+                flow <- walk_statements(body, flow)
+                flow <- walk_value(value, flow)
+
+        # Walks a loop twice: once to find what its turns change, then with those places holding a
+        # value that is not known at the start of a turn.
+        def walk_turns(names: darray[sview @source], origin: sview @source, condition: Ast::Expr, body: darray[Ast::Stmt], value: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                before: Knowledge = knowledge_of(flow.places.count, flow)
+                change_count: usize = flow.changed.count
+                was_noting: bool = flow.noting
+                flow.noting <- false
+                flow <- walk_turn(names, origin, condition, body, value, flow)
+                flow.noting <- was_noting
+                flow <- restore_knowledge(before, flow)
+                flow <- change_again(change_count, flow)
+                return if not was_noting
+                at_start: Knowledge = knowledge_of(flow.places.count, flow)
+                flow <- walk_turn(names, origin, condition, body, value, flow)
+                flow <- restore_knowledge(at_start, flow)
+
+        def walk_block(kind: sview, binding: sview @source, body: darray[Ast::Stmt], flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                place_count: usize = flow.places.count
+                if kind == "defer":
+                    flow <- walk_detached([], body, flow)
+                elif block_runs_once(kind):
+                    flow <- walk_statements(body, flow)
+                    flow.places <- flow.places.truncate(place_count)
+                else:
+                    before: Knowledge = knowledge_of(place_count, flow)
+                    change_count: usize = flow.changed.count
+                    flow <- declare_place(binding, Reach{origin: "", borrowed: true}, flow) if binding != ""
+                    flow <- walk_statements(body, flow)
+                    flow <- restore_knowledge(before, flow)
+                    flow <- change_again(change_count, flow)
+
+        def walk_statement(statement: Ast::Stmt, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match statement:
+                    Ast::Stmt.Expr(expression, _):
+                        flow <- walk_value(expression, flow)
+                    Ast::Stmt.VarDecl(name, type_expression, value, _):
+                        flow <- walk_value(value, flow)
+                        flow <- declare_with_value(name, type_expression, value, flow)
+                    Ast::Stmt.Assign(target, operator, value, _):
+                        flow <- walk_value(value, flow)
+                        flow <- walk_assignment(target, operator, value, flow)
+                    Ast::Stmt.If(condition, then_body, else_body, _):
+                        flow <- walk_if(condition, then_body, else_body, flow)
+                    Ast::Stmt.While(condition, body, _):
+                        flow <- walk_turns([], "", condition, body, Ast::Expr.Absent, flow)
+                    Ast::Stmt.For(_, names, iterable, body, _):
+                        flow <- walk_value(iterable, flow)
+                        flow <- walk_turns(names, reach_of(storage_root(iterable), flow).origin, Ast::Expr.Absent, body, Ast::Expr.Absent, flow)
+                    Ast::Stmt.Match(scrutinee, arms, _):
+                        flow <- walk_tested(scrutinee, flow)
+                        flow <- walk_arms(arms, flow)
+                    Ast::Stmt.Return(value, _):
+                        flow <- walk_value(returned, flow) if value is returned
+                    Ast::Stmt.Contract(kind, predicate, _):
+                        flow <- walk_value(predicate, flow)
+                        flow <- learn(predicate, true, flow) if kind in {"assert", "require", "requires"}
+                    Ast::Stmt.Block(kind, _, binding, body, _):
+                        flow <- walk_block(kind, binding, body, flow)
+                    _:
+                        pass

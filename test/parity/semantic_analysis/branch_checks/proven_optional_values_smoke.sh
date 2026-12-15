@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # An optional that a null test has shown to hold a value is that value where one is expected: in
-# a declaration, an argument, a result. Stage1 used to refuse it there.
+# a declaration, an argument, a result, an operand, a local without a type. So is a field, and an
+# optional whose copy was tested. Stage1 used to refuse it there.
 #
-# Both compilers must accept read_as_value_run.elisa, and its program must return 0 at -O0 and at
-# -O2. Both must refuse every function of unproven_refused.elisa whose name ends in `_refused`,
-# where nothing shows the optional to hold a value of the expected type.
+# Both compilers must accept the two `_run.elisa` fixtures, and their programs must return 0 at -O0
+# and at -O2. Both must refuse every function of unproven_refused.elisa whose name ends in
+# `_refused`, where nothing shows the optional to hold a value of the expected type.
 #
-# Stage1 must also refuse changed_in_loop_refused.elisa and changed_in_value_loop_refused.elisa.
-# Stage0 accepts them, and their programs read through null.
+# Stage1 must also refuse every such function of changed_field_refused.elisa, and
+# changed_before_branch_refused.elisa, whose reads are in a branch of a conditional, and
+# changed_in_loop_refused.elisa and changed_in_value_loop_refused.elisa. Stage0 accepts them, and
+# their programs read through null.
 #
 # Conditionals with an optional in a branch are owned_borrowed_branches_smoke.sh.
 set -euo pipefail
@@ -40,38 +43,44 @@ compile_object() {
     fi
 }
 
-read_as_value=read_as_value_run
-for compiler in stage0 stage1; do
-    for level in -O0 -O2; do
-        compile_object "$compiler" "$read_as_value" "$level" ||
-            fail "$compiler $level refused $read_as_value: $(cat "$WORK/$read_as_value.$compiler.log")"
-        if [[ ! -x "$CLANG" || ! -f "$RUNTIME" ]]; then
-            echo "  no runtime object to link: $read_as_value was not run"
-            continue
-        fi
-        "$CLANG" -o "$WORK/program" "$WORK/$read_as_value.$compiler.o" "$RUNTIME" || fail "$compiler $level: $read_as_value does not link"
-        status=0
-        "$WORK/program" || status=$?
-        [[ "$status" == 0 ]] || fail "$compiler $level: check $status of $read_as_value is wrong"
+for program in read_as_value_run read_in_other_forms_run; do
+    for compiler in stage0 stage1; do
+        for level in -O0 -O2; do
+            compile_object "$compiler" "$program" "$level" ||
+                fail "$compiler $level refused $program: $(cat "$WORK/$program.$compiler.log")"
+            if [[ ! -x "$CLANG" || ! -f "$RUNTIME" ]]; then
+                echo "  no runtime object to link: $program was not run"
+                continue
+            fi
+            "$CLANG" -o "$WORK/program" "$WORK/$program.$compiler.o" "$RUNTIME" || fail "$compiler $level: $program does not link"
+            status=0
+            "$WORK/program" || status=$?
+            [[ "$status" == 0 ]] || fail "$compiler $level: check $status of $program is wrong"
+        done
     done
 done
 
-# The functions of unproven_refused.elisa that the checker named in LOG, in source order.
+# The functions of FIXTURE that the checker named in LOG, in source order.
 refused_functions() {
-    local log="$1"
-    { grep -v 'warning:' "$log" || true; } | { grep -o 'unproven_refused\.elisa:[0-9]*:.*expects' || true; } | cut -d: -f2 |
+    local fixture="$1" log="$2"
+    { grep -v 'warning:' "$log" || true; } | { grep -o "$fixture\.elisa:[0-9]*:.*expects" || true; } | cut -d: -f2 |
         awk 'NR == FNR { refused[$1] = 1; next }
              /^def / { name = $2; sub(/\(.*/, "", name) }
-             FNR in refused && !(name in shown) { shown[name] = 1; print name }' - "$FIXTURES/unproven_refused.elisa"
+             FNR in refused && !(name in shown) { shown[name] = 1; print name }' - "$FIXTURES/$fixture.elisa"
 }
 
-unproven=unproven_refused
-grep -o '^def [a-z_]*_refused' "$FIXTURES/$unproven.elisa" | cut -d' ' -f2 >"$WORK/expected"
-for compiler in stage0 stage1; do
-    compile_object "$compiler" "$unproven" && fail "$compiler accepted an optional that may be empty"
-    refused_functions "$WORK/$unproven.$compiler.log" >"$WORK/refused"
-    diff "$WORK/expected" "$WORK/refused" >&2 || fail "$compiler does not refuse each function: $(cat "$WORK/$unproven.$compiler.log")"
-done
+# COMPILER must refuse each function of FIXTURE whose name ends in `_refused`, and no other.
+check_refused() {
+    local compiler="$1" fixture="$2" log="$WORK/$2.$1.log"
+    grep -o '^def [a-z_]*_refused' "$FIXTURES/$fixture.elisa" | cut -d' ' -f2 >"$WORK/expected"
+    compile_object "$compiler" "$fixture" && fail "$compiler accepted an optional of $fixture that may be empty"
+    refused_functions "$fixture" "$log" >"$WORK/refused"
+    diff "$WORK/expected" "$WORK/refused" >&2 || fail "$compiler does not refuse each function of $fixture: $(cat "$log")"
+}
+
+check_refused stage0 unproven_refused
+check_refused stage1 unproven_refused
+check_refused stage1 changed_field_refused
 
 compile_object stage1 changed_in_loop_refused && fail "stage1 accepted an optional that the loop empties"
 grep -q 'variable "size" expects i64, got optional' "$WORK/changed_in_loop_refused.stage1.log" ||
@@ -83,4 +92,11 @@ for function in in_a_loop_value changed_by_an_inner_loop; do
     grep -q "declined .*$function@" "$WORK/$value_loop.stage1.log" || fail "stage1 did not decline $function: $(cat "$WORK/$value_loop.stage1.log")"
 done
 
-echo "proven optional values smoke OK: proven optionals read as values, $(wc -l <"$WORK/expected" | tr -d ' ') unproven ones refused"
+before_branch=changed_before_branch_refused
+compile_object stage1 "$before_branch" && fail "stage1 accepted an optional in a branch that a block before it empties"
+for function in $(grep -o '^def [a-z_]*_refused' "$FIXTURES/$before_branch.elisa" | cut -d' ' -f2); do
+    grep -q "declined .*$function@" "$WORK/$before_branch.stage1.log" || fail "stage1 did not decline $function: $(cat "$WORK/$before_branch.stage1.log")"
+done
+
+refused_count="$(cat "$FIXTURES/unproven_refused.elisa" "$FIXTURES/changed_field_refused.elisa" "$FIXTURES/changed_before_branch_refused.elisa" | grep -c '^def [a-z_]*_refused')"
+echo "proven optional values smoke OK: proven optionals read as values, $refused_count unproven ones refused"

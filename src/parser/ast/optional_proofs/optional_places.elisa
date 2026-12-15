@@ -1,0 +1,225 @@
+# The places of optional_proofs.elisa: how a path is compared, and what gives a place another value.
+extend OptionalProofs:
+    private:
+        # PATH without what does not change its storage: parentheses, `move`, the `elisa_nonnull(...)`
+        # of translated C, and a `.cast[T&]`.
+        def bare_path(path: Ast::Expr) -> Ast::Expr:
+            can Abort.Panic:
+                match path:
+                    Ast::Expr.Paren(inner, _) | Ast::Expr.Move(inner, _): bare_path(inner)
+                    Ast::Expr.Index(Ast::Expr.Field(object, "cast", _), _, _): bare_path(object)
+                    Ast::Expr.Call(Ast::Expr.Ident("elisa_nonnull", _), arguments, _, _) if arguments.count == 1: bare_path(arguments[0])
+                    _: path
+
+        # The local that PATH starts at, or "" where PATH is not a local or a path of fields.
+        def root_of(path: Ast::Expr) -> sview @source:
+            can Abort.Panic:
+                match bare_path(path):
+                    Ast::Expr.Ident(name, _): "" if name == "null" else name
+                    Ast::Expr.Field(object, _, _): root_of(object)
+                    _: ""
+
+        # The local that EXPRESSION reads its storage from, as `held` for `&held.items[0]`, or ""
+        # where that is not known.
+        def storage_root(expression: Ast::Expr) -> sview @source:
+            can Abort.Panic:
+                match bare_path(expression):
+                    Ast::Expr.Ident(name, _): name
+                    Ast::Expr.Field(object, _, _) | Ast::Expr.Index(object, _, _) | Ast::Expr.IndexN(object, _, _) | Ast::Expr.Slice(object, _, _, _): storage_root(object)
+                    Ast::Expr.Unary(TokenKind.Ampersand, operand, _): storage_root(operand)
+                    _: ""
+
+        # The last field of PATH, or "" where it is a local.
+        def last_field(path: Ast::Expr) -> sview @source:
+            can Abort.Panic:
+                match bare_path(path):
+                    Ast::Expr.Field(_, field, _): field
+                    _: ""
+
+        def field_count(path: Ast::Expr) -> usize:
+            can Abort.Panic:
+                match bare_path(path):
+                    Ast::Expr.Field(object, _, _): field_count(object) + 1
+                    _: 0
+
+        def mentions_field(path: Ast::Expr, sought: sview) -> bool:
+            can Abort.Panic:
+                match bare_path(path):
+                    Ast::Expr.Field(object, field, _): field == sought or mentions_field(object, sought)
+                    _: false
+
+        def is_same_path(left: Ast::Expr, right: Ast::Expr) -> bool:
+            can Abort.Panic:
+                bare_right: Ast::Expr = bare_path(right)
+                match bare_path(left):
+                    Ast::Expr.Ident(name, _): name == (other_name if bare_right is Ast::Expr.Ident(other_name, _) else "")
+                    Ast::Expr.Field(object, field, _):
+                        match bare_right:
+                            Ast::Expr.Field(other_object, other_field, _): other_field == field and is_same_path(object, other_object)
+                            _: false
+                    _: false
+
+        # Whether PATH is WHOLE or inside it, as `holder.held` is inside `holder`.
+        def is_inside(path: Ast::Expr, whole: Ast::Expr) -> bool:
+            can Abort.Panic:
+                return true if is_same_path(path, whole)
+                match bare_path(path):
+                    Ast::Expr.Field(object, _, _): is_inside(object, whole)
+                    _: false
+
+        # The row of the binding that ROOT names now, or the number of places where the function
+        # declares no such local.
+        def binding_row(root: sview, flow: Flow&) -> usize:
+            can Abort.Panic:
+                for distance in 0..<flow.places.count:
+                    row: usize = flow.places.count - 1 - distance
+                    return row if flow.places[row].root == root and field_count(flow.places[row].path) == 0
+                flow.places.count
+
+        # The row of PATH, or the number of places where it has none.
+        def place_row(path: Ast::Expr, flow: Flow&) -> usize:
+            can Abort.Panic:
+                root: sview @source = root_of(path)
+                return flow.places.count if root == ""
+                for distance in 0..<flow.places.count:
+                    row: usize = flow.places.count - 1 - distance
+                    continue if flow.places[row].root != root
+                    return row if is_same_path(flow.places[row].path, path)
+                    # An older row belongs to another local of this name.
+                    break if field_count(flow.places[row].path) == 0
+                flow.places.count
+
+        def declare_place(name: sview @source, reach: Reach, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                path: Ast::Expr = Ast::Expr.Ident(name, Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0})
+                flow.places <- flow.places.push(WatchedPlace{root: name, path: path, value: flow.next_value, reach: reach, source: flow.places.count})
+                flow.next_value <- flow.next_value + 1
+
+        # How the local ROOT reaches its storage. A name that the function does not declare is a
+        # global.
+        def reach_of(root: sview, flow: Flow&) -> Reach:
+            can Abort.Panic:
+                declared: usize = binding_row(root, flow)
+                return flow.places[declared].reach if declared < flow.places.count
+                Reach{origin: "", borrowed: true, is_global: root != ""}
+
+        # Follows PATH, which is tested, from here on.
+        def follow_place(path: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                root: sview @source = root_of(path)
+                return if root == ""
+                row: usize = place_row(path, flow)
+                if row < flow.places.count:
+                    flow.places[row].watched <- true
+                else:
+                    flow.places <- flow.places.push(WatchedPlace{root: root, path: path, value: flow.next_value, reach: reach_of(root, flow), source: flow.places.count, watched: true})
+                    flow.next_value <- flow.next_value + 1
+
+        def is_present(value: u32, flow: Flow&) -> bool:
+            can Abort.Panic:
+                any present in flow.present where present == value
+
+        def prove_place(path: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                flow <- follow_place(path, flow)
+                row: usize = place_row(path, flow)
+                flow.present <- flow.present.push(flow.places[row].value) if row < flow.places.count
+
+        # Gives the place at ROW a value that nothing is known about.
+        def change_row(row: usize, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                flow.places[row].value <- flow.next_value
+                flow.next_value <- flow.next_value + 1
+                flow.changed <- flow.changed.push(row)
+
+        # Whether a change through TARGET can reach the place at ROW under another name, or on
+        # another way through the same storage.
+        def reaches_row(target: Ast::Expr, row: usize, flow: Flow&) -> bool:
+            can Abort.Panic:
+                place: WatchedPlace = flow.places[row]
+                target_root: sview @source = storage_root(target)
+                target_reach: Reach = reach_of(target_root, flow)
+                # A local itself changes under another name only through a reference to it.
+                return target_reach.origin == place.root and target_root != place.root and bare_path(target) is Ast::Expr.Ident(_, _) if field_count(place.path) == 0
+                return place.root == target_root and field_count(target) > 1 if not place.reach.borrowed and not target_reach.borrowed
+                place.reach.origin == target_reach.origin or place.reach.origin == "" or target_reach.origin == ""
+
+        # Whether the place at ROW was copied from the local at ORIGINAL, or from such a copy.
+        def is_copy_of(row: usize, original: usize, flow: Flow&) -> bool:
+            can Abort.Panic:
+                source: usize = flow.places[row].source
+                source != row and (source == original or is_copy_of(source, original, flow))
+
+        # A write to TARGET changes it and everything inside it, the copies that still hold its
+        # value, and the same field wherever another name reaches it.
+        def change_written(target: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                field: sview @source = last_field(target)
+                moves: bool = root_of(target) != "" and field == "" and reach_of(root_of(target), flow).moves
+                first: usize = first_row_of_binding(root_of(target), flow)
+                original: usize = place_row(target, flow)
+                value: u32 = flow.places[original].value if original < flow.places.count else 0
+                for row in 0..<flow.places.count |flow|:
+                    path: Ast::Expr = flow.places[row].path
+                    is_written: bool = row >= first and is_inside(path, target)
+                    is_reached: bool = not moves and (field == "" or mentions_field(path, field)) and reaches_row(target, row, flow)
+                    is_copied: bool = flow.places[row].value == value and is_copy_of(row, original, flow)
+                    flow <- change_row(row, flow) if is_written or is_reached or is_copied
+
+        # The watched places that a call which writes through TARGET can change: anything inside it.
+        def rows_reached(target: Ast::Expr, flow: Flow&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                first: usize = first_row_of_binding(root_of(target), flow)
+                [
+                    row for row in 0..<flow.places.count
+                    if flow.places[row].watched and ((row >= first and is_inside(flow.places[row].path, target)) or reaches_row(target, row, flow))
+                ]
+
+        # Any call can change a global.
+        def change_globals(flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for row in 0..<flow.places.count |flow|:
+                    flow <- change_row(row, flow) if flow.places[row].reach.is_global
+
+        # The first row that can belong to the local that ROOT names now.
+        def first_row_of_binding(root: sview, flow: Flow&) -> usize:
+            can Abort.Panic:
+                declared: usize = binding_row(root, flow)
+                declared if declared < flow.places.count else 0
+
+        def knowledge_of(count: usize, flow: Flow&) -> Knowledge:
+            can Memory.Allocate, Abort.Panic:
+                Knowledge{values: [place.value for place in flow.places[0..<count]], present: [value for value in flow.present]}
+
+        # Goes back to what was known at KNOWLEDGE, and to the places there were.
+        def restore_knowledge(knowledge: Knowledge&, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                flow.places <- flow.places.truncate(knowledge.values.count)
+                for row in 0..<knowledge.values.count |flow|:
+                    flow.places[row].value <- knowledge.values[row]
+                flow.present <- flow.present.truncate(0)
+                for value in knowledge.present |flow|:
+                    flow.present <- flow.present.push(value)
+
+        # What holds after one of two ways through the code was taken.
+        def join_knowledge(first: Knowledge&, second: Knowledge&, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                flow <- restore_knowledge(first, flow)
+                flow.present <- flow.present.truncate(0)
+                for value in first.present |flow|:
+                    flow.present <- flow.present.push(value) if any other in second.present where other == value
+                for row in 0..<first.values.count |flow|:
+                    continue if first.values[row] == second.values[row]
+                    in_both: bool = (any value in first.present where value == first.values[row]) and (any value in second.present where value == second.values[row])
+                    flow.places[row].value <- flow.next_value
+                    flow.present <- flow.present.push(flow.next_value) if in_both
+                    flow.next_value <- flow.next_value + 1
+
+        # Gives a new value to each place that changed since there were CHANGE_COUNT changes.
+        def change_again(change_count: usize, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for index in change_count..<flow.changed.count |flow|:
+                    row: usize = flow.changed[index]
+                    continue if row >= flow.places.count
+                    flow.places[row].value <- flow.next_value
+                    flow.next_value <- flow.next_value + 1

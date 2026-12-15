@@ -1,0 +1,97 @@
+# Which places a call may change, for optional_proofs.elisa.
+extend OptionalProofs:
+    private:
+        enum Writes:
+            Never
+            Maybe
+            Unknown
+
+        def type_has(type_expression: Ast::Expr, marker: TokenKind) -> bool:
+            can Abort.Panic:
+                match type_expression:
+                    Ast::Expr.Unary(operator, operand, _): operator == marker or type_has(operand, marker)
+                    Ast::Expr.Refinement(base, _, _): type_has(base, marker)
+                    _: false
+
+        # Whether TYPE_EXPRESSION is optional itself, as `T?` and `T&?` are and `(T?)&` is not.
+        def is_optional_type(type_expression: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match type_expression:
+                    Ast::Expr.Unary(TokenKind.Question, _, _): true
+                    Ast::Expr.Unary(TokenKind.Mutable, operand, _) | Ast::Expr.Paren(operand, _): is_optional_type(operand)
+                    _: false
+
+        def parameter_writes(parameter: Ast::ParamDecl) -> bool:
+            can Abort.Panic:
+                type_has(parameter.type_expression, TokenKind.Lmut) or (type_has(parameter.type_expression, TokenKind.Ampersand) and (parameter.is_mutable or type_has(parameter.type_expression, TokenKind.Mutable)))
+
+        # Whether the callee may put another optional, or `null`, where PARAMETER refers to. A
+        # `mutable Pair&` or `mutable Pair&?` only reaches what the optional refers to.
+        def parameter_replaces(parameter: Ast::ParamDecl, writers: Writers&) -> bool:
+            can Abort.Panic:
+                parameter_writes(parameter) and refers_to_optional(parameter.type_expression, writers)
+
+        def refers_to_optional(type_expression: Ast::Expr, writers: Writers&) -> bool:
+            can Abort.Panic:
+                match type_expression:
+                    Ast::Expr.Unary(TokenKind.Mutable, operand, _) | Ast::Expr.Paren(operand, _): refers_to_optional(operand, writers)
+                    Ast::Expr.Unary(TokenKind.Ampersand, operand, _) | Ast::Expr.Unary(TokenKind.Lmut, operand, _): may_be_optional(operand, writers)
+                    _: false
+
+        # Whether a TYPE_EXPRESSION is optional or may stand for an optional, as a type parameter
+        # or an alias may.
+        def may_be_optional(type_expression: Ast::Expr, writers: Writers&) -> bool:
+            can Abort.Panic:
+                match type_expression:
+                    Ast::Expr.Unary(TokenKind.Mutable, operand, _) | Ast::Expr.Paren(operand, _): may_be_optional(operand, writers)
+                    Ast::Expr.Ident(name, _): not (Ast::value_thread_scalar_name(name) or writers.types.get(hash_of_name(name)) != null)
+                    _: is_optional_type(type_expression)
+
+        # The name of the function that CALLEE calls, or "" where it is not written.
+        def named_callee(callee: Ast::Expr) -> sview @source:
+            can Abort.Panic:
+                match callee:
+                    Ast::Expr.Ident(name, _) | Ast::Expr.Scope(_, name, _) | Ast::Expr.Field(_, name, _): name
+                    Ast::Expr.Index(generic, _, _) | Ast::Expr.IndexN(generic, _, _): named_callee(generic)
+                    _: ""
+
+        # Whether a function called NAME changes the parameter at POSITION, or any where the argument
+        # has a LABEL, when PARAMETERS holds those that each function changes.
+        def function_writes(parameters: dict[u64, u64]&, name: sview, position: usize, label: sview) -> Writes:
+            can Abort.Panic:
+                if parameters.get(hash_of_name(name)) is written:
+                    return Writes.Maybe if (written != 0 if label != "" else (written & parameter_bit(position)) != 0) else Writes.Never
+                Writes.Unknown
+
+        # ARGUMENT was given to CALLEE at POSITION. Where the callee is not known, only an address
+        # or a reference that can be written through lets it change anything.
+        def change_argument(callee: sview, position: usize, label: sview, argument: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                takes_address: bool = match argument:
+                    Ast::Expr.Unary(TokenKind.Ampersand, _, _): true
+                    _: false
+                target: Ast::Expr = match argument:
+                    Ast::Expr.Unary(TokenKind.Ampersand, operand, _): operand
+                    _: argument
+                return if storage_root(target) == ""
+                rows: darray[usize] = rows_reached(target, flow)
+                return if rows.count == 0
+                is_written: bool = match function_writes(flow.writers.written, callee, position, label):
+                    Writes.Never: false
+                    Writes.Maybe: true
+                    Writes.Unknown: takes_address or field_count(target) == 0
+                # The address of the optional lets a callee that writes through it replace the optional.
+                is_replaced: bool = (takes_address and is_written) or function_writes(flow.writers.replaced, callee, position, label) == Writes.Maybe
+                for row in rows |flow|:
+                    flow <- change_row(row, flow) if (is_replaced if is_same_path(flow.places[row].path, target) else is_written)
+
+        # What the call of CALLEE with ARGUMENTS may have changed. Nothing is known about the callee's
+        # body, only what it was given.
+        def change_called(callee: Ast::Expr, arguments: darray[Ast::Expr], labels: darray[sview @source], flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                name: sview @source = named_callee(callee)
+                is_method: bool = callee is Ast::Expr.Field(_, _, _)
+                flow <- change_argument(name, 0, "", receiver, flow) if callee is Ast::Expr.Field(receiver, _, _)
+                for index in 0..<arguments.count |flow|:
+                    flow <- change_argument(name, index + (1 if is_method else 0), labels[index] if index < labels.count else "", arguments[index], flow)
+                flow <- change_globals(flow)
