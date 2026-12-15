@@ -55,11 +55,21 @@ CASES = {
     'debug information': (module(debug=DEBUG), 0),
 }
 
-for name, (ir, want) in CASES.items():
-    got, result = run_pass('unused-auto-regions', ir)
-    assert got == want, (name, got, result)
-    assert ('@arena_free(ptr %region)' not in result) == bool(want), (name, result)
-    print('PASS', name)
+# A region code generation only suspected a need of goes in every build, so that the runtime's
+# region release, compiled in with debug information, never releases one of its own.
+TENTATIVE = ', !elisa.auto.region !0, !elisa.tentative.region !0'
+TENTATIVE_CASES = {
+    'tentative with debug information': (module(marker=TENTATIVE, debug=DEBUG), 1),
+    'tentative that allocates': (module(body='  call void @keep(ptr %region)\n', marker=TENTATIVE), 0),
+    'not tentative': (module(), 0),
+}
+
+for pass_name, cases in (('unused-auto-regions', CASES), ('tentative-auto-regions', TENTATIVE_CASES)):
+    for name, (ir, want) in cases.items():
+        got, result = run_pass(pass_name, ir)
+        assert got == want, (name, got, result)
+        assert ('@arena_free(ptr %region)' not in result) == bool(want), (name, result)
+        print('PASS', name)
 
 # Compiled: the helper keeps its growable list in a stack block region of its own, so its
 # auto region holds nothing and only the block region's release is left.
