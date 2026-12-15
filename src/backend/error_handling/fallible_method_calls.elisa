@@ -1,0 +1,159 @@
+# Stage1 backend — `try` and `catch` on a fallible function called as a method. The lowerings
+# in this folder know a bare callee and a qualified one, so `receiver.name(a)` is written as
+# the direct call it stands for, `Owner::name(receiver, a)`, before any of them sees it.
+# Part of `module Backend` (see codegen.elisa).
+extend Backend:
+    private:
+        # STATEMENT with the fallible call it guards, returns or assigns written as a direct
+        # call in parameter order, or null when it is so already. Calls deeper inside are found by
+        # emit_expression.
+        def statement_with_direct_fallible_call(statement: Stmt, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> Stmt? can[Abort.Panic, Memory.Allocate]:
+            match statement:
+                Stmt.Expr(expression, position):
+                    if with_direct_fallible_call(expression, local_scope, fns, structs, generics) is direct:
+                        return Stmt.Expr(direct, position)
+                Stmt.Return(value, position):
+                    if value is returned:
+                        if with_direct_fallible_calls(returned, local_scope, fns, structs, generics) is direct:
+                            return Stmt.Return(direct, position)
+                Stmt.VarDecl(name, type_expression, value, position):
+                    if with_direct_fallible_calls(value, local_scope, fns, structs, generics) is direct:
+                        return Stmt.VarDecl(name, type_expression, direct, position)
+                Stmt.Assign(target, operator, value, position):
+                    if with_direct_fallible_call(value, local_scope, fns, structs, generics) is direct:
+                        return Stmt.Assign(target, operator, direct, position)
+                Stmt.Match(scrutinee, arms, position):
+                    if with_direct_fallible_call(scrutinee, local_scope, fns, structs, generics, true) is direct:
+                        return Stmt.Match(direct, arms, position)
+                _:
+                    pass
+            null
+
+        # As with_direct_fallible_call, or for a `try` that is an operand or an argument of
+        # EXPRESSION, `1 + try pick(less: 3)`: `return` and a declaration lower that one
+        # themselves, before emit_expression finds it.
+        def with_direct_fallible_calls(expression: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> Expr? can[Abort.Panic, Memory.Allocate]:
+            if with_direct_fallible_call(expression, local_scope, fns, structs, generics) is direct:
+                return direct
+            match expression:
+                Expr.Binary(left, operator, right, position):
+                    operands: darray[Expr] @source = [left, right]
+                    direct: darray[Expr] @source = with_direct_fallible_arguments(operands, local_scope, fns, structs, generics)
+                    return Expr.Binary(direct[0], operator, direct[1], position) if direct.count == 2
+                Expr.Call(callee, arguments, argument_names, position):
+                    direct: darray[Expr] @source = with_direct_fallible_arguments(arguments, local_scope, fns, structs, generics)
+                    return Expr.Call(callee, direct, argument_names, position) if direct.count != 0
+                _:
+                    pass
+            null
+
+        # ARGUMENTS with each fallible call among them written as a direct call; empty when all
+        # of them are so already.
+        def with_direct_fallible_arguments(arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[Expr] @source can[Abort.Panic, Memory.Allocate]:
+            changed: mutable bool = false
+            rewritten: mutable darray[Expr] @source = []
+            for argument in arguments |rewritten, changed, local_scope, structs, generics|:
+                if with_direct_fallible_call(argument, local_scope, fns, structs, generics) is direct:
+                    rewritten.push(direct)
+                    changed <- true
+                else:
+                    rewritten.push(argument)
+            nothing: darray[Expr] @source = []
+            rewritten if changed else nothing
+
+        # EXPRESSION with its fallible call, or the one its `try` or `catch` guards, written as
+        # a direct call that gives its arguments in parameter order, or null when it is so
+        # already. GUARDED: a `try` or `catch` around EXPRESSION handles the call's error.
+        def with_direct_fallible_call(expression: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, guarded: bool = false) -> Expr? can[Abort.Panic, Memory.Allocate]:
+            match expression:
+                Expr.Call(callee, arguments, argument_names, position):
+                    handled: bool = guarded or propagating_try_expr_at(position.offset, structs)
+                    if callee is Expr.Field(receiver, name, name_position):
+                        return direct_fallible_call(callee, receiver, name, name_position, arguments, argument_names, position, handled, local_scope, fns, structs, generics)
+                    return labelled_fallible_call_in_parameter_order(callee, arguments, argument_names, position, handled, local_scope, fns, structs, generics)
+                Expr.Paren(inner, position):
+                    if with_direct_fallible_call(inner, local_scope, fns, structs, generics, guarded) is direct:
+                        return Expr.Paren(direct, position)
+                Expr.Catch(caught, arms, position):
+                    if with_direct_fallible_call(caught, local_scope, fns, structs, generics, true) is direct:
+                        return Expr.Catch(direct, arms, position)
+                # `try CALL else FALLBACK`: the fallback comes first.
+                Expr.Refinement(fallback, tried, position):
+                    if with_direct_fallible_call(tried, local_scope, fns, structs, generics, true) is direct:
+                        return Expr.Refinement(fallback, direct, position)
+                Expr.GetElse(tried, recovery, position):
+                    if with_direct_fallible_call(tried, local_scope, fns, structs, generics, true) is direct:
+                        return Expr.GetElse(direct, recovery, position)
+                _:
+                    pass
+            null
+
+        # The direct call that `receiver.name(...)` stands for when it reaches a fallible
+        # function, else null. Expr.Invalid, which every emitter declines, when the function is
+        # fallible but no direct call names it with these arguments: an ordinary method call
+        # would lose its error.
+        def direct_fallible_call(callee: Expr, receiver: Expr, name: sview @source, name_position: Ast::Pos, arguments: darray[Expr]&, argument_names: darray[sview @source]&, position: Ast::Pos, guarded: bool, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> Expr? can[Abort.Panic, Memory.Allocate]:
+            return null if not fallible_function_named(fns, generics, name) or method_name_is_taken(callee, receiver, name, local_scope, fns, structs, generics)
+            target: VisibleCall = fallible_method_target(receiver, name, arguments, argument_names, local_scope, fns, structs, generics)
+            return null if target.ambiguous or not visible_call_found(target)
+            owner: sview @source = visible_call_owner(fns, generics, target)
+            receiver_first: mutable darray[Expr] @source = [receiver]
+            receiver_first.extend([argument for argument in arguments])
+            names: mutable darray[sview @source] @source = [""]
+            names.extend([argument_name for argument_name in argument_names]) if argument_names.count == arguments.count
+            names.extend(["" for _ in arguments]) if argument_names.count != arguments.count
+            row: i64 = resolved_call_function_index_at_depth(fns, owner, name, receiver_first, names, local_scope, structs, generics, 0) if target.function_row >= 0 else -1
+            return null if not (error_row_is_error(fns, row) if target.function_row >= 0 else generics.is_error[target.generic_slot.usize()])
+            ordered: darray[Expr] @source = fallible_arguments_in_parameter_order(row, target.generic_slot, name, owner, receiver_first, names, local_scope, fns, structs, generics)
+            return Expr.Invalid if ordered.count == 0
+            direct_callee: Expr = Expr.Ident(name, name_position) if owner == "" else Expr.Scope(Expr.Ident(owner, name_position), name, name_position)
+            return Expr.Call(direct_callee, receiver_first, names, position) if keeps_its_labels(ordered, row, guarded)
+            no_names: darray[sview @source] @source = []
+            Expr.Call(direct_callee, ordered, no_names, position)
+
+        # Whether any module declares a fallible function NAME, plain or generic.
+        def fallible_function_named(fns: FnTable&, generics: GenericTable&, name: sview) -> bool can[Abort.Panic]:
+            row: mutable i64 = first_function_named(fns, name)
+            while row >= 0 |row|:
+                return true if fns.is_error[row.usize()]
+                row <- next_function_named(fns, name, row)
+            slot: mutable i64 = name_chain_first(generics.name_buckets, generics.name_next, generics.names, name)
+            while slot >= 0 |slot|:
+                return true if generics.is_error[slot.usize()]
+                slot <- name_chain_next(generics.name_buckets, generics.name_next, generics.names, name, slot)
+            false
+
+        # Whether `receiver.name(...)` is something else than a function's method call: a
+        # conversion, a dynamic protocol slot, a callable field, or a container method.
+        def method_name_is_taken(callee: Expr, receiver: Expr, name: sview, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return true if scalar_type_of_name(name, structs.target.target_pointer_bits).kind != TypeKind.Unmodeled
+            if structs.visibility.dynamic_methods.count > 0:
+                package_type: ValueType = expression_type(receiver, local_scope, fns, structs, generics)
+                interface_name: sview @source = dynamic_interface(package_type, structs)
+                return true if interface_name != "" and has_dynamic_member(interface_name, dynamic_interface_owner(package_type, structs), name, structs)
+            field_type: ValueType = expression_type(callee, local_scope, fns, structs, generics)
+            return true if field_type.kind == TypeKind.Fn or (field_type.kind == TypeKind.Optional and optional_payload_of(field_type, structs).kind == TypeKind.Fn)
+            container: sview = container_receiver_base(receiver, local_scope, fns, structs, generics)
+            container != "" and resolved_container_helper(container, name, generics) != ""
+
+        # The declaration a method call reaches, as emit_call_receiver finds it: the best of
+        # several, else the first template that takes the receiver, else the plain function of
+        # the top level or of the one module that can be meant. A plain function must take the
+        # receiver's type, so that a built-in method of the same name keeps its meaning.
+        def fallible_method_target(receiver: Expr, name: sview, arguments: darray[Expr]&, argument_names: darray[sview @source]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> VisibleCall can[Abort.Panic, Memory.Allocate]:
+            chosen: VisibleCall = method_call_target(receiver, name, arguments, argument_names, local_scope, fns, structs, generics, 0)
+            return chosen if chosen.ambiguous or visible_call_found(chosen)
+            slot: mutable i64 = name_chain_first(generics.name_buckets, generics.name_next, generics.names, name)
+            while slot >= 0 |slot, local_scope, structs, generics|:
+                type_arguments: darray[ValueType] = infer_generic_args_ufcs(slot.usize(), receiver, arguments, local_scope, fns, structs, generics)
+                return VisibleCall{generic_slot: slot} if type_arguments.count != 0
+                slot <- name_chain_next(generics.name_buckets, generics.name_next, generics.names, name, slot)
+            top_row: i64 = function_index_of(fns, "", name)
+            owner_row: i64 = top_row if top_row >= 0 else function_index_for_method_owner(fns, generics, structs, name, arguments, argument_names)
+            return VisibleCall{} if owner_row < 0
+            receiver_type: ValueType = expression_type(receiver, local_scope, fns, structs, generics)
+            row: mutable i64 = owner_row
+            while row >= 0 |row, structs|:
+                return VisibleCall{function_row: row} if fns.owners[row.usize()] == fns.owners[owner_row.usize()] and fns.param_count[row.usize()] > 0 and overload_candidate_matches_argument(row.usize(), 0, receiver, receiver_type, fns, structs)
+                row <- next_function_named(fns, name, row)
+            VisibleCall{}

@@ -1,0 +1,257 @@
+# The errors a `catch` must handle when the name of the callee does not decide them: the callee
+# is overloaded, or the caught value is a local or parameter that stores an error union.
+extend Semantic:
+    private:
+        # Values stored from other stored values are followed this far.
+        const CAUGHT_VALUE_DEPTH_LIMIT: u32 = 16
+
+        # Decide the catches met in the function just resolved, while its bindings are at hand.
+        # One that leaves out an error is reported as check_catch_exhaustive_rows reports it.
+        def resolve_pending_catches(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for index in 0..<table.pending_catches.count |table|:
+                    pending: PendingCatch = table.pending_catches[index]
+                    variants: mutable darray[CaughtVariant] = []
+                    continue if not collect_caught_variants(file, pending.guarded, variants, 0, table) can Global{Read,Write}
+                    missing: darray[CaughtVariant] = [variant for variant in variants if not progress_catch_arms_cover_variant(pending.arms, variant, table.current_module)]
+                    table.resolved_catches <- table.resolved_catches.push(ResolvedCatch{module: table.current_module, line: pending.pos.line, offset: pending.pos.offset, total: missing.count == 0})
+                    for arm_index in 1..<pending.arms.count |table|:
+                        table <- report_arm_outside_errors(pending.arms[arm_index].pattern, variants, pending.pos.line, table)
+                    table <- report_missing_errors(missing, pending.pos.line, table) can Global{Read,Write} if missing.count > 0 and not catch_has_unconditional_handler(pending.arms)
+                table.pending_catches <- table.pending_catches.truncate(0)
+
+        def report_missing_errors(missing: darray[CaughtVariant], line: u32, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                missing_tags: mutable darray[sview @source] = []
+                for variant in missing |table, missing_tags|:
+                    rebind tag: sview @source, table = module_qualified_name(variant.family, variant.name, table)
+                    missing_tags.push(tag)
+                rebind missing_list: sview @source, table = catch_join_sorted_tags(missing_tags, table)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NonExhaustiveCatch, name: missing_list, line: line, expected: missing[0].family, actual: ""})
+
+        # Report each `Family.Variant` of PATTERN that the caught value cannot hold. A name that
+        # no error set declares is left to check_catch_arm_variant.
+        def report_arm_outside_errors(pattern: Ast::Pattern, variants: darray[CaughtVariant], line: u32, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match pattern:
+                    Ast::Pattern.Variant(path, _) | Ast::Pattern.Binding(path):
+                        held: bool = any variant in variants where progress_catch_variant_path_matches(path, variant.module, variant.family, variant.name, variant.allow_short, table.current_module)
+                        names_variant: bool = any offset in 0..<path.len where path[offset] == 46
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.CatchArmOutOfSet, name: path, line: line, expected: "", actual: ""}) if names_variant and not held and cav_path_is_known(path, table.current_module, table)
+                    Ast::Pattern.Or(options) | Ast::Pattern.As(_, options):
+                        for option in options |table|:
+                            table <- report_arm_outside_errors(option, variants, line, table)
+                    _:
+                        pass
+
+        # Whether an `error e:` or `_:` arm handles whatever the other arms leave out.
+        def catch_has_unconditional_handler(arms: darray[Ast::MatchArm]) -> bool:
+            can Abort.Panic:
+                for arm_index in 1..<arms.count |arms|:
+                    guard: (known: bool, value: bool) = progress_literal_bool(arms[arm_index].guard)
+                    unconditional: bool = arms[arm_index].guard is Ast::Expr.Absent or (guard.known and guard.value)
+                    return true if unconditional and progress_catch_pattern_is_irrefutable(arms[arm_index].pattern)
+                return false
+
+        # Append to VARIANTS each error that GUARDED can hold. False when they cannot be told, and
+        # for a call that the checks by name already decide. DEPTH counts the stored values
+        # followed to reach GUARDED.
+        def collect_caught_variants(file: Ast::File&, guarded: Ast::Expr, variants: mutable darray[CaughtVariant]&, depth: u32, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if depth > CAUGHT_VALUE_DEPTH_LIMIT
+                match guarded:
+                    Expr.Paren(inner, _):
+                        return collect_caught_variants(file, inner, variants, depth, table) can Global{Read,Write}
+                    Expr.Ident(_, position):
+                        return collect_stored_union_variants(file, position, variants, depth, table) can Global{Read,Write}
+                    Expr.Call(callee, arguments, argument_names, position):
+                        return false if forwarding_marker_matches(table.forward_arg_lines, table.forward_arg_offsets, position)
+                        match callee:
+                            Expr.Ident(name, name_position):
+                                return false if ownership_binding_at_position(table, table.current_function_decl_id, name_position).known
+                                return collect_call_variants(file, name, "", Ast::Expr.Absent, arguments, argument_names, position, variants, depth > 0, table) can Global{Read,Write}
+                            Expr.Scope(_, name, _):
+                                qualifier: sview @source = lrc_callee_qualifier(callee, table)
+                                return false if qualifier == ""
+                                return collect_call_variants(file, name, qualifier, Ast::Expr.Absent, arguments, argument_names, position, variants, depth > 0, table) can Global{Read,Write}
+                            Expr.Field(receiver, name, _):
+                                # A field of that name may hold the function called.
+                                return false if any field_name in table.struct_field_name where field_name == name
+                                return collect_call_variants(file, name, "", receiver, arguments, argument_names, position, variants, depth > 0, table) can Global{Read,Write}
+                            _:
+                                return false
+                    _:
+                        return false
+
+        # The same for the local or parameter read at POSITION: its annotation names the error
+        # family, or else the value it was first given has the errors.
+        def collect_stored_union_variants(file: Ast::File&, position: Ast::Pos, variants: mutable darray[CaughtVariant]&, depth: u32, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                binding: OwnershipBindingLookupResult = ownership_binding_at_position(table, table.current_function_decl_id, position)
+                return false if not binding.known
+                for declared in table.binding_declared_types |table, variants|:
+                    continue if not ownership_binding_ids_equal(declared.binding_id, binding.binding_id)
+                    return collect_annotated_union_variants(declared.pos, variants, table)
+                for inferred_index in 0..<table.inferred_bindings.count |table, variants|:
+                    inferred: InferredBinding = table.inferred_bindings[inferred_index]
+                    continue if not ownership_binding_ids_equal(inferred.binding_id, binding.binding_id)
+                    return collect_caught_variants(file, inferred.value, variants, depth + 1, table) can Global{Read,Write}
+                return false
+
+        # The same for the binding declared at DECLARATION as `name: T error[Family]`.
+        def collect_annotated_union_variants(declaration: Ast::Pos, variants: mutable darray[CaughtVariant]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                family: mutable sview @source = ""
+                family_path: mutable sview @source = ""
+                selected_variants: mutable darray[sview] = []
+                for annotation in table.protocol_annotations |family, family_path, selected_variants, declaration|:
+                    continue if annotation.line != declaration.line or annotation.offset != declaration.offset
+                    family <- annotation.name if annotation.owner == "__local_error_union" or annotation.owner == "__param_error_union"
+                    family_path <- annotation.name if annotation.owner == "__error_set_family_path"
+                    selected_variants.push(annotation.name) if annotation.owner == "__error_union_variant"
+                return false if family == ""
+                family_module: (known: bool, module: sview @source) = progress_catch_explicit_family_module(family_path, family, declaration.offset, table.current_module, table) if family_path != "" else progress_catch_family_module_in_scope(family, table.current_module, table)
+                return false if not family_module.known
+                declared_count: usize = variants.count
+                for variant_index in 0..<table.enum_variant_owner.count |variants, table, family, family_module, selected_variants|:
+                    continue if table.enum_variant_owner[variant_index] != family or table.enum_variant_module[variant_index] != family_module.module
+                    variant: sview @source = table.enum_variant_name[variant_index]
+                    continue if selected_variants.count > 0 and not (any selected in selected_variants where selected == variant)
+                    variants.push(CaughtVariant{module: family_module.module, family: family, name: variant, allow_short: true})
+                return variants.count > declared_count
+
+        # The same for a call of NAME. RECEIVER is the value before the dot of a method call, else
+        # Absent. Overloads that the receiver's type leaves possible must declare the same errors.
+        # STORED tells that the value went through a binding, which no check by name follows.
+        def collect_call_variants(file: Ast::File&, name: sview @source, qualifier: sview @source, receiver: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview @source], position: Ast::Pos, variants: mutable darray[CaughtVariant]&, stored: bool, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                is_method: bool = not (receiver is Ast::Expr.Absent)
+                named: (known: bool, module: sview @source, line: u32, offset: u32, identity_id: u32, occurrence_offset: u32) = caught_method_declaration(table.protocol_annotations, name, table.current_module, table) if is_method else catch_error_declaration_with_occurrence(table.protocol_annotations, name, table.current_module, qualifier, position.line, position.offset, table)
+                if named.known:
+                    return stored and progress_catch_collect_declared_variants(table, name, named.module, named.line, named.offset, named.identity_id, named.occurrence_offset, variants)
+                candidates: darray[u32] = caught_call_candidates(file, name, qualifier, is_method, arguments.count.u32() + (1 if is_method else 0), table)
+                selected: darray[u32] = caught_call_overloads(file, candidates, receiver, arguments, argument_names, table) can Global{Read,Write}
+                return false if selected.count == 0 or not collect_overload_variants(name, table.symbols[selected[0].usize()], variants, table)
+                for row in selected[1:selected.count] |variants, table, name|:
+                    other_variants: mutable darray[CaughtVariant] = []
+                    return false if not collect_overload_variants(name, table.symbols[row.usize()], other_variants, table)
+                    return false if not caught_variants_equal(variants, other_variants)
+                return true
+
+        # Append to VARIANTS each error that `symbol`, a function NAME, declares. False when they
+        # cannot be told, and for a function that cannot fail.
+        def collect_overload_variants(name: sview, symbol: Symbol, variants: mutable darray[CaughtVariant]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                errors: (known: bool, identity_id: u32, occurrence_offset: u32) = declared_error_return(name, symbol, table)
+                return errors.known and progress_catch_collect_declared_variants(table, name, symbol.module_owner, symbol.line, symbol.offset, errors.identity_id, errors.occurrence_offset, variants)
+
+        def caught_variants_equal(left: darray[CaughtVariant]&, right: darray[CaughtVariant]&) -> bool:
+            can Abort.Panic:
+                return left.count == right.count and all variant in left where (any other in right where other.name == variant.name and other.family == variant.family and other.module == variant.module)
+
+        # The row of `symbol` in the error declarations: unknown for a function that cannot fail.
+        def declared_error_return(name: sview, symbol: Symbol, table: SymbolTable&) -> (known: bool, identity_id: u32, occurrence_offset: u32):
+            can Abort.Panic:
+                for annotation in table.protocol_annotations |name, symbol|:
+                    if annotation.owner == name and annotation.name == "__error_return" and annotation.line == symbol.line and annotation.offset == symbol.offset:
+                        return (true, annotation.identity_id, annotation.occurrence_offset)
+                return (false, 0, 0)
+
+        # Every function NAME that the call can see and that takes ARITY arguments, as rows of
+        # `table.symbols`. Empty when an undecided `static if` may remove one of them.
+        def caught_call_candidates(file: Ast::File&, name: sview @source, qualifier: sview @source, is_method: bool, arity: u32, table: SymbolTable&) -> darray[u32]:
+            can Memory.Allocate, Abort.Panic:
+                candidates: mutable darray[u32] = []
+                row: mutable u32 = symbol_chain_head(table, name)
+                while row != SYMBOL_INDEX_ROW_NONE |row, candidates, file, name, qualifier, arity, table|:
+                    symbol: Symbol = table.symbols[row.usize()]
+                    candidate: u32 = row
+                    row <- table.symbol_name_next[row.usize()]
+                    continue if symbol.kind != SymbolKind.Func or symbol.name != name
+                    branch: (known: bool, active: bool) = pma_static_if_function_branch_selection(file, name, symbol, table, 0)
+                    return [] if not branch.known
+                    visible: bool = ufa_owner_visible(symbol.module_owner, name, table.current_module, table) if qualifier == "" else callable_row_in_scope_with_owner(table.protocol_annotations, name, symbol.module_owner, symbol.offset, symbol.line, table.current_module, qualifier, table)
+                    candidates.push(candidate) if branch.active and visible and callable_symbol_core_accepts_receiver_arity(table, symbol, arity)
+                return candidates
+
+        # The CANDIDATES that the type of the receiver leaves, ranked as a call ranks them: the
+        # most specific match wins. All of them when a type involved is unknown.
+        def caught_call_overloads(file: Ast::File&, candidates: darray[u32], receiver: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview @source], table: mutable SymbolTable&) -> darray[u32]:
+            can Memory.Allocate, Abort.Panic:
+                best_score: mutable usize = 0
+                best: mutable darray[u32] = []
+                for row in candidates |best_score, best, table|:
+                    symbol: Symbol = table.symbols[row.usize()]
+                    formal: (found: bool, type_id: u32, mutable_ref: bool, mutable_ref_known: bool) = callable_symbol_receiver_type(table, symbol)
+                    actual: Ast::Expr = receiver if not (receiver is Ast::Expr.Absent) else caught_call_receiver(symbol, arguments, argument_names, table)
+                    actual_type_id: u32 = caught_value_type_id(actual, 0, table) can Global{Read,Write}
+                    return candidates if not formal.found or not try_overload_type_is_firm_in_module(file, actual_type_id, table.current_module, table.protocol_annotations, table)
+                    receiver_match: (known: bool, matches: bool) = try_overload_receiver_pattern_matches(file, formal.type_id, actual_type_id, symbol.id, table.current_module, table.protocol_annotations, table, 0)
+                    return candidates if not receiver_match.known
+                    continue if not receiver_match.matches
+                    specificity: (known: bool, score: usize) = try_overload_receiver_specificity(file, formal.type_id, symbol.id, table.protocol_annotations, table, 0)
+                    return candidates if not specificity.known
+                    continue if best.count > 0 and specificity.score < best_score
+                    best <- best.truncate(0) if specificity.score > best_score
+                    best_score <- specificity.score
+                    best.push(row)
+                return best
+
+        # The argument given to the first parameter of `symbol`, by position or by label.
+        def caught_call_receiver(symbol: Symbol, arguments: darray[Ast::Expr], argument_names: darray[sview @source], table: SymbolTable&) -> Ast::Expr:
+            can Abort.Panic:
+                return Ast::Expr.Absent if arguments.count == 0
+                return arguments[0] if argument_names.count == 0 or argument_names[0] == ""
+                for row in 0..<table.function_param_declaration_id.count |table, symbol, arguments, argument_names|:
+                    continue if table.function_param_declaration_id[row].value != symbol.id.value
+                    for index in 0..<argument_names.count |row, table, arguments, argument_names|:
+                        return arguments[index] if argument_names[index] == table.function_param_name[row]
+                    return Ast::Expr.Absent
+                return Ast::Expr.Absent
+
+        # The interned type of an argument that picks an overload, 0 when it is not plain from the
+        # expression. An integer literal has the type `int`, which every integer parameter takes.
+        def caught_value_type_id(value: Ast::Expr, depth: u32, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                return 0 if depth > CAUGHT_VALUE_DEPTH_LIMIT
+                no_elements: darray[u32] = []
+                match value:
+                    Expr.Paren(inner, _):
+                        return caught_value_type_id(inner, depth + 1, table) can Global{Read,Write}
+                    Expr.IntLit(_, _):
+                        return intern_type(SemTypeKind.Int, "int", no_elements, table) can Global{Read,Write}
+                    Expr.BoolLit(_, _):
+                        return intern_type(SemTypeKind.Bool, "bool", no_elements, table) can Global{Read,Write}
+                    Expr.Unary(operator, operand, _):
+                        return intern_type(SemTypeKind.Bool, "bool", no_elements, table) can Global{Read,Write} if operator == TokenKind.Not
+                        return 0 if operator != TokenKind.Minus
+                        return caught_value_type_id(operand, depth + 1, table) can Global{Read,Write}
+                    Expr.Binary(left, operator, right, _):
+                        left_id: u32 = caught_value_type_id(left, depth + 1, table) can Global{Read,Write}
+                        right_id: u32 = caught_value_type_id(right, depth + 1, table) can Global{Read,Write}
+                        result: InferType = infer_binary_result(operator, infer_from_type_id(left_id, table), infer_from_type_id(right_id, table))
+                        return intern_type(SemTypeKind.Bool, "bool", no_elements, table) can Global{Read,Write} if result.kind == SemTypeKind.Bool
+                        # A literal operand takes the type of the other one.
+                        return 0 if result.kind != SemTypeKind.Int and result.kind != SemTypeKind.Float
+                        return right_id if interned_name(left_id, table) == "int"
+                        return left_id if left_id == right_id or interned_name(right_id, table) == "int"
+                        return 0
+                    Expr.Construct(type_expression, _, _):
+                        return annotation_type_id(type_expression, table) can Global{Read,Write}
+                    Expr.Field(object, field, _):
+                        object_id: mutable u32 = caught_value_type_id(object, depth + 1, table) can Global{Read,Write}
+                        object_id <- interned_elem(object_id, 0, table) if interned_kind(object_id, table) == SemTypeKind.Ref
+                        return 0 if interned_kind(object_id, table) != SemTypeKind.Named
+                        return field_type_id_of(table, interned_name(object_id, table), field)
+                    Expr.Ident(_, position):
+                        binding: OwnershipBindingLookupResult = ownership_binding_at_position(table, table.current_function_decl_id, position)
+                        return 0 if not binding.known
+                        for declared in table.binding_declared_types |binding|:
+                            return declared.type_id if ownership_binding_ids_equal(declared.binding_id, binding.binding_id)
+                        for inferred_index in 0..<table.inferred_bindings.count |table, binding|:
+                            inferred: InferredBinding = table.inferred_bindings[inferred_index]
+                            continue if not ownership_binding_ids_equal(inferred.binding_id, binding.binding_id)
+                            return caught_value_type_id(inferred.value, depth + 1, table) can Global{Read,Write}
+                        return 0
+                    _:
+                        return 0

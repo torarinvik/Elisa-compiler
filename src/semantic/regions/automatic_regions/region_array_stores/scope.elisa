@@ -1,0 +1,226 @@
+"""
+What a function body's names stand for, as the region array store checks see them
+(check_region_array_stores.elisa and the files beside it).
+
+An array a body builds lives in the region inferred for that body, or in the `region` block
+around it, and is freed with it. A store of that array is safe only in storage that is freed
+no later. So each name is recorded with the depth of the region that frees its storage:
+0 for storage the caller owns, 1 for the body's own region, one more for each `region` block.
+"""
+
+extend Semantic:
+    private:
+        const enum StoreBindingKind of u8:
+            # A name nothing is claimed about; it hides an outer binding of the same name.
+            Unknown
+            # A reference the body made, by a cast, from another reference or to a local. No
+            # region is known to allocate in its storage, and Stage0 takes every store through
+            # it for a store that outlives the body.
+            MadeReference
+            # A reference parameter.
+            CallerReference
+            # A darray, dict or set whose elements the body allocated.
+            RegionArray
+            # A struct the body holds by value, the arrays in it allocated by the body.
+            LocalValue
+            # A struct held by value whose arrays came with it, from a parameter or a place.
+            CopiedValue
+
+        struct StoreBinding:
+            name: sview @source
+            kind: StoreBindingKind
+            type_expression: Ast::Expr
+            # The `region` block that frees the storage, "" for the body's own region.
+            region: sview @source
+            # For a reference, the depth of what it refers to.
+            depth: u32
+            # The darray parameter the name is another name of, declared as a reference, or "".
+            # It grows as the parameter does, in the caller's region.
+            parameter: sview @source = ""
+            # An array of the body that check_auto_region_escape.elisa does not take for one: a
+            # clone bound to a name declared without a type, or assigned to an array that came
+            # from elsewhere.
+            unseen_clone: mutable bool = false
+
+        struct StoreScope:
+            bindings: mutable darray[StoreBinding] = []
+            # What is an error if the body turns out to have no region of its own.
+            unplaced: mutable darray[UnplacedAllocation] = []
+            # The function's own declaration.
+            parameters: darray[Ast::ParamDecl]
+            body: darray[Ast::Stmt]
+            # The innermost `region` block around the current statement, "" for none.
+            region: mutable sview @source = ""
+            depth: mutable u32 = 1
+            # The line the function is declared at.
+            line: u32
+            # Inside an `in OWNER:` block, which allocates in OWNER.
+            in_owner: mutable bool = false
+            # Whether the body allocates in a region of its own, as far as it has been walked:
+            # a call that returns an array gives it one.
+            has_body_region: mutable bool
+            # A function given an Arena allocates in it and never in a region of its own.
+            takes_arena: bool
+
+        # An allocation for a place no region is known for: VALUE stored in a place of type
+        # PLACE_TYPE, or where GROWTH_METHOD is not "", that method growing a CONTAINER, "darray",
+        # "dict" or "set", at POSITION.
+        struct UnplacedAllocation:
+            value: Ast::Expr
+            place_type: Ast::Expr
+            container: sview @source
+            growth_method: sview @source
+            position: Ast::Pos
+
+        # An array allocated in the region REGION, freed at DEPTH.
+        struct RegionArrayOrigin:
+            region: sview @source
+            depth: u32
+            found: bool
+
+        # What a whole file says about its functions.
+        struct RegionArrayFacts:
+            # Functions that return an array they allocated, each the only one of its name.
+            fresh_functions: mutable NameSet
+            # Functions that return a struct they built, with an array in it.
+            fresh_struct_functions: mutable NameSet
+            # Functions that return anything they allocated an array for, which the region of
+            # the calling body has to hold.
+            allocating_functions: mutable NameSet
+            # The first function of each name, in the order of function_names.
+            functions: mutable darray[Ast::Decl] = []
+            function_names: mutable NameSet
+            # The structs that hold an array by value.
+            array_structs: NameSet
+            # The names of the fields that some struct declares in a named region.
+            region_fields: NameSet
+            kept_arguments: mutable darray[KeptArrayArgument] = []
+            kept_functions: mutable NameSet
+            globals: mutable darray[sview @source] = []
+
+        def no_region_array() -> RegionArrayOrigin:
+            RegionArrayOrigin{found: false, region: "", depth: 0}
+
+        def store_scope_row(store_scope: StoreScope&, name: sview) -> i64:
+            can Abort.Panic:
+                row: mutable usize = store_scope.bindings.count
+                while row > 0 |row|:
+                    row <- row - 1
+                    return row.i64() if store_scope.bindings[row].name == name
+                -1
+
+        def bind_unknown(name: sview @source, store_scope: mutable StoreScope&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                store_scope.bindings.push(StoreBinding{name: name, kind: StoreBindingKind.Unknown, type_expression: (Ast::Expr.Absent), region: "", depth: UNKNOWN_STORAGE_DEPTH}) if name != ""
+
+        # The reference type `x.cast[T&]` names, or Absent for any other expression.
+        def cast_reference_type(expression: Ast::Expr) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Paren(inner, _):
+                        return cast_reference_type(inner)
+                    Expr.Index(Expr.Field(_, method, _), target, _):
+                        return target if method == "cast" and type_marker_present_here(target, TokenKind.Ampersand)
+                        return (Ast::Expr.Absent)
+                    _:
+                        return (Ast::Expr.Absent)
+
+        # Whether TYPE_EXPRESSION is a darray, dict or set held by value.
+        def is_owned_array_type(type_expression: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                clr_container_head(type_expression) != "" and chv_type_is_owned_container(type_expression)
+
+        # The depth of the storage VALUE refers to. What a reference to an unknown place refers
+        # to is unknown; a struct copied into the body counts as the caller's, as in Stage0.
+        def referred_depth(value: Ast::Expr, store_scope: StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return referred_depth(inner, store_scope, file, facts, table)
+                    Expr.If(_, then_value, _, _):
+                        return referred_depth(then_value, store_scope, file, facts, table)
+                    _:
+                        return stored_place(value, store_scope, file, facts, table).depth
+
+        # The darray parameter a reference of type REFERENCE_TYPE to VALUE is another name of, or
+        # "". Stage0 knows the region of no other alias: none of a dict, of a set or of another
+        # alias.
+        def aliased_parameter(reference_type: Ast::Expr, value: Ast::Expr, store_scope: StoreScope&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                row: i64 = store_scope_row(store_scope, ident_name_of(value))
+                return "" if row < 0 or clr_container_head(reference_type) != "darray"
+                source: StoreBinding = store_scope.bindings[row.usize()]
+                source.name if source.kind == StoreBindingKind.CallerReference else sview("", 0, 0)
+
+        # Whether VALUE is a clone on either side of a conditional, or a name that holds an
+        # unseen one.
+        def holds_unseen_clone(value: Ast::Expr, store_scope: StoreScope&) -> bool:
+            can Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return holds_unseen_clone(inner, store_scope)
+                    Expr.If(_, then_value, else_value, _):
+                        return holds_unseen_clone(then_value, store_scope) or holds_unseen_clone(else_value, store_scope)
+                    Expr.Ident(name, _):
+                        row: i64 = store_scope_row(store_scope, name)
+                        return row >= 0 and store_scope.bindings[row.usize()].unseen_clone
+                    _:
+                        return not (cloned_value(value) is Expr.Absent)
+
+        # What a binding of NAME, declared as TYPE_EXPRESSION (Absent for none) with VALUE,
+        # stands for.
+        def stored_binding(name: sview @source, type_expression: Ast::Expr, value: Ast::Expr, store_scope: mutable StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> StoreBinding:
+            can Memory.Allocate, Abort.Panic:
+                untyped: bool = type_expression is Expr.Absent
+                bound_type: Ast::Expr = stored_value_type(value, store_scope, file, facts, table) if untyped else type_expression
+                if is_reference_type(bound_type):
+                    return StoreBinding{name: name, kind: StoreBindingKind.MadeReference, type_expression: bound_type, region: "", depth: referred_depth(value, store_scope, file, facts, table), parameter: "" if untyped else aliased_parameter(type_expression, value, store_scope)}
+                typed_array: bool = not untyped and is_owned_array_type(type_expression)
+                if untyped or typed_array:
+                    array: RegionArrayOrigin = initialized_region_array(value, typed_array, store_scope, file, facts, table)
+                    return StoreBinding{name: name, kind: StoreBindingKind.RegionArray, type_expression: bound_type, region: array.region, depth: array.depth, unseen_clone: untyped and holds_unseen_clone(value, store_scope)} if array.found
+                if clr_container_head(bound_type) == "" and type_holds_array(bound_type, facts.array_structs):
+                    built: RegionArrayOrigin = built_struct_region(value, store_scope, file, facts, table)
+                    return StoreBinding{name: name, kind: StoreBindingKind.LocalValue, type_expression: bound_type, region: built.region, depth: built.depth} if built.found
+                    copied: bool = not (stored_place(value, store_scope, file, facts, table).type_expression is Expr.Absent)
+                    return StoreBinding{name: name, kind: StoreBindingKind.CopiedValue, type_expression: bound_type, region: "", depth: 0} if copied
+                StoreBinding{name: name, kind: StoreBindingKind.Unknown, type_expression: bound_type, region: "", depth: UNKNOWN_STORAGE_DEPTH}
+
+        # Records what the local NAME, declared as TYPE_EXPRESSION (Absent for none) with VALUE,
+        # stands for.
+        def bind_stored_value(name: sview @source, type_expression: Ast::Expr, value: Ast::Expr, store_scope: mutable StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                store_scope.bindings.push(stored_binding(name, type_expression, value, store_scope, file, facts, table)) if name != "" and name != "_"
+
+        # Records that the local NAME, a struct or an array that came from elsewhere, now holds
+        # VALUE. What is not known to come from elsewhere leaves NAME as it was, and so does an
+        # array that is no clone.
+        def rebind_stored_value(name: sview, value: Ast::Expr, store_scope: mutable StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                row: i64 = store_scope_row(store_scope, name)
+                return if row < 0
+                binding: StoreBinding = store_scope.bindings[row.usize()]
+                cloned: bool = binding.kind == StoreBindingKind.Unknown and is_owned_array_type(binding.type_expression) and not (cloned_value(value) is Expr.Absent)
+                return if binding.kind != StoreBindingKind.LocalValue and binding.kind != StoreBindingKind.CopiedValue and not cloned
+                rebound: StoreBinding = stored_binding(binding.name, binding.type_expression, value, store_scope, file, facts, table)
+                return if rebound.kind == StoreBindingKind.Unknown
+                store_scope.bindings[row.usize()] <- rebound
+                store_scope.bindings[row.usize()].unseen_clone <- cloned
+
+        # Whether PARAMETER of the function declared at LINE is a reference the function may
+        # write through, in no region the signature names.
+        def parameter_is_caller_storage(parameter: Ast::ParamDecl, line: u32, file: Ast::File&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                writable: bool = type_is_lmut(parameter.type_expression) or param_is_mutable_ref(parameter)
+                writable and not emit_ast_local_has_region(file.local_region_annotations, parameter.name, line)
+
+        # The scope the body BODY of the function declared at LINE starts in.
+        def function_store_scope(parameters: darray[Ast::ParamDecl], body: darray[Ast::Stmt], has_body_region: bool, line: u32, file: Ast::File&, facts: RegionArrayFacts&) -> StoreScope:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                store_scope: mutable StoreScope = StoreScope{has_body_region: has_body_region, takes_arena: auto_region_params_mention_arena(parameters), parameters: parameters, body: body, line: line}
+                for parameter in parameters |store_scope|:
+                    holds_struct: bool = clr_container_head(parameter.type_expression) == "" and type_holds_array(parameter.type_expression, facts.array_structs)
+                    kind: StoreBindingKind = StoreBindingKind.CallerReference if parameter_is_caller_storage(parameter, line, file) else (StoreBindingKind.CopiedValue if holds_struct else StoreBindingKind.Unknown)
+                    depth: u32 = UNKNOWN_STORAGE_DEPTH if kind == StoreBindingKind.Unknown else 0
+                    store_scope.bindings.push(StoreBinding{name: parameter.name, kind: kind, type_expression: parameter.type_expression, region: "", depth: depth})
+                store_scope

@@ -122,6 +122,34 @@ fi
 
 echo "parser smoke OK: decls=$got_decls errors=$got_errors" >&2
 
+# A protocol type can bind an associated type while the constructor infers
+# the binding. The ordinary identifier dyn remains valid in value position.
+cat > "$WORK/dynamic_protocol.elisa" <<'ELISA'
+protocol Source:
+    type Item
+    def read(self: Self&) -> Item
+
+struct Number:
+    value: i32
+
+impl Source for Number:
+    type Item = i32
+    def read(self: Self&) -> i32:
+        self.value
+
+def consume(source: dyn Source[i32]) -> i32:
+    source.read()
+
+def run(dyn: Number&) -> i32:
+    source: dyn Source[i32] = dyn Source(dyn)
+    consume(source)
+ELISA
+read -r dynamic_errors dynamic_files < <("$WORK/run" "$WORK/dynamic_protocol.elisa")
+if [[ "$dynamic_errors" != "0" || "$dynamic_files" != "1" ]]; then
+    echo "parser dynamic protocol FAILED: $dynamic_errors errors across $dynamic_files files" >&2
+    exit 1
+fi
+
 # Self-parse: the stage1 frontend must parse its OWN source (the whole lexer +
 # parser) with zero parse errors. This is the dogfooding regression guard — any
 # grammar regression that breaks a real frontend file fails here.

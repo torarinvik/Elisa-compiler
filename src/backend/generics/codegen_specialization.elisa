@@ -1,0 +1,72 @@
+extend Backend:
+    private:
+        # A specialization site owns a fieldless nominal record. Type inference
+        # and emission visit the same site independently and must reuse its slot.
+        def fresh_identity_type(position: Ast::Pos, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            # Reuse the parser's stable name. Looking up a specialization
+            # must not allocate a second global string during type inference.
+            name: sview @source =
+                for row in structs.visibility.dynamic_annotations |identity: mutable sview @source = ""| -> identity:
+                    if row.owner == "__fresh_argument" and row.offset == position.offset:
+                        identity <- row.detail_name
+                        break
+            return unmodeled_type() if name == ""
+            existing: i64 = struct_index_of(structs, name)
+            return ValueType{kind: TypeKind.Struct, bits: existing.u32()} if existing >= 0
+            labels: darray[sview @source] = []
+            fields: darray[ValueType] = []
+            record: i64 = register_record_layout(name, labels, fields, structs, structs.target.context)
+            ValueType{kind: TypeKind.Struct, bits: record.u32()}
+
+        # An inferred local may hold a specialized factory. Its nominal owner
+        # changes statically per call, while the executable signature is shared.
+        def bind_fresh_factory(binding: sview @source, base: sview, argument: Expr, local_scope: mutable Scope&, structs: mutable StructTable&, generics: mutable GenericTable&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            selected: i64 = generic_index_of(generics, base)
+            return false if selected < 0 or lookup_type(local_scope, base).kind != TypeKind.Unmodeled
+            slot: usize = selected.usize()
+            return false if generics.param_count[slot] != 1 or generics.is_error[slot]
+            if generics.decls[slot] is Decl.Func(_, formals, _, _, _, _, _):
+                types: darray[ValueType] = [generic_argument_value_type(argument, structs)]
+                result: ValueType = generic_return_type_at(slot, types, generics, structs)
+                return false if result.kind == TypeKind.Unmodeled or value_type_uses_sret(result, structs, ctx)
+                parameters: mutable darray[ValueType] = []
+                for index in 0..<formals.count |parameters, generics, structs|:
+                    parameter: ValueType = instantiation_param_type_at(slot, types, index, generics, structs)
+                    return false if parameter.kind == TypeKind.Unmodeled
+                    parameters.push(parameter)
+                if instantiate_generic_at(slot, types, generics, structs, m, ctx) is target:
+                    return false if LLVMCountParams(target).usize() != parameters.count
+                    signature: ValueType = intern_fn_type(result, parameters, structs)
+                    return false if signature.kind != TypeKind.Fn
+                    storage: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(signature, structs, ctx), "factory")
+                    _ = LLVMBuildStore(builder, target, storage)
+                    declare_local(local_scope, binding, storage, signature)
+                    return true
+            false
+
+        # Explicit generic arguments accept both type expressions and const values.
+        # `annotation_value_type` recognizes integer literals as ConstUsize, but a
+        # module-qualified integer constant such as `Buffer::CAPACITY` needs lookup
+        # through the constant table before the generic instantiation can be selected.
+        def generic_argument_value_type(expression: Expr, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            resolved: ValueType = annotation_value_type(expression, structs)
+            return resolved if resolved.kind != TypeKind.Unmodeled
+            const_index: mutable i64 = -1
+            match expression:
+                Expr.Ident(const_name, _):
+                    const_index <- const_index_of(structs, const_name)
+                Expr.Scope(const_head, const_name, _):
+                    if const_head is Expr.Ident(const_module, _):
+                        const_index <- const_index_of_in(structs, scoped_owner_or_named(structs, const_head, const_module, const_name), const_name)
+                    elif const_head is Expr.Scope(_, _, _):
+                        if scoped_value_owner(structs, const_head, const_name) is const_nested_owner:
+                            const_index <- const_index_of_in(structs, const_nested_owner, const_name)
+                _:
+                    pass
+            if const_index < 0 and expression is Expr.Ident(identity, position) and identity == "fresh":
+                return fresh_identity_type(position, structs)
+            return unmodeled_type() if const_index < 0 or not structs.constants.const_resolved[const_index.usize()]
+            const_type: ValueType = copied_type(structs.constants.const_types[const_index.usize()])
+            const_value: i64 = structs.constants.const_values[const_index.usize()]
+            return unmodeled_type() if not is_integer_type(const_type) or const_value < 0 or const_value > 4294967295
+            return ValueType{kind: TypeKind.ConstUsize, bits: const_value.u32()}

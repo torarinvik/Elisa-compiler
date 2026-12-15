@@ -1,0 +1,145 @@
+# A return bound belongs to one call. Substitute the actual arguments at that
+# site, keeping the consumer's binder separate from the producer's result.
+extend Semantic:
+    private:
+        struct WhereApplication:
+            binder: sview @source
+            parameters: darray[Ast::ParamDecl] @source
+            call: Ast::Expr
+
+        def where_argument_slot(parameters: darray[Ast::ParamDecl]&, labels: darray[sview @source]&, index: usize) -> usize:
+            return index if index >= labels.count or labels[index] == ""
+            for slot in 0..<parameters.count:
+                return slot if parameters[slot].name == labels[index]
+            parameters.count
+
+        def where_actual(term: Ast::Expr, application: WhereApplication&) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                operand: Ast::Expr = ur_unwrap_paren(term)
+                if operand is Expr.Ident(name, _) and application.call is Expr.Call(_, arguments, labels, _):
+                    for index in 0..<arguments.count:
+                        slot: usize = where_argument_slot(application.parameters, labels, index)
+                        continue if slot >= application.parameters.count
+                        parameter: Ast::ParamDecl = application.parameters[slot]
+                        if parameter.name == name:
+                            return Ast::Expr.Absent if parameter.is_mutable
+                            return ur_unwrap_paren(arguments[index])
+                    return Ast::Expr.Absent
+                operand
+
+        def where_same_bound(left: Ast::Expr, right: Ast::Expr, poisoned: darray[sview]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if left is Expr.Ident(name, _) and right is Expr.Ident(other, _):
+                    return name == other and not (any invalid in poisoned where invalid == name)
+                first: (found: bool, value: i64) = where_signed_literal(left)
+                second: (found: bool, value: i64) = where_signed_literal(right)
+                first.found and second.found and first.value == second.value
+
+        def where_comparison(predicate: Ast::Expr, application: WhereApplication&) -> (operator: TokenKind, bound: Ast::Expr):
+            can Memory.Allocate, Abort.Panic:
+                if predicate is Expr.Binary(left, operator, right, _) and operator in {TokenKind.Lt, TokenKind.LtEq, TokenKind.Gt, TokenKind.GtEq, TokenKind.EqEq}:
+                    if ident_name_of(ur_unwrap_paren(left)) == application.binder:
+                        return (operator, where_actual(right, application))
+                    if ident_name_of(ur_unwrap_paren(right)) == application.binder:
+                        return (flip_comparison(operator), where_actual(left, application))
+                (TokenKind.Eof, Ast::Expr.Absent)
+
+        struct WhereCaller:
+            names: darray[sview]&
+            types: darray[Ast::Expr]&
+
+        def where_integer_slot(name: sview, caller: WhereCaller&, poisoned: darray[sview]&) -> usize:
+            can Memory.Allocate, Abort.Panic:
+                return caller.names.count if name == "" or any invalid in poisoned where invalid == name
+                for index in 0..<caller.names.count:
+                    continue if caller.names[index] != name
+                    base: Ast::Expr = match caller.types[index]:
+                        Expr.Refinement(inner, _, _): inner
+                        _: caller.types[index]
+                    return index if is_integer_type_name(ident_name_of(base))
+                caller.names.count
+
+        # Every reached parameter has one of three strengths. A strict edge
+        # anywhere on a path upgrades the conclusion to strict.
+        enum BoundStrength:
+            Unknown
+            Inclusive
+            Strict
+
+        def where_extend_path(predicate: Ast::Expr, caller: WhereCaller&, poisoned: darray[sview]&, reached: mutable darray[BoundStrength]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match ur_unwrap_paren(predicate):
+                    Expr.Binary(left, operator, right, _):
+                        if operator == TokenKind.And:
+                            changed: bool = where_extend_path(left, caller, poisoned, reached)
+                            return where_extend_path(right, caller, poisoned, reached) or changed
+                        return false if operator not in {TokenKind.Lt, TokenKind.LtEq, TokenKind.Gt, TokenKind.GtEq}
+                        reverse: bool = operator == TokenKind.Gt or operator == TokenKind.GtEq
+                        start: usize = where_integer_slot(ident_name_of(right if reverse else left), caller, poisoned)
+                        end: usize = where_integer_slot(ident_name_of(left if reverse else right), caller, poisoned)
+                        return false if start >= reached.count or end >= reached.count or reached[start] == BoundStrength.Unknown
+                        strict: bool = reached[start] == BoundStrength.Strict or operator == TokenKind.Lt or operator == TokenKind.Gt
+                        return false if reached[end] == BoundStrength.Strict or (not strict and reached[end] == BoundStrength.Inclusive)
+                        reached[end] <- BoundStrength.Strict if strict else BoundStrength.Inclusive
+                        return true
+                    _:
+                        return false
+
+        def where_ordered_bounds(lower: Ast::Expr, upper: Ast::Expr, strict: bool, caller: WhereCaller&, poisoned: darray[sview]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                start: usize = where_integer_slot(ident_name_of(lower), caller, poisoned)
+                end: usize = where_integer_slot(ident_name_of(upper), caller, poisoned)
+                return false if start >= caller.names.count or end >= caller.names.count
+                reached: mutable darray[BoundStrength] = [BoundStrength.Unknown for _ in caller.names]
+                reached[start] <- BoundStrength.Inclusive
+                while true |reached|:
+                    changed: bool = for index in 0..<caller.names.count |progress: mutable bool = false, reached| -> progress:
+                        continue if where_integer_slot(caller.names[index], caller, poisoned) != index
+                        lookup: (found: bool, predicate: Ast::Expr) = where_predicate_of_type(caller.types[index])
+                        progress <- true if lookup.found and where_extend_path(lookup.predicate, caller, poisoned, reached)
+                    return true if reached[end] == BoundStrength.Strict or (not strict and reached[end] == BoundStrength.Inclusive)
+                    break if not changed
+                false
+
+        def where_consequence(fact: Ast::Expr, producer: WhereApplication&, goal: Ast::Expr, consumer: WhereApplication&, caller: WhereCaller&, poisoned: darray[sview]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if goal is Expr.Paren(inner, _):
+                    return where_consequence(fact, producer, inner, consumer, caller, poisoned)
+                if fact is Expr.Paren(inner, _):
+                    return where_consequence(inner, producer, goal, consumer, caller, poisoned)
+                if goal is Expr.Binary(left, op, right, _) and op == TokenKind.And:
+                    return where_consequence(fact, producer, left, consumer, caller, poisoned) and where_consequence(fact, producer, right, consumer, caller, poisoned)
+                if fact is Expr.Binary(left, op, right, _) and op == TokenKind.And:
+                    return where_consequence(left, producer, goal, consumer, caller, poisoned) or where_consequence(right, producer, goal, consumer, caller, poisoned)
+                have: (operator: TokenKind, bound: Ast::Expr) = where_comparison(fact, producer)
+                want: (operator: TokenKind, bound: Ast::Expr) = where_comparison(goal, consumer)
+                return false if have.operator == TokenKind.Eof or want.operator == TokenKind.Eof
+                same: bool = where_same_bound(have.bound, want.bound, poisoned)
+                return same and have.operator == TokenKind.EqEq if want.operator == TokenKind.EqEq
+                upper: bool = want.operator == TokenKind.Lt or want.operator == TokenKind.LtEq
+                if have.operator != TokenKind.EqEq:
+                    return false if upper != (have.operator == TokenKind.Lt or have.operator == TokenKind.LtEq)
+                strict: bool = (want.operator == TokenKind.Lt or want.operator == TokenKind.Gt) and have.operator != TokenKind.Lt and have.operator != TokenKind.Gt
+                return not strict if same
+                return where_ordered_bounds(have.bound, want.bound, strict, caller, poisoned) if upper
+                where_ordered_bounds(want.bound, have.bound, strict, caller, poisoned)
+
+        def where_forwarded(value: Ast::Expr, goal: Ast::Expr, consumer: WhereApplication&, contracts: darray[Ast::Decl]&, caller: WhereCaller&, poisoned: darray[sview]&, table: SymbolTable&) -> (known: bool, proved: bool):
+            can Memory.Allocate, Abort.Panic:
+                if ur_unwrap_paren(value) is Expr.Call(callee, _, _, _):
+                    name: sview = ident_name_of(callee)
+                    return (false, false) if name == "" or direct_function_count(table, name) != 1
+                    for declaration in contracts:
+                        if declaration is Decl.Func(name: candidate, params: parameters, return_type: result, _) and candidate == name:
+                            if result is declared:
+                                lookup: (found: bool, predicate: Ast::Expr) = where_predicate_of_type(declared)
+                                return (false, false) if not lookup.found
+                                producer: WhereApplication = WhereApplication{binder: "result", parameters: parameters, call: ur_unwrap_paren(value)}
+                                return (true, where_consequence(lookup.predicate, producer, goal, consumer, caller, poisoned))
+                (false, false)
+
+        def where_binding_evidence(value: Ast::Expr, predicate: Ast::Expr, binder: sview @source, contracts: darray[Ast::Decl]&, caller: WhereCaller&, poisoned: darray[sview]&, table: SymbolTable&) -> (known: bool, proved: bool):
+            can Memory.Allocate, Abort.Panic:
+                empty: darray[Ast::ParamDecl] @source = []
+                consumer: WhereApplication = WhereApplication{binder: binder, parameters: empty, call: Ast::Expr.Absent}
+                where_forwarded(value, predicate, consumer, contracts, caller, poisoned, table)

@@ -17,12 +17,10 @@
 # (a caller of `is_Int` type-checks), generated bodies type-check (`bad: bool = 7` errors), and
 # a generated name colliding with an existing declaration reports a duplicate — matching stage0.
 #
-# The pass is DELIBERATELY NARROW: only the single-`for`-over-`variants(ENUM)`, single-`emit def`
-# shape whose interpolations are all `${VAR.name}` is expanded. Any other block (a runtime-call
-# interpolation, a filter, a nested form, an unknown enum) is copied through verbatim, so the
-# existing parser + `check_static_generate_interp` handle it unchanged (e.g. the compile-time
-# interpolation error). The output buffer is caller-owned, so the generated declarations' source
-# spans stay alive for the whole analysis, just like the original source.
+# Both kinds expose declaration indices. Fields also expose named types and
+# their fixed array shapes. Leave unsupported templates intact for
+# semantic diagnostics, without generating partial declarations.
+# The caller retains the expanded source for the lifetime of the analysis.
 using Lexer
 
 
@@ -36,17 +34,54 @@ def sg_append_range(out: mutable darray[u8]&, source: u8&, from_at: usize, end_a
             cursor <- cursor + 1
 
 
-# The variant names of ENUM among a parsed file's top-level enum declarations, or empty.
-def sg_enum_variant_names(file: Ast::File&, enum_name: sview) -> darray[sview]:
+struct GeneratedMember:
+    name: sview
+    index: usize
+    annotation: Ast::Expr
+
+
+def sg_supported_type(annotation: Ast::Expr) -> bool:
+    match annotation:
+        Ast::Expr.Ident(_, _):
+            return true
+        Ast::Expr.Index(element, Ast::Expr.IntLit(extent, _), _):
+            return extent > 0 and sg_supported_type(element)
+        _:
+            return false
+
+
+# Render the validated type structurally. Source offsets can refer to a
+# different file after includes, so do not splice raw annotation bytes.
+def sg_append_type(out: mutable darray[u8]&, annotation: Ast::Expr) -> void:
     can Memory.Allocate, Abort.Panic:
-        result: mutable darray[sview] = []
+        match annotation:
+            Ast::Expr.Ident(name, _):
+                sg_append_sview(out, name)
+            Ast::Expr.Index(element, Ast::Expr.IntLit(extent, _), _):
+                sg_append_type(out, element)
+                out.push(91)
+                Parser::append_machine_name_decimal(out, extent.usize())
+                out.push(93)
+            _:
+                pass
+
+
+def sg_members(file: Ast::File&, target: sview, reflect_fields: bool) -> darray[GeneratedMember]:
+    can Memory.Allocate, Abort.Panic:
+        result: mutable darray[GeneratedMember] = []
         for decl in file.top_decls |result|:
             match decl:
-                Ast::Decl.Enum(name, variants, is_const, storage_type, line):
-                    result.extend([variant.name for variant in variants]) if name == enum_name
+                Ast::Decl.Enum(name, variants, _, _, _):
+                    if not reflect_fields and name == target:
+                        for variant in variants |result|:
+                            result.push(GeneratedMember{name: variant.name, index: result.count, annotation: Ast::Expr.Absent})
+                Ast::Decl.Struct(name, members, _, _, _, _, _):
+                    if reflect_fields and name == target:
+                        for member in members |result|:
+                            result.push(GeneratedMember{name: member.name, index: result.count, annotation: member.type_expression})
                 _:
                     pass
-        return result
+        result
 
 
 # Sparse `OUTPUT_LINE, INPUT_LINE` runs. Within a run, line origins advance by one.
@@ -81,15 +116,21 @@ def sg_append_mapped_range(out: mutable darray[u8]&, line_map: mutable darray[u3
             cursor <- cursor + 1
 
 
-def sg_append_mapped_template(out: mutable darray[u8]&, line_map: mutable darray[u32]&, source: u8&, slen: usize, tstart: usize, tend: usize, var_name: sview, variant_name: sview, template_input_line: u32, output_line: mutable u32&, template_last_line: mutable u32&) -> void:
+def sg_append_mapped_template(out: mutable darray[u8]&, line_map: mutable darray[u32]&, source: u8&, tstart: usize, tend: usize, var_name: sview, member: GeneratedMember, template_input_line: u32, output_line: mutable u32&, template_last_line: mutable u32&) -> void:
     can Memory.Allocate, Abort.Panic:
         sg_line_map_set_run(line_map, output_line, template_input_line)
         var_length: usize = var_name.len
         cursor: mutable usize = tstart
         while cursor < tend |cursor, output_line, template_last_line, out|:
-            if cursor + 1 < tend and source[cursor] == 36 and source[cursor + 1] == 123 and sg_interp_is_var_name(source, slen, cursor, var_name):
-                sg_append_sview(out, variant_name)
-                cursor <- cursor + 2 + var_length + 6
+            if source[cursor] == 36 and sg_interpolation(source, tend, cursor, var_name, ".name}"):
+                sg_append_sview(out, member.name)
+                cursor <- cursor + var_length + 8
+            elif source[cursor] == 36 and sg_interpolation(source, tend, cursor, var_name, ".type_name}"):
+                sg_append_type(out, member.annotation)
+                cursor <- cursor + var_length + 13
+            elif source[cursor] == 36 and sg_interpolation(source, tend, cursor, var_name, ".index}"):
+                Parser::append_machine_name_decimal(out, member.index)
+                cursor <- cursor + var_length + 9
             else:
                 byte: u8 = source[cursor]
                 out.push(byte)
@@ -119,50 +160,29 @@ def sg_append_sview(out: mutable darray[u8]&, value: sview) -> void:
             index <- index + 1
 
 
-# Whether source bytes at position `at` spell `${VAR.name}` for the given VAR name.
-def sg_interp_is_var_name(source: u8&, slen: usize, at: usize, var_name: sview) -> bool:
+def sg_interpolation(source: u8&, end_at: usize, at: usize, variable: sview, suffix: sview) -> bool:
     can Abort.Panic:
-        var_length: usize = var_name.len
-        # Need: `$` `{` VAR `.` `n` `a` `m` `e` `}`  = 2 + var_length + 6 bytes.
-        needed: usize = at + var_length + 8
-        return false if:
-            needed > slen
-            source[at] != 36 or source[at + 1] != 123
-        probe: mutable usize = 0
-        while probe < var_length |probe|:
-            return false if source[at + 2 + probe] != var_name[probe]
-            probe <- probe + 1
-        suffix_at: usize = at + 2 + var_length
-        # `.name}`
-        return source[suffix_at] == 46 and source[suffix_at + 1] == 110 and source[suffix_at + 2] == 97 and source[suffix_at + 3] == 109 and source[suffix_at + 4] == 101 and source[suffix_at + 5] == 125
+        return false if at + 2 + variable.len + suffix.len > end_at
+        return false if source[at] != 36 or source[at + 1] != 123
+        for index in 0..<variable.len:
+            return false if source[at + 2 + index] != variable[index]
+        for index in 0..<suffix.len:
+            return false if source[at + 2 + variable.len + index] != suffix[index]
+        true
 
 
-# Whether EVERY `${...}` interpolation in source[tstart ..< tend) is exactly `${VAR.name}`.
-# A block with any other interpolation shape is left unexpanded (copied verbatim).
-def sg_template_interps_ok(source: u8&, slen: usize, tstart: usize, tend: usize, var_name: sview) -> bool:
-    can Memory.Allocate, Abort.Panic:
+def sg_template_interps_ok(source: u8&, tstart: usize, tend: usize, variable: sview, members: darray[GeneratedMember]&) -> bool:
+    can Abort.Panic:
         cursor: mutable usize = tstart
         while cursor + 1 < tend |cursor|:
             if source[cursor] == 36 and source[cursor + 1] == 123:
-                return false if not sg_interp_is_var_name(source, slen, cursor, var_name)
-                cursor <- cursor + 1
+                if sg_interpolation(source, tend, cursor, variable, ".type_name}"):
+                    for member in members:
+                        return false if not sg_supported_type(member.annotation)
+                elif not sg_interpolation(source, tend, cursor, variable, ".name}") and not sg_interpolation(source, tend, cursor, variable, ".index}"):
+                    return false
             cursor <- cursor + 1
-        return true
-
-
-# Append the emit template source[tstart ..< tend) to out, substituting every `${VAR.name}`
-# with the variant name. Assumes sg_template_interps_ok already validated the interpolations.
-def sg_append_template(out: mutable darray[u8]&, source: u8&, slen: usize, tstart: usize, tend: usize, var_name: sview, variant_name: sview) -> void:
-    can Memory.Allocate, Abort.Panic:
-        var_length: usize = var_name.len
-        cursor: mutable usize = tstart
-        while cursor < tend |cursor, out|:
-            if cursor + 1 < tend and source[cursor] == 36 and source[cursor + 1] == 123 and sg_interp_is_var_name(source, slen, cursor, var_name):
-                sg_append_sview(out, variant_name)
-                cursor <- cursor + 2 + var_length + 6
-            else:
-                out.push(source[cursor])
-                cursor <- cursor + 1
+        true
 
 
 # Keep the source-to-source scan on references to the token backing array. A direct
@@ -191,6 +211,47 @@ def sg_token_end(tokens: darray[Lexer::Token]&, index: usize) -> usize:
     return token.start.usize() + token.length.usize()
 
 
+struct GeneratedTemplate:
+    start: usize
+    end_at: usize
+
+
+# Collect every emit before splicing. A partially recognized loop must never
+# discard a later declaration or a sibling statement in the enclosing block.
+def sg_templates(source: u8&, slen: usize, tokens: darray[Lexer::Token]&, loop_body: usize, resume: mutable usize&) -> darray[GeneratedTemplate]:
+    can Memory.Allocate, Abort.Panic:
+        result: mutable darray[GeneratedTemplate] = []
+        return result if loop_body + 1 >= tokens.count
+        return result if sg_token_kind(tokens, loop_body) != Lexer::TokenKind.Newline or sg_token_kind(tokens, loop_body + 1) != Lexer::TokenKind.Indent
+        scan: mutable usize = loop_body + 2
+        while scan + 1 < tokens.count |scan, result, resume|:
+            if sg_token_kind(tokens, scan) == Lexer::TokenKind.Newline:
+                scan <- scan + 1
+                continue
+            if sg_token_kind(tokens, scan) == Lexer::TokenKind.Dedent and sg_token_kind(tokens, scan + 1) == Lexer::TokenKind.Dedent:
+                resume <- scan + 2
+                return result
+            break if sg_token_text(tokens, source, slen, scan) != "emit" or sg_token_kind(tokens, scan + 1) != Lexer::TokenKind.Def
+            start: usize = sg_token_start(tokens, scan + 1)
+            end_at: mutable usize = start
+            scan <- scan + 2
+            depth: mutable usize = 0
+            while scan < tokens.count |scan, depth, end_at|:
+                kind: Lexer::TokenKind = sg_token_kind(tokens, scan)
+                scan <- scan + 1
+                if kind == Lexer::TokenKind.Indent:
+                    depth <- depth + 1
+                elif kind == Lexer::TokenKind.Dedent:
+                    break if depth == 0
+                    depth <- depth - 1
+                    break if depth == 0
+                elif kind != Lexer::TokenKind.Newline:
+                    end_at <- sg_token_end(tokens, scan - 1)
+            result.push(GeneratedTemplate{start: start, end_at: end_at})
+        result.truncate(0)
+        result
+
+
 # Expand recognized `static generate` blocks and return sparse output-line to input-line runs.
 # Each pair is `OUTPUT_LINE, INPUT_EXPANDED_LINE`; a run advances both lines by one until the
 # next pair. Repeated templates start new runs at the original `emit def` line. If no block is
@@ -214,57 +275,33 @@ def frontend_preprocess_static_generate_with_line_map(source: u8&, slen: usize, 
                 if sg_token_kind(tokens, i + 3) == Lexer::TokenKind.Newline and i + 4 < count and sg_token_kind(tokens, i + 4) == Lexer::TokenKind.Indent:
                     body: usize = i + 5
                     # `for VAR in variants ( ENUM ) :`
-                    if body + 7 < count and sg_token_text(tokens, source, slen, body) == "for" and sg_token_kind(tokens, body + 1) == Lexer::TokenKind.Ident and sg_token_kind(tokens, body + 2) == Lexer::TokenKind.In and sg_token_text(tokens, source, slen, body + 3) == "variants" and sg_token_kind(tokens, body + 4) == Lexer::TokenKind.LParen and sg_token_kind(tokens, body + 5) == Lexer::TokenKind.Ident and sg_token_kind(tokens, body + 6) == Lexer::TokenKind.RParen and sg_token_kind(tokens, body + 7) == Lexer::TokenKind.Colon:
+                    if body + 7 < count and sg_token_text(tokens, source, slen, body) == "for" and sg_token_kind(tokens, body + 1) == Lexer::TokenKind.Ident and sg_token_kind(tokens, body + 2) == Lexer::TokenKind.In and sg_token_text(tokens, source, slen, body + 3) in {"variants", "fields"} and sg_token_kind(tokens, body + 4) == Lexer::TokenKind.LParen and sg_token_kind(tokens, body + 5) == Lexer::TokenKind.Ident and sg_token_kind(tokens, body + 6) == Lexer::TokenKind.RParen and sg_token_kind(tokens, body + 7) == Lexer::TokenKind.Colon:
                         var_name: sview = sg_token_text(tokens, source, slen, body + 1)
-                        enum_name: sview = sg_token_text(tokens, source, slen, body + 5)
-                        # After the for-colon: Newline, Indent open the for body (depth 2),
-                        # then `emit def ...`.
-                        loop_body: usize = body + 8
-                        if loop_body + 2 < count and sg_token_kind(tokens, loop_body) == Lexer::TokenKind.Newline and sg_token_kind(tokens, loop_body + 1) == Lexer::TokenKind.Indent and sg_token_text(tokens, source, slen, loop_body + 2) == "emit" and loop_body + 3 < count and sg_token_kind(tokens, loop_body + 3) == Lexer::TokenKind.Def:
-                            def_index: usize = loop_body + 3
-                            template_start: usize = sg_token_start(tokens, def_index)
-                            # Walk the emit declaration: its signature line, then its INDENT-opened
-                            # body, until the matching DEDENT closes it. The last token before that
-                            # DEDENT ends the template. depth counts INDENT/DEDENT from the def line.
-                            scan: mutable usize = def_index
-                            depth: mutable i64 = 0
-                            template_end: mutable usize = sg_token_end(tokens, def_index)
-                            opened: mutable bool = false
-                            done: mutable bool = false
-                            while scan < count and not done |scan, depth, template_end, opened, done|:
-                                kind: Lexer::TokenKind = sg_token_kind(tokens, scan)
-                                if kind == Lexer::TokenKind.Indent:
-                                    depth <- depth + 1
-                                    opened <- true
-                                elif kind == Lexer::TokenKind.Dedent:
-                                    depth <- depth - 1
-                                    done <- true if opened and depth <= 0
-                                elif kind != Lexer::TokenKind.Newline:
-                                    template_end <- sg_token_end(tokens, scan)
-                                scan <- scan + 1
-                            # scan now sits just past the DEDENT that closed the emit body (depth 2
-                            # → 1). The whole `static generate` block closes when two more DEDENTs
-                            # bring depth to 0; skip forward to the first token past the block.
-                            block_depth: mutable i64 = 1
-                            resume: mutable usize = scan
-                            while resume < count and block_depth > 0 |resume, block_depth|:
-                                rkind: Lexer::TokenKind = sg_token_kind(tokens, resume)
-                                block_depth <- block_depth + 1 if rkind == Lexer::TokenKind.Indent
-                                block_depth <- block_depth - 1 if rkind == Lexer::TokenKind.Dedent
-                                resume <- resume + 1
-                            variant_names: darray[sview] = sg_enum_variant_names(file, enum_name)
-                            interps_ok: bool = sg_template_interps_ok(source, slen, template_start, template_end, var_name)
-                            if variant_names.count > 0 and interps_ok:
-                                # Copy everything up to the `static` keyword, then splice one concrete
-                                # declaration per variant, then resume after the block.
+                        target_name: sview = sg_token_text(tokens, source, slen, body + 5)
+                        resume: mutable usize = 0
+                        templates: darray[GeneratedTemplate] = sg_templates(source, slen, tokens, body + 8, &resume)
+                        if templates.count > 0:
+                            template_start: usize = templates[0].start
+                            members: darray[GeneratedMember] = sg_members(file, target_name, sg_token_text(tokens, source, slen, body + 3) == "fields")
+                            interps_ok: mutable bool = true
+                            for template in templates |interps_ok|:
+                                interps_ok <- false if not sg_template_interps_ok(source, template.start, template.end_at, var_name, members)
+                            if members.count > 0 and interps_ok:
+                                # Copy everything up to the `static` keyword, then splice the declarations
+                                # for each member, then resume after the block.
                                 static_start: usize = sg_token_start(tokens, i)
                                 sg_append_mapped_range(out, out_line_map, source, copied, static_start, &source_line, &output_line)
                                 sg_advance_source_line(source, static_start, template_start, &source_line)
                                 template_input_line: u32 = source_line
-                                for variant_name in variant_names |out, out_line_map, output_line|:
-                                    template_last_line: mutable u32 = template_input_line
-                                    sg_append_mapped_template(out, out_line_map, source, slen, template_start, template_end, var_name, variant_name, template_input_line, &output_line, &template_last_line)
-                                    sg_append_mapped_template_separator(out, out_line_map, &output_line, template_last_line)
+                                for member in members |out, out_line_map, output_line|:
+                                    line: mutable u32 = template_input_line
+                                    previous: mutable usize = template_start
+                                    for template in templates |out, out_line_map, output_line, line, previous|:
+                                        sg_advance_source_line(source, previous, template.start, &line)
+                                        previous <- template.start
+                                        template_last_line: mutable u32 = line
+                                        sg_append_mapped_template(out, out_line_map, source, template.start, template.end_at, var_name, member, line, &output_line, &template_last_line)
+                                        sg_append_mapped_template_separator(out, out_line_map, &output_line, template_last_line)
                                 resume_byte: usize = sg_token_start(tokens, resume) if resume < count else slen
                                 sg_advance_source_line(source, template_start, resume_byte, &source_line)
                                 copied <- resume_byte

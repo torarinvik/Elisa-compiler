@@ -36,6 +36,7 @@ compiler area its fixtures exercise.
 | [`named_variant_patterns/`](named_variant_patterns/) | `Enum.Variant(field: p, _)` patterns compared with Stage0. | `test/parity/control_flow_and_patterns/pattern_matching/named_variant_pattern_smoke.sh` |
 | [`ownership/`](ownership/) | Borrow exclusivity, value threading, `lmut` fields and aliasing of references. | see below |
 | [`region_uninferable/`](region_uninferable/) | Calls whose region parameter cannot be inferred. | `test/parity/regions_and_memory/region_inference/region_param_uninferable_smoke.sh` |
+| [`same_named_calls/`](same_named_calls/) | Bare calls to a function whose name another module shares: which of the two decides whether arena values stay readable. | `test/parity/regions_and_memory/view_lifetimes/same_named_calls_smoke.sh` |
 | [`self_parse_syntax/`](self_parse_syntax/) | Syntax the compiler's own sources use: regions, constants, generic returns. | `test/parity/semantic_analysis/compiler_atom_checks/stage1_region_constant_smoke.py` and others |
 | [`semantic/`](semantic/) | Escape and use-after-free probes (`adversarial_escape/`) and callee field growth (`callee_field_growth/`). | `test/parity/driver_and_tooling/whole_program_oracles/adversarial_escape_smoke.sh`, `callee_field_growth_smoke.sh` |
 | [`state_machines/`](state_machines/) | Typed-state arrows (`machine_from/`) and machine transitions (`machine_transition/`). | the `machine_*_smoke.sh` checks in `test/parity/control_flow_and_patterns/state_machines/` |

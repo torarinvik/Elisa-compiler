@@ -59,6 +59,20 @@ impl Identity for Item:
     ("unknown_element", "def bad(value: darray[Missing]) -> void:\n    pass\n", 'unknown type "Missing"'),
     ("free_self_after_impl", impl + "def bad(value: Self) -> Self:\n    return value\n", 'unknown type "Self"'),
     ("nested_free_self", impl + "def bad(value: darray[Self]) -> void:\n    pass\n", 'unknown type "Self"'),
+    ("free_self_effect_clone", '''effect Read:
+    def get() -> i64
+
+handler static One() for Read:
+    def get() -> i64:
+        resume 1
+
+def bad(value: Self) -> i64 can[Read]:
+    Read.get()
+
+def caller() -> i64:
+    can Read with One():
+        return bad(0)
+''', 'unknown type "Self"'),
     ("field_self_after_impl", impl + "struct Bad:\n    value: Self\n", 'unknown type "Self"'),
     ("impl_unknown_parameter", impl.replace("copy: Self", "copy: Missing"), 'unknown type "Missing"'),
     # A builtin typestate tag is a legal argument to a generic struct whose fields never

@@ -1,0 +1,176 @@
+"""
+Which functions a bare call such as `read(value)` can name. Two modules may each declare a
+`read`, and a call must take the effects of the one it runs only: the nearest declaration on
+the way out from the calling module to the top level, then whatever an import makes visible.
+
+The answer leans towards yes. A nearer declaration hides a farther one only when it certainly
+takes the call, so an effect that may happen is never dropped.
+"""
+extend Semantic:
+    private:
+        struct ArenaCallDeclaration:
+            name: sview @source
+            module: sview @source
+            position: Ast::Pos
+            required_parameters: usize
+            # Its parameter names are rows first_parameter..<end_parameter of
+            # ArenaCallScopes.parameter_names.
+            first_parameter: usize
+            end_parameter: usize
+            returns_view: bool
+            # Takes every call that fits its parameters. A generic function may lose such a
+            # call to a farther, more exact one, and a `static if` may leave the function out.
+            takes_fitting_calls: mutable bool = false
+
+        # Code inside module `scope` can name functions of `owner` without a path: every one, or
+        # only `member` when that is not "".
+        struct ArenaCallImport:
+            scope: sview @source
+            owner: sview @source
+            member: sview @source
+
+        struct ArenaCallScopes:
+            # The module of the function body being read, "" at the top level.
+            calling_module: mutable sview = ""
+            declarations: mutable darray[ArenaCallDeclaration] = []
+            declarations_by_name: mutable PftChain = PftChain{}
+            parameter_names: mutable darray[sview @source] = []
+            imports: mutable darray[ArenaCallImport] = []
+
+        def collect_arena_call_scopes(file: Ast::File&, table: SymbolTable&) -> ArenaCallScopes:
+            can Memory.Allocate, Abort.Panic:
+                scopes: mutable ArenaCallScopes = ArenaCallScopes{}
+                collect_arena_call_declarations(file.top_decls, file.extern_params, "", scopes)
+                # Chained here, over the collected rows in order: stage0 cannot pass a field of
+                # the by-reference scopes as a mutable ref inside the collecting walk.
+                for declaration in scopes.declarations |scopes|:
+                    pft_chain_add(scopes.declarations_by_name, declaration.name) can Global{Read,Write}
+                mark_arena_calls_taken(file, table, scopes)
+                collect_arena_call_imports(table, scopes)
+                scopes
+
+        def collect_arena_call_declarations(declarations: darray[Ast::Decl], extern_params: darray[Ast::ExternParam]&, module: sview @source, scopes: mutable ArenaCallScopes&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |scopes|:
+                    match declaration:
+                        Decl.Func(name, parameters, return_type, _, _, _, position):
+                            first_parameter: usize = scopes.parameter_names.count
+                            for parameter in parameters |scopes|:
+                                scopes.parameter_names.push(parameter.name)
+                            returns_view: bool = (return_type_is_view(declared_return) or return_tuple_type_has_view(declared_return) or destroyed_dynamic_type(declared_return)) if return_type is declared_return else false
+                            scopes.declarations.push(ArenaCallDeclaration{name: name, module: module, position: position, required_parameters: count parameter in parameters where not parameter.has_default, first_parameter: first_parameter, end_parameter: scopes.parameter_names.count, returns_view: returns_view})
+                        Decl.Extern(name, param_start, arity, _, _, return_type_name, _, position):
+                            if Ast::is_dynamic_protocol(return_type_name):
+                                first_parameter: usize = scopes.parameter_names.count
+                                end_parameter: usize = min(extern_params.count, param_start.usize() + arity.usize())
+                                for index in param_start.usize()..<end_parameter:
+                                    scopes.parameter_names.push(extern_params[index].name)
+                                scopes.declarations.push(ArenaCallDeclaration{name: name, module: module, position: position, required_parameters: arity.usize(), first_parameter: first_parameter, end_parameter: scopes.parameter_names.count, returns_view: true})
+                        Decl.Module(module_name, body, _):
+                            collect_arena_call_declarations(body, extern_params, module_name, scopes)
+                        Decl.Scoped(body, _):
+                            collect_arena_call_declarations(body, extern_params, module, scopes)
+                        _:
+                            pass
+
+        # Only a name that several modules declare can be hidden, so only those are looked up.
+        def mark_arena_calls_taken(file: Ast::File&, table: SymbolTable&, scopes: mutable ArenaCallScopes&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                error_set_parameters: darray[Ast::EnumAnnotation] = [annotation for annotation in file.enum_annotations if annotation.owner == "__errorset_param"]
+                for index in 0..<scopes.declarations.count |scopes|:
+                    declaration: ArenaCallDeclaration = scopes.declarations[index]
+                    continue if not arena_call_name_is_shared(scopes, declaration)
+                    continue if affine_call_declaration_is_generic(declaration.position.line, declaration.position.offset, error_set_parameters, table)
+                    scopes.declarations[index].takes_fitting_calls <- arena_call_declaration_is_active(file, table, declaration)
+
+        def arena_call_name_is_shared(scopes: ArenaCallScopes&, declaration: ArenaCallDeclaration) -> bool:
+            can Abort.Panic:
+                row: mutable u32 = pft_chain_first(scopes.declarations_by_name, declaration.name)
+                while row != SYMBOL_INDEX_ROW_NONE |row|:
+                    index: usize = row.usize()
+                    return true if scopes.declarations[index].name == declaration.name and scopes.declarations[index].module != declaration.module
+                    row <- scopes.declarations_by_name.next[index]
+                false
+
+        def arena_call_declaration_is_active(file: Ast::File&, table: SymbolTable&, declaration: ArenaCallDeclaration) -> bool:
+            can Abort.Panic:
+                row: mutable u32 = symbol_chain_head(table, declaration.name)
+                while row != SYMBOL_INDEX_ROW_NONE |row|:
+                    symbol: Symbol = table.symbols[row.usize()]
+                    if symbol.kind == SymbolKind.Func and symbol.name == declaration.name and symbol.module_owner == declaration.module and symbol.line == declaration.position.line and symbol.offset == declaration.position.offset:
+                        branch: (known: bool, active: bool) = pma_static_if_function_branch_selection(file, declaration.name, symbol, table, 0)
+                        return branch.known and branch.active
+                    row <- table.symbol_name_next[row.usize()]
+                false
+
+        def collect_arena_call_imports(table: SymbolTable&, scopes: mutable ArenaCallScopes&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if table.definite_import_annotations.count == 0 and table.possible_import_annotations.count == 0
+                modules: mutable darray[sview @source] = []
+                for declaration in scopes.declarations |modules|:
+                    modules.push(declaration.module) if declaration.module != "" and not any known in modules where known == declaration.module
+                collect_arena_call_import_rows(table.definite_import_annotations, modules, table, scopes)
+                collect_arena_call_import_rows(table.possible_import_annotations, modules, table, scopes)
+
+        def collect_arena_call_import_rows(rows: darray[Ast::EnumAnnotation]&, modules: darray[sview @source]&, table: SymbolTable&, scopes: mutable ArenaCallScopes&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for row in rows |scopes|:
+                    whole_module: bool = when row.name:
+                        "__using" | "__using_alias_target" | "__binding_wildcard_import" -> true
+                        _ -> false
+                    continue if not whole_module and row.owner != "__from_src"
+                    path: sview @source = row.owner if whole_module else row.name
+                    for owner in modules |scopes|:
+                        continue if not semantic_import_module_path_matches(owner, path, row.module) and not semantic_possible_import_module_path_module_candidate_matches(table, owner, path, row.module, row.offset)
+                        if whole_module:
+                            scopes.imports.push(ArenaCallImport{scope: row.module, owner: owner, member: ""})
+                            continue
+                        for member in rows |scopes|:
+                            scopes.imports.push(ArenaCallImport{scope: row.module, owner: owner, member: member.name}) if member.owner == "__from_member" and member.module == row.module and member.line == row.line and member.offset == row.offset
+
+        # Can a bare call take the effect in row `index`, which `owner` declares? A row that
+        # records no effect has nothing to take.
+        def arena_summary_reaches(summary: ArenaInvalidationRows&, index: usize, owner: sview, operation: sview, supplied: usize, argument_names: darray[sview], offset: u32) -> bool:
+            return false if index >= summary.rows.count or summary.rows[index].parameter == NO_ARENA_SUMMARY_EFFECT
+            arena_call_can_reach(summary.scopes, owner, operation, supplied, argument_names, any forwarded in summary.forwarded where forwarded == offset)
+
+        # Can a bare call run a function that returns a view, which may borrow from an argument?
+        def arena_call_may_return_view(summary: ArenaInvalidationRows&, operation: sview, supplied: usize, argument_names: darray[sview], offset: u32) -> bool:
+            can Abort.Panic:
+                row: mutable u32 = pft_chain_first(summary.scopes.declarations_by_name, operation)
+                while row != SYMBOL_INDEX_ROW_NONE |row|:
+                    declaration: ArenaCallDeclaration = summary.scopes.declarations[row.usize()]
+                    row <- summary.scopes.declarations_by_name.next[row.usize()]
+                    continue if not declaration.returns_view or declaration.name != operation
+                    return true if arena_call_can_reach(summary.scopes, declaration.module, operation, supplied, argument_names, any forwarded in summary.forwarded where forwarded == offset)
+                false
+
+        # Can a bare call of `operation` in the calling module run the one `owner` declares? A
+        # call that forwards arguments does not show how many it passes, so no nearer
+        # declaration certainly takes it.
+        def arena_call_can_reach(scopes: ArenaCallScopes&, owner: sview, operation: sview, argument_count: usize, argument_names: darray[sview], forwards_arguments: bool) -> bool:
+            can Abort.Panic:
+                return true if owner == scopes.calling_module or destroyed_is_generated_effect_call(operation)
+                encloses_call: bool = semantic_import_scope_visible(owner, scopes.calling_module)
+                return false if not encloses_call and not any row in scopes.imports where row.owner == owner and (row.member == "" or row.member == operation) and semantic_import_scope_visible(row.scope, scopes.calling_module)
+                return true if forwards_arguments
+                row: mutable u32 = pft_chain_first(scopes.declarations_by_name, operation)
+                while row != SYMBOL_INDEX_ROW_NONE |row|:
+                    nearer: ArenaCallDeclaration = scopes.declarations[row.usize()]
+                    row <- scopes.declarations_by_name.next[row.usize()]
+                    continue if nearer.name != operation or not semantic_import_scope_visible(nearer.module, scopes.calling_module)
+                    continue if encloses_call and nearer.module.len <= owner.len
+                    return false if arena_call_is_taken_by(scopes, nearer, argument_count, argument_names)
+                true
+
+        # A call with named arguments is taken only when it names every parameter it must, which
+        # is certain when it fills them all.
+        def arena_call_is_taken_by(scopes: ArenaCallScopes&, declaration: ArenaCallDeclaration, argument_count: usize, argument_names: darray[sview]) -> bool:
+            can Abort.Panic:
+                parameter_count: usize = declaration.end_parameter - declaration.first_parameter
+                return false if not declaration.takes_fitting_calls or argument_count < declaration.required_parameters or argument_count > parameter_count
+                for argument_name in argument_names:
+                    continue if argument_name == ""
+                    return false if argument_count != parameter_count
+                    return false if not any index in declaration.first_parameter..<declaration.end_parameter where scopes.parameter_names[index] == argument_name
+                true

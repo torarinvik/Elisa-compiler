@@ -19,8 +19,21 @@ extend Semantic:
         struct HceAdoptionScan:
             # The body grows a container field reached through the parameter (`p.items.push(..)`).
             grows_field: mutable bool
+            # The body grows the parameter itself, where that is a container.
+            grows_whole: mutable bool
             # The body stores a value built from a body local into storage reached through it.
             stores_local: mutable bool
+            # The values assigned to a field reached through it.
+            field_values: mutable darray[Ast::Expr] = []
+            # The calls it is an argument or the receiver of.
+            passing_calls: mutable darray[Ast::Expr] = []
+
+        # A local a function body declares, at any depth. TYPE_EXPRESSION is Absent where none
+        # is written.
+        struct HceLocal:
+            name: sview @source
+            type_expression: Ast::Expr
+            value: Ast::Expr
 
         # The methods that grow a container, as stage0's containerGrowthMethods lists them.
         def hce_is_growth_method(method: sview) -> bool:
@@ -62,29 +75,38 @@ extend Semantic:
                     _:
                         return false
 
-        # The body locals (at any depth) that may own storage, appended to LOCALS. Loop
-        # variables and pattern bindings are not declarations, as in stage0.
-        def hce_storage_locals(statements: darray[Ast::Stmt], parameter: sview, locals: mutable darray[sview]) -> darray[sview]:
+        # The locals of a body other than PARAMETER, appended to LOCALS. Loop variables and
+        # pattern bindings are not declarations, as in stage0.
+        def hce_body_locals(statements: darray[Ast::Stmt], parameter: sview, locals: mutable darray[HceLocal]) -> darray[HceLocal]:
             can Memory.Allocate, Abort.Panic:
-                for statement in statements:
+                for statement in statements |locals| -> locals:
                     match statement:
                         Stmt.VarDecl(name, type_expression, value, declaration_pos):
-                            locals.push(name) if name != parameter and hce_local_may_own_storage(type_expression, value)
+                            locals.push(HceLocal{name: name, type_expression: type_expression, value: value}) if name != parameter
+                        Stmt.Assign(target, TokenKind.Assign, value, assign_pos):
+                            # `name = value` declares an untyped local.
+                            name: sview @source = ident_name_of(target)
+                            locals.push(HceLocal{name: name, type_expression: (Ast::Expr.Absent), value: value}) if name != "" and name != parameter
                         Stmt.Block(kind, clause, binding, block_body, block_pos):
-                            locals <- hce_storage_locals(block_body, parameter, locals)
+                            locals <- hce_body_locals(block_body, parameter, locals)
                         Stmt.If(condition, then_body, else_body, if_pos):
-                            locals <- hce_storage_locals(then_body, parameter, locals)
-                            locals <- hce_storage_locals(else_body, parameter, locals)
+                            locals <- hce_body_locals(then_body, parameter, locals)
+                            locals <- hce_body_locals(else_body, parameter, locals)
                         Stmt.While(while_condition, while_body, while_pos):
-                            locals <- hce_storage_locals(while_body, parameter, locals)
+                            locals <- hce_body_locals(while_body, parameter, locals)
                         Stmt.For(bind, variables, iterable, for_body, for_pos):
-                            locals <- hce_storage_locals(for_body, parameter, locals)
+                            locals <- hce_body_locals(for_body, parameter, locals)
                         Stmt.Match(scrutinee, arms, match_pos):
                             for arm in arms |locals|:
-                                locals <- hce_storage_locals(arm.body, parameter, locals)
+                                locals <- hce_body_locals(arm.body, parameter, locals)
                         _:
                             pass
-                locals
+
+        # The names of the body locals that may own storage in the function's region.
+        def hce_storage_locals(statements: darray[Ast::Stmt], parameter: sview) -> darray[sview]:
+            can Memory.Allocate, Abort.Panic:
+                locals: darray[HceLocal] = hce_body_locals(statements, parameter, [])
+                [local.name for local in locals if hce_local_may_own_storage(local.type_expression, local.value)]
 
         # Whether the expression names any of NAMES, through the shapes a stored value takes.
         # An unlisted shape counts as no mention, which only withholds adoption.
@@ -103,10 +125,10 @@ extend Semantic:
                         return hce_mentions_any(left, names) or hce_mentions_any(right, names)
                     Expr.Unary(unary_operator, operand, unary_pos):
                         return hce_mentions_any(operand, names)
-                    Expr.Paren(inner, paren_pos):
+                    Expr.Paren(inner, inner_pos) | Expr.Move(inner, inner_pos):
                         return hce_mentions_any(inner, names)
-                    Expr.Move(moved, move_pos):
-                        return hce_mentions_any(moved, names)
+                    Expr.If(condition, then_value, else_value, if_pos):
+                        return hce_mentions_any(then_value, names) or hce_mentions_any(else_value, names)
                     Expr.Construct(construct_type, fields, construct_pos):
                         return any field in fields where hce_mentions_any(field.value, names)
                     Expr.Array(elements, array_pos):
@@ -119,19 +141,25 @@ extend Semantic:
         # Scans every call in the expression: a growth method on a field reached through the
         # parameter, a method on such a receiver taking a local, or a call passing both the
         # parameter and a local (the callee may store one into the other).
-        def hce_adoption_scan_expression(expression: Ast::Expr, parameter: sview, locals: darray[sview]&, scan: mutable HceAdoptionScan) -> HceAdoptionScan:
+        def hce_adoption_scan_expression(expression: Ast::Expr, parameter: sview, locals: darray[sview]&, scan: lmut HceAdoptionScan) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
                     Expr.Call(callee, arguments, argument_names, call_pos):
                         mentions_local: bool = any argument in arguments where hce_mentions_any(argument, locals)
                         if callee is Expr.Field(receiver, method, method_pos):
                             rooted: bool = auto_escape_place_root(receiver) == parameter
-                            scan.grows_field <- true if rooted and not (oe_strip(receiver) is Expr.Ident) and hce_is_growth_method(method)
+                            grows: bool = rooted and hce_is_growth_method(method)
+                            whole: bool = oe_strip(receiver) is Expr.Ident
+                            scan.passing_calls <- scan.passing_calls.push(expression) if rooted
+                            scan.grows_field <- true if grows and not whole
+                            scan.grows_whole <- true if grows and whole
                             scan.stores_local <- true if rooted and mentions_local
                             scan <- hce_adoption_scan_expression(receiver, parameter, locals, scan)
                         parameter_names: darray[sview] = [parameter]
-                        scan.stores_local <- true if mentions_local and any argument in arguments where hce_mentions_any(argument, parameter_names)
-                        for argument in arguments |scan|:
+                        if any argument in arguments where hce_mentions_any(argument, parameter_names):
+                            scan.passing_calls <- scan.passing_calls.push(expression)
+                            scan.stores_local <- true if mentions_local
+                        for argument in arguments |scan| -> scan:
                             scan <- hce_adoption_scan_expression(argument, parameter, locals, scan)
                     Expr.Field(object, field, field_pos):
                         scan <- hce_adoption_scan_expression(object, parameter, locals, scan)
@@ -143,21 +171,24 @@ extend Semantic:
                         scan <- hce_adoption_scan_expression(right, parameter, locals, scan)
                     Expr.Unary(unary_operator, operand, unary_pos):
                         scan <- hce_adoption_scan_expression(operand, parameter, locals, scan)
-                    Expr.Paren(inner, paren_pos):
+                    Expr.Paren(inner, inner_pos) | Expr.Move(inner, inner_pos):
                         scan <- hce_adoption_scan_expression(inner, parameter, locals, scan)
+                    Expr.If(condition, then_value, else_value, if_pos):
+                        scan <- hce_adoption_scan_expression(condition, parameter, locals, scan)
+                        scan <- hce_adoption_scan_expression(then_value, parameter, locals, scan)
+                        scan <- hce_adoption_scan_expression(else_value, parameter, locals, scan)
                     Expr.Construct(construct_type, fields, construct_pos):
-                        for field in fields |scan|:
+                        for field in fields |scan| -> scan:
                             scan <- hce_adoption_scan_expression(field.value, parameter, locals, scan)
                     _:
                         pass
-                scan
 
         # Scans every statement at any depth. A field assignment rooted at the parameter whose
         # value names a local also stores one. A growth inside a user `region` or `in` block
         # allocates in that block's region, so it does not count, as in stage0.
-        def hce_adoption_scan_statements(statements: darray[Ast::Stmt], parameter: sview, locals: darray[sview]&, scan: mutable HceAdoptionScan) -> HceAdoptionScan:
+        def hce_adoption_scan_statements(statements: darray[Ast::Stmt], parameter: sview, locals: darray[sview]&, scan: lmut HceAdoptionScan) -> void:
             can Memory.Allocate, Abort.Panic:
-                for statement in statements |scan|:
+                for statement in statements |scan| -> scan:
                     match statement:
                         Stmt.Expr(expression, expression_pos):
                             scan <- hce_adoption_scan_expression(expression, parameter, locals, scan)
@@ -166,11 +197,18 @@ extend Semantic:
                         Stmt.Assign(target, operator, value, assign_pos):
                             field_target: bool = not (oe_strip(target) is Expr.Ident) and auto_escape_place_root(target) == parameter
                             scan.stores_local <- true if field_target and hce_mentions_any(value, locals)
+                            scan.field_values <- scan.field_values.push(value) if operator == TokenKind.LArrow and oe_strip(target) is Expr.Field(_, _, _) and field_target
                             scan <- hce_adoption_scan_expression(value, parameter, locals, scan)
                         Stmt.Block(kind, clause, binding, block_body, block_pos):
-                            grown_before: bool = scan.grows_field
+                            grew: (field: bool, whole: bool) = (scan.grows_field, scan.grows_whole)
+                            field_values: usize = scan.field_values.count
+                            passing_calls: usize = scan.passing_calls.count
                             scan <- hce_adoption_scan_statements(block_body, parameter, locals, scan)
-                            scan.grows_field <- grown_before if kind == "region" or kind == "in"
+                            if kind == "region" or kind == "in":
+                                scan.grows_field <- grew.field
+                                scan.grows_whole <- grew.whole
+                                scan.field_values <- scan.field_values.truncate(field_values)
+                                scan.passing_calls <- scan.passing_calls.truncate(passing_calls)
                         Stmt.If(condition, then_body, else_body, if_pos):
                             scan <- hce_adoption_scan_expression(condition, parameter, locals, scan)
                             scan <- hce_adoption_scan_statements(then_body, parameter, locals, scan)
@@ -186,10 +224,16 @@ extend Semantic:
                                 scan <- hce_adoption_scan_expression(returned_value, parameter, locals, scan)
                         Stmt.Match(scrutinee, arms, match_pos):
                             scan <- hce_adoption_scan_expression(scrutinee, parameter, locals, scan)
-                            for arm in arms |scan|:
+                            for arm in arms |scan| -> scan:
                                 scan <- hce_adoption_scan_statements(arm.body, parameter, locals, scan)
                         _:
                             pass
+
+        # What the whole function body BODY says about PARAMETER, LOCALS being its locals.
+        def hce_adoption_scan(body: darray[Ast::Stmt], parameter: sview, locals: darray[sview]&) -> HceAdoptionScan:
+            can Memory.Allocate, Abort.Panic:
+                scan: mutable HceAdoptionScan = HceAdoptionScan{grows_field: false, grows_whole: false, stores_local: false}
+                scan <- hce_adoption_scan_statements(body, parameter, locals, &scan)
                 scan
 
         # The parameter whose region this function's locals are built in, or "" when the
@@ -203,7 +247,7 @@ extend Semantic:
                 for parameter in parameters |adopting: mutable sview = ""| -> adopting:
                     continue if not hce_writable_reference(parameter)
                     continue if not hce_contains(f_struct, rpu_struct_head(parameter.type_expression))
-                    locals: darray[sview] = hce_storage_locals(body, parameter.name, [])
+                    locals: darray[sview] = hce_storage_locals(body, parameter.name)
                     continue if locals.count == 0
-                    scan: HceAdoptionScan = hce_adoption_scan_statements(body, parameter.name, locals, HceAdoptionScan{grows_field: false, stores_local: false})
+                    scan: HceAdoptionScan = hce_adoption_scan(body, parameter.name, locals)
                     adopting <- parameter.name if scan.grows_field and scan.stores_local

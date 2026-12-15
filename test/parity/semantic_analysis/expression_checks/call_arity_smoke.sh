@@ -24,6 +24,9 @@ grep -q "expects 1 arguments, got 2\|wrong number of arguments" <<< "$out" || fa
 out=$(printf 'def f(n: i64) -> i64:\n    return n\n\ndef g() -> i64:\n    return f(1)\n' | "$RPT")
 grep -q "expects.*arguments, got" <<< "$out" && fail "false positive on correct arity: $out"
 
+source "$REPO_ROOT/test/parity/ownership_and_borrowing/protocols/dynamic_protocol_cases.sh"
+source "$REPO_ROOT/test/parity/generics/fresh_argument_cases.sh"
+
 # 4. Defaulted trailing parameters may be omitted.
 out=$(printf 'def add(x: i64, y: i64 = 7) -> i64:\n    return x + y\n\ndef g() -> i64:\n    return add(5)\n' | "$RPT")
 grep -q "expects.*arguments, got" <<< "$out" && fail "false positive on defaulted trailing parameter: $out"

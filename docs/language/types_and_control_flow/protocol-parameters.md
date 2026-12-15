@@ -11,7 +11,27 @@ def draw(painter: Painter) -> void:
 
 Each such parameter is independent. `def combine(a: Painter, b: Painter)` may receive two different implementing types. Use `def combine[P: Painter](a: P, b: P)` when the parameters must share one type. Reference and mutability qualifiers remain attached to the parameter.
 
-The annotation does not introduce a dynamically dispatched, boxed protocol value. Protocols remain constraints; a protocol alone is not a concrete field or return type. Use a concrete implementation or an explicit generic type for those positions.
+A bare protocol annotation is a compile-time constraint. A field or return type can name a concrete implementation, an explicit type parameter, or a dynamic package.
+
+Use `dyn Painter` when the concrete painter is selected at runtime. `dyn Painter(&painter)` pairs a borrow of the receiver with its method table. Calls through the package use the protocol's declared permissions. The package keeps the identity of the protocol declaration when returned from a module, so two modules can define independent protocols with the same name. Use `dyn Graphics::Painter` to name a protocol by its module path in both an annotation and a constructor. For example, `dyn Graphics::Painter(&painter)` constructs the package and `dyn Graphics::Painter[Canvas]` states its associated type in a signature. Both forms obey module visibility. Packing checks the concrete receiver's declaration, including its module.
+
+A method declared with `self: mutable Self&` requires an exclusive receiver. Pack a mutable binding with `dyn Counter(&counter)` to borrow it exclusively, or transfer a value into `owned dyn Counter` with `dyn Counter(move counter)`. The owned package moves as a unit and drops its receiver when it leaves scope.
+
+A collection such as `darray[dyn Expert]` can hold packages backed by different implementations of the same protocol. An explicit type such as `dyn Expert[Count]` fixes the associated `State` to `Count`. With `dyn Expert`, the compiler tracks the hidden state through the package that produced it.
+
+```elisa
+protocol Expert:
+    type State
+    def start(self: Self&) -> State
+    def advance(self: Self&, previous: State) -> State
+    def score(self: Self&, state: State) -> i32
+
+def run(expert: dyn Expert) -> i32:
+    state = expert.start()
+    expert.score(expert.advance(state))
+```
+
+Passing that state to a different package is a type error. Use the same stable package binding to open and consume its state.
 
 Receiverless protocol methods remain valid for operations that belong to a type. For instance operations, declare `self: Self` and pass a value. In elisa-ui, `UiPaint::replay(painter)` and `replay_range(painter, start, end)` now use the value receiver. Builtin backends expose `painter()` factories. AppKit and UIKit painter values capture their current graphics context; other backends retain their existing managed backend state.
 

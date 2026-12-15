@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+. "$ROOT/scripts/platform.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 STAGE0="${ELISACORE_BIN:-${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}/compiler/bin/elisac}"
 DIR="$ROOT/test/repro/borrow_and_escape_suites/append_only"
@@ -29,6 +30,19 @@ for compiler in "${COMPILERS[@]}"; do
             failures=$((failures + 1))
         fi
     done
+    # Compilation alone cannot catch dangling views after buffer retirement.
+    fixture="$DIR/store_declaration_and_use/append_only_name_lifetime.pos.elisa"
+    "$compiler" -emit llvm -O0 "$fixture" -o "$WORK/lifetime.ll" >"$WORK/lifetime.log" 2>&1 || {
+        cat "$WORK/lifetime.log" >&2
+        exit 1
+    }
+    if grep -F 'call to "NameStore.append" requires' "$WORK/lifetime.log" >&2; then
+        echo "append-only smoke: $tag exposed internal permissions to callers" >&2
+        exit 1
+    fi
+    "${ELISA_CLANG:-clang}" -ffunction-sections "$ELISA_LD_DEAD_STRIP" $ELISA_LINK_EXE_FLAGS \
+        "$WORK/lifetime.ll" "$ROOT/test/parity/profile_hooks.c" -o "$WORK/lifetime"
+    "$WORK/lifetime"
     expects=("$DIR/EXPECT")
     [[ "$compiler" == "$STAGE1" ]] && expects+=("$DIR/EXPECT.stage1")
     while IFS=$'\t' read -r name want; do

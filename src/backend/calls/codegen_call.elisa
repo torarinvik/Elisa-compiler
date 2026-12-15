@@ -3,31 +3,6 @@
 
 extend Backend:
     private:
-        # Explicit generic arguments accept both type expressions and const values.
-        # `annotation_value_type` recognizes integer literals as ConstUsize, but a
-        # module-qualified integer constant such as `Buffer::CAPACITY` needs lookup
-        # through the constant table before the generic instantiation can be selected.
-        def generic_argument_value_type(expression: Expr, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            resolved: ValueType = annotation_value_type(expression, structs)
-            return resolved if resolved.kind != TypeKind.Unmodeled
-            const_index: mutable i64 = -1
-            match expression:
-                Expr.Ident(const_name, _):
-                    const_index <- const_index_of(structs, const_name)
-                Expr.Scope(const_head, const_name, _):
-                    if const_head is Expr.Ident(const_module, _):
-                        const_index <- const_index_of_in(structs, scoped_owner_or_named(structs, const_head, const_module, const_name), const_name)
-                    elif const_head is Expr.Scope(_, _, _):
-                        if scoped_value_owner(structs, const_head, const_name) is const_nested_owner:
-                            const_index <- const_index_of_in(structs, const_nested_owner, const_name)
-                _:
-                    pass
-            return unmodeled_type() if const_index < 0 or not structs.constants.const_resolved[const_index.usize()]
-            const_type: ValueType = copied_type(structs.constants.const_types[const_index.usize()])
-            const_value: i64 = structs.constants.const_values[const_index.usize()]
-            return unmodeled_type() if not is_integer_type(const_type) or const_value < 0 or const_value > 4294967295
-            return ValueType{kind: TypeKind.ConstUsize, bits: const_value.u32()}
-
         # Region-only applications use the concrete function ABI. Region names are
         # lifetime arguments, never runtime value types or monomorphization keys.
         def region_only_call_index(callee: Expr, arguments: darray[Expr]&, argument_names: darray[sview @source]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> i64 can[Abort.Panic, Memory.Allocate]:
@@ -56,7 +31,7 @@ extend Backend:
                         return -1
                     elif not function_has_call_shape(fns, "", name, arguments, argument_names):
                         return -1 if generic_index_of_owner(generics, "", name) >= 0
-                        owner_row: i64 = function_index_for_call_owner(fns, structs, name, arguments, argument_names, false)
+                        owner_row: i64 = function_index_for_call_owner(fns, generics, structs, name, arguments, argument_names)
                         return -1 if owner_row < 0
                         owner <- fns.owners[owner_row.usize()]
                     # A generic from another module must not hide this concrete
@@ -213,6 +188,47 @@ extend Backend:
                     for task_escape_argument in arguments |local_scope, fns, structs, generics|:
                         if backend_expression_may_contain_pool_lifetime_handle(task_escape_argument, expression_type(task_escape_argument, local_scope, fns, structs, generics), local_scope, fns, structs, generics):
                             return null
+            if Ast::binary_view_call(callee, arguments) is binary and binary_builtin_available(binary, fns, generics):
+                return emit_binary_view(binary, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            if callee is Expr.Ident(drop_name, _) and drop_name == "__drop__" and arguments.count == 1:
+                package_type: ValueType = expression_type(arguments[0], local_scope, fns, structs, generics)
+                if owned_package(package_type, structs):
+                    if (emit_expression(arguments[0], package_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is package:
+                        receiver: LLVMValueRef = LLVMBuildExtractValue(builder, package, 0, "protocol.receiver")
+                        destroy: LLVMValueRef = LLVMBuildExtractValue(builder, package, 2, "protocol.destroy")
+                        inputs: darray[LLVMValueRef] = [receiver]
+                        raw: void& = (&inputs[0]).cast[void&] can Unsafe.PointerCast
+                        return LLVMBuildCall2(builder, hidden_signature(1, ctx), destroy, raw, 1, "")
+                    return null
+            if callee is Expr.Ident(spelling, _) and Ast::dynamic_protocol_name(spelling) != "":
+                return null if any label in argument_names where label != ""
+                return emit_dynamic_pack(spelling, arguments, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            if structs.visibility.dynamic_methods.count > 0 and callee is Expr.Field(object, method, method_site):
+                package_type: ValueType = expression_type(object, local_scope, fns, structs, generics)
+                interface_name: sview @source = dynamic_interface(package_type, structs)
+                if interface_name != "" and has_dynamic_member(interface_name, dynamic_interface_owner(package_type, structs), method, structs):
+                    return emit_dynamic_call(object, package_type, interface_name, method, arguments, argument_names, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                alternatives: darray[Ast::EnumAnnotation] = [row for row in structs.visibility.dynamic_annotations if row.owner == "__protocol_uniform_clone" and row.offset == method_site.offset and row.line == method_site.line and row.detail_name == method and (row.detail_line == 0) == (interface_name != "")]
+                if alternatives.count == 1:
+                    alternative: Ast::EnumAnnotation = alternatives[0]
+                    clone: Expr = Expr.Ident(alternative.name, method_site) if alternative.module == "" else Expr.Scope(module_path_expression(alternative.module, method_site), alternative.name, method_site)
+                    actuals: mutable darray[Expr] @source = []
+                    labels: mutable darray[sview @source] @source = []
+                    for row in structs.visibility.dynamic_annotations |actuals, labels|:
+                        if row.owner == "__protocol_uniform_capture" and row.offset == method_site.offset and row.line == method_site.line:
+                            actuals.push(Expr.Ident(row.name, Ast::pos_at_line(0)))
+                            labels.push("")
+                    actuals.push(object)
+                    labels.push("")
+                    actuals.extend(arguments)
+                    for index in 0..<arguments.count |labels|:
+                        labels.push(argument_names[index] if index < argument_names.count else "")
+                    generated: Expr = Expr.Call(clone, actuals, labels, method_site)
+                    if alternative.detail_line == 0:
+                        return emit_expression(generated, unmodeled_type(), local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    clone_row: i64 = function_index_of(fns, alternative.module, alternative.name)
+                    if clone_row >= 0 and exact_overload_row_matches(fns, clone_row.usize(), actuals, local_scope, structs, generics):
+                        return emit_expression(generated, unmodeled_type(), local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
             # `va_arg[T](storage)` is a compiler-owned typed primitive. LLVM
             # represents it as an instruction, not a linkable intrinsic or
             # runtime function, so it must be lowered before ordinary generic
@@ -399,13 +415,11 @@ extend Backend:
                             # Only protocol conformances: an EXTENSION impl records an empty
                             # interface, and its methods are not protocol members.
                             continue if structs.visibility.impl_member_ifaces[protocol_impl_index] == ""
-                            protocol_receiver_name: sview = structs.visibility.impl_member_types[protocol_impl_index]
-                            protocol_receiver_struct: i64 = struct_index_of(structs, protocol_receiver_name)
-                            protocol_receiver_type: ValueType = ValueType{kind: TypeKind.Struct, bits: protocol_receiver_struct.u64()} if protocol_receiver_struct >= 0 else scalar_type_of_name(protocol_receiver_name, structs.target.target_pointer_bits)
-                            continue if protocol_receiver_type.kind == TypeKind.Unmodeled
-                            continue if protocol_receiver_type.kind != protocol_bound.kind or protocol_receiver_type.bits != protocol_bound.bits
-                            protocol_candidate: i64 = function_index_of_line_offset(fns, "", protocol_method, structs.visibility.impl_member_lines[protocol_impl_index], structs.visibility.impl_member_offsets[protocol_impl_index])
-                            continue if protocol_candidate < 0
+                            protocol_candidate: i64 = function_index_of_impl_member(fns, protocol_method, structs.visibility.impl_member_lines[protocol_impl_index], structs.visibility.impl_member_offsets[protocol_impl_index])
+                            continue if protocol_candidate < 0 or fns.param_count[protocol_candidate.usize()] == 0
+                            protocol_parameter_type: ValueType = fns.param_types[fns.param_start[protocol_candidate.usize()]]
+                            protocol_receiver_type: ValueType = ref_target_of(protocol_parameter_type, structs) if protocol_parameter_type.kind == TypeKind.Ref else protocol_parameter_type
+                            continue if not value_type_identity_equal(protocol_bound, protocol_receiver_type)
                             protocol_hits <- protocol_hits + 1
                             protocol_row <- protocol_candidate
                         if protocol_hits == 1:
@@ -445,9 +459,10 @@ extend Backend:
                         return null
                     explicit_type: ValueType = generic_argument_value_type(generic_argument, structs)
                     return null if explicit_type.kind == TypeKind.Unmodeled
-                    return null if generic_index_of(generics, explicit_name) < 0
+                    explicit_slot: i64 = generic_index_for_call(fns, generics, structs, explicit_name)
+                    return null if explicit_slot < 0
                     explicit_args: mutable darray[ValueType] = [explicit_type]
-                    return emit_generic_call(explicit_name, explicit_args, arguments, argument_names, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    return emit_generic_call(explicit_name, explicit_args, arguments, argument_names, local_scope, fns, structs, generics, runtime, m, ctx, builder, explicit_slot) can Global{Read,Write}
                 # `M::f[i64](x)` — the same template reached through a module. A generic is
                 # registered under its BARE name (parser_types_function records no owner for
                 # one), so the MEMBER name is what resolves it. Without this the callee is a
@@ -478,7 +493,8 @@ extend Backend:
                         return null if multi_scoped_declined
                         return emit_generic_call_at_slot(multi_scoped_slot, multi_scoped_name, multi_scoped_args, arguments, argument_names, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                 if multi_generic_callee is Expr.Ident(multi_name, multi_name_line):
-                    return null if generic_index_of(generics, multi_name) < 0
+                    multi_slot: i64 = generic_index_for_call(fns, generics, structs, multi_name)
+                    return null if multi_slot < 0
                     multi_type_args: mutable darray[ValueType] = []
                     multi_declined: mutable bool = false
                     for type_argument_expression in multi_generic_args |multi_type_args, multi_declined, structs|:
@@ -486,7 +502,7 @@ extend Backend:
                         multi_declined <- true if resolved_type_argument.kind == TypeKind.Unmodeled
                         multi_type_args.push(resolved_type_argument)
                     return null if multi_declined
-                    return emit_generic_call(multi_name, multi_type_args, arguments, argument_names, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    return emit_generic_call(multi_name, multi_type_args, arguments, argument_names, local_scope, fns, structs, generics, runtime, m, ctx, builder, multi_slot) can Global{Read,Write}
                 return null
             # `xs.pop()` is a value-producing darray operation. Lower it before ordinary UFCS
             # lookup so stage1 does not manufacture an unresolved `darray_pop[T]` declaration.

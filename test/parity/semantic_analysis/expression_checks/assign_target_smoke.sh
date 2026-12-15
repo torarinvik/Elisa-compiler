@@ -10,6 +10,37 @@ source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
 fail() { echo "assign-target smoke FAIL: $1" >&2; exit 1; }
 
+# A conversion borrows its original storage, including through aliases and helpers.
+out=$("$RPT" < "$REPO_ROOT/test/differential/cases/views_and_references/binary_roundtrip.elisa")
+[[ "$out" == $'P 0\nD 0' ]] || fail "binary round trip: $out"
+out=$(printf 'def valid(v: view[u8]) -> view[u32]?:\n    alias = v[0:4]\n    alias.binary_view[u32]()\n' | "$RPT")
+[[ "$out" == $'P 0\nD 0' ]] || fail "caller-owned slice: $out"
+out=$(printf 'def forward(v: view[u8]) -> view[u32]?:\n    v.binary_view[u32]()\ndef invalid() -> view[u32]?:\n    local: u8[4] = [1,2,3,4]\n    forward(local[0:4])\n' | "$RPT")
+grep -q "function-local storage" <<< "$out" || fail "escaping binary view: $out"
+out=$(printf 'def invalid(v: view[u8]) -> void:\n    if v.binary_view[u32]() is words:\n        words[0] <- 2\n' | "$RPT")
+grep -q "cannot assign to read-only" <<< "$out" || fail "optional binary view write: $out"
+for expr in 'binary_view(v)' 'binary_bytes(v, v)' 'binary_view[u32&](v)' 'v.binary_view[bool]()'; do
+    out=$(printf 'def invalid(v: view[u8]) -> void:\n    _ = %s\n' "$expr" | "$RPT")
+    grep -Eq 'expects one|padding-free' <<< "$out" || fail "invalid conversion $expr: $out"
+done
+out=$(printf '@fixed_layout\nstruct Padded:\n    first: u8\n    second: u32\ndef invalid(v: view[Padded]) -> view[u8]:\n    v.binary_bytes()\n' | "$RPT")
+grep -q 'padding-free' <<< "$out" || fail "padding exposed: $out"
+
+for field in 'u8[3]' 'bool[3]'; do
+    out=$(printf '@fixed_layout\nstruct Block:\n    words: %s\n    tag: u16\ndef inspect(data: view[u8]) -> view[Block]?:\n    binary_view[Block](data)\n' "$field" | "$RPT")
+    grep -q 'padding-free' <<< "$out" || fail "invalid inline array accepted ($field): $out"
+done
+
+# Unwrapping a binary view keeps the original storage dependency.
+for conversion in 'binary_view[u32](binary_bytes(storage[0:2]))' 'storage[0:2].binary_bytes().binary_view[u32]()'; do
+    program="def inspect(storage: mutable darray[u32]&) -> i32 can[Memory.Allocate, Abort.Panic]:
+    data = get $conversion else return 1"
+    out=$(printf '%s\n    data[0].i32()\n' "$program" | "$RPT")
+    [[ "$out" == $'P 0\nD 0' ]] || fail "valid binary borrow rejected: $out"
+    out=$(printf '%s\n    storage.push(7)\n    data[0].i32()\n' "$program" | "$RPT")
+    grep -Fq 'storage dependency facts were invalidated' <<< "$out" || fail "binary borrow lost after get: $out"
+done
+
 # 1. `<-` on an undeclared name is flagged specifically.
 out=$(printf 'def f() -> i64:\n    x <- 5\n    return x\n' | "$RPT")
 grep -q "undefined assignment target \"x\" (use = to introduce a new local; <- requires an existing mutable target)" <<< "$out" || fail "not flagged: $out"

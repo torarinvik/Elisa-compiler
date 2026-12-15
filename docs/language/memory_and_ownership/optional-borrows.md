@@ -65,6 +65,20 @@ Narrow with either spelling:
 
 Inside, `e` is an ordinary borrow under the normal borrow rules.
 
+A null test narrows the optional under its own name. From there it is the value it holds, so it
+can be declared, passed or returned where one is expected. A reference to a number is read:
+
+```elisa
+def size_or_one(held: i64&?) -> i64:
+    return 1 if held == null
+    size: i64 = held             # reads the number
+    size + double(held)          # `double` takes an i64
+```
+
+The same holds for an optional value (`i64?`, `Pair?`). The test stops counting where its branch
+ends, and where the optional is given another value. A loop that gives it another value is not
+covered by a test before the loop: test it again inside.
+
 Pass `&buffer` or `null` at the call site. An optional borrow can also be forwarded unchanged
 to another function that takes one.
 
@@ -95,3 +109,8 @@ returns `mutable T&?`. They are checked by the same escape rules as `T&`.
 
 Regression fixture: `test/repro/ownership_and_borrowing/references_and_optionals/optional_borrow_growth.elisa`, run by
 `test/parity/ownership_and_borrowing/references_and_nullability/optional_borrow_smoke.sh`.
+
+Null tests are covered by `test/parity/fixtures/proven_optionals/`, run by
+`test/parity/semantic_analysis/branch_checks/proven_optional_values_smoke.sh`. The checker's walk in
+`src/semantic/ownership/borrows/check_nullable_flow.elisa` notes where a proven optional is read,
+and the type checks ask `proven_optionals.elisa` beside it before they refuse one.
