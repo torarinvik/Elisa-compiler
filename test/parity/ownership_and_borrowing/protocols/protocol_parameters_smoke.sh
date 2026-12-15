@@ -12,7 +12,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 runtime="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 clang -c "$ROOT/test/parity/profile_hooks.c" -o "$WORK/hooks.o"
-for fixture in protocol_value_parameters protocol_parameter_in_module protocol_reference_parameter dynamic_protocol_dispatch dynamic_protocol_exclusive dynamic_protocol_owned dynamic_protocol_handler dynamic_protocol_method_handler dynamic_protocol_caller_handler dynamic_protocol_associated_types dynamic_protocol_hidden dynamic_protocol_errors dynamic_protocol_registry dynamic_protocol_region dynamic_protocol_owned_region dynamic_protocol_module dynamic_protocol_qualified_associated; do
+for fixture in protocol_value_parameters protocol_parameter_in_module protocol_reference_parameter dynamic_protocol_dispatch dynamic_protocol_exclusive dynamic_protocol_owned dynamic_protocol_handler dynamic_protocol_method_handler dynamic_protocol_generic_handlers dynamic_protocol_caller_handler dynamic_protocol_associated_types dynamic_protocol_hidden dynamic_protocol_errors dynamic_protocol_registry dynamic_protocol_region dynamic_protocol_owned_region dynamic_protocol_module dynamic_protocol_qualified_associated; do
     optimizations=(O0)
     if [[ "$fixture" == dynamic_protocol_caller_handler ]]; then
         optimizations+=(O2)
