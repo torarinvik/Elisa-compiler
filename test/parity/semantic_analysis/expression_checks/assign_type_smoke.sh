@@ -62,7 +62,7 @@ grep -qE "(cannot assign (i64|int) to bool|expects bool, got (i64|int))" <<< "$o
 
 # 9. Structural generic-container mismatch MUST flag (darray <- dict).
 out=$(printf 'def f() -> void:\n    a: mutable darray[i64] = []\n    b: dict[cstr, i64] = {}\n    a <- b\n' | "$RPT")
-grep -q "expects darray, got dict" <<< "$out" || fail "generic container mismatch not flagged: $out"
+grep -q "cannot assign dict\[cstr, i64\] to darray\[i64\]" <<< "$out" || fail "generic container mismatch not flagged: $out"
 
 # An arity mismatch cannot borrow the signature of an inapplicable declaration.
 out=$("$RPT" <<'ELISA'
@@ -170,7 +170,7 @@ grep -q 'expects darray\[' <<< "$out" && fail "false positive on matching nested
 "$ELISACORE_BIN" -emit obj -O0 -o /dev/null "$REPO_ROOT/test/fixtures/diagnostics/collections/darray_reference_arguments/darray_ref_nested_match.pos.elisa" >/dev/null 2>&1 || fail "stage0 rejected matching nested-reference darray types"
 "$STAGE1_BIN" -emit obj -O0 -o /dev/null "$REPO_ROOT/test/fixtures/diagnostics/collections/darray_reference_arguments/darray_ref_nested_match.pos.elisa" >/dev/null 2>&1 || fail "stage1 rejected matching nested-reference darray types"
 out=$("$RPT" < "$REPO_ROOT/test/fixtures/diagnostics/collections/darray_reference_arguments/darray_ref_nested_mismatch.neg.elisa")
-grep -Fq 'expects darray[sview]&, got darray[i64]&' <<< "$out" || fail "nested-reference element mismatch not found: $out"
+grep -Fq 'expects darray[sview]&&, got darray[i64]&&' <<< "$out" || fail "nested-reference element mismatch not found: $out"
 if stage0_out=$("$ELISACORE_BIN" -emit obj -O0 -o /dev/null "$REPO_ROOT/test/fixtures/diagnostics/collections/darray_reference_arguments/darray_ref_nested_mismatch.neg.elisa" 2>&1); then
   fail "stage0 accepted nested-reference darray element mismatch"
 fi

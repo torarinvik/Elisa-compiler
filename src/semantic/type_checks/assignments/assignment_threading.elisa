@@ -1,0 +1,98 @@
+# Assignments whose value changes a target itself: `state, count <- state.advance(), 1` says
+# that the call changes `state`, as `state <- state.advance()` does, and takes no value for it.
+
+extend Semantic:
+    private:
+        # The local at the root of the place EXPRESSION, or "".
+        def assigned_root_name(expression: Ast::Expr) -> sview:
+            match expression:
+                Ast::Expr.Ident(name, _): name
+                Ast::Expr.Paren(inner, _) | Ast::Expr.Move(inner, _) | Ast::Expr.Field(inner, _, _) | Ast::Expr.Index(inner, _, _) | Ast::Expr.Slice(inner, _, _, _) | Ast::Expr.Unary(_, inner, _): assigned_root_name(inner)
+                _: ""
+
+        # Whether parameter POSITION of the function FUNCTION_NAME may be changed by a call:
+        # `lmut`, or a `mutable` reference.
+        def changes_argument(function_name: sview, position: usize, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                row: u32 = function_parameter_row_at_firm(table, function_name, position)
+                lmut_threads_position(table, function_name, position.u32()) or (row != SYMBOL_INDEX_ROW_NONE and table.function_param_mutable_ref[row.usize()])
+
+        # Whether a call of CALLEE changes its receiver as the built-in container methods do
+        # (`items.push(1)`), which have no declaration to ask.
+        def changes_container(callee: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match callee:
+                    Ast::Expr.Field(_, method, _): method == "reserve" or is_container_mutator(method)
+                    _: false
+
+        # Whether VALUE calls a function that changes one of TARGETS, the call's receiver or
+        # an argument. `<-` then also says that the call changes that target, which takes no
+        # value from the result. One such branch or element speaks for the whole VALUE.
+        def threads_assigned_target(value: Ast::Expr, targets: darray[Ast::Expr]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Ast::Expr.Paren(inner, _) | Ast::Expr.Block(_, inner, _, _):
+                        return threads_assigned_target(inner, targets, table)
+                    Ast::Expr.Array(elements, _) | Ast::Expr.Tuple(elements, _):
+                        return any element in elements where threads_assigned_target(element, targets, table)
+                    Ast::Expr.If(_, then_value, else_value, _):
+                        return threads_assigned_target(then_value, targets, table) or threads_assigned_target(else_value, targets, table)
+                    Ast::Expr.Refinement(_, guarded, _) | Ast::Expr.GetElse(guarded, _, _):
+                        return threads_assigned_target(guarded, targets, table)
+                    Ast::Expr.Call(callee, arguments, _, _):
+                        roots: mutable darray[sview] = []
+                        function_name: sview = match callee:
+                            Ast::Expr.Field(receiver, method, _):
+                                roots.push(assigned_root_name(receiver))
+                                method
+                            Ast::Expr.Scope(_, name, _): name
+                            Ast::Expr.Ident(name, _): name
+                            _: ""
+                        roots.extend([assigned_root_name(argument) for argument in arguments])
+                        target_roots: darray[sview] = [assigned_root_name(target) for target in targets]
+                        is_container_change: bool = changes_container(callee)
+                        any position in 0..<roots.count where roots[position] != "" and ((position == 0 and is_container_change) or changes_argument(function_name, position, table)) and (any target_root in target_roots where target_root == roots[position])
+                    _:
+                        false
+
+        # Where the first of TARGETS starts, which tells one parallel assignment from another.
+        # The parser gives the assignments it makes for branches no position but a line.
+        def first_target_offset(targets: darray[Ast::Expr]) -> u32:
+            can Abort.Panic:
+                0 if targets.count == 0 else Ast::expr_pos(targets[0]).offset
+
+        # The first target's offset in the parallel assignment that BODY ends with, and 0
+        # where it ends otherwise. The parser turns `TARGETS <- if ...` into an `if` statement whose
+        # branches each assign to the same TARGETS.
+        def branch_assignment_offset(body: darray[Ast::Stmt]) -> u32:
+            can Abort.Panic:
+                return 0 if body.count == 0
+                match body[body.count - 1]:
+                    Ast::Stmt.Assign(Ast::Expr.Array(targets, _), TokenKind.LArrow, _, _): first_target_offset(targets)
+                    Ast::Stmt.If(_, then_body, _, _): branch_assignment_offset(then_body)
+                    _: 0
+
+        # Whether the parallel assignment that BODY ends with changes a target by a call, in
+        # any of its branches.
+        def branch_threads_target(body: darray[Ast::Stmt], table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if body.count == 0
+                match body[body.count - 1]:
+                    Ast::Stmt.Assign(Ast::Expr.Array(targets, _), TokenKind.LArrow, value, _): threads_assigned_target(value, targets, table)
+                    Ast::Stmt.If(_, then_body, else_body, _): branch_threads_target(then_body, table) or branch_threads_target(else_body, table)
+                    _: false
+
+        # Notes the one assignment that THEN_BODY and ELSE_BODY are the branches of, where one
+        # of them changes a target by a call: that branch speaks for both.
+        def note_threading_branches(then_body: darray[Ast::Stmt], else_body: darray[Ast::Stmt], table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                offset: u32 = branch_assignment_offset(then_body)
+                is_one_assignment: bool = offset != 0 and offset == branch_assignment_offset(else_body)
+                table.assignment_types.threaded_assignments.push(offset) if is_one_assignment and (branch_threads_target(then_body, table) or branch_threads_target(else_body, table))
+
+        # Whether the assignment to TARGETS is one branch of an assignment another branch of
+        # which changes a target by a call.
+        def is_threaded_by_branch(targets: darray[Ast::Expr]&, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                first_offset: u32 = first_target_offset(targets)
+                any offset in table.assignment_types.threaded_assignments where offset == first_offset

@@ -295,7 +295,11 @@ extend Semantic:
                                 table <- walk_view_argument_expression(callee, locals, globals, expected_return, table) can Global{Read,Write}
                         for argument in arguments |table|:
                             table <- walk_view_argument_expression(argument, locals, globals, expected_return, table) can Global{Read,Write}
-                    Expr.Binary(left, _, right, _) | Expr.Index(left, right, _) | Expr.Refinement(left, right, _):
+                    Expr.Binary(left, operator, right, _):
+                        note_narrowing_test(left, operator, right, table)
+                        table <- walk_view_argument_expression(left, locals, globals, expected_return, table) can Global{Read,Write}
+                        table <- walk_view_argument_expression(right, locals, globals, expected_return, table) can Global{Read,Write}
+                    Expr.Index(left, right, _) | Expr.Refinement(left, right, _):
                         table <- walk_view_argument_expression(left, locals, globals, expected_return, table) can Global{Read,Write}
                         table <- walk_view_argument_expression(right, locals, globals, expected_return, table) can Global{Read,Write}
                     Expr.Field(receiver, field_name, field_pos):
@@ -392,6 +396,7 @@ extend Semantic:
         def walk_view_argument_statements(statements: darray[Ast::Stmt] @source, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, expected_return: ExpectedCollection, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 for statement in statements |table|:
+                    narrowed: usize = table.assignment_types.narrowed_names.count
                     match statement:
                         Stmt.Expr(expression, _) | Stmt.Contract(_, expression, _):
                             table <- walk_view_argument_expression(expression, locals, globals, expected_return, table) can Global{Read,Write}
@@ -399,14 +404,20 @@ extend Semantic:
                             table <- walk_view_argument_expression(value, locals, globals, expected_return, table) can Global{Read,Write}
                             table <- check_view_declaration(name, type_expression, value, declaration_pos, locals, globals, table) can Global{Read,Write}
                             declared: ViewArgumentLocal = declared_view_argument_local(name, type_expression, table) can Global{Read,Write}
-                            locals.push(declared if declared.spelling != "" else (assigned_view_argument_local(name, value, locals, globals, table) can Global{Read,Write}))
+                            local: ViewArgumentLocal = declared if declared.spelling != "" else (assigned_view_argument_local(name, value, locals, globals, table) can Global{Read,Write})
+                            locals.push(ViewArgumentLocal{..local, assignment_type: declared_local_assignment_type(type_expression, value, declaration_pos, locals, globals, table) can Global{Read,Write}})
                         Stmt.Assign(target, operator, value, _):
                             table <- walk_view_argument_expression(target, locals, globals, expected_return, table) can Global{Read,Write}
                             table <- walk_view_argument_expression(value, locals, globals, expected_return, table) can Global{Read,Write}
                             table <- check_view_assignment(target, value, locals, globals, table) can Global{Read,Write} if operator == TokenKind.LArrow
+                            table <- check_assignment_types(target, value, locals, globals, table) can Global{Read,Write} if operator == TokenKind.LArrow
                             if operator == TokenKind.Assign and target is Expr.Ident(name, _):
-                                locals.push(assigned_view_argument_local(name, value, locals, globals, table) can Global{Read,Write}) if name != "_"
+                                assigned: ViewArgumentLocal = assigned_view_argument_local(name, value, locals, globals, table) can Global{Read,Write}
+                                locals.push(ViewArgumentLocal{..assigned, assignment_type: inferred_assignment_type(value, locals, globals, table) can Global{Read,Write}}) if name != "_"
+                            if operator == TokenKind.Assign and target is Expr.Array(targets, _):
+                                push_destructured_locals(targets, value, locals, globals, table) can Global{Read,Write}
                         Stmt.If(condition, then_body, else_body, _):
+                            note_threading_branches(then_body, else_body, table)
                             table <- walk_view_argument_expression(condition, locals, globals, expected_return, table) can Global{Read,Write}
                             table <- walk_view_argument_scope(then_body, locals, globals, expected_return, table) can Global{Read,Write}
                             table <- walk_view_argument_scope(else_body, locals, globals, expected_return, table) can Global{Read,Write}
@@ -435,19 +446,22 @@ extend Semantic:
                                 table <- check_view_return(returned, return_pos, expected_return, locals, globals, table) can Global{Read,Write}
                         _:
                             pass
+                    end_narrowing(statement, narrowed, table)
 
         # The arrays the file declares as globals and constants. Whether a global is `mutable`
         # is kept beside the tree, in ANNOTATIONS.
-        def collect_view_argument_globals(declarations: darray[Ast::Decl] @source, annotations: darray[Ast::EnumAnnotation]&, globals: mutable darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> void:
+        def collect_view_argument_globals(declarations: darray[Ast::Decl] @source, module: sview @source, annotations: darray[Ast::EnumAnnotation]&, globals: mutable darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
                 for declaration in declarations |globals|:
                     match declaration:
                         Decl.Const(name, type_expression, _, _, _):
                             declared: ViewArgumentLocal = declared_view_argument_local(name, type_expression, table) can Global{Read,Write}
                             writable: bool = any annotation in annotations where annotation.name == "__global_mutable" and annotation.owner == name
-                            globals.push(ViewArgumentLocal{..declared, writable: writable})
-                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
-                            collect_view_argument_globals(body, annotations, globals, table) can Global{Read,Write}
+                            globals.push(ViewArgumentLocal{..declared, writable: writable, assignment_type: assignment_type_of(type_expression, module, ASSIGNMENT_ALIAS_DEPTH, table)})
+                        Decl.Module(inner, body, _):
+                            collect_view_argument_globals(body, inner, annotations, globals, table) can Global{Read,Write}
+                        Decl.Scoped(body, _):
+                            collect_view_argument_globals(body, module, annotations, globals, table) can Global{Read,Write}
                         _:
                             pass
 
@@ -458,12 +472,19 @@ extend Semantic:
                     match declaration:
                         Decl.Func(_, parameters, return_type, body, _, _, _):
                             locals: mutable darray[ViewArgumentLocal] = []
+                            table.assignment_types.narrowed_names <- table.assignment_types.narrowed_names.truncate(0)
                             for parameter in parameters |locals, table|:
-                                locals.push(declared_view_argument_local(parameter.name, parameter.type_expression, table) can Global{Read,Write})
+                                declared: ViewArgumentLocal = declared_view_argument_local(parameter.name, parameter.type_expression, table) can Global{Read,Write}
+                                locals.push(ViewArgumentLocal{..declared, assignment_type: assignment_type_of(parameter.type_expression, table.assignment_types.module, ASSIGNMENT_ALIAS_DEPTH, table), is_parameter: true})
                             declared_return: Ast::Expr = get return_type else (Ast::Expr.Absent)
                             expected_return: ExpectedCollection = expected_collection(declared_return, table) can Global{Read,Write}
                             table <- walk_view_argument_statements(body, &locals, globals, expected_return, table) can Global{Read,Write}
-                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                        Decl.Module(module, body, _):
+                            enclosing: sview @source = table.assignment_types.module
+                            table.assignment_types.module <- module
+                            table <- walk_view_argument_declarations(body, globals, table) can Global{Read,Write}
+                            table.assignment_types.module <- enclosing
+                        Decl.Scoped(body, _):
                             table <- walk_view_argument_declarations(body, globals, table) can Global{Read,Write}
                         _:
                             pass
@@ -472,9 +493,11 @@ extend Semantic:
         # Refuses a fixed-size or dynamic array, a reference to one or an array literal given
         # where a `view[T]` is expected, and a view given where an array is, as Elisa-core does: for a parameter, as a method call's
         # receiver, to a typed local, in an assignment, as a returned value and in a struct
-        # literal's field.
+        # literal's field. The same walk checks the type of every assigned value
+        # (type_checks/assignments/check_assignment_types.elisa).
         def check_array_view_arguments(file: Ast::File&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 globals: mutable darray[ViewArgumentLocal] = []
-                collect_view_argument_globals(file.top_decls, file.enum_annotations, &globals, table) can Global{Read,Write}
+                collect_assignment_facts(file, table)
+                collect_view_argument_globals(file.top_decls, "", file.enum_annotations, &globals, table) can Global{Read,Write}
                 table <- walk_view_argument_declarations(file.top_decls, &globals, table) can Global{Read,Write}
