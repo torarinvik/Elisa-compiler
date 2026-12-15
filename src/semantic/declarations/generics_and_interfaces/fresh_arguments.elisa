@@ -1,0 +1,252 @@
+# Fresh arguments are nominal leaves in the structural type table. Bind each
+# formal once per call and substitute it through the complete result shape.
+extend Semantic:
+    private:
+        struct FreshBinding:
+            parameter: sview @source
+            identity: mutable u32
+
+        def fresh_parameters(symbol: Symbol, table: SymbolTable&) -> darray[FreshBinding]:
+            can Memory.Allocate, Abort.Panic:
+                [FreshBinding{parameter: table.generic_param_names[row], identity: 0} for row in 0..<table.generic_param_names.count if table.generic_param_lines[row] == symbol.line and table.generic_param_owner_offsets[row] == symbol.offset]
+
+        def fresh_signature(name: sview, table: SymbolTable&) -> (result: u32, parameters: darray[FreshBinding]):
+            can Memory.Allocate, Abort.Panic:
+                declaration: mutable u32 = symbol_chain_head(table, name)
+                while declaration != SYMBOL_INDEX_ROW_NONE |declaration|:
+                    symbol: Symbol = table.symbols[declaration.usize()]
+                    if symbol.kind == SymbolKind.Func and symbol.name == name:
+                        parameters: darray[FreshBinding] = fresh_parameters(symbol, table)
+                        return (symbol.return_type_id, parameters)
+                    declaration <- table.symbol_name_next[declaration.usize()]
+                (0, [])
+
+        def contains_fresh_identity(row: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return true if sview_starts_with(interned_name(row, table), "$fresh@")
+                any index in 0..<interned_elem_count(row, table).usize() where contains_fresh_identity(interned_elem(row, index.u32(), table), table)
+
+        # Locate the mismatched leaf even when a generic helper takes the
+        # entire Handle[Owner] as its type parameter.
+        def fresh_conflict(left: u32, right: u32, table: SymbolTable&) -> (expected: u32, actual: u32):
+            can Abort.Panic:
+                return (0, 0) if left == right
+                if interned_name(left, table) == interned_name(right, table) and interned_elem_count(left, table) == interned_elem_count(right, table):
+                    for index in 0..<interned_elem_count(left, table).usize():
+                        nested: (expected: u32, actual: u32) = fresh_conflict(interned_elem(left, index.u32(), table), interned_elem(right, index.u32(), table), table)
+                        return nested if nested.expected != 0
+                    return (0, 0)
+                (left, right) if contains_fresh_identity(left, table) or contains_fresh_identity(right, table) else (0, 0)
+
+        def bind_fresh_argument(formal: u32, actual: u32, bindings: mutable darray[FreshBinding]&, table: SymbolTable&) -> (expected: u32, actual: u32):
+            can Abort.Panic:
+                return (0, 0) if formal == 0 or actual == 0
+                if interned_kind(formal, table) == SemTypeKind.Named:
+                    for index in 0..<bindings.count |bindings|:
+                        continue if bindings[index].parameter != interned_name(formal, table)
+                        previous: u32 = bindings[index].identity
+                        if previous != 0 and previous != actual:
+                            return fresh_conflict(previous, actual, table)
+                        bindings[index].identity <- actual
+                        return (0, 0)
+                return (0, 0) if interned_name(formal, table) != interned_name(actual, table) or interned_elem_count(formal, table) != interned_elem_count(actual, table)
+                for slot in 0..<interned_elem_count(formal, table).usize() |bindings|:
+                    conflict: (expected: u32, actual: u32) = bind_fresh_argument(interned_elem(formal, slot.u32(), table), interned_elem(actual, slot.u32(), table), bindings, table)
+                    return conflict if conflict.expected != 0
+                (0, 0)
+
+        def fresh_substitution(result: u32, bindings: darray[FreshBinding]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                name: sview @source = interned_name(result, table)
+                kind: SemTypeKind = interned_kind(result, table)
+                if kind == SemTypeKind.Named:
+                    for binding in bindings:
+                        return binding.identity if binding.parameter == name
+                count: usize = interned_elem_count(result, table).usize()
+                return result if count == 0
+                children: mutable darray[u32] = []
+                for index in 0..<count |children, table|:
+                    child: u32 = interned_elem(result, index.u32(), table)
+                    bound: u32 = fresh_substitution(child, bindings, table) can Global{Read,Write}
+                    return 0 if bound == 0
+                    children.push(bound)
+                intern_type(kind, name, children, table) can Global{Read,Write}
+
+        # A generic field names the record's parameters. Substitute the
+        # concrete receiver arguments before checking the projected value.
+        def fresh_field_type(receiver: u32, field: sview, position: Ast::Pos, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                return 0 if not contains_fresh_identity(receiver, table)
+                owner: sview @source = interned_name(receiver, table)
+                member: u32 = field_type_id_of_in_module(table, owner, field, table.current_module)
+                return 0 if member == 0
+                declaration: u32 = argument_count_struct_row(Ast::Expr.Ident(owner, position), table.current_module, table)
+                return 0 if declaration == SYMBOL_INDEX_ROW_NONE
+                bindings: mutable darray[FreshBinding] = fresh_parameters(table.symbols[declaration.usize()], table)
+                return 0 if bindings.count != interned_elem_count(receiver, table).usize()
+                for index in 0..<bindings.count |bindings|:
+                    bindings[index].identity <- interned_elem(receiver, index.u32(), table)
+                fresh_substitution(member, bindings, table) can Global{Read,Write}
+
+        def type_includes_identity(row: u32, identity: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return true if row == identity
+                any index in 0..<interned_elem_count(row, table).usize() where type_includes_identity(interned_elem(row, index.u32(), table), identity, table)
+
+        # The result may carry an owner already in scope, but a single
+        # homogeneous element type cannot express a new owner per iteration.
+        def collects_fresh_identity(row: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if row == 0
+                if sview_starts_with(interned_name(row, table), "$fresh@"):
+                    return not (any local in table.local_type_ids where type_includes_identity(local, row, table))
+                any index in 0..<interned_elem_count(row, table).usize() where collects_fresh_identity(interned_elem(row, index.u32(), table), table)
+
+        def fresh_element_escapes(value: Ast::Expr, names: darray[sview @source]&, types: darray[sview @source]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                # Follow the result, not every call in the expression. A projection
+                # may consume an iteration-local owner and return an ordinary scalar.
+                match value:
+                    Expr.Tuple(elements, _) | Expr.Array(elements, _) | Expr.SetLit(elements, _):
+                        for element in elements:
+                            return true if (fresh_element_escapes(element, names, types, table) can Global{Read,Write})
+                        false
+                    Expr.DictLit(entries, _):
+                        for entry in entries:
+                            return true if (fresh_element_escapes(entry.key, names, types, table) can Global{Read,Write})
+                            return true if (fresh_element_escapes(entry.value, names, types, table) can Global{Read,Write})
+                        false
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        fresh_element_escapes(inner, names, types, table) can Global{Read,Write}
+                    _:
+                        row: u32 = fresh_expression_type(value, names, types, false, table) can Global{Read,Write}
+                        collects_fresh_identity(row, table)
+
+        def fresh_expression_type(value: Ast::Expr, names: darray[sview @source]&, types: darray[sview @source]&, diagnose: bool, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                if value is Expr.Paren(inner, _):
+                    return fresh_expression_type(inner, names, types, diagnose, table) can Global{Read,Write}
+                if value is Expr.Move(inner, _):
+                    return fresh_expression_type(inner, names, types, diagnose, table) can Global{Read,Write}
+                if value is Expr.Field(object, field, position):
+                    owner: u32 = fresh_expression_type(object, names, types, false, table) can Global{Read,Write}
+                    projected: u32 = fresh_field_type(owner, field, position, table) can Global{Read,Write}
+                    return projected if projected != 0
+                if value is Expr.Tuple(elements, _):
+                    slots: mutable darray[u32] = []
+                    for element in elements |slots, table|:
+                        row: u32 = fresh_expression_type(element, names, types, false, table) can Global{Read,Write}
+                        slots.push(row)
+                    return 0 if not (any slot in slots where contains_fresh_identity(slot, table))
+                    return intern_type(SemTypeKind.Tuple, "tuple", slots, table) can Global{Read,Write}
+                if value is Expr.Array(elements, _):
+                    element: mutable u32 = 0
+                    for item in elements |element, table|:
+                        actual: u32 = fresh_expression_type(item, names, types, false, table) can Global{Read,Write}
+                        return 0 if actual == 0
+                        element <- actual if element == 0
+                        if element != actual:
+                            conflict: (expected: u32, actual: u32) = fresh_conflict(element, actual, table)
+                            if diagnose and conflict.expected != 0:
+                                location: Ast::Pos = Ast::expr_pos(item)
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ArrayLiteralElementTypeMismatch, name: "", pos: location, line: location.line, expected: interned_name(conflict.expected, table), actual: interned_name(conflict.actual, table)})
+                            return 0
+                    return 0 if not contains_fresh_identity(element, table)
+                    return intern_type_one(SemTypeKind.Container, "array", element, table) can Global{Read,Write}
+                if value is Expr.Comprehension(variable, source, _, body, position, scope_id) and clr_builds_container(position, scope_id):
+                    mark: usize = table.local_type_names.count
+                    sequence: u32 = fresh_expression_type(source, names, types, false, table) can Global{Read,Write}
+                    note_local_type_id_direct(variable, indexed_element_type_id(sequence, table), table) if variable != ""
+                    element: u32 = fresh_expression_type(body, names, types, false, table) can Global{Read,Write}
+                    table <- restore_firm_bindings(mark, table)
+                    return 0 if not contains_fresh_identity(element, table)
+                    return intern_type_one(SemTypeKind.Container, "darray", element, table) can Global{Read,Write}
+                if value is Expr.If(_, first, second, position):
+                    left: u32 = fresh_expression_type(first, names, types, false, table) can Global{Read,Write}
+                    right: u32 = fresh_expression_type(second, names, types, false, table) can Global{Read,Write}
+                    return 0 if left == 0 or right == 0
+                    return left if left == right and contains_fresh_identity(left, table)
+                    conflict: (expected: u32, actual: u32) = fresh_conflict(left, right, table)
+                    if diagnose and conflict.expected != 0:
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.TernaryBranchMismatch, name: "", pos: position, line: position.line, expected: interned_name(conflict.expected, table), actual: interned_name(conflict.actual, table)})
+                    return 0
+                # Keep an unapplied factory's generic scheme until invocation.
+                # The name cannot collide with a source-level type identifier.
+                if value is Expr.Index(head, marker, _) and head is Expr.Ident(base, _) and marker is Expr.Ident(tag, _) and tag == "fresh" and direct_function_count(table, base) == 1:
+                    factory: (result: u32, parameters: darray[FreshBinding]) = fresh_signature(base, table)
+                    if factory.parameters.count == 1:
+                        empty: darray[u32] = []
+                        origin: u32 = intern_type(SemTypeKind.Named, base, empty, table) can Global{Read,Write}
+                        return intern_type_one(SemTypeKind.Named, "$fresh_factory", origin, table) can Global{Read,Write}
+                if value is Expr.Index(container, key, _):
+                    sequence: u32 = fresh_expression_type(container, names, types, false, table) can Global{Read,Write}
+                    if interned_kind(sequence, table) == SemTypeKind.Tuple:
+                        index: (known: bool, value: i64) = exclusivity_index_literal(key)
+                        return 0 if not index.known or index.value < 0 or index.value.usize() >= interned_elem_count(sequence, table).usize()
+                        return interned_elem(sequence, index.value.u32(), table)
+                    return indexed_element_type_id(sequence, table)
+                if value is Expr.Call(callee, arguments, labels, call_position):
+                    receiver: mutable Ast::Expr = Ast::Expr.Absent
+                    factory_call: mutable bool = false
+                    explicit: mutable darray[Ast::Expr] @source = []
+                    function_name: mutable sview @source = ""
+                    match callee:
+                        Expr.Ident(name, _):
+                            local: u32 = local_type_id_of(name, table)
+                            factory_call <- interned_name(local, table) == "$fresh_factory"
+                            function_name <- interned_name(interned_elem(local, 0, table), table) if factory_call else name
+                        Expr.Field(object, method, _):
+                            # UFCS supplies the first formal before explicit arguments.
+                            function_name <- method
+                            receiver <- object
+                        Expr.Index(head, argument, _):
+                            function_name <- name if head is Expr.Ident(name, _)
+                            explicit.push(argument)
+                        Expr.IndexN(head, parameters, _):
+                            function_name <- name if head is Expr.Ident(name, _)
+                            explicit <- parameters
+                        _:
+                            return 0
+                    return 0 if function_name == "" or direct_function_count(table, function_name) != 1
+                    # Ordinary return lookup suppresses unresolved generic rows.
+                    # Here the scheme is needed so we can substitute it first.
+                    signature: (result: u32, parameters: darray[FreshBinding]) = fresh_signature(function_name, table)
+                    bindings: mutable darray[FreshBinding] = signature.parameters
+                    return 0 if bindings.count == 0
+                    if factory_call:
+                        bytes: mutable darray[u8] = []
+                        Parser::append_fresh_identity(bytes, call_position)
+                        owner: sview @source = intern_joined_text(bytes, table) can Global{Read,Write}
+                        empty: darray[u32] = []
+                        bindings[0].identity <- intern_type(SemTypeKind.Named, owner, empty, table) can Global{Read,Write}
+                    for index in 0..<explicit.count |bindings, table|:
+                        return 0 if index >= bindings.count
+                        if explicit[index] is Expr.Ident(marker, position) and marker == "fresh":
+                            identity: sview @source =
+                                for row in table.protocol_annotations |key: mutable sview @source = ""| -> key:
+                                    if row.owner == "__fresh_argument" and row.offset == position.offset:
+                                        key <- row.detail_name
+                                        break
+                            return 0 if identity == ""
+                            empty: darray[u32] = []
+                            bindings[index].identity <- intern_type(SemTypeKind.Named, identity, empty, table) can Global{Read,Write}
+                        else:
+                            bindings[index].identity <- annotation_type_id(explicit[index], table) can Global{Read,Write}
+                    offset: usize = 0 if receiver is Expr.Absent else 1
+                    if offset == 1:
+                        return 0 if function_parameter_count(table, function_name) != arguments.count + 1
+                        receiver_type: u32 = fresh_expression_type(receiver, names, types, false, table) can Global{Read,Write}
+                        receiver_formal: u32 = function_parameter_type_id_at_firm(table, function_name, 0)
+                        _ = bind_fresh_argument(receiver_formal, receiver_type, bindings, table)
+                    for index in 0..<arguments.count |bindings, table|:
+                        slot: int = function_parameter_index(table, function_name, labels[index]) if index < labels.count and labels[index] != "" else (index + offset).int()
+                        continue if slot < 0
+                        formal: u32 = function_parameter_type_id_at_firm(table, function_name, slot.usize())
+                        actual: u32 = fresh_expression_type(arguments[index], names, types, false, table) can Global{Read,Write}
+                        conflict: (expected: u32, actual: u32) = bind_fresh_argument(formal, actual, bindings, table)
+                        if conflict.expected != 0 and diagnose:
+                            location: Ast::Pos = Ast::expr_pos(arguments[index])
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.FirmArgTypeMismatch, name: function_name, line: location.line, pos: location, expected: interned_name(conflict.expected, table), actual: interned_name(conflict.actual, table), expected_count: (slot + 1).u32()})
+                    return 0 if not (any binding in bindings where contains_fresh_identity(binding.identity, table))
+                    return fresh_substitution(signature.result, bindings, table) can Global{Read,Write}
+                structural_type_id_of(value, names, types, table)

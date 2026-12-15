@@ -61,6 +61,12 @@ if printf '%s\n' "$stage1_rows" | grep -q "^L${mixed_line}$"; then
     fail "a same-arity infallible overload borrowed its fallible sibling's family"
 fi
 
-grep -q 'try requires a fallible expression' <<< "$stage1_output" || fail "named-argument overload selection missed the infallible overload"
+# The overload that cannot fail is chosen by a literal's type in one call and by the named
+# argument in the other.
+named_line="$(rg -n '^            return try named_mixed' "$FIXTURE" | cut -d: -f1)"
+for line in "$mixed_line" "$named_line"; do
+    grep -q ":${line}:[0-9-]*: try requires a fallible expression" <<< "$stage0_output" || fail "Stage0 accepted the infallible overload called at line $line"
+    grep -q "L${line} try requires a fallible expression" <<< "$stage1_output" || fail "Stage1 missed the infallible overload called at line $line"
+done
 
-echo "try lexical lookup smoke OK: scopes, imports, aliases, arity and named overloads agree"
+echo "try lexical lookup smoke OK: scopes, imports, aliases, arity, literal and named overloads agree"

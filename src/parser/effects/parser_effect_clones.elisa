@@ -73,7 +73,7 @@ extend Parser:
         def effect_register_clones(parser: lmut Parser, declarations: darray[Ast::Decl]&) -> void:
             markers: mutable darray[Ast::EnumAnnotation] = []
             for annotation in parser.enum_annotations |markers|:
-                markers.push(annotation) can Memory.Allocate if annotation.owner == "__effect_template"
+                markers.push(annotation) can Memory.Allocate if annotation.owner == "__effect_template" or annotation.owner == "__protocol_effect_helper"
             # Most installations perform operations directly and need no helper clones.
             if markers.count == 0:
                 parser.effect_active_install <- 0
@@ -169,9 +169,11 @@ extend Parser:
                     for capture in clone_captures |parser|:
                         parser.effect_context_arguments <- parser.effect_context_arguments.push(capture)
                     clone_body: mutable darray[Ast::Stmt] @source = source_body
+                    forwards_protocol_effects: bool = any parameter in source_params where effect_parameter_contains_dynamic(parameter.type_expression)
+                    callback_bindings: mutable darray[Ast::Stmt] @source = []
                     current_install: mutable u32 = parser.effect_active_install
                     capture_offset: mutable usize = 0
-                    while current_install != 0 |parser, current_install, capture_offset, clone_body, clone_captures|:
+                    while current_install != 0 |parser, current_install, capture_offset, clone_body, clone_captures, callback_bindings|:
                         current_handler: sview = parser.effect_install_handler_at(current_install)
                         current_handler_identity_id: u32 = parser.effect_install_handler_identity_at(current_install)
                         current_effect: sview @source = parser.effect_install_effect_at(current_install)
@@ -185,7 +187,18 @@ extend Parser:
                                 capture_offset <- capture_offset + 1.usize()
                         rebind rewritten_body: darray[Ast::Stmt] @source, parser = parser.rewrite_handler_statements(clone_body, current_effect, current_handler, current_arguments) can Global{Read,Write}
                         clone_body <- rewritten_body
+                        if forwards_protocol_effects:
+                            rebind installation_bindings: darray[Ast::Stmt] @source, parser = parser.protocol_handler_functions(current_install, current_handler, current_effect, source_line, current_arguments, callback_bindings) can Global{Read,Write}
+                            callback_bindings.extend(installation_bindings)
                         current_install <- parser.effect_install_parent(current_install)
+                    # The helper can install a synchronous handler locally
+                    # while forwarding another operation to its caller.
+                    if forwards_protocol_effects:
+                        rebind lowered_installs: darray[Ast::Stmt] @source, parser = parser.effect_specialize_install_statements(clone_body) can Global{Read,Write}
+                        clone_body <- lowered_installs
+                    if callback_bindings.count > 0:
+                        callback_bindings.extend(clone_body)
+                        clone_body <- callback_bindings
                     parser.effect_clone_active_owner <- ""
                     parser.effect_clone_visible_names <- parser.effect_clone_visible_names.truncate(0)
                     residual_effects: mutable darray[sview @source] @source = []
@@ -224,6 +237,12 @@ extend Parser:
                     if parser.handler_identity_is_resumable(clone_handler, parser.effect_install_handler_identity_at(parser.effect_clone_install_ids[clone_index])):
                         rebind resumable_role: darray[Ast::Annotation] @source, parser = parser.effect_role_decorator(["resumable"])
                         clone_decorators.extend(resumable_role)
+                    # A protocol helper that has been specialized gets its
+                    # callbacks in the clone. Emitting the abstract source
+                    # body would compile it without those bindings.
+                    if forwards_protocol_effects and callback_bindings.count > 0:
+                        already_template: bool = any marker in parser.enum_annotations where marker.owner == "__effect_template" and marker.name == source_name and marker.line == source_line.line and marker.offset == source_line.offset
+                        parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__effect_template", name: source_name, line: source_line.line, offset: source_line.offset}) if not already_template
                     return (Decl.Func(clone_name, clone_parameters, source_return, clone_body, residual_effects, clone_decorators, source_line))
             return null
 
@@ -237,6 +256,87 @@ extend Parser:
         # The ordinary handler rewrite already walks every expression and statement shape.
         # Reuse it for an installation body so helper calls in branches, loops, matches, and
         # value blocks receive the same direct-clone treatment as a top-level call.
+        # Adapt a captured clause to the operation signature. The generated
+        # lambda is accessible only through the compiler-owned callback local.
+        def protocol_handler_binding(parser: lmut Parser, signature: Ast::EnumAnnotation, handler: sview, captures: darray[Ast::Expr] @source, callee: Ast::Expr, local_name: sview @source, position: Ast::Pos, needs_adapter: bool) -> Ast::Stmt:
+            parameters: mutable darray[sview @source] @source = []
+            arguments: mutable darray[Ast::Expr] @source = []
+            arguments.extend(captures)
+            for index in 0..<signature.detail_line.usize() |parser, parameters, arguments|:
+                parameter: sview @source = parser.effect_clone_capture_name(handler, signature.line, index) can Global{Read,Write}
+                parameters.push(parameter)
+                arguments.push(generated_identifier(parameter))
+            signature_line: Ast::Pos = Ast::pos_at_line(signature.line)
+            signature_position: Ast::Pos = Ast::Pos{..signature_line, offset: signature.offset, end_offset: signature.offset}
+            generic_names: darray[sview @source] = []
+            rebind annotation: Ast::Expr, parser = parser.instantiate_function_type(parameters, [], signature_position, generic_names, [])
+            callback_position: Ast::Pos = Ast::expr_pos(annotation)
+            callback_marker: sview = "__protocol_callback_type_owner" if not needs_adapter else "__protocol_callback_closure"
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: callback_marker, name: local_name, line: callback_position.line, offset: callback_position.offset, module: signature.module})
+            # A capture-free operation can use a checked raw function pointer.
+            return Ast::Stmt.VarDecl(local_name, annotation, callee, position) if not needs_adapter
+            labels: darray[sview @source] @source = ["" for argument in arguments]
+            call: Ast::Expr = Ast::Expr.Call(callee, arguments, labels, position)
+            callback_body: darray[Ast::Stmt] @source = [Ast::Stmt.Return(call, position)]
+            callback: Ast::Expr = Ast::Expr.Lambda(parameters, callback_body, callback_position)
+            Ast::Stmt.VarDecl(local_name, annotation, callback, position)
+
+        def protocol_handler_binding_named(statement: Ast::Stmt, name: sview) -> bool:
+            if statement is Ast::Stmt.VarDecl(bound, _, _, _):
+                return bound == name
+            false
+
+        # Visit the innermost installation first. An outer installation adds
+        # a binding only for an operation the inner one did not provide.
+        def protocol_handler_functions(parser: lmut Parser, installation: u32, handler: sview, effect: sview @source, position: Ast::Pos, captures: darray[Ast::Expr] @source, existing: darray[Ast::Stmt]&) -> darray[Ast::Stmt] @source:
+            handler_identity: u32 = parser.effect_install_handler_identity_at(installation)
+            effect_identity: u32 = parser.effect_install_effect_identity_at(installation)
+            return [] if handler_identity == 0 or effect_identity == 0
+            type_parameters: darray[sview @source] = parser.handler_type_parameters(handler, handler_identity)
+            type_arguments: darray[Ast::Expr] @source = parser.handler_type_arguments_for(handler, handler_identity, effect)
+            return [] if type_parameters.count != type_arguments.count
+            suspends: bool = parser.handler_identity_is_resumable(handler, handler_identity)
+            signatures: darray[Ast::EnumAnnotation] @source = [signature for signature in parser.enum_annotations if signature.owner == "__protocol_callback_type" and signature.identity_id == effect_identity and Ast::protocol_callback_instances_match(signature.detail_name, effect)]
+            bindings: mutable darray[Ast::Stmt] @source = []
+            for signature in signatures |parser, bindings|:
+                continue if not parser.handler_declares_operation_identity(handler, signature.name, handler_identity)
+                operation: Ast::EnumAnnotation = Ast::EnumAnnotation{owner: parser.effect_identity_family(effect_identity), name: signature.name, detail_name: effect, line: signature.line, module: signature.module, identity_id: effect_identity}
+                local_name_bytes: darray[u8] = Ast::protocol_callback_name(operation)
+                local_name: sview @source = NameStore::append(&parser.handler_name_store, local_name_bytes, parser.name_store_chunk())
+                continue if any binding in existing where protocol_handler_binding_named(binding, local_name)
+                symbol: sview @source = parser.handler_operation_name_for_identity(handler, signature.name, handler_identity)
+                handler_owner: sview @source = parser.handler_identity_owner(handler_identity)
+                plain_callee: Ast::Expr = |parser|
+                    if suspends:
+                        saved_installation: u32 = parser.effect_active_install
+                        parser.effect_active_install <- installation
+                        target: Ast::Expr = parser.resumable_suspend_callee(handler, signature.name, effect)
+                        parser.effect_active_install <- saved_installation
+                        target
+                    elif handler_owner == "":
+                        Ast::Expr.Ident(symbol, Ast::pos_at_line(0))
+                    else:
+                        Ast::Expr.Scope(path_expression(handler_owner), symbol, Ast::pos_at_line(0))
+                callee: Ast::Expr = with_type_arguments(plain_callee, type_arguments) if not suspends else plain_callee
+                # Captures belong to the driver. A suspension publishes only
+                # the operation's arguments and waits for the reply.
+                callback_captures: darray[Ast::Expr] @source = [] if suspends else captures
+                needs_adapter: bool = not suspends and (captures.count != 0 or type_arguments.count != 0)
+                rebind binding: Ast::Stmt, parser = parser.protocol_handler_binding(signature, handler, callback_captures, callee, local_name, position, needs_adapter) can Global{Read,Write}
+                bindings.push(binding)
+            bindings
+
+        def bind_protocol_handler_functions(parser: lmut Parser, installation: u32, handler: sview, effect: sview @source, position: Ast::Pos, body: darray[Ast::Stmt] @source) -> darray[Ast::Stmt] @source:
+            captures: darray[Ast::Expr] @source = parser.effect_install_captures_at(installation)
+            return body if captures.count > body.count
+            no_bindings: darray[Ast::Stmt] = []
+            rebind callbacks: darray[Ast::Stmt] @source, parser = parser.protocol_handler_functions(installation, handler, effect, position, captures, no_bindings) can Global{Read,Write}
+            return body if callbacks.count == 0
+            bindings: mutable darray[Ast::Stmt] @source = [body[index] for index in 0..<captures.count]
+            bindings.extend(callbacks)
+            bindings.extend([body[index] for index in captures.count..<body.count])
+            bindings
+
         def effect_specialize_install_statements(parser: lmut Parser, statements: darray[Ast::Stmt]) -> darray[Ast::Stmt] @source:
             rewritten: mutable darray[Ast::Stmt] @source = []
             for statement in statements |rewritten, parser|:
@@ -262,7 +362,8 @@ extend Parser:
                                 rebind resumable_body: darray[Ast::Stmt] @source, parser = parser.resumable_install_body(install_id, handler_name, specialized_body) can Global{Read,Write}
                                 rewritten.push(Stmt.Block(kind, clause, binding, resumable_body, position))
                             else:
-                                rewritten.push(Stmt.Block(kind, clause, binding, specialized_body, position))
+                                rebind callback_body: darray[Ast::Stmt] @source, parser = parser.bind_protocol_handler_functions(install_id, handler_name, effect_ref, position, specialized_body) can Global{Read,Write}
+                                rewritten.push(Stmt.Block(kind, clause, binding, callback_body, position))
                         else:
                             rebind nested_body: darray[Ast::Stmt] @source, parser = parser.effect_specialize_install_statements(body) can Global{Read,Write}
                             rewritten.push(Stmt.Block(kind, clause, binding, nested_body, position))

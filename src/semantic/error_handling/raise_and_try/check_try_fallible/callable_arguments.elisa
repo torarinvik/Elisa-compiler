@@ -1,10 +1,11 @@
 extend Semantic:
     private:
-        # Simple identifiers reuse their exact binding type. A direct call can contribute
-        # its return TypeId only when ordinary lookup selects one visible declaration;
-        # overloads, generic schemes, shadowed values, and unresolved imports remain unknown.
-        def try_call_argument_type_ids(file: Ast::File&, table: SymbolTable&, annotations: darray[Ast::EnumAnnotation]&, argument_positions: darray[Ast::EnumAnnotation]&, module_index: FallibleFunctionModuleIndex&, module_annotations: darray[Ast::EnumAnnotation]&, caller: DeclId, try_offset: u32, arity: u32, receiver_ref_mutability_known: mutable bool&, receiver_ref_mutable: mutable bool&) -> darray[u32]:
-            can Memory.Allocate, Abort.Panic:
+        # A literal has the type its spelling gives it. Simple identifiers reuse their exact
+        # binding type. A direct call can contribute its return TypeId only when ordinary
+        # lookup selects one visible declaration; overloads, generic schemes, shadowed values,
+        # and unresolved imports remain unknown.
+        def try_call_argument_type_ids(file: Ast::File&, table: mutable SymbolTable&, annotations: darray[Ast::EnumAnnotation]&, argument_positions: darray[Ast::EnumAnnotation]&, module_index: FallibleFunctionModuleIndex&, module_annotations: darray[Ast::EnumAnnotation]&, caller: DeclId, try_offset: u32, arity: u32, receiver_ref_mutability_known: mutable bool&, receiver_ref_mutable: mutable bool&) -> darray[u32]:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 result: mutable darray[u32] = []
                 receiver_ref_mutability_known <- false
                 receiver_ref_mutable <- false
@@ -12,11 +13,13 @@ extend Semantic:
                 while argument_index < arity.usize() |result, argument_index, table, argument_positions, module_index, module_annotations, caller, try_offset, arity, receiver_ref_mutability_known, receiver_ref_mutable, annotations|:
                     position_found: mutable bool = false
                     position_conflict: mutable bool = false
+                    literal_type: mutable sview @source = ""
                     argument_position: mutable Ast::Pos = Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
-                    for marker in argument_positions |position_found, position_conflict, argument_position, argument_index, try_offset|:
+                    for marker in argument_positions |position_found, position_conflict, literal_type, argument_position, argument_index, try_offset|:
                         continue if marker.owner != "__try_callee_argument_position" or marker.offset != try_offset or marker.identity_id != argument_index.u32()
                         if not position_found:
                             argument_position <- marker.pos
+                            literal_type <- marker.name
                             position_found <- true
                         else:
                             position_conflict <- true if marker.pos.offset != argument_position.offset or marker.pos.end_offset != argument_position.end_offset
@@ -24,7 +27,12 @@ extend Semantic:
                     type_found: mutable bool = false
                     type_conflict: mutable bool = false
                     receiver_ref_conflict: mutable bool = false
-                    if position_found and not position_conflict and caller.value != INVALID_DECL_ID_VALUE:
+                    if position_found and not position_conflict and literal_type != "":
+                        argument_type_id <- try_argument_literal_type_id(literal_type, argument_position, table)
+                        type_found <- true
+                        # The bytes of a string literal are read-only.
+                        receiver_ref_mutability_known <- true if argument_index == 0 and interned_kind(argument_type_id, table) == SemTypeKind.Ref
+                    elif position_found and not position_conflict and caller.value != INVALID_DECL_ID_VALUE:
                         binding: OwnershipBindingLookupResult = ownership_binding_at_position(table, caller, argument_position)
                         if binding.known:
                             for declared in table.binding_declared_types |argument_type_id, type_found, type_conflict, receiver_ref_conflict, receiver_ref_mutability_known, receiver_ref_mutable, binding, table, argument_index|:
@@ -100,6 +108,8 @@ extend Semantic:
                 return (true, true) if try_overload_type_is_generic_parameter(formal_type_id, declaration, annotations, table)
                 formal_kind: SemTypeKind = interned_kind(formal_type_id, table)
                 actual_kind: SemTypeKind = interned_kind(actual_type_id, table)
+                byte_text: (known: bool, matches: bool) = try_overload_takes_byte_text(formal_type_id, actual_type_id, table) if depth == 0 else (true, false)
+                return byte_text if not byte_text.known or byte_text.matches
                 # Receiver references are transparently borrowed or dereferenced by Core.
                 if formal_kind == SemTypeKind.Ref or actual_kind == SemTypeKind.Ref:
                     if formal_kind == SemTypeKind.Ref and actual_kind == SemTypeKind.Ref:
@@ -113,15 +123,17 @@ extend Semantic:
                 numeric: bool = (formal_kind == SemTypeKind.Int or formal_kind == SemTypeKind.Float) and (actual_kind == SemTypeKind.Int or actual_kind == SemTypeKind.Float)
                 if numeric:
                     return (true, true) if formal_type_id == actual_type_id
-                    # Core has one special integer receiver coercion for an actual
-                    # `int`; typed numeric widths otherwise need the same receiver type.
-                    return (true, true) if formal_kind == SemTypeKind.Int and actual_kind == SemTypeKind.Int and interned_name(actual_type_id, table) == "int"
+                    # Core has one special integer receiver coercion for an actual `int`, taken
+                    # by value; typed numeric widths, and an `int` behind a reference or
+                    # inside another type, need the same receiver type.
+                    return (true, true) if depth == 0 and formal_kind == SemTypeKind.Int and actual_kind == SemTypeKind.Int and interned_name(actual_type_id, table) == "int"
                     return (true, false)
                 # Core's untyped integer receiver coercion also accepts every integral
                 # storage type, including `char`, which has a separate semantic kind.
-                return (true, true) if formal_kind == SemTypeKind.Char and actual_kind == SemTypeKind.Int and interned_name(actual_type_id, table) == "int"
+                return (true, true) if depth == 0 and formal_kind == SemTypeKind.Char and actual_kind == SemTypeKind.Int and interned_name(actual_type_id, table) == "int"
                 if formal_kind == SemTypeKind.Named or actual_kind == SemTypeKind.Named:
-                    return (true, false) if formal_kind != actual_kind or interned_name(formal_type_id, table) != interned_name(actual_type_id, table)
+                    if formal_kind != actual_kind or interned_name(formal_type_id, table) != interned_name(actual_type_id, table):
+                        return try_overload_aliased_types_match(try_overload_unaliased_name(file, formal_type_id, table.symbols[declaration.value.usize()].module_owner, annotations, table), try_overload_unaliased_name(file, actual_type_id, actual_module, annotations, table), depth == 0)
                     name: sview = interned_name(formal_type_id, table)
                     formal_identity: (found: bool, ambiguous: bool, owner: sview) = try_overload_nominal_type_owner(file, name, declaration, annotations, table)
                     actual_identity: (found: bool, ambiguous: bool, owner: sview) = try_overload_nominal_type_owner_for_module(file, name, actual_module, annotations, table)
@@ -236,7 +248,7 @@ extend Semantic:
                     symbol: Symbol = table.symbols[symbol_row.usize()]
                     symbol_row <- table.symbol_name_next[symbol_row.usize()]
                     continue if symbol.kind != SymbolKind.Func or symbol.name != name
-                    continue if not callable_row_in_ufcs_candidate_set_indexed(module_index, module_annotations, annotations, name, symbol.offset, symbol.line, enclosing_module, callee_qualifier, table)
+                    continue if not callable_row_in_ufcs_candidate_set_with_owner(annotations, name, symbol.module_owner, symbol.offset, symbol.line, enclosing_module, callee_qualifier, table)
                     continue if not callable_symbol_core_accepts_receiver_arity(table, symbol, arity)
                     continue if not callable_symbol_accepts_named_arguments(table, try_named_arguments, symbol, try_offset)
                     receiver: (found: bool, type_id: u32, mutable_ref: bool, mutable_ref_known: bool) = callable_symbol_receiver_type(table, symbol)
@@ -246,7 +258,7 @@ extend Semantic:
                     receiver_match: (known: bool, matches: bool) = try_overload_receiver_pattern_matches(file, receiver.type_id, actual_receiver_type_id, symbol.id, enclosing_module, annotations, table, 0)
                     return invalid if not receiver_match.known
                     continue if not receiver_match.matches
-                    if actual_receiver_is_ref and not formal_receiver_is_ref and not try_overload_type_is_generic_parameter(receiver.type_id, symbol.id, annotations, table):
+                    if actual_receiver_is_ref and not formal_receiver_is_ref and not try_overload_takes_byte_text(receiver.type_id, actual_receiver_type_id, table).matches and not try_overload_type_is_generic_parameter(receiver.type_id, symbol.id, annotations, table):
                         actual_receiver_base_id: u32 = interned_elem(actual_receiver_type_id, 0, table)
                         actual_receiver_base_kind: SemTypeKind = interned_kind(actual_receiver_base_id, table)
                         # A non-null scalar reference can act as a value receiver in Core;
@@ -490,7 +502,12 @@ extend Semantic:
         # overload set exists, including a same-named local and imported function.
         def callable_row_in_ufcs_candidate_set_indexed(module_index: FallibleFunctionModuleIndex&, module_annotations: darray[Ast::EnumAnnotation]&, annotations: darray[Ast::EnumAnnotation]&, name: sview, declaration_offset: u32, declaration_line: u32, enclosing_module: sview, callee_qualifier: sview @source, table: SymbolTable&) -> bool:
             can Abort.Panic:
-                candidate_module: sview = fallible_fn_module_indexed(module_index, module_annotations, declaration_offset, declaration_line)
+                return callable_row_in_ufcs_candidate_set_with_owner(annotations, name, fallible_fn_module_indexed(module_index, module_annotations, declaration_offset, declaration_line), declaration_offset, declaration_line, enclosing_module, callee_qualifier, table)
+
+        # The module index knows only declarations with an error set. A caller that holds
+        # the declaration's symbol passes its owner, which covers infallible overloads too.
+        def callable_row_in_ufcs_candidate_set_with_owner(annotations: darray[Ast::EnumAnnotation]&, name: sview, candidate_module: sview, declaration_offset: u32, declaration_line: u32, enclosing_module: sview, callee_qualifier: sview @source, table: SymbolTable&) -> bool:
+            can Abort.Panic:
                 return false if callable_function_declaration_is_static_inactive(annotations, name, candidate_module, declaration_line, declaration_offset)
                 if callee_qualifier != "":
                     return false if not try_error_alias_module_visible(annotations, candidate_module, enclosing_module)
@@ -532,7 +549,7 @@ extend Semantic:
                     row <- table.symbol_name_next[row.usize()]
                     continue if symbol.kind != SymbolKind.Func or symbol.name != name
                     continue if callable_function_declaration_is_static_inactive(annotations, name, symbol.module_owner, symbol.line, symbol.offset)
-                    continue if not callable_row_in_ufcs_candidate_set_indexed(module_index, module_annotations, annotations, name, symbol.offset, symbol.line, enclosing_module, callee_qualifier, table)
+                    continue if not callable_row_in_ufcs_candidate_set_with_owner(annotations, name, symbol.module_owner, symbol.offset, symbol.line, enclosing_module, callee_qualifier, table)
                     candidate_count: mutable usize = 0.usize()
                     other_row: mutable u32 = head
                     while other_row != SYMBOL_INDEX_ROW_NONE |other_row, symbol, candidate_count, table, annotations, name|:

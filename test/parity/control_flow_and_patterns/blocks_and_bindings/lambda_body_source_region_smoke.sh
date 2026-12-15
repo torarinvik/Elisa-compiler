@@ -41,6 +41,23 @@ for optimization in 0 2; do
     run_fixture "$optimization" test/fixtures/backend/lambda_body_source/plain_block.elisa 17
     run_fixture "$optimization" test/fixtures/backend/lambda_body_source/fallible_arrow.elisa 14
     run_fixture "$optimization" test/fixtures/backend/lambda_body_source/fallible_block.elisa 14
+    run_fixture "$optimization" test/fixtures/backend/lambda_body_source/immediate_capture.elisa 32
+done
+
+# An immediate closure must keep its captured environment and closure on the stack.
+"$STAGE1" -emit llvm -O0 -o "$WORK/immediate.ll" "$ROOT/test/fixtures/backend/lambda_body_source/immediate_capture.elisa"
+for function in add_offset add_borrowed_offset add_argument; do
+    if ! awk -v function_name="$function" '
+        /^define / && index($0, "@" function_name "(") { body = 1 }
+        body && /lambda[.]env.*alloca/ { environment = 1 }
+        body && /lambda[.]closure.*alloca/ { closure = 1 }
+        body && /call .*@malloc\(/ { heap = 1 }
+        /^}/ { body = 0 }
+        END { exit (!environment || !closure || heap) }
+    ' "$WORK/immediate.ll"; then
+        echo "$function must allocate its immediate closure environment and closure on the stack" >&2
+        exit 1
+    fi
 done
 
 echo "lambda arrow and block body source region smoke OK at O0/O2"

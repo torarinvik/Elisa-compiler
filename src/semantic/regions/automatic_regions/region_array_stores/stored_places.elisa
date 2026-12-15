@@ -1,0 +1,219 @@
+"""
+Places and values as the region array store checks see them.
+
+A place is followed to the name it is rooted at, through fields, elements, `&`, casts and
+calls that return a reference. Along the way its declared type is worked out, since only a
+place that holds an array, or a struct with an array in it, can be left dangling.
+"""
+
+extend Semantic:
+    private:
+        # The depth of storage nothing is known about. No array is freed later than it.
+        const UNKNOWN_STORAGE_DEPTH: u32 = 4294967295
+
+        struct StoredPlace:
+            # What the name the place is rooted at stands for.
+            kind: StoreBindingKind
+            # That name, "" where the place is reached through a cast or a call.
+            root: sview @source
+            # The declared type of the place, or Absent.
+            type_expression: Ast::Expr
+            region: sview @source
+            depth: u32
+            # An element of an array lies on the way from the root to the place.
+            through_element: bool
+
+        def place_through_reference(type_expression: Ast::Expr) -> StoredPlace:
+            StoredPlace{kind: StoreBindingKind.MadeReference, root: "", type_expression: type_expression, region: "", depth: 0, through_element: false}
+
+        # The place STEP_TYPE further on from BASE: a field or, with ELEMENT, an element.
+        def place_inside(base: StoredPlace, step_type: Ast::Expr, element: bool) -> StoredPlace:
+            StoredPlace{kind: base.kind, root: base.root, type_expression: step_type, region: base.region, depth: base.depth, through_element: base.through_element or element}
+
+        # Whether TYPE_EXPRESSION is a reference: `T&`, `mutable T&` or `lmut T`, and not an
+        # optional one.
+        def is_reference_type(type_expression: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Paren(inner, _):
+                        return is_reference_type(inner)
+                    Expr.Unary(operator, operand, _):
+                        return false if operator == TokenKind.Question
+                        return operator == TokenKind.Ampersand or operator == TokenKind.Lmut or is_reference_type(operand)
+                    _:
+                        return false
+
+        # Whether PLACE, of type TYPE_EXPRESSION, is a field or element that refers to other
+        # storage, which its root says nothing about.
+        def is_reference_field(place: Ast::Expr, type_expression: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match place:
+                    Expr.Paren(inner, _):
+                        return is_reference_field(inner, type_expression)
+                    Expr.Field(_, _, _) | Expr.Index(_, _, _):
+                        return is_reference_type(type_expression) and cast_reference_type(place) is Expr.Absent
+                    _:
+                        return false
+
+        # Whether the struct OWNER_TYPE names declares FIELD_NAME in a named region
+        # (`sites: darray[i64] @source`), which its arrays then belong to, whoever holds the
+        # struct.
+        def is_region_field(owner_type: Ast::Expr, field_name: sview, file: Ast::File&, facts: RegionArrayFacts&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if not name_set_contains(facts.region_fields, field_name)
+                struct_name: sview = reference_store_type_name(owner_type)
+                for struct_row in 0..<file.struct_names.count:
+                    continue if file.struct_names[struct_row] != struct_name
+                    first: usize = file.struct_member_starts[struct_row]
+                    return any member_row in first..<first + file.struct_member_counts[struct_row] where file.struct_member_rows[member_row].name == field_name and file.struct_member_rows[member_row].region != ""
+                false
+
+        def fields_in_named_regions(file: Ast::File&) -> NameSet:
+            can Memory.Allocate, Abort.Panic:
+                found: mutable NameSet = empty_name_set()
+                for member in file.struct_member_rows |found|:
+                    name_set_add(&found, member.name) if member.region != ""
+                found
+
+        # The place EXPRESSION names. Its kind is Unknown where the root is.
+        def stored_place(expression: Ast::Expr, store_scope: StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> StoredPlace:
+            can Memory.Allocate, Abort.Panic:
+                unknown: StoredPlace = StoredPlace{kind: StoreBindingKind.Unknown, root: "", type_expression: (Ast::Expr.Absent), region: "", depth: UNKNOWN_STORAGE_DEPTH, through_element: false}
+                cast_type: Ast::Expr = cast_reference_type(expression)
+                return place_through_reference(cast_type) if not (cast_type is Expr.Absent)
+                match expression:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return stored_place(inner, store_scope, file, facts, table)
+                    Expr.Unary(operator, operand, _):
+                        return stored_place(operand, store_scope, file, facts, table) if operator == TokenKind.Ampersand
+                        return unknown
+                    Expr.Field(object, field_name, _):
+                        owner: StoredPlace = stored_place(object, store_scope, file, facts, table)
+                        return unknown if is_reference_field(object, owner.type_expression) or is_region_field(owner.type_expression, field_name, file, facts)
+                        return place_inside(owner, reference_store_field_type(owner.type_expression, field_name, file, &table.struct_field_types), false)
+                    Expr.Index(object, _, _):
+                        array: StoredPlace = stored_place(object, store_scope, file, facts, table)
+                        return unknown if is_reference_field(object, array.type_expression)
+                        return place_inside(array, clr_element_type(array.type_expression), true)
+                    Expr.Call(callee, _, _, _):
+                        returned: Ast::Expr = called_return_type(callee, facts, table)
+                        return place_through_reference(returned) if is_reference_type(returned)
+                        return unknown
+                    Expr.Ident(name, _):
+                        row: i64 = store_scope_row(store_scope, name)
+                        return unknown if row < 0
+                        binding: StoreBinding = store_scope.bindings[row.usize()]
+                        return StoredPlace{kind: binding.kind, root: name, type_expression: binding.type_expression, region: binding.region, depth: binding.depth, through_element: false}
+                    _:
+                        return unknown
+
+        # The declared type CALLEE returns where it names one function, or Absent.
+        def called_return_type(callee: Ast::Expr, facts: RegionArrayFacts&, table: SymbolTable&) -> Ast::Expr:
+            can Abort.Panic:
+                function_name: sview = only_called_function(callee, table)
+                return (Ast::Expr.Absent) if function_name == ""
+                row: i64 = name_set_index(facts.function_names, function_name)
+                return (Ast::Expr.Absent) if row < 0
+                match facts.functions[row.usize()]:
+                    Decl.Func(_, _, return_type, _, _, _, _):
+                        return declared if return_type is declared else (Ast::Expr.Absent)
+                    _:
+                        return (Ast::Expr.Absent)
+
+        # The type an untyped binding takes from VALUE, or Absent.
+        def stored_value_type(value: Ast::Expr, store_scope: StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return stored_value_type(inner, store_scope, file, facts, table)
+                    Expr.If(_, then_value, _, _):
+                        return stored_value_type(then_value, store_scope, file, facts, table)
+                    Expr.Construct(type_expression, _, _):
+                        return type_expression
+                    Expr.Call(callee, _, _, _):
+                        return called_return_type(callee, facts, table)
+                    Expr.Slice(_, _, _, position):
+                        return (Ast::Expr.Ident("view", position))
+                    Expr.Unary(TokenKind.Ampersand, operand, position):
+                        return (Ast::Expr.Unary(TokenKind.Ampersand, stored_place(operand, store_scope, file, facts, table).type_expression, position))
+                    _:
+                        return stored_place(value, store_scope, file, facts, table).type_expression
+
+        # Whether a value of TYPE_EXPRESSION is, or holds by value at any depth, a darray, dict
+        # or set. A reference holds none.
+        def type_holds_array(type_expression: Ast::Expr, array_structs: NameSet&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if is_owned_array_type(type_expression)
+                match type_expression:
+                    Expr.Tuple(elements, _):
+                        return any element in elements where type_holds_array(element, array_structs)
+                    Expr.Paren(inner, _):
+                        return type_holds_array(inner, array_structs)
+                    Expr.Unary(operator, operand, _):
+                        return operator == TokenKind.Mutable and type_holds_array(operand, array_structs)
+                    Expr.Ident(name, _) | Expr.Scope(_, name, _):
+                        return name_set_contains(array_structs, name)
+                    Expr.Index(Expr.Ident(name, _), _, _) | Expr.IndexN(Expr.Ident(name, _), _, _):
+                        return name_set_contains(array_structs, name)
+                    _:
+                        return false
+
+        # The same for what a place of TYPE_EXPRESSION refers to, where that is a reference.
+        def place_holds_array(type_expression: Ast::Expr, array_structs: NameSet&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(operator, operand, _):
+                        return operator != TokenKind.Question and place_holds_array(operand, array_structs)
+                    _:
+                        return type_holds_array(type_expression, array_structs)
+
+        # The structs that hold an array by value, in no region the field's declaration names.
+        # A struct that holds such a struct is one too, so a round that finds one is followed by another.
+        def structs_holding_arrays(file: Ast::File&) -> NameSet:
+            can Memory.Allocate, Abort.Panic:
+                found: mutable NameSet = empty_name_set()
+                more: mutable bool = true
+                while more |more, found|:
+                    more <- false
+                    for struct_row in 0..<file.struct_names.count |more, found|:
+                        continue if name_set_contains(found, file.struct_names[struct_row])
+                        first: usize = file.struct_member_starts[struct_row]
+                        if any member_row in first..<first + file.struct_member_counts[struct_row] where file.struct_member_rows[member_row].region == "" and type_holds_array(file.struct_member_rows[member_row].type_expression, found):
+                            name_set_add(&found, file.struct_names[struct_row])
+                            more <- true
+                found
+
+        # Whether EXPRESSION is `NAME[...]`.
+        def indexes_name(expression: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match expression:
+                    Expr.Paren(inner, _):
+                        return indexes_name(inner)
+                    Expr.Index(object, _, _):
+                        return ident_name_of(object) != ""
+                    _:
+                        return false
+
+        # The region of the arrays in PLACE, where the body allocated them: PLACE is a local
+        # struct with an array in it, or a part of one or, with ELEMENTS, of a local array.
+        def place_region_array(place: StoredPlace, elements: bool, facts: RegionArrayFacts&) -> RegionArrayOrigin:
+            can Memory.Allocate, Abort.Panic:
+                owned: bool = place.kind == StoreBindingKind.LocalValue or (elements and place.kind == StoreBindingKind.RegionArray)
+                RegionArrayOrigin{found: owned and type_holds_array(place.type_expression, facts.array_structs), region: place.region, depth: place.depth}
+
+        # The region of the arrays VALUE takes from a local or a part of one. An element of a
+        # local array counts only WITH_ELEMENTS, and only as `name[...]`: Stage0 follows those
+        # into a call, but not into a store, and no field of one into either.
+        def local_region_array(value: Ast::Expr, with_elements: bool, store_scope: StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> RegionArrayOrigin:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return local_region_array(inner, with_elements, store_scope, file, facts, table)
+                    Expr.Ident(_, _):
+                        array: RegionArrayOrigin = passed_region_array(value, store_scope)
+                        return array if array.found
+                        return place_region_array(stored_place(value, store_scope, file, facts, table), false, facts)
+                    Expr.Field(_, _, _) | Expr.Index(_, _, _):
+                        return place_region_array(stored_place(value, store_scope, file, facts, table), with_elements and indexes_name(value), facts)
+                    _:
+                        return no_region_array()

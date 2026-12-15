@@ -18,7 +18,16 @@ exactly one declared function, or methods whose receiver parameter is a referenc
 
 extend Semantic:
     private:
+        struct RegistryBorrow:
+            registry: sview @source
+            path: sview @source
+            writes: bool
+
         struct LiveBorrows:
+            aliases_granted: mutable bool
+            insertions: mutable darray[usize]
+            loop_starts: mutable darray[usize]
+            jumps: mutable darray[RegistryBorrow]
             names: mutable darray[sview @source]
             paths: mutable darray[sview @source]
             writes: mutable darray[bool]
@@ -26,9 +35,9 @@ extend Semantic:
             # borrowing one without a written type takes a mutable borrow.
             mutable_names: mutable darray[sview @source]
 
-        def live_borrows_none() -> LiveBorrows:
+        def live_borrows_none(granted: bool) -> LiveBorrows:
             can Memory.Allocate, Abort.Panic:
-                return LiveBorrows{names: [], paths: [], writes: [], mutable_names: []}
+                return LiveBorrows{aliases_granted: granted, insertions: [], loop_starts: [], jumps: [], names: [], paths: [], writes: [], mutable_names: []}
 
         # The live borrow a name stands for, searched innermost first; the count when none.
         def live_borrow_slot(borrows: LiveBorrows&, name: sview) -> usize:
@@ -128,7 +137,21 @@ extend Semantic:
 
         def live_check_call(callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview], position: Ast::Pos, fns: ExclusivityFns&, borrows: LiveBorrows&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                return if borrows.names.count == 0
+                if callee is Expr.Ident(pack, _) and arguments.count == 1 and sview_starts_with(pack, "dyn "):
+                    exclusive: bool = dynamic_exclusive(pack, table)
+                    if exclusive:
+                        root: sview =
+                            match arguments[0]:
+                                Expr.Unary(operator, operand, _) if operator == TokenKind.Ampersand: bam_place_root(operand)
+                                Expr.Ident(name, _): name
+                                _: ""
+                        if root == "" or not (any binding in borrows.mutable_names where binding == root):
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DynamicProtocolReceiverMismatch, name: pack, pos: position, line: position.line, expected: "", actual: "readonly"})
+                            return
+                    if not borrows.aliases_granted and live_argument_conflicts(arguments[0], exclusive, borrows, table):
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.LiveBorrowAliasUngranted, name: "", pos: position, line: position.line, expected: "", actual: ""})
+                    return
+                return if borrows.aliases_granted or borrows.names.count == 0
                 receiver: Ast::Expr = match callee:
                     Expr.Field(object, _, _): object
                     _: Ast::Expr.Absent
@@ -147,7 +170,7 @@ extend Semantic:
                     slot: usize = exclusivity_argument_slot(argument_names, index, params) if labelled else index + offset
                     if not found and slot < params.count and live_parameter_borrows(params[slot]):
                         found <- live_argument_conflicts(arguments[index], live_parameter_writes(params[slot]), borrows, table)
-                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.MutableAliasUngranted, name: "", pos: position, line: position.line, expected: "", actual: ""}) if conflicts
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.LiveBorrowAliasUngranted, name: "", pos: position, line: position.line, expected: "", actual: ""}) if conflicts
 
         def live_walk_expression(expression: Ast::Expr, fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -157,6 +180,13 @@ extend Semantic:
                         for argument in arguments |borrows, table| -> table:
                             table <- live_walk_expression(argument, fns, borrows, table)
                         table <- live_check_call(callee, arguments, argument_names, position, fns, borrows, table)
+                        # Growth retains existing packages as well as the inserted ones.
+                        if arguments.count == 1 and callee is Expr.Field(receiver, method, _) and (method == "push" or method == "extend"):
+                            if receiver is Expr.Ident(name, _):
+                                first: usize = borrows.names.count
+                                table <- live_note_package(name, arguments[0], fns, borrows, table)
+                                for slot in first..<borrows.names.count |borrows|:
+                                    borrows.insertions.push(slot)
                     Expr.Binary(left, _, right, _):
                         table <- live_walk_expression(left, fns, borrows, table)
                         table <- live_walk_expression(right, fns, borrows, table)
@@ -185,10 +215,48 @@ extend Semantic:
                     _:
                         pass
 
-        # Records the borrow a declaration of NAME takes, if its value is `&PLACE`.
-        def live_note_declaration(name: sview @source, type_expression: Ast::Expr, value: Ast::Expr, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
+        def live_hold_receiver(name: sview @source, receiver: Ast::Expr, writes: bool, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                path: sview @source = live_borrow_path(receiver, borrows, table)
+                if path != "":
+                    borrows.names.push(name)
+                    borrows.paths.push(path)
+                    borrows.writes.push(writes)
+
+        # A borrowed protocol package can outlive the packing call. Keep every
+        # possible receiver live through conditionals and forwarding calls.
+        def live_note_package(name: sview @source, value: Ast::Expr, fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Call(callee, arguments, labels, _):
+                        head: sview = exclusivity_callee_name(callee)
+                        if sview_starts_with(head, "dyn ") and arguments.count == 1:
+                            table <- live_hold_receiver(name, arguments[0], dynamic_exclusive(head, table), borrows, table)
+                        else:
+                            index: usize = live_resolved_function(fns, head, arguments.count)
+                            return if index == fns.names.count or fns.result_borrows[index] != ResultBorrow.Package
+                            params: darray[Ast::ParamDecl] = exclusivity_declared_params(fns, index)
+                            for position in 0..<arguments.count |borrows, table| -> table:
+                                slot: usize = exclusivity_argument_slot(labels, position, params)
+                                if slot < params.count and live_parameter_borrows(params[slot]):
+                                    table <- live_hold_receiver(name, arguments[position], live_parameter_writes(params[slot]), borrows, table)
+                                else:
+                                    table <- live_note_package(name, arguments[position], fns, borrows, table)
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _):
+                        for element in elements |borrows, table| -> table:
+                            table <- live_note_package(name, element, fns, borrows, table)
+                    Expr.If(_, left, right, _):
+                        table <- live_note_package(name, left, fns, borrows, table)
+                        table <- live_note_package(name, right, fns, borrows, table)
+                    Expr.Block(_, inner, _, _) | Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        table <- live_note_package(name, inner, fns, borrows, table)
+                    _:
+                        pass
+
+        def live_note_declaration(name: sview @source, type_expression: Ast::Expr, value: Ast::Expr, fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 borrows.mutable_names.push(name) if live_type_is_mutable(type_expression)
+                table <- live_note_package(name, value, fns, borrows, table)
                 borrowed: Ast::Expr = match value:
                     Expr.Unary(operator, operand, _) if operator == TokenKind.Ampersand: operand
                     _: Ast::Expr.Absent
@@ -204,15 +272,71 @@ extend Semantic:
                         borrows.paths.push(path)
                         borrows.writes.push(writes)
 
-        # Walks STATEMENTS as a block: the borrows they declare end with it.
-        def live_walk_scope(statements: darray[Ast::Stmt], fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
+        # Each arm starts with the incoming borrows. Delay publishing its
+        # insertions until all sibling arms have been checked independently.
+        def live_walk_branch(statements: darray[Ast::Stmt], fns: ExclusivityFns&, borrows: mutable LiveBorrows&, pending: mutable darray[RegistryBorrow]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 kept: usize = borrows.names.count
+                mutable_count: usize = borrows.mutable_names.count
+                inserted: usize = borrows.insertions.count
+                jump_start: usize = borrows.jumps.count
                 table <- live_walk_statements(statements, fns, borrows, table)
+                # A jump bypasses fallthrough but still leaves this lexical scope.
+                for index in jump_start..<borrows.jumps.count |borrows|:
+                    if affine_body_declares(statements, borrows.jumps[index].registry):
+                        borrows.jumps[index] <- RegistryBorrow{registry: "", path: "", writes: false}
+                if borrows.insertions.count > inserted and not vtc_ends_in_jump(statements) and not body_definitely_returns(statements):
+                    for index in inserted..<borrows.insertions.count |pending|:
+                        slot: usize = borrows.insertions[index]
+                        name: sview @source = borrows.names[slot]
+                        continue if borrows.paths[slot] == ""
+                        continue if affine_body_declares(statements, name)
+                        pending.push(RegistryBorrow{registry: name, path: borrows.paths[slot], writes: borrows.writes[slot]})
+                while borrows.insertions.count > inserted |borrows|:
+                    _ = borrows.insertions.pop()
+                while borrows.mutable_names.count > mutable_count |borrows|:
+                    _ = borrows.mutable_names.pop()
                 while borrows.names.count > kept |borrows|:
                     _ = borrows.names.pop()
                     _ = borrows.paths.pop()
                     _ = borrows.writes.pop()
+
+        def live_join_registries(pending: darray[RegistryBorrow]&, borrows: mutable LiveBorrows&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for entry in pending |borrows|:
+                    borrows.insertions.push(borrows.names.count)
+                    borrows.names.push(entry.registry)
+                    borrows.paths.push(entry.path)
+                    borrows.writes.push(entry.writes)
+
+        def live_walk_scope(statements: darray[Ast::Stmt], fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                pending: mutable darray[RegistryBorrow] = []
+                table <- live_walk_branch(statements, fns, borrows, pending, table)
+                live_join_registries(pending, borrows)
+
+        # A break reaches loop exit directly. A continue can reach it on
+        # the next condition check. Neither reaches sibling statements.
+        def live_note_jump(borrows: mutable LiveBorrows&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if borrows.loop_starts.count == 0
+                start: usize = borrows.loop_starts[borrows.loop_starts.count - 1]
+                for index in start..<borrows.insertions.count |borrows|:
+                    slot: usize = borrows.insertions[index]
+                    borrows.jumps.push(RegistryBorrow{registry: borrows.names[slot], path: borrows.paths[slot], writes: borrows.writes[slot]})
+
+        def live_walk_loop(body: darray[Ast::Stmt], fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                first: usize = borrows.jumps.count
+                borrows.loop_starts.push(borrows.insertions.count)
+                pending: mutable darray[RegistryBorrow] = []
+                table <- live_walk_branch(body, fns, borrows, pending, table)
+                _ = borrows.loop_starts.pop()
+                for index in first..<borrows.jumps.count |pending|:
+                    pending.push(borrows.jumps[index]) if borrows.jumps[index].path != ""
+                while borrows.jumps.count > first |borrows|:
+                    _ = borrows.jumps.pop()
+                live_join_registries(pending, borrows)
 
         def live_walk_statements(statements: darray[Ast::Stmt], fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -222,7 +346,7 @@ extend Semantic:
                             table <- live_walk_expression(expression, fns, borrows, table)
                         Stmt.VarDecl(name, type_expression, value, _):
                             table <- live_walk_expression(value, fns, borrows, table)
-                            table <- live_note_declaration(name, type_expression, value, borrows, table)
+                            table <- live_note_declaration(name, type_expression, value, fns, borrows, table)
                         Stmt.Assign(target, operator, value, _):
                             table <- live_walk_expression(target, fns, borrows, table)
                             table <- live_walk_expression(value, fns, borrows, table)
@@ -232,25 +356,34 @@ extend Semantic:
                                 previous: usize = live_borrow_slot(borrows, name)
                                 held: bool = previous < borrows.names.count
                                 rebinds: bool = operator == TokenKind.Assign or (operator == TokenKind.LArrow and held)
-                                table <- live_note_declaration(name, Ast::Expr.Invalid, value, borrows, table) if rebinds
+                                table <- live_note_declaration(name, Ast::Expr.Invalid, value, fns, borrows, table) if rebinds
                                 borrows.paths[previous] <- "" if rebinds and held
                         Stmt.If(condition, then_body, else_body, _):
                             table <- live_walk_expression(condition, fns, borrows, table)
-                            table <- live_walk_scope(then_body, fns, borrows, table)
-                            table <- live_walk_scope(else_body, fns, borrows, table)
+                            pending: mutable darray[RegistryBorrow] = []
+                            table <- live_walk_branch(then_body, fns, borrows, pending, table)
+                            table <- live_walk_branch(else_body, fns, borrows, pending, table)
+                            live_join_registries(pending, borrows)
+                        Stmt.Break(_, _) | Stmt.Continue(_, _):
+                            live_note_jump(borrows)
                         Stmt.While(condition, body, _):
                             table <- live_walk_expression(condition, fns, borrows, table)
-                            table <- live_walk_scope(body, fns, borrows, table)
+                            table <- live_walk_loop(body, fns, borrows, table)
                         Stmt.For(_, _, iterable, body, _):
                             table <- live_walk_expression(iterable, fns, borrows, table)
-                            table <- live_walk_scope(body, fns, borrows, table)
+                            table <- live_walk_loop(body, fns, borrows, table)
                         Stmt.Block(kind, clause, _, body, _):
                             granted: bool = (kind == "can" or kind == "trusted") and strict_unsafe_grant_covers(clause, "Unsafe.Alias")
-                            table <- live_walk_scope(body, fns, borrows, table) if not granted
+                            previous_grant: bool = borrows.aliases_granted
+                            borrows.aliases_granted <- previous_grant or granted
+                            table <- live_walk_scope(body, fns, borrows, table)
+                            borrows.aliases_granted <- previous_grant
                         Stmt.Match(scrutinee, arms, _):
                             table <- live_walk_expression(scrutinee, fns, borrows, table)
-                            for arm in arms |borrows, table| -> table:
-                                table <- live_walk_scope(arm.body, fns, borrows, table)
+                            pending: mutable darray[RegistryBorrow] = []
+                            for arm in arms |borrows, pending, table| -> table:
+                                table <- live_walk_branch(arm.body, fns, borrows, pending, table)
+                            live_join_registries(pending, borrows)
                         Stmt.Return(value, _):
                             table <- live_walk_expression(returned, fns, borrows, table) if value is returned
                         _:
@@ -261,8 +394,9 @@ extend Semantic:
                 for declaration in declarations |table| -> table:
                     match declaration:
                         Decl.Func(_, parameters, _, body, effects, _, _):
-                            if not strict_unsafe_grant_covers(effects, "Unsafe.Alias"):
-                                borrows: mutable LiveBorrows = live_borrows_none()
+                            granted: bool = strict_unsafe_grant_covers(effects, "Unsafe.Alias")
+                            if not granted or table.has_dynamic_protocols:
+                                borrows: mutable LiveBorrows = live_borrows_none(granted)
                                 borrows.mutable_names.extend(prefix_mutable_names)
                                 for parameter in parameters |borrows|:
                                     borrows.mutable_names.push(parameter.name) if live_type_is_mutable(parameter.type_expression)

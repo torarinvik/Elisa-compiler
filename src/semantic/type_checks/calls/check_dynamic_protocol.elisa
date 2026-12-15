@@ -1,0 +1,550 @@
+extend Semantic:
+    private:
+        # Store the resolved declaration path in a TypeId so a package can
+        # cross module boundaries without changing protocol identities.
+        def dynamic_type_spelling(spelling: sview @source, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                name: sview @source = Ast::dynamic_protocol_name(spelling)
+                return spelling if name == ""
+                if Ast::dynamic_protocol_shape(table.protocol_annotations, name, table.current_module) is shape and shape.owner != "":
+                    bytes: mutable darray[u8] = []
+                    prefix: sview = "owned dyn " if Ast::owned_dynamic(spelling) else "dyn "
+                    bytes.extend(prefix)
+                    bytes.extend(shape.owner)
+                    bytes.extend("::")
+                    bytes.extend(shape.name)
+                    return intern_joined_text(bytes, table)
+                spelling
+
+        # Report the first differing projection when both packages implement
+        # the same protocol. Printing only the protocol would hide the mismatch.
+        def dynamic_difference(left: u32, right: u32, table: SymbolTable&) -> (expected: sview @source, actual: sview @source):
+            can Abort.Panic:
+                left_name: sview @source = interned_name(left, table)
+                right_name: sview @source = interned_name(right, table)
+                if left_name == right_name and interned_elem_count(left, table) == interned_elem_count(right, table):
+                    for slot in 0..<interned_elem_count(left, table).usize():
+                        required: u32 = interned_elem(left, slot.u32(), table)
+                        provided: u32 = interned_elem(right, slot.u32(), table)
+                        if required != provided:
+                            return (interned_name(required, table), interned_name(provided, table))
+                (left_name, right_name)
+
+        # A pack carries the same structural type as an explicit dyn P[T]
+        # annotation. Resolve aliases in protocol order, never implementation order.
+        def dynamic_package_id(value: Ast::Expr, names: darray[sview @source]&, types: darray[sview @source]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                if value is Expr.Construct(head, _, _):
+                    return annotation_type_id(head, table) can Global{Read,Write}
+                if value is Expr.Paren(inner, _):
+                    return dynamic_package_id(inner, names, types, table) can Global{Read,Write}
+                if value is Expr.Move(inner, _):
+                    return dynamic_package_id(inner, names, types, table) can Global{Read,Write}
+                if value is Expr.If(_, left, right, _):
+                    first: u32 = dynamic_package_id(left, names, types, table) can Global{Read,Write}
+                    second: u32 = dynamic_package_id(right, names, types, table) can Global{Read,Write}
+                    return 0 if not Ast::is_dynamic_protocol(interned_name(first, table)) or not Ast::is_dynamic_protocol(interned_name(second, table))
+                    return first if first == second
+                    difference: (expected: sview @source, actual: sview @source) = dynamic_difference(first, second, table)
+                    position: Ast::Pos = Ast::expr_pos(right)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.TernaryBranchMismatch, name: "", pos: position, line: position.line, expected: difference.expected, actual: difference.actual})
+                    return 0
+                if value is Expr.Call(head, operands, _, _) and operands.count == 1 and head is Expr.Ident(spelling, _) and Ast::is_dynamic_protocol(spelling):
+                    name: sview @source = Ast::dynamic_protocol_name(spelling)
+                    receiver: sview @source = dynamic_receiver_name(operands[0], names, types, table)
+                    shape: Ast::ProtocolShape = get Ast::dynamic_protocol_shape(table.protocol_annotations, name, table.current_module) else return 0
+                    if dynamic_receiver_implementation(operands[0], shape, receiver, table) is implementation:
+                        canonical: sview @source = dynamic_type_spelling(spelling, table)
+                        bindings: mutable darray[u32] = []
+                        for slot in 0..<shape.associated_count |bindings|:
+                            member: sview @source = shape.associated_name(table.protocol_annotations, slot)
+                            if Ast::associated_binding(implementation, member) is binding:
+                                provided: u32 = annotation_type_id(binding, table) can Global{Read,Write}
+                                return 0 if provided == 0
+                                bindings.push(provided)
+                        return 0 if bindings.count != shape.associated_count
+                        kind: SemTypeKind = SemTypeKind.Named if bindings.count == 0 else SemTypeKind.Container
+                        return intern_type(kind, canonical, bindings, table) can Global{Read,Write}
+                    return 0
+                if value is Expr.Call(Expr.Scope(qualifier, name, _), _, _, _):
+                    path: sview @source = affine_call_qualifier_path(qualifier, table) can Global{Read,Write}
+                    return dynamic_qualified_return_type(path, name, table) if path != ""
+                structural_type_id_of(value, names, types, table)
+
+        def dynamic_qualified_return_type(qualifier: sview @source, name: sview @source, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                while candidate != SYMBOL_INDEX_ROW_NONE |candidate: mutable u32 = symbol_chain_head(table, name), selected: mutable u32 = 0| -> selected:
+                    symbol: Symbol = table.symbols[candidate.usize()]
+                    candidate <- table.symbol_name_next[candidate.usize()]
+                    continue if symbol.kind != SymbolKind.Func or symbol.name != name
+                    continue if not affine_declaration_visible(table, name, symbol.module_owner, symbol.line, symbol.offset, table.current_module)
+                    continue if not callable_qualified_module_matches_candidate(table.protocol_annotations, symbol.module_owner, table.current_module, qualifier, name, table)
+                    return 0 if selected != 0 or not Ast::is_dynamic_protocol(interned_name(symbol.return_type_id, table))
+                    selected <- symbol.return_type_id
+
+        def dynamic_initializer_id(value: Ast::Expr, names: darray[sview @source]&, types: darray[sview @source]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                if value is Expr.Unary(operator, _, _) and operator == TokenKind.Ampersand:
+                    target: u32 = reference_initializer_target_id(value, names, types, table)
+                    return 0 if target == 0
+                    return intern_type_one(SemTypeKind.Ref, "ref", target, table) can Global{Read,Write}
+                if value is Expr.Block(_, _, _, _) or value is Expr.Tuple(_, _):
+                    return dynamic_result_type(value, names, types, table) can Global{Read,Write}
+                if value is Expr.Array(items, _) and items.count > 0:
+                    element: u32 = dynamic_package_id(items[0], names, types, table) can Global{Read,Write}
+                    return 0 if not Ast::is_dynamic_protocol(interned_name(element, table))
+                    for index in 1..<items.count |table|:
+                        table <- check_dynamic_store(element, items[index], DiagnosticKind.ArrayLiteralElementTypeMismatch, names, types, table) can Global{Read,Write}
+                    return intern_type_one(SemTypeKind.Container, "array", element, table) can Global{Read,Write}
+                if value is Expr.Comprehension(_, _, _, body, position, scope_id) and clr_builds_container(position, scope_id):
+                    element: u32 = dynamic_package_id(body, names, types, table) can Global{Read,Write}
+                    return 0 if not Ast::is_dynamic_protocol(interned_name(element, table))
+                    return intern_type_one(SemTypeKind.Container, "darray", element, table) can Global{Read,Write}
+                if value is Expr.Index(_, _, _):
+                    projected: u32 = dynamic_result_type(value, names, types, table) can Global{Read,Write}
+                    return projected if projected != 0
+                    return structural_type_id_of(value, names, types, table)
+                if value is Expr.If(_, _, _, _) or value is Expr.Paren(_, _) or value is Expr.Move(_, _) or value is Expr.GetElse(_, _, _):
+                    projection: u32 = dynamic_result_type(value, names, types, table) can Global{Read,Write}
+                    return projection if projection != 0
+                    return dynamic_package_id(value, names, types, table) can Global{Read,Write}
+                if value is Expr.Call(head, _, _, _) and head is Expr.Field(_, _, _):
+                    return dynamic_result_type(value, names, types, table) can Global{Read,Write}
+                if value is Expr.Ident(_, _) or value is Expr.Call(_, _, _, _):
+                    result: u32 = dynamic_result_type(value, names, types, table) can Global{Read,Write}
+                    return result if result != 0
+                    return dynamic_package_id(value, names, types, table) can Global{Read,Write}
+                0
+
+        # Tuple rows keep the projection at each position, including nested
+        # tuples. Ordinary fields have no hidden identity to compare.
+        def carries_hidden_state(row: u32, table: SymbolTable&) -> bool can[Abort.Panic]:
+            name: sview = interned_name(row, table)
+            if name == "$dynamic_error":
+                return interned_name(dynamic_success_projection(row, table), table) == "$hidden"
+            name == "$hidden" or name == "$hidden_tuple"
+
+        # Storage and calls must agree on the protocol and every associated
+        # type. The two pointers alone cannot distinguish method signatures.
+        def check_dynamic_store(expected: u32, value: Ast::Expr, kind: DiagnosticKind, names: darray[sview @source]&, types: darray[sview @source]&, table: lmut SymbolTable, function_name: sview @source = "", argument: u32 = 0) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if expected == 0
+                if Ast::is_dynamic_protocol(interned_name(expected, table)) and interned_elem_count(expected, table) == 0:
+                    # The destination hides the associated types of each pack.
+                    # Check each arm before trying to infer a concrete join.
+                    match value:
+                        Expr.If(_, left, right, _):
+                            table <- check_dynamic_store(expected, left, kind, names, types, table, function_name, argument) can Global{Read,Write}
+                            table <- check_dynamic_store(expected, right, kind, names, types, table, function_name, argument) can Global{Read,Write}
+                            return
+                        Expr.Paren(inner, _):
+                            table <- check_dynamic_store(expected, inner, kind, names, types, table, function_name, argument) can Global{Read,Write}
+                            return
+                        _:
+                            pass
+                # Check the destination independently of the source syntax.
+                # An indexed projection must meet the same obligation as a name.
+                result: u32 = dynamic_result_type(value, names, types, table) can Global{Read,Write}
+                if carries_hidden_state(expected, table) or carries_hidden_state(result, table):
+                    return if result == expected
+                    site: Ast::Pos = Ast::expr_pos(value)
+                    required_state: sview = "same associated type" if carries_hidden_state(expected, table) else diagnostic_name_of_row(expected, table)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: kind, name: function_name, pos: site, line: site.line, expected: required_state, actual: "incompatible hidden state", expected_count: argument})
+                    return
+                element: u32 = indexed_element_type_id(expected, table)
+                if element != 0:
+                    if value is Expr.Array(items, _):
+                        for item in items |table|:
+                            table <- check_dynamic_store(element, item, DiagnosticKind.ArrayLiteralElementTypeMismatch, names, types, table) can Global{Read,Write}
+                        return
+                    if value is Expr.Comprehension(_, _, _, body, position, scope_id) and clr_builds_container(position, scope_id):
+                        table <- check_dynamic_store(element, body, DiagnosticKind.ArrayLiteralElementTypeMismatch, names, types, table) can Global{Read,Write}
+                        return
+                depth: mutable usize = 0
+                required: mutable u32 = expected
+                while indexed_element_type_id(required, table) != 0 |required, depth|:
+                    required <- indexed_element_type_id(required, table)
+                    depth <- depth + 1
+                return if not Ast::is_dynamic_protocol(interned_name(required, table))
+                actual: mutable u32 = dynamic_package_id(value, names, types, table) can Global{Read,Write}
+                for step in 0..<depth |actual|:
+                    break if indexed_element_type_id(actual, table) == 0
+                    actual <- indexed_element_type_id(actual, table)
+                if depth == 0 and actual == required and Ast::owned_dynamic(interned_name(required, table)) and value is Expr.Ident(source, site):
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineMoveRequired, name: source, pos: site, line: site.line, expected: "Call" if function_name != "" else "assignment", actual: function_name})
+                    return
+                return if actual == 0 or actual == required
+                return if depth == 0 and interned_elem_count(required, table) == 0 and interned_name(required, table) == interned_name(actual, table)
+                difference: (expected: sview @source, actual: sview @source) = dynamic_difference(required, actual, table)
+                location: Ast::Pos = Ast::expr_pos(value)
+                diagnostic: Diagnostic = Diagnostic{kind: kind, name: function_name, pos: location, line: location.line, expected: difference.expected, actual: difference.actual, expected_count: argument}
+                # A structural copy may already have a head-only diagnostic
+                # ("expects darray, got darray"). Refine that same binding once.
+                if kind == DiagnosticKind.TypeMismatch:
+                    for index in 0..<table.diagnostics.count |table|:
+                        previous: Diagnostic = table.diagnostics[index]
+                        if previous.kind == kind and previous.name == function_name and previous.line == location.line and previous.expected == previous.actual and previous.expected == interned_name(expected, table):
+                            table.diagnostics[index] <- diagnostic
+                            return
+                table.diagnostics <- table.diagnostics.push(diagnostic)
+
+        def check_dynamic_bindings(function_name: sview @source, index: usize, value: Ast::Expr, names: darray[sview @source]&, types: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                parameter: u32 = function_parameter_type_id_at_firm(table, function_name, index)
+                table <- check_dynamic_store(parameter, value, DiagnosticKind.FirmArgTypeMismatch, names, types, table, function_name, (index + 1).u32()) can Global{Read,Write}
+
+        def resolved_receiver_annotation(annotation: Ast::Expr, scope: sview, table: SymbolTable&) -> (found: bool, owner: sview @source, module: sview @source):
+            can Memory.Allocate, Abort.Panic:
+                row: u32 = binding_nominal_declaration(unwrap_type(annotation), scope, table)
+                return (false, "", "") if row == SYMBOL_INDEX_ROW_NONE or table.symbols[row.usize()].kind != SymbolKind.Struct
+                symbol: Symbol& = &table.symbols[row.usize()]
+                module: sview @source = symbol.module_owner
+                (true, symbol.name, module)
+
+        def dynamic_receiver_identity(value: Ast::Expr, table: SymbolTable&) -> (found: bool, owner: sview @source, module: sview @source):
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Move(inner, _) | Expr.Paren(inner, _) | Expr.RegionNew(inner, _, _):
+                        return dynamic_receiver_identity(inner, table)
+                    Expr.Unary(operator, inner, _) if operator == TokenKind.Ampersand:
+                        return dynamic_receiver_identity(inner, table)
+                    Expr.Construct(head, _, _):
+                        return resolved_receiver_annotation(head, table.current_module, table)
+                    _:
+                        return receiver_struct_identity(value, table)
+
+        def dynamic_receiver_implementation(argument: Ast::Expr, protocol: Ast::ProtocolShape, name: sview @source, table: SymbolTable&) -> Ast::Decl?:
+            can Memory.Allocate, Abort.Panic:
+                return null if name == ""
+                identity: (found: bool, owner: sview @source, module: sview @source) = dynamic_receiver_identity(argument, table)
+                receiver: sview @source = identity.owner if identity.found else name
+                return null if receiver == ""
+                candidates: darray[Ast::DynamicImplementation] = Ast::dynamic_implementations(table.dynamic_implementation_scopes, table.protocol_annotations, protocol, receiver)
+                for candidate in candidates |selected: mutable Ast::Decl? = null| -> selected:
+                    if identity.found:
+                        declared: (found: bool, owner: sview @source, module: sview @source) = resolved_receiver_annotation(Expr.Ident(receiver, Ast::decl_pos(candidate.declaration)), candidate.module, table)
+                        continue if not declared.found or declared.module != identity.module
+                    return null if selected is previous
+                    selected <- candidate.declaration
+
+        # Packing borrows the implementation. An inferred local can have a
+        # nominal name before it has a structural type ID.
+        def dynamic_receiver_name(argument: Ast::Expr, names: darray[sview @source]&, types: darray[sview @source]&, table: SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                initializer, region = Ast::fresh_dynamic_receiver(argument)
+                return inferred_protocol_argument_name(initializer, infer_expression_type(initializer, names, types, table)) if region != ""
+                if argument is Expr.Move(value, _):
+                    return inferred_protocol_argument_name(value, infer_expression_type(value, names, types, table))
+                target: u32 = reference_initializer_target_id(argument, names, types, table)
+                return interned_name(target, table) if target != 0
+                if argument is Expr.Unary(operator, operand, _) and operator == TokenKind.Ampersand:
+                    return inferred_protocol_argument_name(operand, infer_expression_type(operand, names, types, table))
+                ""
+
+        # Associated types are indexed by declaration order on the receiver,
+        # independent of the order in which an implementation defines them.
+        def dynamic_member_type(receiver_id: u32, shape: Ast::ProtocolShape, member: sview, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                return 0 if receiver_id == 0 or interned_elem_count(receiver_id, table).usize() != shape.associated_count
+                for slot in 0..<shape.associated_count:
+                    return interned_elem(receiver_id, slot.u32(), table) if shape.associated_name(table.protocol_annotations, slot) == member
+                0
+
+        # The result of opening a package is indexed by both the receiver
+        # binding and the associated member. Neither is a concrete type name.
+        def hidden_member(receiver: Ast::Expr, receiver_id: u32, shape: Ast::ProtocolShape, member: sview @source, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                return 0 if receiver_id == 0 or interned_elem_count(receiver_id, table) != 0
+                if receiver is Expr.Ident(owner, _):
+                    for slot in 0..<shape.associated_count:
+                        if shape.associated_name(table.protocol_annotations, slot) == member:
+                            # Each live declaration of this name opens a distinct
+                            # package. Leaving a block restores the outer identity.
+                            depth: usize = count local in table.local_type_names where local == owner
+                            package: u32 =
+                                for level in 0..<depth |binding: mutable u32 = receiver_id, table| -> binding:
+                                    binding <- intern_type_one(SemTypeKind.Container, owner, binding, table) can Global{Read,Write}
+                            projection: u32 = intern_type_one(SemTypeKind.Container, member, package, table) can Global{Read,Write}
+                            return intern_type_one(SemTypeKind.Container, "$hidden", projection, table) can Global{Read,Write}
+                0
+
+        # A fallible call and its successful payload have different types.
+        # Preserve the receiver identity under the union until catch opens it.
+        def check_dynamic_catch(opens_result: bool, value: Ast::Expr, arms: darray[Ast::MatchArm], position: Ast::Pos, names: darray[sview @source]&, types: darray[sview @source]&, table: lmut SymbolTable) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                return 0 if not opens_result or arms.count == 0
+                row: u32 = dynamic_result_type(value, names, types, table) can Global{Read,Write}
+                return 0 if interned_name(row, table) != "$dynamic_error"
+                table.dynamic_catch_sites <- table.dynamic_catch_sites.push((position.line, position.offset, table.current_module))
+                family_id: u32 = interned_elem(row, 0, table)
+                owner_id: u32 = interned_elem(family_id, 0, table)
+                family: sview @source = interned_name(family_id, table)
+                owner: sview @source = interned_name(owner_id, table)
+                for arm in arms[1:arms.count] |table|:
+                    if arm.pattern is Ast::Pattern.Wildcard:
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.CatchArmOutOfSet, name: "_", pos: position, line: position.line, expected: family, actual: ""})
+                missing: mutable darray[sview @source] = []
+                for index in 0..<table.enum_variant_owner.count |missing|:
+                    continue if table.enum_variant_owner[index] != family or table.enum_variant_module[index] != owner
+                    variant: sview @source = table.enum_variant_name[index]
+                    missing.push(variant) if not dynamic_catch_covers(arms, owner, family, variant, table.current_module)
+                if missing.count > 0:
+                    tags: mutable darray[sview @source] = []
+                    table <- catch_push_qualified_tags(family, missing, tags, table)
+                    rebind missing_list: sview @source, table = catch_join_sorted_tags(tags, table)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NonExhaustiveCatch, name: missing_list, pos: position, line: position.line, expected: family, actual: ""})
+                dynamic_success_projection(row, table)
+
+        def dynamic_result_type(value: Ast::Expr, names: darray[sview @source]&, types: darray[sview @source]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                if value is Expr.GetElse(guarded, _, _):
+                    guarded_type: u32 = dynamic_result_type(guarded, names, types, table) can Global{Read,Write}
+                    return dynamic_success_projection(guarded_type, table)
+                result: u32 = dynamic_raw_result_type(value, names, types, table) can Global{Read,Write}
+                return result if interned_name(result, table) != "$dynamic_error"
+                # A propagating try keeps the guarded node in the AST. Its
+                # source marker distinguishes opening the union from storing it.
+                position: Ast::Pos = Ast::expr_pos(value)
+                if any marker in table.protocol_annotations where marker.owner == "__try_propagating_expr" and marker.line == position.line and marker.offset == position.offset:
+                    return dynamic_success_projection(result, table)
+                result
+
+        def dynamic_success_projection(row: u32, table: SymbolTable&) -> u32 can[Abort.Panic]:
+            return 0 if interned_name(row, table) != "$dynamic_error"
+            family: u32 = interned_elem(row, 0, table)
+            owner: u32 = interned_elem(family, 0, table)
+            interned_elem(owner, 0, table)
+
+        def dynamic_raw_result_type(value: Ast::Expr, names: darray[sview @source]&, types: darray[sview @source]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                if value is Expr.Tuple(elements, _):
+                    slots: mutable darray[u32] = []
+                    for element in elements |slots, table|:
+                        row: u32 = dynamic_result_type(element, names, types, table) can Global{Read,Write}
+                        slots.push(row if carries_hidden_state(row, table) else 0)
+                    return 0 if not (any slot in slots where slot != 0)
+                    return intern_type(SemTypeKind.Tuple, "$hidden_tuple", slots, table) can Global{Read,Write}
+                if value is Expr.Index(container, key, _):
+                    sequence: u32 = dynamic_result_type(container, names, types, table) can Global{Read,Write}
+                    return 0 if interned_name(sequence, table) != "$hidden_tuple"
+                    index: (known: bool, value: i64) = exclusivity_index_literal(key)
+                    return 0 if not index.known or index.value < 0 or index.value.usize() >= interned_elem_count(sequence, table).usize()
+                    return interned_elem(sequence, index.value.u32(), table)
+                if value is Expr.Block(_, _, _, site):
+                    for result in table.dynamic_block_results:
+                        return result.row if result.line == site.line and result.offset == site.offset
+                    return 0
+                if value is Expr.Ident(identifier, _):
+                    row: u32 = local_type_id_of(identifier, table)
+                    return row if interned_name(row, table) == "$hidden" or interned_name(row, table) == "$dynamic_error" or interned_name(row, table) == "$hidden_tuple" else 0
+                if value is Expr.Paren(inner, _):
+                    return dynamic_result_type(inner, names, types, table) can Global{Read,Write}
+                if value is Expr.Move(inner, _):
+                    return dynamic_result_type(inner, names, types, table) can Global{Read,Write}
+                if value is Expr.If(_, left, right, _):
+                    first: u32 = dynamic_result_type(left, names, types, table) can Global{Read,Write}
+                    second: u32 = dynamic_result_type(right, names, types, table) can Global{Read,Write}
+                    return first if first == second and (carries_hidden_state(first, table) or interned_name(first, table) == "$dynamic_error")
+                    return 0
+                if value is Expr.Call(callee, _, _, _) and callee is Expr.Field(receiver, method, _):
+                    receiver_id: u32 = structural_type_id_of(receiver, names, types, table)
+                    name: sview @source = Ast::dynamic_protocol_name(interned_name(receiver_id, table))
+                    if name != "" and Ast::dynamic_protocol_shape(table.protocol_annotations, name, "") is shape:
+                        for member_index in 0..<table.protocol_annotations.count:
+                            member: Ast::EnumAnnotation = table.protocol_annotations[member_index]
+                            continue if member.line != 3900000060 or member.module != shape.owner or member.owner != shape.name or member.name != method
+                            projection: mutable u32 = 0
+                            if shape.associated_count > 0:
+                                for result_index in 0..<table.protocol_annotations.count |projection, table|:
+                                    result: Ast::EnumAnnotation = table.protocol_annotations[result_index]
+                                    continue if result.line != 3900000131 or result.owner != method or result.offset != member.offset or result.module != member.module
+                                    projection <- |table|
+                                        if interned_elem_count(receiver_id, table) == 0:
+                                            hidden_member(receiver, receiver_id, shape, result.name, table) can Global{Read,Write}
+                                        else:
+                                            dynamic_member_type(receiver_id, shape, result.name, table)
+                                    break
+                            if Ast::dynamic_error_family(member, table.protocol_annotations) is family and family != "":
+                                family_scope: (known: bool, module: sview @source) = progress_catch_family_module_in_scope(family, member.module, table)
+                                owner_id: u32 = intern_type_one(SemTypeKind.Container, family_scope.module, projection, table) can Global{Read,Write}
+                                family_id: u32 = intern_type_one(SemTypeKind.Container, family, owner_id, table) can Global{Read,Write}
+                                return intern_type_one(SemTypeKind.Container, "$dynamic_error", family_id, table) can Global{Read,Write}
+                            return projection
+                0
+
+        def check_dynamic_method_arguments(receiver: Ast::Expr, method: sview @source, arguments: darray[Ast::Expr] @source, labels: darray[sview @source], position: Ast::Pos, names: darray[sview @source]&, types: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                package: u32 = dynamic_package_id(receiver, names, types, table) can Global{Read,Write}
+                name: sview @source = Ast::dynamic_protocol_name(interned_name(package, table))
+                if Ast::dynamic_protocol_shape(table.protocol_annotations, name, "") is shape:
+                    for member_index in 0..<table.protocol_annotations.count |table|:
+                        member: Ast::EnumAnnotation = table.protocol_annotations[member_index]
+                        continue if member.line != 3900000060 or member.module != shape.owner or member.owner != shape.name or member.name != method
+                        if shape.associated_count > 0 and receiver is Expr.Ident(_, site):
+                            if package != 0 and interned_elem_count(package, table) == 0:
+                                lookup: OwnershipBindingLookupResult = ownership_binding_at_position(table, table.current_function_decl_id, site)
+                                if lookup.known and any declared in table.binding_declared_types where declared.binding_mutable and ownership_binding_ids_equal(declared.binding_id, lookup.binding_id):
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DynamicProtocolUnstableBinding, name: name, pos: position, line: position.line, expected: "", actual: ""})
+                                    return
+                        expected: u32 =
+                            for row in table.protocol_annotations |count: mutable u32 = 0| -> count:
+                                count <- count + 1 if row.line == 3900000066 and row.owner == method and row.offset == member.offset and row.module == member.module
+                        if arguments.count.u32() != expected:
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ArityMismatch, name: method, line: position.line, pos: position, expected: "n", actual: "", expected_count: expected, actual_count: arguments.count.u32()})
+                            return
+                        for source in 0..<arguments.count |table, named: mutable bool = false|:
+                            label: sview = labels[source] if source < labels.count else ""
+                            if label == "" and named:
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NamedArgError, name: method, pos: position, line: position.line, expected: "positional", actual: ""})
+                                return
+                            named <- true if label != ""
+                            binding: (index: usize, target: sview @source) =
+                                for row in table.protocol_annotations |index: mutable usize = 0, target: mutable sview @source = ""| -> (index, target):
+                                    continue if row.line != 3900000066 or row.owner != method or row.offset != member.offset or row.module != member.module
+                                    if label == row.name or (label == "" and source == index):
+                                        target <- row.detail_name
+                                        break
+                                    index <- index + 1
+                            if binding.index >= arguments.count:
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NamedArgError, name: method, pos: position, line: position.line, expected: "unknown", actual: label})
+                                return
+                            if named and any earlier in 0..<source where labels[earlier] == label or (labels[earlier] == "" and binding.index == earlier):
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NamedArgError, name: method, pos: position, line: position.line, expected: "duplicate", actual: label})
+                                return
+                            receiver_id: u32 = structural_type_id_of(receiver, names, types, table) if shape.associated_count > 0 else 0
+                            hidden: u32 = hidden_member(receiver, receiver_id, shape, binding.target, table) can Global{Read,Write}
+                            result: u32 = dynamic_result_type(arguments[source], names, types, table) can Global{Read,Write}
+                            provided: u32 = result if result != 0 else structural_type_id_of(arguments[source], names, types, table)
+                            if hidden != 0 or interned_name(provided, table) == "$hidden":
+                                if provided != hidden:
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.FirmArgTypeMismatch, name: method, pos: position, line: position.line, expected: binding.target, actual: "incompatible hidden state", expected_count: (binding.index + 1).u32()})
+                                continue
+                            associated: u32 = dynamic_member_type(receiver_id, shape, binding.target, table)
+                            target: sview @source = type_name_of_row(associated, table) if associated != 0 else binding.target
+                            if target != "" and check_dynamic_value(method, binding.index, target, arguments[source], result, names, types, table) is diagnostic:
+                                table.diagnostics <- table.diagnostics.push(diagnostic)
+                        return
+
+        def check_dynamic_value(method: sview @source, index: usize, target: sview @source, argument: Ast::Expr, result: u32, names: darray[sview @source]&, types: darray[sview @source]&, table: SymbolTable&) -> Diagnostic?:
+            can Memory.Allocate, Abort.Panic:
+                position: Ast::Pos = Ast::expr_pos(argument)
+                literal: sview = literal_kind_of(argument)
+                if literal != "":
+                    if literal_never_fits(literal, target) or named_struct_target(target, table):
+                        return Diagnostic{kind: DiagnosticKind.LiteralArgTypeMismatch, name: method, pos: position, line: position.line, expected: target, actual: stage0_literal_spelling(literal), expected_count: (index + 1).u32()}
+                    return null
+                inferred: InferType = infer_from_type_id(result, table) if result != 0 else infer_expression_type(argument, names, types, table)
+                if named_struct_target(target, table):
+                    actual: sview @source = inferred_protocol_argument_name(argument, inferred)
+                    if actual != target and named_struct_target(actual, table):
+                        return Diagnostic{kind: DiagnosticKind.FirmArgTypeMismatch, name: method, pos: position, line: position.line, expected: target, actual: actual, expected_count: (index + 1).u32()}
+                family: sview = family_of_kind(inferred)
+                mismatch: bool = firm_nominal_never_fits(inferred, target, table) if family == "" else (firm_never_fits(family, target) or named_struct_target(target, table) or string_member_never_fits(inferred, target))
+                if mismatch:
+                    return Diagnostic{kind: DiagnosticKind.FirmArgTypeMismatch, name: method, pos: position, line: position.line, expected: target, actual: stage0_value_spelling(inferred), expected_count: (index + 1).u32()}
+                null
+
+        # A destructor without an explicit permission list can still acquire
+        # effects transitively. Check the closed row for the resolved hook.
+        def check_dynamic_cleanup_effects(table: lmut SymbolTable) -> void can[Memory.Allocate, Abort.Panic]:
+            for site in table.dynamic_cleanup_sites |table|:
+                hook: usize = canonical_effect_function("__drop__", 0, site.offset, table)
+                if hook < table.effect_canonical_function_row_count.count and table.effect_canonical_function_row_count[hook] != 0:
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DynamicProtocolDestructorEffects, name: "__drop__", pos: site.position, line: site.position.line, expected: "", actual: ""})
+
+        # Without a destructor, only records of plain values can transfer.
+        # The number of declarations bounds every acyclic by-value path.
+        def dynamic_plain_record(name: sview, remaining: usize, nested: bool, table: SymbolTable&) -> bool can[Memory.Allocate, Abort.Panic]:
+            return false if remaining == 0 or struct_is_affine(table, name)
+            for declaration in table.dynamic_implementation_scopes:
+                if declaration is Decl.Enum(enum_name, _, is_const, _, _) and enum_name == name:
+                    return nested and is_const
+                if declaration is Decl.Struct(name: owner, members: fields, has_named_states: states, _) and owner == name:
+                    return false if states
+                    for field in fields:
+                        member: sview =
+                            match field.type_expression:
+                                Expr.Ident(label, _): label
+                                Expr.Unary(TokenKind.Mutable, Expr.Ident(label, _), _): label
+                                _: ""
+                        return false if member == ""
+                        return false if not SemanticPrimitiveTypeName::is_builtin_scalar_type_name(member) and not dynamic_plain_record(member, remaining - 1, true, table)
+                    return true
+            false
+
+        def check_dynamic_pack(spelling: sview @source, arguments: darray[Ast::Expr] @source, labels: darray[sview @source], position: Ast::Pos, names: darray[sview @source]&, types: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if arguments.count != 1:
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ArityMismatch, name: spelling, line: position.line, pos: position, expected: "n", actual: "", expected_count: 1, actual_count: arguments.count.u32()})
+                    return
+                name: sview @source = Ast::dynamic_protocol_name(spelling)
+                receiver: sview @source = dynamic_receiver_name(arguments[0], names, types, table)
+                labeled: bool = any label in labels where label != ""
+                # The cleanup may run in a separate unit. The erased signature
+                # currently carries no authority to grant a destructor effects.
+                cleanup: (found: bool, has_effects: bool, offset: u32) =
+                    resource_drop_properties(table.dynamic_implementation_scopes, receiver) if Ast::owned_dynamic(spelling) else (false, false, 0.u32())
+                if cleanup.has_effects:
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DynamicProtocolDestructorEffects, name: receiver, pos: position, line: position.line, expected: "", actual: ""})
+                    return
+                _, region = Ast::fresh_dynamic_receiver(arguments[0])
+                fresh_region_receiver: bool = region != ""
+                transferable: bool = not Ast::owned_dynamic(spelling) or (cleanup.found and not fresh_region_receiver) or (not cleanup.found and dynamic_plain_record(receiver, table.dynamic_implementation_scopes.count, false, table))
+                if not labeled and Ast::dynamic_protocol_shape(table.protocol_annotations, name, table.current_module) is shape:
+                    if dynamic_receiver_implementation(arguments[0], shape, receiver, table) is implementation:
+                        if not transferable:
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DynamicProtocolOwnedReceiver, name: receiver, pos: position, line: position.line, expected: name, actual: ""})
+                            return
+                        if cleanup.found:
+                            table.dynamic_cleanup_sites <- table.dynamic_cleanup_sites.push((cleanup.offset, position))
+                        table <- check_dynamic_results(implementation, name, spelling, position, table)
+                        return
+                actual: sview @source = "named argument" if labeled else ("non-reference" if receiver == "" else receiver)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.GenericInterfaceBoundUnsatisfied, name: spelling, pos: position, line: position.line, expected: name, actual: actual, expected_count: 1})
+
+        def check_dynamic_results(implementation: Ast::Decl, name: sview @source, spelling: sview @source, position: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if implementation is Decl.Scoped(body, _) and Ast::dynamic_protocol_shape(table.protocol_annotations, name, table.current_module) is shape:
+                    for declaration in body |table|:
+                        match declaration:
+                            Decl.Func(name: method, params: parameters, pos: location, _):
+                                for member in table.protocol_annotations |table|:
+                                    continue if member.line != 3900000060 or member.module != shape.owner or member.owner != shape.name or member.name != method
+                                    mode: sview = dynamic_receiver_mode(member, table)
+                                    if parameters.count == 0 or not dynamic_receiver_matches(parameters[0], mode):
+                                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DynamicProtocolReceiverMismatch, name: spelling, pos: position, line: position.line, expected: method, actual: ""})
+                                        continue
+                                    if Ast::dynamic_error_family(member, table.protocol_annotations) is declared:
+                                        continue if dynamic_result_matches(method, location, declared, table.protocol_annotations)
+                                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DynamicProtocolResultMismatch, name: spelling, pos: position, line: position.line, expected: method, actual: ""})
+                            _:
+                                pass
+
+        def dynamic_receiver_mode(member: Ast::EnumAnnotation, table: SymbolTable&) -> sview @source:
+            for row in table.protocol_annotations:
+                if row.owner == "__nonshared_protocol_receiver" and row.offset == member.offset and row.module == member.module and row.name == member.name:
+                    return row.detail_name
+            "shared"
+
+        def dynamic_exclusive(spelling: sview, table: SymbolTable&) -> bool:
+            return false if not Ast::is_dynamic_protocol(spelling)
+            for member in table.protocol_annotations:
+                if member.line == 3900000060 and member.owner == spelling[4:spelling.len] and dynamic_receiver_mode(member, table) == "mutable":
+                    return true
+            false
+
+        def dynamic_receiver_matches(parameter: Ast::ParamDecl, mode: sview) -> bool:
+            return false if mode == "unsupported" or type_marker_present_here(parameter.type_expression, TokenKind.Lmut)
+            return param_is_mutable_ref(parameter) if mode == "mutable"
+            not parameter.is_mutable and type_marker_present_here(parameter.type_expression, TokenKind.Ampersand) and not type_marker_present_here(parameter.type_expression, TokenKind.Mutable)
+
+        def dynamic_result_matches(method: sview, location: Ast::Pos, declared: sview, annotations: darray[Ast::EnumAnnotation]&) -> bool:
+            can Abort.Panic:
+                identity: u32 = imc_function_identity(annotations, method, location)
+                occurrence: (found: bool, offset: u32) = imc_function_error_occurrence(annotations, method, location, identity)
+                return declared == "" if not occurrence.found
+                return false if declared == ""
+                for family in annotations |matched: mutable bool = false| -> matched:
+                    continue if family.owner != "__error_set_family" or family.line != location.line or family.offset != location.offset or family.occurrence_offset != occurrence.offset
+                    return false if matched or family.name != declared
+                    matched <- true

@@ -1,18 +1,38 @@
 extend Semantic:
     private:
-        # Walk through statements, tracking variable types and checking for firm argument mismatches.
-        def walk_statements_for_firm_arg_type_mismatch(statements: darray[Ast::Stmt] @source, table: lmut SymbolTable, var_types: mutable darray[sview @source]&, type_names: mutable darray[sview @source]&, state_names: mutable darray[sview @source]&, states: mutable darray[sview @source]&, declarations: darray[Ast::Decl]& @source, extern_params: darray[Ast::ExternParam]& @source) -> void:
+        def restore_firm_bindings(mark: usize, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
+                table.local_type_names <- table.local_type_names.truncate(mark)
+                table.local_type_ids <- table.local_type_ids.truncate(mark)
+                table.local_const_enum_owner_names <- table.local_const_enum_owner_names.truncate(mark)
+                table.local_const_enum_owner_modules <- table.local_const_enum_owner_modules.truncate(mark)
+                table.local_struct_identities <- table.local_struct_identities.truncate(mark)
+
+        # Walk through statements, tracking variable types and checking for firm argument mismatches.
+        def walk_statements_for_firm_arg_type_mismatch(statements: darray[Ast::Stmt] @source, table: lmut SymbolTable, var_types: mutable darray[sview @source]&, type_names: mutable darray[sview @source]&, state_names: mutable darray[sview @source]&, states: mutable darray[sview @source]&, declarations: darray[Ast::Decl]& @source, extern_params: darray[Ast::ExternParam]& @source, return_id: u32 = 0, retain_bindings: bool = false) -> void:
+            can Memory.Allocate, Abort.Panic:
+                scope_mark: usize = table.local_type_names.count
                 for statement in statements |table|:
                     match statement:
                         Stmt.Expr(expression, line):
                             table <- walk_expression_for_firm_arg_type_mismatch(expression, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
                         Stmt.VarDecl(name, type_expression, value, line):
+                            # The initializer sees the enclosing binding when the name shadows it.
+                            if table.has_dynamic_protocols:
+                                destination: u32 = annotation_type_id(type_expression, table) can Global{Read,Write}
+                                table <- check_dynamic_store(destination, value, DiagnosticKind.TypeMismatch, var_types, type_names, table, name) can Global{Read,Write}
                             # Record the type for this variable BEFORE walking its value,
                             # so downstream expressions see the local's type.
                             type_name: sview = firm_local_type_name(type_expression, table) can Global{Read,Write}
                             note_local_type(var_types, type_names, name, type_name)
-                            note_local_type_id(name, type_expression, table) can Global{Read,Write}
+                            if table.has_dynamic_protocols and type_expression is Expr.Invalid:
+                                inferred: u32 = dynamic_result_type(value, var_types, type_names, table) can Global{Read,Write}
+                                note_local_type_id_direct(name, inferred, table)
+                            else:
+                                note_local_type_id(name, type_expression, table) can Global{Read,Write}
+                                if table.has_dynamic_protocols:
+                                    identity: (found: bool, owner: sview @source, module: sview @source) = resolved_receiver_annotation(type_expression, table.current_module, table)
+                                    note_latest_struct_identity(identity.owner, identity.module, table) if identity.found
                             declared_state: sview = protocol_state_of_annotation(type_expression)
                             state_names.push(name) if declared_state != ""
                             states.push(declared_state) if declared_state != ""
@@ -20,26 +40,85 @@ extend Semantic:
                         Stmt.Assign(target, operator, value, line):
                             table <- walk_expression_for_firm_arg_type_mismatch(target, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
                             table <- walk_expression_for_firm_arg_type_mismatch(value, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
+                            if table.has_dynamic_protocols and operator == TokenKind.LArrow:
+                                destination: u32 = structural_type_id_of(target, var_types, type_names, table)
+                                table <- check_dynamic_store(destination, value, DiagnosticKind.AssignValueMismatch, var_types, type_names, table) can Global{Read,Write}
+                            if table.has_dynamic_protocols and operator == TokenKind.Assign and target is Expr.Array(targets, _):
+                                tuple: u32 = dynamic_result_type(value, var_types, type_names, table) can Global{Read,Write}
+                                if interned_name(tuple, table) == "$hidden_tuple" and targets.count == interned_elem_count(tuple, table).usize():
+                                    for slot in 0..<targets.count |table|:
+                                        if targets[slot] is Expr.Ident(name, _) and name != "_":
+                                            element: u32 = interned_elem(tuple, slot.u32(), table)
+                                            note_local_type_id_direct(name, element, table) if element != 0
+                            if table.has_fresh_arguments and operator == TokenKind.Assign and target is Expr.Array(targets, _):
+                                tuple: u32 = fresh_expression_type(value, var_types, type_names, false, table) can Global{Read,Write}
+                                if interned_kind(tuple, table) == SemTypeKind.Tuple and targets.count == interned_elem_count(tuple, table).usize():
+                                    for slot in 0..<targets.count |table|:
+                                        if targets[slot] is Expr.Ident(name, _) and name != "_":
+                                            element: u32 = interned_elem(tuple, slot.u32(), table)
+                                            note_local_type_id_direct(name, element, table) if contains_fresh_identity(element, table)
+                            # An inferred binding uses Assign. Its constructor
+                            # fixes the receiver type after the initializer runs.
+                            if operator == TokenKind.Assign and target is Expr.Ident(binding, _) and value is Expr.Construct(head, _, _):
+                                note_local_type(var_types, type_names, binding, bare_type_name(head))
+                                note_local_type_id(binding, head, table) can Global{Read,Write}
+                                if table.has_dynamic_protocols:
+                                    identity: (found: bool, owner: sview @source, module: sview @source) = resolved_receiver_annotation(head, table.current_module, table)
+                                    note_latest_struct_identity(identity.owner, identity.module, table) if identity.found
+                            elif operator == TokenKind.Assign and target is Expr.Ident(binding, _) and Ast::binary_conversion(value) is conversion:
+                                row: u32 = binary_source_type(value, var_types, type_names, table) can Global{Read,Write}
+                                note_local_type_id_direct(binding, row, table)
+                                note_local_type(var_types, type_names, binding, interned_name(row, table))
+                            elif (table.has_dynamic_protocols or table.has_fresh_arguments or table.has_binary_views) and operator == TokenKind.Assign and target is Expr.Ident(binding, _):
+                                result_id: mutable u32 = 0
+                                if table.has_binary_views:
+                                    candidate: u32 = binary_source_type(value, var_types, type_names, table) can Global{Read,Write}
+                                    result_id <- candidate if is_view_row(candidate, table)
+                                if result_id == 0 and table.has_fresh_arguments:
+                                    result_id <- fresh_expression_type(value, var_types, type_names, false, table) can Global{Read,Write}
+                                if result_id == 0 and table.has_dynamic_protocols:
+                                    result_id <- dynamic_initializer_id(value, var_types, type_names, table) can Global{Read,Write}
+                                if result_id != 0:
+                                    result_name: sview @source = interned_name(result_id, table)
+                                    note_local_type(var_types, type_names, binding, result_name if Ast::is_dynamic_protocol(result_name) else type_name_of_row(result_id, table))
+                                    identity: (found: bool, owner: sview @source, module: sview @source) = dynamic_receiver_identity(value, table) if table.has_dynamic_protocols else (false, "", "")
+                                    note_local_type_id_direct(binding, result_id, table)
+                                    note_latest_struct_identity(identity.owner, identity.module, table) if identity.found
+                                elif literal_kind_of(value) != "":
+                                    note_local_type(var_types, type_names, binding, stage0_literal_spelling(literal_kind_of(value)))
+                                elif value is Expr.Ident(source, _):
+                                    source_type: sview @source = local_type_of(var_types, type_names, source)
+                                    note_local_type(var_types, type_names, binding, source_type) if source_type != ""
                         Stmt.If(condition, then_body, else_body, line):
                             table <- walk_expression_for_firm_arg_type_mismatch(condition, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
                             then_name_mark: usize = var_types.count
                             then_state_mark: usize = state_names.count
-                            table <- walk_statements_for_firm_arg_type_mismatch(then_body, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
+                            table <- walk_statements_for_firm_arg_type_mismatch(then_body, table, var_types, type_names, state_names, states, declarations, extern_params, return_id) can Global{Read,Write}
                             close_firm_type_scope(then_name_mark, then_state_mark, var_types, type_names, state_names, states)
                             else_name_mark: usize = var_types.count
                             else_state_mark: usize = state_names.count
-                            table <- walk_statements_for_firm_arg_type_mismatch(else_body, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
+                            table <- walk_statements_for_firm_arg_type_mismatch(else_body, table, var_types, type_names, state_names, states, declarations, extern_params, return_id) can Global{Read,Write}
                             close_firm_type_scope(else_name_mark, else_state_mark, var_types, type_names, state_names, states)
                         Stmt.While(condition, body, line):
                             table <- walk_expression_for_firm_arg_type_mismatch(condition, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
                             while_name_mark: usize = var_types.count
                             while_state_mark: usize = state_names.count
-                            table <- walk_statements_for_firm_arg_type_mismatch(body, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
+                            table <- walk_statements_for_firm_arg_type_mismatch(body, table, var_types, type_names, state_names, states, declarations, extern_params, return_id) can Global{Read,Write}
                             close_firm_type_scope(while_name_mark, while_state_mark, var_types, type_names, state_names, states)
                         Stmt.For(bind, variables, iterable, body, line):
+                            for_type_mark: usize = table.local_type_names.count
                             for_name_mark: usize = var_types.count
                             for_state_mark: usize = state_names.count
                             table <- walk_expression_for_firm_arg_type_mismatch(iterable, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
+                            loop_element: mutable u32 = 0
+                            if (table.has_fresh_arguments or table.has_dynamic_protocols) and variables.count == 1:
+                                sequence: u32 = |table|
+                                    if table.has_fresh_arguments:
+                                        fresh_expression_type(iterable, var_types, type_names, false, table) can Global{Read,Write}
+                                    else:
+                                        structural_type_id_of(iterable, var_types, type_names, table)
+                                loop_element <- indexed_element_type_id(sequence, table)
+                                note_local_type_id_direct(variables[0], loop_element, table)
                             # A loop binder is a new local even when this conservative check
                             # cannot infer the iterable's element type. Record a non-empty
                             # sentinel so infer_expression_type does not fall through to the
@@ -48,25 +127,31 @@ extend Semantic:
                             # nominal type, so this check remains conservative for unknown
                             # iterable element types.
                             literal_element_type: sview = literal_array_element_type(iterable) if variables.count == 1 else ""
+                            element_name: sview @source = interned_name(loop_element, table)
                             for variable in variables |var_types, type_names|:
-                                note_local_type(var_types, type_names, variable, literal_element_type if literal_element_type != "" else "__firm_scope_binder__")
-                            table <- walk_statements_for_firm_arg_type_mismatch(body, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
+                                note_local_type(var_types, type_names, variable, element_name if Ast::is_dynamic_protocol(element_name) else (literal_element_type if literal_element_type != "" else "__firm_scope_binder__"))
+                            table <- walk_statements_for_firm_arg_type_mismatch(body, table, var_types, type_names, state_names, states, declarations, extern_params, return_id) can Global{Read,Write}
+                            table <- restore_firm_bindings(for_type_mark, table)
                             close_firm_type_scope(for_name_mark, for_state_mark, var_types, type_names, state_names, states)
                         Stmt.Block(kind, clause, binding, body, line):
                             block_name_mark: usize = var_types.count
                             block_state_mark: usize = state_names.count
                             note_local_type(var_types, type_names, binding, "__firm_scope_binder__") if binding != ""
-                            table <- walk_statements_for_firm_arg_type_mismatch(body, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
+                            table <- walk_statements_for_firm_arg_type_mismatch(body, table, var_types, type_names, state_names, states, declarations, extern_params, return_id) can Global{Read,Write}
                             close_firm_type_scope(block_name_mark, block_state_mark, var_types, type_names, state_names, states)
                         Stmt.Match(scrutinee, arms, line):
                             table <- walk_expression_for_firm_arg_type_mismatch(scrutinee, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
                             match_type_id: u32 = structural_type_id_of(scrutinee, var_types, type_names, table)
-                            for arm in arms |table|:
+                            # Only the success arm binds the opened associated type.
+                            opens_result: bool = table.has_dynamic_protocols and is_catch_match(table.annotation_indexes, table.protocol_annotations, line.line, line.offset, table.current_module)
+                            rebind projection: u32, table = check_dynamic_catch(opens_result, scrutinee, arms, line, var_types, type_names, table) can Global{Read,Write}
+                            for arm in arms |table, first_arm: mutable bool = true|:
                                 arm_name_mark: usize = var_types.count
                                 arm_state_mark: usize = state_names.count
                                 arm_type_id_mark: usize = table.local_type_names.count
                                 arm_pattern: Ast::Pattern = arm.pattern
-                                arm_binding_type_id: mutable u32 = match_type_id
+                                arm_binding_type_id: mutable u32 = projection if first_arm and projection != 0 else match_type_id
+                                first_arm <- false
                                 arm_is_optional_payload_binding: bool = match arm_pattern:
                                     Pattern.Binding(_): true
                                     _: false
@@ -80,12 +165,13 @@ extend Semantic:
                                     note_local_type(var_types, type_names, arm_binding, "__firm_optional_payload__") if interned_kind(binding_type_id, table) == SemTypeKind.Optional
                                     note_local_type(var_types, type_names, arm_binding, binding_type_name) if binding_type_name != "" and interned_kind(binding_type_id, table) != SemTypeKind.Optional
                                 table <- walk_expression_for_firm_arg_type_mismatch(arm.guard, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
-                                table <- walk_statements_for_firm_arg_type_mismatch(arm.body, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
+                                table <- walk_statements_for_firm_arg_type_mismatch(arm.body, table, var_types, type_names, state_names, states, declarations, extern_params, return_id) can Global{Read,Write}
                                 close_firm_type_scope(arm_name_mark, arm_state_mark, var_types, type_names, state_names, states)
-                                table.local_type_names <- table.local_type_names.truncate(arm_type_id_mark)
-                                table.local_type_ids <- table.local_type_ids.truncate(arm_type_id_mark)
+                                table <- restore_firm_bindings(arm_type_id_mark, table)
                         Stmt.Return(value, line):
                             if value is return_value:
+                                if return_id != 0:
+                                    table <- check_dynamic_store(return_id, return_value, DiagnosticKind.TypeMismatch, var_types, type_names, table, "return") can Global{Read,Write}
                                 table <- walk_expression_for_firm_arg_type_mismatch(return_value, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
                         Stmt.Contract(kind, expression, line):
                             table <- walk_expression_for_firm_arg_type_mismatch(expression, table, var_types, type_names, state_names, states, declarations, extern_params) can Global{Read,Write}
@@ -95,6 +181,8 @@ extend Semantic:
                             pass
                         Stmt.Continue(label, line):
                             pass
+
+                table <- restore_firm_bindings(scope_mark, table) if not retain_bindings
 
         # stage0 spells a `static` reference annotation in full, "static u8&", and names
         # that spelling when such a binding reaches a parameter it cannot fill. The spelling
@@ -157,24 +245,29 @@ extend Semantic:
                             # LAST function resolved: a function declared after this one hid
                             # `text: u8[4]` and its `strlen(text[0])` went unchecked (fuzz F8).
                             # Rebuild it for this function, as check_pointer_arith_grant does.
-                            table.local_type_names <- table.local_type_names.truncate(0)
-                            table.local_type_ids <- table.local_type_ids.truncate(0)
-                            table.local_const_enum_owner_names <- table.local_const_enum_owner_names.truncate(0)
-                            table.local_const_enum_owner_modules <- table.local_const_enum_owner_modules.truncate(0)
-                            table.local_struct_identities <- table.local_struct_identities.truncate(0)
+                            table <- restore_firm_bindings(0, table)
+                            table.dynamic_block_results <- table.dynamic_block_results.clear()
                             # Record parameter types
                             for param in params |table|:
                                 param_type: sview = firm_local_type_name(param.type_expression, table) can Global{Read,Write}
                                 note_local_type(var_types, type_names, param.name, param_type)
                                 note_local_type_id(param.name, param.type_expression, table) can Global{Read,Write}
+                                if table.has_dynamic_protocols:
+                                    identity: (found: bool, owner: sview @source, module: sview @source) = resolved_receiver_annotation(param.type_expression, table.current_module, table)
+                                    note_latest_struct_identity(identity.owner, identity.module, table) if identity.found
                                 declared_state: sview = protocol_state_of_annotation(param.type_expression)
                                 state_names.push(param.name) if declared_state != ""
                                 states.push(declared_state) if declared_state != ""
+                            caller: u32 = table.current_function_decl_id.value
+                            result: u32 = table.symbols[caller.usize()].return_type_id if table.has_dynamic_protocols and caller.usize() < table.symbols.count else 0
                             # Walk the function body
-                            table <- walk_statements_for_firm_arg_type_mismatch(body, table, var_types, type_names, state_names, states, extern_declarations, extern_params) can Global{Read,Write}
+                            table <- walk_statements_for_firm_arg_type_mismatch(body, table, var_types, type_names, state_names, states, extern_declarations, extern_params, result) can Global{Read,Write}
                             table.current_function_decl_id <- prior_function_id
                         Decl.Module(module_name, body, line):
+                            prior_module: sview @source = table.current_module
+                            table.current_module <- module_name if table.has_dynamic_protocols
                             table <- check_firm_arg_type_mismatch_declarations(body, extern_params, extern_declarations, table) can Global{Read,Write}
+                            table.current_module <- prior_module
                         Decl.Scoped(body, line):
                             table <- check_firm_arg_type_mismatch_declarations(body, extern_params, extern_declarations, table) can Global{Read,Write}
                         _:
@@ -185,6 +278,11 @@ extend Semantic:
         def check_firm_arg_type_mismatch(file: Ast::File&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 extern_declarations: mutable darray[Ast::Decl] @source = []
+                table.has_binary_views <- any row in table.protocol_annotations where row.owner == "__binary_conversion"
+                table.has_fresh_arguments <- (any row in table.protocol_annotations where row.owner == "__fresh_argument") and not named_type_is_declared(table, "fresh")
+                table.has_dynamic_protocols <- any row in table.protocol_annotations where row.owner == "__dynamic_protocol_use"
+                table.dynamic_cleanup_sites <- table.dynamic_cleanup_sites.clear()
+                table.dynamic_implementation_scopes <- file.top_decls
                 collect_extern_declarations(file.top_decls, extern_declarations)
                 table <- index_firm_externs(extern_declarations, table) can Global{Read,Write}
                 table.optional_bind_sites <- table.optional_bind_sites.truncate(0)

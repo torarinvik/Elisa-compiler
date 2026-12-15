@@ -1,41 +1,30 @@
+include "./dependent_where.elisa"
 # A call `f(arg)` to a function whose parameter carries a `where` precondition (`x: i64 where
 # x > 0`), where `arg` cannot establish it, is unproven under the non-SMT prover — stage0 warns
 # "where precondition of f could not be proven". Conservative sound subset: fire only when `arg`
 # is a POISONED variable (reassigned after its facts — including a conditional reassignment, which
 # over-approximates like stage0) or a call/field/arithmetic expression (never a compile-time
-# constant). A plain unrefined identifier is NOT flagged (a guard may discharge it). Region-safe:
-# cross-function (name,position) registry in sview/u32 arrays, flat Decl walk, poisoned threaded.
+# constant). A direct call can establish the required bound through its return
+# contract. A plain unrefined identifier may have been established by a guard.
 extend Semantic:
     private:
         def cwp_param_where_refined(parameter: Ast::ParamDecl) -> bool:
             can Memory.Allocate, Abort.Panic:
                 return where_predicate_of_type(parameter.type_expression).found
 
-        def cwp_collect_refined(declarations: darray[Ast::Decl], func_out: mutable darray[sview]&, pos_out: mutable darray[u32]&) -> void:
+        def cwp_collect_refined(declarations: darray[Ast::Decl], contracts: mutable darray[Ast::Decl]&) -> void:
             can Memory.Allocate, Abort.Panic:
-                for declaration in declarations |func_out, pos_out|:
+                for declaration in declarations |contracts|:
                     match declaration:
-                        Decl.Func(function_name, parameters, return_type, body, effects, decorators, func_line):
-                            position: mutable u32 = 0
-                            for parameter in parameters |func_out, pos_out, position, function_name|:
-                                if cwp_param_where_refined(parameter):
-                                    func_out.push(function_name)
-                                    pos_out.push(position)
-                                position <- position + 1
-                        Decl.Module(module_name, module_body, module_line):
-                            cwp_collect_refined(module_body, func_out, pos_out)
-                        Decl.Scoped(scoped_body, scoped_line):
-                            cwp_collect_refined(scoped_body, func_out, pos_out)
+                        Decl.Func(_, parameters, result, _, _, _, _):
+                            if result is declared and where_predicate_of_type(declared).found:
+                                contracts.push(declaration)
+                            elif any parameter in parameters where cwp_param_where_refined(parameter):
+                                contracts.push(declaration)
+                        Decl.Module(_, nested, _) | Decl.Scoped(nested, _):
+                            cwp_collect_refined(nested, contracts)
                         _:
                             pass
-
-        def cwp_position_refined(fname: sview, position: u32, func_names: darray[sview]&, positions: darray[u32]&) -> bool:
-            can Abort.Panic:
-                index: mutable usize = 0
-                while index < func_names.count |index, fname, position, func_names, positions|:
-                    return true if func_names[index] == fname and positions[index] == position
-                    index <- index + 1
-                return false
 
         def cwp_arg_unprovable(argument: Ast::Expr, poisoned: darray[sview]&) -> bool:
             can Abort.Panic:
@@ -53,69 +42,90 @@ extend Semantic:
                     _:
                         return false
 
-        def cwp_check_expr(expression: Ast::Expr, func_names: darray[sview]&, positions: darray[u32]&, poisoned: darray[sview]&, table: lmut SymbolTable) -> void:
+        def cwp_check_expr(expression: Ast::Expr, contracts: darray[Ast::Decl]&, caller: WhereCaller&, poisoned: darray[sview]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
                     Expr.Call(callee, arguments, argument_names, call_line):
                         fname: sview = ident_name_of(callee)
-                        arg_index: mutable u32 = 0
-                        for argument in arguments |arg_index, table| -> table:
-                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.PreconditionUnproven, name: fname, pos: call_line, line: call_line.line, expected: "", actual: ""}) if fname != "" and cwp_position_refined(fname, arg_index, func_names, positions) and cwp_arg_unprovable(argument, poisoned)
-                            table <- cwp_check_expr(argument, func_names, positions, poisoned, table)
-                            arg_index <- arg_index + 1
+                        for index in 0..<arguments.count |table| -> table:
+                            argument: Ast::Expr = arguments[index]
+                            if fname != "" and cwp_arg_unprovable(argument, poisoned):
+                                for contract in contracts |table| -> table:
+                                    if contract is Decl.Func(name: candidate, params: parameters, _) and candidate == fname:
+                                        slot: usize = where_argument_slot(parameters, argument_names, index)
+                                        continue if slot >= parameters.count
+                                        parameter: Ast::ParamDecl = parameters[slot]
+                                        lookup: (found: bool, predicate: Ast::Expr) = where_predicate_of_type(parameter.type_expression)
+                                        continue if not lookup.found
+                                        consumer: WhereApplication = WhereApplication{binder: parameter.name, parameters: parameters, call: expression}
+                                        evidence: (known: bool, proved: bool) = where_forwarded(argument, lookup.predicate, consumer, contracts, caller, poisoned, table)
+                                        if not evidence.proved or direct_function_count(table, fname) != 1:
+                                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.PreconditionUnproven, name: fname, pos: call_line, line: call_line.line, expected: "", actual: ""})
+                                        break
+                            table <- cwp_check_expr(argument, contracts, caller, poisoned, table)
                     Expr.Binary(left, operator, right, binary_line):
-                        table <- cwp_check_expr(left, func_names, positions, poisoned, table)
-                        table <- cwp_check_expr(right, func_names, positions, poisoned, table)
+                        table <- cwp_check_expr(left, contracts, caller, poisoned, table)
+                        table <- cwp_check_expr(right, contracts, caller, poisoned, table)
                     Expr.Paren(inner, paren_line):
-                        table <- cwp_check_expr(inner, func_names, positions, poisoned, table)
+                        table <- cwp_check_expr(inner, contracts, caller, poisoned, table)
                     _:
                         pass
 
-        def cwp_walk_stmts(statements: darray[Ast::Stmt], func_names: darray[sview]&, positions: darray[u32]&, poisoned: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+        def cwp_walk_stmts(statements: darray[Ast::Stmt], return_type: Ast::Expr?, contracts: darray[Ast::Decl]&, caller: WhereCaller&, poisoned: mutable darray[sview]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 for statement in statements |poisoned, table| -> table:
                     match statement:
                         Stmt.Assign(target, operator, value, assign_line):
-                            table <- cwp_check_expr(value, func_names, positions, poisoned, table)
+                            table <- cwp_check_expr(value, contracts, caller, poisoned, table)
                             reassigned: sview = ident_name_of(target)
                             poisoned.push(reassigned) if operator == TokenKind.LArrow and reassigned != "" and not (any p in poisoned where p == reassigned)
                         Stmt.Expr(expression, expr_line):
-                            table <- cwp_check_expr(expression, func_names, positions, poisoned, table)
+                            table <- cwp_check_expr(expression, contracts, caller, poisoned, table)
                         Stmt.VarDecl(name, type_expression, value, decl_line):
-                            table <- cwp_check_expr(value, func_names, positions, poisoned, table)
+                            table <- cwp_check_expr(value, contracts, caller, poisoned, table)
                         Stmt.Return(value, return_line):
                             if value is returned_value:
-                                table <- cwp_check_expr(returned_value, func_names, positions, poisoned, table)
+                                table <- cwp_check_expr(returned_value, contracts, caller, poisoned, table)
+                                if return_type is declared:
+                                    lookup: (found: bool, predicate: Ast::Expr) = where_predicate_of_type(declared)
+                                    if lookup.found:
+                                        evidence: (known: bool, proved: bool) = where_binding_evidence(returned_value, lookup.predicate, "result", contracts, caller, poisoned, table)
+                                        if evidence.known and not evidence.proved:
+                                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.PreconditionUnproven, name: "return where refinement", pos: return_line, line: return_line.line, expected: "", actual: ""})
                         Stmt.If(condition, then_body, else_body, if_line):
-                            table <- cwp_walk_stmts(then_body, func_names, positions, poisoned, table)
-                            table <- cwp_walk_stmts(else_body, func_names, positions, poisoned, table)
+                            table <- cwp_walk_stmts(then_body, return_type, contracts, caller, poisoned, table)
+                            table <- cwp_walk_stmts(else_body, return_type, contracts, caller, poisoned, table)
                         Stmt.While(while_condition, while_body, while_line):
-                            table <- cwp_walk_stmts(while_body, func_names, positions, poisoned, table)
+                            table <- cwp_walk_stmts(while_body, return_type, contracts, caller, poisoned, table)
                         Stmt.For(bind, variables, iterable, for_body, for_line):
-                            table <- cwp_walk_stmts(for_body, func_names, positions, poisoned, table)
+                            table <- cwp_walk_stmts(for_body, return_type, contracts, caller, poisoned, table)
                         Stmt.Block(kind, clause, binding, block_body, block_line):
-                            table <- cwp_walk_stmts(block_body, func_names, positions, poisoned, table)
+                            table <- cwp_walk_stmts(block_body, return_type, contracts, caller, poisoned, table)
                         _:
                             pass
 
-        def cwp_walk_decls(declarations: darray[Ast::Decl], func_names: darray[sview]&, positions: darray[u32]&, table: lmut SymbolTable) -> void:
+        def cwp_walk_decls(declarations: darray[Ast::Decl], contracts: darray[Ast::Decl]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 for declaration in declarations |table| -> table:
                     match declaration:
                         Decl.Func(function_name, parameters, return_type, body, effects, decorators, func_line):
                             poisoned: mutable darray[sview] = []
-                            table <- cwp_walk_stmts(body, func_names, positions, poisoned, table)
+                            names: darray[sview] = [parameter.name for parameter in parameters]
+                            types: darray[Ast::Expr] = [parameter.type_expression for parameter in parameters]
+                            caller: WhereCaller = WhereCaller{names: &names, types: &types}
+                            for parameter in parameters |poisoned|:
+                                poisoned.push(parameter.name) if parameter.is_mutable
+                            table <- cwp_walk_stmts(body, return_type, contracts, &caller, poisoned, table)
                         Decl.Module(module_name, module_body, module_line):
-                            table <- cwp_walk_decls(module_body, func_names, positions, table)
+                            table <- cwp_walk_decls(module_body, contracts, table)
                         Decl.Scoped(scoped_body, scoped_line):
-                            table <- cwp_walk_decls(scoped_body, func_names, positions, table)
+                            table <- cwp_walk_decls(scoped_body, contracts, table)
                         _:
                             pass
 
         def check_call_where_precondition(declarations: darray[Ast::Decl], table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                func_names: mutable darray[sview] = []
-                positions: mutable darray[u32] = []
-                cwp_collect_refined(declarations, func_names, positions)
-                return if func_names.count == 0
-                table <- cwp_walk_decls(declarations, func_names, positions, table)
+                contracts: mutable darray[Ast::Decl] = []
+                cwp_collect_refined(declarations, contracts)
+                return if contracts.count == 0
+                table <- cwp_walk_decls(declarations, contracts, table)
