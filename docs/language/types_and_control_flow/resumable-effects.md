@@ -62,8 +62,9 @@ the same handler may reply immediately. Stage1 implements this subset:
   that owns storage, such as a `darray`, is copied into the region the
   computation uses it in, so the clause or the function that resumed may end
   first. An argument that owns storage is copied for the clause where its
-  answer, or storage a capture borrows, may keep it; where neither can, as for
-  a numeric answer without borrowed captures, the clause reads it in place. A
+  answer, or storage a capture may write to, may keep it; where neither can,
+  as for a numeric answer and captures that are values, plain references or
+  views, the clause reads it in place. A
   dict, a set or an enum owning storage has no such copy and is refused.
 - Where a continuation may leave its installation, the computation copies the
   arguments of its helper that own storage, since the function that built them
