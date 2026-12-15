@@ -16,17 +16,48 @@ extend Semantic:
                     anchor: u32 = position.offset if position.offset != 0 else ga_block_anchor(value, 0)
                     return (false, 0) if anchor == 0
                     return (true, position.line.u64() * 4294967296.u64() + anchor.u64())
+                Expr.Match(_, _, position) | Expr.Catch(_, _, position):
+                    return (position.offset != 0, position.line.u64() * 4294967296.u64() + position.offset.u64())
                 _: return (false, 0)
 
         def ga_record_block_origin(expression: Ast::Expr, value: Ast::Expr, state: mutable GlobalAuthority&) -> void:
             can Memory.Allocate, Abort.Panic:
-                key: (known: bool, key: u64) = ga_block_key(expression)
-                return if not key.known
                 previous_lookup: bool = state.block_origin_lookup_enabled
                 state.block_origin_lookup_enabled <- true
-                origin: mutable usize = ga_reference_origin(value, state, 0)
+                origin: usize = ga_reference_origin(value, state, 0)
                 state.block_origin_lookup_enabled <- previous_lookup
-                origin <- GLOBAL_AUTHORITY_LOCAL_ALIAS if origin == GLOBAL_AUTHORITY_NONE
+                ga_join_recorded_origin(expression, origin, state)
+
+        # Whether the last statement of a block of this kind gives the block its value.
+        def ga_block_passes_value(kind: sview) -> bool:
+            kind == "can" or kind == "trusted"
+
+        # Record what one arm of a `match` or `catch` value yields. The caller has walked
+        # the arm and still holds its scope, so the names its pattern and its statements
+        # bind have their own origins here and none of them can be taken for a global.
+        def ga_record_arm_origin(expression: Ast::Expr, body: darray[Ast::Stmt], state: mutable GlobalAuthority&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if body.count == 0:
+                    ga_join_recorded_origin(expression, GLOBAL_AUTHORITY_UNKNOWN_ALIAS, state)
+                    return
+                match body[body.count - 1]:
+                    Stmt.Expr(value, _):
+                        ga_record_block_origin(expression, value, state)
+                    # An arm that leaves contributes no reference to the join.
+                    Stmt.Return(_, _) | Stmt.Break(_, _) | Stmt.Continue(_, _):
+                        ga_join_recorded_origin(expression, GLOBAL_AUTHORITY_NONE, state)
+                    # The walk of these bodies has recorded what each of them yields.
+                    Stmt.If(_, _, _, _) | Stmt.Match(_, _, _):
+                        ga_join_recorded_origin(expression, GLOBAL_AUTHORITY_NONE, state)
+                    Stmt.Block(kind, _, _, _, _) if ga_block_passes_value(kind):
+                        ga_join_recorded_origin(expression, GLOBAL_AUTHORITY_NONE, state)
+                    _:
+                        ga_join_recorded_origin(expression, GLOBAL_AUTHORITY_UNKNOWN_ALIAS, state)
+
+        def ga_join_recorded_origin(expression: Ast::Expr, origin: usize, state: mutable GlobalAuthority&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                key: (known: bool, key: u64) = ga_block_key(expression)
+                return if not key.known
                 head: usize = found if state.block_result_heads.get(key.key) is found else GLOBAL_AUTHORITY_NONE
                 row: mutable usize = head
                 while row != GLOBAL_AUTHORITY_NONE |row, state, expression, origin|:
@@ -41,6 +72,24 @@ extend Semantic:
                 state.block_result_next.push(head)
                 state.block_result_heads <- state.block_result_heads.put(key.key, new_row)
 
+        # The origin recorded for a block, `match` or `catch` while its scopes were live,
+        # or null before the walk has reached it. A value without a reference is detached
+        # storage: an unannotated local needs that fact, or its absent type makes later
+        # reads an unknown alias.
+        def ga_recorded_origin(expression: Ast::Expr, state: GlobalAuthority&) -> usize?:
+            can Abort.Panic:
+                return null if not state.block_origin_lookup_enabled
+                key: (known: bool, key: u64) = ga_block_key(expression)
+                return null if not key.known
+                row: mutable usize = found if state.block_result_heads.get(key.key) is found else GLOBAL_AUTHORITY_NONE
+                while row != GLOBAL_AUTHORITY_NONE |row, state, expression|:
+                    if state.block_result_nodes[row] == expression and state.block_result_owners[row] == state.function:
+                        origin: usize = state.block_result_origins[row]
+                        return GLOBAL_AUTHORITY_LOCAL_ALIAS if origin == GLOBAL_AUTHORITY_NONE
+                        return origin
+                    row <- state.block_result_next[row]
+                return null
+
         def ga_reference_origin(expression: Ast::Expr, state: mutable GlobalAuthority&, depth: u32) -> usize:
             can Memory.Allocate, Abort.Panic:
                 return GLOBAL_AUTHORITY_UNKNOWN_ALIAS if depth > 32
@@ -54,13 +103,7 @@ extend Semantic:
                     Expr.Block(statements, value, _, _):
                         # A diverging value arm contributes no reference to the join.
                         return GLOBAL_AUTHORITY_NONE if statements.count > 0 and value is Expr.Absent
-                        return GLOBAL_AUTHORITY_UNKNOWN_ALIAS if not state.block_origin_lookup_enabled
-                        key: (known: bool, key: u64) = ga_block_key(expression)
-                        return GLOBAL_AUTHORITY_UNKNOWN_ALIAS if not key.known
-                        row: mutable usize = found if state.block_result_heads.get(key.key) is found else GLOBAL_AUTHORITY_NONE
-                        while row != GLOBAL_AUTHORITY_NONE |row, state, expression|:
-                            return state.block_result_origins[row] if state.block_result_nodes[row] == expression and state.block_result_owners[row] == state.function
-                            row <- state.block_result_next[row]
+                        return recorded if ga_recorded_origin(expression, state) is recorded
                         return GLOBAL_AUTHORITY_UNKNOWN_ALIAS
                     Expr.Paren(inner, _) | Expr.Move(inner, _):
                         return ga_reference_origin(inner, state, depth + 1)
@@ -126,6 +169,7 @@ extend Semantic:
                         return then_origin if else_value is Expr.Absent
                         return ga_join_origins(state, then_origin, ga_reference_origin(else_value, state, depth + 1))
                     Expr.Catch(_, arms, _):
+                        return recorded if ga_recorded_origin(expression, state) is recorded
                         origin: mutable usize = GLOBAL_AUTHORITY_NONE
                         for arm in arms |origin, state| -> origin:
                             arm_origin: usize = ga_catch_arm_result_origin(arm, state, depth + 1)
@@ -134,6 +178,7 @@ extend Semantic:
                         # reads do not treat its absent type as an unknown alias.
                         return GLOBAL_AUTHORITY_LOCAL_ALIAS if arms.count > 0 and origin == GLOBAL_AUTHORITY_NONE else origin
                     Expr.Match(subject, arms, _):
+                        return recorded if ga_recorded_origin(expression, state) is recorded
                         return ga_match_result_origin(expression, subject, arms, state, depth + 1)
                     # A closure's own global accesses are charged to its callee slot when it
                     # is called; the closure value names no global storage.
@@ -206,7 +251,8 @@ extend Semantic:
                         return GLOBAL_AUTHORITY_UNKNOWN_ALIAS if ga_expression_is_reference(expression, state, depth + 1)
                         return ga_expression_reference_origin(expression, state, depth + 1)
 
-        # A match value is the join of its arms' values. An arm whose body is the value
+        # Before the walk records it (a `return` is summarized first), a match value is the
+        # join of what its arms' values show without their scopes. An arm whose body is the value
         # alone is followed through it; a pattern binding yields part of the subject. Any
         # other arm shape keeps the type-based answer.
         def ga_match_result_origin(expression: Ast::Expr, subject: Ast::Expr, arms: darray[Ast::MatchArm], state: mutable GlobalAuthority&, depth: u32) -> usize:
