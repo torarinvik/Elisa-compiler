@@ -46,7 +46,7 @@ EOF
 # line 108 therefore has no second overload to report.
 grep -q ':104:[0-9-]*: duplicate declaration "OverloadApp.named_load"' <<< "$stage0_output" \
     || fail "Stage0 accepted overloads that differ only in parameter names:\n$stage0_output"
-grep -q 'L104 duplicate declaration "named_load"' <<< "$stage1_output" \
+grep -q 'L104 duplicate declaration "OverloadApp.named_load"' <<< "$stage1_output" \
     || fail "Stage1 accepted overloads that differ only in parameter names:\n$stage1_output"
 [[ "$stage0_rows" == "$expected_rows" ]] || fail "Stage0 lexical/import diagnostics changed:\n$stage0_rows"
 [[ "$stage1_rows" == "$expected_rows" ]] || fail "Stage1 lexical/import diagnostics differ:\n$stage1_rows"
