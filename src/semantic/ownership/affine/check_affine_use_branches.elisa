@@ -97,3 +97,73 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 for index in 0..<merged.count |partial|:
                     partial.push(merged[index]) if affine_consumed(in_scope, merged[index]) and merged_counts[index] < going_on and not affine_consumed(consumed, merged[index]) and not affine_consumed(partial, merged[index])
+
+        # A loop body runs once per iteration, so walk it against a copy of the state. An
+        # outer affine local still consumed when the iteration ends is consumed AGAIN by the
+        # next one (a double move: two `__drop__`s, two `fclose`s) unless the body always
+        # leaves the loop, and both compilers report it. What the body consumed stays
+        # consumed after the loop, as stage0 does (`while ...: sink(move t)` then `t.v`).
+        # Names the body or the loop header declares, at any depth, are per-iteration and
+        # never leak out.
+        def walk_affine_loop_body(body: darray[Ast::Stmt], current_module: sview @source, function_line: Ast::Pos, file: Ast::File&, loop_variables: darray[sview @source]&, loop_iterable: Ast::Expr, loop_pos: Ast::Pos, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, consumed: mutable darray[sview]&, partial: mutable darray[sview]&, broken: mutable darray[sview]&, continued: mutable darray[sview]&, in_scope: mutable darray[sview]&, leaked: mutable darray[sview]&, linear_types: darray[LinearDeclaration]&, consuming_fns: darray[sview]&, consuming_positions: darray[usize]&, try_lines: darray[u32]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                outer_count: usize = names.count
+                loop_type_ids: darray[u32] = affine_call_loop_variable_type_ids(loop_iterable, current_module, function_line, file.enum_annotations, loop_variables.count, names, local_type_ids, table)
+                loop_types: mutable darray[sview @source] = []
+                for loop_type_id in loop_type_ids |loop_types, table|:
+                    inferred: InferType = infer_from_type_id(loop_type_id, table)
+                    loop_types.push(stage0_value_spelling(inferred) if inferred.kind != SemTypeKind.Unknown else "__firm_scope_binder__")
+                loop_local_names: mutable darray[sview] = []
+                loop_local_lines: mutable darray[Ast::Pos] = []
+                collect_linear_locals(body, current_module, linear_types, table, loop_local_names, loop_local_lines)
+                for loop_variable_index in 0..<loop_variables.count |loop_variable_index, loop_types, loop_type_ids, loop_variables, names, local_types, local_type_ids, flags|:
+                    names.push(loop_variables[loop_variable_index])
+                    local_types.push(loop_types[loop_variable_index])
+                    local_type_ids.push(loop_type_ids[loop_variable_index])
+                    flags.push(false)
+                body_consumed: mutable darray[sview] = []
+                body_consumed.extend(consumed)
+                # States at this loop's own `break`s (a nested loop collects its own).
+                body_broken: mutable darray[sview] = []
+                body_continued: mutable darray[sview] = []
+                # The sentinel "" marks where this body's scope starts: `break`/`continue`
+                # leave only the linear locals above it.
+                loop_scope_mark: usize = in_scope.count
+                in_scope.push("")
+                table <- walk_affine_statements(body, current_module, function_line, file, names, local_types, local_type_ids, flags, body_consumed, partial, body_broken, body_continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                in_scope.truncate(loop_scope_mark)
+                body_exits: bool = affine_body_exits(body, file, current_module, table)
+                # After the loop a value is consumed if the fall-through end of the body (when
+                # it has one; `continue` paths merge into it) or any `break` consumed it. A body
+                # that always leaves by `return` contributes nothing to the code after the loop.
+                for consumed_name in body_consumed |consumed, table| -> table:
+                    declared_inside: mutable bool = affine_body_declares(body, consumed_name) or any local_name in loop_local_names where local_name == consumed_name
+                    declared_inside <- true if any loop_variable in loop_variables where loop_variable == consumed_name
+                    declared_inside <- true if not affine_bound_before(names, outer_count, consumed_name)
+                    if not declared_inside and not affine_consumed(consumed, consumed_name) and not body_exits:
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: consumed_name, pos: loop_pos, line: loop_pos.line, expected: "loop", actual: ""})
+                        consumed.push(consumed_name)
+                    # A linear local the body declares AND consumes was discharged within its
+                    # own iteration; record it so the scope-exit leak check (keyed by name over
+                    # the whole function) sees it. It is out of scope after the loop, so no
+                    # later use can observe this; one the body leaves unconsumed stays a leak.
+                    consumed.push(consumed_name) if declared_inside and not affine_consumed(consumed, consumed_name)
+                # A `continue` state is a second back edge: consumed there and live on entry is
+                # consumed again by the next iteration, and it also reaches the code after the
+                # loop when that iteration is the last.
+                for continued_name in body_continued |consumed, table| -> table:
+                    continued_inside: mutable bool = affine_body_declares(body, continued_name) or any local_name in loop_local_names where local_name == continued_name
+                    continued_inside <- true if any loop_variable in loop_variables where loop_variable == continued_name
+                    continued_inside <- true if not affine_bound_before(names, outer_count, continued_name)
+                    if not continued_inside and not affine_consumed(consumed, continued_name):
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: continued_name, pos: loop_pos, line: loop_pos.line, expected: "loop", actual: ""})
+                        consumed.push(continued_name)
+                    # Discharged within its own iteration on this path (see body_consumed).
+                    consumed.push(continued_name) if continued_inside and not affine_consumed(consumed, continued_name)
+                # A body-declared name consumed at a `break` was discharged in its iteration.
+                for broken_name in body_broken |consumed|:
+                    consumed.push(broken_name) if not affine_consumed(consumed, broken_name)
+                names.truncate(outer_count)
+                local_types.truncate(outer_count)
+                local_type_ids.truncate(outer_count)
+                flags.truncate(outer_count)

@@ -12,18 +12,20 @@ extend Semantic:
                     Expr.Unary(operator, operand, line):
                         table <- walk_affine_expression(operand, names, flags, consumed, partial, table)
                     Expr.Move(operand, line):
-                        root: sview = affine_root(operand)
+                        root: sview = affine_moved_place(operand, table)
                         moved_again: bool = root != "" and affine_consumed(consumed, root)
-                        table <- report_affine_consumed(root, line.line, consumed, table)
+                        # Moving a place reads it first, which refuses one already used up.
+                        table <- walk_affine_expression(operand, names, flags, consumed, partial, table) if affine_place(operand, table) != ""
                         # A second move, refused above, still ends the value where it runs. A
                         # value one branch moved and this move moves again is not also leaked
                         # on the other branch's path: the program is refused once, at this
                         # move, as stage0 refuses it.
                         partial <- [held for held in partial if held != root] if moved_again
-                        consumed.push(root) if root != "" and affine_local(names, flags, root) and not affine_consumed(consumed, root)
+                        affine_consume_place(root, names, flags, consumed, table)
                         table <- note_affine_consumer(root, "", table) if root != "" and affine_local(names, flags, root)
                     Expr.Ident(name, line):
                         table <- report_affine_consumed(name, line.line, consumed, table)
+                        table <- report_affine_parts_consumed(name, line.line, consumed, table)
                         one_shot_used: sview = one_shot_capture_of(names, name)
                         table <- one_shot_report("use", name, one_shot_used, line, table) if one_shot_used != ""
                     # `x.field` reports on x itself. `f(move h).field` has no affine root of its
@@ -37,10 +39,12 @@ extend Semantic:
                         field_object_root: sview = affine_root(object)
                         table <- report_affine_consumed(field_object_root, line.line, consumed, table)
                         table <- walk_affine_expression(object, names, flags, consumed, partial, table) if field_object_root == ""
+                        table <- walk_affine_part(expression, line.line, consumed, table)
                     Expr.Index(object, index, line):
                         index_object_root: sview = affine_root(object)
                         table <- report_affine_consumed(index_object_root, line.line, consumed, table)
                         table <- walk_affine_expression(object, names, flags, consumed, partial, table) if index_object_root == ""
+                        table <- walk_affine_part(expression, line.line, consumed, table)
                         table <- walk_affine_expression(index, names, flags, consumed, partial, table)
                     Expr.Call(callee, arguments, argument_names, line):
                         for argument in arguments |table, consumed, partial| -> table:
@@ -48,7 +52,7 @@ extend Semantic:
                             taken: sview = implicitly_moved_local(argument, names, flags, table)
                             consumed.push(taken) if taken != "" and not affine_consumed(consumed, taken)
                             # The call takes the argument it is handed, moved or implicitly.
-                            argument_consumer: sview = taken if taken != "" else moved_argument_root(argument, names, flags)
+                            argument_consumer: sview = taken if taken != "" else moved_argument_root(argument, names, flags, table)
                             if argument_consumer != "":
                                 rebind consumer_spelling: sview @source, table = affine_consumer_spelling(callee, table)
                                 table <- note_affine_consumer(argument_consumer, consumer_spelling, table)
@@ -193,15 +197,16 @@ extend Semantic:
                             try_exit_leaks(line, in_scope, consumed, leaked, try_lines)
                             # A declaration binds a fresh value: an earlier binding's consumption
                             # (say, in a sibling branch) says nothing about it.
-                            consumed <- [held for held in consumed if held != name]
-                            partial <- [held for held in partial if held != name]
+                            consumed <- [held for held in consumed if not affine_place_within(held, name)]
+                            partial <- [held for held in partial if not affine_place_within(held, name)]
                             local_type: sview @source = affine_call_local_type(type_expression, value, names, local_types, local_type_ids, current_module, file.enum_annotations, function_line, line, table)
                             local_type_id: mutable u32 = affine_call_type_expression_type_id(type_expression, current_module, line, function_line, file.enum_annotations, 0, table) if type_expression is not Expr.Absent else affine_call_argument_type_id(value, current_module, function_line, file.enum_annotations, names, local_types, local_type_ids, table)
                             names.push(name)
                             local_types.push(local_type)
                             local_type_ids.push(local_type_id)
                             flags.push(affine_type_expression(type_expression, table))
-                            in_scope.push(name) if linear_local_type(type_expression, value, current_module, linear_types, table) != ""
+                            table <- affine_bind_parts(name, AffineBindingSource{annotation: type_expression, value: value, type_id: local_type_id, declared: line}, file.enum_annotations, linear_types, names, local_types, local_type_ids, flags, in_scope, table)
+                            in_scope.push(name) if not affine_has_parts(name, table) and linear_local_type(type_expression, value, current_module, linear_types, table) != ""
                             one_shot_register(name, bound_moved, names, local_types, local_type_ids, flags)
                         Stmt.Assign(target, operator, value, line):
                             assign_bound_moved: mutable darray[sview] = []
@@ -213,9 +218,10 @@ extend Semantic:
                             try_exit_leaks(line, in_scope, consumed, leaked, try_lines)
                             # `o <- K{...}` RE-INITIALISES `o`: its consumption is discharged and a
                             # later move is legal again, exactly as stage0 accepts.
-                            reinit_name: sview = ident_name_of(target)
-                            consumed <- [held for held in consumed if held != reinit_name] if operator == TokenKind.LArrow and reinit_name != ""
-                            partial <- [held for held in partial if held != reinit_name] if operator == TokenKind.LArrow and reinit_name != ""
+                            reinit_place: sview = affine_moved_place(target, table)
+                            reinitialized: bool = operator == TokenKind.LArrow and reinit_place != "" and (ident_name_of(target) != "" or affine_is_part(reinit_place, table))
+                            consumed <- [held for held in consumed if not affine_place_within(held, reinit_place)] if reinitialized
+                            partial <- [held for held in partial if not affine_place_within(held, reinit_place)] if reinitialized
                             # An un-annotated `t = Ticket.new(...)` binds a fresh linear local (parsed
                             # as Assign, not VarDecl); register it so a later `move t` is tracked.
                             assign_name: sview = ident_name_of(target)
@@ -236,8 +242,9 @@ extend Semantic:
                                 names.push(assign_name)
                                 local_types.push(assign_local_type)
                                 flags.push(assign_is_linear or inferred_owner)
-                            in_scope.push(assign_name) if assign_is_linear
                             local_type_ids.push(assign_local_type_id) if assign_is_linear or add_call_binding
+                            table <- affine_bind_parts(assign_name, AffineBindingSource{annotation: (Ast::Expr.Absent), value: value, type_id: assign_local_type_id, declared: line}, file.enum_annotations, linear_types, names, local_types, local_type_ids, flags, in_scope, table) if assign_is_linear or add_call_binding
+                            in_scope.push(assign_name) if assign_is_linear and not affine_has_parts(assign_name, table)
                             one_shot_register(assign_name, assign_bound_moved, names, local_types, local_type_ids, flags) if assign_name != ""
                         Stmt.Expr(expression, line):
                             table <- walk_affine_statement_value(expression, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
@@ -264,8 +271,7 @@ extend Semantic:
                             match value:
                                 returned:
                                     table <- walk_affine_statement_value(returned, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
-                                    returned_root: sview = affine_root(returned)
-                                    consumed.push(returned_root) if returned_root != "" and affine_local(names, flags, returned_root) and not affine_consumed(consumed, returned_root)
+                                    affine_consume_place(affine_moved_place(returned, table), names, flags, consumed, table)
                                 _:
                                     pass
                             # Every linear local in scope that this path has not consumed is
@@ -527,74 +533,3 @@ extend Semantic:
                     Stmt.Block(body: block_body, _): affine_body_exits(block_body, file, current_module, table)
                     Stmt.Match(_, arms, position): affine_match_leaves(arms, position, file, current_module, table)
                     _: false
-
-        # A loop body runs once per iteration, so walk it against a copy of the state. An
-        # outer affine local still consumed when the iteration ends is consumed AGAIN by the
-        # next one (a double move: two `__drop__`s, two `fclose`s) unless the body always
-        # leaves the loop, and both compilers report it. What the body consumed stays
-        # consumed after the loop, as stage0 does (`while ...: sink(move t)` then `t.v`).
-        # Names the body or the loop header declares, at any depth, are per-iteration and
-        # never leak out.
-        def walk_affine_loop_body(body: darray[Ast::Stmt], current_module: sview @source, function_line: Ast::Pos, file: Ast::File&, loop_variables: darray[sview @source]&, loop_iterable: Ast::Expr, loop_pos: Ast::Pos, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, consumed: mutable darray[sview]&, partial: mutable darray[sview]&, broken: mutable darray[sview]&, continued: mutable darray[sview]&, in_scope: mutable darray[sview]&, leaked: mutable darray[sview]&, linear_types: darray[LinearDeclaration]&, consuming_fns: darray[sview]&, consuming_positions: darray[usize]&, try_lines: darray[u32]&, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
-                outer_count: usize = names.count
-                loop_type_ids: darray[u32] = affine_call_loop_variable_type_ids(loop_iterable, current_module, function_line, file.enum_annotations, loop_variables.count, names, local_type_ids, table)
-                loop_types: mutable darray[sview @source] = []
-                for loop_type_id in loop_type_ids |loop_types, table|:
-                    inferred: InferType = infer_from_type_id(loop_type_id, table)
-                    loop_types.push(stage0_value_spelling(inferred) if inferred.kind != SemTypeKind.Unknown else "__firm_scope_binder__")
-                loop_local_names: mutable darray[sview] = []
-                loop_local_lines: mutable darray[Ast::Pos] = []
-                collect_linear_locals(body, current_module, linear_types, table, loop_local_names, loop_local_lines)
-                for loop_variable_index in 0..<loop_variables.count |loop_variable_index, loop_types, loop_type_ids, loop_variables, names, local_types, local_type_ids, flags|:
-                    names.push(loop_variables[loop_variable_index])
-                    local_types.push(loop_types[loop_variable_index])
-                    local_type_ids.push(loop_type_ids[loop_variable_index])
-                    flags.push(false)
-                body_consumed: mutable darray[sview] = []
-                body_consumed.extend(consumed)
-                # States at this loop's own `break`s (a nested loop collects its own).
-                body_broken: mutable darray[sview] = []
-                body_continued: mutable darray[sview] = []
-                # The sentinel "" marks where this body's scope starts: `break`/`continue`
-                # leave only the linear locals above it.
-                loop_scope_mark: usize = in_scope.count
-                in_scope.push("")
-                table <- walk_affine_statements(body, current_module, function_line, file, names, local_types, local_type_ids, flags, body_consumed, partial, body_broken, body_continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
-                in_scope.truncate(loop_scope_mark)
-                body_exits: bool = affine_body_exits(body, file, current_module, table)
-                # After the loop a value is consumed if the fall-through end of the body (when
-                # it has one; `continue` paths merge into it) or any `break` consumed it. A body
-                # that always leaves by `return` contributes nothing to the code after the loop.
-                for consumed_name in body_consumed |consumed, table| -> table:
-                    declared_inside: mutable bool = affine_body_declares(body, consumed_name) or any local_name in loop_local_names where local_name == consumed_name
-                    declared_inside <- true if any loop_variable in loop_variables where loop_variable == consumed_name
-                    declared_inside <- true if not affine_bound_before(names, outer_count, consumed_name)
-                    if not declared_inside and not affine_consumed(consumed, consumed_name) and not body_exits:
-                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: consumed_name, pos: loop_pos, line: loop_pos.line, expected: "loop", actual: ""})
-                        consumed.push(consumed_name)
-                    # A linear local the body declares AND consumes was discharged within its
-                    # own iteration; record it so the scope-exit leak check (keyed by name over
-                    # the whole function) sees it. It is out of scope after the loop, so no
-                    # later use can observe this; one the body leaves unconsumed stays a leak.
-                    consumed.push(consumed_name) if declared_inside and not affine_consumed(consumed, consumed_name)
-                # A `continue` state is a second back edge: consumed there and live on entry is
-                # consumed again by the next iteration, and it also reaches the code after the
-                # loop when that iteration is the last.
-                for continued_name in body_continued |consumed, table| -> table:
-                    continued_inside: mutable bool = affine_body_declares(body, continued_name) or any local_name in loop_local_names where local_name == continued_name
-                    continued_inside <- true if any loop_variable in loop_variables where loop_variable == continued_name
-                    continued_inside <- true if not affine_bound_before(names, outer_count, continued_name)
-                    if not continued_inside and not affine_consumed(consumed, continued_name):
-                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: continued_name, pos: loop_pos, line: loop_pos.line, expected: "loop", actual: ""})
-                        consumed.push(continued_name)
-                    # Discharged within its own iteration on this path (see body_consumed).
-                    consumed.push(continued_name) if continued_inside and not affine_consumed(consumed, continued_name)
-                # A body-declared name consumed at a `break` was discharged in its iteration.
-                for broken_name in body_broken |consumed|:
-                    consumed.push(broken_name) if not affine_consumed(consumed, broken_name)
-                names.truncate(outer_count)
-                local_types.truncate(outer_count)
-                local_type_ids.truncate(outer_count)
-                flags.truncate(outer_count)
-
