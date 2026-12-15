@@ -1,8 +1,9 @@
 """
 Stores of an array in storage that outlives the region the array is allocated in.
 
-Through a reference the body made, by a cast or from another reference, nothing tells which
-region the storage belongs to:
+This walks a function body, keeps track of what its names stand for (scope.elisa), and hands
+each store to array_stores.elisa. Through a reference the body made, by a cast, from another
+reference or to a local, nothing tells which region the storage belongs to:
 
     state: mutable State& = context.cast[mutable State&]
     state.sites <- [1, 2, 3]        # no region to allocate the array in
@@ -11,7 +12,8 @@ region the storage belongs to:
 
 The first two are reported where the body has no region of its own, the third always.
 Elements (`state.sites[0] <- 4`), an empty literal and an array the caller owns are stored as
-they are. Calls that store one argument in another are checked by kept_array_arguments.elisa.
+they are. Stores through a reference parameter are checked by parameter_stores.elisa, and calls
+that store one argument in another by kept_array_arguments.elisa.
 
 The wording, the positions and the limits are Stage0's: `mine if chosen else other` between
 two local arrays is accepted there, and so here.
@@ -19,89 +21,6 @@ two local arrays is accepted there, and so here.
 
 extend Semantic:
     private:
-        # The declared type of PLACE, reached through a reference the body made, or Absent.
-        def made_reference_place_type(place: Ast::Expr, store_scope: StoreScope&, file: Ast::File&, table: SymbolTable&) -> Ast::Expr:
-            can Memory.Allocate, Abort.Panic:
-                cast_type: Ast::Expr = cast_reference_type(place)
-                return cast_type if not (cast_type is Expr.Absent)
-                match place:
-                    Expr.Paren(inner, _):
-                        return made_reference_place_type(inner, store_scope, file, table)
-                    Expr.Field(object, field_name, _):
-                        return reference_store_field_type(made_reference_place_type(object, store_scope, file, table), field_name, file, &table.struct_field_types)
-                    Expr.Index(object, _, _):
-                        return clr_element_type(made_reference_place_type(object, store_scope, file, table))
-                    Expr.Ident(name, _):
-                        row: i64 = store_scope_row(store_scope, name)
-                        return (Ast::Expr.Absent) if row < 0 or store_scope.bindings[row.usize()].kind != StoreBindingKind.MadeReference
-                        return store_scope.bindings[row.usize()].type_expression
-                    _:
-                        return (Ast::Expr.Absent)
-
-        # Inside a block that allocates in a region of its own or in a named owner.
-        def in_region_block(store_scope: StoreScope&) -> bool:
-            store_scope.in_owner or store_scope.depth > 1
-
-        # Whether CALLEE returns an array it allocated, by itself or inside another value.
-        def is_allocating_function(callee: Ast::Expr, facts: RegionArrayFacts&) -> bool:
-            can Abort.Panic:
-                return match callee:
-                    Expr.Ident(name, _) | Expr.Scope(_, name, _) | Expr.Field(_, name, _): name_set_contains(facts.allocating_functions, name)
-                    _: false
-
-        # Whether VALUE calls a function that returns an array it allocated, on either side of
-        # a conditional.
-        def may_yield_fresh_array(value: Ast::Expr, facts: RegionArrayFacts&) -> bool:
-            can Abort.Panic:
-                match value:
-                    Expr.Paren(inner, _) | Expr.Move(inner, _):
-                        return may_yield_fresh_array(inner, facts)
-                    Expr.If(_, then_value, else_value, _):
-                        return may_yield_fresh_array(then_value, facts) or may_yield_fresh_array(else_value, facts)
-                    Expr.Call(callee, _, _, _):
-                        return is_fresh_array_function(callee, facts)
-                    _:
-                        return false
-
-        # Whether VALUE is an array in the body's own region. A `region` block's arrays are the
-        # region escape check's.
-        def is_body_region_array(value: Ast::Expr, store_scope: StoreScope&, facts: RegionArrayFacts&) -> bool:
-            can Abort.Panic:
-                match value:
-                    Expr.Paren(inner, _) | Expr.Move(inner, _):
-                        return is_body_region_array(inner, store_scope, facts)
-                    Expr.Ident(_, _):
-                        array: RegionArrayOrigin = passed_region_array(value, store_scope)
-                        return array.found and array.depth == 1
-                    _:
-                        return not in_region_block(store_scope) and may_yield_fresh_array(value, facts)
-
-        # Checks VALUE stored in a place of type PLACE_TYPE that a made reference reaches.
-        def check_made_reference_store(value: Ast::Expr, place_type: Ast::Expr, store_scope: mutable StoreScope&, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
-                return if clr_container_head(place_type) == ""
-                store_scope.unplaced.push(UnplacedAllocation{value: value, place_type: place_type, growth_method: "", position: Ast::expr_pos(value)}) if not in_region_block(store_scope)
-                if is_body_region_array(value, store_scope, facts):
-                    position: Ast::Pos = Ast::expr_pos(value)
-                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AutoRegionStoreEscape, name: "", pos: position, line: position.line, expected: "", actual: ""})
-
-        def is_growth_method(name: sview) -> bool:
-            name == "push" or name == "extend" or name == "reserve" or name == "resize"
-
-        def add_unplaced_growth(method: sview @source, position: Ast::Pos, store_scope: mutable StoreScope&) -> void:
-            can Memory.Allocate, Abort.Panic:
-                store_scope.unplaced.push(UnplacedAllocation{value: (Ast::Expr.Absent), place_type: (Ast::Expr.Absent), growth_method: method, position: position}) if not in_region_block(store_scope)
-
-        # Checks `RECEIVER.METHOD(ARGUMENTS)` where RECEIVER is a darray that a made reference
-        # reaches.
-        def check_made_reference_growth(receiver: Ast::Expr, method: sview @source, arguments: darray[Ast::Expr], position: Ast::Pos, store_scope: mutable StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
-                return if not is_growth_method(method)
-                grown: Ast::Expr = made_reference_place_type(receiver, store_scope, file, table)
-                return if clr_container_head(grown) != "darray"
-                add_unplaced_growth(method, position, store_scope)
-                table <- check_made_reference_store(arguments[0], clr_element_type(grown), store_scope, facts, table) if method == "push" and arguments.count == 1
-
         def check_array_stores_in_all(expressions: darray[Ast::Expr], store_scope: mutable StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
             can Global{Read,Write}, Memory.Allocate, Abort.Panic:
                 for expression in expressions |table, store_scope| -> table:
@@ -116,7 +35,7 @@ extend Semantic:
                         store_scope.has_body_region <- true if not in_region_block(store_scope) and is_allocating_function(callee, facts)
                         if callee is Expr.Field(receiver, method, _):
                             table <- check_array_stores_in(receiver, store_scope, file, facts, table)
-                            table <- check_made_reference_growth(receiver, method, arguments, position, store_scope, file, facts, table)
+                            table <- check_container_growth(receiver, method, arguments, position, store_scope, file, facts, table)
                         table <- check_array_stores_in_all(arguments, store_scope, file, facts, table)
                         table <- check_kept_arguments(callee, arguments, argument_names, store_scope, file, facts, table)
                     Expr.Field(inner, _, _) | Expr.Unary(_, inner, _) | Expr.Move(inner, _) | Expr.Paren(inner, _) | Expr.RegionNew(inner, _, _) | Expr.Refinement(inner, _, _):
@@ -192,14 +111,14 @@ extend Semantic:
                 name: sview = ident_name_of(target)
                 if name != "" and operator == TokenKind.Assign:
                     # `=` makes a new binding, where `<-` writes to the one there is.
-                    bind_stored_value(name, (Ast::Expr.Absent), value, store_scope, facts)
+                    bind_stored_value(name, (Ast::Expr.Absent), value, store_scope, file, facts, table)
                     return
                 return if operator != TokenKind.LArrow and operator != TokenKind.PlusEq
-                place_type: Ast::Expr = made_reference_place_type(target, store_scope, file, table)
                 if operator == TokenKind.LArrow:
-                    table <- check_made_reference_store(value, place_type, store_scope, facts, table)
-                elif clr_container_head(place_type) == "darray":
-                    add_unplaced_growth("push", stored_place_position(target), store_scope)
+                    table <- check_written_array(target, value, store_scope, file, facts, table)
+                    return
+                place: StoredPlace = stored_place(target, store_scope, file, facts, table)
+                add_unplaced_growth("darray", "push", stored_place_position(target), store_scope) if clr_container_head(place.type_expression) == "darray" and grows_unplaced(place, target, store_scope)
 
         # Checks the body of a block. An `in` block allocates in OWNER, a `region` block in
         # the region OWNER, freed at its end.
@@ -232,7 +151,7 @@ extend Semantic:
                         if emit_ast_local_has_region(file.local_region_annotations, name, position.line):
                             bind_unknown(name, store_scope)
                         else:
-                            bind_stored_value(name, type_expression, value, store_scope, facts)
+                            bind_stored_value(name, type_expression, value, store_scope, file, facts, table)
                     Stmt.Assign(target, operator, value, _):
                         table <- check_assigned_array(target, operator, value, store_scope, file, facts, table)
                     Stmt.Return(returned, _):
@@ -272,9 +191,4 @@ extend Semantic:
         def check_function_array_stores(body: darray[Ast::Stmt], store_scope: mutable StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
             can Global{Read,Write}, Memory.Allocate, Abort.Panic:
                 table <- check_region_array_stores(body, store_scope, file, facts, table)
-                return if store_scope.has_body_region
-                for allocation in store_scope.unplaced |table| -> table:
-                    if allocation.growth_method == "":
-                        table <- report_reference_store_value(allocation.value, allocation.place_type, table)
-                    else:
-                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DarrayPushArenaRequired, name: allocation.growth_method, pos: allocation.position, line: allocation.position.line, expected: "", actual: ""})
+                table <- report_unplaced_allocations(store_scope.unplaced, table) if not store_scope.has_body_region

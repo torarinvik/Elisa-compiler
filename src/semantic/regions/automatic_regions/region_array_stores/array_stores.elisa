@@ -1,0 +1,134 @@
+"""
+One store of an array, or one growth of a container, in a place the body does not own.
+
+A store is checked for the array's region: the body's own region, or a `region` block's, is
+freed before the place is. A growth, or a literal stored as it is, is checked for having a
+region at all, which is only known once the whole body has been walked.
+"""
+
+extend Semantic:
+    private:
+        # Inside a block that allocates in a region of its own or in a named owner.
+        def in_region_block(store_scope: StoreScope&) -> bool:
+            store_scope.in_owner or store_scope.depth > 1
+
+        # The region array VALUE leaves behind where it is stored: that of a local or a part of
+        # one, a clone, or what a function returns. A literal takes the region of the place.
+        def stored_region_array(value: Ast::Expr, store_scope: StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> RegionArrayOrigin:
+            can Memory.Allocate, Abort.Panic:
+                return array_allocated_here(store_scope) if is_clone_call(value) or may_yield_fresh_array(value, facts)
+                local_region_array(value, false, store_scope, file, facts, table)
+
+        # Reports VALUE, an array of the region ARRAY tells of, stored in storage freed later.
+        def report_escaping_array(value: Ast::Expr, array: RegionArrayOrigin, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                position: Ast::Pos = Ast::expr_pos(value)
+                inferred: bool = array.region == ""
+                kind: DiagnosticKind = DiagnosticKind.AutoRegionStoreEscape if inferred else DiagnosticKind.RegionStoreEscape
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: kind, name: "", pos: position, line: position.line, expected: "", actual: array.region, state_code: 0 if inferred else 4})
+
+        # Checks VALUE stored in a place of type PLACE_TYPE that a made reference reaches or,
+        # where ESCAPES is false, in a struct the body holds a copy of.
+        def check_reference_store(value: Ast::Expr, place_type: Ast::Expr, escapes: bool, store_scope: mutable StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not place_holds_array(place_type, facts.array_structs)
+                store_scope.unplaced.push(UnplacedAllocation{value: value, place_type: place_type, container: "", growth_method: "", position: Ast::expr_pos(value)}) if clr_container_head(place_type) != "" and not in_region_block(store_scope)
+                return if not escapes
+                array: RegionArrayOrigin = stored_region_array(value, store_scope, file, facts, table)
+                table <- report_escaping_array(value, array, table) if array.found
+
+        # Whether `METHOD(...)` with COUNT arguments grows a CONTAINER: "darray", "dict" or
+        # "set". An array's method with a wrong number of arguments is reported for that alone.
+        def is_container_growth(container: sview, method: sview, count: usize) -> bool:
+            return when container:
+                "darray" -> method in {"push", "extend", "reserve", "resize"} and count == 1
+                "dict" -> method in {"put", "reserve", "get_or_insert"}
+                "set" -> method in {"add", "reserve"}
+                _ -> false
+
+        # Whether no region is known for the containers in PLACE, named by EXPRESSION, to grow
+        # into. The region of a parameter holds the containers in its own fields, and none in
+        # an element of one.
+        def grows_unplaced(place: StoredPlace, expression: Ast::Expr, store_scope: StoreScope&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match place.kind:
+                    StoreBindingKind.MadeReference:
+                        return alias_parameter(expression, store_scope) == ""
+                    StoreBindingKind.CopiedValue:
+                        return true
+                    StoreBindingKind.CallerReference:
+                        return place.through_element if root_is_container(place, store_scope)
+                        return names_element(expression)
+                    _:
+                        return false
+
+        # The darray parameter EXPRESSION is another name of, or "".
+        def alias_parameter(expression: Ast::Expr, store_scope: StoreScope&) -> sview @source:
+            can Abort.Panic:
+                row: i64 = store_scope_row(store_scope, ident_name_of(expression))
+                store_scope.bindings[row.usize()].parameter if row >= 0 else sview("", 0, 0)
+
+        # Whether the parameter PLACE is rooted at is a container itself.
+        def root_is_container(place: StoredPlace, store_scope: StoreScope&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                row: i64 = store_scope_row(store_scope, place.root)
+                row >= 0 and clr_container_head(store_scope.bindings[row.usize()].type_expression) != ""
+
+        def names_element(expression: Ast::Expr) -> bool:
+            match expression:
+                Expr.Paren(inner, _):
+                    return names_element(inner)
+                _:
+                    return expression is Expr.Index(_, _, _)
+
+        def add_unplaced_growth(container: sview @source, method: sview @source, position: Ast::Pos, store_scope: mutable StoreScope&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                store_scope.unplaced.push(UnplacedAllocation{value: (Ast::Expr.Absent), place_type: (Ast::Expr.Absent), container: container, growth_method: method, position: position}) if not in_region_block(store_scope)
+
+        # The value the growth `METHOD(ARGUMENTS)` adds to a container, or Absent.
+        def added_value(method: sview, arguments: darray[Ast::Expr]) -> Ast::Expr:
+            return arguments[0] if method == "push"
+            return arguments[1] if method == "put" and arguments.count == 2
+            (Ast::Expr.Absent)
+
+        # Checks `RECEIVER.METHOD(ARGUMENTS)` where RECEIVER is a container the body does not
+        # own.
+        def check_container_growth(receiver: Ast::Expr, method: sview @source, arguments: darray[Ast::Expr], position: Ast::Pos, store_scope: mutable StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                place: StoredPlace = stored_place(receiver, store_scope, file, facts, table)
+                container: sview = clr_container_head(place.type_expression)
+                return if not is_container_growth(container, method, arguments.count)
+                add_unplaced_growth(container, method, position, store_scope) if grows_unplaced(place, receiver, store_scope)
+                added: Ast::Expr = added_value(method, arguments)
+                return if added is Expr.Absent
+                if place.kind == StoreBindingKind.CallerReference:
+                    table <- check_parameter_push(place, added, store_scope, file, facts, table)
+                    return
+                parameter: sview @source = alias_parameter(receiver, store_scope)
+                table <- check_alias_push(parameter, added, store_scope, file, facts, table) if parameter != ""
+                if place.kind == StoreBindingKind.MadeReference or place.kind == StoreBindingKind.CopiedValue:
+                    table <- check_reference_store(added, clr_element_type(place.type_expression), place.kind == StoreBindingKind.MadeReference, store_scope, file, facts, table)
+
+        # Checks `TARGET <- VALUE`.
+        def check_written_array(target: Ast::Expr, value: Ast::Expr, store_scope: mutable StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                place: StoredPlace = stored_place(target, store_scope, file, facts, table)
+                match place.kind:
+                    StoreBindingKind.MadeReference:
+                        table <- check_reference_store(value, place.type_expression, true, store_scope, file, facts, table)
+                    StoreBindingKind.CallerReference:
+                        table <- check_parameter_store(place, target, value, store_scope, file, facts, table)
+                    StoreBindingKind.CopiedValue:
+                        table <- check_reference_store(value, place.type_expression, false, store_scope, file, facts, table) if ident_name_of(target) == ""
+                    _:
+                        pass
+                rebind_stored_value(ident_name_of(target), value, store_scope, file, facts, table) if ident_name_of(target) != ""
+
+        # Reports what had no region to allocate in, where the body has none of its own.
+        def report_unplaced_allocations(unplaced: darray[UnplacedAllocation]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for allocation in unplaced |table| -> table:
+                    if allocation.growth_method == "":
+                        table <- report_reference_store_value(allocation.value, allocation.place_type, table)
+                    else:
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DarrayPushArenaRequired, name: allocation.growth_method, pos: allocation.position, line: allocation.position.line, expected: allocation.container, actual: ""})

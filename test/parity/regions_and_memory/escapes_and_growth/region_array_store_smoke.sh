@@ -6,6 +6,7 @@
 #   state.sites <- [1, 2, 3]       # no region to allocate in
 #   state.sites.push(4)            # no region to grow into
 #   state.sites <- local_array     # the array is freed with the body
+#   param.rows[0] <- local_array   # so is the array in the parameter's element
 #   keep(hold, sent)               # keep stores the caller's local `sent` in `hold`
 #
 # The checks are in src/semantic/regions/automatic_regions/region_array_stores.
