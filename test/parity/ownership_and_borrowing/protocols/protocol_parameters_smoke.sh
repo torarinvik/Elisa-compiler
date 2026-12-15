@@ -785,6 +785,14 @@ check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_protocol" 
 check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_hidden_protocol" main
 check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_protocol_collection" main
 for compiler in "$STAGE0" "$STAGE1"; do
+    if "$compiler" -emit obj -O2 -o "$WORK/crossed-resumable.o" "$ROOT/test/parity/fixtures/resumable_hidden_protocol/crossed_state.elisa" >"$WORK/crossed-resumable.log" 2>&1; then
+        echo "FAIL: $compiler accepted hidden state from another suspended receiver" >&2
+        exit 1
+    fi
+    test ! -e "$WORK/crossed-resumable.o"
+    grep -Eq 'other\.State, got .*reader\.State|incompatible hidden state' "$WORK/crossed-resumable.log"
+done
+for compiler in "$STAGE0" "$STAGE1"; do
     if "$compiler" -emit obj -O0 -o "$WORK/missing-generic-callback.o" "$generic_effect_fixture/missing_instance.elisa" >"$WORK/missing-generic-callback.log" 2>&1; then
         echo "FAIL: $compiler used Adjust[i64] to satisfy the missing Adjust[i32] operation" >&2
         exit 1
