@@ -1,0 +1,108 @@
+"""
+A view that leaves the region it points into by way of a call:
+
+    region scratch:
+        bytes: mutable darray[u8] = []
+        return Text::part(bytes[0:bytes.count])
+
+`part` hands back a piece of its argument, so its result reads freed memory once `scratch` ends.
+The walk in check_region_escape.elisa follows a value by its own shape and a called function by
+its bare name; this check reads what each called function hands back (borrow_summaries.elisa)
+and follows it through locals, fields and tuples.
+
+A function is read when it opens a region, or when it returns something that cannot own storage
+and declares a container, whose buffer ends with the call.
+"""
+include "./borrow_facts.elisa"
+include "./borrowing_functions.elisa"
+include "./borrowed_types.elisa"
+include "./borrowed_values.elisa"
+include "./borrowed_calls.elisa"
+include "./borrow_statements.elisa"
+include "./borrow_summaries.elisa"
+
+extend Semantic:
+    private:
+        def borrow_function_is_checked(function: BorrowingFunction, state: mutable BorrowState&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if function.declaration is Decl.Func(_, parameters, _, body, _, _, _):
+                    return true if borrow_opens_region(body)
+                    return false if function.return_type_id == 0 or auto_region_params_mention_arena(parameters)
+                    answer: BorrowTypeAnswer = borrow_type_answer(function.return_type_id, state, table)
+                    return answer.carries and not answer.owns_storage and borrow_makes_container(body)
+                false
+
+        def borrow_opens_region(statements: darray[Ast::Stmt]) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements:
+                    found: bool = match statement:
+                        Stmt.Block(kind, _, _, body, _): kind == "region" or borrow_opens_region(body)
+                        Stmt.If(_, then_body, else_body, _): borrow_opens_region(then_body) or borrow_opens_region(else_body)
+                        Stmt.While(_, body, _): borrow_opens_region(body)
+                        Stmt.For(_, _, _, body, _): borrow_opens_region(body)
+                        Stmt.Match(_, arms, _): any arm in arms where borrow_opens_region(arm.body)
+                        _: false
+                    return true if found
+                false
+
+        def borrow_makes_container(statements: darray[Ast::Stmt]) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements:
+                    found: bool = match statement:
+                        Stmt.VarDecl(_, type_expression, value, _): borrow_declares_container(type_expression, value)
+                        Stmt.Block(_, _, _, body, _): borrow_makes_container(body)
+                        Stmt.If(_, then_body, else_body, _): borrow_makes_container(then_body) or borrow_makes_container(else_body)
+                        Stmt.While(_, body, _): borrow_makes_container(body)
+                        Stmt.For(_, _, _, body, _): borrow_makes_container(body)
+                        Stmt.Match(_, arms, _): any arm in arms where borrow_makes_container(arm.body)
+                        _: false
+                    return true if found
+                false
+
+        # Report FINDING unless another check already refuses that statement. The return walk's
+        # own row for the same region takes the precedence of this one, which hides the less
+        # exact sentence beside it.
+        def borrow_report(finding: BorrowFinding, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                line: u32 = finding.position.line
+                if finding.destination != "":
+                    return if any diagnostic in table.diagnostics where diagnostic.line == line and diagnostic.kind in {DiagnosticKind.RegionStoreEscape, DiagnosticKind.LocalRegionReferenceEscape}
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscape, name: finding.destination, pos: finding.position, line: line, expected: "", actual: finding.region, state_code: 1})
+                    return
+                for row in 0..<table.diagnostics.count |table|:
+                    continue if table.diagnostics[row].line != line
+                    if table.diagnostics[row].kind == DiagnosticKind.RegionReturnDependency:
+                        return if table.diagnostics[row].state_code != 1 or finding.region == ""
+                        table.diagnostics[row] <- borrow_return_diagnostic(finding)
+                        return
+                    return if table.diagnostics[row].kind == DiagnosticKind.LocalRegionReferenceEscape
+                    return if finding.region == "" and borrow_names_unnamed_storage(table.diagnostics[row].kind)
+                if finding.returns_reference and finding.region != "":
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.LocalRegionReferenceEscape, name: "", pos: finding.position, line: line, expected: "", actual: finding.region})
+                    return
+                table.diagnostics <- table.diagnostics.push(borrow_return_diagnostic(finding))
+
+        # A refusal of a return that already covers storage no region block names.
+        def borrow_names_unnamed_storage(kind: DiagnosticKind) -> bool:
+            kind in {
+                DiagnosticKind.LocalViewEscapesReturn,
+                DiagnosticKind.AutoRegionReturnEscape,
+                DiagnosticKind.RegionReturnEscape,
+                DiagnosticKind.RegionAggregateReturnEscape,
+                DiagnosticKind.RegionValueEscapesReturn
+            }
+
+        # State code 2 words the sentence for storage that no region block names.
+        def borrow_return_diagnostic(finding: BorrowFinding) -> Diagnostic:
+            can Memory.Allocate, Abort.Panic:
+                Diagnostic{kind: DiagnosticKind.RegionReturnDependency, name: finding.region, pos: finding.position, line: finding.position.line, expected: "", actual: "", state_code: 2 if finding.region == "" else 0}
+
+    public:
+        def check_region_call_results(file: Ast::File&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                state: mutable BorrowState = borrow_collect_functions(file, table) can Global{Read,Write}
+                for index in 0..<state.functions.count |state, table|:
+                    continue if state.functions[index].settled or not borrow_function_is_checked(state.functions[index], state, table)
+                    _ = borrow_summary(index, state, file, table)
+                for finding in state.findings |table|:
+                    borrow_report(finding, table)

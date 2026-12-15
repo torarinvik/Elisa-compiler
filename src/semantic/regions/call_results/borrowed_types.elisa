@@ -1,0 +1,174 @@
+"""
+The types the call result check reads to drop what cannot borrow: a byte read through a view
+points nowhere, and neither does a count. A type that is not known may borrow.
+"""
+extend Semantic:
+    private:
+        # What is known about one interned type.
+        struct BorrowTypeAnswer:
+            asked: bool = false
+            # A value of it can hold a view, a reference or a container.
+            carries: bool = true
+            # A value of it holds a container by value.
+            owns_storage: bool = false
+
+        def borrow_type_answer(type_id: u32, state: mutable BorrowState&, table: SymbolTable&) -> BorrowTypeAnswer:
+            can Memory.Allocate, Abort.Panic:
+                return BorrowTypeAnswer{asked: true} if type_id == 0 or type_id.usize() > table.type_row_kind.count
+                while state.type_carries.count <= type_id.usize() |state|:
+                    state.type_carries.push(BorrowTypeAnswer{})
+                known: BorrowTypeAnswer = state.type_carries[type_id.usize()]
+                return known if known.asked
+                no_owners: darray[sview @source] = []
+                answer: BorrowTypeAnswer = BorrowTypeAnswer{asked: true, carries: region_escape_type_id_carries_handles(type_id, &no_owners, table), owns_storage: borrow_type_owns_storage(type_id, 0, table)}
+                state.type_carries[type_id.usize()] <- answer
+                answer
+
+        # A value of TYPE_ID can borrow.
+        def borrow_type_carries(type_id: u32, state: mutable BorrowState&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                borrow_type_answer(type_id, state, table).carries
+
+        def borrow_type_owns_storage(type_id: u32, depth: usize, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                # A type that holds itself does so through a container or a reference, which end
+                # the search; the limit only guards against a malformed program.
+                return false if type_id == 0 or depth > 16
+                name: sview = interned_name(type_id, table)
+                match interned_kind(type_id, table):
+                    SemTypeKind.Container:
+                        return true if name in {"darray", "dict", "set", "dstr"}
+                        return borrow_type_owns_storage(interned_elem(type_id, 0, table), depth + 1, table) if name == "array"
+                    SemTypeKind.Optional | SemTypeKind.Tuple:
+                        for position in 0..<interned_elem_count(type_id, table):
+                            return true if borrow_type_owns_storage(interned_elem(type_id, position, table), depth + 1, table)
+                        return false
+                    SemTypeKind.Ref:
+                        return false
+                    _:
+                        return true if name == "dstr"
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = struct_field_owner_head(table, name)|:
+                    index: usize = row.usize()
+                    return true if table.struct_field_owner[index] == name and borrow_type_owns_storage(table.struct_field_type_id[index], depth + 1, table)
+                    row <- table.struct_field_owner_next[index]
+                false
+
+        # The program declares fields for a struct called NAME. The symbol table also lists the
+        # language's own types, such as `darray` and `view`, as structs, but without fields.
+        def borrow_has_fields(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = struct_field_owner_head(table, name)|:
+                    return true if table.struct_field_owner[row.usize()] == name
+                    row <- table.struct_field_owner_next[row.usize()]
+                false
+
+        # A container of the language. A generic struct such as `Key[output]` has the same kind.
+        def borrow_is_container(type_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                interned_kind(type_id, table) == SemTypeKind.Container and not borrow_has_fields(interned_name(type_id, table), table)
+
+        # TYPE_ID behind references and optionals.
+        def borrow_stripped_type_id(type_id: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                stripped: mutable u32 = type_id
+                while interned_kind(stripped, table) == SemTypeKind.Ref or interned_kind(stripped, table) == SemTypeKind.Optional |stripped|:
+                    stripped <- interned_elem(stripped, 0, table)
+                stripped
+
+        # The interned type of a local, from its annotation or the value it was made from.
+        def borrow_local_type_id(local: BorrowLocal, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                local.type_id if local.type_expression is Ast::Expr.Absent else region_escape_annotation_type_id(local.type_expression, table)
+
+        # The interned type of EXPRESSION, 0 where it is not known.
+        def borrow_value_type_id(expression: Ast::Expr, state: BorrowState&, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Ident(name, _):
+                        local: (found: bool, row: usize) = borrow_local_row(name, state)
+                        return borrow_local_type_id(state.locals[local.row], table) if local.found
+                        return global_type_id_of(name, table)
+                    Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Unary(TokenKind.Ampersand, inner, _) | Expr.Slice(inner, _, _, _) | Expr.RecordUpdate(inner, _, _) | Expr.If(_, inner, _, _):
+                        return borrow_value_type_id(inner, state, table)
+                    Expr.GetElse(guarded, _, _):
+                        guarded_id: u32 = borrow_value_type_id(guarded, state, table)
+                        return interned_elem(guarded_id, 0, table) if interned_kind(guarded_id, table) == SemTypeKind.Optional
+                        return guarded_id
+                    Expr.Construct(type_expression, _, _):
+                        return region_escape_named_type_id(region_escape_type_head_name(type_expression), table)
+                    Expr.Field(object, field, _):
+                        owner_id: u32 = borrow_stripped_type_id(borrow_value_type_id(object, state, table), table)
+                        return region_escape_field_type_id(interned_name(owner_id, table), field, table) if owner_id != 0
+                        return 0
+                    Expr.Index(object, _, _):
+                        return borrow_element_type_id(borrow_value_type_id(object, state, table), table)
+                    Expr.Call(callee, arguments, _, _):
+                        return borrow_call_type_id(callee, arguments.count, state, table)
+                    _:
+                        return 0
+
+        # The type all functions the call may run agree on.
+        def borrow_call_type_id(callee: Ast::Expr, argument_count: usize, state: BorrowState&, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                name: sview @source = borrow_callee_name(callee)
+                found: mutable u32 = 0
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = pft_chain_first(state.functions_by_name, name), found|:
+                    function: BorrowingFunction& = &state.functions[row.usize()]
+                    row <- state.functions_by_name.next[row.usize()]
+                    continue if function.name != name or argument_count > function.parameter_count
+                    return 0 if function.return_type_id == 0 or (found != 0 and found != function.return_type_id)
+                    found <- function.return_type_id
+                found
+
+        def borrow_callee_name(callee: Ast::Expr) -> sview @source:
+            can Abort.Panic:
+                match callee:
+                    Expr.Ident(name, _) | Expr.Scope(_, name, _) | Expr.Field(_, name, _):
+                        return name
+                    Expr.Paren(inner, _) | Expr.Index(inner, _, _) | Expr.IndexN(inner, _, _):
+                        return borrow_callee_name(inner)
+                    _:
+                        return ""
+
+        # The type of what indexing or walking a value of TYPE_ID gives: a byte for a string.
+        def borrow_element_type_id(type_id: u32, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                container: u32 = borrow_stripped_type_id(type_id, table)
+                return 0 if container == 0
+                return region_escape_named_type_id("i64", table) if interned_kind(container, table) == SemTypeKind.String or interned_name(container, table) == "dstr"
+                return 0 if not borrow_is_container(container, table)
+                interned_elem(container, 1 if interned_name(container, table) == "dict" else 0, table)
+
+        # The facts a walk over ITERABLE gives each item. Only items of a known type that can
+        # borrow take them, so copying the bytes of a view borrows nothing.
+        def borrow_item_facts(iterable: Ast::Expr, facts: BorrowFacts, state: mutable BorrowState&, table: SymbolTable&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic:
+                return facts if borrow_facts_are_empty(facts)
+                container_id: u32 = borrow_stripped_type_id(borrow_value_type_id(iterable, state, table), table)
+                return BorrowFacts{} if not borrow_is_container(container_id, table)
+                borrow_plain_facts(facts.elements) if borrow_elements_carry(container_id, state, table) else BorrowFacts{}
+
+        # An element, or a key, of a container of CONTAINER_ID can borrow.
+        def borrow_elements_carry(container_id: u32, state: mutable BorrowState&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for position in 0..<interned_elem_count(container_id, table) |state|:
+                    element: u32 = interned_elem(container_id, position, table)
+                    return true if element != 0 and borrow_type_carries(element, state, table)
+                false
+
+        # Reading FIELD of OBJECT can give a value that borrows. Where the owner's type is not
+        # known, every struct with such a field is asked.
+        def borrow_field_carries(object: Ast::Expr, field: sview, state: mutable BorrowState&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                owner_id: u32 = borrow_stripped_type_id(borrow_value_type_id(object, state, table), table)
+                # Only a struct can have a field of such a name that is more than a number.
+                return false if field in {"count", "len", "capacity"} and not borrow_has_fields(interned_name(owner_id, table), table)
+                if owner_id != 0:
+                    field_id: u32 = region_escape_field_type_id(interned_name(owner_id, table), field, table)
+                    return borrow_type_carries(field_id, state, table) if field_id != 0
+                declared: mutable bool = false
+                for row in 0..<table.struct_field_name.count |declared, state|:
+                    continue if table.struct_field_name[row] != field
+                    return true if borrow_type_carries(table.struct_field_type_id[row], state, table)
+                    declared <- true
+                not declared
