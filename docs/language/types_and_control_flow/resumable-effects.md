@@ -68,7 +68,9 @@ the same handler may reply immediately. Stage1 implements this subset:
 - Where a continuation may leave its installation, the computation copies the
   arguments of its helper that own storage, since the function that built them
   may return first. A handler capture that owns storage is refused there: pass
-  the value to the helper, or send it with an operation.
+  the value to the helper, or send it with an operation. So is an argument
+  that has a destructor or is linear, since it cannot be copied: build it
+  inside the helper.
 - A clause may grow storage a capture borrows, such as a `darray` it collects
   into, if every clause of its handler cancels or resumes in tail position.
   A clause that goes on after its resume is continued from inside itself,
