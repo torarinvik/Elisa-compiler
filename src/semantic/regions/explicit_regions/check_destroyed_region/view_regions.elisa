@@ -1,10 +1,28 @@
 extend Semantic:
     private:
+        def destroyed_dynamic_type(value: Ast::Expr) -> bool:
+            match value:
+                Expr.Ident(name, _): Ast::is_dynamic_protocol(name)
+                Expr.Index(head, _, _) | Expr.IndexN(head, _, _): Ast::is_dynamic_protocol(ident_name_of(head))
+                Expr.Unary(TokenKind.Mutable, inner, _) | Expr.Paren(inner, _): destroyed_dynamic_type(inner)
+                _: false
+
+        # An inferred binding must retain the same backing regions as an annotated one.
+        def destroyed_inferred_borrow(value: Ast::Expr, arena_invalidation_params: ArenaInvalidationRows&, borrow_names: darray[sview]&) -> bool:
+            can Abort.Panic:
+                return match value:
+                    Expr.Ident(name, _): any binding in borrow_names where binding == name
+                    Expr.Paren(inner, _) | Expr.Move(inner, _): destroyed_inferred_borrow(inner, arena_invalidation_params, borrow_names)
+                    Expr.Call(callee, arguments, labels, at):
+                        name: sview = ident_name_of(callee)
+                        Ast::is_dynamic_protocol(name) or arena_call_may_return_view(arena_invalidation_params, name, arguments.count, labels, at.offset)
+                    _: false
+
         # Collect backing-region provenance through view constructors, copies, slices, and
         # functions whose declared result is a view. Conservatively retaining every possible
         # source argument makes conditional view-returning helpers safe without trusting body
         # shape or choosing one branch's region.
-        def destroyed_collect_view_regions(region_index: DestroyedRegionNameIndex&, expression: Ast::Expr, annotations: darray[Ast::LocalRegionAnnotation]&, view_fns: darray[sview]&, borrow_names: mutable darray[sview]&, borrow_regions: mutable darray[u32]&, function_line: u32, use_line: u32, out: mutable darray[u32]&) -> void:
+        def destroyed_collect_view_regions(region_index: DestroyedRegionNameIndex&, expression: Ast::Expr, annotations: darray[Ast::LocalRegionAnnotation]&, arena_invalidation_params: ArenaInvalidationRows&, borrow_names: mutable darray[sview]&, borrow_regions: mutable darray[u32]&, function_line: u32, use_line: u32, out: mutable darray[u32]&) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
                     Expr.Ident(name, line):
@@ -13,12 +31,15 @@ extend Semantic:
                             if borrow_names[index] == name and index < borrow_regions.count:
                                 alias_region: u32 = borrow_regions[index]
                                 out.push(alias_region) if alias_region != NO_REGION_BINDING and not any existing in out where existing == alias_region
+                    Expr.RegionNew(_, region, line):
+                        region_id: u32 = destroyed_indexed_region_binding_id_at(region_index, annotations, region, function_line, use_line, line.offset, true) can Global{Read,Write}
+                        destroyed_push_region_id(out, region_id) if region_id != NO_REGION_BINDING
                     Expr.Paren(inner, line) | Expr.Move(inner, line):
-                        destroyed_collect_view_regions(region_index, inner, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, inner, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.Field(object, field, line) | Expr.Index(object, index, line) | Expr.IndexN(object, indices, line) | Expr.Slice(object, start, end, line):
-                        destroyed_collect_view_regions(region_index, object, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, object, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.Unary(operator, operand, line):
-                        destroyed_collect_view_regions(region_index, operand, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, operand, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.Call(callee, arguments, argument_names, line):
                         called: sview = ident_name_of(callee)
                         if called == "region_pool_new":
@@ -27,75 +48,75 @@ extend Semantic:
                                 owner_name: sview = destroyed_arena_owner_source_name(argument)
                                 owner_region: u32 = destroyed_indexed_region_binding_id_at(region_index, annotations, owner_name, function_line, use_line, line.offset, true) can Global{Read,Write} if owner_name != "" else NO_REGION_BINDING
                                 out.push(owner_region) if owner_region != NO_REGION_BINDING and not any existing in out where existing == owner_region
-                                destroyed_collect_view_regions(region_index, argument, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                                destroyed_collect_view_regions(region_index, argument, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                             destroyed_push_region_id(out, UNKNOWN_REGION_DEPENDENCY) if before_pool_regions == out.count
-                        elif called == "sview" or any view_fn in view_fns where view_fn == called:
+                        elif called == "sview" or Ast::is_dynamic_protocol(called) or arena_call_may_return_view(arena_invalidation_params, called, arguments.count, argument_names, line.offset):
                             for argument in arguments |out|:
-                                destroyed_collect_view_regions(region_index, argument, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                                destroyed_collect_view_regions(region_index, argument, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                         match callee:
                             Expr.Field(receiver, method, field_line):
                                 is_view_method: bool = when method:
                                     "sview" | "as_sview" | "as_view" | "as_slice" | "as_str" -> true
                                     _ -> false
                                 is_pool_acquire: bool = method == "acquire"
-                                destroyed_collect_view_regions(region_index, receiver, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write} if is_view_method or is_pool_acquire
+                                destroyed_collect_view_regions(region_index, receiver, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write} if is_view_method or is_pool_acquire
                             _:
                                 pass
                     Expr.Catch(guarded, arms, line):
-                        destroyed_collect_view_regions(region_index, guarded, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, guarded, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                         for arm in arms |out|:
-                            destroyed_collect_view_regions(region_index, arm.guard, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
-                            for arm_statement in arm.body |annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out|:
-                                destroyed_collect_view_block_statement(region_index, arm_statement, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                            destroyed_collect_view_regions(region_index, arm.guard, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                            for arm_statement in arm.body |annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out|:
+                                destroyed_collect_view_block_statement(region_index, arm_statement, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.GetElse(guarded, recovery, line):
-                        destroyed_collect_view_regions(region_index, guarded, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
-                        for recovery_statement in recovery |annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out|:
-                            destroyed_collect_view_block_statement(region_index, recovery_statement, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, guarded, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        for recovery_statement in recovery |annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out|:
+                            destroyed_collect_view_block_statement(region_index, recovery_statement, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.Binary(left, operator, right, line):
-                        destroyed_collect_view_regions(region_index, left, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
-                        destroyed_collect_view_regions(region_index, right, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, left, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, right, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.If(condition, then_value, else_value, line):
-                        destroyed_collect_view_regions(region_index, then_value, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
-                        destroyed_collect_view_regions(region_index, else_value, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, then_value, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, else_value, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.Refinement(base, predicate, line):
-                        destroyed_collect_view_regions(region_index, base, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
-                        destroyed_collect_view_regions(region_index, predicate, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, base, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, predicate, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.Block(statements, value, captures, line):
                         block_borrow_names: mutable darray[sview] = []
                         block_borrow_regions: mutable darray[u32] = []
                         for borrow_index in 0..<borrow_names.count |block_borrow_names, block_borrow_regions, borrow_regions|:
                             block_borrow_names.push(borrow_names[borrow_index])
                             block_borrow_regions.push(borrow_regions[borrow_index]) if borrow_index < borrow_regions.count
-                        for block_statement in statements |annotations, view_fns, block_borrow_names, block_borrow_regions, function_line, use_line, out|:
-                            destroyed_collect_view_block_statement(region_index, block_statement, annotations, view_fns, block_borrow_names, block_borrow_regions, function_line, use_line, out) can Global{Read,Write}
-                        destroyed_collect_view_regions(region_index, value, annotations, view_fns, block_borrow_names, block_borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        for block_statement in statements |annotations, arena_invalidation_params, block_borrow_names, block_borrow_regions, function_line, use_line, out|:
+                            destroyed_collect_view_block_statement(region_index, block_statement, annotations, arena_invalidation_params, block_borrow_names, block_borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, value, annotations, arena_invalidation_params, block_borrow_names, block_borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.Match(scrutinee, arms, line):
-                        destroyed_collect_view_regions(region_index, scrutinee, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, scrutinee, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                         for arm in arms |out|:
-                            destroyed_collect_view_regions(region_index, arm.guard, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
-                            for arm_statement in arm.body |annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out|:
-                                destroyed_collect_view_block_statement(region_index, arm_statement, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                            destroyed_collect_view_regions(region_index, arm.guard, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                            for arm_statement in arm.body |annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out|:
+                                destroyed_collect_view_block_statement(region_index, arm_statement, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.Comprehension(variable, iterable, condition, body, line, _):
-                        destroyed_collect_view_regions(region_index, iterable, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
-                        destroyed_collect_view_regions(region_index, condition, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
-                        destroyed_collect_view_regions(region_index, body, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, iterable, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, condition, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, body, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.StaticEffectCall(effect_type, operation, candidates, arguments, argument_names, line):
-                        destroyed_collect_view_regions(region_index, effect_type, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, effect_type, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                         for candidate in candidates |out|:
-                            for capture in candidate.captures |annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out|:
-                                destroyed_collect_view_regions(region_index, capture, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                            for capture in candidate.captures |annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out|:
+                                destroyed_collect_view_regions(region_index, capture, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                         for argument in arguments |out|:
-                            destroyed_collect_view_regions(region_index, argument, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                            destroyed_collect_view_regions(region_index, argument, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.Tuple(elements, line) | Expr.Array(elements, line):
                         for element in elements |out|:
-                            destroyed_collect_view_regions(region_index, element, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                            destroyed_collect_view_regions(region_index, element, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.Construct(type_expression, fields, line):
                         for field in fields |out|:
-                            destroyed_collect_view_regions(region_index, field.value, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                            destroyed_collect_view_regions(region_index, field.value, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     Expr.RecordUpdate(base, fields, line):
-                        destroyed_collect_view_regions(region_index, base, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                        destroyed_collect_view_regions(region_index, base, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                         for field in fields |out|:
-                            destroyed_collect_view_regions(region_index, field.value, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                            destroyed_collect_view_regions(region_index, field.value, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     _:
                         pass
 
@@ -171,20 +192,20 @@ extend Semantic:
         # Callers invoke this only after destroyed_call_has_region_tied_return has
         # succeeded for the same expression. Keep the wrapper unwrapping, but do not
         # repeat that symbol/annotation lookup before walking the call arguments.
-        def destroyed_collect_region_tied_call_arguments(region_index: DestroyedRegionNameIndex&, expression: Ast::Expr, annotations: darray[Ast::LocalRegionAnnotation]&, view_fns: darray[sview]&, borrow_names: mutable darray[sview]&, borrow_regions: mutable darray[u32]&, function_line: u32, use_line: u32, table: SymbolTable&, out: mutable darray[u32]&) -> void:
+        def destroyed_collect_region_tied_call_arguments(region_index: DestroyedRegionNameIndex&, expression: Ast::Expr, annotations: darray[Ast::LocalRegionAnnotation]&, arena_invalidation_params: ArenaInvalidationRows&, borrow_names: mutable darray[sview]&, borrow_regions: mutable darray[u32]&, function_line: u32, use_line: u32, table: SymbolTable&, out: mutable darray[u32]&) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
                     Expr.Paren(inner, _) | Expr.Move(inner, _):
-                        destroyed_collect_region_tied_call_arguments(region_index, inner, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, table, out) can Global{Read,Write}
+                        destroyed_collect_region_tied_call_arguments(region_index, inner, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, table, out) can Global{Read,Write}
                     Expr.Call(callee, arguments, argument_names, line):
-                        for argument in arguments |annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out|:
+                        for argument in arguments |annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out|:
                             # A region-tied aggregate can carry an arena-backed field
                             # even when the actual argument is only `&arena`, which is
                             # not itself a view and therefore has no view provenance.
                             owner_name: sview = destroyed_arena_owner_source_name(argument)
                             owner_region: u32 = destroyed_indexed_region_binding_id_at(region_index, annotations, owner_name, function_line, use_line, line.offset, true) can Global{Read,Write} if owner_name != "" else NO_REGION_BINDING
                             destroyed_push_region_id(out, owner_region) if owner_region != NO_REGION_BINDING
-                            destroyed_collect_view_regions(region_index, argument, annotations, view_fns, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
+                            destroyed_collect_view_regions(region_index, argument, annotations, arena_invalidation_params, borrow_names, borrow_regions, function_line, use_line, out) can Global{Read,Write}
                     _:
                         pass
 
@@ -490,31 +511,29 @@ extend Semantic:
                 return positional_index
 
 
-        # Collect three declaration summaries in the same source-order walk. The view and
-        # extern arrays preserve duplicates; local function names keep their first occurrence.
-        def destroyed_collect_function_metadata(declarations: darray[Ast::Decl], view_fns: mutable darray[sview]&, local_function_names: mutable darray[sview]&, opaque_function_names: mutable darray[sview]&, opaque_function_starts: mutable darray[usize]&, opaque_function_arities: mutable darray[u32]&) -> void:
+        # Collect two declaration summaries in the same source-order walk. The extern
+        # arrays preserve duplicates; local function names keep their first occurrence.
+        def destroyed_collect_function_metadata(declarations: darray[Ast::Decl], local_function_names: mutable darray[sview]&, opaque_function_names: mutable darray[sview]&, opaque_function_starts: mutable darray[usize]&, opaque_function_arities: mutable darray[u32]&) -> void:
             can Memory.Allocate, Abort.Panic:
                 seen: mutable NameSet = empty_name_set()
                 for existing in local_function_names |seen|:
                     name_set_add(seen, existing)
-                destroyed_collect_function_metadata_tree(declarations, view_fns, local_function_names, seen, opaque_function_names, opaque_function_starts, opaque_function_arities)
+                destroyed_collect_function_metadata_tree(declarations, local_function_names, seen, opaque_function_names, opaque_function_starts, opaque_function_arities)
 
-        def destroyed_collect_function_metadata_tree(declarations: darray[Ast::Decl], view_fns: mutable darray[sview]&, local_function_names: mutable darray[sview]&, seen: mutable NameSet&, opaque_function_names: mutable darray[sview]&, opaque_function_starts: mutable darray[usize]&, opaque_function_arities: mutable darray[u32]&) -> void:
+        def destroyed_collect_function_metadata_tree(declarations: darray[Ast::Decl], local_function_names: mutable darray[sview]&, seen: mutable NameSet&, opaque_function_names: mutable darray[sview]&, opaque_function_starts: mutable darray[usize]&, opaque_function_arities: mutable darray[u32]&) -> void:
             can Memory.Allocate, Abort.Panic:
-                for declaration in declarations |view_fns, local_function_names, seen, opaque_function_names, opaque_function_starts, opaque_function_arities|:
+                for declaration in declarations |local_function_names, seen, opaque_function_names, opaque_function_starts, opaque_function_arities|:
                     match declaration:
                         Decl.Func(name, parameters, return_type, body, effects, decorators, line):
                             if not name_set_contains(seen, name):
                                 name_set_add(seen, name)
                                 local_function_names.push(name)
-                            if return_type is declared_return:
-                                view_fns.push(name) if return_type_is_view(declared_return) or return_tuple_type_has_view(declared_return)
                         Decl.Extern(name, param_start, arity, variadic, callable, return_type_name, decorators, line):
                             opaque_function_names.push(name)
                             opaque_function_starts.push(param_start.usize())
                             opaque_function_arities.push(arity)
                         Decl.Module(name, body, line) | Decl.Scoped(body, line):
-                            destroyed_collect_function_metadata_tree(body, view_fns, local_function_names, seen, opaque_function_names, opaque_function_starts, opaque_function_arities)
+                            destroyed_collect_function_metadata_tree(body, local_function_names, seen, opaque_function_names, opaque_function_starts, opaque_function_arities)
                         _:
                             pass
 

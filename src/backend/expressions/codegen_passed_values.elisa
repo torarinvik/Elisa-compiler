@@ -1,0 +1,116 @@
+# Stage1 backend — the values that a body, a value `if`, a `match` or a `catch` passes on.
+#
+# An arm of a `match` may end in an `if` or in another `match`, which the parser keeps as
+# statements. These functions read such an ending as the expression it stands for, so that every
+# question about an arm's value has one answer wherever it is asked.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # The value that STATEMENT, the last of its body, passes on. Null where it passes none,
+        # as a `return` and a loop do.
+        def statement_value(statement: Stmt) -> Expr? can[Abort.Panic, Memory.Allocate]:
+            match statement:
+                Stmt.Expr(value, _):
+                    return value
+                Stmt.If(condition, then_body, else_body, position):
+                    return null if then_body.count == 0 or else_body.count == 0
+                    return (Expr.If(condition, body_value(then_body, position), body_value(else_body, position), position))
+                Stmt.Match(scrutinee, arms, position):
+                    return (Expr.Match(scrutinee, arms, position))
+                _:
+                    return null
+
+        # BODY as one expression: the value of its last statement after the statements before
+        # it. A body that leaves instead becomes a block without a value.
+        def body_value(body: darray[Stmt]&, position: Ast::Pos) -> Expr can[Abort.Panic, Memory.Allocate]:
+            no_captures: darray[sview @source] @source = []
+            if statement_value(body[body.count - 1]) is value:
+                return value if body.count == 1
+                leading: darray[Stmt] @source = [body[index] for index in 0..<body.count - 1]
+                return (Expr.Block(leading, value, no_captures, position))
+            statements: darray[Stmt] @source = [statement for statement in body]
+            (Expr.Block(statements, Expr.Absent, no_captures, position))
+
+        # Adds to PASSED each expression whose value VALUE may have, leaving out the branches
+        # and arms that leave instead. An arm that ends in a `can` block may have any value, which
+        # Expr.Invalid stands for.
+        def collect_passed_values(value: Expr, passed: mutable darray[Expr]&) -> void can[Abort.Panic, Memory.Allocate]:
+            return if value_arm_diverges(value)
+            match value:
+                Expr.Paren(inner, _) | Expr.Block(_, inner, _, _):
+                    collect_passed_values(inner, passed)
+                Expr.If(_, then_value, else_value, _):
+                    collect_passed_values(then_value, passed)
+                    collect_passed_values(else_value, passed)
+                Expr.Match(_, arms, _) | Expr.Catch(_, arms, _):
+                    for arm in arms |passed|:
+                        continue if arm.body.count == 0
+                        ending: Stmt = arm.body[arm.body.count - 1]
+                        if statement_value(ending) is arm_value:
+                            collect_passed_values(arm_value, passed)
+                        elif ending is Stmt.Block(_, _, _, _, _):
+                            passed.push(Expr.Invalid)
+                _:
+                    passed.push(value)
+
+        # Whether VALUE can have a value at all, rather than leave on every path.
+        def passes_value(value: Expr) -> bool can[Abort.Panic, Memory.Allocate]:
+            passed: mutable darray[Expr] = []
+            collect_passed_values(value, passed)
+            passed.count > 0
+
+        # The type that VALUE takes where it can only be a number written out: f64 where one of
+        # those numbers is a float, and i64 otherwise. Unmodeled where it can be anything else.
+        def passed_number_type(value: Expr) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            passed: mutable darray[Expr] = []
+            collect_passed_values(value, passed)
+            for number in passed |number_type: mutable ValueType = unmodeled_type()| -> number_type:
+                if untyped_value_is_float_literal_tree(number):
+                    number_type <- ValueType{kind: TypeKind.Float, bits: 64}
+                elif not untyped_value_is_integer_literal_tree(number):
+                    return unmodeled_type()
+                elif number_type.kind == TypeKind.Unmodeled:
+                    number_type <- ValueType{kind: TypeKind.Signed, bits: 64}
+
+        # VALUE with each tuple it may pass on replaced by the element at POSITION, so that one
+        # position is typed like any other value of that shape.
+        def passed_position(value: Expr, position: usize) -> Expr can[Abort.Panic, Memory.Allocate]:
+            match value:
+                Expr.Tuple(elements, _):
+                    elements[position] if position < elements.count else value
+                Expr.Paren(inner, _):
+                    passed_position(inner, position)
+                Expr.Block(statements, inner, captures, pos):
+                    (Expr.Block(statements, passed_position(inner, position), captures, pos))
+                Expr.If(condition, then_value, else_value, pos):
+                    (Expr.If(condition, passed_position(then_value, position), passed_position(else_value, position), pos))
+                Expr.Match(scrutinee, arms, pos):
+                    (Expr.Match(scrutinee, arms_at_position(arms, position), pos))
+                Expr.Catch(scrutinee, arms, pos):
+                    (Expr.Catch(scrutinee, arms_at_position(arms, position), pos))
+                _:
+                    value
+
+        def arms_at_position(arms: darray[MatchArm]&, position: usize) -> darray[MatchArm] @source can[Abort.Panic, Memory.Allocate]:
+            for arm in arms |projected: mutable darray[MatchArm] @source = []| -> projected:
+                continue if arm.body.count == 0
+                body: mutable darray[Stmt] @source = [statement for statement in arm.body]
+                if statement_value(arm.body[arm.body.count - 1]) is arm_value:
+                    body[body.count - 1] <- Stmt.Expr(passed_position(arm_value, position), arm.pos)
+                projected.push(Ast::arm_with_body(arm, body))
+
+        # The type of the tuple that VALUE passes on, each position typed on its own, so that
+        # `(1, 2)` in one arm takes the types of `(held, ready)` in another. Unmodeled where
+        # VALUE passes on no tuple written out.
+        def passed_tuple_type(value: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            passed: mutable darray[Expr] = []
+            collect_passed_values(value, passed)
+            width: usize = for tuple_value in passed |found: mutable usize = 0| -> found:
+                if found == 0 and tuple_value is Expr.Tuple(elements, _):
+                    found <- elements.count
+            return unmodeled_type() if width == 0
+            position_types: mutable darray[ValueType] = []
+            for position in 0..<width |position_types, local_scope, structs, generics|:
+                position_types.push(tuple_element_type(passed_position(value, position), unmodeled_type(), local_scope, fns, structs, generics, runtime))
+            positional_tuple_type(position_types, structs)

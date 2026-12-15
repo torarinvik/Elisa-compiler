@@ -1,0 +1,642 @@
+# Borrowed protocol ABI shared with Stage0. A package is a pair of opaque
+# pointers. Its table is immutable and shared by all packs of one implementation.
+extend Backend:
+    private:
+        struct ProtocolTable:
+            interface_name: sview @source
+            protocol_owner: sview @source
+            receiver: u32
+            handle: LLVMValueRef
+
+        struct ProtocolLayout:
+            name: sview @source
+            protocol_owner: sview @source
+            bindings: darray[sview @source]
+            record: u32
+            owns_receiver: bool
+
+        def matching_bindings(left: darray[sview @source]&, right: darray[sview @source]&) -> bool can[Abort.Panic]:
+            left.count == right.count and all index in 0..<left.count where left[index] == right[index]
+
+        def dynamic_package_type(spelling: sview @source, bindings: darray[sview @source], structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name: sview @source = Ast::dynamic_protocol_name(spelling)
+            shape: Ast::ProtocolShape = get Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, structs.visibility.current_owner) else return unmodeled_type()
+            for layout in structs.visibility.dynamic_layouts:
+                if layout.name == shape.name and layout.protocol_owner == shape.owner and layout.owns_receiver == Ast::owned_dynamic(spelling) and matching_bindings(layout.bindings, bindings):
+                    return ValueType{kind: TypeKind.Struct, bits: layout.record}
+            # Keep a nominal identity even when all field layouts are equal.
+            # Neither private field can be named in an Elisa source program.
+            owns_receiver: bool = Ast::owned_dynamic(spelling)
+            labels: darray[sview @source] = ["$receiver", "$methods", "$destroy"] if owns_receiver else ["$receiver", "$methods"]
+            pointer: ValueType = ValueType{kind: TypeKind.CStr, bits: 1}
+            fields: darray[ValueType] = [pointer for label in labels]
+            slot: i64 = register_record_layout(spelling, labels, fields, structs, structs.target.context)
+            structs.visibility.dynamic_layouts.push(ProtocolLayout{name: shape.name, protocol_owner: shape.owner, bindings: bindings, record: slot.u32(), owns_receiver: owns_receiver})
+            ValueType{kind: TypeKind.Struct, bits: slot.u32()}
+
+        def dynamic_annotation(spelling: sview @source, arguments: darray[Expr], structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            bindings: mutable darray[sview @source] @source = []
+            for argument in arguments |bindings|:
+                if argument is Expr.Ident(binding, _):
+                    bindings.push(binding)
+                else:
+                    return unmodeled_type()
+            dynamic_package_type(spelling, bindings, structs)
+
+        def implementation_bindings(name: sview @source, owner: sview, receiver: sview, structs: StructTable&, bindings: mutable darray[sview @source]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            if Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, owner) is shape:
+                return true if shape.associated_count == 0
+                if Ast::dynamic_implementation(structs.visibility.dynamic_declarations, structs.visibility.dynamic_annotations, shape, receiver) is implementation:
+                    for index in 0..<shape.associated_count:
+                        member: sview = shape.associated_name(structs.visibility.dynamic_annotations, index)
+                        if Ast::associated_binding(implementation, member) is target and target is Expr.Ident(binding, _):
+                            bindings.push(binding)
+                        else:
+                            return false
+                    return true
+            false
+
+        def dynamic_pack_type(spelling: sview @source, reference: ValueType, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return unmodeled_type() if reference.kind != TypeKind.Ref and not Ast::owned_dynamic(spelling)
+            target: ValueType = reference if Ast::owned_dynamic(spelling) else ref_target_of(reference, structs)
+            return unmodeled_type() if target.kind != TypeKind.Struct or target.bits.usize() >= structs.records.names.count
+            receiver: sview @source = structs.records.names[target.bits.usize()]
+            bindings: mutable darray[sview @source] @source = []
+            if implementation_bindings(Ast::dynamic_protocol_name(spelling), structs.visibility.current_owner, receiver, structs, bindings):
+                return dynamic_package_type(spelling, bindings, structs)
+            unmodeled_type()
+
+        def dynamic_interface(value: ValueType, structs: StructTable&) -> sview @source can[Abort.Panic]:
+            return "" if value.kind != TypeKind.Struct
+            for layout in structs.visibility.dynamic_layouts:
+                return layout.name if layout.record == value.bits
+            ""
+
+        def dynamic_interface_owner(value: ValueType, structs: StructTable&) -> sview @source can[Abort.Panic]:
+            for layout in structs.visibility.dynamic_layouts:
+                return layout.protocol_owner if value.kind == TypeKind.Struct and layout.record == value.bits
+            ""
+
+        def protocol_stack_intrinsic(name: sview, m: LLVMModuleRef, ctx: LLVMContextRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            storage: mutable darray[u8] = []
+            identifier: u32 = LLVMLookupIntrinsicID(sview_to_cstr(name, storage), name.len)
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            LLVMGetIntrinsicDeclaration(m, identifier, (&pointer).cast[void&], 1)
+
+        # A hidden state has a runtime size. Restore storage only after
+        # the final use of every temporary created inside the scope.
+        def save_protocol_storage(element: ValueType, structs: StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name: sview @source = dynamic_interface(element, structs)
+            return null if name == ""
+            if Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, dynamic_interface_owner(element, structs)) is shape and shape.associated_count > 0:
+                if any layout in structs.visibility.dynamic_layouts where layout.record == element.bits and layout.bindings.count == 0:
+                    save: LLVMValueRef = protocol_stack_intrinsic("llvm.stacksave", m, ctx)
+                    return LLVMBuildCall2(builder, LLVMGlobalGetValueType(save), save, null, 0, "protocol.stack")
+            null
+
+        def restore_protocol_storage(saved: LLVMValueRef?, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if saved is mark:
+                restore: LLVMValueRef = protocol_stack_intrinsic("llvm.stackrestore", m, ctx)
+                _ = LLVMBuildCall2(builder, LLVMGlobalGetValueType(restore), restore, (&mark).cast[void&], 1, "")
+
+        # A numeric catch can release its hidden temporaries at the join
+        # when every arm is an expression. An assignment in a block could
+        # instead preserve a state in an enclosing accumulator.
+        def protocol_value_expression(value: Expr) -> bool can[Abort.Panic]:
+            match value:
+                Expr.Ident | Expr.IntLit | Expr.FloatLit | Expr.BoolLit:
+                    return true
+                Expr.Unary(_, operand, _):
+                    return protocol_value_expression(operand)
+                Expr.Call(head, arguments, _, _):
+                    if head is Expr.Field(receiver, _, _) and receiver is Expr.Ident:
+                        for argument in arguments:
+                            return false if not protocol_value_expression(argument)
+                        return true
+                Expr.Catch(guarded, arms, _):
+                    return protocol_value_arms(guarded, arms)
+                Expr.Block(statements, arm_value, captures, _):
+                    return statements.count == 0 and captures.count == 0 and protocol_value_expression(arm_value)
+                _:
+                    pass
+            false
+
+        def protocol_value_arms(guarded: Expr, arms: darray[MatchArm]&) -> bool can[Abort.Panic]:
+            return false if not protocol_value_expression(guarded)
+            for arm in arms:
+                return false if arm.body.count != 1 or not (arm.guard is Expr.Absent)
+                match arm.body[0]:
+                    Stmt.Expr(arm_value, _):
+                        return false if not protocol_value_expression(arm_value)
+                    Stmt.Match(inner, nested, _):
+                        return false if not protocol_value_arms(inner, nested)
+                    _:
+                        return false
+            true
+
+        def save_protocol_catch(expression: Expr, expected: ValueType, local_scope: mutable Scope&, structs: StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if structs.visibility.dynamic_layouts.count == 0 or not is_numeric_type(expected)
+            if expression is Expr.Catch(guarded, _, _) and guarded is Expr.Call(head, _, _, _):
+                if head is Expr.Field(receiver, _, _) and receiver is Expr.Ident(name, _):
+                    package_type: ValueType = lookup_type(local_scope, name)
+                    if dynamic_interface(package_type, structs) != "" and protocol_value_expression(expression):
+                        return save_protocol_storage(package_type, structs, m, ctx, builder)
+            null
+
+        def allocate_protocol_state(methods: LLVMValueRef, table_slot: usize, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            size_index: LLVMValueRef = LLVMConstInt(LLVMInt64TypeInContext(ctx), table_slot.u64() + 1, 0)
+            size_pointer: void& = (&size_index).cast[void&] can Unsafe.PointerCast
+            address: LLVMValueRef = LLVMBuildGEP2(builder, pointer, methods, size_pointer, 1, "protocol.size.address")
+            encoded: LLVMValueRef = LLVMBuildLoad2(builder, pointer, address, "protocol.size")
+            size: LLVMValueRef = LLVMBuildPtrToInt(builder, encoded, LLVMInt64TypeInContext(ctx), "protocol.bytes")
+            storage: LLVMValueRef = LLVMBuildArrayAlloca(builder, LLVMInt8TypeInContext(ctx), size, "protocol.state")
+            LLVMSetAlignment(storage, 16)
+            storage
+
+        def protocol_state_storage(object: Expr, methods: LLVMValueRef, table_slot: usize, local_scope: Scope&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for output in local_scope.protocol_outputs:
+                return output.storage if output.offset == Ast::expr_pos(object).offset
+            allocate_protocol_state(methods, table_slot, ctx, builder)
+
+        # A direct recurrence reads its previous value before the adapter
+        # writes the next. Each update gets a separate buffer outside the loop.
+        # Decline other assignments because they could retain an older value.
+        def reserve_protocol_outputs(body: darray[Stmt]&, local_scope: mutable Scope&, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return if structs.visibility.dynamic_layouts.count == 0
+            updates: mutable darray[(offset: u32, receiver_slot: LLVMValueRef, layout: LLVMTypeRef, method_slot: usize)] = []
+            for statement in body |updates, local_scope, structs|:
+                if statement is Stmt.Expr(expression, _) and expression is Expr.Call(_, inputs, _, _) and inputs.count == 0:
+                    continue
+                if statement is Stmt.Assign(target, operator, value, _) and operator == TokenKind.LArrow and target is Expr.Ident(binding, _):
+                    if value is Expr.Call(head, arguments, _, _) and arguments.count == 1 and arguments[0] is Expr.Ident(previous, _) and previous == binding:
+                        if head is Expr.Field(object, method, _) and object is Expr.Ident(receiver, position):
+                            package_type: ValueType = lookup_type(local_scope, receiver)
+                            name: sview @source = dynamic_interface(package_type, structs)
+                            return if name == "" or declared_slot_name(package_type, method, 0, structs) != "$hidden"
+                            if lookup_slot(local_scope, receiver) is receiver_slot:
+                                owner: sview = dynamic_interface_owner(package_type, structs)
+                                slot: usize = count member in structs.visibility.dynamic_methods where member.owner == name and member.module == owner and protocol_method_before(member.name, method)
+                                method_count: usize = count member in structs.visibility.dynamic_methods where member.owner == name and member.module == owner
+                                updates.push((position.offset, receiver_slot, llvm_type_of(package_type, structs, ctx), method_count + 2 * slot))
+                                continue
+                return
+            for update in updates |local_scope|:
+                instance: LLVMValueRef = LLVMBuildLoad2(builder, update.layout, update.receiver_slot, "protocol.loop.receiver")
+                methods: LLVMValueRef = LLVMBuildExtractValue(builder, instance, 1, "protocol.loop.methods")
+                storage: LLVMValueRef = allocate_protocol_state(methods, update.method_slot, ctx, builder)
+                local_scope.protocol_outputs <- local_scope.protocol_outputs.push((update.offset, storage))
+
+        def dynamic_layout_matches(value: ValueType, receiver: sview, structs: StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            for layout in structs.visibility.dynamic_layouts:
+                continue if layout.record != value.bits
+                bindings: mutable darray[sview @source] @source = []
+                if implementation_bindings(layout.name, layout.protocol_owner, receiver, structs, bindings):
+                    return matching_bindings(layout.bindings, bindings)
+            false
+
+        # Both compilers number methods by bytewise name order.
+        def protocol_method_before(left: sview, right: sview) -> bool can[Abort.Panic]:
+            common: usize = left.len if left.len < right.len else right.len
+            for index in 0..<common:
+                return left[index] < right[index] if left[index] != right[index]
+            left.len < right.len
+
+        def protocol_slot_names(name: sview, owner: sview, structs: StructTable&) -> darray[sview @source] can[Abort.Panic, Memory.Allocate]:
+            slots: mutable darray[sview @source] = []
+            for member in structs.visibility.dynamic_methods |slots|:
+                continue if member.owner != name or member.module != owner
+                slots.push(member.name)
+                index: mutable usize = slots.count - 1
+                while index > 0 and protocol_method_before(member.name, slots[index - 1]) |index, slots|:
+                    slots[index] <- slots[index - 1]
+                    index <- index - 1
+                slots[index] <- member.name
+            slots
+
+        # Static conformance can narrow an error set. A dynamic slot needs
+        # the exact status representation and the same success out-parameter.
+        def protocol_error_abi_matches(member: Ast::EnumAnnotation, row: usize, fns: FnTable&, structs: StructTable&) -> bool can[Abort.Panic]:
+            if Ast::dynamic_error_family(member, structs.visibility.dynamic_annotations) is declared:
+                return declared == "" if not fns.is_error[row]
+                return false if declared == "" or fns.returns[row].kind == TypeKind.Void
+                actual: sview @source = line_error_set_name(structs.errors.error_fn_lines, structs.errors.error_fn_offsets, structs.errors.error_fn_set_names, fns.lines[row], fns.offsets[row])
+                return resolved_error_family(actual, structs) == declared
+            false
+
+        # Resolve by the declaration position, since the same method can have
+        # several implementations with identical signatures in the same file.
+        def protocol_impl_method_row(owner: sview, method: sview, member: usize, fns: FnTable&, structs: StructTable&) -> i64 can[Abort.Panic]:
+            return -1 if structs.visibility.impl_protocol_modules[member] != owner
+            line: u32 = structs.visibility.impl_member_lines[member]
+            offset: u32 = structs.visibility.impl_member_offsets[member]
+            # The function table stores source offsets plus one. Parser
+            # annotations use the original offsets.
+            for marker in structs.visibility.dynamic_annotations:
+                if marker.owner == "__protocol_callback_variant" and marker.detail_name == method and marker.line == line and marker.offset + 1 == offset:
+                    return function_index_of_impl_member(fns, marker.name, line, offset)
+            function_index_of_impl_member(fns, method, line, offset)
+
+        def dynamic_method_row(name: sview @source, owner: sview, receiver: ValueType, method: sview, fns: FnTable&, structs: StructTable&, package_type: ValueType) -> (row: i64, failure: sview @source) can[Abort.Panic, Memory.Allocate]:
+            members: darray[Ast::EnumAnnotation] = [member for member in structs.visibility.dynamic_methods if member.owner == name and member.module == owner and member.name == method]
+            return (-1, "dynamic protocol method declaration is missing or ambiguous") if members.count != 1
+            receiver_mismatch: mutable bool = false
+            selected: i64 = for index in 0..<structs.visibility.impl_member_lines.count |selected: mutable i64 = -1, receiver_mismatch| -> selected:
+                continue if structs.visibility.impl_member_ifaces[index] != name or structs.visibility.impl_protocol_modules[index] != owner
+                concrete: sview = structs.visibility.impl_member_types[index]
+                continue if receiver.kind == TypeKind.Struct and structs.records.names[receiver.bits.usize()] != concrete
+                continue if receiver.kind != TypeKind.Struct and not dynamic_layout_matches(package_type, concrete, structs)
+                candidate: i64 = protocol_impl_method_row(owner, method, index, fns, structs)
+                # Each method keeps its source identity, even when two modules
+                # use the same protocol and receiver names.
+                continue if candidate < 0 or candidate == selected
+                row: usize = candidate.usize()
+                return (-1, "dynamic protocol method needs an unsupported calling convention") if fns.param_count[row] == 0 or fns.is_extern[row] or fns.needs_arena[row] or fns.needs_store[row]
+                receiver_type: ValueType = fns.param_types[fns.param_start[row]]
+                return (-1, "dynamic protocol method receiver is not a reference") if receiver_type.kind != TypeKind.Ref or receiver_type.bits.usize() >= structs.interned_types.ref_targets.count
+                referent: ValueType = copied_type(structs.interned_types.ref_targets[receiver_type.bits.usize()])
+                if receiver.kind == TypeKind.Struct and not value_type_identity_equal(receiver, referent):
+                    receiver_mismatch <- true
+                    continue
+                return (-1, "dynamic protocol method error ABI differs from its declaration") if not protocol_error_abi_matches(members[0], row, fns, structs)
+                if selected >= 0:
+                    previous: usize = selected.usize()
+                    return (-1, "dynamic protocol method signatures disagree") if fns.is_error[row] != fns.is_error[previous]
+                    return (-1, "dynamic protocol method signatures disagree") if fns.is_error[row] and LLVMGlobalGetValueType(fns.handles[row]) != LLVMGlobalGetValueType(fns.handles[previous])
+                    return (-1, "dynamic protocol method signatures disagree") if receiver.kind == TypeKind.Struct or fns.param_count[row] != fns.param_count[previous] or not value_type_identity_equal(fns.returns[row], fns.returns[previous])
+                    for argument in 1..<fns.param_count[row]:
+                        return (-1, "dynamic protocol method signatures disagree") if not callable_type_identity_equal(fns.param_types[fns.param_start[row] + argument], fns.param_types[fns.param_start[previous] + argument], structs)
+                selected <- candidate
+            if selected >= 0:
+                return (selected, "")
+            (-1, "dynamic protocol implementation has a different receiver type" if receiver_mismatch else "dynamic protocol implementation method was not found")
+
+        # A caller may be compiled separately from every implementation.
+        # Resolve the declared signature against this package's associated types.
+        # Only plain named types have complete declaration metadata. Never guess
+        # a calling convention for an unrecorded parameter.
+        def declared_slot_name(package_type: ValueType, method: sview, slot: usize, structs: StructTable&) -> sview @source can[Abort.Panic, Memory.Allocate]:
+            name: sview @source = dynamic_interface(package_type, structs)
+            if Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, dynamic_interface_owner(package_type, structs)) is shape:
+                for member in structs.visibility.dynamic_methods:
+                    continue if member.owner != name or member.name != method or member.module != shape.owner
+                    for annotation in structs.visibility.dynamic_annotations |index: mutable usize = 0|:
+                        continue if annotation.owner != method or annotation.offset != member.offset or annotation.module != member.module
+                        if annotation.line == 3900000066:
+                            index <- index + 1
+                            continue if slot != index
+                        elif annotation.line != 3900000131 or slot != 0:
+                            continue
+                        spelling: sview @source = annotation.name if slot == 0 else annotation.detail_name
+                        return "" if spelling == ""
+                        for binding in 0..<shape.associated_count:
+                            continue if shape.associated_name(structs.visibility.dynamic_annotations, binding) != spelling
+                            for layout in structs.visibility.dynamic_layouts:
+                                if layout.record == package_type.bits and binding < layout.bindings.count:
+                                    return layout.bindings[binding]
+                            return "$hidden"
+                        return spelling
+            ""
+
+        def declared_slot_type(package_type: ValueType, method: sview, slot: usize, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            name: sview @source = declared_slot_name(package_type, method, slot, structs)
+            return unmodeled_type() if name == ""
+            payload: ValueType = ValueType{kind: TypeKind.CStr, bits: 1} if name == "$hidden" else annotation_ident_value_type(name, 0, structs)
+            return payload if slot != 0 or payload.kind == TypeKind.Unmodeled
+            if declared_method_family(dynamic_interface(package_type, structs), dynamic_interface_owner(package_type, structs), method, structs) is family:
+                return payload if family == ""
+                return unmodeled_type() if payload.kind == TypeKind.Void
+                return intern_error_union_type(payload, family, structs)
+            unmodeled_type()
+
+        # Keep ordinary extension functions available on protocol packages.
+        def has_dynamic_member(protocol_name: sview, owner: sview, method: sview, structs: StructTable&) -> bool can[Abort.Panic]:
+            any member in structs.visibility.dynamic_methods where member.owner == protocol_name and member.module == owner and member.name == method
+
+        def declared_method_family(protocol_name: sview, owner: sview, method: sview, structs: StructTable&) -> sview? can[Abort.Panic]:
+            for member in structs.visibility.dynamic_methods:
+                if member.owner == protocol_name and member.module == owner and member.name == method:
+                    return Ast::dynamic_error_family(member, structs.visibility.dynamic_annotations)
+            null
+
+        # The suffix of a table with associated types has two words per
+        # method, in direct slot order. Its adapter takes the receiver,
+        # input addresses and a caller-owned result address.
+        def hidden_signature(arity: usize, ctx: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            parameters: darray[LLVMTypeRef] = [pointer for index in 0..<arity]
+            raw: void& = (&parameters[0]).cast[void&] can Unsafe.PointerCast
+            LLVMFunctionType(LLVMVoidTypeInContext(ctx), raw, arity.u32(), 0)
+
+        def hidden_adapter(row: usize, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef, functions: mutable darray[LLVMValueRef]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            arity: usize = fns.param_count[row]
+            output_index: usize = arity + 1 if fns.is_error[row] else arity
+            adapter: LLVMValueRef = LLVMAddFunction(m, "protocol.open", hidden_signature(output_index + 1, ctx))
+            LLVMSetLinkage(adapter, LLVMLinkageValue::PRIVATE)
+            builder: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
+            LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(ctx, adapter, "entry"))
+            inputs: mutable darray[LLVMValueRef] = []
+            # The caller owns the success payload even after the adapter returns.
+            inputs.push(LLVMGetParam(adapter, arity.u32())) if fns.is_error[row]
+            inputs.push(LLVMGetParam(adapter, 0))
+            for index in 1..<arity |inputs, structs|:
+                layout: LLVMTypeRef = llvm_type_of(fns.param_types[fns.param_start[row] + index], structs, ctx)
+                value: LLVMValueRef = LLVMBuildLoad2(builder, layout, LLVMGetParam(adapter, index.u32()), "input")
+                LLVMSetAlignment(value, 1)
+                inputs.push(value)
+            raw: void& = (&inputs[0]).cast[void&] can Unsafe.PointerCast
+            target: LLVMValueRef = fns.handles[row]
+            result: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(target), target, raw, inputs.count.u32(), "")
+            size: u64 = |structs|
+                if fns.returns[row].kind == TypeKind.Void:
+                    0
+                else:
+                    LLVMSetAlignment(LLVMBuildStore(builder, result, LLVMGetParam(adapter, output_index.u32())), 1)
+                    # A fallible slot reports the success size. Its status layout is public.
+                    layout: LLVMTypeRef = llvm_type_of(fns.returns[row], structs, ctx) if fns.is_error[row] else LLVMTypeOf(result)
+                    LLVMABISizeOfType(structs.target.target_data, layout)
+            _ = LLVMBuildRetVoid(builder)
+            LLVMDisposeBuilder(builder)
+            functions.push(adapter)
+            functions.push(LLVMConstIntToPtr(LLVMConstInt(LLVMInt64TypeInContext(ctx), size, 0), LLVMPointerTypeInContext(ctx, 0)))
+
+        def protocol_callback_type(operation: Ast::EnumAnnotation, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            signatures: darray[Ast::EnumAnnotation] = [signature for signature in structs.visibility.dynamic_annotations if signature.owner == "__protocol_callback_type" and signature.identity_id == operation.identity_id and signature.name == operation.name and signature.module == operation.module and signature.offset == operation.offset]
+            return unmodeled_type() if signatures.count != 1
+            signature: Ast::EnumAnnotation = signatures[0]
+            # Nominal types resolve in the effect's module, including when
+            # this signature is used to emit a foreign caller.
+            saved_owner: sview = structs.visibility.current_owner
+            structs.visibility.current_owner <- signature.module
+            callback: ValueType = annotation_lambda_value_type(signature.line.i64(), signature.offset, signature.detail_line.usize(), structs)
+            structs.visibility.current_owner <- saved_owner
+            return unmodeled_type() if fn_return_type_of(callback, structs).kind == TypeKind.Unmodeled
+            type_index: usize = callback.bits.usize()
+            return unmodeled_type() if structs.function_types.fn_pool_param_count[type_index] != signature.detail_line.usize()
+            first: usize = structs.function_types.fn_pool_param_start[type_index]
+            for index in first..<first + signature.detail_line.usize():
+                return unmodeled_type() if structs.function_types.fn_pool_params[index].kind == TypeKind.Unmodeled
+            callback
+
+        def protocol_callback_abi_failure(name: sview, owner: sview, method: sview, structs: mutable StructTable&) -> sview can[Abort.Panic, Memory.Allocate]:
+            members: darray[Ast::EnumAnnotation] = [member for member in structs.visibility.dynamic_methods if member.owner == name and member.module == owner and member.name == method]
+            return "" if members.count != 1
+            callbacks: darray[Ast::EnumAnnotation] = Ast::protocol_callback_operations(structs.visibility.dynamic_annotations, members[0])
+            return "" if callbacks.count == 0
+            for operation in callbacks |structs|:
+                return "dynamic protocol effect operation has an unresolved callback type" if protocol_callback_type(operation, structs).kind == TypeKind.Unmodeled
+            "dynamic protocol method needs a caller-supplied effect handler ABI"
+
+        def protocol_table(name: sview @source, owner: sview @source, receiver: ValueType, line: u32, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for entry in structs.visibility.dynamic_tables:
+                return entry.handle if entry.interface_name == name and entry.protocol_owner == owner and entry.receiver == receiver.bits
+            methods: darray[sview @source] = protocol_slot_names(name, owner, structs)
+            return null if methods.count == 0
+            functions: mutable darray[LLVMValueRef] = []
+            for method in methods |functions, structs|:
+                row, failure = dynamic_method_row(name, owner, receiver, method, fns, structs, unmodeled_type())
+                if row < 0:
+                    callback_failure: sview = protocol_callback_abi_failure(name, owner, method, structs) if failure == "dynamic protocol implementation method was not found" else ""
+                    decline_with_reason(line, callback_failure if callback_failure != "" else failure, structs)
+                    return null
+                functions.push(fns.handles[row.usize()])
+            if Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, owner) is shape and shape.associated_count > 0:
+                for method in methods |functions, structs|:
+                    selected, _ = dynamic_method_row(name, owner, receiver, method, fns, structs, unmodeled_type())
+                    return null if selected < 0
+                    row: usize = selected.usize()
+                    hidden_adapter(row, fns, structs, m, ctx, functions)
+            addresses: void& = (&functions[0]).cast[void&] can Unsafe.PointerCast
+            initializer: LLVMValueRef = LLVMConstArray2(LLVMPointerTypeInContext(ctx, 0), addresses, functions.count.u64())
+            handle: LLVMValueRef = LLVMAddGlobal(m, LLVMTypeOf(initializer), "protocol.methods")
+            LLVMSetInitializer(handle, initializer)
+            LLVMSetGlobalConstant(handle, 1)
+            LLVMSetLinkage(handle, LLVMLinkageValue::PRIVATE)
+            structs.visibility.dynamic_tables.push(ProtocolTable{interface_name: name, protocol_owner: owner, receiver: receiver.bits, handle: handle})
+            handle
+
+        def owned_package(value: ValueType, structs: StructTable&) -> bool can[Abort.Panic]:
+            value.kind == TypeKind.Struct and any layout in structs.visibility.dynamic_layouts where layout.record == value.bits and layout.owns_receiver
+
+        # The caller supplies the address. Adapt it to the concrete destructor's
+        # ordinary by-value ABI, including large indirect records.
+        def dynamic_destructor(target: ValueType, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for row in 0..<fns.names.count |structs|:
+                continue if fns.names[row] != "__drop__" or fns.param_count[row] != 1
+                continue if not value_type_identity_equal(fns.param_types[fns.param_start[row]], target)
+                return null if fns.needs_arena[row] or fns.needs_store[row] or fns.is_error[row]
+                adapter: LLVMValueRef = LLVMAddFunction(m, "protocol.destroy", hidden_signature(1, ctx))
+                LLVMSetLinkage(adapter, LLVMLinkageValue::PRIVATE)
+                builder: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
+                LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(ctx, adapter, "entry"))
+                storage: LLVMValueRef = LLVMGetParam(adapter, 0)
+                layout: LLVMTypeRef = llvm_type_of(target, structs, ctx)
+                indirect: bool = value_type_uses_indirect_aggregate(target, structs, ctx)
+                argument: LLVMValueRef = storage if indirect else LLVMBuildLoad2(builder, layout, storage, "payload")
+                inputs: darray[LLVMValueRef] = [argument]
+                raw: void& = (&inputs[0]).cast[void&] can Unsafe.PointerCast
+                destroy: LLVMValueRef = fns.handles[row]
+                invocation: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(destroy), destroy, raw, 1, "")
+                add_call_type_attribute(invocation, 1, "byval", layout, ctx) if indirect
+                _ = LLVMBuildRetVoid(builder)
+                LLVMDisposeBuilder(builder)
+                return adapter
+            # Plain receivers share one empty adapter. Never substitute it for
+            # a declared hook that could not be resolved in this module.
+            return null if type_has_drop_hook(structs, structs.records.names[target.bits.usize()])
+            return existing if LLVMGetNamedFunction(m, "protocol.destroy.empty") is existing
+            empty: LLVMValueRef = LLVMAddFunction(m, "protocol.destroy.empty", hidden_signature(1, ctx))
+            LLVMSetLinkage(empty, LLVMLinkageValue::PRIVATE)
+            body: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
+            LLVMPositionBuilderAtEnd(body, LLVMAppendBasicBlockInContext(ctx, empty, "entry"))
+            _ = LLVMBuildRetVoid(body)
+            LLVMDisposeBuilder(body)
+            empty
+
+        def emit_dynamic_pack(spelling: sview @source, arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if arguments.count != 1
+            initializer, region = Ast::fresh_dynamic_receiver(arguments[0])
+            # A packed store can also use new[owner] and yields a value.
+            return null if region != "" and lookup_type(local_scope, region).kind == TypeKind.PackedStore
+            reference: ValueType = expression_type(initializer, local_scope, fns, structs, generics)
+            owns_receiver: bool = Ast::owned_dynamic(spelling)
+            return null if reference.kind != TypeKind.Ref and not owns_receiver
+            target: ValueType = reference if owns_receiver else ref_target_of(reference, structs)
+            return null if target.kind != TypeKind.Struct or target.bits.usize() >= structs.records.names.count
+            receiver: sview @source = structs.records.names[target.bits.usize()]
+            return null if receiver == ""
+            package_type: ValueType = dynamic_pack_type(spelling, reference, structs)
+            return null if package_type.kind == TypeKind.Unmodeled
+            owner: sview @source = dynamic_interface_owner(package_type, structs)
+            if protocol_table(dynamic_interface(package_type, structs), owner, target, Ast::expr_pos(arguments[0]).line, fns, structs, m, ctx) is methods:
+                expected: ValueType = intern_ref_type(target, structs) if region != "" else reference
+                if (emit_expression(arguments[0], expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is address:
+                    empty: LLVMValueRef = LLVMGetUndef(llvm_type_of(package_type, structs, ctx))
+                    if owns_receiver:
+                        if dynamic_destructor(target, fns, structs, m, ctx) is destroy:
+                            storage: LLVMValueRef = address if region != "" else build_entry_alloca(builder, llvm_type_of(target, structs, ctx), "protocol.storage")
+                            if region == "":
+                                _ = LLVMBuildStore(builder, address, storage)
+                            payload: LLVMValueRef = LLVMBuildInsertValue(builder, empty, storage, 0, "protocol.receiver")
+                            pair: LLVMValueRef = LLVMBuildInsertValue(builder, payload, methods, 1, "protocol.package")
+                            return LLVMBuildInsertValue(builder, pair, destroy, 2, "protocol.owned")
+                        return null
+                    instance: LLVMValueRef = LLVMBuildInsertValue(builder, empty, address, 0, "protocol.receiver")
+                    return LLVMBuildInsertValue(builder, instance, methods, 1, "protocol.package")
+            else:
+                decline_with_reason(Ast::expr_pos(arguments[0]).line, "dynamic protocol method table or receiver ABI", structs)
+            null
+
+        def protocol_callback_operands(name: sview, owner: sview, method: sview, expected_count: i64, local_scope: mutable Scope&, structs: mutable StructTable&) -> darray[LLVMValueRef]? can[Abort.Panic, Memory.Allocate]:
+            members: darray[Ast::EnumAnnotation] = [member for member in structs.visibility.dynamic_methods if member.owner == name and member.module == owner and member.name == method]
+            return null if members.count != 1
+            operations: darray[Ast::EnumAnnotation] = Ast::protocol_callback_operations(structs.visibility.dynamic_annotations, members[0])
+            return null if expected_count >= 0 and operations.count != expected_count.usize()
+            slots: mutable darray[LLVMValueRef] = []
+            for operation in operations |slots, local_scope, structs|:
+                key_bytes: darray[u8] = Ast::protocol_callback_name(operation)
+                key: sview = bytes_view_range_ref(key_bytes, 0, key_bytes.count)
+                expected: ValueType = protocol_callback_type(operation, structs)
+                actual: ValueType = lookup_type(local_scope, key)
+                return null if expected.kind != TypeKind.Fn or not callable_type_identity_equal(actual, expected, structs)
+                if lookup_slot(local_scope, key) is slot:
+                    slots.push(slot)
+                else:
+                    return null
+            slots
+
+        def emit_dynamic_call(object: Expr, package_type: ValueType, name: sview @source, method: sview, arguments: darray[Expr]&, labels: darray[sview @source], local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            owner: sview @source = dynamic_interface_owner(package_type, structs)
+            selected, _ = dynamic_method_row(name, owner, unmodeled_type(), method, fns, structs, package_type)
+            # An incompatible local implementation is a hard rejection.
+            if selected < 0:
+                for index in 0..<structs.visibility.impl_member_lines.count:
+                    if structs.visibility.impl_member_ifaces[index] == name and structs.visibility.impl_protocol_modules[index] == owner and dynamic_layout_matches(package_type, structs.visibility.impl_member_types[index], structs):
+                        return null if protocol_impl_method_row(owner, method, index, fns, structs) >= 0
+                return null if (count member in structs.visibility.dynamic_methods where member.owner == name and member.module == owner and member.name == method) != 1
+            row: usize = selected.usize() if selected >= 0 else 0
+            explicit_count: usize = arguments.count + 1
+            return null if selected >= 0 and fns.param_count[row] < explicit_count
+            # With no local implementation, the protocol declaration is
+            # authoritative for both the number and order of callback slots.
+            callback_count: i64 = (fns.param_count[row] - explicit_count).i64() if selected >= 0 else -1
+            callback_slots: darray[LLVMValueRef] = |local_scope, structs|
+                if callback_count == 0:
+                    []
+                else:
+                    get protocol_callback_operands(name, owner, method, callback_count, local_scope, structs) else return null
+            # Bind labels against the protocol. Implementations can rename
+            # their parameters without changing a caller's argument order.
+            named: bool = any label in labels where label != ""
+            parameters: mutable darray[sview @source] = []
+            if named or selected < 0:
+                for member in structs.visibility.dynamic_methods |parameters|:
+                    continue if member.owner != name or member.module != owner or member.name != method
+                    for parameter in structs.visibility.dynamic_annotations |parameters|:
+                        parameters.push(parameter.name) if parameter.line == 3900000066 and parameter.offset == member.offset and parameter.module == member.module and parameter.owner == method
+                return null if parameters.count != arguments.count
+            slot: usize = count member in structs.visibility.dynamic_methods where member.owner == name and member.module == owner and protocol_method_before(member.name, method)
+            hidden: mutable bool = false
+            if Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, owner) is shape and shape.associated_count > 0:
+                hidden <- any layout in structs.visibility.dynamic_layouts where layout.record == package_type.bits and layout.bindings.count == 0
+            method_count: usize = count member in structs.visibility.dynamic_methods where member.owner == name and member.module == owner
+            table_slot: usize = method_count + 2 * slot if hidden else slot
+            if (emit_expression(object, package_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is instance:
+                receiver: LLVMValueRef = LLVMBuildExtractValue(builder, instance, 0, "protocol.receiver")
+                methods: LLVMValueRef = LLVMBuildExtractValue(builder, instance, 1, "protocol.methods")
+                pointer: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+                index: LLVMValueRef = LLVMConstInt(LLVMInt64TypeInContext(ctx), table_slot.u64(), 0)
+                indices: void& = (&index).cast[void&] can Unsafe.PointerCast
+                position: LLVMValueRef = LLVMBuildGEP2(builder, pointer, methods, indices, 1, "protocol.slot")
+                function: LLVMValueRef = LLVMBuildLoad2(builder, pointer, position, "protocol.method")
+                result_type: ValueType = function_result_type_at(selected, fns, structs) if selected >= 0 else declared_slot_type(package_type, method, 0, structs)
+                return null if result_type.kind == TypeKind.Unmodeled
+                fallible: bool = fns.is_error[row] if selected >= 0 else result_type.kind == TypeKind.ErrorUnion
+                signature: mutable darray[LLVMTypeRef] = []
+                signature.push(pointer) if selected < 0
+                values: mutable darray[LLVMValueRef] = []
+                if fallible:
+                    return null if result_type.kind != TypeKind.ErrorUnion
+                    payload: ValueType = error_union_payload_of(result_type, structs)
+                    return null if payload.kind == TypeKind.Void or payload.kind == TypeKind.Unmodeled
+                    signature.push(pointer) if selected < 0
+                    payload_type: LLVMTypeRef = llvm_type_of(payload, structs, ctx)
+                    values.push(build_entry_alloca(builder, payload_type, "protocol.out")) if not hidden
+                values.push(receiver)
+                for position in 0..<arguments.count |values, signature, local_scope, structs, generics|:
+                    source: i64 = named_argument_index(labels, parameters, 0, parameters.count, 0, position) if named else position.i64()
+                    return null if source < 0 or source.usize() >= arguments.count
+                    argument: Expr = arguments[source.usize()]
+                    expected: ValueType = fns.param_types[fns.param_start[row] + position + 1] if selected >= 0 else declared_slot_type(package_type, method, position + 1, structs)
+                    return null if expected.kind == TypeKind.Unmodeled or expected.kind == TypeKind.Void
+                    signature.push(llvm_type_of(expected, structs, ctx)) if selected < 0
+                    if (emit_expression(argument, expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is value:
+                        if hidden and declared_slot_name(package_type, method, position + 1, structs) != "$hidden":
+                            input: LLVMValueRef = build_entry_alloca(builder, LLVMTypeOf(value), "protocol.input")
+                            _ = LLVMBuildStore(builder, value, input)
+                            values.push(input)
+                        else:
+                            values.push(value)
+                    else:
+                        return null
+                # Hidden-state adapters take an address for each concrete
+                # operand. Ordinary slots take the tagged callback pointer.
+                for callback_slot in callback_slots |values, signature|:
+                    signature.push(pointer) if selected < 0
+                    callback_operand: LLVMValueRef =
+                        if hidden:
+                            callback_slot
+                        else:
+                            LLVMBuildLoad2(builder, pointer, callback_slot, "protocol.callback")
+                    values.push(callback_operand)
+                if hidden:
+                    opaque: bool = declared_slot_name(package_type, method, 0, structs) == "$hidden"
+                    result_layout: LLVMTypeRef = llvm_type_of(result_type, structs, ctx)
+                    output: LLVMValueRef =
+                        if opaque:
+                            protocol_state_storage(object, methods, table_slot, local_scope, ctx, builder)
+                        elif fallible or result_type.kind == TypeKind.Void:
+                            LLVMConstNull(pointer)
+                        else:
+                            build_entry_alloca(builder, result_layout, "protocol.result")
+                    if fallible:
+                        success_type: ValueType = error_union_payload_of(result_type, structs)
+                        success: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(success_type, structs, ctx), "protocol.success")
+                        if opaque:
+                            _ = LLVMBuildStore(builder, output, success)
+                        values.push(output if opaque else success)
+                        status_layout: LLVMTypeRef = LLVMStructGetTypeAtIndex(result_layout, 0)
+                        status_slot: LLVMValueRef = build_entry_alloca(builder, status_layout, "protocol.status")
+                        values.push(status_slot)
+                        pointers: void& = (&values[0]).cast[void&] can Unsafe.PointerCast
+                        _ = LLVMBuildCall2(builder, hidden_signature(values.count, ctx), function, pointers, values.count.u32(), "")
+                        clear_all_local_callable_aliases(local_scope)
+                        code: LLVMValueRef = LLVMBuildLoad2(builder, status_layout, status_slot, "protocol.code")
+                        descriptor: LLVMValueRef = LLVMBuildInsertValue(builder, LLVMGetUndef(result_layout), code, 0, "protocol.tag")
+                        return LLVMBuildInsertValue(builder, descriptor, success, 1, "protocol.reply")
+                    values.push(output)
+                    operands: void& = (&values[0]).cast[void&] can Unsafe.PointerCast
+                    call: LLVMValueRef = LLVMBuildCall2(builder, hidden_signature(values.count, ctx), function, operands, values.count.u32(), "")
+                    clear_all_local_callable_aliases(local_scope)
+                    return call if result_type.kind == TypeKind.Void
+                    return output if opaque
+                    return LLVMBuildLoad2(builder, result_layout, output, "protocol.value")
+                raw: void& = (&values[0]).cast[void&] can Unsafe.PointerCast
+                function_type: LLVMTypeRef = |structs|
+                    if selected >= 0:
+                        LLVMGlobalGetValueType(fns.handles[row])
+                    else:
+                        types: void& = (&signature[0]).cast[void&] can Unsafe.PointerCast
+                        # A fallible method returns the status field directly.
+                        result: LLVMTypeRef = llvm_type_of(result_type, structs, ctx)
+                        status_type: LLVMTypeRef = LLVMStructGetTypeAtIndex(result, 0) if fallible else result
+                        LLVMFunctionType(status_type, types, signature.count.u32(), 0)
+                status: LLVMValueRef = LLVMBuildCall2(builder, function_type, function, raw, values.count.u32(), "")
+                clear_all_local_callable_aliases(local_scope)
+                return status if not fallible
+                # The success slot is initialized only on success. Preserve
+                # its address until catch or try selects the success edge.
+                empty: LLVMValueRef = LLVMGetUndef(llvm_type_of(result_type, structs, ctx))
+                tagged: LLVMValueRef = LLVMBuildInsertValue(builder, empty, status, 0, "protocol.status")
+                return LLVMBuildInsertValue(builder, tagged, values[0], 1, "protocol.result")
+            null

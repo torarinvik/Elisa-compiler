@@ -1,0 +1,268 @@
+# Two branches of a conditional, or two arms of a `match`, where one is a value and the other
+# a reference to one: `made(items) if fresh else items`, with `items: darray[u8]&`.
+#
+# The result is one value of one type, and a value and a reference are different things: a
+# `darray[u8]` is its pointer, length and capacity, a `darray[u8]&` only the address of them.
+# No type holds either, so Elisa-core refuses the pair: `ternary branches are incompatible:
+# darray[u8] and darray[u8]&` at the `if`, and `match expression arms are incompatible` at the
+# first arm that differs.
+#
+# A number, a `bool` or a `char` is the exception. Where a conditional's value is given to a
+# place of that type, the reference is read and both branches are the number: `size: i64 =
+# count if known else *reference*`. Where nothing expects a number, as in `size = ...`, the pair
+# is refused like any other. The arms of a `match` are never read this way.
+
+extend Semantic:
+    private:
+        # How the values of two branches go together.
+        const enum BranchAgreement of u8:
+            # Both are values, both are references, or one of them is not known.
+            Agree
+            # One is a number, a `bool` or a `char`, the other a reference to one.
+            ReadWhereExpected
+            # One is a string literal, the other a reference to a string.
+            TextLiteral
+            # One is a value of a generic function's type parameter, the other a reference to
+            # one, which only a place that takes a reference joins.
+            TypeParameter
+            # One is a value and the other a reference.
+            Conflict
+
+        # Whether one of two branch values is the value and the other a reference.
+        def branch_agreement(left: BranchValue, right: BranchValue, table: mutable SymbolTable&) -> BranchAgreement:
+            can Memory.Allocate, Abort.Panic:
+                left_borrowed: bool = is_borrowed_row(left.type_id, table)
+                return BranchAgreement.Agree if left_borrowed == is_borrowed_row(right.type_id, table)
+                owned: BranchValue = right if left_borrowed else left
+                borrowed: BranchValue = left if left_borrowed else right
+                referent: u32 = held_row(borrowed.type_id, table) can Global{Read,Write}
+                if owned.literal == BranchLiteral.Text:
+                    return BranchAgreement.TextLiteral if interned_kind(referent, table) == SemTypeKind.String else BranchAgreement.Agree
+                value: u32 = held_row(owned.type_id, table) can Global{Read,Write}
+                is_open: bool = value == referent and interned_kind(value, table) == SemTypeKind.Named and (any parameter in table.generic_param_names where parameter == interned_name(value, table))
+                return BranchAgreement.TypeParameter if is_open
+                return BranchAgreement.Agree if not is_definite_row(value, table) or not is_definite_row(referent, table)
+                # A `cstr` stands for a reference to its bytes where one is expected.
+                return BranchAgreement.Agree if interned_kind(value, table) == SemTypeKind.String and is_scalar_row(referent, table)
+                BranchAgreement.ReadWhereExpected if is_scalar_row(value, table) and is_scalar_row(referent, table) else BranchAgreement.Conflict
+
+        # Whether a place of the row EXPECTED (0 where nothing is expected) reads BORROWED, a
+        # reference to a number: it holds that same number. A place whose type is not known is
+        # taken to, and so is an optional reference, which a test may have shown to be there.
+        def is_read_where_expected(borrowed: BranchValue, expected: u32, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if expected == 0 or is_borrowed_row(expected, table)
+                place: u32 = held_row(expected, table) can Global{Read,Write}
+                return true if not is_scalar_row(place, table) or interned_kind(borrowed.type_id, table) == SemTypeKind.Optional
+                place == (held_row(borrowed.type_id, table) can Global{Read,Write})
+
+        # Where Elisa-core reports the conditional at IF_POS: at its `if`, or at its condition
+        # where it is written as a block, with the branches below it.
+        def branches_position(condition: Ast::Expr, then_value: Ast::Expr, if_pos: Ast::Pos) -> Ast::Pos:
+            can Abort.Panic:
+                is_block: bool = then_value is Expr.Block(_, _, _, _) or nl_expr_start(then_value).offset > if_pos.offset
+                nl_expr_start(condition) if is_block else if_pos
+
+        # Refuses the branches THEN_BRANCH and ELSE_BRANCH of the conditional reported at
+        # REPORT_POS, whose value is given to a place of the row PLACE.
+        def refuse_branches(then_branch: BranchValue, else_branch: BranchValue, place: u32, report_pos: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                then_spelling: sview @source = branch_value_spelling(then_branch, else_branch, place, table) can Global{Read,Write}
+                else_spelling: sview @source = branch_value_spelling(else_branch, then_branch, place, table) can Global{Read,Write}
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.TernaryBranchMismatch, name: "", pos: report_pos, line: report_pos.line, expected: then_spelling, actual: else_spelling})
+
+        # Refuses `THEN_VALUE if CONDITION else ELSE_VALUE` at IF_POS where one branch is a
+        # value and the other a reference, whatever the conditional is given to.
+        def check_owned_borrowed_branches(condition: Ast::Expr, then_value: Ast::Expr, else_value: Ast::Expr, if_pos: Ast::Pos, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                values: (then_branch: BranchValue, else_branch: BranchValue) = conditional_branch_values(condition, then_value, else_value, locals, globals, table) can Global{Read,Write}
+                agreement: BranchAgreement = branch_agreement(values.then_branch, values.else_branch, table) can Global{Read,Write}
+                table <- refuse_branches(values.then_branch, values.else_branch, 0, branches_position(condition, then_value, if_pos), table) can Global{Read,Write} if agreement == BranchAgreement.Conflict
+                table <- note_refused_conditional(condition, then_value, else_value, if_pos, table)
+
+        # Checks `THEN_VALUE if CONDITION else ELSE_VALUE` at IF_POS, and each conditional its
+        # branches yield, as check_expected_branches does.
+        def check_expected_conditional(condition: Ast::Expr, then_value: Ast::Expr, else_value: Ast::Expr, if_pos: Ast::Pos, expected: u32, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable, operand: bool) -> void:
+            can Memory.Allocate, Abort.Panic:
+                mark: usize = locals.count
+                push_condition_binders(condition, locals, globals, table) can Global{Read,Write}
+                table <- check_expected_branches(then_value, expected, locals, globals, table, operand) can Global{Read,Write}
+                locals.truncate(mark)
+                push_refuted_locals(condition, locals, globals, table)
+                table <- check_expected_branches(else_value, expected, locals, globals, table, operand) can Global{Read,Write}
+                locals.truncate(mark)
+                values: (then_branch: BranchValue, else_branch: BranchValue) = conditional_branch_values(condition, then_value, else_value, locals, globals, table) can Global{Read,Write}
+                agreement: BranchAgreement = branch_agreement(values.then_branch, values.else_branch, table) can Global{Read,Write}
+                return if agreement == BranchAgreement.Agree or agreement == BranchAgreement.Conflict
+                # A `T&` parameter takes the reference, and the value by its address.
+                taken: u32 = held_row(expected, table) can Global{Read,Write}
+                takes_any: bool = is_borrowed_row(expected, table) and interned_kind(taken, table) == SemTypeKind.Named and not is_definite_row(taken, table)
+                return if takes_any and agreement != BranchAgreement.ReadWhereExpected
+                then_borrowed: bool = is_borrowed_row(values.then_branch.type_id, table)
+                borrowed: BranchValue = values.then_branch if then_borrowed else values.else_branch
+                owned: BranchValue = values.else_branch if then_borrowed else values.then_branch
+                if agreement == BranchAgreement.ReadWhereExpected:
+                    return if is_read_where_expected(borrowed, expected, table) can Global{Read,Write}
+                    referent: u32 = held_row(borrowed.type_id, table) can Global{Read,Write}
+                    return if operand and (interned_kind(referent, table) == SemTypeKind.Float or interned_kind(owned.type_id, table) == SemTypeKind.Float)
+                report_pos: Ast::Pos = branches_position(condition, then_value, if_pos)
+                table <- refuse_branches(values.then_branch, values.else_branch, present_row(expected, table), report_pos, table) can Global{Read,Write}
+
+        # Refuses each conditional VALUE yields whose branches only a place of the right type
+        # would join: a number beside a reference to one, where the place of the row EXPECTED
+        # does not read it, and a string literal beside a reference to a string. EXPECTED is 0
+        # where nothing is expected. An OPERAND of floating-point arithmetic is left alone, as
+        # Elisa-core expects there what the result is given to.
+        def check_expected_branches(value: Ast::Expr, expected: u32, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable, operand: bool = false) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        table <- check_expected_branches(inner, expected, locals, globals, table, operand) can Global{Read,Write}
+                    Expr.Block(statements, yielded, _, _):
+                        mark: usize = locals.count
+                        for statement in statements |locals, table|:
+                            declare_statement_local(statement, locals, globals, table) can Global{Read,Write}
+                        table <- check_expected_branches(yielded, expected, locals, globals, table, operand) can Global{Read,Write}
+                        locals.truncate(mark)
+                    Expr.If(condition, then_value, else_value, if_pos):
+                        table <- check_expected_conditional(condition, then_value, else_value, if_pos, expected, locals, globals, table, operand) can Global{Read,Write}
+                        table <- note_refused_conditional(condition, then_value, else_value, if_pos, table)
+                    Expr.Array(elements, _):
+                        is_array: bool = interned_kind(expected, table) == SemTypeKind.Container and interned_elem_count(expected, table) > 0
+                        return if expected != 0 and not is_array
+                        for element in elements |locals, table|:
+                            table <- check_expected_branches(element, interned_elem(expected, 0, table) if is_array else 0, locals, globals, table) can Global{Read,Write}
+                    Expr.Tuple(elements, _):
+                        is_tuple: bool = interned_kind(expected, table) == SemTypeKind.Tuple and interned_elem_count(expected, table) == elements.count.u32()
+                        return if expected != 0 and not is_tuple
+                        for element_index in 0..<elements.count |locals, table|:
+                            table <- check_expected_branches(elements[element_index], interned_elem(expected, element_index.u32(), table) if is_tuple else 0, locals, globals, table) can Global{Read,Write}
+                    _:
+                        pass
+
+        # Checks the branches of VALUE, given to a local declared with TYPE_EXPRESSION or with no
+        # type at all. A declared type the checker does not know is left alone.
+        def check_declared_branches(type_expression: Ast::Expr, value: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                is_untyped: bool = match type_expression:
+                    Expr.Invalid | Expr.Absent: true
+                    _: false
+                expected: u32 = 0 if is_untyped else (annotation_type_id(type_expression, table) can Global{Read,Write})
+                table <- check_expected_branches(value, expected, locals, globals, table) can Global{Read,Write} if is_untyped or expected != 0
+
+        # The value the arm ARM yields, read with the names its pattern and its statements
+        # bind, and one of no known type where it yields none.
+        def arm_branch_value(arm: Ast::MatchArm, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                body: darray[Ast::Stmt] = arm.body
+                return branch_value_of_row(0) if body.count == 0
+                mark: usize = locals.count
+                push_pattern_locals(arm.pattern, locals)
+                for statement in body |locals, table|:
+                    declare_statement_local(statement, locals, globals, table) can Global{Read,Write}
+                value: BranchValue = match body[body.count - 1]:
+                    Stmt.Expr(yielded, _): branch_value(yielded, locals, globals, table) can Global{Read,Write}
+                    _: branch_value_of_row(0)
+                locals.truncate(mark)
+                value
+
+        # Checks the conditional the arm ARM yields. An arm expects nothing, whatever the
+        # `match` is given to.
+        def check_arm_branches(arm: Ast::MatchArm, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                body: darray[Ast::Stmt] = arm.body
+                return if body.count == 0
+                mark: usize = locals.count
+                push_pattern_locals(arm.pattern, locals)
+                for statement in body |locals, table|:
+                    declare_statement_local(statement, locals, globals, table) can Global{Read,Write}
+                match body[body.count - 1]:
+                    Stmt.Expr(yielded, _):
+                        table <- check_expected_branches(yielded, 0, locals, globals, table) can Global{Read,Write}
+                    _:
+                        pass
+                locals.truncate(mark)
+
+        # The value the arms ARMS yield: that of the first whose type is known, and no known
+        # one where they do not agree, which is refused where the `match` itself is checked.
+        def joined_arm_value(arms: darray[Ast::MatchArm] @source, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                for arm in arms |joined: BranchValue = branch_value_of_row(0), locals, table| -> joined:
+                    value: BranchValue = arm_branch_value(arm, locals, globals, table) can Global{Read,Write}
+                    return branch_value_of_row(0) if (branch_agreement(joined, value, table) can Global{Read,Write}) != BranchAgreement.Agree
+                    joined <- value if joined.type_id == 0 and joined.literal != BranchLiteral.Text
+
+        # Refuses the first of ARMS that yields a value where those before it yield a
+        # reference, or the other way around. CONSTRUCT is "catch" for the arms of a `catch`
+        # and "" for those of a `match`.
+        def check_owned_borrowed_arms(arms: darray[Ast::MatchArm] @source, construct: sview @source, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for arm in arms |joined: BranchValue = branch_value_of_row(0), table|:
+                    value: BranchValue = arm_branch_value(arm, locals, globals, table) can Global{Read,Write}
+                    table <- check_arm_branches(arm, locals, globals, table) can Global{Read,Write}
+                    if (branch_agreement(joined, value, table) can Global{Read,Write}) != BranchAgreement.Agree:
+                        joined_spelling: sview @source = branch_value_spelling(joined, value, 0, table) can Global{Read,Write}
+                        value_spelling: sview @source = branch_value_spelling(value, joined, 0, table) can Global{Read,Write}
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.MatchArmsIncompatible, name: construct, pos: arm.pos, line: arm.pos.line, expected: joined_spelling, actual: value_spelling, expected_count: 1})
+                        break
+                    joined <- value if joined.type_id == 0 and joined.literal != BranchLiteral.Text
+                return if not arms_already_refused(arms, table)
+                for arm in arms |table|:
+                    continue if arm.body.count == 0
+                    table <- note_refused_value(yielded, table) if arm.body[arm.body.count - 1] is Stmt.Expr(yielded, _)
+
+        # Whether the conditional at IF_POS was already refused for its branches.
+        def branches_already_refused(condition: Ast::Expr, then_value: Ast::Expr, if_pos: Ast::Pos, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                poe_pos_has_kind(table, branches_position(condition, then_value, if_pos), DiagnosticKind.TernaryBranchMismatch)
+
+        # Whether one of ARMS was already refused for what it yields.
+        def arms_already_refused(arms: darray[Ast::MatchArm]&, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                any arm in arms where poe_pos_has_kind(table, arm.pos, DiagnosticKind.MatchArmsIncompatible)
+
+        # Whether VALUE yields what a conditional or a `match` already refused for its branches
+        # would have given. It has no type then, so nothing more is to be said of it.
+        def yields_refused_branches(value: Ast::Expr, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        yields_refused_branches(inner, table)
+                    Expr.Block(_, yielded, _, _):
+                        yields_refused_branches(yielded, table)
+                    Expr.If(condition, then_value, else_value, if_pos):
+                        branches_already_refused(condition, then_value, if_pos, table) or yields_refused_branches(then_value, table) or yields_refused_branches(else_value, table)
+                    Expr.Match(_, arms, _) | Expr.Catch(_, arms, _):
+                        arms_already_refused(arms, table)
+                    _:
+                        false
+
+        # Notes the values VALUE may yield, VALUE being what a refused conditional or `match`
+        # would have given.
+        def note_refused_value(value: Ast::Expr, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        table <- note_refused_value(inner, table)
+                    Expr.Block(_, yielded, _, _):
+                        table <- note_refused_value(yielded, table)
+                    Expr.If(_, then_value, else_value, _):
+                        table <- note_refused_value(then_value, table)
+                        table <- note_refused_value(else_value, table)
+                    _:
+                        table.refused_branch_values <- table.refused_branch_values.push(Ast::expr_pos(value))
+
+        # Notes the values of the conditional at IF_POS where it, or one a branch of it
+        # yields, was refused.
+        def note_refused_conditional(condition: Ast::Expr, then_value: Ast::Expr, else_value: Ast::Expr, if_pos: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                refused: bool = branches_already_refused(condition, then_value, if_pos, table) or yields_refused_branches(then_value, table) or yields_refused_branches(else_value, table)
+                return if not refused
+                table <- note_refused_value(then_value, table)
+                table <- note_refused_value(else_value, table)
+
+        # Whether the value at VALUE_POS is one a refused conditional or `match` would have
+        # yielded.
+        def is_refused_branch_value(value_pos: Ast::Pos, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                any refused in table.refused_branch_values where refused.offset == value_pos.offset and refused.line == value_pos.line

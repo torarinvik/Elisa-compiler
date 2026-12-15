@@ -1,0 +1,64 @@
+extend Backend:
+    private:
+        def binary_builtin_available(call: Ast::BinaryViewCall, fns: FnTable&, generics: GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            name: sview = "binary_view" if call.target != null else "binary_bytes"
+            function_index_of(fns, "", name) < 0 and generic_index_of(generics, name) < 0
+
+        def binary_result_type(call: Ast::BinaryViewCall, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if call.target is target:
+                element: ValueType = annotation_value_type(target, structs)
+                return unmodeled_type() if element.kind == TypeKind.Unmodeled
+                view_type: ValueType = intern_view_type(element, structs)
+                return intern_optional_type(view_type, structs)
+            intern_view_type(ValueType{kind: TypeKind.Unsigned, bits: 8}, structs)
+
+        def binary_element_width(element: ValueType, structs: StructTable&) -> u64 can[Abort.Panic, Memory.Allocate]:
+            if element.kind == TypeKind.Struct and element.bits.usize() < structs.records.names.count:
+                name: sview = structs.records.names[element.bits.usize()]
+                layout: (width: u64, alignment: u64) = Ast::binary_layout(name, structs.visibility.binary_declarations, structs.visibility.binary_annotations)
+                return layout.width
+            if element.kind == TypeKind.Signed or element.kind == TypeKind.Unsigned or element.kind == TypeKind.Float:
+                return element.bits.u64() / 8 if element.bits in {8, 16, 32, 64}
+            0
+
+        def emit_binary_view(call: Ast::BinaryViewCall, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            source: ValueType = expression_type(call.source, local_scope, fns, structs, generics)
+            return null if source.kind != TypeKind.View
+            input: ValueType = view_element_of(source, structs)
+            decode: bool = call.target != null
+            return null if decode and (input.kind != TypeKind.Unsigned or input.bits != 8)
+            element: mutable ValueType = input
+            if call.target is target:
+                element <- annotation_value_type(target, structs)
+            width: u64 = binary_element_width(element, structs)
+            return null if width == 0
+            layout: LLVMTypeRef = llvm_type_of(element, structs, ctx)
+            return null if LLVMABISizeOfType(structs.target.target_data, layout) != width
+            value: LLVMValueRef = get (emit_expression(call.source, source, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            length: LLVMValueRef = LLVMBuildExtractValue(builder, value, 1, "binary.length")
+            word: LLVMTypeRef = LLVMTypeOf(length)
+            stride: LLVMValueRef = llvm_constant_integer(word, width, 0)
+            if not decode:
+                return value if width == 1
+                size: LLVMValueRef = LLVMBuildMul(builder, length, stride, "binary.bytes")
+                return LLVMBuildInsertValue(builder, value, size, 1, "binary.span")
+            # The address and byte count are checked independently. Empty
+            # slices become present empty views even at a misaligned offset.
+            data: LLVMValueRef = LLVMBuildExtractValue(builder, value, 0, "binary.data")
+            address: LLVMValueRef = LLVMBuildPtrToInt(builder, data, word, "binary.address")
+            alignment: LLVMValueRef = llvm_constant_integer(word, LLVMABIAlignmentOfType(structs.target.target_data, layout).u64(), 0)
+            zero: LLVMValueRef = LLVMConstNull(word)
+            aligned: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, LLVMBuildURem(builder, address, alignment, "binary.offset"), zero, "binary.aligned")
+            whole: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, LLVMBuildURem(builder, length, stride, "binary.tail"), zero, "binary.whole")
+            nonnull: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::NE, address, zero, "binary.nonnull")
+            valid: LLVMValueRef = LLVMBuildAnd(builder, LLVMBuildAnd(builder, aligned, whole, "binary.complete"), nonnull, "binary.valid")
+            empty: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, length, zero, "binary.empty")
+            present: LLVMValueRef = LLVMBuildOr(builder, valid, empty, "binary.present")
+            usable: LLVMValueRef = LLVMBuildAnd(builder, valid, LLVMBuildNot(builder, empty, "binary.nonempty"), "binary.usable")
+            count: LLVMValueRef = LLVMBuildUDiv(builder, length, stride, "binary.count")
+            span: LLVMValueRef = LLVMBuildInsertValue(builder, value, count, 1, "binary.view")
+            payload: LLVMValueRef = LLVMBuildSelect(builder, usable, span, LLVMConstNull(LLVMTypeOf(value)), "binary.payload")
+            result_type: ValueType = binary_result_type(call, structs)
+            result: LLVMValueRef = LLVMGetUndef(llvm_type_of(result_type, structs, ctx))
+            tagged: LLVMValueRef = LLVMBuildInsertValue(builder, result, present, 0, "binary.tag")
+            LLVMBuildInsertValue(builder, tagged, payload, 1, "binary.result")

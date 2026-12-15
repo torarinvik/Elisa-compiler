@@ -1,9 +1,71 @@
 extend Semantic:
     private:
+        def bam_escape_collect_lend_argument_roots(argument: Ast::Expr, lenders: BorrowLenders&, escape_names: darray[sview @source]&, escape_roots: darray[sview @source]&, detached: darray[BorrowDetachedPlace]&, out_roots: mutable darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                borrowed_root: sview = bam_borrow_root(argument)
+                if borrowed_root != "":
+                    out_roots.push(borrowed_root)
+                    return
+                match argument:
+                    Expr.Ident(argument_name, _):
+                        alias_roots: darray[sview @source] = bam_escape_roots_for_binding(argument_name, escape_names, escape_roots)
+                        if alias_roots.count > 0:
+                            for alias_root in alias_roots |out_roots|:
+                                out_roots.push(alias_root)
+                        else:
+                            out_roots.push(argument_name) if not any entry in detached where entry.borrowed_value and entry.root == argument_name
+                    Expr.Field(_, _, _) | Expr.Index(_, _, _):
+                        value_roots: mutable darray[sview @source] = []
+                        bam_escape_collect_roots(argument, lenders, escape_names, escape_roots, detached, value_roots)
+                        if value_roots.count > 0:
+                            for value_root in value_roots |out_roots|:
+                                out_roots.push(value_root)
+                        elif not bam_place_is_detached(argument, detached):
+                            place_root: sview = bam_place_root(argument)
+                            out_roots.push(place_root) if place_root != ""
+                    Expr.Paren(inner, _) | Expr.Slice(inner, _, _, _):
+                        bam_escape_collect_lend_argument_roots(inner, lenders, escape_names, escape_roots, detached, out_roots)
+                    _:
+                        bam_escape_collect_roots(argument, lenders, escape_names, escape_roots, detached, out_roots)
+
+        def bam_escape_collect_lend_call_roots(call: Ast::Expr, lenders: BorrowLenders&, escape_names: darray[sview @source]&, escape_roots: darray[sview @source]&, detached: darray[BorrowDetachedPlace]&, out_roots: mutable darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match call:
+                    Expr.Call(callee, arguments, labels, _):
+                        callee_name: sview = ident_name_of(callee)
+                        if Ast::binary_view_call(callee, arguments) is conversion:
+                            bam_escape_collect_lend_argument_roots(conversion.source, lenders, escape_names, escape_roots, detached, out_roots)
+                            return
+                        # A protocol pack retains its receiver even without a
+                        # declared constructor in the function summary table.
+                        # A moved value occupies a slot in this frame unless
+                        # the constructor allocates it in the caller's declared
+                        # result region. Stores and other escapes keep the root.
+                        if Ast::owned_dynamic(callee_name):
+                            if arguments.count == 1:
+                                _, region = Ast::fresh_dynamic_receiver(arguments[0])
+                                return if region != "" and region == lenders.protocol_return_region
+                            out_roots.push("$protocol.storage")
+                            return
+                        if Ast::is_dynamic_protocol(callee_name) and arguments.count == 1:
+                            bam_escape_collect_lend_argument_roots(arguments[0], lenders, escape_names, escape_roots, detached, out_roots)
+                            return
+                        slot: mutable usize = 0
+                        while slot < lenders.names.count |slot|:
+                            if lenders.names[slot] == callee_name:
+                                actual: i64 = bam_lender_argument_index(arguments.count, labels, lenders.positions[slot], lenders.parameters[slot])
+                                if actual >= 0 and actual.usize() < arguments.count:
+                                    bam_escape_collect_lend_argument_roots(arguments[actual.usize()], lenders, escape_names, escape_roots, detached, out_roots)
+                            slot <- slot + 1
+                    Expr.Paren(inner, _):
+                        bam_escape_collect_lend_call_roots(inner, lenders, escape_names, escape_roots, detached, out_roots)
+                    _:
+                        pass
+
         # Collect local-storage roots carried by a value. Bindings are stored as groups in
         # `escape_names`/`escape_roots`; an empty root starts a new binding version and stops
         # lookup from reaching an older assignment.
-        def bam_escape_collect_roots(value: Ast::Expr, lend_names: darray[sview]&, lend_positions: darray[usize]&, escape_names: darray[sview @source]&, escape_roots: darray[sview @source]&, detached: darray[BorrowDetachedPlace]&, out_roots: mutable darray[sview @source]&) -> void:
+        def bam_escape_collect_roots(value: Ast::Expr, lenders: BorrowLenders&, escape_names: darray[sview @source]&, escape_roots: darray[sview @source]&, detached: darray[BorrowDetachedPlace]&, out_roots: mutable darray[sview @source]&) -> void:
             can Memory.Allocate, Abort.Panic:
                 match value:
                     Expr.Unary(operator, operand, _) if operator == TokenKind.Ampersand:
@@ -13,7 +75,7 @@ extend Semantic:
                         root: sview = bam_place_root(receiver)
                         out_roots.push(root) if root != ""
                     Expr.Call(_, _, _, _):
-                        bam_escape_collect_lend_call_roots(value, lend_names, lend_positions, escape_names, escape_roots, detached, out_roots)
+                        bam_escape_collect_lend_call_roots(value, lenders, escape_names, escape_roots, detached, out_roots)
                     Expr.Ident(name, _):
                         found_alias: mutable bool = false
                         alias_index: mutable usize = escape_names.count
@@ -23,28 +85,36 @@ extend Semantic:
                                 break if escape_roots[alias_index] == ""
                                 out_roots.push(escape_roots[alias_index])
                                 found_alias <- true
+                        # A slice alias of a caller view carries the caller's
+                        # storage. Keep it distinct from an untracked local array.
+                        if not found_alias and any entry in detached where entry.lent and entry.root == name:
+                            out_roots.push("$caller")
+                    Expr.Slice(object, _, _, _) | Expr.Index(object, _, _):
+                        bam_escape_collect_roots(object, lenders, escape_names, escape_roots, detached, out_roots)
                     Expr.Field(object, _, _):
-                        bam_escape_collect_roots(object, lend_names, lend_positions, escape_names, escape_roots, detached, out_roots)
+                        bam_escape_collect_roots(object, lenders, escape_names, escape_roots, detached, out_roots)
                     Expr.Construct(_, fields, _):
                         for initializer in fields |out_roots|:
-                            bam_escape_collect_roots(initializer.value, lend_names, lend_positions, escape_names, escape_roots, detached, out_roots)
+                            bam_escape_collect_roots(initializer.value, lenders, escape_names, escape_roots, detached, out_roots)
                     Expr.RecordUpdate(base, fields, _):
-                        bam_escape_collect_roots(base, lend_names, lend_positions, escape_names, escape_roots, detached, out_roots)
+                        bam_escape_collect_roots(base, lenders, escape_names, escape_roots, detached, out_roots)
                         for initializer in fields |out_roots|:
-                            bam_escape_collect_roots(initializer.value, lend_names, lend_positions, escape_names, escape_roots, detached, out_roots)
+                            bam_escape_collect_roots(initializer.value, lenders, escape_names, escape_roots, detached, out_roots)
                     Expr.Tuple(elements, _) | Expr.Array(elements, _) | Expr.SetLit(elements, _):
                         for element in elements |out_roots|:
-                            bam_escape_collect_roots(element, lend_names, lend_positions, escape_names, escape_roots, detached, out_roots)
+                            bam_escape_collect_roots(element, lenders, escape_names, escape_roots, detached, out_roots)
                     Expr.DictLit(entries, _):
                         for entry in entries |out_roots|:
-                            bam_escape_collect_roots(entry.value, lend_names, lend_positions, escape_names, escape_roots, detached, out_roots)
+                            bam_escape_collect_roots(entry.value, lenders, escape_names, escape_roots, detached, out_roots)
                     Expr.If(_, then_value, else_value, _):
-                        bam_escape_collect_roots(then_value, lend_names, lend_positions, escape_names, escape_roots, detached, out_roots)
-                        bam_escape_collect_roots(else_value, lend_names, lend_positions, escape_names, escape_roots, detached, out_roots)
+                        bam_escape_collect_roots(then_value, lenders, escape_names, escape_roots, detached, out_roots)
+                        bam_escape_collect_roots(else_value, lenders, escape_names, escape_roots, detached, out_roots)
+                    Expr.GetElse(guarded, _, _):
+                        bam_escape_collect_roots(guarded, lenders, escape_names, escape_roots, detached, out_roots)
                     Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.RegionNew(inner, _, _):
-                        bam_escape_collect_roots(inner, lend_names, lend_positions, escape_names, escape_roots, detached, out_roots)
+                        bam_escape_collect_roots(inner, lenders, escape_names, escape_roots, detached, out_roots)
                     Expr.Block(value: block_value, _):
-                        bam_escape_collect_roots(block_value, lend_names, lend_positions, escape_names, escape_roots, detached, out_roots)
+                        bam_escape_collect_roots(block_value, lenders, escape_names, escape_roots, detached, out_roots)
                     _:
                         pass
 
@@ -73,7 +143,7 @@ extend Semantic:
                     _:
                         return Ast::expr_pos(returned)
 
-        def bam_report_escape(returned: Ast::Expr, locals: darray[sview]&, perm_containers: darray[sview]&, lend_names: darray[sview]&, lend_positions: darray[usize]&, escape_names: darray[sview @source]&, escape_roots: darray[sview @source]&, detached: darray[BorrowDetachedPlace]&, aggregate_result: bool, anchor: Ast::Pos, anchored: bool, table: lmut SymbolTable) -> void:
+        def bam_report_escape(returned: Ast::Expr, locals: darray[sview]&, perm_containers: darray[sview]&, lenders: BorrowLenders&, escape_names: darray[sview @source]&, escape_roots: darray[sview @source]&, detached: darray[BorrowDetachedPlace]&, aggregate_result: bool, anchor: Ast::Pos, anchored: bool, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 # stage0 reports the escape at the RETURNED expression's first token, not at
                 # the `&` nested inside a literal; compound arms pass that anchor inward.
@@ -98,59 +168,59 @@ extend Semantic:
                         table <- bam_report_escape_root(bam_place_root(ref_receiver), (anchor if anchored else ref_index_pos), locals, aggregate_result, table)
                     Expr.Call(pos: call_pos, _):
                         roots: mutable darray[sview @source] = []
-                        bam_escape_collect_roots(returned, lend_names, lend_positions, escape_names, escape_roots, detached, roots)
+                        bam_escape_collect_roots(returned, lenders, escape_names, escape_roots, detached, roots)
                         for root in roots |table| -> table:
                             table <- bam_report_escape_root(root, (anchor if anchored else call_pos), locals, aggregate_result, table)
                     Expr.Ident(returned_name, returned_pos):
                         roots: mutable darray[sview @source] = []
-                        bam_escape_collect_roots(returned, lend_names, lend_positions, escape_names, escape_roots, detached, roots)
+                        bam_escape_collect_roots(returned, lenders, escape_names, escape_roots, detached, roots)
                         for root in roots |table| -> table:
                             table <- bam_report_escape_root(root, (anchor if anchored else returned_pos), locals, aggregate_result, table)
-                    Expr.Field(field_object, _, field_pos):
+                    Expr.Field(field_object, _, field_pos) | Expr.Index(field_object, _, field_pos):
                         roots: mutable darray[sview @source] = []
-                        bam_escape_collect_roots(field_object, lend_names, lend_positions, escape_names, escape_roots, detached, roots)
+                        bam_escape_collect_roots(field_object, lenders, escape_names, escape_roots, detached, roots)
                         for root in roots |table| -> table:
                             table <- bam_report_escape_root(root, (anchor if anchored else field_pos), locals, aggregate_result, table)
                     Expr.Construct(_, fields, _):
                         for initializer in fields |table| -> table:
-                            table <- bam_report_escape(initializer.value, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
+                            table <- bam_report_escape(initializer.value, locals, perm_containers, lenders, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
                     Expr.RecordUpdate(base, fields, _):
-                        table <- bam_report_escape(base, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
+                        table <- bam_report_escape(base, locals, perm_containers, lenders, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
                         for initializer in fields |table| -> table:
-                            table <- bam_report_escape(initializer.value, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
+                            table <- bam_report_escape(initializer.value, locals, perm_containers, lenders, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
                     Expr.Tuple(elements, _) | Expr.Array(elements, _) | Expr.SetLit(elements, _):
                         for element in elements |table| -> table:
-                            table <- bam_report_escape(element, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
+                            table <- bam_report_escape(element, locals, perm_containers, lenders, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
                     Expr.DictLit(entries, _):
                         for entry in entries |table| -> table:
-                            table <- bam_report_escape(entry.value, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
+                            table <- bam_report_escape(entry.value, locals, perm_containers, lenders, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
                     Expr.If(_, then_value, else_value, _):
-                        table <- bam_report_escape(then_value, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
-                        table <- bam_report_escape(else_value, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
+                        table <- bam_report_escape(then_value, locals, perm_containers, lenders, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
+                        table <- bam_report_escape(else_value, locals, perm_containers, lenders, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
                     Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.RegionNew(inner, _, _):
-                        table <- bam_report_escape(inner, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
+                        table <- bam_report_escape(inner, locals, perm_containers, lenders, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
                     Expr.Block(block_statements, block_value, _, _):
-                        table <- bam_report_escape(block_value, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
+                        table <- bam_report_escape(block_value, locals, perm_containers, lenders, escape_names, escape_roots, detached, aggregate_result, nested_anchor, true, table)
                     _:
                         pass
 
         # `name = value`: a fresh binding version holding the value's local-storage roots.
-        def bam_escape_track_declaration(declared_name: sview @source, declared_value: Ast::Expr, lend_names: darray[sview]&, lend_positions: darray[usize]&, escape_names: mutable darray[sview @source]&, escape_roots: mutable darray[sview @source]&, detached: darray[BorrowDetachedPlace]&) -> void:
+        def bam_escape_track_declaration(declared_name: sview @source, declared_value: Ast::Expr, lenders: BorrowLenders&, escape_names: mutable darray[sview @source]&, escape_roots: mutable darray[sview @source]&, detached: darray[BorrowDetachedPlace]&) -> void:
             can Memory.Allocate, Abort.Panic:
                 declared_roots: mutable darray[sview @source] = []
-                bam_escape_collect_roots(declared_value, lend_names, lend_positions, escape_names, escape_roots, detached, declared_roots)
+                bam_escape_collect_roots(declared_value, lenders, escape_names, escape_roots, detached, declared_roots)
                 escape_names.push(declared_name)
                 escape_roots.push("")
                 for declared_root in declared_roots |escape_names, escape_roots|:
                     escape_names.push(declared_name)
                     escape_roots.push(declared_root)
 
-        def bam_escape_track_assign(assign_target: Ast::Expr, assign_value: Ast::Expr, lend_names: darray[sview]&, lend_positions: darray[usize]&, escape_names: mutable darray[sview @source]&, escape_roots: mutable darray[sview @source]&, detached: darray[BorrowDetachedPlace]&) -> void:
+        def bam_escape_track_assign(assign_target: Ast::Expr, assign_value: Ast::Expr, lenders: BorrowLenders&, escape_names: mutable darray[sview @source]&, escape_roots: mutable darray[sview @source]&, detached: darray[BorrowDetachedPlace]&) -> void:
             can Memory.Allocate, Abort.Panic:
                 assigned_name: sview = bam_place_root(assign_target)
                 return if assigned_name == ""
                 assigned_roots: mutable darray[sview @source] = []
-                bam_escape_collect_roots(assign_value, lend_names, lend_positions, escape_names, escape_roots, detached, assigned_roots)
+                bam_escape_collect_roots(assign_value, lenders, escape_names, escape_roots, detached, assigned_roots)
                 # An interior write changes one field/element, not the whole
                 # aggregate. Preserve other possibly-borrowed members.
                 if bam_place_is_interior(assign_target):
@@ -173,7 +243,7 @@ extend Semantic:
 
         # `out.push(&x)` as a statement: the receiver now ALSO holds the arguments' roots, so a
         # later `return out` carries them. The receiver's existing roots stay.
-        def bam_escape_track_insert(statement_value: Ast::Expr, lend_names: darray[sview]&, lend_positions: darray[usize]&, escape_names: mutable darray[sview @source]&, escape_roots: mutable darray[sview @source]&, detached: darray[BorrowDetachedPlace]&) -> void:
+        def bam_escape_track_insert(statement_value: Ast::Expr, lenders: BorrowLenders&, escape_names: mutable darray[sview @source]&, escape_roots: mutable darray[sview @source]&, detached: darray[BorrowDetachedPlace]&) -> void:
             can Memory.Allocate, Abort.Panic:
                 match statement_value:
                     Expr.Call(Expr.Field(insert_receiver, insert_method, _), insert_arguments, _, _):
@@ -182,7 +252,7 @@ extend Semantic:
                         return if receiver_name == ""
                         inserted_roots: mutable darray[sview @source] = []
                         for insert_argument in insert_arguments |inserted_roots|:
-                            bam_escape_collect_roots(insert_argument, lend_names, lend_positions, escape_names, escape_roots, detached, inserted_roots)
+                            bam_escape_collect_roots(insert_argument, lenders, escape_names, escape_roots, detached, inserted_roots)
                         return if inserted_roots.count == 0
                         existing_roots: darray[sview @source] = bam_escape_roots_for_binding(receiver_name, escape_names, escape_roots)
                         escape_names.push(receiver_name)
@@ -197,14 +267,45 @@ extend Semantic:
                     _:
                         pass
 
-        def bam_escape_statements[@r](statements: darray[Ast::Stmt], locals: darray[sview]&, perm_containers: darray[sview]&, lend_names: darray[sview]&, lend_positions: darray[usize]&, escape_names: mutable darray[sview @source]& @r, escape_roots: mutable darray[sview @source]& @r, detached: darray[BorrowDetachedPlace]&, table: lmut SymbolTable, aggregate_result: bool, direct_reference_result: bool, tail_value: bool) -> void:
+        # A literal or an immediately preceding binding has no intervening
+        # stores. Select a single package only for a known, unspread slot.
+        def bam_returned_element(value: Ast::Expr, statements: darray[Ast::Stmt]&, position: usize) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Index(object, Expr.IntLit(slot, _), _):
+                        return value if slot < 0
+                        binding: sview = ident_name_of(object)
+                        source: Ast::Expr =
+                            if binding != "" and position > 0:
+                                previous: Ast::Stmt = statements[position - 1]
+                                match previous:
+                                    Stmt.VarDecl(name, _, initializer, _) if name == binding: initializer
+                                    Stmt.Assign(target, operator, initializer, _) if operator == TokenKind.Assign and ident_name_of(target) == binding: initializer
+                                    _: object
+                            else:
+                                object
+                        if source is Expr.Array(elements, _) and slot.usize() < elements.count:
+                            for element in elements:
+                                if element is Expr.Unary(operator, _, _):
+                                    return value if operator == TokenKind.Ellipsis
+                            selected: Ast::Expr = elements[slot.usize()]
+                            if selected is Expr.Call(callee, arguments, _, _) and arguments.count == 1 and Ast::is_dynamic_protocol(ident_name_of(callee)):
+                                root: sview = match arguments[0]:
+                                    Expr.Unary(operator, receiver, _) if operator == TokenKind.Ampersand: ident_name_of(receiver)
+                                    _: ident_name_of(arguments[0])
+                                return selected if root != "" and root != binding
+                    _:
+                        pass
+                value
+
+        def bam_escape_statements[@r](statements: darray[Ast::Stmt], locals: darray[sview]&, perm_containers: darray[sview]&, lenders: BorrowLenders&, escape_names: mutable darray[sview @source]& @r, escape_roots: mutable darray[sview @source]& @r, detached: darray[BorrowDetachedPlace]&, table: lmut SymbolTable, aggregate_result: bool, direct_reference_result: bool, tail_value: bool) -> void:
             can Memory.Allocate, Abort.Panic:
                 statement_index: mutable usize = 0
                 for statement in statements |table, statement_index, escape_names, escape_roots| -> table:
                     match statement:
                         Stmt.Return(returned_option, returned_pos):
                             if returned_option is returned_expression:
-                                table <- bam_report_escape(returned_expression, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, bam_return_uses_aggregate_diagnostic(returned_expression, aggregate_result, direct_reference_result), Ast::expr_pos(returned_expression), false, table)
+                                table <- bam_report_escape(bam_returned_element(returned_expression, statements, statement_index), locals, perm_containers, lenders, escape_names, escape_roots, detached, bam_return_uses_aggregate_diagnostic(returned_expression, aggregate_result, direct_reference_result), Ast::expr_pos(returned_expression), false, table)
                         # A body's tail expression is its return value.
                         Stmt.Expr(tail_expression, tail_pos):
                             is_tail_expression: bool = tail_value and statement_index + 1 == statements.count
@@ -219,20 +320,20 @@ extend Semantic:
                                     block_roots: mutable darray[sview @source] @r = []
                                     block_names.extend(escape_names)
                                     block_roots.extend(escape_roots)
-                                    table <- bam_escape_statements(value_block_statements, locals, perm_containers, lend_names, lend_positions, block_names, block_roots, detached, table, aggregate_result, direct_reference_result, false)
+                                    table <- bam_escape_statements(value_block_statements, locals, perm_containers, lenders, block_names, block_roots, detached, table, aggregate_result, direct_reference_result, false)
                                     bam_escape_merge_branch(escape_names, escape_roots, block_names, block_roots)
                                     if is_tail_expression and not (value_block_value is Ast::Expr.Invalid):
-                                        table <- bam_report_escape(value_block_value, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, bam_return_uses_aggregate_diagnostic(value_block_value, aggregate_result, direct_reference_result), Ast::expr_pos(value_block_value), false, table)
+                                        table <- bam_report_escape(value_block_value, locals, perm_containers, lenders, escape_names, escape_roots, detached, bam_return_uses_aggregate_diagnostic(value_block_value, aggregate_result, direct_reference_result), Ast::expr_pos(value_block_value), false, table)
                                 _:
                                     pass
                             if is_tail_expression and not value_block:
-                                table <- bam_report_escape(tail_expression, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, bam_return_uses_aggregate_diagnostic(tail_expression, aggregate_result, direct_reference_result), Ast::expr_pos(tail_expression), false, table)
+                                table <- bam_report_escape(bam_returned_element(tail_expression, statements, statement_index), locals, perm_containers, lenders, escape_names, escape_roots, detached, bam_return_uses_aggregate_diagnostic(tail_expression, aggregate_result, direct_reference_result), Ast::expr_pos(tail_expression), false, table)
                             elif not value_block:
-                                bam_escape_track_insert(tail_expression, lend_names, lend_positions, escape_names, escape_roots, detached)
+                                bam_escape_track_insert(tail_expression, lenders, escape_names, escape_roots, detached)
                         Stmt.VarDecl(declared_name, _, declared_value, _):
-                            bam_escape_track_declaration(declared_name, declared_value, lend_names, lend_positions, escape_names, escape_roots, detached)
+                            bam_escape_track_declaration(declared_name, declared_value, lenders, escape_names, escape_roots, detached)
                         Stmt.Assign(assign_target, _, assign_value, _):
-                            bam_escape_track_assign(assign_target, assign_value, lend_names, lend_positions, escape_names, escape_roots, detached)
+                            bam_escape_track_assign(assign_target, assign_value, lenders, escape_names, escape_roots, detached)
                         Stmt.If(branch_condition, branch_then, branch_else, branch_pos):
                             then_names: mutable darray[sview @source] @r = []
                             then_roots: mutable darray[sview @source] @r = []
@@ -242,8 +343,8 @@ extend Semantic:
                             then_roots.extend(escape_roots)
                             else_names.extend(escape_names)
                             else_roots.extend(escape_roots)
-                            table <- bam_escape_statements(branch_then, locals, perm_containers, lend_names, lend_positions, then_names, then_roots, detached, table, aggregate_result, direct_reference_result, false)
-                            table <- bam_escape_statements(branch_else, locals, perm_containers, lend_names, lend_positions, else_names, else_roots, detached, table, aggregate_result, direct_reference_result, false)
+                            table <- bam_escape_statements(branch_then, locals, perm_containers, lenders, then_names, then_roots, detached, table, aggregate_result, direct_reference_result, false)
+                            table <- bam_escape_statements(branch_else, locals, perm_containers, lenders, else_names, else_roots, detached, table, aggregate_result, direct_reference_result, false)
                             bam_escape_merge_branch(escape_names, escape_roots, then_names, then_roots)
                             bam_escape_merge_branch(escape_names, escape_roots, else_names, else_roots)
                         Stmt.While(loop_condition, loop_body, loop_pos):
@@ -251,17 +352,17 @@ extend Semantic:
                             loop_roots: mutable darray[sview @source] @r = []
                             loop_names.extend(escape_names)
                             loop_roots.extend(escape_roots)
-                            table <- bam_escape_statements(loop_body, locals, perm_containers, lend_names, lend_positions, loop_names, loop_roots, detached, table, aggregate_result, direct_reference_result, false)
+                            table <- bam_escape_statements(loop_body, locals, perm_containers, lenders, loop_names, loop_roots, detached, table, aggregate_result, direct_reference_result, false)
                             bam_escape_merge_branch(escape_names, escape_roots, loop_names, loop_roots)
                         Stmt.For(for_bind, for_variables, for_iterable, for_body, for_pos):
                             loop_names: mutable darray[sview @source] @r = []
                             loop_roots: mutable darray[sview @source] @r = []
                             loop_names.extend(escape_names)
                             loop_roots.extend(escape_roots)
-                            table <- bam_escape_statements(for_body, locals, perm_containers, lend_names, lend_positions, loop_names, loop_roots, detached, table, aggregate_result, direct_reference_result, false)
+                            table <- bam_escape_statements(for_body, locals, perm_containers, lenders, loop_names, loop_roots, detached, table, aggregate_result, direct_reference_result, false)
                             bam_escape_merge_branch(escape_names, escape_roots, loop_names, loop_roots)
                         Stmt.Block(block_kind, block_clause, block_binding, block_body, block_pos):
-                            table <- bam_escape_statements(block_body, locals, perm_containers, lend_names, lend_positions, escape_names, escape_roots, detached, table, aggregate_result, direct_reference_result, false)
+                            table <- bam_escape_statements(block_body, locals, perm_containers, lenders, escape_names, escape_roots, detached, table, aggregate_result, direct_reference_result, false)
                         Stmt.Match(match_scrutinee, match_arms, match_pos):
                             base_names: mutable darray[sview @source] @r = []
                             base_roots: mutable darray[sview @source] @r = []
@@ -272,7 +373,7 @@ extend Semantic:
                                 arm_roots: mutable darray[sview @source] @r = []
                                 arm_names.extend(base_names)
                                 arm_roots.extend(base_roots)
-                                table <- bam_escape_statements(match_arm.body, locals, perm_containers, lend_names, lend_positions, arm_names, arm_roots, detached, table, aggregate_result, direct_reference_result, false)
+                                table <- bam_escape_statements(match_arm.body, locals, perm_containers, lenders, arm_names, arm_roots, detached, table, aggregate_result, direct_reference_result, false)
                                 bam_escape_merge_branch(escape_names, escape_roots, arm_names, arm_roots)
                         _:
                             pass

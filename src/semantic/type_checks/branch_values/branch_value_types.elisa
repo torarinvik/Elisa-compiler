@@ -1,0 +1,354 @@
+# What one branch of a conditional yields: its type, whether it is the value itself or a
+# reference to one, and how Elisa-core spells it.
+#
+# The checker's general type inference names a type without its `&`, so a `darray[u8]` and a
+# `darray[u8]&` look alike to it. This file reads the structural type rows instead, where a
+# reference is a row of its own, for the values the array view walk
+# (view_argument_walk.elisa) knows the types of, and adds the ones only a branch needs:
+# literals, struct literals, enum values, conversions, conditionals and blocks.
+# owned_borrowed_branches.elisa compares two such values.
+
+extend Semantic:
+    private:
+        # A literal whose type is that of the place it is given to, where that place can hold
+        # it: `2` is a `usize` there, and an `int` where nothing is expected.
+        const enum BranchLiteral of u8:
+            NoLiteral
+            Integer
+            Text
+
+        # The value of one branch: its type row (0 where it is not known, as for a string
+        # literal), what Elisa-core writes before the type of a reference (`mutable `,
+        # `stack `), the written type of an array or a tuple, whose row does not say it all,
+        # and the kind of literal it is.
+        struct BranchValue:
+            type_id: u32
+            reference_marks: sview @source
+            written: sview @source
+            literal: BranchLiteral
+
+        # A value of the row TYPE_ID that is no reference, or one with no marks.
+        def branch_value_of_row(type_id: u32) -> BranchValue:
+            BranchValue{type_id: type_id, reference_marks: "", written: "", literal: BranchLiteral.NoLiteral}
+
+        # A value of the built-in type NAME, such as `bool`.
+        def branch_value_of_builtin(name: sview @source, pos: Ast::Pos, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                branch_value_of_row(annotation_type_id(Expr.Ident(name, pos), table) can Global{Read,Write})
+
+        # The row TYPE_ID without the `?` around it.
+        def present_row(type_id: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                interned_elem(type_id, 0, table) if interned_kind(type_id, table) == SemTypeKind.Optional else type_id
+
+        # Whether the row TYPE_ID is a reference or an optional one.
+        def is_borrowed_row(type_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                interned_kind(present_row(type_id, table), table) == SemTypeKind.Ref
+
+        # The row a value or a reference of the row TYPE_ID holds or refers to, with a type
+        # alias replaced by the type it stands for and a refined one by the type it refines.
+        def held_row(type_id: u32, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                held: u32 = referenced_row(present_row(type_id, table), table)
+                return held if interned_kind(held, table) != SemTypeKind.Named
+                name: sview @source = interned_name(held, table)
+                aliased: sview @source = rew_alias_target(table, name)
+                target: sview @source = aliased if aliased != "" else name
+                for alias_row in 0..<table.type_alias_name.count |table|:
+                    continue if table.type_alias_name[alias_row] != target
+                    if table.type_alias_declarations[alias_row].target is Expr.Refinement(base, _, _):
+                        return annotation_type_id(base, table) can Global{Read,Write}
+                return held if aliased == ""
+                annotation_type_id(Expr.Ident(aliased, empty_symbol_position()), table) can Global{Read,Write}
+
+        # Whether the row TYPE_ID is a number, a `bool` or a `char`: what Elisa-core reads
+        # through a reference where the value is expected.
+        def is_scalar_row(type_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                interned_kind(type_id, table) in {SemTypeKind.Int, SemTypeKind.Float, SemTypeKind.Bool, SemTypeKind.Char}
+
+        # Whether the row TYPE_ID names one definite type. A type parameter, an alias of
+        # something the rows do not hold and an unknown container do not.
+        def is_definite_row(type_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                kind: SemTypeKind = interned_kind(type_id, table)
+                return true if is_scalar_row(type_id, table) or kind == SemTypeKind.String or kind == SemTypeKind.Tuple
+                return false if kind != SemTypeKind.Named and kind != SemTypeKind.Container
+                name: sview = interned_name(type_id, table)
+                return true if kind == SemTypeKind.Container and name in {"array", "darray", "view", "dict", "set"}
+                is_declared: bool = rew_name_has_kind(table, name, SymbolKind.Struct) or rew_name_has_kind(table, name, SymbolKind.Enum)
+                is_declared and not rew_name_has_kind(table, name, SymbolKind.Alias) and not (any parameter in table.generic_param_names where parameter == name)
+
+        # The enum OBJECT names in `OBJECT.Member`, and "" where it names something else.
+        def branch_enum_name(object: Ast::Expr, locals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> sview @source:
+            can Abort.Panic:
+                name: sview @source = match object:
+                    Expr.Ident(enum_name, _): enum_name
+                    Expr.Scope(_, enum_name, _): enum_name
+                    _: sview("", 0, 0)
+                return "" if name == "" or view_argument_local_index(locals, name) >= 0
+                name if rew_name_has_kind(table, name, SymbolKind.Enum) else ""
+
+        # What Elisa-core writes before the type of `&PLACE`: where the place lives, and
+        # whether it may be written through the reference.
+        def address_marks(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                match place:
+                    Expr.Paren(inner, _):
+                        return address_marks(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.Ident(name, _):
+                        bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
+                        return "" if not bound.found or bound.place.reference_marks != "" or is_borrowed_row(bound.place.type_id, table)
+                        is_local: bool = view_argument_local_index(locals, name) >= 0
+                        return ("stack mutable " if is_local else "static mutable ") if bound.place.mutable_binding
+                        return "stack " if is_local else "static "
+                    Expr.Field(object, _, _):
+                        return address_marks(object, locals, globals, table) can Global{Read,Write}
+                    Expr.Index(_, _, _):
+                        return "mutable "
+                    _:
+                        pass
+                ""
+
+        # The value a call of CALLEE yields: an enum value with a payload, a conversion to a
+        # built-in number (`count.i64()`), or the result of the one function it names.
+        def called_branch_value(callee: Ast::Expr, pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                if callee is Expr.Field(object, member, _):
+                    enum_name: sview @source = branch_enum_name(object, locals, table)
+                    return (branch_value_of_builtin(enum_name, pos, table) can Global{Read,Write}) if enum_name != ""
+                    is_conversion: bool = direct_function_count(table, member) == 0 and (is_integer_type_name(member) or is_float_type_name(member))
+                    return (branch_value_of_builtin(member, pos, table) can Global{Read,Write}) if is_conversion
+                called: (name: sview @source, receivers: int) = called_view_function(callee, locals, globals, table) can Global{Read,Write}
+                return branch_value_of_row(0) if called.name == ""
+                is_writable: bool = any writer in table.mutable_reference_functions where writer == called.name
+                returned: BranchValue = branch_value_of_row(function_return_type_id(table, called.name))
+                BranchValue{..returned, reference_marks: "mutable " if is_writable else ""}
+
+        # The value of `LEFT OPERATOR RIGHT`: a `bool` for a comparison or a test, and for
+        # arithmetic the number its first operand that is no literal holds.
+        def combined_branch_value(left: Ast::Expr, operator: TokenKind, right: Ast::Expr, pos: Ast::Pos, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                is_test: bool = operator in {TokenKind.EqEq, TokenKind.BangEq, TokenKind.Lt, TokenKind.Gt, TokenKind.LtEq, TokenKind.GtEq, TokenKind.In, TokenKind.Is, TokenKind.And, TokenKind.Or}
+                return (branch_value_of_builtin("bool", pos, table) can Global{Read,Write}) if is_test
+                is_arithmetic: bool = operator in {TokenKind.Plus, TokenKind.Minus, TokenKind.Star, TokenKind.Slash, TokenKind.Percent}
+                return branch_value_of_row(0) if not is_arithmetic
+                counted: Ast::Expr = right if literal_kind_of(left) != "" else left
+                number: u32 = held_row((branch_value(counted, locals, globals, table) can Global{Read,Write}).type_id, table) can Global{Read,Write}
+                branch_value_of_row(number if is_scalar_row(number, table) else 0)
+
+        # Adds the local PLACE again without the `?` of its type, where a comparison with OTHER
+        # has shown it to be present, as OTHER is `null`.
+        def push_present_local(place: Ast::Expr, other: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if place is Expr.Ident(name, _):
+                    bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
+                    shown: bool = bound.found and ident_name_of(other) == "null" and interned_kind(bound.place.type_id, table) == SemTypeKind.Optional
+                    locals.push(ViewArgumentLocal{..bound.place, type_id: present_row(bound.place.type_id, table)}) if shown
+
+        # Adds the locals the condition CONDITION shows to be present where it does not hold:
+        # `value` after `return if value == null`.
+        def push_refuted_locals(condition: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match condition:
+                    Expr.Paren(inner, _):
+                        push_refuted_locals(inner, locals, globals, table)
+                    Expr.Binary(left, operator, right, _):
+                        if operator == TokenKind.Or:
+                            push_refuted_locals(left, locals, globals, table)
+                            push_refuted_locals(right, locals, globals, table)
+                        push_present_local(left, right, locals, globals, table) if operator == TokenKind.EqEq
+                    _:
+                        pass
+
+        # Adds the names the condition CONDITION binds where it holds (`found is value`), each
+        # typed where it is the value of an optional, and the locals it shows to be present.
+        def push_condition_binders(condition: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match condition:
+                    Expr.Paren(inner, _):
+                        push_condition_binders(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.Binary(left, operator, right, _):
+                        if operator == TokenKind.And:
+                            push_condition_binders(left, locals, globals, table) can Global{Read,Write}
+                            push_condition_binders(right, locals, globals, table) can Global{Read,Write}
+                        push_present_local(left, right, locals, globals, table) if operator == TokenKind.BangEq
+                        return if operator != TokenKind.Is
+                        names: mutable darray[sview] = []
+                        flow_collect_is_binds(right, names)
+                        tested: BranchValue = branch_value(left, locals, globals, table) can Global{Read,Write}
+                        is_payload: bool = right is Expr.Ident(_, _) and interned_kind(tested.type_id, table) == SemTypeKind.Optional
+                        for name in names |locals|:
+                            unknown: ViewArgumentLocal = unknown_view_argument_local(name)
+                            locals.push(ViewArgumentLocal{..unknown, type_id: present_row(tested.type_id, table), reference_marks: tested.reference_marks} if is_payload else unknown)
+                    _:
+                        pass
+
+        # The value NAME holds, where it is a local or a global. A `lmut T` parameter and the
+        # element a `for mutable` loop binds are references, which their rows do not say.
+        def named_branch_value(name: sview, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
+                return branch_value_of_row(0) if not bound.found or bound.place.type_id == 0
+                place: ViewArgumentLocal = bound.place
+                is_unsaid_reference: bool = place.reference_marks != "" and not is_borrowed_row(place.type_id, table)
+                type_id: u32 = (intern_type_one(SemTypeKind.Ref, "ref", place.type_id, table) can Global{Read,Write}) if is_unsaid_reference else place.type_id
+                is_owned_tuple: bool = interned_kind(place.type_id, table) == SemTypeKind.Tuple
+                BranchValue{type_id: type_id, reference_marks: place.reference_marks, written: place.spelling if is_owned_tuple else place.array_spelling, literal: BranchLiteral.NoLiteral}
+
+        # The value of the last expression of STATEMENTS followed by YIELDED, read with the
+        # locals the statements declare.
+        def block_branch_value(statements: darray[Ast::Stmt] @source, yielded: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                mark: usize = locals.count
+                for statement in statements |locals, table|:
+                    declare_statement_local(statement, locals, globals, table) can Global{Read,Write}
+                value: BranchValue = branch_value(yielded, locals, globals, table) can Global{Read,Write}
+                locals.truncate(mark)
+                value
+
+        # The value of `THEN_VALUE if CONDITION else ELSE_VALUE`: that of the first branch
+        # whose type is known, and no known one where the two do not agree, which is refused
+        # where the conditional itself is checked.
+        def joined_branch_value(condition: Ast::Expr, then_value: Ast::Expr, else_value: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                values: (then_branch: BranchValue, else_branch: BranchValue) = conditional_branch_values(condition, then_value, else_value, locals, globals, table) can Global{Read,Write}
+                agreement: BranchAgreement = branch_agreement(values.then_branch, values.else_branch, table) can Global{Read,Write}
+                return branch_value_of_row(0) if agreement != BranchAgreement.Agree
+                values.then_branch if values.then_branch.type_id != 0 else values.else_branch
+
+        # The values of the two branches of a conditional, the first read with the names its
+        # condition binds and the second with those it shows to be present by failing.
+        def conditional_branch_values(condition: Ast::Expr, then_value: Ast::Expr, else_value: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> (then_branch: BranchValue, else_branch: BranchValue):
+            can Memory.Allocate, Abort.Panic:
+                mark: usize = locals.count
+                push_condition_binders(condition, locals, globals, table) can Global{Read,Write}
+                then_branch: BranchValue = branch_value(then_value, locals, globals, table) can Global{Read,Write}
+                locals.truncate(mark)
+                push_refuted_locals(condition, locals, globals, table)
+                else_branch: BranchValue = branch_value(else_value, locals, globals, table) can Global{Read,Write}
+                locals.truncate(mark)
+                (then_branch, else_branch)
+
+        # The value of the array literal of ELEMENTS, typed by its first one: `u8[1]`.
+        def array_literal_value(elements: darray[Ast::Expr] @source, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                element: BranchValue = branch_value(elements[0], locals, globals, table) can Global{Read,Write}
+                return branch_value_of_row(0) if element.type_id == 0 or is_borrowed_row(element.type_id, table)
+                spelling: sview @source = definite_row_spelling(element.type_id, table)
+                return branch_value_of_row(0) if spelling == ""
+                bytes: mutable darray[u8] = []
+                bytes.extend(spelling)
+                bytes.push(91)
+                push_int(&bytes, elements.count.i64())
+                bytes.push(93)
+                literal: BranchValue = branch_value_of_row(intern_type_one(SemTypeKind.Container, "array", element.type_id, table) can Global{Read,Write})
+                BranchValue{..literal, written: intern_joined_text(bytes, table)}
+
+        # What VALUE yields as a branch.
+        def branch_value(value: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return branch_value(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.IntLit(_, pos):
+                        number: BranchValue = branch_value_of_builtin("int", pos, table) can Global{Read,Write}
+                        return BranchValue{..number, literal: BranchLiteral.Integer}
+                    Expr.FloatLit(_, pos):
+                        return branch_value_of_builtin("f64", pos, table) can Global{Read,Write}
+                    Expr.BoolLit(_, pos):
+                        return branch_value_of_builtin("bool", pos, table) can Global{Read,Write}
+                    Expr.CharLit(_, pos):
+                        return branch_value_of_builtin("char", pos, table) can Global{Read,Write}
+                    Expr.StringLit(_, _):
+                        return BranchValue{type_id: 0, reference_marks: "", written: "", literal: BranchLiteral.Text}
+                    Expr.Ident(name, _):
+                        return named_branch_value(name, locals, globals, table) can Global{Read,Write}
+                    Expr.Field(object, field_name, pos):
+                        enum_name: sview @source = branch_enum_name(object, locals, table)
+                        return (branch_value_of_builtin(enum_name, pos, table) can Global{Read,Write}) if enum_name != ""
+                        owner: u32 = referenced_row((view_argument_value_row(object, locals, globals, table) can Global{Read,Write}), table)
+                        row: i64 = struct_field_row_for_type(table, interned_name(owner, table), field_name) if interned_kind(owner, table) == SemTypeKind.Named else -1
+                        return branch_value_of_row(0) if row < 0
+                        field: BranchValue = branch_value_of_row(table.struct_field_type_id[row.usize()])
+                        is_writable: bool = is_borrowed_row(field.type_id, table) and table.struct_field_mutable[row.usize()]
+                        return BranchValue{..field, reference_marks: "mutable " if is_writable else ""}
+                    Expr.Unary(operator, operand, pos):
+                        return (branch_value_of_builtin("bool", pos, table) can Global{Read,Write}) if operator == TokenKind.Not
+                        if operator == TokenKind.Minus:
+                            number: u32 = held_row((branch_value(operand, locals, globals, table) can Global{Read,Write}).type_id, table) can Global{Read,Write}
+                            return branch_value_of_row(number if is_scalar_row(number, table) else 0)
+                        address: BranchValue = branch_value_of_row(view_argument_value_row(value, locals, globals, table) can Global{Read,Write})
+                        return BranchValue{..address, reference_marks: address_marks(operand, locals, globals, table) can Global{Read,Write}}
+                    Expr.Binary(left, operator, right, pos):
+                        return combined_branch_value(left, operator, right, pos, locals, globals, table) can Global{Read,Write}
+                    Expr.Construct(type_expression, _, _):
+                        return branch_value_of_row(annotation_type_id(type_expression, table) can Global{Read,Write})
+                    Expr.RecordUpdate(base, _, _):
+                        return branch_value_of_row(held_row((branch_value(base, locals, globals, table) can Global{Read,Write}).type_id, table) can Global{Read,Write})
+                    Expr.Call(callee, _, _, pos):
+                        return called_branch_value(callee, pos, locals, globals, table) can Global{Read,Write}
+                    Expr.If(condition, then_value, else_value, _):
+                        return joined_branch_value(condition, then_value, else_value, locals, globals, table) can Global{Read,Write}
+                    Expr.Match(_, arms, _) | Expr.Catch(_, arms, _):
+                        return joined_arm_value(arms, locals, globals, table) can Global{Read,Write}
+                    Expr.Block(statements, yielded, _, _):
+                        return block_branch_value(statements, yielded, locals, globals, table) can Global{Read,Write}
+                    Expr.Array(elements, _):
+                        literal: BranchValue = branch_value_of_row(view_argument_value_row(value, locals, globals, table) can Global{Read,Write})
+                        return BranchValue{..literal, written: array_literal_spelling(elements, locals, table)} if literal.type_id != 0 or elements.count == 0
+                        return array_literal_value(elements, locals, globals, table) can Global{Read,Write}
+                    _:
+                        pass
+                branch_value_of_row(view_argument_value_row(value, locals, globals, table) can Global{Read,Write})
+
+        # The tuple row TYPE_ID with the types of its elements, `(i64, bool)`, and "" where one
+        # is not known. The rows do not hold the names of the elements, which Elisa-core adds.
+        def tuple_row_spelling(type_id: u32, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                bytes: mutable darray[u8] = []
+                bytes.push(40)
+                for position in 0.u32()..<interned_elem_count(type_id, table) |bytes, table|:
+                    element: sview @source = element_row_spelling(interned_elem(type_id, position, table), table)
+                    return "" if element == ""
+                    bytes.extend(", ") if position > 0
+                    bytes.extend(element)
+                bytes.push(41)
+                intern_joined_text(bytes, table)
+
+        # The row TYPE_ID, no reference, as Elisa-core spells it, and "" where the row does
+        # not say it all: `Shapes.Point`, `darray[i64]`.
+        def definite_row_spelling(type_id: u32, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                kind: SemTypeKind = interned_kind(type_id, table)
+                return tuple_row_spelling(type_id, table) if kind == SemTypeKind.Tuple
+                return element_row_spelling(type_id, table) if kind != SemTypeKind.Named
+                name: sview @source = interned_name(type_id, table)
+                only: (single: bool, is_struct: bool, module: sview @source) = only_type_named(name, table)
+                return name if not only.single or only.module == ""
+                bytes: mutable darray[u8] = []
+                append_dotted_module_name(only.module, &bytes)
+                bytes.push(46)
+                bytes.extend(name)
+                intern_joined_text(bytes, table)
+
+        # VALUE's type as Elisa-core spells it: `darray[u8]`, `mutable Pair&`, `Pair&?`. OTHER
+        # is the branch it is compared with, which refers to or holds the same type and so
+        # spells a type this value's own row does not say in full. PLACE is the row of what the
+        # value is given to, which types a literal, and 0 where nothing is expected.
+        def branch_value_spelling(value: BranchValue, other: BranchValue, place: u32, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                place_kind: SemTypeKind = interned_kind(place, table)
+                return (interned_name(place, table) if place_kind == SemTypeKind.String else "static u8&") if value.literal == BranchLiteral.Text
+                return interned_name(place, table) if value.literal == BranchLiteral.Integer and place_kind == SemTypeKind.Int
+                held: u32 = held_row(value.type_id, table) can Global{Read,Write}
+                by_row: sview @source = definite_row_spelling(held, table)
+                written: sview @source = value.written if value.written != "" else other.written
+                bytes: mutable darray[u8] = []
+                is_borrowed: bool = is_borrowed_row(value.type_id, table)
+                bytes.extend(value.reference_marks) if is_borrowed
+                bytes.extend(by_row if by_row != "" else (written if written != "" else interned_name(held, table)))
+                bytes.push(38) if is_borrowed
+                bytes.push(63) if interned_kind(value.type_id, table) == SemTypeKind.Optional
+                intern_joined_text(bytes, table)

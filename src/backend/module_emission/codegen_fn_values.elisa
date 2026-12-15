@@ -24,10 +24,10 @@ extend Backend:
         # Emit a lambda VALUE `fn(params) => body` as a tagged closure, per stage0's ABI:
         # malloc an env of the captured enclosing scalars, emit a LIFTED `@lambda(ptr env,
         # params…)` whose body loads its captures from env, then malloc a `{code, env}` closure
-        # and `ptrtoint | 1`-tag it. `expected` (a Fn) supplies the param + return types. Sound
-        # subset: only SCALAR captures (int/bool/float) and a modeled return; anything else
-        # declines. Non-capturing lambdas pass a null env.
-        def emit_lambda_value[@scope_region, @fns_region, @structs_region, @generics_region, @runtime_region](lambda_params: darray[sview @source] @source, lambda_body: darray[Stmt] @source, expected: ValueType, local_scope: mutable Scope& @scope_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime& @runtime_region, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        # and `ptrtoint | 1`-tag it. `expected` (a Fn) supplies the parameter and result types.
+        # Non-capturing lambdas pass a null environment.
+        # Immediate closures are consumed within this invocation and cannot escape its frame.
+        def emit_lambda_value[@scope_region, @fns_region, @structs_region, @generics_region, @runtime_region](lambda_params: darray[sview @source] @source, lambda_body: darray[Stmt] @source, expected: ValueType, local_scope: mutable Scope& @scope_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime& @runtime_region, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, immediate: bool = false, capture_filter: darray[sview @source]? = null) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             int64_type: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
             pointer_type: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
             return null if expected.kind != TypeKind.Fn
@@ -73,6 +73,12 @@ extend Backend:
             capture_values: mutable darray[LLVMValueRef] = []
             capture_probe: mutable usize = 0
             while capture_probe < local_scope.names.count |capture_names, capture_types, capture_llvms, capture_values, capture_probe, local_scope, structs, ctx, builder|:
+                if capture_filter is used_names:
+                    local_name: sview = local_scope.names[capture_probe]
+                    used: bool = any name in used_names where name == local_name
+                    if not used or lookup_index(local_scope, local_name) != capture_probe.i64():
+                        capture_probe <- capture_probe + 1
+                        continue
                 capture_type: ValueType = copied_type(local_scope.types[capture_probe])
                 capture_is_value_aggregate: bool = capture_type.kind == TypeKind.Struct or capture_type.kind == TypeKind.SView
                 capture_is_handle: bool = capture_type.kind == TypeKind.DArray or capture_type.kind == TypeKind.View or capture_type.kind == TypeKind.Ref or capture_type.kind == TypeKind.CStr or capture_type.kind == TypeKind.Fn
@@ -114,7 +120,11 @@ extend Backend:
                 if env_struct_type is lambda_env_type:
                     env_malloc_args: mutable darray[LLVMValueRef] = [LLVMSizeOf(lambda_env_type)]
                     env_malloc_pointer: void& = (&env_malloc_args[0]).cast[void&] can Unsafe.PointerCast
-                    env_pointer <- LLVMBuildCall2(builder, malloc_type, malloc_fn, env_malloc_pointer, 1, "lambda.env")
+                    env_pointer <-
+                        if immediate:
+                            build_entry_alloca(builder, lambda_env_type, "lambda.env")
+                        else:
+                            LLVMBuildCall2(builder, malloc_type, malloc_fn, env_malloc_pointer, 1, "lambda.env")
                     store_probe: mutable usize = 0
                     while store_probe < capture_values.count |store_probe, lambda_env_type, env_pointer, capture_values, builder|:
                         store_field: LLVMValueRef = LLVMBuildStructGEP2(builder, lambda_env_type, env_pointer, store_probe.u32(), "lambda.env.field")
@@ -225,7 +235,11 @@ extend Backend:
                 closure_struct_type: LLVMTypeRef = LLVMStructTypeInContext(ctx, closure_fields_pointer, 2, 0)
                 closure_malloc_args: mutable darray[LLVMValueRef] = [LLVMSizeOf(closure_struct_type)]
                 closure_malloc_pointer: void& = (&closure_malloc_args[0]).cast[void&] can Unsafe.PointerCast
-                closure_pointer: LLVMValueRef = LLVMBuildCall2(builder, malloc_type, malloc_fn, closure_malloc_pointer, 1, "lambda.closure")
+                closure_pointer: LLVMValueRef =
+                    if immediate:
+                        build_entry_alloca(builder, closure_struct_type, "lambda.closure")
+                    else:
+                        LLVMBuildCall2(builder, malloc_type, malloc_fn, closure_malloc_pointer, 1, "lambda.closure")
                 closure_code_field: LLVMValueRef = LLVMBuildStructGEP2(builder, closure_struct_type, closure_pointer, 0, "lambda.closure.code")
                 _ = LLVMBuildStore(builder, lifted_fn, closure_code_field)
                 closure_env_field: LLVMValueRef = LLVMBuildStructGEP2(builder, closure_struct_type, closure_pointer, 1, "lambda.closure.env")
@@ -255,6 +269,9 @@ extend Backend:
             match callee:
                 Expr.Ident(callee_lookup_name, callee_lookup_line):
                     callee_declared_type <- lookup_type(local_scope, callee_lookup_name)
+                Expr.Lambda(parameters, _, position):
+                    if fn_return_head_at_offset(position.offset, position.line, structs) != "":
+                        callee_declared_type <- annotation_lambda_value_type(position.line.i64(), position.offset, parameters.count, structs)
                 _:
                     pass
             if callee_declared_type.kind == TypeKind.Optional:
@@ -290,7 +307,12 @@ extend Backend:
             sret_return: bool = not is_error_result and not is_void_result and value_type_uses_sret(result_type, structs, ctx)
             error_status_llvm: LLVMTypeRef = error_set_llvm_type(structs, error_union_family_of(result_type, structs), ctx) if is_error_result and error_set_has_payload(structs, error_union_family_of(result_type, structs)) else LLVMInt32TypeInContext(ctx)
             return_llvm: LLVMTypeRef = error_status_llvm if is_error_result else LLVMVoidTypeInContext(ctx) if is_void_result or sret_return else llvm_type_of(result_type, structs, ctx)
-            fn_pointer_opt: LLVMValueRef? = emit_expression(callee, ValueType{kind: TypeKind.Fn, bits: 0}, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            fn_pointer_opt: LLVMValueRef? = |local_scope, structs, generics|
+                match callee:
+                    Expr.Lambda(parameters, body, _):
+                        emit_lambda_value(parameters, body, callee_declared_type, local_scope, fns, structs, generics, runtime, m, ctx, builder, immediate: true) can Global{Read,Write}
+                    _:
+                        emit_expression(callee, ValueType{kind: TypeKind.Fn, bits: 0}, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
             # A valid null function pointer is the failure-path sentinel; the
             # `null return if not got_fn_pointer` below prevents its use.
             fn_pointer: mutable LLVMValueRef = LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))

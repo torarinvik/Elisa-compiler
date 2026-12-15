@@ -1,0 +1,61 @@
+# Values and references in the branches of a conditional
+
+The branches of a conditional, and the arms of a `match` or `catch` that yields a value, must
+agree on whether they give a value or a reference to one. A `darray[T]` is its pointer, length
+and capacity; a `darray[T]&` is only the address of them. No type holds both, so the compiler
+refuses the pair:
+
+```elisa
+def shortened_total(values: darray[i64]&, shorten: bool) -> i64:
+    total(without_first(values) if shorten else values)
+```
+
+```text
+ternary branches are incompatible: darray[i64] and darray[i64]&
+```
+
+Keep the two cases apart, so that each gives what it has:
+
+```elisa
+def shortened_total(values: darray[i64]&, shorten: bool) -> i64:
+    return total(values) if not shorten
+    shortened: darray[i64] = without_first(values)
+    total(&shortened)
+```
+
+## Numbers
+
+A number, a `bool` or a `char` is read through a reference where the place the conditional is
+given to has that same type: a typed local, an assignment, a parameter or a result.
+
+```elisa
+size: i64 = counted if known else size_reference    # reads `size_reference`, an i64&
+size = counted if known else size_reference         # refused: i64 and i64&
+```
+
+The arms of a `match` or `catch` are never read this way, even for a typed local.
+
+## Optionals
+
+A value beside an optional of its type makes that optional, in either order:
+
+```elisa
+chosen = pair if known else maybe_pair    # a Pair beside a Pair?: chosen is a Pair?
+```
+
+Where a null test has shown that the optional holds a value, it counts as that value. A number
+behind an optional reference is then read as it is through any other reference:
+
+```elisa
+if held != null:                              # held: i64&?
+    size: i64 = counted if known else held    # reads `held`
+```
+
+## Where the check lives
+
+`src/semantic/type_checks/branch_values/` works out each branch's type and refuses the pair at
+the same place and in the same words as Elisa-core. The backend checks the LLVM type of a
+branch's value before it stores the value in the slot the branches share, and declines to
+compile the function when the two differ.
+`src/backend/expressions/codegen_branch_types.elisa` works out the type that the branches share
+where one is an optional, and reads an optional shown to hold a value.

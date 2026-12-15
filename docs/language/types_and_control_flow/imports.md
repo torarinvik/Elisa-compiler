@@ -50,3 +50,20 @@ Without the top-level `Mode`, the selective import would win and `level()` would
 Without that too, the wildcard import would give 44.
 
 Imports can also go through a module alias; see [module-aliases.md](module-aliases.md).
+
+## Method calls
+
+A method call such as `value.visit()` looks for a function named `visit` in all the places
+above at once: the modules around the code, the top of the file and both kinds of import. The
+function whose first parameter fits the receiver most closely is called, wherever it was found:
+
+- A function that takes the receiver's own type comes before a generic one. The exception is
+  one at the top of the file: a generic function of the module the code is in comes before it.
+- Of two generic functions, the one that says more about the receiver comes first: `Box[T]`
+  before `T`.
+
+Two modules that supply equally close functions are an error, as for two imports of the same
+kind above. A module that the code neither sits in nor imports supplies nothing.
+
+A function that can fail is found the same way, so `try value.pick() else 0` and
+`catch value.pick():` handle the errors of the function that `value.pick()` reaches.

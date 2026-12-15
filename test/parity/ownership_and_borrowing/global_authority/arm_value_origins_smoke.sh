@@ -4,11 +4,11 @@
 # yield something else: `chosen = match key: null: 3 / held: held + 1`. Stage1 used to call such
 # an arm an unknown reference and asked for a `can Global.Read` where `chosen` was read.
 #
-# Both compilers must accept arm_values_run.elisa, and arm_statements_run.elisa, whose arms run
-# statements first. Both programs return 0 at -O0 and at -O2.
+# Both compilers must accept arm_values_run.elisa; arm_statements_run.elisa, whose arms run
+# statements first; arm_endings_run.elisa, whose arms end in an `if`, a `match` or a `catch`; and
+# arm_tuples_run.elisa, whose arms yield tuples. Each program returns 0 at -O0 and at -O2.
 # They must refuse arm_values_refused.elisa, whose arms read or borrow a mutable global, at the
-# same arms. The checker must report nothing for arm_statement_values.elisa, whose arms end in a
-# conditional or another `match`. In arm_alias_read_refused.elisa the borrow is granted and Stage1 must still refuse
+# same arms. In arm_alias_read_refused.elisa the borrow is granted and Stage1 must still refuse
 # each later access through the local.
 set -euo pipefail
 
@@ -16,12 +16,11 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 REPO_ROOT="$ROOT"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 source "$ROOT/test/parity/shared/resolve_elisac.sh"
-source "$ROOT/test/parity/shared/build_parse_report.sh"
 STAGE1_BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
 FIXTURES="$ROOT/test/parity/fixtures/global_authority"
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
-RUNTIME="$ROOT/build/runtime/elisacore_runtime.o"
+RUNTIME="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/arm-value-origins.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
@@ -46,7 +45,7 @@ refused_accesses() {
     sed -n "s/.*$2\.elisa:\([0-9]*:[0-9]*\)-.*mutable global [a-z]* requires can\[Global\].*/\1/p" "$WORK/$2.$1.log" | sort -u
 }
 
-for run in arm_values_run arm_statements_run; do
+for run in arm_values_run arm_statements_run arm_endings_run arm_tuples_run; do
     for compiler in stage0 stage1; do
         for level in -O0 -O2; do
             compile_object "$compiler" "$run" "$level" || fail "$compiler $level refused $run: $(cat "$WORK/$run.$compiler.log")"
@@ -70,9 +69,6 @@ for compiler in stage0 stage1; do
         grep -Fxq "$arm" "$WORK/$compiler.places" || fail "$compiler did not refuse the arm at $arm: $(cat "$WORK/$refused.$compiler.log")"
     done < <(awk '/# refused$/ { match($0, /&?(counter|pair)/); start = RSTART + (substr($0, RSTART, 1) == "&"); print NR ":" start }' "$FIXTURES/$refused.elisa")
 done
-
-report="$("$RPT" <"$FIXTURES/arm_statement_values.elisa")"
-grep -Fxq 'P 0' <<<"$report" && grep -Fxq 'D 0' <<<"$report" || fail "arms that end in a statement were refused: $report"
 
 alias=arm_alias_read_refused
 compile_object stage1 "$alias" && fail "stage1 lost track of a global that an arm borrows"
