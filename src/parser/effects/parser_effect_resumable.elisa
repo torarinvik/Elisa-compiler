@@ -65,58 +65,118 @@ extend Parser:
                 _:
                     return false
 
-        # A continuation keeps the handler's captures until it is resumed or cancelled. If
-        # it can outlive its installation, a borrowed capture could then point at storage
-        # that is gone. Each borrowed capture is recorded here; each installation decides
-        # whether its continuation can escape (refuse_escaping_borrowed_captures).
-        def record_borrowed_resumable_captures(parser: lmut Parser, handler_name: sview @source, handler_identity_id: u32, captures: darray[Ast::ParamDecl]&) -> void:
-            for capture in captures |parser, handler_name, handler_identity_id|:
-                if type_borrows(capture.type_expression):
-                    parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__resumable_borrowed_capture_candidate", name: handler_name, line: capture.name_pos.line, detail_line: capture.name_pos.column, identity_id: handler_identity_id})
+        # Whether ANSWER or a capture has a type that can carry a continuation out.
+        def continuation_may_escape(answer: Ast::Expr?, captures: view[Ast::ParamDecl], declarations: darray[Ast::Decl]&) -> bool:
+            answer_type: Ast::Expr = get answer else Ast::Expr.Invalid
+            type_may_hold(answer_type, HeldValue.Continuation, declarations) or any capture in captures where type_may_hold(capture.type_expression, HeldValue.Continuation, declarations)
+
+        # Whether a clause may keep an operation's argument after it has finished with the
+        # continuation: in an answer that is more than a number, or in what a capture can write to.
+        def arguments_may_be_kept(answer: Ast::Expr?, captures: view[Ast::ParamDecl], declarations: darray[Ast::Decl]&) -> bool:
+            answer_is_plain: bool = match (get answer else Ast::Expr.Invalid):
+                Expr.Ident(name, _): name == "void" or name == "bool" or name == "i64" or name == "i32" or name == "u64" or name == "u32" or name == "u8" or name == "usize" or name == "f64" or name == "f32"
+                _: false
+            not answer_is_plain or any capture in captures where writes_through(capture, declarations)
+
+        # Whether CAPTURE is or holds a reference or view that is written through. Nothing is
+        # stored through a plain `T&`, a `view[T]` or an `sview`.
+        def writes_through(capture: Ast::ParamDecl, declarations: darray[Ast::Decl]&) -> bool:
+            (capture.is_mutable and type_may_hold(capture.type_expression, HeldValue.Borrow, declarations)) or type_may_hold(capture.type_expression, HeldValue.WritableBorrow, declarations)
 
         # A continuation is linear, so a clause must resume, cancel or move it. It outlives
         # its installation only if it is moved somewhere that does: into the answer, into
-        # storage a capture reaches, or into a global. A handler that borrows a capture is
-        # refused at an installation where one of those can hold a continuation.
-        def refuse_escaping_borrowed_captures(parser: lmut Parser, handler_identity_id: u32, answer: Ast::Expr?, parameters: darray[Ast::ParamDecl]&, capture_count: usize, clauses_write_globals: bool, declarations: darray[Ast::Decl]&) -> void:
-            candidates: darray[Ast::EnumAnnotation] = [annotation for annotation in parser.enum_annotations if annotation.owner == "__resumable_borrowed_capture_candidate" and annotation.identity_id == handler_identity_id]
-            return if candidates.count == 0
-            answer_type: Ast::Expr = get answer else Ast::Expr.Invalid
-            answer_escapes: bool = type_may_hold_continuation(answer_type, declarations, CONTINUATION_SEARCH_DEPTH)
-            capture_escapes: bool = any index in 0..<capture_count where type_may_hold_continuation(parameters[index].type_expression, declarations, CONTINUATION_SEARCH_DEPTH)
-            return if not clauses_write_globals and not answer_escapes and not capture_escapes
-            for candidate in candidates |parser|:
-                refused: bool = any annotation in parser.enum_annotations where annotation.owner == "__resumable_borrowed_capture" and annotation.identity_id == candidate.identity_id and annotation.line == candidate.line
-                parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__resumable_borrowed_capture", name: candidate.name, line: candidate.line, detail_line: candidate.detail_line, identity_id: candidate.identity_id}) if not refused
+        # storage a capture reaches, or into a global. The storage its computation borrowed
+        # may then be gone or reused, so there each borrow is refused: in CAPTURES, the
+        # handler's, and in HELD_VALUES, the helper's arguments and what its operations send.
+        # A capture that owns storage is refused as well: the installation's caller keeps it.
+        # So is one of ARGUMENTS, the helper's, that would need a copy and may have none.
+        def refuse_escaping_borrows(parser: lmut Parser, handler_name: sview @source, install_line: u32, captures: view[Ast::ParamDecl], arguments: view[Ast::ParamDecl], held_values: darray[Ast::ParamDecl]&, declarations: darray[Ast::Decl]&) -> void:
+            for capture in captures |parser|:
+                parser <- parser.refuse_borrow("__resumable_borrowed_capture", handler_name, capture.name_pos.line) if type_may_hold(capture.type_expression, HeldValue.Borrow, declarations)
+                parser <- parser.refuse_borrow("__resumable_owned_capture", handler_name, capture.name_pos.line) if type_may_hold(capture.type_expression, HeldValue.Storage, declarations)
+            for argument in arguments |parser|:
+                parser <- parser.refuse_borrow("__resumable_unique_argument", argument.name, install_line) if type_may_hold(argument.type_expression, HeldValue.Storage, declarations) and type_may_hold(argument.type_expression, HeldValue.UniqueOwner, declarations)
+            for held_value in held_values |parser|:
+                parser <- parser.refuse_borrow("__resumable_borrowed_value", held_value.name, install_line) if type_may_hold(held_value.type_expression, HeldValue.Borrow, declarations)
 
-        # How many nested struct, enum and alias declarations type_may_hold_continuation
-        # follows before it assumes a type can hold a continuation.
-        const CONTINUATION_SEARCH_DEPTH: usize = 8
+        # Records the refusal of a borrow once, for the semantic diagnostic.
+        def refuse_borrow(parser: lmut Parser, owner: sview @source, name: sview @source, line: u32) -> void:
+            return if any annotation in parser.enum_annotations where annotation.owner == owner and annotation.name == name and annotation.line == line
+            parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: owner, name: name, line: line})
 
-        # Whether a value of TYPE_EXPRESSION can hold a continuation: it names `Resume`, or
-        # a type argument, field or payload of it can.
-        def type_may_hold_continuation(type_expression: Ast::Expr, declarations: darray[Ast::Decl]&, depth: usize) -> bool:
-            return true if depth == 0
+        # What a search through a type looks for: a continuation, a reference or view, one
+        # that is written through, a container that owns region storage, or a struct with one
+        # owner, which has a destructor or is linear or affine.
+        enum HeldValue:
+            Continuation
+            Borrow
+            WritableBorrow
+            Storage
+            UniqueOwner
+
+        # Whether a value of TYPE_EXPRESSION can hold a HELD: the type is one, or a type
+        # argument, field or payload of it can hold one.
+        def type_may_hold(type_expression: Ast::Expr, held: HeldValue, declarations: darray[Ast::Decl]&) -> bool:
+            visited: mutable darray[sview] = []
+            type_reaches(type_expression, held, declarations, &visited)
+
+        # VISITED names the declared types already searched, so a recursive type ends.
+        def type_reaches(type_expression: Ast::Expr, held: HeldValue, declarations: darray[Ast::Decl]&, visited: mutable darray[sview]&) -> bool:
             match type_expression:
-                Expr.Ident(name, _): name == "Resume" or declared_type_may_hold_continuation(name, declarations, declarations, depth - 1)
-                Expr.Scope(_, name, _): name == "Resume" or declared_type_may_hold_continuation(name, declarations, declarations, depth - 1)
-                Expr.Index(object, index, _): type_may_hold_continuation(object, declarations, depth) or type_may_hold_continuation(index, declarations, depth)
-                Expr.IndexN(object, arguments, _): type_may_hold_continuation(object, declarations, depth) or any argument in arguments where type_may_hold_continuation(argument, declarations, depth)
-                Expr.Unary(_, operand, _): type_may_hold_continuation(operand, declarations, depth)
-                Expr.Paren(inner, _): type_may_hold_continuation(inner, declarations, depth)
-                Expr.Tuple(elements, _): any element in elements where type_may_hold_continuation(element, declarations, depth)
+                Expr.Ident(name, _):
+                    name_is_held(name, held) or declared_type_reaches(name, held, declarations, visited)
+                Expr.Scope(_, name, _):
+                    name_is_held(name, held) or declared_type_reaches(name, held, declarations, visited)
+                Expr.Index(object, index, _):
+                    type_reaches(object, held, declarations, visited) or type_reaches(index, held, declarations, visited)
+                Expr.IndexN(object, arguments, _):
+                    type_reaches(object, held, declarations, visited) or any argument in arguments where type_reaches(argument, held, declarations, visited)
+                Expr.Unary(operator, operand, _):
+                    (held == HeldValue.Borrow and operator == TokenKind.Ampersand) or (held == HeldValue.WritableBorrow and (operator == TokenKind.Mutable or operator == TokenKind.Lmut) and type_borrows(operand)) or type_reaches(operand, held, declarations, visited)
+                Expr.Paren(inner, _):
+                    type_reaches(inner, held, declarations, visited)
+                Expr.Tuple(elements, _):
+                    any element in elements where type_reaches(element, held, declarations, visited)
+                _:
+                    false
+
+        def name_is_held(name: sview, held: HeldValue) -> bool:
+            match held:
+                HeldValue.Continuation: name == "Resume"
+                HeldValue.Borrow: name == "sview" or name == "view"
+                HeldValue.WritableBorrow: false
+                HeldValue.Storage: name == "darray" or name == "dict" or name == "set"
+                HeldValue.UniqueOwner: name == "Resume"
+
+        # Whether a struct, enum or alias named NAME can hold a HELD.
+        def declared_type_reaches(name: sview, held: HeldValue, declarations: darray[Ast::Decl]&, visited: mutable darray[sview]&) -> bool:
+            return false if any earlier in visited where earlier == name
+            visited.push(name)
+            scope_reaches(name, declarations, held, declarations, visited)
+
+        def scope_reaches(name: sview, scope: darray[Ast::Decl]&, held: HeldValue, declarations: darray[Ast::Decl]&, visited: mutable darray[sview]&) -> bool:
+            any declaration in scope where declaration_reaches(declaration, name, held, declarations, visited)
+
+        def declaration_reaches(declaration: Ast::Decl, name: sview, held: HeldValue, declarations: darray[Ast::Decl]&, visited: mutable darray[sview]&) -> bool:
+            match declaration:
+                Decl.Struct(struct_name, _, affinity, _, _, _, _) if held == HeldValue.UniqueOwner and struct_name == name and (affinity == "linear" or affinity == "affine"): true
+                Decl.Func("__drop__", parameters, _, _, _, _, _): held == HeldValue.UniqueOwner and parameters.count > 0 and names_declared_type(parameters[0].type_expression, name)
+                Decl.Struct(struct_name, members, _, _, _, _, _): struct_name == name and any member in members where type_reaches(member.type_expression, held, declarations, visited)
+                Decl.Enum(enum_name, variants, _, _, _): enum_name == name and any variant in variants where any field in variant.fields where type_reaches(field, held, declarations, visited)
+                Decl.Alias(alias_name, target, _): alias_name == name and type_reaches(target, held, declarations, visited)
+                Decl.Scoped(body, _): scope_reaches(name, body, held, declarations, visited)
+                Decl.Module(_, body, _): scope_reaches(name, body, held, declarations, visited)
                 _: false
 
-        # Whether a struct, enum or alias named NAME in SCOPE can hold a continuation.
-        def declared_type_may_hold_continuation(name: sview, scope: darray[Ast::Decl]&, declarations: darray[Ast::Decl]&, depth: usize) -> bool:
-            any declaration in scope where declaration_may_hold_continuation(declaration, name, declarations, depth)
-
-        def declaration_may_hold_continuation(declaration: Ast::Decl, name: sview, declarations: darray[Ast::Decl]&, depth: usize) -> bool:
-            match declaration:
-                Decl.Struct(struct_name, members, _, _, _, _, _): struct_name == name and any member in members where type_may_hold_continuation(member.type_expression, declarations, depth)
-                Decl.Enum(enum_name, variants, _, _, _): enum_name == name and any variant in variants where any field in variant.fields where type_may_hold_continuation(field, declarations, depth)
-                Decl.Alias(alias_name, target, _): alias_name == name and type_may_hold_continuation(target, declarations, depth)
-                Decl.Scoped(body, _): declared_type_may_hold_continuation(name, body, declarations, depth)
+        # Whether TYPE_EXPRESSION is the declared type NAME, or an instance of or reference to it.
+        def names_declared_type(type_expression: Ast::Expr, name: sview) -> bool:
+            match type_expression:
+                Expr.Ident(named, _): named == name
+                Expr.Scope(_, named, _): named == name
+                Expr.Index(object, _, _): names_declared_type(object, name)
+                Expr.IndexN(object, _, _): names_declared_type(object, name)
+                Expr.Unary(_, operand, _): names_declared_type(operand, name)
+                Expr.Paren(inner, _): names_declared_type(inner, name)
                 _: false
 
         # A continuation whose operation returns nothing has the reply type
@@ -151,9 +211,6 @@ extend Parser:
                     last: usize = rewritten.count - 1
                     continuation: Ast::ParamDecl = rewritten[last]
                     rewritten[last] <- Ast::parameter_with_type(continuation, without_void_reply(continuation.type_expression))
-                    if return_type is answer and clause_resumes_from_driver(parameters, body):
-                        driven_return: Ast::Expr = Ast::Expr.Unary(TokenKind.Question, answer, Ast::pos_at_line(0))
-                        return Ast::Decl.Func(name, rewritten, driven_return, with_tail_resumptions(body, true), effects, decorators, position)
                     return Ast::Decl.Func(name, rewritten, return_type, body, effects, decorators, position)
                 Decl.Scoped(nested, position):
                     return Ast::Decl.Scoped(with_value_replies(nested), position)
@@ -163,18 +220,49 @@ extend Parser:
         # A clause that resumes in tail position, as `return Effects::proceed(move rest)`,
         # would continue the rest from inside itself: every item of a generator would
         # nest one more clause and driver on the stack, and a long one would overflow it.
-        # Such a clause instead returns `Answer?`. Its tail resumes become
+        # Such a clause instead returns `Answer?` (driven_declaration). Its tail resumes become
         # `Effects::tail_resume` and `Effects::tail_proceed`, which only deliver the reply
         # and answer null, and the installation's driver continues the rest in a loop
         # (resumable_dispatch_branch). The clause's own storage is released before the
         # rest runs, so a clause keeps nested resumption when its reply borrows or when
         # deferred code or an `ensure` must see the rest finish.
-        def clause_resumes_from_driver(parameters: darray[Ast::ParamDecl], body: darray[Ast::Stmt]&) -> bool:
+        def clause_resumes_from_driver(parameters: darray[Ast::ParamDecl], body: darray[Ast::Stmt]&, declarations: darray[Ast::Decl]&) -> bool:
             return false if not clause_is_resumable(parameters)
             reply_borrows: bool = match parameters[parameters.count - 1].type_expression:
-                Expr.IndexN(_, arguments, _): arguments.count == 0 or type_borrows(arguments[0])
+                Expr.IndexN(_, arguments, _): arguments.count == 0 or type_may_hold(arguments[0], HeldValue.Borrow, declarations)
                 _: true
             not reply_borrows and not statements_wait_for_rest(body)
+
+        # DECLARATION with every handler clause in it that its installation's driver may
+        # continue in the form described above. This follows parsing, when every type a reply
+        # may hold in DECLARATIONS is known.
+        def driven_declaration(declaration: Ast::Decl, declarations: darray[Ast::Decl]&) -> Ast::Decl:
+            match declaration:
+                Decl.Func(name, parameters, return_type, body, effects, decorators, position):
+                    prefix: sview = "__handler__"
+                    is_clause: bool = name.len > prefix.len and name[0:prefix.len] == prefix
+                    return declaration if not is_clause or not clause_resumes_from_driver(parameters, body, declarations)
+                    answer: Ast::Expr = get return_type else return declaration
+                    driven_return: Ast::Expr = Ast::Expr.Unary(TokenKind.Question, answer, Ast::pos_at_line(0))
+                    Ast::Decl.Func(name, parameters, driven_return, with_tail_resumptions(body, true, clause_answer(answer, declarations)), effects, decorators, position)
+                Decl.Scoped(nested, position): Ast::Decl.Scoped(driven_declarations(nested, declarations), position)
+                Decl.Module(name, nested, position): Ast::Decl.Module(name, driven_declarations(nested, declarations), position)
+                _: declaration
+
+        def driven_declarations(members: darray[Ast::Decl]&, declarations: darray[Ast::Decl]&) -> darray[Ast::Decl] @source:
+            [driven_declaration(member, declarations) for member in members]
+
+        # Whether a clause does anything with its continuation but cancel it or resume it in
+        # tail position, so that its computation is continued from outside the installation's
+        # own loop.
+        def clause_continues_elsewhere(parameters: darray[Ast::ParamDecl], return_type: Ast::Expr?, body: darray[Ast::Stmt] @source, declarations: darray[Ast::Decl]&) -> bool:
+            return false if not clause_is_resumable(parameters)
+            answer: Ast::Expr = get return_type else return true
+            return true if not clause_resumes_from_driver(parameters, body, declarations)
+            delivered: darray[Ast::Stmt] @source = with_tail_resumptions(body, true, clause_answer(answer, declarations))
+            uses: usize = handler_resume_mentions_statements(delivered, ContinuationMention.Word(parameters[parameters.count - 1].name)) can Global{Read,Write}
+            settled: usize = handler_resume_mentions_statements(delivered, ContinuationMention.Settled) can Global{Read,Write}
+            uses != settled
 
         def statements_wait_for_rest(body: darray[Ast::Stmt]&) -> bool:
             any statement in body where statement_waits_for_rest(statement)
@@ -189,34 +277,55 @@ extend Parser:
                 Stmt.Match(_, arms, _): any arm in arms where statements_wait_for_rest(arm.body)
                 _: false
 
-        # BODY with each tail resume delivering its reply only: every `return` of a
-        # resume, and the last statement when AT_END and it is a resume.
-        def with_tail_resumptions(body: darray[Ast::Stmt] @source, at_end: bool) -> darray[Ast::Stmt] @source:
-            [tail_resumption(body[index], at_end and index + 1 == body.count) for index in 0..<body.count]
+        # The type a clause was declared to answer, and whether its value has one owner, which
+        # gives it up only by `move`.
+        struct ClauseAnswer:
+            type_expression: Ast::Expr
+            has_one_owner: bool
 
-        def tail_resumption(statement: Ast::Stmt, is_last: bool) -> Ast::Stmt:
+        def clause_answer(type_expression: Ast::Expr, declarations: darray[Ast::Decl]&) -> ClauseAnswer:
+            ClauseAnswer{type_expression: type_expression, has_one_owner: type_may_hold(type_expression, HeldValue.UniqueOwner, declarations)}
+
+        # BODY with each tail resume delivering its reply only: every `return` of a
+        # resume, and the last statement when AT_END and it is a resume. Every other value is
+        # returned by way of a local of the type in ANSWER. A
+        # null that is the clause's answer is then a present one, unlike the null of a
+        # delivered reply, and a null that ANSWER does not have is refused.
+        def with_tail_resumptions(body: darray[Ast::Stmt] @source, at_end: bool, answer: ClauseAnswer) -> darray[Ast::Stmt] @source:
+            for index in 0..<body.count |rewritten: mutable darray[Ast::Stmt] @source = []| -> rewritten:
+                rewritten.extend(tail_resumption(body[index], at_end and index + 1 == body.count, answer))
+
+        def tail_resumption(statement: Ast::Stmt, is_last: bool, answer: ClauseAnswer) -> darray[Ast::Stmt] @source:
             match statement:
                 Stmt.Return(value, position):
                     if value is returned:
-                        if delivering_call(returned) is delivering:
-                            return Ast::Stmt.Return(delivering, position)
-                    return statement
+                        return clause_return(returned, position, answer)
+                    [statement]
                 Stmt.Expr(expression, position):
-                    if is_last:
-                        if delivering_call(expression) is delivering:
-                            return Ast::Stmt.Return(delivering, position)
-                    return statement
+                    return clause_return(expression, position, answer) if is_last
+                    [statement]
                 Stmt.If(condition, then_body, else_body, position):
-                    return Ast::Stmt.If(condition, with_tail_resumptions(then_body, false), with_tail_resumptions(else_body, false), position)
+                    [Ast::Stmt.If(condition, with_tail_resumptions(then_body, false, answer), with_tail_resumptions(else_body, false, answer), position)]
                 Stmt.While(condition, nested, position):
-                    return Ast::Stmt.While(condition, with_tail_resumptions(nested, false), position)
+                    [Ast::Stmt.While(condition, with_tail_resumptions(nested, false, answer), position)]
                 Stmt.For(bind, variables, iterable, nested, position):
-                    return Ast::Stmt.For(bind, variables, iterable, with_tail_resumptions(nested, false), position)
+                    [Ast::Stmt.For(bind, variables, iterable, with_tail_resumptions(nested, false, answer), position)]
                 Stmt.Match(scrutinee, arms, position):
-                    rewritten_arms: darray[Ast::MatchArm] @source = [Ast::arm_with_body(arm, with_tail_resumptions(arm.body, false)) for arm in arms]
-                    return Ast::Stmt.Match(scrutinee, rewritten_arms, position)
+                    rewritten_arms: darray[Ast::MatchArm] @source = [Ast::arm_with_body(arm, with_tail_resumptions(arm.body, false, answer)) for arm in arms]
+                    [Ast::Stmt.Match(scrutinee, rewritten_arms, position)]
+                Stmt.Block(kind, clause, binding, nested, position):
+                    [Ast::Stmt.Block(kind, clause, binding, with_tail_resumptions(nested, false, answer), position)]
                 _:
-                    return statement
+                    [statement]
+
+        def clause_return(returned: Ast::Expr, position: Ast::Pos, answer: ClauseAnswer) -> darray[Ast::Stmt] @source:
+            if delivering_call(returned) is delivering:
+                return [Ast::Stmt.Return(delivering, position)]
+            name: sview = "clause answer"
+            place: Ast::Pos = Ast::expr_pos(returned)
+            local: Ast::Expr = Ast::Expr.Ident(name, place)
+            given: Ast::Expr = Ast::Expr.Move(local, place) if answer.has_one_owner else local
+            [Ast::Stmt.VarDecl(name, answer.type_expression, returned, place), Ast::Stmt.Return(given, position)]
 
         # `Effects::resume(...)` as `Effects::tail_resume(...)` and `Effects::proceed(...)`
         # as `Effects::tail_proceed(...)`; null for any other expression.
@@ -313,23 +422,41 @@ extend Parser:
             Ast::ParamDecl{name: name, type_expression: type_expression, is_mutable: false, has_default: false, default_value: Ast::Expr.Invalid}
 
         # `NAME(ARGUMENTS...)` with positional arguments.
-        def generated_call(callee: Ast::Expr, arguments: darray[Ast::Expr] @source) -> Ast::Expr:
+        def generated_call(callee: Ast::Expr, arguments: darray[Ast::Expr] @source, position: Ast::Pos = Ast::pos_at_line(0)) -> Ast::Expr:
             names: mutable darray[sview @source] @source = []
             for _ in arguments |names|:
                 names.push("")
-            Ast::Expr.Call(callee, arguments, names, Ast::pos_at_line(0))
+            Ast::Expr.Call(callee, arguments, names, position)
 
         # A call of NAME with the parameters of PARAMETERS, in order.
         def forwarding_call(name: sview @source, parameters: darray[Ast::ParamDecl], position: Ast::Pos = Ast::pos_at_line(0), module: sview @source = "") -> Ast::Expr:
             arguments: mutable darray[Ast::Expr] @source = []
             names: mutable darray[sview @source] @source = []
-            # Owned values move on, so a value with a destructor or a linear one is handed
-            # over rather than copied and dropped here.
             for parameter in parameters |arguments, names|:
-                forwarded: Ast::Expr = generated_identifier(parameter.name)
-                arguments.push(forwarded if type_borrows(parameter.type_expression) else Ast::Expr.Move(forwarded, Ast::pos_at_line(0)))
+                arguments.push(forwarded_argument(parameter))
                 names.push("")
             Ast::Expr.Call(module_member(module, name), arguments, names, position)
+
+        # A call of CALLEE with PARAMETERS from inside a computation that may leave its
+        # installation: whoever called the installation keeps the storage the arguments from
+        # CAPTURE_COUNT on own, and it may end first, so the computation copies them.
+        def keeping_call(callee: Ast::Expr, parameters: darray[Ast::ParamDecl], capture_count: usize, declarations: darray[Ast::Decl]&, position: Ast::Pos) -> Ast::Expr:
+            arguments: mutable darray[Ast::Expr] @source = []
+            for index, parameter in parameters.enumerate() |arguments|:
+                copied: bool = index >= capture_count and type_may_hold(parameter.type_expression, HeldValue.Storage, declarations) and not type_may_hold(parameter.type_expression, HeldValue.UniqueOwner, declarations)
+                arguments.push(copied_argument(parameter, position) if copied else forwarded_argument(parameter))
+            generated_call(callee, arguments, position)
+
+        def copied_argument(parameter: Ast::ParamDecl, position: Ast::Pos) -> Ast::Expr:
+            clone_type: Ast::Expr = Ast::Expr.Index(Ast::Expr.Ident("clone", position), parameter.type_expression, position)
+            copied: darray[Ast::Expr] @source = [Ast::Expr.Ident(parameter.name, position)]
+            generated_call(clone_type, copied, position)
+
+        # An owned value moves on, so a value with a destructor or a linear one is handed over
+        # rather than copied and dropped here.
+        def forwarded_argument(parameter: Ast::ParamDecl) -> Ast::Expr:
+            forwarded: Ast::Expr = generated_identifier(parameter.name)
+            forwarded if type_borrows(parameter.type_expression) else Ast::Expr.Move(forwarded, Ast::pos_at_line(0))
 
         # The row of the `error[...]` declaration of the function declared at POSITION in
         # the error-set tables, or -1 when it cannot fail.

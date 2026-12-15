@@ -43,26 +43,23 @@ if not all(fragment in core for fragment in (
     raise SystemExit("Parser must initialize a separate active-clone marker and exact owner identity")
 
 depends = function_source(deferred, "effect_type_depends_on_generic")
-if not all(fragment in depends for fragment in (
+names_parameter = function_source(deferred, "names_generic_parameter")
+if not all(fragment in names_parameter for fragment in (
+    "owned: bool",
     "source_line: u32",
     "source_offset: u32",
     "parser.generic_param_lines.count != parser.generic_param_names.count",
     "parser.generic_param_lines.count != parser.generic_param_owner_offsets.count",
-    "parser.generic_param_lines[index] == source_line",
-    "parser.generic_param_owner_offsets[index] == source_offset",
-    "parser.generic_param_names[index] == name",
-)) or "source_line == 0" in depends:
+    "parser.generic_param_names[index] == name and parser.generic_param_lines[index] < GENERIC_PARAM_BOUND_FLAG",
+    "(not owned or (parser.generic_param_lines[index] == source_line and parser.generic_param_owner_offsets[index] == source_offset))",
+)) or "source_line == 0" in names_parameter + depends:
     raise SystemExit("effect generic dependency checks must treat line zero as an exact owner, not a wildcard")
-for fragment in (
-    "effect_type_depends_on_generic(head, source_line, source_offset)",
-    "effect_type_depends_on_generic(argument, source_line, source_offset)",
-    "effect_type_depends_on_generic(target, source_line, source_offset)",
-):
-    if fragment not in depends:
-        raise SystemExit("recursive generic-type walks must preserve both owner coordinates")
+if "can Ast::TypeParts with GenericNamed(parser, true, source_line, source_offset):" not in depends or \
+        "parser.names_generic_parameter(name, owned, source_line, source_offset)" not in deferred:
+    raise SystemExit("recursive generic-type walks must preserve both owner coordinates")
 
 any_generic = function_source(deferred, "effect_type_mentions_any_generic")
-if "parser.generic_param_lines[index] < GENERIC_PARAM_BOUND_FLAG and parser.generic_param_names[index] == name" not in any_generic or \
+if "can Ast::TypeParts with GenericNamed(parser, false, 0, 0):" not in any_generic or \
         "effect_type_mentions_any_generic(candidate_type)" not in deferred:
     raise SystemExit("candidate closedness must use a distinct any-owner generic query")
 environment = function_source(deferred, "effect_environment_may_cover")

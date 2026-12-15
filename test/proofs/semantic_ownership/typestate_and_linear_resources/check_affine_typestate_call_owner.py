@@ -52,6 +52,8 @@ parameter_match = function_source(FLOW, "affine_call_argument_can_match")
 extern_argument_map = function_source(FLOW, "affine_extern_call_argument_map")
 resolve_alias = function_source(FLOW, "affine_call_resolve_type_alias")
 type_expression_scope = function_source(FLOW, "affine_call_type_expression_has_scope")
+qualified_search = FLOW[FLOW.index("handler static Qualified for Ast::TypeParts:"):].split("\n\n", 1)[0]
+declaration_visible = function_source(FLOW, "affine_declaration_visible")
 type_path = function_source(FLOW, "affine_call_type_path")
 type_alias_row = function_source(FLOW, "affine_call_type_alias_row")
 argument_match = function_source(FLOW, "affine_call_argument_can_match_name")
@@ -79,7 +81,10 @@ unique_nominal_names = function_source(FLOW, "affine_call_type_id_has_unique_nom
 field_type_id = function_source(FLOW, "affine_call_field_type_id")
 projection_has_call = function_source(FLOW, "affine_call_projection_has_call")
 
-if "Expr.Scope(_, _, _)" not in type_expression_scope or \
+if "can Ast::TypeParts with Qualified:" not in type_expression_scope or \
+        "Expr.Scope(_, _, _): true" not in qualified_search or \
+        "Expr.Refinement(_, predicate, _): affine_call_type_expression_has_scope(predicate)" not in qualified_search or \
+        "callable_function_declaration_visible(rows, name, candidate_module, declaration_line, declaration_offset, lexical_module)" not in declaration_visible or \
         "affine_call_type_expression_has_scope(parameter_type)" not in structured_match or \
         "return false if formal_id == 0" not in structured_match or \
         "return true if formal_id == 0" not in structured_match:
@@ -304,7 +309,7 @@ if "return local_type_ids[name_index]" not in loop_iterable_type or \
         "can Memory.Allocate, Abort.Panic" not in lookup_qualified_module or \
         "can Memory.Allocate, Abort.Panic" not in qualified_return_type_id or \
         "affine_call_lookup_qualified_module(table, annotations, function_name, qualifier, lexical_module, selected_module)" not in qualified_return_type_id or \
-        "callable_function_declaration_visible(table.visibility_annotations, function_name, symbol.module_owner, symbol.line, symbol.offset, lexical_module)" not in qualified_return_type_id or \
+        "affine_declaration_visible(table, function_name, symbol.module_owner, symbol.line, symbol.offset, lexical_module)" not in qualified_return_type_id or \
         "symbol.module_owner == selected_module" not in qualified_return_type_id or \
         "symbol_chain_head(table, function_name)" not in qualified_return_type_id or \
         "table.symbol_name_next[cursor.usize()]" not in qualified_return_type_id or \
@@ -315,7 +320,7 @@ if "return local_type_ids[name_index]" not in loop_iterable_type or \
         "type_id_contains_region(selected_return_id" not in qualified_return_type_id or \
         "affine_call_lookup_module(table, annotations, function_name, lexical_module, selected_module)" not in unqualified_return_type_id or \
         "symbol.module_owner == selected_module" not in unqualified_return_type_id or \
-        "callable_function_declaration_visible(table.visibility_annotations, function_name, symbol.module_owner, symbol.line, symbol.offset, lexical_module)" not in unqualified_return_type_id or \
+        "affine_declaration_visible(table, function_name, symbol.module_owner, symbol.line, symbol.offset, lexical_module)" not in unqualified_return_type_id or \
         "symbol_chain_head(table, function_name)" not in unqualified_return_type_id or \
         "table.symbol_name_next[cursor.usize()]" not in unqualified_return_type_id or \
         "declarations > 1" not in unqualified_return_type_id or \
@@ -360,7 +365,7 @@ if "symbol.line != declaration_line" not in symbol_visible or \
         "symbol.offset != declaration_offset" not in symbol_visible or \
         "symbol_chain_head(table, function_name)" not in lookup_module or \
         "table.symbol_name_next[cursor.usize()]" not in lookup_module or \
-        "callable_function_declaration_visible" not in lookup_module or \
+        "affine_declaration_visible" not in lookup_module or \
         "selected_module <- module_scope" not in lookup_module or \
         "module_scope <- try_noncall_module_parent(module_scope)" not in lookup_module or \
         "symbol_chain_head(table, function_name)" not in lookup_qualified_module or \

@@ -9,10 +9,15 @@
 # (literal_arrays_refused.elisa),
 # and as an argument inside any expression that can hold a call
 # (nested_expression_arrays_refused.elisa), also where the call names a generic function's
-# type arguments (generic_type_arguments_refused.elisa). Both compilers must refuse each one in the same
+# type arguments (generic_type_arguments_refused.elisa). A view given where an array is
+# expected is refused at each of the same places (views_for_arrays_refused.elisa): it owns
+# none of the elements it sees. A `mutable view` is spelled so on either side, an expected one
+# too (writable_views_refused.elisa). Both compilers must refuse each one in the same
 # words. Slices of the same arrays are accepted, and the programs built from them run to the
 # same result on both compilers (fixed_array_sliced.elisa, dynamic_array_sliced.elisa,
-# view_destinations_sliced.elisa and nested_expression_arrays_sliced.elisa), as do slices in a
+# view_destinations_sliced.elisa and nested_expression_arrays_sliced.elisa), as does a program
+# that gives arrays for arrays and copies a view's elements into one
+# (arrays_beside_views.elisa), and as do slices in a
 # lambda's body and in set and dict literals, in a program that includes the standard library
 # for its collections (nested_expression_arrays_sliced_with_std.elisa).
 #
@@ -167,10 +172,10 @@ generic_type_arguments_refused.elisa:6:18-24: argument 1 to "counted" expects vi
 TEXT
 cat >"$WORK/view_destinations_refused.expected" <<'TEXT'
 view_destinations_refused.elisa:24:5-11: variable "window" expects view[i64], got darray[i64]
-view_destinations_refused.elisa:29:5-11: variable "window" expects view[i64], got darray[i64]
+view_destinations_refused.elisa:29:5-11: variable "window" expects mutable view[i64], got darray[i64]
 view_destinations_refused.elisa:33:5-11: variable "window" expects view[i64], got int[2]
 view_destinations_refused.elisa:38:5-11: variable "window" expects view[u32], got u32[2]
-view_destinations_refused.elisa:44:5-11: cannot assign darray[i64] to view[i64]
+view_destinations_refused.elisa:44:5-11: cannot assign darray[i64] to mutable view[i64]
 view_destinations_refused.elisa:48:5-11: return type expects view[i64], got darray[i64]&
 view_destinations_refused.elisa:51:5-11: return type expects view[i64], got darray[i64]&
 view_destinations_refused.elisa:54:5-11: return type expects view[i64], got mutable darray[i64]&
@@ -197,6 +202,59 @@ nested_expression_arrays_refused.elisa:50:54-58: argument 1 to "first" expects v
 nested_expression_arrays_refused.elisa:54:23-27: argument 1 to "first" expects view[i64], got darray[i64]
 nested_expression_arrays_refused.elisa:57:12-16: argument 1 to "first" expects view[i64], got darray[i64]
 nested_expression_arrays_refused.elisa:60:15-19: argument 1 to "first" expects view[i64], got darray[i64]
+TEXT
+
+cat >"$WORK/views_for_arrays_refused.expected" <<'TEXT'
+views_for_arrays_refused.elisa:100:24-25: argument 1 to "Sums.total" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:103:20-21: argument 1 to "counted" expects darray[T], got view[i64]
+views_for_arrays_refused.elisa:106:16-20: argument 1 to "counted_of" expects darray[T]&, got view[i64]
+views_for_arrays_refused.elisa:109:25-26: argument 1 to "counted" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:112:25-29: argument 2 to "append_all" expects darray[i64]&, got view[i64]
+views_for_arrays_refused.elisa:113:24-28: argument 2 to "append_all" expects darray[i64]&, got view[i64]
+views_for_arrays_refused.elisa:116:12-17: argument 1 to "widest" expects darray[darray[u8]], got view[darray[u8]]
+views_for_arrays_refused.elisa:119:11-17: argument 1 to "first" expects darray[i64], got view[f32]
+views_for_arrays_refused.elisa:122:17-18: argument 1 to "first" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:125:18-19: argument 1 to "first" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:128:20-21: argument 1 to "first" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:131:20-21: argument 1 to "first" expects darray[i64], got mutable view[i64]
+views_for_arrays_refused.elisa:134:16-18: argument 1 to "first" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:138:18-19: argument 1 to "first" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:141:18-19: argument 1 to "first" expects darray[i64], got mutable view[i64]
+views_for_arrays_refused.elisa:141:46-47: argument 1 to "first" expects darray[i64], got mutable view[i64]
+views_for_arrays_refused.elisa:141:72-73: argument 1 to "first" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:141:94-95: argument 1 to "first" expects darray[i64], got mutable view[i64]
+views_for_arrays_refused.elisa:144:5-9: variable "part" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:148:5-11: variable "copied" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:152:5-13: variable "referred" expects darray[i64]&, got view[i64]
+views_for_arrays_refused.elisa:156:5-9: variable "pair" expects i64[2], got view[i64]
+views_for_arrays_refused.elisa:161:5-11: cannot assign view[i64] to darray[i64]
+views_for_arrays_refused.elisa:162:5-11: cannot assign mutable view[i64] to darray[i64]
+views_for_arrays_refused.elisa:166:5-11: return type expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:169:5-12: return type expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:173:9-15: return type expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:177:5-9: return type expects darray[darray[i64]], got view[darray[i64]]
+views_for_arrays_refused.elisa:180:44-45: struct literal field "values" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:184:29-33: struct literal field "rows" expects darray[darray[i64]], got view[darray[i64]]
+views_for_arrays_refused.elisa:60:18-19: argument 1 to "first" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:64:11-15: argument 1 to "first" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:68:11-15: argument 1 to "first" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:71:21-22: argument 1 to "first_of" expects darray[i64]&, got view[i64]
+views_for_arrays_refused.elisa:74:19-23: argument 1 to "first_changed" expects mutable darray[i64]&, got view[i64]
+views_for_arrays_refused.elisa:77:15-19: argument 1 to "first_two" expects i64[2], got view[i64]
+views_for_arrays_refused.elisa:80:19-23: argument 1 to "first" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:83:19-23: argument 1 to "first_or_none" expects darray[i64]?, got view[i64]
+views_for_arrays_refused.elisa:86:11-12: argument 1 to "first" expects darray[i64], got stack view[i64]&
+views_for_arrays_refused.elisa:90:26-27: argument 2 to "scaled" expects darray[i64], got view[i64]
+views_for_arrays_refused.elisa:94:29-30: argument 2 to "scaled_by" expects darray[i64]&, got view[i64]
+views_for_arrays_refused.elisa:97:9-10: struct "DynArrayView" has no field "first"
+TEXT
+
+cat >"$WORK/writable_views_refused.expected" <<'TEXT'
+writable_views_refused.elisa:13:10-17: argument 1 to "poke" expects mutable view[i64], got darray[i64]
+writable_views_refused.elisa:16:14-21: argument 1 to "poke_any" expects mutable view[T], got darray[i64]
+writable_views_refused.elisa:17:19-26: argument 1 to "poke_any" expects mutable view[i64], got darray[i64]
+writable_views_refused.elisa:21:19-26: argument 2 to "placed" expects view[i64], got darray[i64]
+writable_views_refused.elisa:24:5-11: return type expects mutable view[i64], got mutable darray[i64]&
 TEXT
 
 cat >"$WORK/string_views_refused.expected" <<'TEXT'
@@ -234,6 +292,9 @@ expect_sliced_run view_destinations_sliced "slices kept where a view is expected
 expect_refusals nested_expression_arrays_refused "each dynamic array given for a view inside an expression"
 expect_sliced_run nested_expression_arrays_sliced "slices given for a view inside an expression"
 expect_sliced_run_with_std nested_expression_arrays_sliced_with_std 6 "slices given for a view in a lambda and a set or dict literal"
+expect_refusals views_for_arrays_refused "each view given for an array"
+expect_refusals writable_views_refused "each array given for a mutable view"
+expect_sliced_run arrays_beside_views "arrays given for arrays and views copied into them"
 expect_refusals string_views_refused "each string given for a view other than a read-only view[u8]"
 expect_refusals string_views_writable_refused "each string given for a mutable view[u8]" stage1
 expect_sliced_run string_views_read "strings given for a read-only view[u8]" stage1

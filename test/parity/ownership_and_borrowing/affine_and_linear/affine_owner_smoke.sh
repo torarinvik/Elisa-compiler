@@ -105,4 +105,11 @@ aggregate_global=$(printf 'struct Holder:\n    thread: mutable Thread[i64, Joina
 grep -Fq 'global "current_thread" cannot store linear handle values of type Thread' <<< "$aggregate_global" || fail "direct affine global accepted: $aggregate_global"
 grep -Fq 'global "current_holder" cannot store linear handle values of type Holder' <<< "$aggregate_global" || fail "affine-containing global accepted: $aggregate_global"
 
+# A global holds no handle behind a container, an optional or a field either; a reference to an
+# owner is not one.
+contained_global=$(printf 'linear struct Ticket:\n    raw: i64\nstruct Place:\n    held: mutable Ticket?\nglobal mutable direct: darray[Ticket] = []\nglobal mutable places: darray[Place] = []\nglobal mutable plain: darray[i64] = []\n' | "$RPT")
+grep -Fq 'global "direct" cannot store linear handle values of type darray[Ticket]' <<< "$contained_global" || fail "global array of linear values accepted: $contained_global"
+grep -Fq 'global "places" cannot store linear handle values of type darray[Place]' <<< "$contained_global" || fail "global array of linear holders accepted: $contained_global"
+grep -Fq 'global "plain"' <<< "$contained_global" && fail "plain global array rejected: $contained_global"
+
 echo "affine-owner smoke OK: declared owners borrowable, containers refused, globals rejected"

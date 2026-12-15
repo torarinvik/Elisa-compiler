@@ -50,7 +50,7 @@ Registered names: `bit-tests`, `remainder-tests`, `remainder-tails`, `compact-sh
 `guarded-counter-bounds`, `bounded-quotient-sums`, `literal-divisors` (uses the target
 machine when given a CPU), `guarded-unsigned-compares`, `vector-or-accumulators`,
 `exit-dead-stores` (on any target; the pipeline runs it on AArch64),
-`unused-auto-regions`,
+`unused-auto-regions`, `tentative-auto-regions`,
 `nested-vector-loops` (prints 1 when the late cleanup would rerun O3 for the module),
 `cssc-range-checks` (needs a CPU; without one it changes nothing), `small-fills`,
 `guarded-reductions`, `divisor-versioning` (versions the first qualifying function),

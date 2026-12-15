@@ -1,0 +1,64 @@
+# Copying an owned value that crosses a suspension into the region of whoever reads it.
+#
+# A reply is built by the clause that resumes the computation, or by whoever claims the
+# continuation later, and that storage ends before the computation reads the reply again. An
+# operation's argument is built by the computation, whose frames end while the answer that
+# keeps the argument lives on. Both are read through a generated placeholder that is told
+# the reader's region: the operation's result region for a reply, the region parameter of
+# the argument's read. Beside such a placeholder this file emits
+# `<placeholder>.kept(slot, region)`, which replaces the value in SLOT by a deep copy in REGION;
+# the resumable lowering (llvm_passes/resumable) calls it.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Whether emit_clone_aggregate_value copies all region storage of VALUE_TYPE. It has
+        # no copy of a dict, a set or an enum whose payload owns storage.
+        def kept_value_copies(value_type: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return true if not value_type_owns_region_storage(value_type, structs, 0)
+            return false if is_growable_container_struct(value_type, structs)
+            return kept_value_copies(darray_element_of(value_type, structs), structs) if value_type.kind == TypeKind.DArray
+            return kept_value_copies(array_element_of(value_type, structs), structs) if value_type.kind == TypeKind.Array
+            return kept_value_copies(optional_payload_of(value_type, structs), structs) if value_type.kind == TypeKind.Optional
+            return false if value_type.kind != TypeKind.Struct
+            slot: usize = value_type.bits.usize()
+            for field in 0..<structs.records.field_count[slot] |copies: mutable bool = true, structs| -> copies:
+                field_type: ValueType = copied_type(structs.records.field_types[structs.records.field_start[slot] + field])
+                copies <- copies and kept_value_copies(field_type, structs)
+
+        # The type of the value PLACEHOLDER carries across a suspension, when its reader keeps
+        # it: a reply, or an argument marked `kept`.
+        def kept_value_type(placeholder: LLVMValueRef, parameters: darray[ParamDecl]&, return_type: ValueType, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            role: EffectRole = effect_role(placeholder)
+            return annotation_value_type(parameters[1].type_expression, structs) if role == EffectRole.REPLY and parameters.count == 2
+            return copied_type(return_type) if role == EffectRole.ARGUMENT and effect_number(placeholder, "elisa.effect.kept") == 1
+            unmodeled_type()
+
+        # Emits `<placeholder>.kept` when the value PLACEHOLDER carries owns region storage.
+        # Where that storage has no copy, the placeholder is marked `uncopied` instead and the
+        # lowering refuses the module.
+        def emit_kept_value(placeholder: LLVMValueRef, parameters: darray[ParamDecl]&, return_type: ValueType, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            value_type: ValueType = kept_value_type(placeholder, parameters, return_type, structs)
+            return if value_type.kind == TypeKind.Unmodeled or not value_type_owns_region_storage(value_type, structs, 0)
+            if not kept_value_copies(value_type, structs):
+                add_function_string_attribute(placeholder, "elisa.effect.uncopied", "1", ctx)
+                return
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            helper_parameters: darray[LLVMTypeRef] = [pointer, pointer]
+            helper_type: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(ctx), (&helper_parameters[0]).cast[void&], 2, 0)
+            name: darray[u8] = suffixed_name(placeholder, ".kept")
+            helper: LLVMValueRef = LLVMAddFunction(m, (&name[0]).cast[cstr], helper_type)
+            LLVMSetLinkage(helper, 8)
+            builder: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
+            LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(ctx, helper, "entry"))
+            copying: mutable Runtime = copied_runtime(runtime)
+            copying.arena <- LLVMGetParam(helper, 1)
+            copying.owns_arena <- false
+            copying.rehome_fns <- []
+            copying.rehome_scratch <- null
+            slot: LLVMValueRef = LLVMGetParam(helper, 0)
+            value: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(value_type, structs, ctx), slot, "kept.value")
+            copied: LLVMValueRef? = emit_clone_aggregate_value(value, value_type, value_type, structs, copying, m, ctx, builder) can Global{Read,Write}
+            _ = LLVMBuildStore(builder, get copied else value, slot)
+            _ = LLVMBuildRetVoid(builder)
+            LLVMDisposeBuilder(builder)

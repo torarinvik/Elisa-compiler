@@ -257,7 +257,10 @@ grep -q 'try requires a fallible expression' <<< "$multi_target_fresh_family"
 ! grep -q 'cannot propagate' <<< "$multi_target_fresh_family"
 
 parallel_family_swap_snapshot=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef load_f() -> i64 error[F]:\n    return 2\ndef forward() -> i64 error[E]:\n    left = load_e()\n    right = load_f()\n    left, right = right, left\n    copied = right\n    return try copied\n' | "$RPT")
-grep -q '^D 0$' <<< "$parallel_family_swap_snapshot"
+# `=` declares names, so both compilers refuse the swap as two duplicate locals.
+grep -q '^D 2$' <<< "$parallel_family_swap_snapshot"
+grep -q 'L13 duplicate local "left" (already defined as local)' <<< "$parallel_family_swap_snapshot"
+grep -q 'L13 duplicate local "right" (already defined as local)' <<< "$parallel_family_swap_snapshot"
 
 local_error_union_mismatch=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\n\ndef mismatch() -> i64 error[E]:\n    wrapped: i64 error[F] = 7\n    return try wrapped\n' | "$RPT")
 grep -q 'cannot propagate F from a function returning E' <<< "$local_error_union_mismatch"

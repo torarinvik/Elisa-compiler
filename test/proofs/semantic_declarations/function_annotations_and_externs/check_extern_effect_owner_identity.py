@@ -41,12 +41,15 @@ global_effect_sources = source("src/semantic/effects/global_authority/check_glob
 fixture = source("test/repro/foreign_interfaces/extern_functions/extern_cross_module_effect_leaf_collision.elisa")
 
 nested_name = function_text(parser_modules, "qualify_nested_module_name")
-if not all(fragment in nested_name for fragment in (
-    "parser.current_module == \"\"",
-    "module_name_is_qualified(name)",
-    "append_machine_name_text(name_bytes, parser.current_module)",
-    "append_machine_name_text(name_bytes, name)",
-)):
+name_within = function_text(parser_modules, "module_name_within")
+if "parser.module_name_within(parser.current_module, name)" not in nested_name or not all(
+    fragment in name_within for fragment in (
+        "enclosing == \"\"",
+        "module_name_is_qualified(name)",
+        "append_machine_name_text(name_bytes, enclosing)",
+        "append_machine_name_text(name_bytes, name)",
+    )
+):
     raise SystemExit("nested module declarations must store their full canonical path before semantic collection")
 symbol_modules = function_text(symbols, "collect_range_with_variadics")
 if not all(fragment in symbol_modules for fragment in (

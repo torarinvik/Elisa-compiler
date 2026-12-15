@@ -16,36 +16,10 @@ extend Backend:
                 saw_default: mutable bool = false
                 for arm in arms |saw_default, present, optional_value, payload_type, scrutinee_type, expected, result_slot, done_block, function, local_scope, fns, structs, generics, runtime, m, ctx, builder|:
                     break if saw_default
-                    arm_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "match.arm")
                     next_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "match.next")
-                    bind_name: mutable sview = ""
-                    match arm.pattern:
-                        Pattern.Literal(literal_text):
-                            return null if literal_text != "null"
-                            _ = LLVMBuildCondBr(builder, present, next_block, arm_block)
-                        Pattern.Binding(pattern_name):
-                            bind_name <- pattern_name
-                            _ = LLVMBuildCondBr(builder, present, arm_block, next_block)
-                        Pattern.Wildcard:
-                            _ = LLVMBuildBr(builder, arm_block)
-                            saw_default <- not arm_has_guard(arm.guard)
-                        _:
-                            return null
-                    LLVMPositionBuilderAtEnd(builder, arm_block)
                     scope_before: usize = scope_mark(local_scope)
-                    if bind_name != "":
-                        payload: LLVMValueRef = optional_payload_value_of(optional_value, scrutinee_type, structs, ctx, builder)
-                        name_storage: mutable darray[u8] = []
-                        bind_slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(payload_type, structs, ctx), sview_to_cstr(bind_name, name_storage))
-                        _ = LLVMBuildStore(builder, payload, bind_slot)
-                        declare_local(local_scope, bind_name, bind_slot, payload_type)
-                    if arm_has_guard(arm.guard):
-                        if (emit_condition(arm.guard, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is guard_bit:
-                            guarded_body: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "match.guard")
-                            _ = LLVMBuildCondBr(builder, guard_bit, guarded_body, next_block)
-                            LLVMPositionBuilderAtEnd(builder, guarded_body)
-                        else:
-                            return null
+                    return null if not (enter_optional_arm(arm, optional_value, present, scrutinee_type, payload_type, next_block, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+                    saw_default <- arm.pattern is Pattern.Wildcard and not arm_has_guard(arm.guard)
                     if arm_value_expression(arm.body) is arm_expression:
                         # A bare `null` arm is the empty optional: the all-zero value in
                         # either representation (a null pointer, or `{false, undef}`).
@@ -69,8 +43,72 @@ extend Backend:
                 return LLVMBuildLoad2(builder, match_type, result_slot, "match")
             return null
 
-        # The value-match emitter models `null`, a plain binder, and `_` (each optionally
-        # guarded). Other payload patterns still route through the statement matcher.
+        # Test ARM against an optional and leave the builder where its body starts, with its name
+        # bound. A value the arm does not take, or that its guard turns down, goes to NEXT_BLOCK.
+        # Answers false for a pattern or guard that is not modeled.
+        def enter_optional_arm(arm: MatchArm, optional_value: LLVMValueRef, present: LLVMValueRef, scrutinee_type: ValueType, payload_type: ValueType, next_block: LLVMBasicBlockRef, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            arm_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "match.arm")
+            bind_name: mutable sview = ""
+            match arm.pattern:
+                Pattern.Literal(literal_text):
+                    return false if literal_text != "null"
+                    _ = LLVMBuildCondBr(builder, present, next_block, arm_block)
+                Pattern.Binding(pattern_name):
+                    bind_name <- pattern_name
+                    _ = LLVMBuildCondBr(builder, present, arm_block, next_block)
+                Pattern.Wildcard:
+                    _ = LLVMBuildBr(builder, arm_block)
+                _:
+                    return false
+            LLVMPositionBuilderAtEnd(builder, arm_block)
+            if bind_name != "":
+                payload: LLVMValueRef = optional_payload_value_of(optional_value, scrutinee_type, structs, ctx, builder)
+                name_storage: mutable darray[u8] = []
+                bind_slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(payload_type, structs, ctx), sview_to_cstr(bind_name, name_storage))
+                _ = LLVMBuildStore(builder, payload, bind_slot)
+                declare_local(local_scope, bind_name, bind_slot, payload_type)
+            return true if not arm_has_guard(arm.guard)
+            if (emit_condition(arm.guard, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is guard_bit:
+                guarded_body: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "match.guard")
+                _ = LLVMBuildCondBr(builder, guard_bit, guarded_body, next_block)
+                LLVMPositionBuilderAtEnd(builder, guarded_body)
+                return true
+            false
+
+        # The same match at statement level, where an arm may run statements before it yields or
+        # may leave the function. Declares VAR_NAMES with what the taken arm yields.
+        def emit_optional_match_into_slots(scrutinee_expression: Expr, arms: darray[MatchArm]&, scrutinee_type: ValueType, result_types: darray[ValueType]&, var_names: darray[sview @source]&, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            payload_type: ValueType = optional_payload_of(scrutinee_type, structs)
+            return EmitStatus.Declined if payload_type.kind == TypeKind.Unmodeled or not optional_value_match_supported(arms)
+            if (emit_expression(scrutinee_expression, scrutinee_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is optional_value:
+                present: LLVMValueRef = optional_tag_of(optional_value, scrutinee_type, structs, ctx, builder)
+                function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+                name_storage: mutable darray[u8] = []
+                result_slots: mutable darray[LLVMValueRef] = []
+                for index, result_type in result_types.enumerate() |result_slots, name_storage, var_names, structs, ctx, builder|:
+                    result_slots.push(build_entry_alloca(builder, llvm_type_of(result_type, structs, ctx), sview_to_cstr(var_names[index], name_storage)))
+                done_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "match.done")
+                saw_default: mutable bool = false
+                for arm in arms |saw_default, present, optional_value, payload_type, scrutinee_type, result_types, result_slots, return_type, done_block, function, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder|:
+                    break if saw_default
+                    next_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "match.next")
+                    scope_before: usize = scope_mark(local_scope)
+                    return EmitStatus.Declined if not (enter_optional_arm(arm, optional_value, present, scrutinee_type, payload_type, next_block, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+                    return EmitStatus.Declined if not (emit_arm_body_into_slot(arm.body, result_types, result_slots, done_block, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+                    saw_default <- arm.pattern is Pattern.Wildcard and not arm_has_guard(arm.guard)
+                    scope_restore(local_scope, scope_before)
+                    LLVMPositionBuilderAtEnd(builder, next_block)
+                # Dead either way, as in emit_optional_value_match.
+                _ = LLVMBuildUnreachable(builder)
+                LLVMPositionBuilderAtEnd(builder, done_block)
+                for index, result_type in result_types.enumerate() |local_scope, result_slots, var_names|:
+                    declare_local(local_scope, var_names[index], result_slots[index], result_type)
+                return EmitStatus.Open
+            EmitStatus.Declined
+
+        # Both emitters above model `null`, a plain binder, and `_` (each optionally
+        # guarded).
         def optional_value_match_supported(arms: darray[MatchArm]&) -> bool can[Abort.Panic]:
             for arm in arms:
                 match arm.pattern:

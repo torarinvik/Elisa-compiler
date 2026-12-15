@@ -3,7 +3,7 @@
 # take the owned type from the source, every spelling reads through a reference, and structs
 # clone field by field with no opt-in. A user function named clone keeps the plain spelling;
 # the method stays the builtin unless that function takes the receiver's type. Affine and
-# linear values are refused, as are structs that hold one.
+# linear values are refused, as are those with a destructor and whatever holds one.
 #
 # Usage: test/parity/control_flow_and_patterns/blocks_and_bindings/clone_spellings_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -91,4 +91,27 @@ if "$ELISAC" -emit obj -o "$work/affine.o" "$work/affine.elisa" > "$work/affine.
 fi
 grep -qF "clone cannot clone Handle& into Handle in v1" "$work/affine.log" || fail "affine: missing the reference rejection: $(grep -v warning "$work/affine.log" | head -1)"
 grep -qF "clone cannot clone Holder into Holder in v1" "$work/affine.log" || fail "affine: missing the holder rejection: $(grep -v warning "$work/affine.log" | head -1)"
-echo "clone spellings smoke OK: method, inferred and explicit clones through references, struct field-by-field copy, user clone kept, affine refused"
+cat > "$work/destructor.elisa" <<'PROGRAM'
+struct Owned:
+    items: darray[i64]
+
+def __drop__(self: Owned) -> void:
+    pass
+
+def copy_owned(owned: Owned) -> i64:
+    other = clone[Owned](owned)
+    return other.items[0]
+
+def copy_many(many: darray[Owned]&) -> i64:
+    other = many.clone()
+    return other.count.i64()
+
+def main() -> i32:
+    return 0
+PROGRAM
+if "$ELISAC" -emit obj -o "$work/destructor.o" "$work/destructor.elisa" > "$work/destructor.log" 2>&1; then
+  fail "destructor: cloning a value with a destructor was accepted"
+fi
+grep -qF "clone cannot clone Owned into Owned in v1" "$work/destructor.log" || fail "destructor: missing the rejection: $(grep -v warning "$work/destructor.log" | head -1)"
+grep -qF "clone cannot clone darray[Owned]& into darray[Owned] in v1" "$work/destructor.log" || fail "destructor: missing the array rejection: $(grep -v warning "$work/destructor.log" | head -1)"
+echo "clone spellings smoke OK: method, inferred and explicit clones through references, struct field-by-field copy, user clone kept, values with one owner refused"

@@ -231,6 +231,7 @@ run_positive "handler_same_leaf_effect_identity.elisa"
 run_positive "operation_identity_same_leaf_signature.elisa"
 run_positive "install_same_name_handler_identity.elisa"
 run_positive "module_local_handler_helper_cross_module.elisa"
+run_positive "handler_private_capture_types.elisa"
 run_positive "static_handler_via.elisa"
 run_positive "static_handler_generic_explicit.elisa"
 run_positive "handler_via_install.elisa"
@@ -282,6 +283,7 @@ run_native_result "handler_same_leaf_effect_identity.elisa" 42
 run_native_result "operation_identity_same_leaf_signature.elisa" 42
 run_native_result "install_same_name_handler_identity.elisa" 42
 run_native_result "module_local_handler_helper_cross_module.elisa" 42
+run_native_contract "handler_private_capture_types.elisa"
 run_native_result "chained_module_alias_effect_identity.elisa" 42
 run_native_result "helper_explicit_chain.elisa" 31
 run_native_contract "install_keeps_module_sibling_calls.elisa"
