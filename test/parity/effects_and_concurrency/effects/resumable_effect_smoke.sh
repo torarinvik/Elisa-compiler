@@ -17,7 +17,7 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
 
-for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop resumable_cancel_drops resumable_cancel_drops_in_loop resumable_region_answer resumable_no_reply resumable_generators_library resumable_module_large_values resumable_borrowed_capture_scoped resumable_fallible_production resumable_owned_values resumable_kept_arguments resumable_borrowed_reply; do
+for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop resumable_cancel_drops resumable_cancel_drops_in_loop resumable_region_answer resumable_no_reply resumable_generators_library resumable_module_large_values resumable_borrowed_capture_scoped resumable_fallible_production resumable_parked_answers resumable_scheduling_routines resumable_scheduling_pipe resumable_parking_tickets resumable_owned_values resumable_kept_arguments resumable_borrowed_reply; do
   for level in -O0 -O2; do
     if ! "$ELISAC" "$level" -emit obj -o "$work/$program.o" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1; then
       fail "$program $level: rejected: $(head -1 "$work/out.txt")"
