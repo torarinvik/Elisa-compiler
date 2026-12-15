@@ -748,13 +748,14 @@ PYTHON
 
 check_separate_effect_callbacks() {
     local source_dir="$1"
+    local provider_symbol="${2:-select_effect_reader}"
     for stage in 0 1; do
         compiler="$STAGE0"
         [[ "$stage" == 0 ]] || compiler="$STAGE1"
         for optimization in O0 O2; do
             "$compiler" -emit obj "-$optimization" -o "$WORK/caller-handler-provider-$stage-$optimization.o" "$source_dir/provider.elisa"
-            if ! nm "$WORK/caller-handler-provider-$stage-$optimization.o" | grep -E '[[:space:]]T[[:space:]]+_?select_effect_reader$' > /dev/null; then
-                echo "stage$stage provider at $optimization is missing select_effect_reader" >&2
+            if ! nm "$WORK/caller-handler-provider-$stage-$optimization.o" | grep -E "[[:space:]]T[[:space:]]+_?${provider_symbol}\$" > /dev/null; then
+                echo "stage$stage provider at $optimization is missing $provider_symbol" >&2
                 exit 1
             fi
             "$compiler" -emit obj "-$optimization" -o "$WORK/caller-handler-client-$stage-$optimization.o" "$source_dir/client.elisa"
@@ -767,7 +768,10 @@ check_separate_effect_callbacks() {
                     clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/caller-handler" \
                         "$WORK/caller-handler-provider-$provider-$provider_optimization.o" \
                         "$WORK/caller-handler-client-$client-$client_optimization.o" "$WORK/hooks.o" "$runtime"
-                    "$WORK/caller-handler"
+                    if ! "$WORK/caller-handler"; then
+                        echo "$(basename "$source_dir"): provider stage$provider $provider_optimization and client stage$client $client_optimization failed" >&2
+                        exit 1
+                    fi
                 done
             done
         done
@@ -777,6 +781,8 @@ check_separate_effect_callbacks "$WORK/plain-callback"
 check_separate_effect_callbacks "$WORK/hidden-callback"
 generic_effect_fixture="$ROOT/test/parity/fixtures/generic_protocol_effects"
 check_separate_effect_callbacks "$generic_effect_fixture"
+check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_protocol" main
+check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_hidden_protocol" main
 for compiler in "$STAGE0" "$STAGE1"; do
     if "$compiler" -emit obj -O0 -o "$WORK/missing-generic-callback.o" "$generic_effect_fixture/missing_instance.elisa" >"$WORK/missing-generic-callback.log" 2>&1; then
         echo "FAIL: $compiler used Adjust[i64] to satisfy the missing Adjust[i32] operation" >&2

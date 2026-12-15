@@ -33,6 +33,8 @@ def run(expert: dyn Expert) -> i32:
 
 Passing that state to a different package is a type error. Use the same stable package binding to open and consume its state.
 
+A dynamic method can perform an operation declared in its effect row. The caller's handler can resume or cancel the computation. Hidden associated state survives a suspension, and cancellation drops an owned receiver as the suspended computation unwinds. The method table follows the same calling convention when Stage0 and Stage1 compile the provider and caller separately.
+
 Receiverless protocol methods remain valid for operations that belong to a type. For instance operations, declare `self: Self` and pass a value. In elisa-ui, `UiPaint::replay(painter)` and `replay_range(painter, start, end)` now use the value receiver. Builtin backends expose `painter()` factories. AppKit and UIKit painter values capture their current graphics context; other backends retain their existing managed backend state.
 
 Runtime regression checks: `bash test/parity/ownership_and_borrowing/protocols/protocol_parameters_smoke.sh`. This executes both compilers' objects and checks rejected protocol uses. elisa-ui also has `test/painter_instance_test.elisa` and its existing Skia recorder suite.

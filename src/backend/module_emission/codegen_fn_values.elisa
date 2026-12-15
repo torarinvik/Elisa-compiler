@@ -382,7 +382,6 @@ extend Backend:
             # so the RAW path below falls back to a 1-element dummy pointer (never read). The
             # CLOSURE path is unaffected — it always prepends the env, so its arrays are non-empty.
             raw_dummy_type: mutable darray[LLVMTypeRef] = [LLVMPointerTypeInContext(ctx, 0)]
-            raw_dummy_value: mutable darray[LLVMValueRef] = [fn_pointer]
             # `result_slot` is dereferenced only for non-void results, after the
             # conditional alloca below has replaced this sentinel.
             result_slot: mutable LLVMValueRef = LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
@@ -391,16 +390,6 @@ extend Backend:
             # call; non-error paths never read or pass this handle.
             error_payload_slot: mutable LLVMValueRef = LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
             error_payload_slot <- build_entry_alloca(builder, llvm_type_of(error_payload_type, structs, ctx), "fnval.error.out") if is_error_result
-            fn_integer: LLVMValueRef = LLVMBuildPtrToInt(builder, fn_pointer, int64_type, "fnval.int")
-            fn_tag: LLVMValueRef = LLVMBuildAnd(builder, fn_integer, llvm_constant_integer(int64_type, 1, 0), "fnval.tag")
-            is_closure: LLVMValueRef = LLVMBuildICmp(builder, 33, fn_tag, llvm_constant_integer(int64_type, 0, 0), "fnval.is_closure")
-            enclosing: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
-            raw_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "fnval.raw")
-            closure_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "fnval.closure")
-            merge_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "fnval.merge")
-            _ = LLVMBuildCondBr(builder, is_closure, closure_block, raw_block)
-            # RAW: call the pointer as an ordinary `return_llvm (args…)` function.
-            LLVMPositionBuilderAtEnd(builder, raw_block)
             raw_call_types: mutable darray[LLVMTypeRef] = []
             raw_call_values: mutable darray[LLVMValueRef] = []
             raw_call_types.push(pointer_type) if sret_return
@@ -412,14 +401,57 @@ extend Backend:
             raw_count: usize = raw_call_values.count
             raw_types_pointer: void& = (&raw_call_types[0]).cast[void&] can Unsafe.PointerCast if raw_count > 0 else (&raw_dummy_type[0]).cast[void&] can Unsafe.PointerCast
             raw_fn_type: LLVMTypeRef = LLVMFunctionType(return_llvm, raw_types_pointer, raw_count.u32(), 0)
+            enclosing: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            callback_prefix: sview = "$effect$"
+            coroutine_callback: bool =
+                if callee is Expr.Ident(name, _):
+                    name.len >= callback_prefix.len and name[0:callback_prefix.len] == callback_prefix and effect_role(enclosing) == EffectRole.RESUMABLE
+                else:
+                    false
+            result_merge: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "fnval.merge")
+            synchronous_pointer: LLVMValueRef = |structs|
+                if coroutine_callback:
+                    integer: LLVMValueRef = LLVMBuildPtrToInt(builder, fn_pointer, int64_type, "operation.pointer")
+                    tag: LLVMValueRef = LLVMBuildAnd(builder, integer, llvm_constant_integer(int64_type, 1, 0), "operation.tag")
+                    boxed: LLVMValueRef = LLVMBuildICmp(builder, 33, tag, llvm_constant_integer(int64_type, 0, 0), "operation.boxed")
+                    synchronous: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "operation.sync")
+                    suspending: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "operation.suspend")
+                    _ = LLVMBuildCondBr(builder, boxed, synchronous, suspending)
+                    LLVMPositionBuilderAtEnd(builder, suspending)
+                    coroutine_args: darray[LLVMValueRef] = [fn_pointer] if raw_count == 0 else raw_call_values
+                    operands: void& = (&coroutine_args[0]).cast[void&] can Unsafe.PointerCast
+                    call: LLVMValueRef = LLVMBuildCall2(builder, raw_fn_type, fn_pointer, operands, raw_count.u32(), "")
+                    mark_protocol_suspension(call, ctx)
+                    if is_error_result:
+                        status: LLVMValueRef = LLVMBuildInsertValue(builder, LLVMGetUndef(llvm_type_of(result_type, structs, ctx)), call, 0, "operation.status")
+                        reply: LLVMValueRef = LLVMBuildInsertValue(builder, status, error_payload_slot, 1, "operation.reply")
+                        _ = LLVMBuildStore(builder, reply, result_slot)
+                    elif not is_void_result and not sret_return:
+                        _ = LLVMBuildStore(builder, call, result_slot)
+                    _ = LLVMBuildBr(builder, result_merge)
+                    LLVMPositionBuilderAtEnd(builder, synchronous)
+                    untagged: LLVMValueRef = LLVMBuildSub(builder, integer, llvm_constant_integer(int64_type, 1, 0), "operation.unbox")
+                    box: LLVMValueRef = LLVMBuildIntToPtr(builder, untagged, pointer_type, "operation.box")
+                    LLVMBuildLoad2(builder, pointer_type, box, "operation.value")
+                else:
+                    fn_pointer
+            fn_integer: LLVMValueRef = LLVMBuildPtrToInt(builder, synchronous_pointer, int64_type, "fnval.int")
+            fn_tag: LLVMValueRef = LLVMBuildAnd(builder, fn_integer, llvm_constant_integer(int64_type, 1, 0), "fnval.tag")
+            is_closure: LLVMValueRef = LLVMBuildICmp(builder, 33, fn_tag, llvm_constant_integer(int64_type, 0, 0), "fnval.is_closure")
+            raw_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "fnval.raw")
+            closure_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "fnval.closure")
+            _ = LLVMBuildCondBr(builder, is_closure, closure_block, raw_block)
+            # RAW: call the pointer as an ordinary `return_llvm (args…)` function.
+            LLVMPositionBuilderAtEnd(builder, raw_block)
+            raw_dummy_value: darray[LLVMValueRef] = [synchronous_pointer]
             raw_args_pointer: void& = (&raw_call_values[0]).cast[void&] can Unsafe.PointerCast if raw_count > 0 else (&raw_dummy_value[0]).cast[void&] can Unsafe.PointerCast
             if is_void_result:
-                _ = LLVMBuildCall2(builder, raw_fn_type, fn_pointer, raw_args_pointer, raw_count.u32(), "")
+                _ = LLVMBuildCall2(builder, raw_fn_type, synchronous_pointer, raw_args_pointer, raw_count.u32(), "")
             elif sret_return:
-                raw_sret_call: LLVMValueRef = LLVMBuildCall2(builder, raw_fn_type, fn_pointer, raw_args_pointer, raw_count.u32(), "")
+                raw_sret_call: LLVMValueRef = LLVMBuildCall2(builder, raw_fn_type, synchronous_pointer, raw_args_pointer, raw_count.u32(), "")
                 add_call_type_attribute(raw_sret_call, 1, "sret", llvm_type_of(result_type, structs, ctx), ctx)
             else:
-                raw_result: LLVMValueRef = LLVMBuildCall2(builder, raw_fn_type, fn_pointer, raw_args_pointer, raw_count.u32(), "fnval.raw.call")
+                raw_result: LLVMValueRef = LLVMBuildCall2(builder, raw_fn_type, synchronous_pointer, raw_args_pointer, raw_count.u32(), "fnval.raw.call")
                 if is_error_result:
                     raw_union: mutable LLVMValueRef = LLVMGetUndef(llvm_type_of(result_type, structs, ctx))
                     raw_union <- LLVMBuildInsertValue(builder, raw_union, raw_result, 0, "fnval.raw.status")
@@ -427,7 +459,7 @@ extend Backend:
                     _ = LLVMBuildStore(builder, raw_union, result_slot)
                 else:
                     _ = LLVMBuildStore(builder, raw_result, result_slot)
-            _ = LLVMBuildBr(builder, merge_block)
+            _ = LLVMBuildBr(builder, result_merge)
             # CLOSURE: unmask (bit0 is known set here, so `- 1` clears it), load {code, env},
             # and call `code(env, args…)`.
             LLVMPositionBuilderAtEnd(builder, closure_block)
@@ -468,8 +500,8 @@ extend Backend:
                     _ = LLVMBuildStore(builder, closure_union, result_slot)
                 else:
                     _ = LLVMBuildStore(builder, closure_result, result_slot)
-            _ = LLVMBuildBr(builder, merge_block)
-            LLVMPositionBuilderAtEnd(builder, merge_block)
+            _ = LLVMBuildBr(builder, result_merge)
+            LLVMPositionBuilderAtEnd(builder, result_merge)
             # The runtime tag can select a closure with a hidden environment that captures
             # mutable caller references, even when all explicit arguments are scalar values.
             clear_all_local_callable_aliases(local_scope)

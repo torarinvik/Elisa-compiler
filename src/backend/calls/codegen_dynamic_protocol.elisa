@@ -83,6 +83,11 @@ extend Backend:
             pointer: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
             LLVMGetIntrinsicDeclaration(m, identifier, (&pointer).cast[void&], 1)
 
+        def protocol_arena_mark_type(m: LLVMModuleRef, ctx: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            bits: u32 = LLVMPointerSize(LLVMGetModuleDataLayout(m)) * 8
+            fields: darray[LLVMTypeRef] = [LLVMPointerTypeInContext(ctx, 0), runtime_size_llvm_type(ctx, bits)]
+            LLVMStructTypeInContext(ctx, (&fields[0]).cast[void&], 2, 0)
+
         # A hidden state has a runtime size. Restore storage only after
         # the final use of every temporary created inside the scope.
         def save_protocol_storage(element: ValueType, structs: StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -90,14 +95,30 @@ extend Backend:
             return null if name == ""
             if Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, dynamic_interface_owner(element, structs)) is shape and shape.associated_count > 0:
                 if any layout in structs.visibility.dynamic_layouts where layout.record == element.bits and layout.bindings.count == 0:
+                    function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+                    if effect_role(function) == EffectRole.RESUMABLE:
+                        mark_type: LLVMTypeRef = protocol_arena_mark_type(m, ctx)
+                        parameters: darray[LLVMTypeRef] = [LLVMPointerTypeInContext(ctx, 0)]
+                        signature: LLVMTypeRef = LLVMFunctionType(mark_type, (&parameters[0]).cast[void&], 1, 0)
+                        arena: LLVMValueRef = protocol_frame_arena(m, ctx, builder)
+                        arguments: darray[LLVMValueRef] = [arena]
+                        return call_runtime_function(builder, m, "arena_snapshot", signature, arguments)
                     save: LLVMValueRef = protocol_stack_intrinsic("llvm.stacksave", m, ctx)
                     return LLVMBuildCall2(builder, LLVMGlobalGetValueType(save), save, null, 0, "protocol.stack")
             null
 
         def restore_protocol_storage(saved: LLVMValueRef?, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             if saved is mark:
-                restore: LLVMValueRef = protocol_stack_intrinsic("llvm.stackrestore", m, ctx)
-                _ = LLVMBuildCall2(builder, LLVMGlobalGetValueType(restore), restore, (&mark).cast[void&], 1, "")
+                function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+                if effect_role(function) == EffectRole.RESUMABLE:
+                    parameters: darray[LLVMTypeRef] = [LLVMPointerTypeInContext(ctx, 0), LLVMTypeOf(mark)]
+                    signature: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(ctx), (&parameters[0]).cast[void&], 2, 0)
+                    arena: LLVMValueRef = protocol_frame_arena(m, ctx, builder)
+                    arguments: darray[LLVMValueRef] = [arena, mark]
+                    _ = call_runtime_function(builder, m, "arena_rewind", signature, arguments)
+                else:
+                    restore: LLVMValueRef = protocol_stack_intrinsic("llvm.stackrestore", m, ctx)
+                    _ = LLVMBuildCall2(builder, LLVMGlobalGetValueType(restore), restore, (&mark).cast[void&], 1, "")
 
         # A numeric catch can release its hidden temporaries at the join
         # when every arm is an expression. An assignment in a block could
@@ -143,6 +164,22 @@ extend Backend:
                         return save_protocol_storage(package_type, structs, m, ctx, builder)
             null
 
+        # Coroutines need their runtime-sized state after the initial
+        # stack has gone away. The lowering frees this arena at frame cleanup.
+        def protocol_frame_arena(m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            entry: LLVMBasicBlockRef = LLVMGetEntryBasicBlock(function)
+            kind: u32 = protocol_frame_arena_kind(ctx)
+            cursor: mutable LLVMValueRef? = LLVMGetFirstInstruction(entry)
+            while cursor is instruction |cursor|:
+                return instruction if LLVMIsAAllocaInst(instruction) != null and LLVMGetMetadata(instruction, kind) != null
+                cursor <- LLVMGetNextInstruction(instruction)
+            bits: u32 = LLVMPointerSize(LLVMGetModuleDataLayout(m)) * 8
+            slot: LLVMValueRef = build_entry_alloca_zeroed(builder, arena_llvm_type(ctx, bits), "protocol.frame.arena")
+            marker: darray[LLVMMetadataRef] = [LLVMMDStringInContext2(ctx, "elisa.protocol.frame.arena", 26)]
+            LLVMSetMetadata(slot, kind, LLVMMetadataAsValue(ctx, LLVMMDNodeInContext2(ctx, (&marker[0]).cast[void&], 1)))
+            slot
+
         def allocate_protocol_state(methods: LLVMValueRef, table_slot: usize, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             pointer: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
             size_index: LLVMValueRef = LLVMConstInt(LLVMInt64TypeInContext(ctx), table_slot.u64() + 1, 0)
@@ -150,6 +187,17 @@ extend Backend:
             address: LLVMValueRef = LLVMBuildGEP2(builder, pointer, methods, size_pointer, 1, "protocol.size.address")
             encoded: LLVMValueRef = LLVMBuildLoad2(builder, pointer, address, "protocol.size")
             size: LLVMValueRef = LLVMBuildPtrToInt(builder, encoded, LLVMInt64TypeInContext(ctx), "protocol.bytes")
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            if effect_role(function) == EffectRole.RESUMABLE:
+                m: LLVMModuleRef = LLVMGetGlobalParent(function)
+                arena: LLVMValueRef = protocol_frame_arena(m, ctx, builder)
+                bits: u32 = LLVMPointerSize(LLVMGetModuleDataLayout(m)) * 8
+                word: LLVMTypeRef = runtime_size_llvm_type(ctx, bits)
+                bytes: LLVMValueRef = LLVMBuildPtrToInt(builder, encoded, word, "protocol.arena.bytes")
+                parameters: darray[LLVMTypeRef] = [pointer, word]
+                signature: LLVMTypeRef = LLVMFunctionType(pointer, (&parameters[0]).cast[void&], 2, 0)
+                arguments: darray[LLVMValueRef] = [arena, bytes]
+                return call_runtime_function(builder, m, "arena_alloc", signature, arguments)
             storage: LLVMValueRef = LLVMBuildArrayAlloca(builder, LLVMInt8TypeInContext(ctx), size, "protocol.state")
             LLVMSetAlignment(storage, 16)
             storage
@@ -233,7 +281,7 @@ extend Backend:
             # The function table stores source offsets plus one. Parser
             # annotations use the original offsets.
             for marker in structs.visibility.dynamic_annotations:
-                if marker.owner == "__protocol_callback_variant" and marker.detail_name == method and marker.line == line and marker.offset + 1 == offset:
+                if marker.owner == "__protocol_callback_variant" and marker.detail_line == 0 and marker.detail_name == method and marker.line == line and marker.offset + 1 == offset:
                     return function_index_of_impl_member(fns, marker.name, line, offset)
             function_index_of_impl_member(fns, method, line, offset)
 
@@ -328,7 +376,7 @@ extend Backend:
             raw: void& = (&parameters[0]).cast[void&] can Unsafe.PointerCast
             LLVMFunctionType(LLVMVoidTypeInContext(ctx), raw, arity.u32(), 0)
 
-        def hidden_adapter(row: usize, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef, functions: mutable darray[LLVMValueRef]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def hidden_adapter(row: usize, target: LLVMValueRef, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef, suspends: bool) -> (adapter: LLVMValueRef, size: LLVMValueRef) can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             arity: usize = fns.param_count[row]
             output_index: usize = arity + 1 if fns.is_error[row] else arity
             adapter: LLVMValueRef = LLVMAddFunction(m, "protocol.open", hidden_signature(output_index + 1, ctx))
@@ -345,8 +393,10 @@ extend Backend:
                 LLVMSetAlignment(value, 1)
                 inputs.push(value)
             raw: void& = (&inputs[0]).cast[void&] can Unsafe.PointerCast
-            target: LLVMValueRef = fns.handles[row]
             result: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(target), target, raw, inputs.count.u32(), "")
+            if suspends:
+                add_function_string_attribute(adapter, "elisa.effect", "resumable", ctx)
+                guard_protocol_wrapper(result, adapter, m, ctx, builder)
             size: u64 = |structs|
                 if fns.returns[row].kind == TypeKind.Void:
                     0
@@ -357,8 +407,8 @@ extend Backend:
                     LLVMABISizeOfType(structs.target.target_data, layout)
             _ = LLVMBuildRetVoid(builder)
             LLVMDisposeBuilder(builder)
-            functions.push(adapter)
-            functions.push(LLVMConstIntToPtr(LLVMConstInt(LLVMInt64TypeInContext(ctx), size, 0), LLVMPointerTypeInContext(ctx, 0)))
+            encoded_size: LLVMValueRef = LLVMConstIntToPtr(LLVMConstInt(LLVMInt64TypeInContext(ctx), size, 0), LLVMPointerTypeInContext(ctx, 0))
+            (adapter, encoded_size)
 
         def protocol_callback_type(operation: Ast::EnumAnnotation, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
             signatures: darray[Ast::EnumAnnotation] = [signature for signature in structs.visibility.dynamic_annotations if signature.owner == "__protocol_callback_type" and signature.identity_id == operation.identity_id and signature.name == operation.name and signature.module == operation.module and Ast::protocol_callback_instances_match(signature.detail_name, operation.detail_name)]
@@ -387,6 +437,17 @@ extend Backend:
                 return "dynamic protocol effect operation has an unresolved callback type" if protocol_callback_type(operation, structs).kind == TypeKind.Unmodeled
             "dynamic protocol method needs a caller-supplied effect handler ABI"
 
+        # Use the ordinary row's source identity to find its matching
+        # coroutine body even when providers rename method parameters.
+        def resumable_protocol_method(method: sview, row: usize, fns: FnTable&, structs: StructTable&) -> LLVMValueRef? can[Abort.Panic]:
+            line: u32 = fns.lines[row]
+            offset: u32 = fns.offsets[row]
+            for marker in structs.visibility.dynamic_annotations:
+                continue if marker.owner != "__protocol_callback_variant" or marker.detail_line != 1 or marker.detail_name != method or marker.line != line or marker.offset + 1 != offset
+                candidate: i64 = function_index_of_impl_member(fns, marker.name, line, offset)
+                return fns.handles[candidate.usize()] if candidate >= 0
+            null
+
         def protocol_table(name: sview @source, owner: sview @source, receiver: ValueType, line: u32, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for entry in structs.visibility.dynamic_tables:
                 return entry.handle if entry.interface_name == name and entry.protocol_owner == owner and entry.receiver == receiver.bits
@@ -400,12 +461,42 @@ extend Backend:
                     decline_with_reason(line, callback_failure if callback_failure != "" else failure, structs)
                     return null
                 functions.push(fns.handles[row.usize()])
-            if Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, owner) is shape and shape.associated_count > 0:
+            has_open_slots: bool =
+                if Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, owner) is shape:
+                    shape.associated_count > 0
+                else:
+                    false
+            if has_open_slots:
                 for method in methods |functions, structs|:
                     selected, _ = dynamic_method_row(name, owner, receiver, method, fns, structs, unmodeled_type())
                     return null if selected < 0
                     row: usize = selected.usize()
-                    hidden_adapter(row, fns, structs, m, ctx, functions)
+                    adapter, size = hidden_adapter(row, fns.handles[row], fns, structs, m, ctx, false)
+                    functions.push(adapter)
+                    functions.push(size)
+            coroutine_entries: mutable darray[LLVMValueRef] = []
+            open_coroutine_entries: mutable darray[LLVMValueRef] = []
+            has_coroutines: mutable bool = false
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            for method in methods |coroutine_entries, open_coroutine_entries, has_coroutines, structs|:
+                selected, _ = dynamic_method_row(name, owner, receiver, method, fns, structs, unmodeled_type())
+                return null if selected < 0
+                row: usize = selected.usize()
+                if resumable_protocol_method(method, row, fns, structs) is body:
+                    coroutine: LLVMValueRef = get reserve_resumable_entry(m, body, ctx) else return null
+                    LLVMSetAlignment(coroutine, 2)
+                    coroutine_entries.push(coroutine)
+                    has_coroutines <- true
+                    if has_open_slots:
+                        adapter, _ = hidden_adapter(row, body, fns, structs, m, ctx, true)
+                        open_entry: LLVMValueRef = get reserve_resumable_entry(m, adapter, ctx) else return null
+                        open_coroutine_entries.push(open_entry)
+                else:
+                    coroutine_entries.push(LLVMConstNull(pointer))
+                    open_coroutine_entries.push(LLVMConstNull(pointer)) if has_open_slots
+            if has_coroutines:
+                functions.extend(coroutine_entries)
+                functions.extend(open_coroutine_entries)
             addresses: void& = (&functions[0]).cast[void&] can Unsafe.PointerCast
             initializer: LLVMValueRef = LLVMConstArray2(LLVMPointerTypeInContext(ctx, 0), addresses, functions.count.u64())
             handle: LLVMValueRef = LLVMAddGlobal(m, LLVMTypeOf(initializer), "protocol.methods")
@@ -505,6 +596,65 @@ extend Backend:
                     return null
             slots
 
+        # These generated adapters own no values. Cancellation bypasses
+        # their output writes and returns straight to frame destruction.
+        def guard_protocol_wrapper(call: LLVMValueRef, body: LLVMValueRef, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            normal: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, body, "protocol.return")
+            cancelled: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, body, "protocol.cancel")
+            kind: u32 = cancellation_guard_metadata_kind(ctx)
+            marker: darray[LLVMMetadataRef] = [LLVMMDStringInContext2(ctx, "elisa.cancellation.guarded", 26)]
+            metadata: LLVMMetadataRef = LLVMMDNodeInContext2(ctx, (&marker[0]).cast[void&], 1)
+            LLVMSetMetadata(call, kind, LLVMMetadataAsValue(ctx, metadata))
+            query: LLVMValueRef = resumable_cancelled_function(m, ctx)
+            predicate: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(query), query, null, 0, "")
+            _ = LLVMBuildCondBr(builder, predicate, cancelled, normal)
+            result_type: LLVMTypeRef = LLVMGetReturnType(LLVMGlobalGetValueType(body))
+            LLVMPositionBuilderAtEnd(builder, cancelled)
+            _ = LLVMBuildRetVoid(builder) if is_void_type(result_type) else LLVMBuildRet(builder, LLVMGetUndef(result_type))
+            LLVMPositionBuilderAtEnd(builder, normal)
+
+        # Give an operation placeholder its own coroutine entry. A
+        # placeholder is lowered at a direct call site inside this body.
+        def protocol_operation_entry(operation: LLVMValueRef, m: LLVMModuleRef, ctx: LLVMContextRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name: darray[u8] = suffixed_name(operation, ".protocol.operation")
+            symbol: cstr = (&name[0]).cast[cstr] can Unsafe.PointerCast
+            if LLVMGetNamedFunction(m, symbol) is existing:
+                return reserve_resumable_entry(m, existing, ctx)
+            signature: LLVMTypeRef = LLVMGlobalGetValueType(operation)
+            body: LLVMValueRef = LLVMAddFunction(m, symbol, signature)
+            LLVMSetLinkage(body, LLVMLinkageValue::PRIVATE)
+            add_function_string_attribute(body, "elisa.effect", "resumable", ctx)
+            builder: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
+            start: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, body, "entry")
+            LLVMPositionBuilderAtEnd(builder, start)
+            count: u32 = LLVMCountParams(body)
+            arguments: mutable darray[LLVMValueRef] = [LLVMGetParam(body, index) for index in 0..<count]
+            arguments.push(body) if count == 0
+            result: LLVMValueRef = LLVMBuildCall2(builder, signature, operation, ((&arguments[0]).cast[void&] can Unsafe.PointerCast), count, "")
+            guard_protocol_wrapper(result, body, m, ctx, builder)
+            result_type: LLVMTypeRef = LLVMGetReturnType(signature)
+            _ = LLVMBuildRetVoid(builder) if is_void_type(result_type) else LLVMBuildRet(builder, result)
+            LLVMDisposeBuilder(builder)
+            entry: LLVMValueRef = get reserve_resumable_entry(m, body, ctx) else return null
+            LLVMSetAlignment(entry, 2)
+            entry
+
+        def coroutine_protocol_operand(slot: LLVMValueRef, local_scope: Scope&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for operation in local_scope.protocol_suspensions:
+                return protocol_operation_entry(operation.function, m, ctx) if operation.slot == slot
+            # The local slot already stores the synchronous function value.
+            # Its address survives with the caller's frame when suspended.
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            word: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+            address: LLVMValueRef = LLVMBuildPtrToInt(builder, slot, word, "protocol.callback.address")
+            tagged: LLVMValueRef = LLVMBuildOr(builder, address, LLVMConstInt(word, 1, 0), "protocol.callback.tag")
+            LLVMBuildIntToPtr(builder, tagged, pointer, "protocol.callback.sync")
+
+        def mark_protocol_suspension(call: LLVMValueRef, context: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            marker: darray[LLVMMetadataRef] = [LLVMMDStringInContext2(context, "elisa.resumable.indirect", 24)]
+            kind: u32 = LLVMGetMDKindIDInContext(context, "elisa.resumable.indirect", 24)
+            LLVMSetMetadata(call, kind, LLVMMetadataAsValue(context, LLVMMDNodeInContext2(context, (&marker[0]).cast[void&], 1)))
+
         def emit_dynamic_call(object: Expr, package_type: ValueType, name: sview @source, method: sview, arguments: darray[Expr]&, labels: darray[sview @source], local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             owner: sview @source = dynamic_interface_owner(package_type, structs)
             selected, _ = dynamic_method_row(name, owner, unmodeled_type(), method, fns, structs, package_type)
@@ -536,11 +686,17 @@ extend Backend:
                         parameters.push(parameter.name) if parameter.line == 3900000066 and parameter.offset == member.offset and parameter.module == member.module and parameter.owner == method
                 return null if parameters.count != arguments.count
             slot: usize = count member in structs.visibility.dynamic_methods where member.owner == name and member.module == owner and protocol_method_before(member.name, method)
-            hidden: mutable bool = false
-            if Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, owner) is shape and shape.associated_count > 0:
-                hidden <- any layout in structs.visibility.dynamic_layouts where layout.record == package_type.bits and layout.bindings.count == 0
+            has_open_slots: bool =
+                if Ast::dynamic_protocol_shape(structs.visibility.dynamic_annotations, name, owner) is shape:
+                    shape.associated_count > 0
+                else:
+                    false
+            hidden: bool = has_open_slots and (any layout in structs.visibility.dynamic_layouts where layout.record == package_type.bits and layout.bindings.count == 0)
             method_count: usize = count member in structs.visibility.dynamic_methods where member.owner == name and member.module == owner
-            table_slot: usize = method_count + 2 * slot if hidden else slot
+            coroutine_dispatch: bool = any callback in callback_slots where any operation in local_scope.protocol_suspensions where operation.slot == callback
+            ordinary_slots: usize = 3 * method_count if has_open_slots else method_count
+            state_slot: usize = method_count + 2 * slot if hidden else slot
+            table_slot: usize = ordinary_slots + slot + (method_count if hidden else 0) if coroutine_dispatch else state_slot
             if (emit_expression(object, package_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is instance:
                 receiver: LLVMValueRef = LLVMBuildExtractValue(builder, instance, 0, "protocol.receiver")
                 methods: LLVMValueRef = LLVMBuildExtractValue(builder, instance, 1, "protocol.methods")
@@ -584,7 +740,15 @@ extend Backend:
                 for callback_slot in callback_slots |values, signature|:
                     signature.push(pointer) if selected < 0
                     callback_operand: LLVMValueRef =
-                        if hidden:
+                        if coroutine_dispatch:
+                            value: LLVMValueRef = get coroutine_protocol_operand(callback_slot, local_scope, m, ctx, builder) else return null
+                            if hidden:
+                                storage: LLVMValueRef = build_entry_alloca(builder, pointer, "protocol.callback.input")
+                                _ = LLVMBuildStore(builder, value, storage)
+                                storage
+                            else:
+                                value
+                        elif hidden:
                             callback_slot
                         else:
                             LLVMBuildLoad2(builder, pointer, callback_slot, "protocol.callback")
@@ -594,7 +758,7 @@ extend Backend:
                     result_layout: LLVMTypeRef = llvm_type_of(result_type, structs, ctx)
                     output: LLVMValueRef =
                         if opaque:
-                            protocol_state_storage(object, methods, table_slot, local_scope, ctx, builder)
+                            protocol_state_storage(object, methods, state_slot, local_scope, ctx, builder)
                         elif fallible or result_type.kind == TypeKind.Void:
                             LLVMConstNull(pointer)
                         else:
@@ -609,7 +773,8 @@ extend Backend:
                         status_slot: LLVMValueRef = build_entry_alloca(builder, status_layout, "protocol.status")
                         values.push(status_slot)
                         pointers: void& = (&values[0]).cast[void&] can Unsafe.PointerCast
-                        _ = LLVMBuildCall2(builder, hidden_signature(values.count, ctx), function, pointers, values.count.u32(), "")
+                        call: LLVMValueRef = LLVMBuildCall2(builder, hidden_signature(values.count, ctx), function, pointers, values.count.u32(), "")
+                        mark_protocol_suspension(call, ctx) if coroutine_dispatch
                         clear_all_local_callable_aliases(local_scope)
                         code: LLVMValueRef = LLVMBuildLoad2(builder, status_layout, status_slot, "protocol.code")
                         descriptor: LLVMValueRef = LLVMBuildInsertValue(builder, LLVMGetUndef(result_layout), code, 0, "protocol.tag")
@@ -617,6 +782,7 @@ extend Backend:
                     values.push(output)
                     operands: void& = (&values[0]).cast[void&] can Unsafe.PointerCast
                     call: LLVMValueRef = LLVMBuildCall2(builder, hidden_signature(values.count, ctx), function, operands, values.count.u32(), "")
+                    mark_protocol_suspension(call, ctx) if coroutine_dispatch
                     clear_all_local_callable_aliases(local_scope)
                     return call if result_type.kind == TypeKind.Void
                     return output if opaque
@@ -632,6 +798,7 @@ extend Backend:
                         status_type: LLVMTypeRef = LLVMStructGetTypeAtIndex(result, 0) if fallible else result
                         LLVMFunctionType(status_type, types, signature.count.u32(), 0)
                 status: LLVMValueRef = LLVMBuildCall2(builder, function_type, function, raw, values.count.u32(), "")
+                mark_protocol_suspension(status, ctx) if coroutine_dispatch
                 clear_all_local_callable_aliases(local_scope)
                 return status if not fallible
                 # The success slot is initialized only on success. Preserve
