@@ -40,6 +40,25 @@ where `runs` is a local. The fix is the same everywhere: pass, keep or return a 
 `runs[0:runs.count]`, which Stage1 also accepts as `runs[:]`
 (see [the sequence protocols](../types_and_control_flow/sequence-protocols.md)).
 
+## A view is not an array either
+
+A view owns none of the elements it sees, so it stands for no array: not for a `darray[T]`,
+not for a reference to one and not for a `T[N]`. The compiler refuses it at the same places,
+with the two types the other way around: `argument 1 to "total" expects darray[i64], got
+view[i64]`, `variable "part" expects darray[i64], got view[i64]`, `cannot assign view[i64] to
+darray[i64]`, `return type expects darray[i64], got view[i64]` and `struct literal field
+"values" expects darray[i64], got view[i64]`. A method call on a view whose function takes an
+array is `struct "DynArrayView" has no field "total"`. A slice of something writable is
+spelled `mutable view[i64]`.
+
+Take a view in the function when it only reads the elements. When it needs an array of its
+own, copy them into one:
+
+```elisa
+def copied(part: view[i64]) -> darray[i64] can[Memory.Allocate]:
+    [value for value in part]
+```
+
 ## Strings as byte views
 
 A string view (`sview`) is a byte pointer and a length, the pair a view is, and nothing
