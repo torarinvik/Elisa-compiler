@@ -775,6 +775,15 @@ check_separate_effect_callbacks() {
 }
 check_separate_effect_callbacks "$WORK/plain-callback"
 check_separate_effect_callbacks "$WORK/hidden-callback"
+generic_effect_fixture="$ROOT/test/parity/fixtures/generic_protocol_effects"
+check_separate_effect_callbacks "$generic_effect_fixture"
+for compiler in "$STAGE0" "$STAGE1"; do
+    if "$compiler" -emit obj -O0 -o "$WORK/missing-generic-callback.o" "$generic_effect_fixture/missing_instance.elisa" >"$WORK/missing-generic-callback.log" 2>&1; then
+        echo "FAIL: $compiler used Adjust[i64] to satisfy the missing Adjust[i32] operation" >&2
+        exit 1
+    fi
+    test ! -e "$WORK/missing-generic-callback.o"
+done
 
 # Compare direct packs with packages forwarded through locals. The second
 # formal must receive a different receiver even when the package is copied.
