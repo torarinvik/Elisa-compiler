@@ -816,6 +816,12 @@ associated_view_fixtures="$ROOT/test/parity/fixtures/associated_protocol_views"
 check_separate_effect_callbacks "$associated_view_fixtures" main
 for compiler in "$STAGE0" "$STAGE1"; do
     for optimization in O0 O2; do
+        output="$WORK/indexed_missing_argument-$optimization.o"
+        result=0
+        "$compiler" "-$optimization" -emit obj -o "$output" "$associated_view_fixtures/indexed_missing_argument.elisa" >"$WORK/indexed.log" 2>&1 || result=$?
+        test "$result" = 1
+        test ! -e "$output"
+        grep -Fq 'expects 2 arguments, got 1' "$WORK/indexed.log"
         rejected="$WORK/rejected-associated-view-$optimization.o"
         if "$compiler" "-$optimization" -emit obj -o "$rejected" "$associated_view_fixtures/wrong-client.elisa" >"$WORK/associated-view.log" 2>&1; then
             echo 'FAIL: separately compiled caller accepted a mismatched associated view element' >&2
@@ -823,7 +829,7 @@ for compiler in "$STAGE0" "$STAGE1"; do
         fi
         test ! -e "$rejected"
         grep -Eq 'argument 1 .*expects view\[u8\], got view\[u16\]' "$WORK/associated-view.log"
-        for fixture in generic writable inferred_writable qualified; do
+        for fixture in generic writable inferred_writable qualified indexed_call; do
             "$compiler" "-$optimization" -emit obj -o "$WORK/associated-view.o" "$associated_view_fixtures/$fixture.elisa"
             clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/associated-view" "$WORK/associated-view.o" "$runtime"
             "$WORK/associated-view"
