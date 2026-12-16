@@ -25,4 +25,11 @@ grep -q '^D 0$' <<< "$qualified"
 fallback=$(printf '%s%s' "$prefix" $'        error e:\n            0\n' | "$RPT")
 grep -q '^D 0$' <<< "$fallback"
 
+# An element of an array whose element type carries the error set.
+element=$'error FileError:\n    NotFound\n    Busy\ndef load(many: darray[i64 error[FileError]]) -> i64:\n    return catch many[0]:\n        value:\n            value\n        FileError.NotFound:\n            1\n'
+missing_element=$(printf '%s' "$element" | "$RPT")
+grep -Eq 'non-exhaustive catch over ("FileError"|FileError); missing (error "Busy"|FileError\.Busy)' <<< "$missing_element"
+complete_element=$(printf '%s%s' "$element" $'        FileError.Busy:\n            2\n' | "$RPT")
+grep -q '^D 0$' <<< "$complete_element"
+
 echo "catch exhaustiveness smoke OK" >&2
