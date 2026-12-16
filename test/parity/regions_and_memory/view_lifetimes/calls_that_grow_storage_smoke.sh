@@ -2,8 +2,9 @@
 # A view of an array is stale once a called function has grown that array, and a view a function
 # returns borrows from the array it was given. Both hold however the call names the function:
 # through its module, a nested module, an alias, labels or type arguments, or bare beside another
-# module's function of the same name. Both compilers refuse the same reads with the same words,
-# and keep the view readable when the function that runs leaves the array alone.
+# module's function of the same name; and wherever in an expression the call stands. Both
+# compilers refuse the same reads with the same words, and keep the view readable when the
+# function that runs leaves the array alone.
 #
 # Usage: test/parity/regions_and_memory/view_lifetimes/calls_that_grow_storage_smoke.sh
 #   ELISACORE_BIN and ELISA_STAGE1_BIN override the compilers.
@@ -44,6 +45,8 @@ expect_stale_reads() {
 
 expect_stale_reads reject_growth '12 18 24 30 36 49 66'
 expect_stale_reads reject_returned_view '21 27 34'
+expect_stale_reads reject_in_expressions \
+  '29 35 37 46 51 60 69 76 84 95 103 108 113 119 124 131 137 143 149 156 164'
 
 "$STAGE0" -emit obj -O0 -o "$WORK/case.o" "$FIXTURES/accept_harmless.elisa" >"$WORK/out.txt" 2>&1 \
   || fail "accept_harmless: Stage0 refused it: $(grep -v 'warning:' "$WORK/out.txt" | head -1 || true)"

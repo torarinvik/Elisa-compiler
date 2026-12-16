@@ -1,0 +1,123 @@
+extend Semantic:
+    private:
+        # The parts of EXPRESSION in the order they are evaluated. A value block with statements
+        # and the arms of a value `match` hold statements, which their own walk reads. The
+        # element name of a comprehension hides a name of INVALIDATED.
+        def storage_view_operands(expression: Ast::Expr, invalidated: darray[sview @source]&) -> darray[Ast::Expr]:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Field(object, _, _):
+                        return [object]
+                    Expr.Index(object, index, _):
+                        return [object, index]
+                    Expr.IndexN(object, arguments, _):
+                        return storage_view_operands_after(object, arguments)
+                    Expr.Slice(object, low, high, _):
+                        return [object, low, high]
+                    Expr.Unary(_, operand, _) | Expr.Paren(operand, _) | Expr.Move(operand, _) | Expr.RegionNew(operand, _, _):
+                        return [operand]
+                    Expr.Binary(left, _, right, _):
+                        return [left, right]
+                    Expr.Call(callee, arguments, _, _):
+                        return storage_view_operands_after(callee, arguments)
+                    Expr.StaticEffectCall(_, _, _, arguments, _, _):
+                        return arguments
+                    Expr.If(condition, then_value, else_value, _):
+                        return [condition, then_value, else_value]
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _) | Expr.SetLit(elements, _):
+                        return elements
+                    Expr.Construct(_, fields, _):
+                        return [field.value for field in fields]
+                    Expr.RecordUpdate(base, fields, _):
+                        replaced: darray[Ast::Expr] = [field.value for field in fields]
+                        return storage_view_operands_after(base, replaced)
+                    Expr.DictLit(entries, _):
+                        return storage_view_entry_operands(entries)
+                    Expr.Match(operand, _, _) | Expr.Catch(operand, _, _) | Expr.GetElse(operand, _, _):
+                        return [operand]
+                    Expr.Comprehension(element, iterable, _, _, _, _) if fresh_wrapper_name_exists(invalidated, element):
+                        return [iterable]
+                    Expr.Comprehension(_, iterable, condition, body, _, _):
+                        return [iterable, condition, body]
+                    Expr.Block(statements, value, _, _) if statements.count == 0:
+                        return [value]
+                    _:
+                        return []
+
+        def storage_view_operands_after(first: Ast::Expr, rest: darray[Ast::Expr]&) -> darray[Ast::Expr]:
+            can Memory.Allocate, Abort.Panic:
+                operands: mutable darray[Ast::Expr] = [first]
+                operands.extend(rest)
+                return operands
+
+        def storage_view_entry_operands(entries: darray[Ast::DictEntry]&) -> darray[Ast::Expr]:
+            can Memory.Allocate, Abort.Panic:
+                return for entry in entries |operands: mutable darray[Ast::Expr] = []| -> operands:
+                    operands.push(entry.key)
+                    operands.push(entry.value)
+
+        # Evaluate EXPRESSION: report each stale view it reads, and end the views that a call in
+        # it makes stale. What a call grows is stale for the parts evaluated after the call, also
+        # when only one of two branches runs the call (stage0 does not split them either).
+        def walk_region_storage_expression(expression: Ast::Expr, line: u32, annotations: darray[Ast::LocalRegionAnnotation]&, function_line: u32, view_fns: darray[sview @source]&, caller_module: sview @source, replace_names: darray[sview @source]&, value_names: darray[sview @source]&, field_elems: darray[sview]&, field_views: darray[sview @source]&, field_view_heads: darray[Ast::Expr]&, stable_regions: mutable darray[sview @source]&, stable_darrays: darray[sview @source]&, alias_names: mutable darray[sview @source]&, alias_sources: mutable darray[sview @source]&, alias_is_view: mutable darray[bool]&, invalidated: mutable darray[sview @source]&, invalidated_by: mutable darray[sview @source]&, exit_marks: mutable darray[sview @source]&, exit_marks_by: mutable darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Ident(_, _):
+                        table <- diagnose_invalidated_alias(expression, alias_names, alias_sources, invalidated, invalidated_by, line, table)
+                        return
+                    Expr.Block(statements, value, _, _) if statements.count > 0:
+                        table <- walk_region_storage_stability(statements, annotations, function_line, view_fns, caller_module, replace_names, value_names, field_elems, field_views, field_view_heads, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, exit_marks, exit_marks_by, table) can Global{Read,Write}
+                        table <- walk_region_storage_expression(value, line, annotations, function_line, view_fns, caller_module, replace_names, value_names, field_elems, field_views, field_view_heads, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, exit_marks, exit_marks_by, table) can Global{Read,Write}
+                        return
+                    _:
+                        pass
+                for operand in storage_view_operands(expression, invalidated) |stable_regions, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, exit_marks, exit_marks_by, table|:
+                    table <- walk_region_storage_expression(operand, line, annotations, function_line, view_fns, caller_module, replace_names, value_names, field_elems, field_views, field_view_heads, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, exit_marks, exit_marks_by, table) can Global{Read,Write}
+                match expression:
+                    # `xs.push(v)` grows XS itself and is reported as a push. `pop` and `as_cstr`
+                    # move nothing here: their statement ends the views they make stale.
+                    Expr.Call(_, _, _, _) if storage_view_is_container_method_call(expression, caller_module, table):
+                        invalidate_growth_call(expression, field_elems, function_line, line, annotations, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by) can Global{Read,Write} if growth_call_reason(expression) not in {"darray pop", "darray cstr"}
+                    Expr.Call(_, _, _, _):
+                        invalidate_callee_relocations(expression, field_elems, function_line, line, annotations, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, caller_module, table) can Global{Read,Write}
+                    Expr.Match(scrutinee, arms, _) | Expr.Catch(scrutinee, arms, _):
+                        table <- walk_region_storage_arms(scrutinee, arms, line, annotations, function_line, view_fns, caller_module, replace_names, value_names, field_elems, field_views, field_view_heads, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, exit_marks, exit_marks_by, table) can Global{Read,Write}
+                    Expr.GetElse(_, recovery, _):
+                        table <- walk_region_storage_branch(recovery, annotations, function_line, view_fns, caller_module, replace_names, value_names, field_elems, field_views, field_view_heads, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, exit_marks, exit_marks_by, table) can Global{Read,Write}
+                    _:
+                        pass
+
+        # Whether CALL runs a growth method of an array or a dict, not a function of the same name
+        # that takes another type.
+        def storage_view_is_container_method_call(call: Ast::Expr, caller_module: sview @source, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if growth_call_target(call) == ""
+                if call is Expr.Call(callee, arguments, _, _):
+                    called: CalledFunctions = called_functions(callee, arguments.count, caller_module, table)
+                    declaration: u32 = first_called_function(called, table)
+                    return true if declaration == SYMBOL_INDEX_ROW_NONE
+                    store: CalledParameter = called_parameter(declaration, 0, "", table)
+                    return store.row != SYMBOL_INDEX_ROW_NONE and interned_kind(darray_referent_type_id(table.function_param_type_id[store.row.usize()], table), table) == SemTypeKind.Container
+                return false
+
+        # The arms of a `match` on SCRUTINEE, each guard before its body.
+        def walk_region_storage_arms(scrutinee: Ast::Expr, arms: darray[Ast::MatchArm]&, line: u32, annotations: darray[Ast::LocalRegionAnnotation]&, function_line: u32, view_fns: darray[sview @source]&, caller_module: sview @source, replace_names: darray[sview @source]&, value_names: darray[sview @source]&, field_elems: darray[sview]&, field_views: darray[sview @source]&, field_view_heads: darray[Ast::Expr]&, stable_regions: mutable darray[sview @source]&, stable_darrays: darray[sview @source]&, alias_names: mutable darray[sview @source]&, alias_sources: mutable darray[sview @source]&, alias_is_view: mutable darray[bool]&, invalidated: mutable darray[sview @source]&, invalidated_by: mutable darray[sview @source]&, exit_marks: mutable darray[sview @source]&, exit_marks_by: mutable darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for arm in arms |stable_regions, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, exit_marks, exit_marks_by, table|:
+                    storage_view_bind_payload_pattern(arm.pattern, storage_view_place_root(scrutinee), alias_names, alias_sources, alias_is_view, table)
+                    table <- walk_region_storage_expression(arm.guard, line, annotations, function_line, view_fns, caller_module, replace_names, value_names, field_elems, field_views, field_view_heads, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, exit_marks, exit_marks_by, table) can Global{Read,Write}
+                    table <- walk_region_storage_branch(arm.body, annotations, function_line, view_fns, caller_module, replace_names, value_names, field_elems, field_views, field_view_heads, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, exit_marks, exit_marks_by, table) can Global{Read,Write}
+
+        # The value of a `return`. Nothing in the function runs after it, so what it grows is
+        # stale only for the rest of the value.
+        def walk_region_storage_returned(value: Ast::Expr, line: u32, annotations: darray[Ast::LocalRegionAnnotation]&, function_line: u32, view_fns: darray[sview @source]&, caller_module: sview @source, replace_names: darray[sview @source]&, value_names: darray[sview @source]&, field_elems: darray[sview]&, field_views: darray[sview @source]&, field_view_heads: darray[Ast::Expr]&, stable_regions: mutable darray[sview @source]&, stable_darrays: darray[sview @source]&, alias_names: mutable darray[sview @source]&, alias_sources: mutable darray[sview @source]&, alias_is_view: mutable darray[bool]&, invalidated: mutable darray[sview @source]&, invalidated_by: mutable darray[sview @source]&, exit_marks: mutable darray[sview @source]&, exit_marks_by: mutable darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                before: mutable darray[sview @source] = []
+                before_by: mutable darray[sview @source] = []
+                storage_view_snapshot(invalidated, invalidated_by, before, before_by)
+                aliases_before: usize = alias_names.count
+                table <- walk_region_storage_expression(value, line, annotations, function_line, view_fns, caller_module, replace_names, value_names, field_elems, field_views, field_view_heads, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, exit_marks, exit_marks_by, table) can Global{Read,Write}
+                storage_view_snapshot(before, before_by, invalidated, invalidated_by)
+                alias_names <- alias_names.truncate(aliases_before)
+                alias_sources <- alias_sources.truncate(aliases_before)
+                alias_is_view <- alias_is_view.truncate(aliases_before)
