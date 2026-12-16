@@ -1,0 +1,96 @@
+# Stage1 backend: the address an `extern` function has when the program uses it as a value.
+# Part of `module Backend` (see codegen.elisa).
+
+include "../llvm_passes/ir/llvm_ir_constants.elisa"
+
+extend Backend:
+    private:
+        # The symbol of every forwarding function starts with this. Stage0 uses the same names,
+        # so objects of both compilers share one forwarder per C function.
+        const EXTERN_VALUE_PREFIX: sview = "__elisa_extern_value."
+
+
+        # The low bit of a function value marks a closure, and a C compiler may start an x86
+        # function at an odd address. Wherever the program uses the address of an `extern`
+        # function, use that of a forwarding function instead: it is defined in this module,
+        # where align_functions_for_closure_tags gives it an even address. Direct calls still
+        # call the C function itself. Other targets align instructions to at least two bytes.
+        def forward_extern_function_values(fns: FnTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return if not target_triple_is_x86()
+            for row in 0..<fns.handles.count:
+                function: LLVMValueRef = fns.handles[row]
+                continue if not fns.is_extern[row] or not may_be_c_function(function)
+                continue if not function_is_used_as_value(function)
+                direct_calls: darray[LLVMValueRef] = direct_calls_of(function)
+                forwarder: LLVMValueRef = declare_extern_forwarder(function, m, ctx)
+                LLVMReplaceAllUsesWith(function, forwarder)
+                # The callee is a call's last operand.
+                for call in direct_calls:
+                    LLVMSetOperand(call, LLVMGetNumOperands(call) - 1, function)
+                emit_extern_forwarder_body(forwarder, function, ctx)
+
+
+        # A function defined elsewhere that C code can define: not an LLVM intrinsic, which has
+        # no address, and not one of LLVM's own calling conventions.
+        def may_be_c_function(function: LLVMValueRef) -> bool can[Abort.Panic]:
+            convention: u32 = LLVMGetFunctionCallConv(function)
+            return false if:
+                LLVMIsDeclaration(function) == 0
+                LLVMGetIntrinsicID(function) != 0
+            convention != LLVMCallConventionValue::FAST and convention != LLVMCallConventionValue::COLD
+
+
+        def is_direct_call_of(user: LLVMValueRef, function: LLVMValueRef) -> bool can[Abort.Panic]:
+            LLVMIsACallInst(user) != null and LLVMGetCalledValue(user) == function
+
+
+        def direct_calls_of(function: LLVMValueRef) -> darray[LLVMValueRef] can[Abort.Panic, Memory.Allocate]:
+            use_or_end: mutable LLVMUseRef? = LLVMGetFirstUse(function)
+            while use_or_end is use |calls: mutable darray[LLVMValueRef] = [], use_or_end| -> calls:
+                user: LLVMValueRef = LLVMGetUser(use)
+                calls.push(user) if is_direct_call_of(user, function)
+                use_or_end <- LLVMGetNextUse(use)
+
+
+        # Whether anything but the callee of a call uses the function's address.
+        def function_is_used_as_value(function: LLVMValueRef) -> bool can[Abort.Panic]:
+            use_or_end: mutable LLVMUseRef? = LLVMGetFirstUse(function)
+            while use_or_end is use |use_or_end|:
+                user: LLVMValueRef = LLVMGetUser(use)
+                return true if not is_direct_call_of(user, function)
+                return true if any index in 0..<LLVMGetNumArgOperands(user) where function == LLVMGetOperand(user, index)
+                use_or_end <- LLVMGetNextUse(use)
+            false
+
+
+        # Like a program region, a forwarder is linkonce: separately compiled objects agree on
+        # its address, so two values of one C function compare equal across them.
+        def declare_extern_forwarder(function: LLVMValueRef, m: LLVMModuleRef, ctx: LLVMContextRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            symbol: mutable darray[u8] = []
+            name_length: mutable usize = 0
+            name: u8& = LLVMGetValueName2(function, &name_length)
+            _ = dbg_push_sview(symbol, EXTERN_VALUE_PREFIX)
+            _ = dbg_push_sview(symbol, unsafe_sview_bounded_bytes(name, name_length))
+            symbol.push(0)
+            forwarder_type: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(ctx), null, 0, 1)
+            forwarder: LLVMValueRef = LLVMAddFunction(m, (&symbol[0]).cast[cstr], forwarder_type)
+            LLVMSetLinkage(forwarder, LLVMLinkageValue::LINK_ONCE_ANY)
+            LLVMSetFunctionCallConv(forwarder, LLVMGetFunctionCallConv(function))
+            # Callers use the C function's type, not the forwarder's own.
+            add_function_string_attribute(forwarder, "thunk", "true", ctx)
+            forwarder
+
+
+        # Make the forwarder a jump to the C function. A variadic function that musttail-calls
+        # another passes on every argument register and the stack untouched, and the C function
+        # returns to the original caller. So one forwarder serves any signature, struct and
+        # variadic arguments included, even when two externs declare one C function with
+        # different types.
+        def emit_extern_forwarder_body(forwarder: LLVMValueRef, function: LLVMValueRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            builder: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
+            LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(ctx, forwarder, "entry"))
+            call: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(forwarder), function, null, 0, "")
+            LLVMSetInstructionCallConv(call, LLVMGetFunctionCallConv(function))
+            LLVMSetTailCallKind(call, LLVMTailCallKindValue::MUST_TAIL)
+            _ = LLVMBuildRetVoid(builder)
+            LLVMDisposeBuilder(builder)
