@@ -142,20 +142,17 @@ if not all(fragment in extern_join for fragment in (
 )):
     raise SystemExit("extern precondition collection must bind requires rows to the exact declaration offset")
 
-signature_lookup = function_source(multiparam, "signature_requires_of")
-if not all(fragment in signature_lookup for fragment in (
-    "function_offset: u32",
-    "contract_annotations: darray[Ast::EnumAnnotation]&",
-    "signature_contract_owner_offset_at(probe, contract_lines, contract_kinds, contract_exprs, contract_annotations)",
-)):
-    raise SystemExit("multi-parameter requires lookup must match the exact function owner")
 requires_collection = function_source(multiparam, "collect_requires_signatures")
 if not all(fragment in requires_collection for fragment in (
     "contract_annotations: darray[Ast::EnumAnnotation]&",
-    "signature_requires_of(line.line, line.offset, contract_lines, contract_kinds, contract_exprs, contract_annotations)",
-    "module_body, contract_lines, contract_kinds, contract_exprs, contract_annotations",
-    "scoped_body, contract_lines, contract_kinds, contract_exprs, contract_annotations",
-)) or "file.signature_contract_exprs, file.enum_annotations" not in multiparam:
+    'contract_lines[index] != line.line or contract_kinds[index] != "requires"',
+    "signature_contract_owner_offset_at(index, contract_lines, contract_kinds, contract_exprs, contract_annotations) != line.offset",
+)):
+    raise SystemExit("multi-parameter requires collection must match the exact function owner")
+if (
+    "nested, contract_lines, contract_kinds, contract_exprs, contract_annotations" not in requires_collection
+    or "file.signature_contract_exprs, file.enum_annotations" not in multiparam
+):
     raise SystemExit("multi-parameter traversal must preserve owner markers through nested declarations")
 
 goal_collection = function_source(call_precondition, "cpu_collect")
