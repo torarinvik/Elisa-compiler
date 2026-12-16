@@ -816,6 +816,15 @@ associated_view_fixtures="$ROOT/test/parity/fixtures/associated_protocol_views"
 check_separate_effect_callbacks "$associated_view_fixtures" main
 for compiler in "$STAGE0" "$STAGE1"; do
     for optimization in O0 O2; do
+        "$compiler" "-$optimization" -emit obj -o "$WORK/local_handler.o" "$generic_effect_fixture/local_handler.elisa"
+        clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/local_handler" "$WORK/local_handler.o" "$runtime"
+        "$WORK/local_handler"
+        if "$compiler" "-$optimization" -emit obj -o "$WORK/wrong_scope.o" "$generic_effect_fixture/wrong_scope.elisa" >"$WORK/wrong_scope.log" 2>&1; then
+            echo "A permission included an effect from an unrelated module" >&2
+            exit 1
+        fi
+        test ! -e "$WORK/wrong_scope.o"
+        grep -Fq 'includes unknown family' "$WORK/wrong_scope.log"
         output="$WORK/indexed_missing_argument-$optimization.o"
         result=0
         "$compiler" "-$optimization" -emit obj -o "$output" "$associated_view_fixtures/indexed_missing_argument.elisa" >"$WORK/indexed.log" 2>&1 || result=$?
@@ -829,7 +838,7 @@ for compiler in "$STAGE0" "$STAGE1"; do
         fi
         test ! -e "$rejected"
         grep -Eq 'argument 1 .*expects view\[u8\], got view\[u16\]' "$WORK/associated-view.log"
-        for fixture in generic writable inferred_writable qualified indexed_call; do
+        for fixture in generic writable inferred_writable qualified indexed_call local_slice; do
             "$compiler" "-$optimization" -emit obj -o "$WORK/associated-view.o" "$associated_view_fixtures/$fixture.elisa"
             clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/associated-view" "$WORK/associated-view.o" "$runtime"
             "$WORK/associated-view"
@@ -852,7 +861,7 @@ echo 'associated borrowed-view argument types: PASS'
 retention_fixtures="$ROOT/test/parity/fixtures/resumable_protocol_views/retention"
 for compiler in "$STAGE0" "$STAGE1"; do
     for optimization in O0 O2; do
-        for provider in provider provider-callback provider-same-method provider-qualified; do
+        for provider in provider provider-callback provider-same-method provider-qualified provider-block; do
             rejected="$WORK/rejected-$optimization-$provider.o"
             if "$compiler" "-$optimization" -emit obj -o "$rejected" "$retention_fixtures/$provider.elisa" >"$WORK/retention.log" 2>&1; then
                 echo "FAIL: $provider compiled with a borrowed view that outlives its call" >&2
