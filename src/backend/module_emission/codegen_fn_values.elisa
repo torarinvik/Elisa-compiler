@@ -21,14 +21,14 @@ extend Backend:
         # `get`/`put` function. The RECEIVER is threaded separately (a `darray[Expr]` of
         # receiver-then-args crashes stage0), and for a mutating helper the region leads the
         # argument list (stage0: `arena_dict_put_or_panic(ptr %region, ptr %d, …)`).
-        # Emit a lambda VALUE `fn(params) => body` as a tagged closure, per stage0's ABI:
+        # Emit a lambda VALUE `fn(params) => body` as a marked closure, per stage0's ABI:
         # malloc an env of the captured enclosing scalars, emit a LIFTED `@lambda(ptr env,
         # params…)` whose body loads its captures from env, then malloc a `{code, env}` closure
-        # and `ptrtoint | 1`-tag it. `expected` (a Fn) supplies the parameter and result types.
+        # and mark its address (see codegen_closure_mark.elisa). `expected` (a Fn) supplies the
+        # parameter and result types.
         # Non-capturing lambdas pass a null environment.
         # Immediate closures are consumed within this invocation and cannot escape its frame.
         def emit_lambda_value[@scope_region, @fns_region, @structs_region, @generics_region, @runtime_region](lambda_params: darray[sview @source] @source, lambda_body: darray[Stmt] @source, expected: ValueType, local_scope: mutable Scope& @scope_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime& @runtime_region, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, immediate: bool = false, capture_filter: darray[sview @source]? = null) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            int64_type: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
             pointer_type: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
             return null if expected.kind != TypeKind.Fn
             return_type: ValueType = fn_return_type_of(expected, structs)
@@ -110,7 +110,9 @@ extend Backend:
             has_env: bool = capture_llvms.count > 0
             env_struct_type: mutable LLVMTypeRef? = null
             env_pointer: mutable LLVMValueRef = LLVMConstNull(pointer_type)
-            malloc_param_types: mutable darray[LLVMTypeRef] = [int64_type]
+            # A C allocator takes a size_t, 32 bits wide on WebAssembly.
+            pointer_bits: u32 = target_pointer_bits()
+            malloc_param_types: mutable darray[LLVMTypeRef] = [runtime_size_llvm_type(ctx, pointer_bits)]
             malloc_types_pointer: void& = (&malloc_param_types[0]).cast[void&] can Unsafe.PointerCast
             malloc_type: LLVMTypeRef = LLVMFunctionType(pointer_type, malloc_types_pointer, 1, 0)
             malloc_fn: LLVMValueRef = declare_or_get_named(m, "malloc", malloc_type)
@@ -118,7 +120,7 @@ extend Backend:
                 env_fields_pointer: void& = (&capture_llvms[0]).cast[void&] can Unsafe.PointerCast
                 env_struct_type <- LLVMStructTypeInContext(ctx, env_fields_pointer, capture_llvms.count.u32(), 0)
                 if env_struct_type is lambda_env_type:
-                    env_malloc_args: mutable darray[LLVMValueRef] = [LLVMSizeOf(lambda_env_type)]
+                    env_malloc_args: mutable darray[LLVMValueRef] = [runtime_size_argument(LLVMSizeOf(lambda_env_type), ctx, builder, pointer_bits)]
                     env_malloc_pointer: void& = (&env_malloc_args[0]).cast[void&] can Unsafe.PointerCast
                     env_pointer <-
                         if immediate:
@@ -233,7 +235,7 @@ extend Backend:
                 closure_fields: mutable darray[LLVMTypeRef] = [pointer_type, pointer_type]
                 closure_fields_pointer: void& = (&closure_fields[0]).cast[void&] can Unsafe.PointerCast
                 closure_struct_type: LLVMTypeRef = LLVMStructTypeInContext(ctx, closure_fields_pointer, 2, 0)
-                closure_malloc_args: mutable darray[LLVMValueRef] = [LLVMSizeOf(closure_struct_type)]
+                closure_malloc_args: mutable darray[LLVMValueRef] = [runtime_size_argument(LLVMSizeOf(closure_struct_type), ctx, builder, pointer_bits)]
                 closure_malloc_pointer: void& = (&closure_malloc_args[0]).cast[void&] can Unsafe.PointerCast
                 closure_pointer: LLVMValueRef =
                     if immediate:
@@ -244,21 +246,18 @@ extend Backend:
                 _ = LLVMBuildStore(builder, lifted_fn, closure_code_field)
                 closure_env_field: LLVMValueRef = LLVMBuildStructGEP2(builder, closure_struct_type, closure_pointer, 1, "lambda.closure.env")
                 _ = LLVMBuildStore(builder, env_pointer, closure_env_field)
-                closure_integer: LLVMValueRef = LLVMBuildPtrToInt(builder, closure_pointer, int64_type, "lambda.closure.int")
-                closure_tagged: LLVMValueRef = LLVMBuildOr(builder, closure_integer, llvm_constant_integer(int64_type, 1, 0), "lambda.closure.tagged")
-                return LLVMBuildIntToPtr(builder, closure_tagged, pointer_type, "lambda.closure.value")
+                return mark_closure_pointer(closure_pointer, ctx, builder)
 
 
 
 
             # Call THROUGH a `fn(…)` VALUE (a fn-typed local/param), e.g. `fn(value)` inside
-            # `apply(fn: fn(i64)->i64, …)`. The value is a low-bit-tagged ptr: bit0 clear → a raw
-            # function pointer (call directly); bit0 set → an `%ElisaCoreLambdaClosure = {ptr code,
-            # ptr env}` (unmask, load code+env, call `code(env, args…)`). The result type is the
-            # EXPECTED type (a `return f(x)` / `y: R = f(x)` supplies it). Branch results merge
+            # `apply(fn: fn(i64)->i64, …)`. Without a closure mark (see codegen_closure_mark.elisa)
+            # the value is a raw function pointer (call directly); with one it leads to an
+            # `%ElisaCoreLambdaClosure = {ptr code, ptr env}` (remove the mark, load code+env,
+            # call `code(env, args…)`). The result type is the EXPECTED type (a `return f(x)` / `y: R = f(x)` supplies it). Branch results merge
             # through an alloca (LLVMBuildPhi is not bound). Mirrors stage0's llvm call lowering.
         def emit_fn_value_call(callee: Expr, arguments: darray[Expr]&, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            int64_type: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
             pointer_type: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
             # The callee's Fn type. A bare local/param is looked up directly; ANY other callee
             # expression (a fn-typed struct FIELD, `a.body(i)`, which is how a work item carries
@@ -411,9 +410,8 @@ extend Backend:
             result_merge: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "fnval.merge")
             synchronous_pointer: LLVMValueRef = |structs|
                 if coroutine_callback:
-                    integer: LLVMValueRef = LLVMBuildPtrToInt(builder, fn_pointer, int64_type, "operation.pointer")
-                    tag: LLVMValueRef = LLVMBuildAnd(builder, integer, llvm_constant_integer(int64_type, 1, 0), "operation.tag")
-                    boxed: LLVMValueRef = LLVMBuildICmp(builder, 33, tag, llvm_constant_integer(int64_type, 0, 0), "operation.boxed")
+                    operation_bits: LLVMValueRef = function_value_bits(fn_pointer, ctx, builder)
+                    boxed: LLVMValueRef = has_closure_mark(operation_bits, builder)
                     synchronous: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "operation.sync")
                     suspending: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "operation.suspend")
                     _ = LLVMBuildCondBr(builder, boxed, synchronous, suspending)
@@ -430,14 +428,12 @@ extend Backend:
                         _ = LLVMBuildStore(builder, call, result_slot)
                     _ = LLVMBuildBr(builder, result_merge)
                     LLVMPositionBuilderAtEnd(builder, synchronous)
-                    untagged: LLVMValueRef = LLVMBuildSub(builder, integer, llvm_constant_integer(int64_type, 1, 0), "operation.unbox")
-                    box: LLVMValueRef = LLVMBuildIntToPtr(builder, untagged, pointer_type, "operation.box")
+                    box: LLVMValueRef = unmarked_closure_pointer(operation_bits, ctx, builder)
                     LLVMBuildLoad2(builder, pointer_type, box, "operation.value")
                 else:
                     fn_pointer
-            fn_integer: LLVMValueRef = LLVMBuildPtrToInt(builder, synchronous_pointer, int64_type, "fnval.int")
-            fn_tag: LLVMValueRef = LLVMBuildAnd(builder, fn_integer, llvm_constant_integer(int64_type, 1, 0), "fnval.tag")
-            is_closure: LLVMValueRef = LLVMBuildICmp(builder, 33, fn_tag, llvm_constant_integer(int64_type, 0, 0), "fnval.is_closure")
+            fn_bits: LLVMValueRef = function_value_bits(synchronous_pointer, ctx, builder)
+            is_closure: LLVMValueRef = has_closure_mark(fn_bits, builder)
             raw_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "fnval.raw")
             closure_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "fnval.closure")
             _ = LLVMBuildCondBr(builder, is_closure, closure_block, raw_block)
@@ -460,11 +456,9 @@ extend Backend:
                 else:
                     _ = LLVMBuildStore(builder, raw_result, result_slot)
             _ = LLVMBuildBr(builder, result_merge)
-            # CLOSURE: unmask (bit0 is known set here, so `- 1` clears it), load {code, env},
-            # and call `code(env, args…)`.
+            # CLOSURE: remove the mark, load {code, env}, and call `code(env, args…)`.
             LLVMPositionBuilderAtEnd(builder, closure_block)
-            closure_integer: LLVMValueRef = LLVMBuildSub(builder, fn_integer, llvm_constant_integer(int64_type, 1, 0), "fnval.unmask")
-            closure_pointer: LLVMValueRef = LLVMBuildIntToPtr(builder, closure_integer, pointer_type, "fnval.cptr")
+            closure_pointer: LLVMValueRef = unmarked_closure_pointer(fn_bits, ctx, builder)
             closure_fields: mutable darray[LLVMTypeRef] = [pointer_type, pointer_type]
             closure_fields_pointer: void& = (&closure_fields[0]).cast[void&] can Unsafe.PointerCast
             closure_struct_type: LLVMTypeRef = LLVMStructTypeInContext(ctx, closure_fields_pointer, 2, 0)
