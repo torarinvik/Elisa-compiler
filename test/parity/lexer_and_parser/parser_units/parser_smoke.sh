@@ -152,14 +152,19 @@ fi
 
 # Self-parse: the stage1 frontend must parse its OWN source (the whole lexer +
 # parser) with zero parse errors. This is the dogfooding regression guard — any
-# grammar regression that breaks a real frontend file fails here.
+# grammar regression that breaks a real frontend file fails here. The files are parsed as one
+# unit, as the compiler includes them: `T{..base, field: value}` needs T's declaration, which
+# may stand in another file. A failure is then narrowed down by parsing each file alone.
 FRONTEND_FILES=()
 while IFS= read -r f; do
 	FRONTEND_FILES+=("$f")
 done < <(find "$REPO_ROOT/src/lexer" "$REPO_ROOT/src/parser" -name '*.elisa' -type f | sort)
 if [[ ${#FRONTEND_FILES[@]} -gt 0 ]]; then
-	read -r self_errors self_files < <("$WORK/run" "${FRONTEND_FILES[@]}")
+	self_files=${#FRONTEND_FILES[@]}
+	awk 1 "${FRONTEND_FILES[@]}" > "$WORK/frontend.elisa"
+	read -r self_errors _ < <("$WORK/run" "$WORK/frontend.elisa")
 	if [[ "$self_errors" != "0" ]]; then
+		"$WORK/run" "${FRONTEND_FILES[@]}" >/dev/null
 		echo "parser self-parse FAILED: $self_errors parse errors across $self_files frontend files (want 0)" >&2
 		exit 1
 	fi

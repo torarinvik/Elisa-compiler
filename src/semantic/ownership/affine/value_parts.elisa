@@ -102,7 +102,7 @@ extend Semantic:
         def affine_place_within(place: sview, whole: sview) -> bool:
             can Abort.Panic:
                 return true if place == whole
-                return false if place.len <= whole.len or place[whole.len] != '.'
+                return false if place.len <= whole.len or (place[whole.len] != '.' and place[whole.len] != AFFINE_ABSENCE)
                 return string_view_slice(place, 0, whole.len.i64()) == whole
 
         # Uses up `place` and every part of it.
@@ -122,7 +122,7 @@ extend Semantic:
                         first <- part.place if first == "" and part.place != place and affine_place_within(part.place, place) and affine_consumed(consumed, part.place)
                 return if taken == ""
                 consumer: sview = affine_consumer_call(taken, table)
-                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: place, line: line, expected: "call" if consumer != "" else "", actual: consumer, detail: "container"})
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: place, line: line, expected: affine_consumer_kind(taken, consumer, table), actual: consumer, detail: "container"})
 
         # How the program writes the place `expression`: `held[0]`, `pair.first`.
         def affine_written_place(expression: Ast::Expr, out: mutable darray[u8]&) -> void:
@@ -153,7 +153,7 @@ extend Semantic:
                 affine_written_place(expression, &written)
                 name: sview @source = intern_joined_text(written, table)
                 consumer: sview = affine_consumer_call(place, table)
-                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: name, line: line, expected: "call" if consumer != "" else "", actual: consumer})
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: name, line: line, expected: affine_consumer_kind(place, consumer, table), actual: consumer})
 
         # Refuses the field or element `expression` when it, or a part of it, was used up.
         def walk_affine_part(expression: Ast::Expr, line: u32, consumed: darray[sview]&, table: lmut SymbolTable) -> void:
@@ -167,6 +167,11 @@ extend Semantic:
         def affine_bind_parts(name: sview @source, source: AffineBindingSource, annotations: darray[Ast::EnumAnnotation]&, linear_types: darray[LinearDeclaration]&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, in_scope: mutable darray[sview]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 return if name == "" or name == "_"
+                if affine_optional_value(source.type_id, table) != 0:
+                    table <- affine_track_whole(name, source.type_id, source.declared, linear_types, in_scope, table)
+                    return
+                # Only what holds a handle has parts to track; naming them reads every annotation.
+                return if not affine_interned_holds_handles(source.type_id, 0, table)
                 labels: darray[sview] = affine_tuple_labels(source, annotations, table)
                 first: usize = table.affine_consumers.parts.count
                 table <- affine_add_parts(name, source.type_id, labels, source.declared, 0, linear_types, table)
@@ -184,8 +189,13 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 place: sview @source = affine_moved_place(value, table)
                 return if not affine_has_parts(place, table) and (aggregate_only or not affine_is_part(place, table))
+                return if any part in table.affine_consumers.parts where part.copy_reported and part.place == place
+                held_directly: bool = any part in table.affine_consumers.parts where part.place == place and part.leaf and not part.optional
+                written: mutable darray[u8] = []
+                affine_written_place(affine_unwrapped(value), &written)
+                name: sview @source = intern_joined_text(written, table)
                 position: Ast::Pos = Ast::expr_pos(value)
-                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineMoveRequired, name: place, line: position.line, pos: position, expected: purpose, actual: target, detail: "container"})
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineMoveRequired, name: name, line: position.line, pos: position, expected: purpose, actual: target, detail: ("" if held_directly else "container")})
 
         def check_affine_tuple_binding(targets: darray[Ast::Expr]&, operator: TokenKind, value: Ast::Expr, source: AffineBindingSource, annotations: darray[Ast::EnumAnnotation]&, linear_types: darray[LinearDeclaration]&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, in_scope: mutable darray[sview]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic, Global{Read,Write}:
@@ -196,7 +206,7 @@ extend Semantic:
                 for index in 0..<targets.count |names, local_types, local_type_ids, flags, in_scope, table|:
                     element: u32 = interned_elem(tuple_type, index.u32(), table)
                     type_name: sview @source = interned_name(element, table)
-                    is_linear: bool = any declaration in linear_types where qualified_name_matches(type_name, declaration.module, declaration.name) or (type_name == declaration.name and struct_affinity_module_visible(table, declaration.module, type_name))
+                    is_linear: bool = affine_type_is_linear(element, linear_types, table)
                     if targets[index] is Expr.Ident(name, position):
                         if name == "_":
                             if is_linear:
@@ -221,13 +231,16 @@ extend Semantic:
                     table <- affine_add_generic_record_parts(whole, type_id, declared, depth, linear_types, table)
                 elif kind == SemTypeKind.Named and struct_is_affine(table, interned_name(type_id, table)):
                     owner: sview = interned_name(type_id, table)
+                    # An `@append_only` store, or a struct holding one, is a single owner that
+                    # may be borrowed: no part of it can be moved out on its own.
+                    return if any holder in table.append_only_holders where holder == owner
                     row: mutable u32 = struct_field_owner_head(table, owner)
                     position: mutable usize = 0
                     while row != SYMBOL_INDEX_ROW_NONE |row, position, table|:
                         if table.struct_field_owner[row.usize()] == owner:
                             field: sview @source = table.struct_field_name[row.usize()]
                             field_type_id: u32 = table.struct_field_type_id[row.usize()]
-                            table <- affine_add_part(whole, field, position, field_type_id, declared, depth, linear_types, table)
+                            table <- affine_add_part(whole, field, position, field_type_id, declared, depth, linear_types, table, true)
                             position <- position + 1
                         row <- table.struct_field_owner_next[row.usize()]
 
@@ -260,7 +273,7 @@ extend Semantic:
                             position <- position + 1
                         row <- table.struct_field_owner_next[slot]
 
-        def affine_add_part(whole: sview @source, label: sview, position: usize, type_id: u32, declared: Ast::Pos, depth: u32, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
+        def affine_add_part(whole: sview @source, label: sview, position: usize, type_id: u32, declared: Ast::Pos, depth: u32, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable, struct_field: bool = false) -> void:
             can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 return if not affine_interned_holds_handles(type_id, 0, table)
                 path: mutable darray[u8] = []
@@ -272,13 +285,13 @@ extend Semantic:
                     push_int(path, position.i64())
                 place: sview @source = intern_joined_text(path, table)
                 slot: usize = table.affine_consumers.parts.count
-                kind_name: sview = interned_name(type_id, table)
-                linear: bool = any declaration in linear_types where qualified_name_matches(kind_name, declaration.module, declaration.name) or (kind_name == declaration.name and struct_affinity_module_visible(table, declaration.module, kind_name))
-                table.affine_consumers.parts <- table.affine_consumers.parts.push(AffinePart{whole: whole, field: label, position: position, place: place, leaf: true, linear: linear, declared: declared})
+                linear: bool = affine_type_is_linear(type_id, linear_types, table)
+                optional: bool = affine_optional_value(type_id, table) != 0
+                table.affine_consumers.parts <- table.affine_consumers.parts.push(AffinePart{whole: whole, field: label, position: position, place: place, leaf: true, linear: linear, optional: optional, copy_reported: struct_field and not optional, declared: declared})
                 no_labels: darray[sview] = []
                 table <- affine_add_parts(place, type_id, no_labels, declared, depth + 1, linear_types, table)
                 if table.affine_consumers.parts.count > slot + 1:
-                    table.affine_consumers.parts[slot] <- AffinePart{whole: whole, field: label, position: position, place: place, leaf: false, linear: false, declared: declared}
+                    table.affine_consumers.parts[slot] <- AffinePart{whole: whole, field: label, position: position, place: place, leaf: false, linear: false, optional: false, copy_reported: false, declared: declared}
 
         def affine_last_segment(name: sview) -> sview:
             can Abort.Panic:
@@ -320,16 +333,17 @@ extend Semantic:
                 for index in 0..<table.affine_consumers.parts.count |table| -> table:
                     part: AffinePart = table.affine_consumers.parts[index]
                     continue if not part.leaf or not part.linear
-                    continue if affine_consumed(consumed, part.place) and not affine_consumed(partial, part.place) and not affine_consumed(leaked, part.place)
+                    continue if affine_settled(part.place, consumed, partial) and not affine_consumed(leaked, part.place)
                     continue if any earlier in table.affine_consumers.parts[0..<index] where earlier.place == part.place and earlier.declared.offset == part.declared.offset
-                    continue if any whole in linear_locals where affine_place_within(part.place, whole) and not affine_any_part_consumed(whole, consumed, table)
+                    continue if part.whole != "" and any whole in linear_locals where affine_place_within(part.place, whole) and not affine_any_part_consumed(whole, consumed, table)
                     table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.LinearScopeExit, name: part.place, line: part.declared.line, pos: part.declared, expected: "", actual: ""})
 
         # Whether some path leaves the linear local `name` unused. One with parts answers for
         # them part by part (report_affine_parts_dropped), once any of them is used.
         def affine_local_dropped(name: sview, consumed: darray[sview]&, partial: darray[sview]&, leaked: darray[sview]&, table: SymbolTable&) -> bool:
+            return false if affine_is_part(name, table)
             return not affine_any_part_consumed(name, consumed, table) if affine_has_parts(name, table)
-            return not affine_consumed(consumed, name) or affine_consumed(partial, name) or affine_consumed(leaked, name)
+            return not affine_settled(name, consumed, partial) or affine_consumed(leaked, name)
 
         def affine_any_part_consumed(whole: sview, consumed: darray[sview]&, table: SymbolTable&) -> bool:
             return any part in table.affine_consumers.parts where affine_place_within(part.place, whole) and affine_consumed(consumed, part.place)
