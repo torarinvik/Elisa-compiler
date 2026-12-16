@@ -1,0 +1,188 @@
+# The walk of optional_proofs.elisa over expressions, in the order they are evaluated.
+extend OptionalProofs:
+    private:
+        # Notes a read of PATH at POS, and whether its value is known to be there.
+        def note_read(path: Ast::Expr, name: sview @source, pos: Ast::Pos, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not flow.noting
+                row: usize = place_row(path, flow)
+                return if row == flow.places.count or not flow.places[row].watched
+                flow.found <- flow.found.push(Read{name: name, pos: pos, is_proven: is_present(flow.places[row].value, flow)})
+
+        # Walks EXPRESSION where the optional itself is wanted and not its value, as in
+        # `held == null`.
+        def walk_tested(expression: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Ast::Expr.Paren(inner, _):
+                        flow <- walk_tested(inner, flow)
+                    Ast::Expr.Field(object, _, _):
+                        flow <- walk_value(object, flow)
+                    Ast::Expr.Ident(_, _):
+                        pass
+                    _:
+                        flow <- walk_value(expression, flow)
+
+        def walk_expressions(expressions: darray[Ast::Expr], flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for expression in expressions |flow|:
+                    flow <- walk_value(expression, flow)
+
+        # `and` and `or` run their right side knowing what the left one showed.
+        def walk_binary(left: Ast::Expr, operator: TokenKind, right: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if operator == TokenKind.And or operator == TokenKind.Or:
+                    flow <- walk_value(left, flow)
+                    flow <- follow_tested(left, flow)
+                    skipped: Knowledge = knowledge_of(flow.places.count, flow)
+                    flow <- learn(left, operator == TokenKind.And, flow)
+                    flow <- walk_value(right, flow)
+                    after_right: Knowledge = knowledge_of(skipped.values.count, flow)
+                    flow <- join_knowledge(skipped, after_right, flow)
+                elif operator == TokenKind.Is:
+                    flow <- walk_tested(left, flow)
+                elif is_null(left) or is_null(right):
+                    flow <- walk_tested(left, flow)
+                    flow <- walk_tested(right, flow)
+                else:
+                    flow <- walk_value(left, flow)
+                    flow <- walk_value(right, flow)
+
+        def walk_conditional(condition: Ast::Expr, held_value: Ast::Expr, other_value: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                flow <- walk_value(condition, flow)
+                flow <- follow_tested(condition, flow)
+                before: Knowledge = knowledge_of(flow.places.count, flow)
+                flow <- learn(condition, true, flow)
+                flow <- walk_value(held_value, flow)
+                after_first: Knowledge = knowledge_of(before.values.count, flow)
+                flow <- restore_knowledge(before, flow)
+                flow <- learn(condition, false, flow)
+                flow <- walk_value(other_value, flow)
+                after_second: Knowledge = knowledge_of(before.values.count, flow)
+                flow <- join_knowledge(after_first, after_second, flow)
+
+        # The names that PATTERN binds hide any place of the same name.
+        def declare_pattern(pattern: Ast::Pattern, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match pattern:
+                    Ast::Pattern.Binding(name) | Ast::Pattern.Rest(name) | Ast::Pattern.TypeBind(_, name):
+                        bound: sview @source = name
+                        flow <- declare_place(bound, Reach{origin: "", borrowed: true}, flow)
+                    Ast::Pattern.As(name, inner):
+                        flow <- declare_place(name, Reach{origin: "", borrowed: true}, flow)
+                        flow <- declare_patterns(inner, flow)
+                    Ast::Pattern.Variant(_, parts) | Ast::Pattern.Struct(_, parts) | Ast::Pattern.Field(_, parts) | Ast::Pattern.Tuple(parts) | Ast::Pattern.Or(parts):
+                        flow <- declare_patterns(parts, flow)
+                    _:
+                        pass
+
+        def declare_patterns(patterns: darray[Ast::Pattern], flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for pattern in patterns |flow|:
+                    flow <- declare_pattern(pattern, flow)
+
+        # One of ARMS runs, or none. After them holds what held on every way that goes on.
+        def walk_arms(arms: darray[Ast::MatchArm], flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                before: Knowledge = knowledge_of(flow.places.count, flow)
+                joined: mutable Knowledge = knowledge_of(flow.places.count, flow)
+                for arm in arms |flow, joined|:
+                    flow <- restore_knowledge(before, flow)
+                    flow <- declare_pattern(arm.pattern, flow)
+                    flow <- walk_value(arm.guard, flow)
+                    flow <- follow_tested(arm.guard, flow)
+                    flow <- learn(arm.guard, true, flow)
+                    flow <- walk_statements(arm.body, flow)
+                    continue if body_leaves(arm.body)
+                    after_arm: Knowledge = knowledge_of(before.values.count, flow)
+                    flow <- join_knowledge(joined, after_arm, flow)
+                    joined <- knowledge_of(before.values.count, flow)
+                flow <- restore_knowledge(joined, flow)
+
+        # Walks BODY, which runs at another time than where it stands, or not at all.
+        def walk_detached(names: darray[sview @source], body: darray[Ast::Stmt], flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                before: Knowledge = knowledge_of(flow.places.count, flow)
+                change_count: usize = flow.changed.count
+                flow.present <- flow.present.truncate(0)
+                for name in names |flow|:
+                    flow <- declare_place(name, Reach{origin: "", borrowed: true}, flow)
+                flow <- walk_statements(body, flow)
+                flow <- restore_knowledge(before, flow)
+                flow <- change_again(change_count, flow)
+
+        # `VALUE for NAME in ITERABLE if CONDITION`: both run on every turn.
+        def walk_comprehension(name: sview @source, iterable: Ast::Expr, condition: Ast::Expr, value: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                flow <- walk_value(iterable, flow)
+                names: darray[sview @source] = [name]
+                flow <- walk_turns(names, storage_root(iterable), condition, [], value, flow)
+
+        def walk_value(expression: Ast::Expr, flow: lmut Flow) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Ast::Expr.Ident(name, pos):
+                        flow <- note_read(expression, name, pos, flow)
+                    Ast::Expr.Field(object, field, pos):
+                        flow <- note_read(expression, field, pos, flow)
+                        flow <- walk_value(object, flow)
+                    Ast::Expr.Call(callee, arguments, labels, _):
+                        flow <- walk_value(receiver, flow) if callee is Ast::Expr.Field(receiver, _, _) else walk_value(callee, flow)
+                        flow <- walk_expressions(arguments, flow)
+                        flow <- change_called(callee, arguments, labels, flow)
+                    Ast::Expr.StaticEffectCall(effect, _, candidates, arguments, labels, _):
+                        flow <- walk_value(effect, flow)
+                        for candidate in candidates |flow|:
+                            flow <- walk_expressions(candidate.captures, flow)
+                        flow <- walk_expressions(arguments, flow)
+                        flow <- change_called(effect, arguments, labels, flow)
+                    Ast::Expr.Binary(left, operator, right, _):
+                        flow <- walk_binary(left, operator, right, flow)
+                    # The address is that of the optional, not of its value.
+                    Ast::Expr.Unary(TokenKind.Ampersand, operand, _):
+                        flow <- walk_tested(operand, flow)
+                    Ast::Expr.Unary(_, operand, _) | Ast::Expr.Paren(operand, _) | Ast::Expr.Move(operand, _) | Ast::Expr.RegionNew(operand, _, _) | Ast::Expr.Refinement(operand, _, _) | Ast::Expr.Scope(operand, _, _):
+                        flow <- walk_value(operand, flow)
+                    Ast::Expr.Index(object, index, _):
+                        flow <- walk_value(object, flow)
+                        flow <- walk_value(index, flow)
+                    Ast::Expr.IndexN(object, indexes, _):
+                        flow <- walk_value(object, flow)
+                        flow <- walk_expressions(indexes, flow)
+                    Ast::Expr.Slice(object, low, high, _):
+                        flow <- walk_value(object, flow)
+                        flow <- walk_value(low, flow)
+                        flow <- walk_value(high, flow)
+                    Ast::Expr.Array(elements, _) | Ast::Expr.Tuple(elements, _) | Ast::Expr.SetLit(elements, _):
+                        flow <- walk_expressions(elements, flow)
+                    Ast::Expr.DictLit(entries, _):
+                        for entry in entries |flow|:
+                            flow <- walk_value(entry.key, flow)
+                            flow <- walk_value(entry.value, flow)
+                    Ast::Expr.Construct(head, fields, _) | Ast::Expr.RecordUpdate(head, fields, _):
+                        flow <- walk_value(head, flow)
+                        for field in fields |flow|:
+                            flow <- walk_value(field.value, flow)
+                    Ast::Expr.If(condition, held_value, other_value, _):
+                        flow <- walk_conditional(condition, held_value, other_value, flow)
+                    Ast::Expr.Match(scrutinee, arms, _) | Ast::Expr.Catch(scrutinee, arms, _):
+                        flow <- walk_tested(scrutinee, flow)
+                        flow <- walk_arms(arms, flow)
+                    Ast::Expr.Comprehension(name, iterable, condition, value, _, _):
+                        flow <- walk_comprehension(name, iterable, condition, value, flow)
+                    Ast::Expr.GetElse(guarded, recovery, _):
+                        flow <- walk_tested(guarded, flow)
+                        before: Knowledge = knowledge_of(flow.places.count, flow)
+                        flow <- walk_statements(recovery, flow)
+                        after: Knowledge = knowledge_of(before.values.count, flow) if not body_leaves(recovery) else before
+                        flow <- join_knowledge(before, after, flow)
+                    Ast::Expr.Lambda(parameters, body, _):
+                        flow <- walk_detached(parameters, body, flow)
+                    Ast::Expr.Block(statements, value, _, _):
+                        place_count: usize = flow.places.count
+                        flow <- walk_statements(statements, flow)
+                        flow <- walk_value(value, flow)
+                        flow.places <- flow.places.truncate(place_count)
+                    _:
+                        pass
