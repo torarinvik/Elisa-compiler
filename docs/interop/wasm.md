@@ -103,6 +103,11 @@ to the bits of the nearest `f16`, and `__extendhfsf2` turns those bits back into
 `f32`. The generated loader supplies all three; code that instantiates the `.wasm`
 itself must supply them too.
 
+A function value that Elisa passes to an import is a number. For a function declared
+with `def` or `extern` it is an index in the module's function table. For a lambda it is a
+closure, marked by the highest bit, which is no index into that table
+([C functions as values](../language/numbers_and_platforms/integer-types-and-c-abi.md#c-functions-as-values)).
+
 ## Tooling and targets
 
 `-emit wasm` is the compiler's own: it emits the `wasm32` object, builds the portable

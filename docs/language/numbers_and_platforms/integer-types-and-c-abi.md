@@ -72,6 +72,11 @@ place an x86 function at an odd address, where that bit is already set. The
 forwarder starts at an even address. Functions on ARM are always at even
 addresses, so there the value is the C function's own address.
 
+On WebAssembly a function has no address. Its value is its index in the module's
+function table: 1, 2, 3 and so on, so the lowest bit says nothing. There a closure
+is marked by the *highest* bit, which no index reaches, and the closure's address is
+stored shifted right by one. The value of a C function is its own index, as in C.
+
 What this means for a program:
 
 - Two values of one C function compare equal, also when separately compiled
@@ -85,4 +90,5 @@ What this means for a program:
   used as it is. If it can point to a C function at an odd x86 address, receive it
   as a raw pointer and call it with `call_as`, which does not look at the bit.
 
-Validation: `bash test/parity/backend_and_llvm/export_abi/extern_function_values_smoke.sh`.
+Validation: `bash test/parity/backend_and_llvm/export_abi/extern_function_values_smoke.sh`, and
+`bash test/parity/webassembly_and_gpu/webassembly/wasm32_function_values_smoke.sh` for WebAssembly.
