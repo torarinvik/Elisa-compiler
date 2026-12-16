@@ -72,25 +72,30 @@ def take(p: Vec2&) -> u32:
 export fn v_take(p: Vec2&) -> u32 = take
 '
 
-# END TO END: a C consumer must link stage1's archive and run.
+# END TO END: a C consumer must link stage1's archive and run. One exported function stops an
+# unbounded producer through a resumable handler, which the archive must have lowered.
 rm -rf "$WORK/e2e"; mkdir -p "$WORK/e2e"
-cat > "$WORK/e2e/unit.elisa" <<'EOF'
+{
+    sed '/^def main/,$d' "$REPO_ROOT/test/fixtures/effects/handler_declarations/generic_handler_resumable.elisa"
+    cat <<'EOF'
 def add2(a: i64, b: i64) -> i64:
     return a + b
 
 export fn lib_add(a: i64, b: i64) -> i64 = add2
+export fn lib_numbers_taken() -> i64 = numbers_taken
 EOF
+} > "$WORK/e2e/unit.elisa"
 ( cd "$WORK/e2e" && bash "$REPO_ROOT/scripts/elisac_stage1.sh" -emit c-archive -o lib.a unit.elisa >/dev/null 2>&1 ) || {
     echo "END-TO-END: stage1 produced no bundle"; differ=$((differ + 1)); }
 cat > "$WORK/e2e/use.c" <<'EOF'
 #include "lib.h"
 #include <stdio.h>
-int main(void){ printf("%lld\n", (long long)lib_add(20, 22)); return 0; }
+int main(void){ printf("%lld %lld\n", (long long)lib_add(20, 22), (long long)lib_numbers_taken()); return 0; }
 EOF
 if ( cd "$WORK/e2e" && clang use.c lib.a -o use >/dev/null 2>&1 ); then
     out="$("$WORK/e2e/use" 2>&1)"
-    if [[ "$out" == "42" ]]; then
-        echo "END-TO-END: C consumer linked and printed 42"
+    if [[ "$out" == "42 10" ]]; then
+        echo "END-TO-END: C consumer linked and printed 42 10"
     else
         echo "END-TO-END: wrong output: $out"; differ=$((differ + 1))
     fi

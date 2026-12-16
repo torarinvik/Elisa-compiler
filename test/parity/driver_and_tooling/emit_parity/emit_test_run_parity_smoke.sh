@@ -126,6 +126,19 @@ def explodes() -> void can[Abort.Panic]:
     panic("boom")
 EOF
 
+# A resumable handler stops an unbounded producer. The test runner must lower handlers just
+# as an ordinary build does.
+{
+    sed '/^def main/,$d' "$REPO_ROOT/test/fixtures/effects/handler_declarations/generic_handler_resumable.elisa"
+    cat <<'EOF'
+@test
+def stops_unbounded_producers() -> void can[Abort.Panic]:
+    assert numbers_taken() == 10
+    assert flags_taken() == 1
+EOF
+} > "$WORK/resumable.elisa"
+
+compare "resumable handler"   "$WORK/resumable.elisa"
 compare "all pass"            "$WORK/pass.elisa"
 compare "filter exact"        "$WORK/pass.elisa" -filter checks_one
 compare "filter substring"    "$WORK/pass.elisa" -filter checks
