@@ -49,3 +49,40 @@ all C bindings.
 
 Validation: `bash test/parity/backend_and_llvm/extern_abi/int_c_abi_smoke.sh` runs native and wasm32 probes
 against both compilers, including signed C returns and generated JS bindings.
+
+## C functions as values
+
+An `extern` function can be used like any other function value: passed as an
+argument, stored in a struct, or handed to C as a callback. A direct call always
+calls the C function itself.
+
+```elisa
+extern c_add_one(value: i32) -> i32
+
+def apply(action: fn(i32) -> i32, value: i32) -> i32:
+    action(value)
+
+result = apply(c_add_one, 1)
+```
+
+On x86 targets the value is not the address of the C function but that of a
+small *forwarder*, a function that does nothing but jump to it. Elisa marks a
+closure by setting the lowest bit of the function value, and a C compiler may
+place an x86 function at an odd address, where that bit is already set. The
+forwarder starts at an even address. Functions on ARM are always at even
+addresses, so there the value is the C function's own address.
+
+What this means for a program:
+
+- Two values of one C function compare equal, also when separately compiled
+  objects of one program or library made them.
+- C code must not compare a function pointer it got from Elisa with the address
+  of its own function: on x86 they differ. Let C compare pointers that C made,
+  or Elisa compare values that Elisa made.
+- Every signature works, including a variadic one: the jump leaves all arguments
+  where the caller put them.
+- A function pointer that *C* gives to Elisa, as a result or in a struct field, is
+  used as it is. If it can point to a C function at an odd x86 address, receive it
+  as a raw pointer and call it with `call_as`, which does not look at the bit.
+
+Validation: `bash test/parity/backend_and_llvm/export_abi/extern_function_values_smoke.sh`.
