@@ -33,8 +33,9 @@ for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses
 done
 
 # The interpreter mode builds its own module, so it must lower handlers as well.
-"$ELISAC" -emit interpret "$FIXTURES/resumable_generator.elisa" > "$work/out.txt" 2>&1 ||
-  fail "resumable_generator interpreted: exited $?: $(grep -v 'warning:' "$work/out.txt" | head -1)"
+ELISA_RUNTIME_OBJ="$RUNTIME" "$ELISAC" -emit interpret "$FIXTURES/resumable_generator.elisa" > "$work/out.txt" 2>&1 &&
+  grep -Eq '^\[ result +\] 0$' "$work/out.txt" ||
+  fail "resumable_generator interpreted: $(grep -v 'warning:' "$work/out.txt" | head -1)"
 
 # Peak resident memory of a run, in bytes.
 peak_bytes() {
