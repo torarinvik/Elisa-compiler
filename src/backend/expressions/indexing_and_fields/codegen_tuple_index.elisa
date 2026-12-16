@@ -1,0 +1,121 @@
+# Stage1 backend — `pair[0]`, an element of a tuple VALUE by its position. The elements of a
+# tuple differ in type, so the position must be known while compiling. Only a read is modeled,
+# as in stage0: an element is written or borrowed by its name (`pair.low <- 3`). A reference to
+# a tuple is indexed like any other pointer (codegen_expr_index_read_emit.elisa).
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Whether VALUE_TYPE is a tuple. A struct without a name is one (ensure_tuple_struct).
+        def is_tuple_type(value_type: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            value_type.kind == TypeKind.Struct and structs.records.names[value_type.bits.usize()] == ""
+
+
+        # The tuple type of OBJECT, whose ordinary type is OBJECT_TYPE, or Unmodeled when it is
+        # not a tuple value. A tuple written in place has no ordinary type of its own.
+        def indexed_tuple_type(object: Expr, object_type: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return tuple_field_receiver_type(elements, local_scope, fns, structs, generics) if paren_stripped_expression(object) is Expr.Tuple(elements, _)
+            object_type if is_tuple_type(object_type, structs) else unmodeled_type()
+
+
+        # Whether row CONSTANT_INDEX of the constant table is an integer constant.
+        def is_integer_constant(constant_index: i64, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            constant_index >= 0 and is_integer_type(structs.constants.const_types[constant_index.usize()])
+
+
+        # Whether INDEX is built only from integer constants, so that folding it cannot read a
+        # local or a generic parameter by the name of a constant, or take a bool for a number.
+        def is_constant_tuple_position(index: Expr, local_scope: mutable Scope&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            return match index:
+                Expr.IntLit(_, _) | Expr.CharLit(_, _): true
+                Expr.Ident(name, _):
+                    hidden: bool = lookup_index(local_scope, name) >= 0 or (any bound_name in structs.bindings.binding_names where bound_name == name)
+                    not hidden and is_integer_constant(const_index_of(structs, name), structs)
+                Expr.Scope(Expr.Ident(module_name, module_position), name, _):
+                    owner: sview = scoped_owner_or_named(structs, Expr.Ident(module_name, module_position), module_name, name)
+                    is_integer_constant(const_index_of_for_owner(structs, owner, name), structs)
+                Expr.Paren(inner, _): is_constant_tuple_position(inner, local_scope, structs)
+                Expr.Unary(operator, operand, _):
+                    (operator == TokenKind.Minus or operator == TokenKind.Tilde) and is_constant_tuple_position(operand, local_scope, structs)
+                Expr.Binary(left, operator, right, _):
+                    folds: bool = operator == TokenKind.Plus or operator == TokenKind.Minus or operator == TokenKind.Star or operator == TokenKind.Slash
+                    folds and is_constant_tuple_position(left, local_scope, structs) and is_constant_tuple_position(right, local_scope, structs)
+                # `1.usize()`
+                Expr.Call(Expr.Field(operand, cast_name, _), arguments, _, _):
+                    arguments.count == 0 and is_integer_type(scalar_type_of_name(cast_name, structs.target.target_pointer_bits)) and is_constant_tuple_position(operand, local_scope, structs)
+                _: false
+
+
+        # The position INDEX names in the tuple TUPLE_TYPE, or null when it is not a constant
+        # or the tuple has no such element.
+        def constant_tuple_position(tuple_type: ValueType, index: Expr, local_scope: mutable Scope&, structs: mutable StructTable&) -> usize? can[Abort.Panic]:
+            return null if not is_constant_tuple_position(index, local_scope, structs)
+            folded: mutable bool = true
+            position: i64 = fold_const_expr(index, structs, folded)
+            return null if not folded or position < 0 or position >= structs.records.field_count[tuple_type.bits.usize()].i64()
+            position.usize()
+
+
+        # The type of the element at INDEX of the tuple TUPLE_TYPE, or Unmodeled when INDEX
+        # names no element.
+        def tuple_type_at(tuple_type: ValueType, index: Expr, local_scope: mutable Scope&, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            if constant_tuple_position(tuple_type, index, local_scope, structs) is position:
+                return copied_type(structs.records.field_types[structs.records.field_start[tuple_type.bits.usize()] + position])
+            unmodeled_type()
+
+
+        # `pair._0` for `pair[0]`, where OBJECT is a tuple of type TUPLE_TYPE, or null when INDEX
+        # names no element.
+        def named_tuple_element(object: Expr, tuple_type: ValueType, index: Expr, line: Ast::Pos, local_scope: mutable Scope&, structs: mutable StructTable&) -> Expr? can[Abort.Panic, Memory.Allocate]:
+            if constant_tuple_position(tuple_type, index, local_scope, structs) is position:
+                return Expr.Field(object, structs.records.field_names[structs.records.field_start[tuple_type.bits.usize()] + position], line)
+            null
+
+
+        # CALLEE with a tuple element named, so that `handlers[0](value)` is the call of a
+        # function-valued field, or CALLEE itself when it is anything else.
+        def callee_with_named_element(callee: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> Expr can[Abort.Panic, Memory.Allocate]:
+            if callee is Expr.Index(object, index, line):
+                object_type: ValueType = expression_type(object, local_scope, fns, structs, generics)
+                if is_tuple_type(object_type, structs):
+                    return get named_tuple_element(object, object_type, index, line, local_scope, structs) else callee
+            callee
+
+
+        # Whether PLACE lies inside a tuple element reached by position: `pair[0]`, a field of it
+        # or an element of a fixed array in it. What such an element merely points to, as the
+        # elements of a darray, lies elsewhere.
+        def is_inside_tuple_position(place: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return match place:
+                Expr.Paren(inner, _): is_inside_tuple_position(inner, local_scope, fns, structs, generics)
+                Expr.Field(object, _, _):
+                    is_inside_tuple_position(object, local_scope, fns, structs, generics) and expression_type(object, local_scope, fns, structs, generics).kind == TypeKind.Struct
+                Expr.Index(object, _, _):
+                    object_type: ValueType = expression_type(object, local_scope, fns, structs, generics)
+                    is_tuple_type(object_type, structs) or (object_type.kind == TypeKind.Array and is_inside_tuple_position(object, local_scope, fns, structs, generics))
+                _: false
+
+
+        # Whether EXPRESSION updates a darray in place that is itself such an element, as
+        # `pair[0].push(value)` does.
+        def updates_tuple_position(expression: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            if expression is Expr.Call(Expr.Field(object, method, _), arguments, _, _):
+                updates: bool = darray_address_update(method, arguments.count) or (method == "pop" and arguments.count == 0) or (method == "resize" and arguments.count == 1)
+                if updates:
+                    receiver: Expr = threaded_chain_receiver(object)
+                    return is_inside_tuple_position(receiver, local_scope, fns, structs, generics) and expression_type(receiver, local_scope, fns, structs, generics).kind == TypeKind.DArray
+            false
+
+
+        # `object[index]` on the tuple value OBJECT, converted to EXPECTED, or null (a decline)
+        # when INDEX names no element or the element is a number where EXPECTED is not, or the
+        # other way round.
+        def emit_tuple_index(object: Expr, tuple_type: ValueType, index: Expr, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if constant_tuple_position(tuple_type, index, local_scope, structs) is position:
+                element_type: ValueType = tuple_type_at(tuple_type, index, local_scope, structs)
+                read_type: ValueType = ref_target_of(element_type, structs) if element_type.kind == TypeKind.Ref and is_numeric_type(expected) else element_type
+                return null if expected.kind != TypeKind.Unmodeled and is_numeric_type(read_type) != is_numeric_type(expected)
+                if (emit_expression(object, tuple_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is tuple_value:
+                    element: LLVMValueRef = LLVMBuildExtractValue(builder, tuple_value, position.u32(), "tuple.element")
+                    return field_read_for_expected(element, element_type, expected, structs, ctx, builder)
+            null
