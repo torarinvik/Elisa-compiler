@@ -1,0 +1,136 @@
+# Whether a view may write the elements it sees.
+#
+# A `view[T]` only reads them and a `mutable view[T]` may write them too. A writable view
+# stands for a read-only one, but not the other way around: kept as a `mutable view[T]`, a
+# view that was given out to be read would let its holder overwrite the array behind it. So
+# Elisa-core refuses a read-only view in a `mutable view[T]` local, argument, assignment,
+# return value and tuple element: `variable "v" expects mutable view[i64], got view[i64]`.
+#
+# A slice may write what its source may: a slice of a name when that name is `mutable`, of a
+# view when the view may, and of a field or an element when the value it is reached through
+# may be written. `mutable v: view[T]` is a name that can be given another read-only view,
+# and stays read-only. A view kept in a struct field is read as a read-only one even where
+# the field is `mutable`, which says that the field can be given another view.
+
+extend Semantic:
+    private:
+        # Whether a place reached through EXPRESSION may be written: a local or parameter held
+        # by value may, one held by reference or a global may when it is declared `mutable`.
+        # A reference kept in a field is written through where the field is `mutable`,
+        # whatever holds the field.
+        def is_writable_path(expression: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Paren(inner, _) | Expr.Index(inner, _, _) | Expr.Slice(inner, _, _, _):
+                        is_writable_path(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.Field(object, field_name, _):
+                        object_row: u32 = view_argument_value_row(object, locals, globals, table) can Global{Read,Write}
+                        field_row: i64 = struct_field_row_for_type(table, interned_name(referenced_row(object_row, table), table), field_name)
+                        is_mutable_field: bool = field_row >= 0 and table.struct_field_mutable[field_row.usize()]
+                        return is_mutable_field if field_row >= 0 and interned_kind(table.struct_field_type_id[field_row.usize()], table) == SemTypeKind.Ref
+                        return true if is_mutable_field and object_row != 0 and interned_kind(object_row, table) != SemTypeKind.Ref
+                        is_writable_path(object, locals, globals, table) can Global{Read,Write}
+                    Expr.Ident(name, _):
+                        bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
+                        return false if not bound.found
+                        held_by_value: bool = interned_kind(bound.place.type_id, table) != SemTypeKind.Ref
+                        bound.place.writable or (held_by_value and view_argument_local_index(locals, name) >= 0)
+                    Expr.Call(callee, _, _, _):
+                        called: (name: sview @source, receivers: int) = called_view_function(callee, locals, globals, table) can Global{Read,Write}
+                        any writer in table.mutable_reference_functions where writer == called.name
+                    _:
+                        false
+
+        # Whether the views COLLECTION holds may write their elements, as those of a
+        # `darray[mutable view[T]]` may, where its declared type says so or is not known.
+        def holds_writable_views(collection: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                element: u32 = element_assignment_type((assignment_value_type(collection, locals, globals, table) can Global{Read,Write}), table)
+                element == 0 or assignment_type_at(element, table).writable
+
+        # Whether VALUE, a view, an array or a reference to one, lets its elements be written:
+        # whether Elisa-core calls a slice of it a `mutable view[T]`.
+        def has_writable_elements(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Slice(inner, _, _, _):
+                        return has_writable_elements(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.Ident(name, _):
+                        bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
+                        return bound.found and bound.place.writable
+                    Expr.Unary(operator, operand, _):
+                        return (has_writable_elements(operand, locals, globals, table) can Global{Read,Write}) if operator == TokenKind.Ampersand
+                    Expr.Field(_, _, _) | Expr.Index(_, _, _):
+                        row: u32 = referenced_row((view_argument_value_row(value, locals, globals, table) can Global{Read,Write}), table)
+                        return is_writable_path(value, locals, globals, table) can Global{Read,Write} if is_array_row(row, table)
+                        if value is Expr.Index(collection, _, _):
+                            return is_view_row(row, table) and (holds_writable_views(collection, locals, globals, table) can Global{Read,Write})
+                    Expr.Call(callee, _, _, _):
+                        called: (name: sview @source, receivers: int) = called_view_function(callee, locals, globals, table) can Global{Read,Write}
+                        return any writer in table.writable_view_functions where writer == called.name
+                    _:
+                        pass
+                false
+
+        # The row of the view VALUE is where its elements may only be read, and 0 where they
+        # may be written or VALUE is not known to be a view. A value that is one of several,
+        # as a conditional's is, may only be read as soon as one of them may.
+        def read_only_view_row(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        read_only_view_row(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.If(condition, then_value, else_value, _):
+                        then_locals: mutable darray[ViewArgumentLocal] = [local for local in locals]
+                        push_condition_binders(condition, &then_locals, globals, table) can Global{Read,Write}
+                        then_row: u32 = read_only_view_row(then_value, then_locals, globals, table) can Global{Read,Write}
+                        return then_row if then_row != 0
+                        else_locals: mutable darray[ViewArgumentLocal] = [local for local in locals]
+                        push_refuted_locals(condition, &else_locals, globals, table)
+                        read_only_view_row(else_value, else_locals, globals, table) can Global{Read,Write}
+                    Expr.Block(statements, yielded, _, _):
+                        inner: mutable darray[ViewArgumentLocal] = [local for local in locals]
+                        for statement in statements |inner, table|:
+                            declare_statement_local(statement, &inner, globals, table) can Global{Read,Write}
+                        read_only_view_row(yielded, inner, globals, table) can Global{Read,Write}
+                    Expr.Match(_, arms, _) | Expr.Catch(_, arms, _):
+                        read_only_arm_row(arms, locals, globals, table) can Global{Read,Write}
+                    Expr.GetElse(guarded, _, _) | Expr.Refinement(_, guarded, _):
+                        # An optional writable view is an optional name of one, whose value is
+                        # read as a read-only view.
+                        guarded_row: u32 = view_argument_value_row(guarded, locals, globals, table) can Global{Read,Write}
+                        held: u32 = present_row(guarded_row, table)
+                        return held if held != guarded_row and is_view_row(held, table)
+                        read_only_view_row(guarded, locals, globals, table) can Global{Read,Write}
+                    Expr.Unary(_, _, _):
+                        0
+                    _:
+                        row: u32 = view_argument_value_row(value, locals, globals, table) can Global{Read,Write}
+                        return 0 if not is_view_row(referenced_row(row, table), table)
+                        0 if (has_writable_elements(value, locals, globals, table) can Global{Read,Write}) else row
+
+        # `read_only_view_row` for what the first of ARMS that yields a read-only view yields.
+        def read_only_arm_row(arms: darray[Ast::MatchArm] @source, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                for arm in arms |table|:
+                    continue if arm.body.count == 0
+                    inner: mutable darray[ViewArgumentLocal] = [local for local in locals]
+                    push_pattern_locals(arm.pattern, &inner)
+                    for statement in arm.body |inner, table|:
+                        declare_statement_local(statement, &inner, globals, table) can Global{Read,Write}
+                    if arm.body[arm.body.count - 1] is Stmt.Expr(yielded, _):
+                        row: u32 = read_only_view_row(yielded, inner, globals, table) can Global{Read,Write}
+                        return row if row != 0
+                0
+
+        # Elisa-core's spelling of VALUE, `view[T]`, where it is a view whose elements may only
+        # be read, and "" for any other value.
+        def read_only_view_spelling(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                row: u32 = read_only_view_row(value, locals, globals, table) can Global{Read,Write}
+                spelling: sview @source = view_row_spelling(row, false, table)
+                return spelling if spelling != ""
+                # The rows leave out a tuple's and a generic struct's elements, and the length
+                # of a fixed-size array a view is of.
+                described: AssignmentType = assignment_type_at((assignment_value_type(value, locals, globals, table) can Global{Read,Write}), table)
+                described.spelling if described.kind == AssignmentTypeKind.View and not described.writable else ""
