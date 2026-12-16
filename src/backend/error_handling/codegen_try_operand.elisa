@@ -1,9 +1,10 @@
 # Stage1 backend — a propagating `try` INSIDE a larger expression: an operand
 # (`sent + try pushed(x)`), an argument, an arm of a value `if`
-# (`count + (try twice(count) if count > 1 else 0)`). The parser keeps the guarded call
-# as the AST node and marks its offset (propagating_try_expr_at). Its value is the call's
-# success payload; on failure the enclosing function runs its deferred actions and
-# returns the error, exactly as for a statement-level `value = try f(x)`.
+# (`count + (try twice(count) if count > 1 else 0)`). The parser keeps the guarded
+# expression, a call or a stored error union such as `box.result`, as the AST node and marks
+# its offset (propagating_try_expr_at). Its value is the success payload; on failure the
+# enclosing function runs its deferred actions and returns the error, exactly as for a
+# statement-level `value = try f(x)`.
 # Part of `module Backend` (see codegen.elisa).
 
 extend Backend:
@@ -11,20 +12,22 @@ extend Backend:
         # The local a nested `try` call's payload is held in (emit_propagating_try_operand).
         # The leading underscores keep it apart from every source name.
         const TRY_OPERAND_VALUE: sview = "__try_operand_value"
+        # The local that a part of a guarded value is read from (emit_part_of_try).
+        const TRY_RECEIVER: sview = "__try_receiver"
 
 
-        # The type a no-recovery `try f(x)` yields: the success payload of the call's
-        # error union. `call_type` is the call's own type; anything that is not such a
-        # marked call keeps it.
-        def propagating_try_call_type(expression: Expr, call_type: ValueType, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
-            return call_type if call_type.kind != TypeKind.ErrorUnion
-            return call_type if not (expression is Expr.Call(_, _, _, _))
-            return call_type if not propagating_try_expr_at(Ast::expr_pos(expression).offset, structs)
-            error_union_payload_of(call_type, structs)
+        # The type of EXPRESSION's value, given its own type GUARDED_TYPE: the success payload
+        # where a no-recovery `try` guards an error union, whether a call returns it or a local,
+        # a field or an element holds it. Anything else keeps its own type.
+        def propagated_value_type(expression: Expr, guarded_type: ValueType, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            return guarded_type if guarded_type.kind != TypeKind.ErrorUnion
+            return guarded_type if not propagating_try_expr_at(Ast::expr_pos(expression).offset, structs)
+            error_union_payload_of(guarded_type, structs)
 
 
-        # Dynamic dispatch produces a first-class union before try unwraps
-        # it. Ask for the raw call type when emitting that descriptor.
+        # The type that a no-recovery `try VALUE` unwraps: the error union that a local, a field
+        # or an element holds, or that a dynamic or function-value call produces. A direct
+        # fallible call has no such union; its type here is already the payload.
         def try_source_type(value: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
             if value is Expr.Call(callee, _, _, position) and propagating_try_expr_at(position.offset, structs):
                 if callee is Expr.Field(receiver, method, _) and structs.visibility.dynamic_methods.count > 0:
@@ -38,6 +41,7 @@ extend Backend:
                 if callback.kind == TypeKind.Fn:
                     family: sview @source = fn_error_family_of(callback, structs)
                     return intern_error_union_type(fn_return_type_of(callback, structs), family, structs) if family != ""
+            return guarded_type_depth(value, local_scope, fns, structs, generics, 0) if not (value is Expr.Call(_, _, _, _))
             expression_type(value, local_scope, fns, structs, generics)
 
         # Whether `expression` is a no-recovery `try` of a fallible value, in a
@@ -56,11 +60,9 @@ extend Backend:
                             return error_callee_is(fns, structs, generics, local_scope, callee_name, arguments, owner)
                         _:
                             return false
-                Expr.Ident(_, position):
-                    return false if not propagating_try_expr_at(position.offset, structs)
-                    return expression_type(expression, local_scope, fns, structs, generics).kind == TypeKind.ErrorUnion
                 _:
-                    return false
+                    return false if not propagating_try_expr_at(Ast::expr_pos(expression).offset, structs)
+                    return try_source_type(expression, local_scope, fns, structs, generics).kind == TypeKind.ErrorUnion
 
 
         # Emits a nested `try f(x)` as the value block `TRY_OPERAND_VALUE = try f(x)`,
@@ -77,3 +79,48 @@ extend Backend:
                 return emit_scoped_value_block(call_statements, Expr.Invalid, operand_expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
             statements: darray[Stmt] = [(Stmt.VarDecl(TRY_OPERAND_VALUE, Expr.Invalid, expression, operand_pos))]
             emit_scoped_value_block(statements, Expr.Ident(TRY_OPERAND_VALUE, operand_pos), operand_expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+
+
+        # Whether EXPRESSION is a no-recovery `try` whose value goes where an error union is
+        # wanted: `other <- try outcome` with `other: i64 error[Missing]`.
+        def try_fills_error_union(expression: Expr, expected: ValueType, structs: mutable StructTable&) -> bool:
+            expected.kind == TypeKind.ErrorUnion and propagating_try_expr_at(Ast::expr_pos(expression).offset, structs)
+
+        # Emits that `try`: a failure leaves the function, and on success the guarded error union
+        # is itself the value. A guarded union of another type is declined, since its payload
+        # would have to be stored again at the wanted type.
+        def emit_try_filling_error_union(expression: Expr, union_type: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            guarded_type: ValueType = try_source_type(expression, local_scope, fns, structs, generics)
+            return null if guarded_type.kind == TypeKind.ErrorUnion and not value_type_identity_equal(guarded_type, union_type)
+            if (emit_expression(expression, union_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is union_value:
+                regions: mutable RegionStack = expression_regions(local_scope)
+                payload: LLVMValueRef? = emit_propagating_error_union_value_try(union_value, union_type, local_scope, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                return union_value if payload != null
+            null
+
+
+        # Splits `(try pair).left` into the guarded `pair` and `TRY_RECEIVER.left`, the same part of
+        # a local; RECEIVER is Expr.Invalid when EXPRESSION reads no part of such a `try`. A
+        # guarded call is left alone, since fields are already read from the value it returns.
+        def split_try_receiver(expression: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> (receiver: Expr, part: Expr) can[Abort.Panic, Memory.Allocate]:
+            match expression:
+                Expr.Field(object, field, position):
+                    return (object, Expr.Field(Expr.Ident(TRY_RECEIVER, Ast::expr_pos(object)), field, position)) if object is not Expr.Call(_, _, _, _) and is_propagating_try_operand(object, unmodeled_type(), local_scope, fns, structs, generics)
+                    split: (receiver: Expr, part: Expr) = split_try_receiver(object, local_scope, fns, structs, generics)
+                    return (split.receiver, Expr.Field(split.part, field, position)) if split.receiver is not Expr.Invalid
+                Expr.Index(object, index, position):
+                    return (object, Expr.Index(Expr.Ident(TRY_RECEIVER, Ast::expr_pos(object)), index, position)) if object is not Expr.Call(_, _, _, _) and is_propagating_try_operand(object, unmodeled_type(), local_scope, fns, structs, generics)
+                    split: (receiver: Expr, part: Expr) = split_try_receiver(object, local_scope, fns, structs, generics)
+                    return (split.receiver, Expr.Index(split.part, index, position)) if split.receiver is not Expr.Invalid
+                Expr.Paren(inner, _):
+                    return split_try_receiver(inner, local_scope, fns, structs, generics)
+                _:
+                    pass
+            (Expr.Invalid, expression)
+
+        # Emits `PART`, which reads TRY_RECEIVER, once that local holds the success value of
+        # `try RECEIVER`. This is for values only: such a part has no address to write to.
+        def emit_part_of_try(receiver: Expr, part: Expr, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            part_expected: mutable ValueType = copied_type(expected)
+            statements: darray[Stmt] = [(Stmt.VarDecl(TRY_RECEIVER, Expr.Invalid, receiver, Ast::expr_pos(receiver)))]
+            emit_scoped_value_block(statements, part, part_expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
