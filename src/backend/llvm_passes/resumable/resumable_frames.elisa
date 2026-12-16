@@ -234,7 +234,7 @@ extend Backend:
         def copy_value(builder: LLVMBuilderRef, module: LLVMModuleRef, context: LLVMContextRef, destination: LLVMValueRef, source: LLVMValueRef, type: LLVMTypeRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             data_layout: LLVMTargetDataRef = LLVMGetModuleDataLayout(module)
             alignment: u32 = LLVMABIAlignmentOfType(data_layout, type)
-            _ = LLVMBuildMemCpy(builder, destination, alignment, source, alignment, llvm_constant_integer(LLVMInt64TypeInContext(context), LLVMABISizeOfType(data_layout, type), 0))
+            _ = LLVMBuildMemCpy(builder, destination, alignment, source, alignment, constant_byte_count(LLVMABISizeOfType(data_layout, type), context))
 
         # The same entry signature is used for direct calls and method-table calls.
         def coroutine_entry_type(source: LLVMTypeRef, context: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -288,6 +288,18 @@ extend Backend:
             argument_pointer: void&? = (&arguments[0]).cast[void&] if arguments.count > 0 else null
             LLVMBuildCall2(builder, type, function, argument_pointer, arguments.count.u32(), "")
 
+        # BYTES as a size_t of the target, which is 32 bits wide on WebAssembly.
+        def constant_byte_count(bytes: u64, context: LLVMContextRef) -> LLVMValueRef:
+            llvm_constant_integer(runtime_size_llvm_type(context, target_pointer_bits()), bytes, 0)
+
+        # SIZE bytes from the C allocator, where SIZE is a size_t of the target. WebAssembly
+        # checks signatures, so a call with a wider size would trap there.
+        def allocate_heap_memory(builder: LLVMBuilderRef, module: LLVMModuleRef, context: LLVMContextRef, size: LLVMValueRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            parameters: darray[LLVMTypeRef] = [LLVMTypeOf(size)]
+            type: LLVMTypeRef = LLVMFunctionType(LLVMPointerTypeInContext(context, 0), (&parameters[0]).cast[void&], 1, 0)
+            arguments: darray[LLVMValueRef] = [size]
+            call_runtime_function(builder, module, "malloc", type, arguments)
+
         # The address of header field FIELD of DELIMITER.
         def delimiter_field(builder: LLVMBuilderRef, context: LLVMContextRef, delimiter: LLVMValueRef, field: u32) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             LLVMBuildStructGEP2(builder, resumable_header_type(LLVMGetGlobalParent(LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder)))), delimiter, field, "")
@@ -301,12 +313,12 @@ extend Backend:
         # frame fits, otherwise the heap. Leaves the builder where both paths meet.
         def allocate_frame(builder: LLVMBuilderRef, module: LLVMModuleRef, context: LLVMContextRef, coroutine: LLVMValueRef, delimiter: LLVMValueRef, size: LLVMValueRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
-            word: LLVMTypeRef = LLVMInt64TypeInContext(context)
+            word: LLVMTypeRef = LLVMTypeOf(size)
             arena_top_field: LLVMValueRef = delimiter_field(builder, context, delimiter, ResumableField::ARENA_TOP)
             arena_top: LLVMValueRef = LLVMBuildLoad2(builder, pointer, arena_top_field, "")
             arena_end: LLVMValueRef = LLVMBuildLoad2(builder, pointer, delimiter_field(builder, context, delimiter, ResumableField::ARENA_END), "")
             unit_mask: u64 = ResumableArena::UNIT_BYTES - 1
-            rounded: LLVMValueRef = LLVMBuildAnd(builder, LLVMBuildAdd(builder, size, llvm_constant_integer(word, unit_mask, 0), ""), llvm_constant_integer(word, 18446744073709551615 - unit_mask, 0), "")
+            rounded: LLVMValueRef = LLVMBuildAnd(builder, LLVMBuildAdd(builder, size, llvm_constant_integer(word, unit_mask, 0), ""), LLVMConstNeg(llvm_constant_integer(word, ResumableArena::UNIT_BYTES, 0)), "")
             next: LLVMValueRef = byte_offset(builder, context, arena_top, rounded)
             fits: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::ULE, next, arena_end, "")
             from_arena: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.frame.arena")
@@ -317,10 +329,7 @@ extend Backend:
             _ = LLVMBuildStore(builder, next, arena_top_field)
             _ = LLVMBuildBr(builder, ready)
             LLVMPositionBuilderAtEnd(builder, from_heap)
-            allocate_parameters: mutable darray[LLVMTypeRef] = [word]
-            allocate_type: LLVMTypeRef = LLVMFunctionType(pointer, (&allocate_parameters[0]).cast[void&], 1, 0)
-            allocate_arguments: darray[LLVMValueRef] = [size]
-            heap_memory: LLVMValueRef = call_runtime_function(builder, module, "malloc", allocate_type, allocate_arguments)
+            heap_memory: LLVMValueRef = allocate_heap_memory(builder, module, context, size)
             _ = LLVMBuildBr(builder, ready)
             LLVMPositionBuilderAtEnd(builder, ready)
             memory: LLVMValueRef = LLVMBuildPhi(builder, pointer, "")
@@ -333,10 +342,9 @@ extend Backend:
         # moves the arena's top back to itself, a heap frame is freed.
         def release_frame(builder: LLVMBuilderRef, module: LLVMModuleRef, context: LLVMContextRef, coroutine: LLVMValueRef, delimiter: LLVMValueRef, freed: LLVMValueRef, after: LLVMBasicBlockRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             pointer: LLVMTypeRef = LLVMPointerTypeInContext(context, 0)
-            word: LLVMTypeRef = LLVMInt64TypeInContext(context)
             arena_end: LLVMValueRef = LLVMBuildLoad2(builder, pointer, delimiter_field(builder, context, delimiter, ResumableField::ARENA_END), "")
             arena_bytes: u64 = ResumableArena::UNITS.u64() * ResumableArena::UNIT_BYTES
-            arena_base: LLVMValueRef = byte_offset(builder, context, arena_end, llvm_constant_integer(word, 18446744073709551615 - arena_bytes + 1, 0))
+            arena_base: LLVMValueRef = byte_offset(builder, context, arena_end, LLVMConstNeg(constant_byte_count(arena_bytes, context)))
             inside: LLVMValueRef = LLVMBuildAnd(builder, LLVMBuildICmp(builder, LLVMIntPredicate::UGE, freed, arena_base, ""), LLVMBuildICmp(builder, LLVMIntPredicate::ULT, freed, arena_end, ""), "")
             to_arena: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.release.arena")
             to_heap: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(context, coroutine, "resumable.release.heap")
@@ -398,7 +406,7 @@ extend Backend:
             no_overloads: darray[LLVMTypeRef] = []
             identifier_arguments: darray[LLVMValueRef] = [llvm_constant_integer(LLVMInt32TypeInContext(context), 0, 0), null_pointer, null_pointer, null_pointer]
             identifier: LLVMValueRef = call_coroutine_intrinsic(builder, module, "llvm.coro.id", no_overloads, identifier_arguments)
-            size_overloads: darray[LLVMTypeRef] = [LLVMInt64TypeInContext(context)]
+            size_overloads: darray[LLVMTypeRef] = [runtime_size_llvm_type(context, target_pointer_bits())]
             no_arguments: darray[LLVMValueRef] = []
             size: LLVMValueRef = call_coroutine_intrinsic(builder, module, "llvm.coro.size", size_overloads, no_arguments)
             delimiter: LLVMValueRef = LLVMGetParam(coroutine, 0)
