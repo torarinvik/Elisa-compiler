@@ -1,0 +1,105 @@
+"""
+Where the locals of a function point, for the check of freed regions (check_destroyed_region):
+one row for each region or arena that a local may borrow from once a statement has run. The rows
+are found by the source offset of that statement.
+
+An arena of the function has a bit beside those of the open regions (borrow_facts.elisa). Arenas
+past the last bit share it, so a value in one of them counts as borrowing from each.
+"""
+extend Semantic:
+    private:
+        const BORROW_FIRST_ARENA_BIT: usize = 59
+        const BORROW_ARENA_LIMIT: usize = 5
+        # The bits of the open regions and of the arenas.
+        const BORROW_NAMED_STORAGE: u64 = 18437736874454810624
+
+        struct BorrowOrigin:
+            offset: u32
+            name: sview @source
+            region: sview @source
+            next: u32
+
+        const BORROW_ORIGIN_BUCKETS: usize = 4096
+
+        # The rows of a statement are chained from the bucket of its offset.
+        struct BorrowOrigins:
+            heads: mutable darray[u32] = []
+            rows: mutable darray[BorrowOrigin] = []
+
+        def borrow_origin_bucket(offset: u32) -> usize:
+            offset.usize() % BORROW_ORIGIN_BUCKETS
+
+        def borrow_first_origin(origins: BorrowOrigins&, offset: u32) -> u32:
+            can Abort.Panic:
+                origins.heads[borrow_origin_bucket(offset)] if origins.heads.count > 0 else SYMBOL_INDEX_ROW_NONE
+
+        def borrow_add_origin(state: mutable BorrowState&, name: sview @source, region: sview @source) -> void:
+            can Memory.Allocate, Abort.Panic:
+                offset: u32 = state.frame.statement.offset
+                while state.origins.heads.count < BORROW_ORIGIN_BUCKETS:
+                    state.origins.heads.push(SYMBOL_INDEX_ROW_NONE)
+                head: u32 = borrow_first_origin(state.origins, offset)
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = head|:
+                    known: BorrowOrigin = state.origins.rows[row.usize()]
+                    return if known.offset == offset and known.name == name and known.region == region
+                    row <- known.next
+                state.origins.heads[borrow_origin_bucket(offset)] <- state.origins.rows.count.u32()
+                state.origins.rows.push(BorrowOrigin{offset: offset, name: name, region: region, next: head})
+
+        def borrow_arena_bit(position: usize) -> u64:
+            1.u64() << (BORROW_FIRST_ARENA_BIT + (BORROW_ARENA_LIMIT - 1 if position >= BORROW_ARENA_LIMIT else position)).u64()
+
+        # The bit of the arena called NAME in the function being read, 0 for none.
+        def borrow_arena_mask(name: sview, state: BorrowState&) -> u64:
+            can Abort.Panic:
+                for row in state.frame.first_arena..<state.arenas.count:
+                    return borrow_arena_bit(row - state.frame.first_arena) if state.arenas[row] == name
+                0
+
+        # NAME holds an arena or a reference to one.
+        def borrow_note_arena(name: sview @source, type_expression: Ast::Expr, value: Ast::Expr, state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if borrow_arena_mask(name, state) != 0
+                source: sview = destroyed_arena_owner_source_name(value)
+                state.arenas.push(name) if Ast::type_names(type_expression, "Arena") or (source != "" and borrow_arena_mask(source, state) != 0)
+
+        # After the statement at the frame's position, the local NAME borrows FACTS.
+        def borrow_note_origins(name: sview @source, facts: BorrowFacts, state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if (facts.mask & BORROW_NAMED_STORAGE) == 0
+                for row in state.frame.first_region..<state.regions.count |state|:
+                    borrow_add_origin(state, name, state.regions[row].name) if state.regions[row].opened and (state.regions[row].mask & facts.mask) != 0
+                for row in state.frame.first_arena..<state.arenas.count |state|:
+                    borrow_add_origin(state, name, state.arenas[row]) if (borrow_arena_bit(row - state.frame.first_arena) & facts.mask) != 0
+
+        # What a function value made of BODY borrows: whatever the locals it captures do.
+        def borrow_captured(parameters: darray[sview @source], body: darray[Ast::Stmt], state: BorrowState&) -> u64:
+            can Memory.Allocate, Abort.Panic:
+                names: mutable darray[sview] = []
+                for statement in body |names|:
+                    collect_lambda_statement_idents(statement, names)
+                for name in names |union: u64 = 0| -> union:
+                    continue if any parameter in parameters where parameter == name
+                    local: (found: bool, row: usize) = borrow_local_row(name, state)
+                    union <- union | state.locals[local.row].facts.mask if local.found
+
+        # Whether a function handles an arena itself, as a parameter or as a local.
+        def borrow_handles_arena(declaration: Ast::Decl) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if declaration is Decl.Func(_, parameters, _, body, _, _, _):
+                    return auto_region_params_mention_arena(parameters) or borrow_declares_arena(body)
+                false
+
+        def borrow_declares_arena(statements: darray[Ast::Stmt]) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements:
+                    found: bool = match statement:
+                        Stmt.VarDecl(_, type_expression, _, _): Ast::type_names(type_expression, "Arena")
+                        Stmt.Block(_, _, _, body, _): borrow_declares_arena(body)
+                        Stmt.If(_, then_body, else_body, _): borrow_declares_arena(then_body) or borrow_declares_arena(else_body)
+                        Stmt.While(_, body, _): borrow_declares_arena(body)
+                        Stmt.For(_, _, _, body, _): borrow_declares_arena(body)
+                        Stmt.Match(_, arms, _): any arm in arms where borrow_declares_arena(arm.body)
+                        _: false
+                    return true if found
+                false

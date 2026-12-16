@@ -52,10 +52,12 @@ extend Semantic:
         # The arms of a `match` or a `catch`, whose names bind what SCRUTINEE borrows.
         def borrow_arms(scrutinee: BorrowFacts, arms: darray[Ast::MatchArm], state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
             can Memory.Allocate, Abort.Panic:
+                statement: Ast::Pos = state.frame.statement
                 before: darray[BorrowFacts] = borrow_snapshot(state)
                 after: mutable darray[BorrowFacts] = [facts for facts in before]
                 for arm in arms |value: BorrowFacts = BorrowFacts{}, after, state, table| -> value:
                     borrow_restore(&before, state)
+                    state.frame.statement <- statement
                     first_local: usize = state.locals.count
                     binders: mutable darray[sview @source] = []
                     bam_collect_pattern_bindings(arm.pattern, binders)
@@ -71,6 +73,7 @@ extend Semantic:
         # What STATEMENT's value borrows, where it has one.
         def borrow_statement(statement: Ast::Stmt, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
             can Memory.Allocate, Abort.Panic:
+                state.frame.statement <- Ast::stmt_pos(statement)
                 match statement:
                     Stmt.Expr(expression, _):
                         return borrow_value(expression, state, file, table)
@@ -84,6 +87,7 @@ extend Semantic:
                             borrow_declaration(name, Ast::Expr.Absent, value, position, state, file, table) if name != "_"
                             return BorrowFacts{} if name != "_"
                         facts: BorrowFacts = borrow_value(value, state, file, table)
+                        state.frame.statement <- position
                         if operator == TokenKind.Assign and target is Expr.Tuple(elements, _):
                             borrow_declare_elements(elements, facts, borrow_value_type_id(value, state, table), state, table)
                             return BorrowFacts{}
@@ -143,7 +147,9 @@ extend Semantic:
         # A loop over HEAD with VARIABLES, or a `while` with HEAD as its condition.
         def borrow_loop(variables: darray[sview @source], head: Ast::Expr, body: darray[Ast::Stmt], state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
+                statement: Ast::Pos = state.frame.statement
                 for _ in 0..<BORROW_LOOP_ROUNDS |state, table|:
+                    state.frame.statement <- statement
                     before: darray[BorrowFacts] = borrow_snapshot(state)
                     first_local: usize = state.locals.count
                     if variables.count == 0:
@@ -162,13 +168,17 @@ extend Semantic:
         def borrow_declaration(name: sview @source, type_expression: Ast::Expr, value: Ast::Expr, position: Ast::Pos, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
                 value_facts: BorrowFacts = borrow_value(value, state, file, table)
+                state.frame.statement <- position
+                borrow_note_arena(name, type_expression, value, state)
                 untyped: bool = type_expression is Ast::Expr.Absent
                 if borrow_declares_container(type_expression, value):
                     storage: u64 = borrow_declared_storage(value, value_facts, position, state, file)
                     borrow_push_local(name, type_expression, 0, borrow_stored_in(storage, value_facts), state)
                     return
-                type_id: u32 = borrow_value_type_id(value, state, table) if untyped else region_escape_annotation_type_id(type_expression, table) if value_facts.mask != 0 else 0
-                facts: BorrowFacts = value_facts if type_id == 0 or borrow_type_carries(type_id, state, table) else BorrowFacts{}
+                # `text: sview @arena` names the storage of a value whose own origin is not known.
+                given: BorrowFacts = value_facts if value_facts.mask != 0 else borrow_plain_facts(borrow_pinned_storage(position, state, file))
+                type_id: u32 = borrow_value_type_id(value, state, table) if untyped else region_escape_annotation_type_id(type_expression, table) if given.mask != 0 else 0
+                facts: BorrowFacts = given if type_id == 0 or borrow_type_carries(type_id, state, table) else BorrowFacts{}
                 borrow_push_local(name, type_expression, type_id, facts, state)
 
         # `left, right = value`, where VALUE is of type TUPLE_ID and borrows FACTS.
@@ -192,9 +202,21 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 return 0 if value_facts.mask != 0 and storage_view_place_root(value) != ""
                 return 0 if value is Expr.Ident(_, _) or value is Expr.Field(_, _, _)
-                if local_region_annotation_of(file.local_region_annotations, "__region_pin", position.line, position.offset, true) is pin:
-                    return borrow_region_mask(pin.region, state) if pin.owner_offset == position.offset and pin.region != ""
+                pinned: (found: bool, mask: u64) = borrow_region_pin(position, state, file)
+                return pinned.mask if pinned.found
                 borrow_current_storage(state)
+
+        # The storage that the declaration at POSITION names with `@region`.
+        def borrow_region_pin(position: Ast::Pos, state: BorrowState&, file: Ast::File&) -> (found: bool, mask: u64):
+            can Memory.Allocate, Abort.Panic:
+                if local_region_annotation_of(file.local_region_annotations, "__region_pin", position.line, position.offset, true) is pin:
+                    return (true, borrow_region_mask(pin.region, state)) if pin.owner_offset == position.offset and pin.region != ""
+                (false, 0)
+
+        def borrow_pinned_storage(position: Ast::Pos, state: BorrowState&, file: Ast::File&) -> u64:
+            can Memory.Allocate, Abort.Panic:
+                pinned: (found: bool, mask: u64) = borrow_region_pin(position, state, file)
+                pinned.mask & BORROW_NAMED_STORAGE
 
         def borrow_assign(target: Ast::Expr, operator: TokenKind, facts: BorrowFacts, position: Ast::Pos, state: mutable BorrowState&, table: SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -207,11 +229,13 @@ extend Semantic:
                         joined: bool = owned or operator == TokenKind.PlusEq
                         kept: BorrowFacts = facts if facts.mask == 0 or borrow_type_carries(borrow_local_type_id(state.locals[local.row], table), state, table) else BorrowFacts{}
                         state.locals[local.row].facts <- borrow_join(state.locals[local.row].facts, kept, state) if joined else kept
+                        borrow_note_origins(name, state.locals[local.row].facts, state)
                         borrow_report_store(state.locals[local.row], kept, owned, position, state)
                     Expr.Field(Expr.Ident(name, _), field, _):
                         local: (found: bool, row: usize) = borrow_local_row(name, state)
                         return if not local.found or (facts.mask == 0 and state.locals[local.row].facts.mask == 0)
                         state.locals[local.row].facts <- borrow_with_field(state.locals[local.row].facts, field, facts, state)
+                        borrow_note_origins(name, state.locals[local.row].facts, state)
                     Expr.Tuple(elements, _):
                         for index in 0..<elements.count |state|:
                             borrow_assign(elements[index], operator, borrow_field_facts(facts, vro_tag(index), state), position, state, table)
@@ -219,6 +243,7 @@ extend Semantic:
                         local: (found: bool, row: usize) = borrow_local_row(storage_view_place_root(target), state)
                         return if not local.found or facts.mask == 0
                         state.locals[local.row].facts <- borrow_union(state.locals[local.row].facts, borrow_plain_facts(facts.mask))
+                        borrow_note_origins(state.locals[local.row].name, state.locals[local.row].facts, state)
 
         # A view kept in a local declared outside the region it points into.
         def borrow_report_store(local: BorrowLocal, facts: BorrowFacts, owned: bool, position: Ast::Pos, state: mutable BorrowState&) -> void:
