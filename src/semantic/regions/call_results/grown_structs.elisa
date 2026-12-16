@@ -1,0 +1,128 @@
+"""
+Storage that grows inside a struct:
+
+    region inner:
+        rows: mutable Rows = Rows{items: []}
+        grow(1, rows)
+        return rows.items
+
+The literal holds nothing when `rows` is made, so what the struct borrows does not tell that
+`items` lives in `inner`. Each local notes the regions its fields grew in, and each function the
+reference parameters it grows something behind. A called function grows a struct where the struct
+was made; a write that stands in the block allocates in the innermost region.
+"""
+extend Semantic:
+    private:
+        # What VALUE, written where a function returns, takes out of a region.
+        struct GrownReturn:
+            region: sview @source = ""
+            position: Ast::Pos = Ast::pos_at_line(0)
+
+        # The local a place belongs to, where what grows behind it is worth noting.
+        struct GrownPlace:
+            row: usize = 0
+            # It is a local that holds its fields itself.
+            is_struct: bool = false
+            # The bit of the reference parameter it is.
+            parameter: u64 = 0
+
+        def borrow_grown_place(place: Ast::Expr, state: mutable BorrowState&, table: SymbolTable&) -> GrownPlace:
+            can Memory.Allocate, Abort.Panic:
+                local: (found: bool, row: usize) = borrow_local_row(storage_view_place_root(place), state)
+                return GrownPlace{} if not local.found
+                type_id: u32 = borrow_local_type_id(state.locals[local.row], table)
+                if interned_kind(type_id, table) == SemTypeKind.Ref:
+                    position: usize = local.row - state.frame.first_local
+                    return GrownPlace{row: local.row, parameter: borrow_parameter_bit(position) if position < state.frame.parameter_count else 0}
+                GrownPlace{row: local.row, is_struct: not borrow_is_container(type_id, table) and borrow_type_answer(type_id, state, table).owns_storage}
+
+        # A write in the function being read grows what PLACE names.
+        def borrow_note_growth(place: Ast::Expr, state: mutable BorrowState&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                grown: GrownPlace = borrow_grown_place(place, state, table)
+                state.frame.grown <- state.frame.grown | grown.parameter
+                state.locals[grown.row].grown <- state.locals[grown.row].grown | borrow_current_storage(state) if grown.is_struct
+
+        # A field given VALUE holds storage made where VALUE is read.
+        def borrow_makes_storage(value: Ast::Expr, state: mutable BorrowState&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        return borrow_makes_storage(inner, state, table)
+                    Expr.Array(elements, _):
+                        return elements.count > 0
+                    Expr.Comprehension(_, _, _, _, _, _):
+                        return true
+                    Expr.Call(callee, arguments, _, _):
+                        called: BorrowCallee = borrow_read_callee(callee, state, table)
+                        return false if not called.known
+                        given: usize = arguments.count + (1 if called.has_receiver else 0)
+                        return any candidate in borrow_call_candidates(called, given, state, table) where (state.functions[candidate].summary.mask & BORROW_UNNAMED_STORAGE) != 0 and borrow_type_answer(state.functions[candidate].return_type_id, state, table).owns_storage
+                    _:
+                        return false
+
+        # The function in row CANDIDATE runs with ARGUMENT as its parameter at POSITION.
+        def borrow_note_lent_growth(candidate: usize, position: usize, argument: Ast::Expr, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                grown: GrownPlace = borrow_grown_place(argument, state, table)
+                # Nothing is lost by growth in a function that has no region open.
+                return if grown.parameter == 0 and (not grown.is_struct or state.regions.count == state.frame.first_region)
+                if state.functions[candidate].declaration is Decl.Func(_, parameters, _, _, _, _, _):
+                    return if position >= parameters.count or not borrow_lends_for_writing(parameters[position].type_expression)
+                    _ = borrow_summary(candidate, state, file, table)
+                    return if (state.functions[candidate].grown & borrow_parameter_bit(position)) == 0
+                    state.frame.grown <- state.frame.grown | grown.parameter
+                    state.locals[grown.row].grown <- state.locals[grown.row].grown | state.locals[grown.row].home if grown.is_struct
+
+        def borrow_lends_for_writing(type_expression: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Unary(TokenKind.Mutable, Expr.Unary(TokenKind.Ampersand, _, _), _): true
+                    Expr.Paren(inner, _): borrow_lends_for_writing(inner)
+                    _: false
+
+        # What the returned VALUE, or a part it is made of, takes out of a region it grew in.
+        def borrow_grown_return(value: Ast::Expr, state: mutable BorrowState&, table: SymbolTable&) -> GrownReturn:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return borrow_grown_return(inner, state, table)
+                    Expr.Ident(_, position) | Expr.Field(_, _, position):
+                        grown: GrownPlace = borrow_grown_place(value, state, table)
+                        return GrownReturn{} if not grown.is_struct or state.locals[grown.row].grown == 0
+                        type_id: u32 = borrow_value_type_id(value, state, table)
+                        return GrownReturn{} if not borrow_type_answer(type_id, state, table).owns_storage
+                        return GrownReturn{region: borrow_named_region(state.locals[grown.row].grown, state.frame.first_region, state), position: position}
+                    Expr.If(_, then_value, else_value, position):
+                        branches: darray[Ast::Expr] = [then_value, else_value]
+                        return borrow_grown_parts(branches, position, state, table)
+                    Expr.Construct(_, fields, position):
+                        values: darray[Ast::Expr] = [field.value for field in fields]
+                        return borrow_grown_parts(values, position, state, table)
+                    Expr.Tuple(elements, _):
+                        for element in elements |state|:
+                            part: GrownReturn = borrow_grown_return(element, state, table)
+                            return part if part.region != ""
+                    _:
+                        pass
+                GrownReturn{}
+
+        # The first of PARTS that leaves its region, reported at POSITION.
+        def borrow_grown_parts(parts: darray[Ast::Expr], position: Ast::Pos, state: mutable BorrowState&, table: SymbolTable&) -> GrownReturn:
+            can Memory.Allocate, Abort.Panic:
+                for part in parts |state|:
+                    region: sview @source = borrow_grown_return(part, state, table).region
+                    return GrownReturn{region: region, position: position} if region != ""
+                GrownReturn{}
+
+        def borrow_report_grown(grown: GrownReturn, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                refusal: Diagnostic = Diagnostic{kind: DiagnosticKind.RegionAggregateReturnEscape, name: grown.region, pos: grown.position, line: grown.position.line, expected: "", actual: ""}
+                for row in 0..<table.diagnostics.count |table|:
+                    continue if table.diagnostics[row].line != grown.position.line
+                    return if table.diagnostics[row].kind == DiagnosticKind.RegionAggregateReturnEscape
+                    # The return walk takes a field of the struct for a container of its own.
+                    if table.diagnostics[row].kind == DiagnosticKind.RegionValueEscapesReturn:
+                        table.diagnostics[row] <- refusal
+                        return
+                table.diagnostics <- table.diagnostics.push(refusal)
