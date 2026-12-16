@@ -127,6 +127,7 @@ vn_neg="$FIXTURES/control_flow/loop_values_and_function_tails/value_block_nested
 run_case value_block_nested_loop pos "$vn_pos" 'value block may not mutate the outer binding "outer" (docs/119 E4)'
 run_case value_block_nested_loop pos "$vn_pos" 'value block may not mutate the outer binding "total" (docs/119 E4)'
 run_case value_block_nested_loop pos "$vn_pos" 'value block may not mutate the outer binding "deep" (docs/119 E4)'
+run_case value_block_nested_loop pos "$vn_pos" 'value block may not mutate the outer binding "outside" (docs/119 E4)'
 run_case value_block_nested_loop pos "$vn_pos" 'value block may not mutate the outer binding "ys" through a call'
 run_case value_block_nested_loop neg "$vn_neg" "value block may not mutate"
 run_case value_block_nested_loop neg "$vn_neg" "names no binding in scope"
