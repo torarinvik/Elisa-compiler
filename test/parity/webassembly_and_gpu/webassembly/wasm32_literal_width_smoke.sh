@@ -23,7 +23,7 @@ status=0
 "$STAGE1" -emit obj "${WASM[@]}" -O0 -o "$WORK/refused.o" "$FIXTURES/refused.elisa" >"$WORK/out.txt" 2>&1 || status=$?
 [[ "$status" -eq 1 ]] || fail "refused.elisa: exit status $status instead of 1"
 [[ ! -e "$WORK/refused.o" ]] || fail "refused.elisa: an object was written"
-sed -nE 's/^.*refused\.elisa:([0-9]+):.* integer (literal|value) (-?[0-9]+) does not fit in .*$/\1 \3/p' "$WORK/out.txt" |
+sed -nE 's/^.*refused\.elisa:([0-9]+):.* integer literal (-?[0-9]+) does not fit in .*$/\1 \2/p' "$WORK/out.txt" |
   sort -u >"$WORK/actual.txt"
 diff "$WORK/expected.txt" "$WORK/actual.txt" >&2 || fail "refused.elisa: the literals refused differ from those marked"
 "$STAGE1" -emit obj -O0 -o "$WORK/refused.o" "$FIXTURES/refused.elisa" >"$WORK/out.txt" 2>&1 ||

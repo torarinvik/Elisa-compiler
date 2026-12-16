@@ -19,16 +19,28 @@ This matters for a user `__cast__` hook, which only applies to the exact type it
 names. A hook declared as `__cast__(value: i64) -> i64` runs for `count.i64()`
 but not for `index.i64()` when `index` is an `int`.
 
-An integer literal takes the type of the place it is written in. On wasm32 the Stage1 compiler
-refuses a literal that does not fit a 32-bit integer there, instead of keeping its low bits:
+An integer literal takes the type of the place it is written in. One that does not fit there is an
+error, as is constant arithmetic whose result does not fit:
+
+```text
+check.elisa:5:11-21: integer literal 4294967301 does not fit in i32
+```
+
+A literal also takes the type of the value it is computed or compared with: `value + 5000000000`
+and `value == 5000000000` are refused when `value` is an `i32`. Beside `&`, `|` and `^` a literal
+may fill the width whatever its sign, as in `value & 0xFFFFFFFF`, because no bit of it is lost.
+The count of a shift takes no type from the value it shifts.
+
+A conversion that is written out, such as `4294967301.i32()`, keeps only the bits that fit.
+
+On wasm32 the same rule applies to the 32-bit `int`, `isize` and `usize`:
 
 ```text
 count.elisa:2:22-41: integer literal 9223372036854775807 does not fit in int, which is 32 bits wide on this target; use a wider type such as i64
 ```
 
 Give the place a wider type. For a range loop, type one end: `for index in 0.i64()..<9223372036854775807`
-counts in `i64` on every target. A conversion that is written out, such as `4294967301.int()`,
-still keeps only the bits that fit.
+counts in `i64` on every target.
 
 Both compilers use these widths. Use explicit-width types for file formats,
 network protocols, or values that must have the same width across targets.
@@ -60,7 +72,8 @@ all C bindings.
 
 Validation: `bash test/parity/backend_and_llvm/extern_abi/int_c_abi_smoke.sh` runs native and wasm32 probes
 against both compilers, including signed C returns and generated JS bindings.
-`bash test/parity/webassembly_and_gpu/webassembly/wasm32_literal_width_smoke.sh` checks the literals on wasm32.
+`bash test/parity/webassembly_and_gpu/webassembly/wasm32_literal_width_smoke.sh` checks the literals on wasm32, and
+`bash test/parity/semantic_analysis/branch_checks/literal_width_smoke.sh` those of sized integers on this machine.
 
 ## C functions as values
 
