@@ -29,8 +29,6 @@ for fixture in "$FIXTURES"/resumable_*.elisa; do
   program="$(basename "$fixture" .elisa)"
   case "$program" in
     *.neg) continue ;;
-    # Its loop bound, the largest i64, does not fit the 32-bit counter of a wasm32 loop.
-    resumable_generator_early_stop) continue ;;
   esac
   programs=$((programs + 1))
   for level in O0 O2; do
