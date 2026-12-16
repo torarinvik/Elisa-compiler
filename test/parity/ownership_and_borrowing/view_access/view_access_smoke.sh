@@ -42,6 +42,7 @@ refused.elisa:151:5-15: variable "of_literal" expects mutable view[i64], got vie
 refused.elisa:152:24-25: argument 1 to "fill" expects mutable view[i64], got view[i64]
 refused.elisa:157:5-12: variable "of_half" expects mutable view[i64], got view[i64]
 refused.elisa:158:5-13: variable "of_split" expects mutable view[i64], got view[i64]
+refused.elisa:164:20-25: struct literal field "buffer" expects mutable view[i64], got view[i64]
 refused.elisa:35:5-6: variable "v" expects mutable view[i64], got view[i64]
 refused.elisa:39:5-17: variable "of_reference" expects mutable view[i64], got view[i64]
 refused.elisa:40:5-17: variable "of_parameter" expects mutable view[i64], got view[i64]
