@@ -6,6 +6,7 @@ import re
 ROOT = Path(__file__).resolve().parents[4]
 PARSER_ID = (ROOT / "src/parser/effects/parser_effect_identity.elisa").read_text(encoding="utf-8")
 PARSER_EXPR = (ROOT / "src/parser/expressions/parser_expr_postfix.elisa").read_text(encoding="utf-8")
+OPERATION_REFERENCES = (ROOT / "src/parser/effects/parser_effect_types.elisa").read_text(encoding="utf-8")
 PARSER_INSTALL = (ROOT / "src/parser/statements/parser_stmt_control_blocks.elisa").read_text(encoding="utf-8")
 PARSER_HANDLER = (ROOT / "src/parser/declarations/parser_decl_handler.elisa").read_text(encoding="utf-8")
 PARSER_CORE = (ROOT / "src/parser/core/parser_core.elisa").read_text(encoding="utf-8")
@@ -77,7 +78,7 @@ if not all(fragment in install_identity for fragment in (
 if "prefix_length + 2.usize() + namespace.len" not in lexical_rank:
     raise SystemExit("lexical effect lookup must test the complete namespace path at each ancestor")
 
-operation_record = function_source(PARSER_EXPR, "record_effect_operation_ref")
+operation_record = function_source(OPERATION_REFERENCES, "record_effect_operation_ref")
 if "effect_identity_for_reference(head_text, lexical_owner, token.start)" not in operation_record:
     raise SystemExit("operation heads must resolve aliases using their exact source-use offset")
 if 'effect_identity_for_reference(effect_ref, parser.current_module, effect_start_token.start)' not in PARSER_INSTALL or \
