@@ -2,9 +2,10 @@
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # `pair[0]` on a tuple reads the element at that position, like `pair._0`.
 #
-# Both compilers must accept test/parity/fixtures/tuples/tuple_index_run.elisa, which returns 0
-# at -O0 and at -O2. Both must refuse each line of the table below: a position that the tuple
-# does not have or that is not a constant integer, and a write or borrow through a position.
+# Both compilers must accept the programs tuple_index_run and tuple_index_place_run of
+# test/parity/fixtures/tuples, which return 0 at -O0 and at -O2. Both must refuse each line of
+# the table below: a position that the tuple does not have or that is not a constant integer,
+# and a write to an element, by position or by name, as the fields of a tuple are immutable.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
@@ -32,18 +33,20 @@ compile_object() {
     elisa_run_timeout 60 "${command[@]}" -emit obj "$level" -o "$WORK/program.o" "$source" >"$WORK/log" 2>&1
 }
 
-for compiler in stage0 stage1; do
-    for level in -O0 -O2; do
-        compile_object "$compiler" "$ROOT/test/parity/fixtures/tuples/tuple_index_run.elisa" "$level" ||
-            fail "$compiler $level refused tuple_index_run: $(cat "$WORK/log")"
-        if [[ ! -x "$CLANG" || ! -f "$RUNTIME" ]]; then
-            echo "  no runtime object to link: tuple_index_run was not run"
-            continue
-        fi
-        "$CLANG" -o "$WORK/program" "$WORK/program.o" "$RUNTIME" || fail "$compiler $level: tuple_index_run does not link"
-        status=0
-        elisa_run_timeout 10 "$WORK/program" || status=$?
-        [[ "$status" == 0 ]] || fail "$compiler $level: check $status of tuple_index_run failed"
+for program in tuple_index_run tuple_index_place_run; do
+    for compiler in stage0 stage1; do
+        for level in -O0 -O2; do
+            compile_object "$compiler" "$ROOT/test/parity/fixtures/tuples/$program.elisa" "$level" ||
+                fail "$compiler $level refused $program: $(cat "$WORK/log")"
+            if [[ ! -x "$CLANG" || ! -f "$RUNTIME" ]]; then
+                echo "  no runtime object to link: $program was not run"
+                continue
+            fi
+            "$CLANG" -o "$WORK/program" "$WORK/program.o" "$RUNTIME" || fail "$compiler $level: $program does not link"
+            status=0
+            elisa_run_timeout 10 "$WORK/program" || status=$?
+            [[ "$status" == 0 ]] || fail "$compiler $level: check $status of $program failed"
+        done
     done
 done
 
@@ -95,10 +98,11 @@ held = pair['a']
 _ = pair[7]
 pair[0] <- 3
 pair[1] += 4
+pair.a <- 3
+pair.b += 4
 pair[2] <- 3
 pair[index] <- 3
 pair[0] <- "a"
-borrowed: mutable i64& = &pair[0]
 number: i64 = ("a", index)[0]
 row[0].push(4)
 held = row[0].pop()
