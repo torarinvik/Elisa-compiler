@@ -865,6 +865,7 @@ for compiler in "$STAGE0" "$STAGE1"; do
             fi
         done
         "$compiler" "-$optimization" -emit obj -o "$WORK/local-wrapper.o" "$retention_fixtures/provider-local-wrapper.elisa"
+        "$compiler" "-$optimization" -emit obj -o "$WORK/qualified-local.o" "$retention_fixtures/provider-qualified-local.elisa"
     done
 done
 echo 'separate borrowed-view provider lifetimes: PASS'
