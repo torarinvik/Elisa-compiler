@@ -143,35 +143,21 @@ extend Semantic:
         # Container roots a call relocates through a user function's `mutable T&` parameters
         # (`grow(&xs)` where `def grow(ys: mutable darray[i64]&)` pushes). The callee is
         # analysed in its own scope, so the call site is the only place that can see an
-        # interior reference into `xs` outlive the growth. Nested calls in arguments count.
+        # interior reference into `xs` outlive the growth. A call in an argument is its own.
         def callee_relocation_targets(expression: Ast::Expr, calling_module: sview @source, table: SymbolTable&, out: mutable darray[RelocatedContainer]&) -> void:
             can Memory.Allocate, Abort.Panic:
-                match expression:
-                    Expr.Call(callee, arguments, argument_names, line):
-                        called: CalledFunctions = called_functions(callee, arguments.count, calling_module, table)
-                        # Receiver form `xs.grow()` / `b.add(v)`: the receiver is the callee's
-                        # first parameter, so the arguments shift by one.
-                        shift: usize = match called_function_head(callee):
-                            Expr.Field(receiver, _, _):
-                                for argument in arguments |calling_module, table, out|:
-                                    callee_relocation_targets(argument, calling_module, table, out) can Global{Read,Write}
-                                callee_relocation_targets(receiver, calling_module, table, out) can Global{Read,Write}
-                                callee_relocation_argument(called, 0, "", receiver, table, out) can Global{Read,Write}
-                                1
-                            _: 0
-                        for index in 0..<arguments.count |out|:
-                            label: sview = argument_names[index] if index < argument_names.count else ""
-                            callee_relocation_targets(arguments[index], calling_module, table, out) can Global{Read,Write} if shift == 0
-                            callee_relocation_argument(called, index + shift, label, arguments[index], table, out) can Global{Read,Write}
-                    Expr.Paren(inner, line):
-                        callee_relocation_targets(inner, calling_module, table, out) can Global{Read,Write}
-                    Expr.Unary(operator, operand, line):
-                        callee_relocation_targets(operand, calling_module, table, out) can Global{Read,Write}
-                    Expr.Binary(left, operator, right, line):
-                        callee_relocation_targets(left, calling_module, table, out) can Global{Read,Write}
-                        callee_relocation_targets(right, calling_module, table, out) can Global{Read,Write}
-                    _:
-                        pass
+                if expression is Expr.Call(callee, arguments, argument_names, _):
+                    called: CalledFunctions = called_functions(callee, arguments.count, calling_module, table)
+                    # Receiver form `xs.grow()` / `b.add(v)`: the receiver is the callee's
+                    # first parameter, so the arguments shift by one.
+                    shift: usize = match called_function_head(callee):
+                        Expr.Field(receiver, _, _):
+                            callee_relocation_argument(called, 0, "", receiver, table, out) can Global{Read,Write}
+                            1
+                        _: 0
+                    for index in 0..<arguments.count |out|:
+                        label: sview = argument_names[index] if index < argument_names.count else ""
+                        callee_relocation_argument(called, index + shift, label, arguments[index], table, out) can Global{Read,Write}
 
         # What the functions CALLED can run relocate of ARGUMENT, written at POSITION or with LABEL.
         def callee_relocation_argument(called: CalledFunctions&, position: usize, label: sview, argument: Ast::Expr, table: SymbolTable&, out: mutable darray[RelocatedContainer]&) -> void:
@@ -259,54 +245,16 @@ extend Semantic:
                 invalidate_growth_aliases(target, target_field, field_elems, function_line, line, annotations, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by) can Global{Read,Write}
                 storage_view_record_cause(target, growth_call_reason(expression), "", target_field, alias_names, alias_sources, alias_is_view) if invalidated.count > before
 
-        def invalidated_alias_use(expression: Ast::Expr, invalidated: darray[sview @source]&) -> (name: sview, pos: Ast::Pos) can[Memory.Allocate, Abort.Panic]:
-            match expression:
-                Expr.Ident(name, line):
-                    return (name, line) if fresh_wrapper_name_exists(invalidated, name) else ("", Ast::pos_at_line(0))
-                Expr.Field(receiver, field, line):
-                    return invalidated_alias_use(receiver, invalidated)
-                Expr.Index(object, index, line):
-                    return invalidated_alias_use(object, invalidated)
-                Expr.IndexN(object, arguments, line):
-                    return invalidated_alias_use(object, invalidated)
-                Expr.Unary(operator, operand, line):
-                    return invalidated_alias_use(operand, invalidated)
-                Expr.Paren(inner, line) | Expr.Move(inner, line):
-                    return invalidated_alias_use(inner, invalidated)
-                # `match t:` in value position reads the scrutinee (an enum holding a view).
-                Expr.Match(scrutinee, arms, line) | Expr.Catch(scrutinee, arms, line):
-                    return invalidated_alias_use(scrutinee, invalidated)
-                Expr.Call(callee, arguments, argument_names, line):
-                    from_callee: (name: sview, pos: Ast::Pos) = invalidated_alias_use(callee, invalidated)
-                    return from_callee if from_callee.name != ""
-                    return invalidated_alias_use_in_arguments(arguments, invalidated)
-                Expr.Binary(left, operator, right, line):
-                    found_left: (name: sview, pos: Ast::Pos) = invalidated_alias_use(left, invalidated)
-                    return found_left if found_left.name != ""
-                    return invalidated_alias_use(right, invalidated)
-                Expr.If(condition, then_value, else_value, line):
-                    # The condition is evaluated first: `x if v[0] == 1 else y` reads `v`.
-                    found_condition: (name: sview, pos: Ast::Pos) = invalidated_alias_use(condition, invalidated)
-                    return found_condition if found_condition.name != ""
-                    found_then: (name: sview, pos: Ast::Pos) = invalidated_alias_use(then_value, invalidated)
-                    return found_then if found_then.name != ""
-                    return invalidated_alias_use(else_value, invalidated)
-                Expr.Array(elements, line) | Expr.Tuple(elements, line) | Expr.SetLit(elements, line):
-                    return invalidated_alias_use_in_arguments(elements, invalidated)
-                # `submit f(v)` / `await t` parse as a statement-less value block around the
-                # operand; without this arm a stale view handed to a task was never seen.
-                Expr.Block(block_statements, block_value, block_captures, line):
-                    return invalidated_alias_use(block_value, invalidated) if block_statements.count == 0
-                    return ("", Ast::pos_at_line(0))
-                _:
-                    return ("", Ast::pos_at_line(0))
-
-        def invalidated_alias_use_in_arguments(arguments: darray[Ast::Expr]&, invalidated: darray[sview @source]&) -> (name: sview, pos: Ast::Pos):
+        # The first name of INVALIDATED that EXPRESSION reads, with its position; "" when none.
+        def invalidated_alias_use(expression: Ast::Expr, invalidated: darray[sview @source]&) -> (name: sview, pos: Ast::Pos):
             can Memory.Allocate, Abort.Panic:
-                found: mutable (name: sview, pos: Ast::Pos) = ("", Ast::pos_at_line(0))
-                for argument in arguments |found, invalidated|:
-                    found <- invalidated_alias_use(argument, invalidated) if found.name == ""
-                return found
+                return ("", Ast::pos_at_line(0)) if invalidated.count == 0
+                if expression is Expr.Ident(name, position):
+                    return (name, position) if fresh_wrapper_name_exists(invalidated, name) else ("", Ast::pos_at_line(0))
+                for operand in storage_view_operands(expression, invalidated):
+                    found: (name: sview, pos: Ast::Pos) = invalidated_alias_use(operand, invalidated)
+                    return found if found.name != ""
+                return ("", Ast::pos_at_line(0))
 
         def diagnose_invalidated_alias(expression: Ast::Expr, alias_names: darray[sview @source]&, alias_sources: darray[sview @source]&, invalidated: darray[sview @source]&, invalidated_by: darray[sview @source]&, line: u32, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -417,7 +365,7 @@ extend Semantic:
                 target_sources: mutable darray[sview @source] = []
                 for alias_index in 0..<alias_names.count |target_sources, alias_names, alias_sources, target|:
                     held_row: bool = alias_index > 0 and alias_names[alias_index - 1] == target and alias_sources[alias_index - 1] == "[held]"
-                    storage_view_push_source(alias_sources[alias_index], target_sources) if alias_names[alias_index] == target and alias_index < alias_sources.count and not held_row and alias_sources[alias_index] != "[held]"
+                    storage_view_push_source(alias_sources[alias_index], target_sources) if alias_names[alias_index] == target and alias_index < alias_sources.count and not held_row and not storage_view_row_only_borrows(alias_index, alias_names) and alias_sources[alias_index] != "[held]"
                 for source in alias_sources |index: usize = 0, invalidated, target_sources, alias_names, alias_is_view, invalidated_by, target|:
                     # Growing through a name relocates the buffer it owns or points to, never the
                     # name itself: `__with_place = &rows[i]` then `__with_place.names += x` must
