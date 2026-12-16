@@ -52,6 +52,9 @@ can Unsafe.Alias:
     copy(values[0:half], values[half:count])
 ```
 
+A single call can carry the grant itself: `copy(values[0:half],
+values[half:count]) can Unsafe.Alias`.
+
 ## What the optimiser assumes
 
 The compiler passes these guarantees to LLVM:
