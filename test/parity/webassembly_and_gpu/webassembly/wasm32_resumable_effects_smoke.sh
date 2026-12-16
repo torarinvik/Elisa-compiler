@@ -32,8 +32,6 @@ for fixture in "$FIXTURES"/resumable_*.elisa; do
     # These two need more than resumable effects. Reading a packed enum passes the runtime's
     # ctx_aos_store_record a 64-bit index, which does not link on wasm32.
     resumable_packed_store | resumable_read_in_place) continue ;;
-    # Its loop bound, the largest i64, does not fit the 32-bit counter of a wasm32 loop.
-    resumable_generator_early_stop) continue ;;
   esac
   programs=$((programs + 1))
   for level in O0 O2; do

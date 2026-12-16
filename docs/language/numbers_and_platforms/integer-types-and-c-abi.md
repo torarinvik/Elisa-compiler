@@ -19,6 +19,17 @@ This matters for a user `__cast__` hook, which only applies to the exact type it
 names. A hook declared as `__cast__(value: i64) -> i64` runs for `count.i64()`
 but not for `index.i64()` when `index` is an `int`.
 
+An integer literal takes the type of the place it is written in. On wasm32 the Stage1 compiler
+refuses a literal that does not fit a 32-bit integer there, instead of keeping its low bits:
+
+```text
+count.elisa:2:22-41: integer literal 9223372036854775807 does not fit in int, which is 32 bits wide on this target; use a wider type such as i64
+```
+
+Give the place a wider type. For a range loop, type one end: `for index in 0.i64()..<9223372036854775807`
+counts in `i64` on every target. A conversion that is written out, such as `4294967301.int()`,
+still keeps only the bits that fit.
+
 Both compilers use these widths. Use explicit-width types for file formats,
 network protocols, or values that must have the same width across targets.
 On wasm32, generated JavaScript/TypeScript bindings expose `int` as `number`;
@@ -49,6 +60,7 @@ all C bindings.
 
 Validation: `bash test/parity/backend_and_llvm/extern_abi/int_c_abi_smoke.sh` runs native and wasm32 probes
 against both compilers, including signed C returns and generated JS bindings.
+`bash test/parity/webassembly_and_gpu/webassembly/wasm32_literal_width_smoke.sh` checks the literals on wasm32.
 
 ## C functions as values
 
