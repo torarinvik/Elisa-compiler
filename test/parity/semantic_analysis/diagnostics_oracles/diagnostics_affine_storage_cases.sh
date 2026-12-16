@@ -44,6 +44,10 @@ run_case inferred_owners pos "$FIXTURES/ownership/owning_aggregates/inferred_own
 run_case inferred_owners pos "$FIXTURES/ownership/owning_aggregates/inferred_owners.pos.elisa" 'linear value "either" must be consumed before scope exit'
 run_case inferred_owners pos "$FIXTURES/ownership/owning_aggregates/inferred_owners.pos.elisa" 'linear value "picked" must be consumed before scope exit'
 run_case inferred_owners neg "$FIXTURES/ownership/owning_aggregates/inferred_owners.neg.elisa" "linear value"
+run_case matched_payloads pos "$FIXTURES/ownership/owning_aggregates/matched_payloads.pos.elisa" 'linear value left unnamed by this match arm must be consumed; bind it to a name'
+run_case matched_payloads pos "$FIXTURES/ownership/owning_aggregates/matched_payloads.pos.elisa" 'linear value "held.token" must be consumed before scope exit'
+run_case matched_payloads pos "$FIXTURES/ownership/owning_aggregates/matched_payloads.pos.elisa" 'linear value "held._1" must be consumed before scope exit'
+run_case matched_payloads neg "$FIXTURES/ownership/owning_aggregates/matched_payloads.neg.elisa" "linear value"
 run_case nested_owners pos "$FIXTURES/ownership/owning_aggregates/nested_owners.pos.elisa" 'linear value "outer.inner" must be consumed before scope exit'
 run_case nested_owners pos "$FIXTURES/ownership/owning_aggregates/nested_owners.pos.elisa" 'linear value returned by this call must be consumed; bind it to a name'
 run_case nested_owners pos "$FIXTURES/ownership/owning_aggregates/nested_owners.pos.elisa" 'linear value "outer" must be consumed before scope exit'

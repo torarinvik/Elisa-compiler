@@ -1,0 +1,99 @@
+"""
+What the arms of a `match` over an enum leave behind. A `_` arm runs for the variants that the
+arms before it do not always take. Where a variable holds the enum, the variable owes what an
+arm leaves. A call's result has no owner to answer for it, so each arm over one has to name
+every payload that must be used up.
+"""
+extend Semantic:
+    private:
+        # Whether `pattern` matches every value of `variant`: it tests none of its payloads.
+        def affine_pattern_takes(pattern: Ast::Pattern, variant: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return any option in affine_pattern_options(pattern) where affine_pattern_variant(option) == variant and affine_fields_always_match(option)
+
+        def affine_fields_always_match(pattern: Ast::Pattern) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return match pattern:
+                    Pattern.Variant(_, fields) | Pattern.Struct(_, fields): not (any field in fields where not affine_field_always_matches(field))
+                    _: false
+
+        def affine_field_always_matches(field: Ast::Pattern) -> bool:
+            return match affine_field_pattern(field):
+                Pattern.Wildcard | Pattern.Binding(_): true
+                _: false
+
+        # The pattern a payload is matched with: `part` in `Full(token: part)`.
+        def affine_field_pattern(field: Ast::Pattern) -> Ast::Pattern:
+            can Abort.Panic:
+                return match field:
+                    Pattern.Field(_, patterns) if patterns.count == 1: patterns[0]
+                    _: field
+
+        def affine_is_wildcard(pattern: Ast::Pattern) -> bool:
+            return match pattern:
+                Pattern.Wildcard: true
+                Pattern.Binding(name): name == "_"
+                _: false
+
+        # The variants of the enum `name` that the arms before `index` can leave to it.
+        def affine_variants_left(arms: darray[Ast::MatchArm]&, index: usize, name: sview, table: SymbolTable&) -> darray[sview]:
+            can Memory.Allocate, Abort.Panic:
+                left: mutable darray[sview] = []
+                for row in 0..<table.enum_payload_owner.count |left|:
+                    variant: sview = table.enum_payload_variant[row]
+                    continue if not affine_payload_of(row, name, table) or affine_consumed(left, variant)
+                    taken: bool = any arm in arms[0..<index] where arm.guard is Expr.Absent and affine_pattern_takes(arm.pattern, variant)
+                    left.push(variant) if not taken
+                return left
+
+        # Marks what `place`, of type `type_id`, cannot hold where the `_` arm at `index` runs.
+        def affine_note_variants_left(arms: darray[Ast::MatchArm]&, index: usize, place: sview, type_id: u32, consumed: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if place == "" or not affine_is_wildcard(arms[index].pattern) or not affine_is_enum(type_id, table)
+                name: sview = interned_name(type_id, table)
+                left: darray[sview] = affine_variants_left(arms, index, name, table)
+                table <- affine_note_variants(place, name, left, consumed, table)
+
+        # Refuses each arm over a call's result that passes over a payload which must be used up.
+        def report_affine_skipped(arms: darray[Ast::MatchArm]&, type_id: u32, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return if not affine_is_enum(type_id, table)
+                name: sview = interned_name(type_id, table)
+                for index, arm in arms.enumerate() |table| -> table:
+                    skipped: bool = affine_variants_owe(affine_variants_left(arms, index, name, table), name, linear_types, table) if affine_is_wildcard(arm.pattern) else affine_pattern_skips(arm.pattern, type_id, linear_types, table)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.LinearScopeExit, name: "", line: arm.pos.line, pos: arm.pos, expected: "skipped", actual: ""}) if skipped
+
+        def affine_variants_owe(variants: darray[sview], name: sview, linear_types: darray[LinearDeclaration]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return any row in 0..<table.enum_payload_owner.count where affine_payload_of(row, name, table) and affine_consumed(variants, table.enum_payload_variant[row]) and affine_type_owes(table.enum_payload_type_id[row], 0, linear_types, table)
+
+        # Whether `pattern`, matched with a value of type `type_id`, passes over a value that
+        # must be used up.
+        def affine_pattern_skips(pattern: Ast::Pattern, type_id: u32, linear_types: darray[LinearDeclaration]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return affine_type_owes(type_id, 0, linear_types, table) if affine_is_wildcard(pattern)
+                return false if not affine_is_enum(type_id, table)
+                name: sview = interned_name(type_id, table)
+                for option in affine_pattern_options(pattern):
+                    match option:
+                        Pattern.Variant(path, fields) | Pattern.Struct(path, fields):
+                            return true if affine_fields_skip(fields, name, affine_last_segment(path), linear_types, table)
+                        _:
+                            pass
+                return false
+
+        # Whether `fields` leave out or pass over a payload of `variant` that must be used up.
+        def affine_fields_skip(fields: darray[Ast::Pattern], name: sview, variant: sview, linear_types: darray[LinearDeclaration]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for row in 0..<table.enum_payload_owner.count:
+                    continue if table.enum_payload_variant[row] != variant or not affine_payload_of(row, name, table)
+                    type_id: u32 = table.enum_payload_type_id[row]
+                    found: mutable bool = false
+                    for position, field in fields.enumerate() |found|:
+                        selector: sview = label if field is Pattern.Field(label, _) else ""
+                        given: bool = table.enum_payload_name[row] == selector if selector != "" else table.enum_payload_position[row].usize() == position
+                        continue if not given
+                        return true if affine_pattern_skips(affine_field_pattern(field), type_id, linear_types, table)
+                        found <- true
+                    return true if not found and affine_type_owes(type_id, 0, linear_types, table)
+                return false
