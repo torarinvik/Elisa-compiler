@@ -5,7 +5,10 @@
 # a struct, a tuple, an optional); stage1 accepted all of them and the caller read freed memory.
 # A result that copies, or that borrows from the caller, still compiles and runs.
 #
-# The second half: a `view[u8]` given for an `sview` parameter is a type mismatch. stage1 let it
+# Only a fixed array keeps its elements in the frame: a slice of one is refused, a slice of a
+# list or of another view is not.
+#
+# The last part: a `view[u8]` given for an `sview` parameter is a type mismatch. stage1 let it
 # through to the backend, which then made invalid LLVM IR.
 #
 # Each reject_*.elisa has the sentences stage0 gives in reject_*.expected.
@@ -31,15 +34,18 @@ for fixture in "$FIXTURES"/reject_*.elisa; do
   diff -u "$FIXTURES/$name.expected" "$work/actual.txt" >&2 || fail "$name: other diagnostics than stage0"
 done
 
-if ! "$ELISAC" -emit obj -o "$work/accept.o" "$FIXTURES/accept_calls.elisa" > "$work/out.txt" 2>&1; then
-  fail "accept_calls: rejected: $(grep -v 'warning:' "$work/out.txt" | head -1 || true)"
-elif ! cc "$work/accept.o" "$RUNTIME" -o "$work/accept" 2> "$work/link.txt"; then
-  fail "accept_calls: does not link"
-else
-  status=0
-  "$work/accept" || status=$?
-  [ "$status" -eq 0 ] || fail "accept_calls: exited $status"
-fi
+for fixture in "$FIXTURES"/accept_*.elisa; do
+  name="$(basename "$fixture" .elisa)"
+  if ! "$ELISAC" -emit obj -o "$work/accept.o" "$fixture" > "$work/out.txt" 2>&1; then
+    fail "$name: rejected: $(grep -v 'warning:' "$work/out.txt" | head -1 || true)"
+  elif ! cc "$work/accept.o" "$RUNTIME" -o "$work/accept" 2> "$work/link.txt"; then
+    fail "$name: does not link"
+  else
+    status=0
+    "$work/accept" || status=$?
+    [ "$status" -eq 0 ] || fail "$name: exited $status"
+  fi
+done
 
 [ "$failures" -eq 0 ] || { echo "call result region smoke: $failures failure(s)" >&2; exit 1; }
 echo "call result region smoke OK: borrowed results stay in their region, copies and the caller's views leave it"
