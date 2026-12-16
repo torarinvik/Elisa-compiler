@@ -120,32 +120,6 @@ extend Semantic:
                     start <- position + 1 if name[position] == ':'
                 return string_view_slice(name, i64(start), i64(length))
 
-        # Whether CALLEE's positional parameter POSITION is a `mutable T&` borrow whose type can
-        # hold relocatable storage. Only a scalar pointee is known not to: a darray, a struct
-        # with a darray field or a generic may be grown by the callee through the borrow.
-        # Advance a call-local cursor to POSITION in CALLEE's flattened parameter rows.
-        # Callers ask for positions in ascending order, so one invocation continues where
-        # the previous one stopped instead of restarting the same-hash chain per argument.
-        def storage_callee_param_may_relocate_at(table: SymbolTable&, callee: sview, position: usize, cur: mutable u32&, seen: mutable usize&) -> bool:
-            can Abort.Panic:
-                while cur != 4294967295:
-                    row: usize = cur.usize()
-                    cur <- table.function_param_name_next[row]
-                    if table.function_param_owner[row] == callee:
-                        if seen == position:
-                            seen <- seen + 1
-                            return table.function_param_mutable_ref[row] and not (storage_scalar_pointee(table.function_param_type_id[row], table) can Unsafe.Alias)
-                        seen <- seen + 1
-                return false
-
-        # One-shot query for callers that do not visit positions sequentially. Ordered
-        # argument walkers keep a cursor and use the helper above to avoid rescanning.
-        def storage_callee_param_may_relocate(table: SymbolTable&, callee: sview, position: usize) -> bool:
-            can Abort.Panic:
-                cur: mutable u32 = function_param_chain_head(table, callee)
-                seen: mutable usize = 0
-                return storage_callee_param_may_relocate_at(table, callee, position, cur, seen)
-
         # Whether TYPE_ID, seen through reference/optional layers, is a scalar. Unknown (0) is
         # NOT scalar: an unmodeled parameter type must keep invalidating. Optional scalar
         # pointers (for example `u8&?&`) carry a pointer value, not a relocatable container.
@@ -157,101 +131,89 @@ extend Semantic:
                 kind: SemTypeKind = interned_kind(current, table)
                 return current != 0 and (kind == SemTypeKind.Int or kind == SemTypeKind.Float or kind == SemTypeKind.Bool or kind == SemTypeKind.Char)
 
+        # A container a call may relocate: FIELD is the direct field `f` when the relocating
+        # argument is exactly `root.f` (the callee can only grow that field), else "" for the
+        # whole root; CALLEE, declared in MODULE, is the function the container is lent to.
+        struct RelocatedContainer:
+            root: sview @source
+            field: sview @source
+            callee: sview @source
+            module: sview @source
+
         # Container roots a call relocates through a user function's `mutable T&` parameters
         # (`grow(&xs)` where `def grow(ys: mutable darray[i64]&)` pushes). The callee is
         # analysed in its own scope, so the call site is the only place that can see an
         # interior reference into `xs` outlive the growth. Nested calls in arguments count.
-        def callee_relocation_targets(expression: Ast::Expr, table: SymbolTable&, out: mutable darray[sview]&) -> void:
+        def callee_relocation_targets(expression: Ast::Expr, calling_module: sview @source, table: SymbolTable&, out: mutable darray[RelocatedContainer]&) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
                     Expr.Call(callee, arguments, argument_names, line):
-                        callee_name: sview = ident_name_of(callee)
-                        param_cursor: mutable u32 = 4294967295
-                        param_cursor_ready: mutable bool = false
-                        seen_params: mutable usize = 0
-                        for argument in arguments |position: usize = 0, out, callee_name, table, param_cursor, param_cursor_ready, seen_params|:
-                            callee_relocation_targets(argument, table, out) can Global{Read,Write}
-                            root: sview = storage_view_place_root(argument) if callee_name != "" else ""
-                            may_relocate: mutable bool = false
-                            if root != "" and callee_name != "":
-                                if not param_cursor_ready:
-                                    param_cursor <- function_param_chain_head(table, callee_name)
-                                    param_cursor_ready <- true
-                                may_relocate <- storage_callee_param_may_relocate_at(table, callee_name, position, param_cursor, seen_params)
-                            callee_relocation_summarised(root, argument, callee_name, position, table, out) can Global{Read,Write} if root != "" and may_relocate
-                            position <- position + 1
+                        called: CalledFunctions = called_functions(callee, arguments.count, calling_module, table)
                         # Receiver form `xs.grow()` / `b.add(v)`: the receiver is the callee's
                         # first parameter, so the arguments shift by one.
-                        match callee:
-                            Expr.Field(receiver, method, field_line):
-                                if callee_name == "" and function_param_chain_head(table, method) != 4294967295:
-                                    method_cursor: mutable u32 = function_param_chain_head(table, method)
-                                    method_seen: mutable usize = 0
-                                    callee_relocation_targets(receiver, table, out) can Global{Read,Write}
-                                    receiver_root: sview = storage_view_place_root(receiver)
-                                    receiver_may_relocate: bool = storage_callee_param_may_relocate_at(table, method, 0, method_cursor, method_seen) if receiver_root != "" else false
-                                    callee_relocation_summarised(receiver_root, receiver, method, 0, table, out) can Global{Read,Write} if receiver_root != "" and receiver_may_relocate
-                                    for argument in arguments |shifted: usize = 1, out, method, table, method_cursor, method_seen|:
-                                        argument_root: sview = storage_view_place_root(argument)
-                                        argument_may_relocate: bool = storage_callee_param_may_relocate_at(table, method, shifted, method_cursor, method_seen) if argument_root != "" else false
-                                        callee_relocation_summarised(argument_root, argument, method, shifted, table, out) can Global{Read,Write} if argument_root != "" and argument_may_relocate
-                                        shifted <- shifted + 1
-                            _:
-                                pass
+                        shift: usize = match called_function_head(callee):
+                            Expr.Field(receiver, _, _):
+                                for argument in arguments |calling_module, table, out|:
+                                    callee_relocation_targets(argument, calling_module, table, out) can Global{Read,Write}
+                                callee_relocation_targets(receiver, calling_module, table, out) can Global{Read,Write}
+                                callee_relocation_argument(called, 0, "", receiver, table, out) can Global{Read,Write}
+                                1
+                            _: 0
+                        for index in 0..<arguments.count |out|:
+                            label: sview = argument_names[index] if index < argument_names.count else ""
+                            callee_relocation_targets(arguments[index], calling_module, table, out) can Global{Read,Write} if shift == 0
+                            callee_relocation_argument(called, index + shift, label, arguments[index], table, out) can Global{Read,Write}
                     Expr.Paren(inner, line):
-                        callee_relocation_targets(inner, table, out) can Global{Read,Write}
+                        callee_relocation_targets(inner, calling_module, table, out) can Global{Read,Write}
                     Expr.Unary(operator, operand, line):
-                        callee_relocation_targets(operand, table, out) can Global{Read,Write}
+                        callee_relocation_targets(operand, calling_module, table, out) can Global{Read,Write}
                     Expr.Binary(left, operator, right, line):
-                        callee_relocation_targets(left, table, out) can Global{Read,Write}
-                        callee_relocation_targets(right, table, out) can Global{Read,Write}
+                        callee_relocation_targets(left, calling_module, table, out) can Global{Read,Write}
+                        callee_relocation_targets(right, calling_module, table, out) can Global{Read,Write}
                     _:
                         pass
 
+        # What the functions CALLED can run relocate of ARGUMENT, written at POSITION or with LABEL.
+        def callee_relocation_argument(called: CalledFunctions&, position: usize, label: sview, argument: Ast::Expr, table: SymbolTable&, out: mutable darray[RelocatedContainer]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                root: sview = storage_view_place_root(argument)
+                return if root == "" or root == "[held]"
+                while declaration != SYMBOL_INDEX_ROW_NONE |declaration: u32 = first_called_function(called, table), out|:
+                    parameter: CalledParameter = called_parameter(declaration, position, label, table)
+                    callee_relocation_summarised(root, argument, declaration, parameter.position, table, out) can Global{Read,Write} if called_parameter_may_relocate(parameter, table)
+                    declaration <- next_called_function(called, declaration, table)
+
         # A relocating argument mapped through the callee's field-growth summary: a bare
         # root invalidates only the fields the callee grows; `root.f` (or a deeper place)
-        # survives a callee that grows nothing. Unsummarised callees keep the old pairs.
-        def callee_relocation_summarised(root: sview @source, argument: Ast::Expr, callee: sview @source, position: usize, table: SymbolTable&, out: mutable darray[sview]&) -> void:
+        # survives a callee that grows nothing. Unsummarised callees relocate the whole place.
+        def callee_relocation_summarised(root: sview @source, argument: Ast::Expr, declaration: u32, position: usize, table: SymbolTable&, out: mutable darray[RelocatedContainer]&) -> void:
             can Memory.Allocate, Abort.Panic:
+                callee: Symbol& = &table.symbols[declaration.usize()]
                 fields: mutable darray[sview @source] = []
-                if not param_growth_fields(table, callee, position, fields) can Global{Read,Write}:
-                    callee_relocation_push(root, storage_view_direct_field(argument), callee, out)
+                summarised: bool = param_growth_fields(table, called_function_key(declaration, table), position, fields) can Global{Read,Write}
+                return if summarised and fields.count == 0
+                if summarised and pgs_top_field(argument, root) == "" and storage_view_direct_field(argument) == "" and pgs_is_bare(argument, root):
+                    for field in fields |out|:
+                        callee_relocation_push(RelocatedContainer{root: root, field: field, callee: callee.name, module: callee.module_owner}, out)
                     return
-                return if fields.count == 0
-                if storage_view_place_root(argument) == root and pgs_top_field(argument, root) == "" and storage_view_direct_field(argument) == "" and pgs_is_bare(argument, root):
-                    for field in fields |root, callee, out|:
-                        callee_relocation_push(root, field, callee, out)
-                    return
-                callee_relocation_push(root, storage_view_direct_field(argument), callee, out)
+                callee_relocation_push(RelocatedContainer{root: root, field: storage_view_direct_field(argument), callee: callee.name, module: callee.module_owner}, out)
 
-        # Flat (root, field, callee) triples: FIELD is the direct field `f` when the relocating
-        # argument is exactly `root.f` (the callee can only grow that field), else "" for the
-        # whole root; CALLEE names the function the container is lent to.
-        def callee_relocation_push(root: sview @source, field: sview @source, callee: sview @source, out: mutable darray[sview]&) -> void:
+        def callee_relocation_push(relocated: RelocatedContainer, out: mutable darray[RelocatedContainer]&) -> void:
             can Memory.Allocate, Abort.Panic:
-                return if root == "" or root == "[held]"
-                triple: mutable usize = 0
-                while triple + 2 < out.count |triple, out, root, field|:
-                    return if out[triple] == root and out[triple + 1] == field
-                    triple <- triple + 3
-                out.push(root)
-                out.push(field)
-                out.push(callee)
+                out.push(relocated) if not any known in out where known.root == relocated.root and known.field == relocated.field
 
-        def invalidate_callee_relocations(expression: Ast::Expr, field_elems: darray[sview]&, function_line: u32, line: u32, annotations: darray[Ast::LocalRegionAnnotation]&, stable_regions: darray[sview @source]&, stable_darrays: darray[sview @source]&, alias_names: mutable darray[sview @source]&, alias_sources: mutable darray[sview @source]&, alias_is_view: mutable darray[bool]&, invalidated: mutable darray[sview @source]&, invalidated_by: mutable darray[sview @source]&, table: SymbolTable&) -> void:
+        def invalidate_callee_relocations(expression: Ast::Expr, field_elems: darray[sview]&, function_line: u32, line: u32, annotations: darray[Ast::LocalRegionAnnotation]&, stable_regions: darray[sview @source]&, stable_darrays: darray[sview @source]&, alias_names: mutable darray[sview @source]&, alias_sources: mutable darray[sview @source]&, alias_is_view: mutable darray[bool]&, invalidated: mutable darray[sview @source]&, invalidated_by: mutable darray[sview @source]&, calling_module: sview @source, table: mutable SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
-                targets: mutable darray[sview @source] = []
-                callee_relocation_targets(expression, table, targets) can Global{Read,Write}
-                triple: mutable usize = 0
-                while triple + 2 < targets.count |triple, targets, field_elems, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by|:
+                targets: mutable darray[RelocatedContainer] = []
+                callee_relocation_targets(expression, calling_module, table, targets) can Global{Read,Write}
+                for relocated in targets |alias_names, alias_sources, alias_is_view, invalidated, invalidated_by, table|:
                     before: usize = invalidated.count
-                    invalidate_growth_aliases(targets[triple], targets[triple + 1], field_elems, function_line, line, annotations, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by) can Global{Read,Write}
-                    storage_view_record_cause(targets[triple], "mutable borrow", targets[triple + 2], "", alias_names, alias_sources, alias_is_view) if invalidated.count > before
-                    triple <- triple + 3
+                    invalidate_growth_aliases(relocated.root, relocated.field, field_elems, function_line, line, annotations, stable_regions, stable_darrays, alias_names, alias_sources, alias_is_view, invalidated, invalidated_by) can Global{Read,Write}
+                    storage_view_record_cause(relocated.root, "mutable borrow", dotted_declaration_name(relocated.module, relocated.callee, table), "", alias_names, alias_sources, alias_is_view) if invalidated.count > before
 
         # A "[cause]" marker names the mutation that last invalidated views of ROOT in three
         # rows: ("[cause]", ROOT), (REASON, CALLEE) and ("[cause-field]", FIELD). CALLEE is the
-        # function a container is lent to by a mutable borrow; FIELD is the direct field the
+        # dotted path of the function a container is lent to by a mutable borrow; FIELD is the direct field the
         # mutation grows (`bag.items.push`). The diagnostic reads the latest marker of its root.
         def storage_view_record_cause(root: sview @source, reason: sview @source, detail: sview @source, field: sview @source, alias_names: mutable darray[sview @source]&, alias_sources: mutable darray[sview @source]&, alias_is_view: mutable darray[bool]&) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -380,11 +342,9 @@ extend Semantic:
                 recorded_backing: sview @source =
                     for index in 0..<alias_names.count |recorded_backing: sview @source = ""| -> recorded_backing:
                         recorded_backing <- alias_sources[index + 1] if alias_names[index] == "[backing]" and alias_sources[index] == alias and index + 1 < alias_sources.count
-                # Stage0 names a callee declared in a module by its module path.
-                rebind callee_name: sview @source, table = module_qualified_name(only_function_module(table, callee) if callee != "" else "", callee, table)
                 rebind mutated_path: sview @source, table = module_qualified_name(by if mutated_field != "" else "", mutated_field if mutated_field != "" else by, table)
                 rebind backing_path: sview @source, table = module_qualified_name(by if view_field != "" else "", view_field, table)
-                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.StorageDependencyInvalidated, name: alias, pos: alias_pos, line: line, expected: mutated_place if mutated_place != "" else mutated_path, actual: cause, detail: callee_name, detail2: recorded_backing if recorded_backing != "" else backing_path, detail3: container_aliases})
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.StorageDependencyInvalidated, name: alias, pos: alias_pos, line: line, expected: mutated_place if mutated_place != "" else mutated_path, actual: cause, detail: callee, detail2: recorded_backing if recorded_backing != "" else backing_path, detail3: container_aliases})
 
         # `move xs` (a consuming call argument, a value, or a `for e in move xs` drain) hands
         # xs's buffer and elements to a new owner: every view or interior reference taken into

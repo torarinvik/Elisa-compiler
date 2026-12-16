@@ -12,7 +12,8 @@
 # to an unknown call, bound to a ref, captured by a lambda or block clause, or an
 # unmatched statement / expression kind. Each darray buffer generation is its own lifetime:
 # a field that is pushed, reassigned, cleared or handed out mutably counts as grown.
-# Same-named functions are UNIONED (name-only resolution). The summary is the LEAST
+# Functions that share a name are known by their module path (`Loose.add`), and a call is
+# read for every declaration it can run (called_functions.elisa). The summary is the LEAST
 # fixpoint: every summarised parameter starts at "grows nothing" and rounds add fields
 # until no row changes. If it does not converge, no summary is published and every call
 # keeps the whole-root behaviour.
@@ -110,6 +111,8 @@ extend Semantic:
             # scheduler reads these only after the first summary pass.
             looked_up: mutable darray[u64] = []
             collect_looked_up: mutable bool = false
+            # The module of the function being summarised.
+            calling_module: mutable sview = ""
 
         def pgs_key(function: sview, tag: sview) -> u64:
             can Abort.Panic:
@@ -273,8 +276,8 @@ extend Semantic:
                     triple <- table.param_growth_index_next[triple.usize()]
                 return known
 
-        # One argument passed to a user function at POSITION.
-        def pgs_user_argument(callee: sview, position: usize, argument: Ast::Expr, param: sview, escape: bool, prior: mutable PgsPrior&, table: SymbolTable&, out: mutable darray[sview]&) -> void:
+        # One argument passed to the functions CALLED can run, written at POSITION or with LABEL.
+        def pgs_user_argument(called: CalledFunctions&, position: usize, label: sview, argument: Ast::Expr, param: sview, escape: bool, prior: mutable PgsPrior&, table: SymbolTable&, out: mutable darray[sview]&) -> void:
             can Memory.Allocate, Abort.Panic:
                 rooted: bool = storage_view_place_root(argument) == param
                 if not rooted:
@@ -285,7 +288,14 @@ extend Semantic:
                 if escape:
                     pgs_place_grows(argument, param, out)
                     return
-                return if not storage_callee_param_may_relocate(table, callee, position)
+                while declaration != SYMBOL_INDEX_ROW_NONE |declaration: u32 = first_called_function(called, table), prior, out|:
+                    parameter: CalledParameter = called_parameter(declaration, position, label, table)
+                    pgs_parameter_grows(called_function_key(declaration, table), parameter.position, argument, param, prior, out) can Global{Read,Write} if called_parameter_may_relocate(parameter, table)
+                    declaration <- next_called_function(called, declaration, table)
+
+        # ARGUMENT is lent to parameter POSITION of CALLEE, which may grow it.
+        def pgs_parameter_grows(callee: sview, position: usize, argument: Ast::Expr, param: sview, prior: mutable PgsPrior&, out: mutable darray[sview]&) -> void:
+            can Memory.Allocate, Abort.Panic:
                 fields: mutable darray[sview] = []
                 if not pgs_callee_fields(callee, position, prior, fields) can Global{Read,Write}:
                     pgs_place_grows(argument, param, out)
@@ -302,35 +312,26 @@ extend Semantic:
 
         def pgs_call(callee: Ast::Expr, arguments: darray[Ast::Expr]&, argument_names: darray[sview]&, param: sview, escape: bool, prior: mutable PgsPrior&, table: SymbolTable&, out: mutable darray[sview]&) -> void:
             can Memory.Allocate, Abort.Panic:
-                named: mutable bool = false
-                for argument_name in argument_names |named|:
-                    named <- true if argument_name != ""
-                match callee:
+                head: Ast::Expr = called_function_head(callee)
+                match head:
+                    Expr.Ident(name, _) | Expr.Scope(_, name, _) if pgs_is_user_function(table, name):
+                        called: CalledFunctions = called_functions(head, arguments.count, prior.calling_module, table)
+                        pgs_user_arguments(called, 0, arguments, argument_names, param, escape, prior, table, out) can Global{Read,Write}
                     Expr.Ident(name, _):
-                        if pgs_is_user_function(table, name) and not named:
-                            for argument in arguments |position: usize = 0, name, param, escape, prior, table, out|:
-                                pgs_user_argument(name, position, argument, param, escape, prior, table, out) can Global{Read,Write}
-                                position <- position + 1
-                            return
                         reads: bool = vro_view_builtin(name) and not escape
                         for argument in arguments |param, reads, prior, table, out|:
                             pgs_expr(argument, param, not reads, false, prior, table, out) can Global{Read,Write}
-                        return
                     Expr.Field(receiver, method, _):
                         receiver_rooted: bool = storage_view_place_root(receiver) == param
-                        if pgs_is_user_function(table, method) and not named:
+                        if pgs_is_user_function(table, method):
+                            called: CalledFunctions = called_functions(head, arguments.count, prior.calling_module, table)
                             if receiver_rooted:
-                                pgs_user_argument(method, 0, receiver, param, escape, prior, table, out) can Global{Read,Write}
-                                for argument in arguments |position: usize = 1, method, param, escape, prior, table, out|:
-                                    pgs_user_argument(method, position, argument, param, escape, prior, table, out) can Global{Read,Write}
-                                    position <- position + 1
-                                return
-                            # `T.m(args)` or `value.m(args)`: union both position readings.
-                            pgs_expr(receiver, param, false, false, prior, table, out) can Global{Read,Write}
-                            for argument in arguments |position: usize = 0, method, param, escape, prior, table, out|:
-                                pgs_user_argument(method, position, argument, param, escape, prior, table, out) can Global{Read,Write}
-                                pgs_user_argument(method, position + 1, argument, param, escape, prior, table, out) can Global{Read,Write}
-                                position <- position + 1
+                                pgs_user_argument(called, 0, "", receiver, param, escape, prior, table, out) can Global{Read,Write}
+                            else:
+                                # `T.m(args)` or `value.m(args)`: union both position readings.
+                                pgs_expr(receiver, param, false, false, prior, table, out) can Global{Read,Write}
+                                pgs_user_arguments(called, 0, arguments, argument_names, param, escape, prior, table, out) can Global{Read,Write}
+                            pgs_user_arguments(called, 1, arguments, argument_names, param, escape, prior, table, out) can Global{Read,Write}
                             return
                         if receiver_rooted:
                             pgs_place_indices(receiver, param, prior, table, out) can Global{Read,Write}
@@ -339,11 +340,17 @@ extend Semantic:
                             pgs_expr(receiver, param, escape, false, prior, table, out) can Global{Read,Write}
                         for argument in arguments |param, prior, table, out|:
                             pgs_expr(argument, param, true, false, prior, table, out) can Global{Read,Write}
-                        return
                     _:
                         pgs_expr(callee, param, true, false, prior, table, out) can Global{Read,Write}
                         for argument in arguments |param, prior, table, out|:
                             pgs_expr(argument, param, true, false, prior, table, out) can Global{Read,Write}
+
+        # The written arguments of a call, the first one filling parameter FIRST_POSITION.
+        def pgs_user_arguments(called: CalledFunctions&, first_position: usize, arguments: darray[Ast::Expr]&, argument_names: darray[sview]&, param: sview, escape: bool, prior: mutable PgsPrior&, table: SymbolTable&, out: mutable darray[sview]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for index in 0..<arguments.count |prior, out|:
+                    label: sview = argument_names[index] if index < argument_names.count else ""
+                    pgs_user_argument(called, first_position + index, label, arguments[index], param, escape, prior, table, out) can Global{Read,Write}
 
         # Classifies every use of PARAM in EXPRESSION. ESCAPE: the value is kept (bound,
         # stored, returned, handed out mutably). CAPTURED: inside a lambda -- any use is whole.
