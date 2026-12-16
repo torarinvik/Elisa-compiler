@@ -26,7 +26,7 @@ extend Parser:
                 elif declaration is Decl.Scoped(scoped_body, scoped_pos):
                     effect_collect_template_declarations(scoped_body, markers, source_owner, templates, owners) can Global{Read,Write}
 
-        def effect_register_clone_templates(parser: lmut Parser, templates: darray[Ast::Decl]&, owners: darray[sview @source]&, effect_ref: sview @source, handler_name: sview @source) -> void:
+        def effect_register_clone_templates(parser: lmut Parser, templates: darray[Ast::Decl]&, owners: darray[sview @source]&, effect_ref: sview @source, handler_name: sview @source, caller: u32, local: u32) -> void:
             for template_index in 0..<templates.count |parser, templates, owners, effect_ref, handler_name|:
                 declaration: Ast::Decl = templates[template_index] can Abort.Panic
                 if declaration is Decl.Func(source_name, source_params, source_return, source_body, source_effects, source_decorators, source_line):
@@ -34,6 +34,11 @@ extend Parser:
                     for required_effect in source_effects |parser, environment_complete, owners, template_index|:
                         environment_complete <- false if parser.effect_template_row_is_abstract(required_effect) and not parser.effect_environment_may_cover(required_effect, parser.effect_active_install, source_line.line, source_line.offset, owners[template_index])
                     continue if not environment_complete
+                    if caller != 0:
+                        # Ordinary lexical and caller-only clones already exist.
+                        needs_local = any required in source_effects where parser.effect_template_row_is_abstract(required) and not parser.effect_environment_may_cover(required, caller, source_line.line, source_line.offset, owners[template_index])
+                        needs_caller = any required in source_effects where parser.effect_template_row_is_abstract(required) and not parser.effect_environment_may_cover(required, local, source_line.line, source_line.offset, owners[template_index])
+                        continue if not needs_local or not needs_caller
                     for template_effect in source_effects |parser, source_name, source_line, handler_name, effect_ref, source_params, owners, template_index|:
                         if parser.effect_template_row_is_abstract(template_effect):
                             required_count: mutable usize = source_params.count
@@ -92,8 +97,97 @@ extend Parser:
                 continue if effect_ref == "" or parser.effect_install_handler_identity_at(install_id) == 0
                 handler_name: sview @source = install_annotation.name
                 parser.effect_active_install <- install_id
-                parser <- parser.effect_register_clone_templates(templates, owners, effect_ref, handler_name) can Global{Read,Write}
+                parser <- parser.effect_register_clone_templates(templates, owners, effect_ref, handler_name, 0, 0) can Global{Read,Write}
+            # New specializations can themselves install handlers. Discover
+            # their complete environments before rewriting any call sites.
+            index: mutable usize = 0
+            while index < parser.effect_clone_names.count |index, parser|:
+                caller = parser.effect_clone_install_ids[index]
+                source_line = parser.effect_clone_source_lines[index]
+                source_offset = parser.effect_clone_source_offsets[index]
+                index <- index + 1.usize()
+                sites: mutable darray[u32] = []
+                for declaration in templates |sites|:
+                    if declaration is Decl.Func(_, _, _, body, _, _, position):
+                        if position.line == source_line and position.offset == source_offset:
+                            parser.effect_local_sites(body, sites)
+                            break
+                for local in sites |parser|:
+                    continue if parser.effect_nested_site(local, caller) != 0
+                    rebind nested: u32, parser = parser.effect_register_nested_site(local, caller) can Global{Read,Write}
+                    continue if nested == 0
+                    local_effect: sview @source = parser.effect_install_effects[(local - 1).usize()]
+                    local_handler: sview @source = parser.effect_install_handlers[(local - 1).usize()]
+                    parser.effect_active_install <- nested
+                    parser <- parser.effect_register_clone_templates(templates, owners, local_effect, local_handler, caller, local) can Global{Read,Write}
+
             parser.effect_active_install <- 0
+
+        # A static handler in a template has two scopes. Its lexical parents
+        # supply local captures, and the caller supplies the clone's formals.
+        # Keep the original source row intact for every other caller.
+        def effect_local_sites(parser: Parser&, statements: darray[Ast::Stmt]&, sites: mutable darray[u32]&) -> void:
+            for statement in statements |sites|:
+                match statement:
+                    Stmt.Block(kind, _, _, body, position):
+                        if kind == "can":
+                            installation = parser.effect_install_id_at(position.line, position.offset)
+                            sites.push(installation) if installation != 0
+                        parser.effect_local_sites(body, sites)
+                    Stmt.If(_, yes, no, _):
+                        parser.effect_local_sites(yes, sites)
+                        parser.effect_local_sites(no, sites)
+                    Stmt.While(_, body, _):
+                        parser.effect_local_sites(body, sites)
+                    Stmt.For(_, _, _, body, _):
+                        parser.effect_local_sites(body, sites)
+                    Stmt.Match(_, arms, _):
+                        for arm in arms |sites|:
+                            parser.effect_local_sites(arm.body, sites)
+                    _:
+                        pass
+
+        def effect_clone_has_nested_install(parser: Parser&, caller: u32) -> bool:
+            return false if caller == 0
+            any parent in parser.effect_install_parents where parent == caller
+
+        def effect_nested_site(parser: Parser&, local: u32, caller: u32) -> u32:
+            return caller if local == 0
+            parent = parser.effect_nested_site(parser.effect_install_parent(local), caller)
+            return 0 if parent == 0
+            index = (local - 1).usize()
+            for row in local.usize()..<parser.effect_install_lines.count:
+                continue if parser.effect_install_parents[row] != parent
+                return (row + 1.usize()).u32() if parser.effect_install_lines[row] == parser.effect_install_lines[index] and parser.effect_install_offsets[row] == parser.effect_install_offsets[index]
+            0
+
+        def effect_register_nested_site(parser: lmut Parser, local: u32, caller: u32) -> u32:
+            parent = parser.effect_nested_site(parser.effect_install_parent(local), caller)
+            return 0 if parent == 0 or parser.effect_install_handler_identity_at(local) == 0
+            # A recursive specialization must not keep appending the same
+            # lexical installation to its own environment.
+            index = (local - 1).usize()
+            line = parser.effect_install_lines[index]
+            offset = parser.effect_install_offsets[index]
+            current: mutable u32 = caller
+            while current != 0 |current|:
+                row = (current - 1).usize()
+                return 0 if parser.effect_install_lines[row] == line and parser.effect_install_offsets[row] == offset
+                current <- parser.effect_install_parent(current)
+            effect: sview @source = parser.effect_install_effects[index]
+            handler: sview @source = parser.effect_install_handlers[index]
+            handler_id = parser.effect_install_handler_identity_at(local)
+            return 0 if parser.handler_identity_is_resumable(handler, handler_id)
+            identity = parser.effect_install_effect_identity_at(local)
+            parser.effect_install_lines_monotonic <- false
+            parser.effect_install_lines <- parser.effect_install_lines.push(line)
+            parser.effect_install_offsets <- parser.effect_install_offsets.push(offset)
+            parser.effect_install_parents <- parser.effect_install_parents.push(parent)
+            parser.effect_install_effects <- parser.effect_install_effects.push(effect)
+            parser.effect_install_handlers <- parser.effect_install_handlers.push(handler)
+            parser.effect_install_effect_identity_ids <- parser.effect_install_effect_identity_ids.push(identity)
+            parser.effect_install_handler_identity_ids <- parser.effect_install_handler_identity_ids.push(handler_id)
+            parser.effect_install_lines.count.u32()
 
         # Build the explicit capture ABI of a clone. The captures are new formal parameters;
         # the source installation's capture locals are passed at each redirected call site.
@@ -193,7 +287,7 @@ extend Parser:
                         current_install <- parser.effect_install_parent(current_install)
                     # The helper can install a synchronous handler locally
                     # while forwarding another operation to its caller.
-                    if forwards_protocol_effects:
+                    if forwards_protocol_effects or parser.effect_clone_has_nested_install(parser.effect_active_install):
                         rebind lowered_installs: darray[Ast::Stmt] @source, parser = parser.effect_specialize_install_statements(clone_body) can Global{Read,Write}
                         clone_body <- lowered_installs
                     if callback_bindings.count > 0:
@@ -350,14 +444,26 @@ extend Parser:
                             rebind inner_body: darray[Ast::Stmt] @source, parser = parser.effect_specialize_install_statements(body) can Global{Read,Write}
                             saved_active_install: u32 = parser.effect_active_install
                             parser.effect_active_install <- install_id
+                            inherited: darray[Ast::Expr] @source = [argument for argument in parser.effect_context_arguments]
                             environment_arguments: darray[Ast::Expr] = parser.effect_environment_arguments(install_id)
                             parser.effect_context_arguments <- parser.effect_context_arguments.truncate(0)
                             for argument in environment_arguments |parser|:
                                 parser.effect_context_arguments <- parser.effect_context_arguments.push(argument)
-                            rebind specialized_body: darray[Ast::Stmt] @source, parser = parser.rewrite_handler_statements(inner_body, effect_ref, handler_name, actual_captures) can Global{Read,Write}
+                            rebind lexical_body: darray[Ast::Stmt] @source, parser = parser.rewrite_handler_statements(inner_body, effect_ref, handler_name, actual_captures) can Global{Read,Write}
+                            specialized_body: mutable darray[Ast::Stmt] @source = lexical_body
+                            if parser.effect_clone_source_active:
+                                nested = parser.effect_nested_site(install_id, saved_active_install)
+                                if nested != 0:
+                                    parser.effect_active_install <- nested
+                                    for argument in inherited |parser|:
+                                        parser.effect_context_arguments <- parser.effect_context_arguments.push(argument)
+                                    rebind combined: darray[Ast::Stmt] @source, parser = parser.rewrite_handler_statements(specialized_body, effect_ref, handler_name, actual_captures) can Global{Read,Write}
+                                    specialized_body <- combined
                             resumable: bool = parser.handler_is_resumable(handler_name)
                             parser.effect_active_install <- saved_active_install
                             parser.effect_context_arguments <- parser.effect_context_arguments.truncate(0)
+                            for argument in inherited |parser|:
+                                parser.effect_context_arguments <- parser.effect_context_arguments.push(argument)
                             if resumable:
                                 rebind resumable_body: darray[Ast::Stmt] @source, parser = parser.resumable_install_body(install_id, handler_name, specialized_body) can Global{Read,Write}
                                 rewritten.push(Stmt.Block(kind, clause, binding, resumable_body, position))
