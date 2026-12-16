@@ -800,6 +800,36 @@ check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_hidden_pro
 check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_protocol_collection" main
 check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_protocol_views" main
 
+associated_view_fixtures="$ROOT/test/parity/fixtures/associated_protocol_views"
+check_separate_effect_callbacks "$associated_view_fixtures" main
+for compiler in "$STAGE0" "$STAGE1"; do
+    for optimization in O0 O2; do
+        rejected="$WORK/rejected-associated-view-$optimization.o"
+        if "$compiler" "-$optimization" -emit obj -o "$rejected" "$associated_view_fixtures/wrong-client.elisa" >"$WORK/associated-view.log" 2>&1; then
+            echo 'FAIL: separately compiled caller accepted a mismatched associated view element' >&2
+            exit 1
+        fi
+        test ! -e "$rejected"
+        grep -Eq 'argument 1 .*expects view\[u8\], got view\[u16\]' "$WORK/associated-view.log"
+        for fixture in generic writable inferred_writable; do
+            "$compiler" "-$optimization" -emit obj -o "$WORK/associated-view.o" "$associated_view_fixtures/$fixture.elisa"
+            clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/associated-view" "$WORK/associated-view.o" "$runtime"
+            "$WORK/associated-view"
+        done
+        # Remove write authority at the dynamic call while preserving the associated binding.
+        sed 's/def put(writer: dyn Writer\[u8\], output: mutable view\[u8\]/def put(writer: dyn Writer[u8], output: view[u8]/' "$associated_view_fixtures/writable.elisa" >"$WORK/readonly-associated-view.elisa"
+        rejected="$WORK/rejected-readonly-associated-view-$optimization.o"
+        if "$compiler" "-$optimization" -emit obj -o "$rejected" "$WORK/readonly-associated-view.elisa" >"$WORK/associated-view.log" 2>&1; then
+            echo 'FAIL: dynamic method accepted a read-only associated view as writable' >&2
+            exit 1
+        fi
+        test ! -e "$rejected"
+        grep -Eq 'argument 1 .*expects mutable view\[u8\], got view\[u8\]' "$WORK/associated-view.log"
+    done
+done
+echo 'associated borrowed-view argument types: PASS'
+
+
 # A caller can trust the view lifetime contract even when the provider is compiled alone.
 retention_fixtures="$ROOT/test/parity/fixtures/resumable_protocol_views/retention"
 for compiler in "$STAGE0" "$STAGE1"; do
