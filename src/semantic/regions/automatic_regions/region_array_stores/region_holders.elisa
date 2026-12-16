@@ -1,0 +1,229 @@
+"""
+Which parameter's region a function body allocates in.
+
+A function that grows storage of a reference parameter is handed the region of that storage, one
+for each such parameter, and allocates everything else in the first of them:
+
+    def fill(hold: mutable Hold&, rows: mutable darray[darray[i64]]&, given: darray[i64]) -> void:
+        copy = given.clone()        # in the region of hold, as hold.items grows below
+        rows.push(copy)             # so this dangles if hold is freed before rows
+        hold.items.push(1)
+
+So an array of the body may stay in a parameter only where no parameter before it takes a region.
+The backend decides this in memory_management/codegen_region_forwarding; the questions here are
+the same ones asked of the syntax tree. Where the tree alone cannot tell which function a call
+means, the parameter is taken to need a region, which at worst refuses a store.
+"""
+
+extend Semantic:
+    private:
+        # Parameter POSITION of FUNCTION_NAME, already being looked into.
+        struct SearchedParameter:
+            function_name: sview @source
+            position: usize
+
+        # Whether VALUE, stored in a place, may be allocated by the body that stores it.
+        def may_be_allocated_here(value: Ast::Expr, parameters: darray[Ast::ParamDecl]&) -> bool:
+            match value:
+                Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Field(inner, _, _) | Expr.Index(inner, _, _):
+                    return may_be_allocated_here(inner, parameters)
+                Expr.Ident(name, _):
+                    return not any parameter in parameters where parameter.name == name
+                Expr.Array(elements, _):
+                    return elements.count > 0
+                Expr.If(_, then_value, else_value, _):
+                    return may_be_allocated_here(then_value, parameters) or may_be_allocated_here(else_value, parameters)
+                Expr.Call(_, _, _, _) | Expr.StaticEffectCall(_, _, _, _, _, _) | Expr.Block(_, _, _, _) | Expr.GetElse(_, _, _) | Expr.Comprehension(_, _, _, _, _, _):
+                    return true
+                _:
+                    return false
+
+        # Whether VALUE is one of NAMES, a part of it, or may be a reference to one: a call may
+        # return the reference it was given.
+        def may_refer_to_any(value: Ast::Expr, names: darray[sview]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if hce_contains(names, argument_place_root(value))
+                match value:
+                    Expr.If(_, then_value, else_value, _):
+                        return may_refer_to_any(then_value, names) or may_refer_to_any(else_value, names)
+                    Expr.GetElse(guarded, _, _):
+                        return may_refer_to_any(guarded, names)
+                    _:
+                        return passes_any(value, names)
+
+        # PARAMETER and the references BODY declares that may refer to what it does.
+        def names_of_parameter(parameter: sview @source, body: darray[Ast::Stmt]) -> darray[sview @source]:
+            can Memory.Allocate, Abort.Panic:
+                for local in hce_body_locals(body, parameter, []) |names: mutable darray[sview @source] = [parameter]| -> names:
+                    refers: bool = is_reference_type(local.type_expression) or local.value is Expr.GetElse(_, _, _)
+                    names.push(local.name) if refers and may_refer_to_any(local.value, names)
+
+        # Whether CALL is a call with one of NAMES as its receiver or an argument.
+        def passes_any(call: Ast::Expr, names: darray[sview]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match call:
+                    Expr.Call(callee, arguments, _, _):
+                        received: bool = hce_contains(names, argument_place_root(receiver)) if callee is Expr.Field(receiver, _, _) else false
+                        return received or any argument in arguments where hce_contains(names, argument_place_root(argument))
+                    _:
+                        return false
+
+        # Whether the call grows what one of NAMES refers to, by itself or in the function called.
+        def call_grows_any(call: Ast::Expr, callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview], names: darray[sview]&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, searched: mutable darray[SearchedParameter]&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                if callee is Expr.Field(receiver, method, _):
+                    return true if hce_is_growth_method(method) and hce_contains(names, argument_place_root(receiver))
+                function_name: sview = match callee:
+                    Expr.Field(_, name, _) | Expr.Scope(_, name, _) | Expr.Ident(name, _): name
+                    _: ""
+                row: i64 = name_set_index(facts.function_names, function_name) if function_name != "" else -1
+                return false if row < 0 or not passes_any(call, names)
+                return true if direct_function_count(table, function_name) != 1
+                match facts.functions[row.usize()]:
+                    Decl.Func(name, parameters, _, body, _, _, _):
+                        for position in 0..<parameters.count |searched|:
+                            continue if not hce_contains(names, argument_place_root(given_argument(callee, arguments, argument_names, name, position, table)))
+                            continue if any seen in searched where seen.function_name == name and seen.position == position
+                            searched.push(SearchedParameter{function_name: name, position: position})
+                            return true if parameter_takes_region(parameters[position], parameters, body, file, facts, table, searched)
+                        return false
+                    _:
+                        return true
+
+        def any_expression_grows(expressions: darray[Ast::Expr], names: darray[sview]&, parameters: darray[Ast::ParamDecl]&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, searched: mutable darray[SearchedParameter]&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                for expression in expressions |searched|:
+                    return true if expression_grows_any(expression, names, parameters, file, facts, table, searched)
+                false
+
+        # Whether evaluating EXPRESSION grows what one of NAMES refers to. A lambda's body is a
+        # function of its own.
+        def expression_grows_any(expression: Ast::Expr, names: darray[sview]&, parameters: darray[Ast::ParamDecl]&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, searched: mutable darray[SearchedParameter]&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Call(callee, arguments, argument_names, _):
+                        return true if call_grows_any(expression, callee, arguments, argument_names, names, file, facts, table, searched)
+                        return expression_grows_any(callee, names, parameters, file, facts, table, searched) or any_expression_grows(arguments, names, parameters, file, facts, table, searched)
+                    Expr.StaticEffectCall(_, _, _, arguments, _, _):
+                        return true if any argument in arguments where hce_contains(names, argument_place_root(argument))
+                        return any_expression_grows(arguments, names, parameters, file, facts, table, searched)
+                    Expr.Field(inner, _, _) | Expr.Unary(_, inner, _) | Expr.Move(inner, _) | Expr.Paren(inner, _) | Expr.RegionNew(inner, _, _):
+                        return expression_grows_any(inner, names, parameters, file, facts, table, searched)
+                    Expr.Index(left, right, _) | Expr.Binary(left, _, right, _) | Expr.Refinement(left, right, _):
+                        return expression_grows_any(left, names, parameters, file, facts, table, searched) or expression_grows_any(right, names, parameters, file, facts, table, searched)
+                    Expr.Slice(first, second, third, _) | Expr.If(first, second, third, _) | Expr.Comprehension(_, first, second, third, _, _):
+                        return expression_grows_any(first, names, parameters, file, facts, table, searched) or expression_grows_any(second, names, parameters, file, facts, table, searched) or expression_grows_any(third, names, parameters, file, facts, table, searched)
+                    Expr.IndexN(object, arguments, _):
+                        return expression_grows_any(object, names, parameters, file, facts, table, searched) or any_expression_grows(arguments, names, parameters, file, facts, table, searched)
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _) | Expr.SetLit(elements, _):
+                        return any_expression_grows(elements, names, parameters, file, facts, table, searched)
+                    Expr.DictLit(entries, _):
+                        keys: darray[Ast::Expr] = [entry.key for entry in entries]
+                        values: darray[Ast::Expr] = [entry.value for entry in entries]
+                        return any_expression_grows(keys, names, parameters, file, facts, table, searched) or any_expression_grows(values, names, parameters, file, facts, table, searched)
+                    Expr.Construct(_, fields, _) | Expr.RecordUpdate(_, fields, _):
+                        values: darray[Ast::Expr] = [field.value for field in fields]
+                        return any_expression_grows(values, names, parameters, file, facts, table, searched)
+                    Expr.Match(scrutinee, arms, _) | Expr.Catch(scrutinee, arms, _):
+                        return expression_grows_any(scrutinee, names, parameters, file, facts, table, searched) or any_arm_grows(arms, names, parameters, file, facts, table, searched)
+                    Expr.GetElse(guarded, recovery, _):
+                        return expression_grows_any(guarded, names, parameters, file, facts, table, searched) or statements_grow_any(recovery, names, parameters, file, facts, table, searched)
+                    Expr.Block(statements, value, _, _):
+                        return statements_grow_any(statements, names, parameters, file, facts, table, searched) or expression_grows_any(value, names, parameters, file, facts, table, searched)
+                    _:
+                        return false
+
+        def any_arm_grows(arms: darray[Ast::MatchArm], names: darray[sview]&, parameters: darray[Ast::ParamDecl]&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, searched: mutable darray[SearchedParameter]&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                for arm in arms |searched|:
+                    return true if expression_grows_any(arm.guard, names, parameters, file, facts, table, searched) or statements_grow_any(arm.body, names, parameters, file, facts, table, searched)
+                false
+
+        # Whether `TARGET <- VALUE` may keep an array the body built. A struct literal keeps what
+        # its fields do.
+        def keeps_array_built_here(target: Ast::Expr, value: Ast::Expr, parameters: darray[Ast::ParamDecl]&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return keeps_array_built_here(target, inner, parameters, file, facts, table)
+                    Expr.If(_, then_value, else_value, _):
+                        return keeps_array_built_here(target, then_value, parameters, file, facts, table) or keeps_array_built_here(target, else_value, parameters, file, facts, table)
+                    Expr.Construct(_, fields, position):
+                        return any field in fields where keeps_array_built_here((Ast::Expr.Field(target, field.name, position)), field.value, parameters, file, facts, table)
+                    Expr.RecordUpdate(base, fields, position):
+                        return true if keeps_array_built_here(target, base, parameters, file, facts, table)
+                        return any field in fields where keeps_array_built_here((Ast::Expr.Field(target, field.name, position)), field.value, parameters, file, facts, table)
+                    _:
+                        return may_be_allocated_here(value, parameters) and may_hold_array(target, parameters, file, facts, table)
+
+        # Whether PLACE is of a type that holds an array, or of one not known here.
+        def may_hold_array(place: Ast::Expr, parameters: darray[Ast::ParamDecl]&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                place_type: Ast::Expr = reference_store_place_type(place, parameters, file, &table.struct_field_types)
+                place_type is Expr.Absent or place_holds_array(place_type, facts.array_structs)
+
+        # Whether `TARGET OPERATOR VALUE` needs a region for what one of NAMES refers to: it
+        # replaces the whole, appends to an array of it, or stores there what the body built.
+        def assignment_grows_any(target: Ast::Expr, operator: TokenKind, value: Ast::Expr, names: darray[sview]&, parameters: darray[Ast::ParamDecl]&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if operator != TokenKind.LArrow and operator != TokenKind.PlusEq
+                return false if not hce_contains(names, argument_place_root(target))
+                return true if ident_name_of(target) != ""
+                return may_hold_array(target, parameters, file, facts, table) if operator == TokenKind.PlusEq
+                keeps_array_built_here(target, value, parameters, file, facts, table)
+
+        # Whether STATEMENTS grow what one of NAMES refers to.
+        def statements_grow_any(statements: darray[Ast::Stmt], names: darray[sview]&, parameters: darray[Ast::ParamDecl]&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, searched: mutable darray[SearchedParameter]&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                for statement in statements |searched|:
+                    grows: bool = match statement:
+                        Stmt.Expr(expression, _) | Stmt.VarDecl(_, _, expression, _) | Stmt.Contract(_, expression, _):
+                            expression_grows_any(expression, names, parameters, file, facts, table, searched)
+                        Stmt.Assign(target, operator, value, _):
+                            assignment_grows_any(target, operator, value, names, parameters, file, facts, table) or expression_grows_any(target, names, parameters, file, facts, table, searched) or expression_grows_any(value, names, parameters, file, facts, table, searched)
+                        Stmt.Return(returned, _):
+                            expression_grows_any(value, names, parameters, file, facts, table, searched) if returned is value else false
+                        Stmt.If(condition, then_body, else_body, _):
+                            expression_grows_any(condition, names, parameters, file, facts, table, searched) or statements_grow_any(then_body, names, parameters, file, facts, table, searched) or statements_grow_any(else_body, names, parameters, file, facts, table, searched)
+                        Stmt.While(condition, body, _) | Stmt.For(_, _, condition, body, _):
+                            expression_grows_any(condition, names, parameters, file, facts, table, searched) or statements_grow_any(body, names, parameters, file, facts, table, searched)
+                        Stmt.Match(scrutinee, arms, _):
+                            expression_grows_any(scrutinee, names, parameters, file, facts, table, searched) or any_arm_grows(arms, names, parameters, file, facts, table, searched)
+                        Stmt.Block(_, _, _, body, _):
+                            statements_grow_any(body, names, parameters, file, facts, table, searched)
+                        _:
+                            false
+                    return true if grows
+                false
+
+        # Whether storage of a parameter of type TYPE_EXPRESSION can grow: it is a container, a
+        # struct that holds an array or a reference, or of a type not known here.
+        def type_can_grow(type_expression: Ast::Expr, file: Ast::File&, facts: RegionArrayFacts&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if clr_container_head(type_expression) != "" or place_holds_array(type_expression, facts.array_structs)
+                type_name: sview = reference_store_type_name(type_expression)
+                return false if hce_is_scalar_type_name(type_name)
+                for struct_row in 0..<file.struct_names.count:
+                    continue if file.struct_names[struct_row] != type_name
+                    first: usize = file.struct_member_starts[struct_row]
+                    return any member_row in first..<first + file.struct_member_counts[struct_row] where is_reference_type(file.struct_member_rows[member_row].type_expression)
+                true
+
+        # Whether the function with BODY is handed a region for PARAMETER, one of PARAMETERS.
+        def parameter_takes_region(parameter: Ast::ParamDecl, parameters: darray[Ast::ParamDecl], body: darray[Ast::Stmt], file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, searched: mutable darray[SearchedParameter]&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                return false if not hce_writable_reference(parameter) or not type_can_grow(parameter.type_expression, file, facts)
+                # What an optional reference grows through is another name, bound where it is
+                # tested.
+                return true if type_marker_present_here(parameter.type_expression, TokenKind.Question)
+                names: darray[sview] = names_of_parameter(parameter.name, body)
+                statements_grow_any(body, names, parameters, file, facts, table, searched)
+
+        # Whether the body allocates in the region of parameter INDEX: that parameter takes one
+        # and none before it does.
+        def allocates_in_region_of(index: usize, parameters: darray[Ast::ParamDecl], body: darray[Ast::Stmt], file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                for position in 0..=index:
+                    searched: mutable darray[SearchedParameter] = []
+                    return position == index if parameter_takes_region(parameters[position], parameters, body, file, facts, table, &searched)
+                false

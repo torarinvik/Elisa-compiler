@@ -15,7 +15,9 @@
 #      rejected by both compilers with the same error lines;
 #   2. every accepted/*.elisa is accepted by both, each writing a non-empty object;
 #   3. self_containing_struct.elisa is reported by both: the search for arrays inside a returned
-#      struct must end in a struct that contains itself.
+#      struct must end in a struct that contains itself;
+#   4. accepted/caller_region.elisa, whose functions build arrays in the region their caller
+#      passes in, reads them back unharmed at -O0 and -O2 after freed memory was used again.
 set -uo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -70,6 +72,16 @@ for compiler in stage0 stage1; do
     outcome="$(compile "$compiler" "$FIXTURES/self_containing_struct.elisa" "${command[@]}")"
     [[ "$outcome" == rejected ]] && grep -q 'struct "Link" cannot contain "Link" by value' "$work/$compiler.errors" \
         || { fail "self_containing_struct.elisa: $compiler does not report it"; head -3 "$work/$compiler.errors"; }
+done
+
+for level in 0 2; do
+    program="$work/caller_region.O$level"
+    if ! bash "$ROOT/scripts/elisac_stage1.sh" -emit exe "-O$level" -o "$program" "$FIXTURES/accepted/caller_region.elisa" > "$work/run.log" 2>&1; then
+        fail "caller_region.elisa: does not build at -O$level"; grep -v 'warning:' "$work/run.log" | head -3
+        continue
+    fi
+    "$program"; status=$?
+    [[ $status -eq 0 ]] || fail "caller_region.elisa: exit $status at -O$level"
 done
 
 if [[ $failed -ne 0 ]]; then
