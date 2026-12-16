@@ -83,6 +83,13 @@ for compiler in "$STAGE0" "$STAGE1"; do
 done
 # A same-named concrete type cannot supply a different module's implementation.
 sed 's/dyn Library :: Reader(\&remote)/dyn Library :: Reader(\&local)/' "$ROOT/test/differential/cases/protocols_and_impls/dynamic_protocol_module.elisa" > "$WORK/wrong-receiver.elisa"
+sed 's/constant = Sources::Constant/constant = Other::Constant/' "$ROOT/test/differential/cases/protocols_and_impls/dynamic_protocol_module.elisa" > "$WORK/wrong-qualified.elisa"
+cat >> "$WORK/wrong-qualified.elisa" <<'ELISA'
+module Other:
+    public:
+        struct Constant:
+            value: i32
+ELISA
 for compiler in "$STAGE0" "$STAGE1"; do
     mode=semantic
     [[ "$compiler" == "$STAGE0" ]] || mode=check
@@ -91,6 +98,11 @@ for compiler in "$STAGE0" "$STAGE1"; do
         exit 1
     fi
     grep -Eq 'Fixed has no concrete implementation of Library\.Reader|type "Fixed" does not satisfy required interface fact "Library::Reader"' "$WORK/wrong-receiver.log" || { cat "$WORK/wrong-receiver.log" >&2; exit 1; }
+    if "$compiler" -emit "$mode" "$WORK/wrong-qualified.elisa" > "$WORK/wrong-qualified.log" 2>&1; then
+        echo "$compiler applied a qualified implementation to another module's type" >&2
+        exit 1
+    fi
+    grep -Eq 'Constant has no concrete implementation of Reader|type "Constant" does not satisfy required interface fact "Reader"' "$WORK/wrong-qualified.log" || { cat "$WORK/wrong-qualified.log" >&2; exit 1; }
     private_protocol="$ROOT/test/repro/modules_and_visibility/imports_and_aliases/private_dynamic_protocol.elisa"
     if "$compiler" -emit "$mode" "$private_protocol" > "$WORK/private-protocol.log" 2>&1; then
         echo "$compiler accepted a private protocol outside its module" >&2
