@@ -1,0 +1,110 @@
+"""
+Functions that take a region from their caller, because the signature names one or because one
+is inferred for a parameter:
+
+    def keep(values: darray[i64], rows: mutable darray[i64]&) -> void:
+        rows.push(values.count.i64())       # rows grows in the region that holds it
+
+    def add(values: mutable darray[i64]) -> darray[i64]:
+        values.push(1)                      # so does an array taken by value and handed back
+        values
+
+An array built in an argument has no destination to take a region from. As in Stage0, a body
+that builds one for such a function has a region of its own, and every array it builds in an
+argument is then allocated there:
+
+    def fill(rows: mutable darray[i64]&) -> i64:
+        keep([1, 2, 3], rows)
+        count_of([4, 5])                    # count_of takes no region, but fill has one now
+"""
+
+extend Semantic:
+    private:
+        # The row in FACTS of the one function CALLEE calls, also as a method of its first
+        # parameter, or -1.
+        def called_function_row(callee: Ast::Expr, facts: RegionArrayFacts&, table: SymbolTable&) -> i64:
+            can Abort.Panic:
+                function_name: sview = match callee:
+                    Expr.Field(_, method, _): method if direct_function_count(table, method) == 1 else sview("", 0, 0)
+                    Expr.Index(generic, _, _) | Expr.IndexN(generic, _, _): only_called_function(generic, table)
+                    _: only_called_function(callee, table)
+                name_set_index(facts.function_names, function_name) if function_name != "" else -1
+
+        # Whether PARAMETER is an array the function may grow and was given by value.
+        def is_growable_copy(parameter: Ast::ParamDecl) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                writable: bool = parameter.is_mutable or type_marker_present_here(parameter.type_expression, TokenKind.Mutable)
+                writable and clr_container_head(parameter.type_expression) == "darray" and is_owned_array_type(parameter.type_expression)
+
+        # Whether VALUE is the array NAME, or what a call returns that was given it and hands it
+        # back.
+        def hands_back_array(value: Ast::Expr, name: sview, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, visited: mutable NameSet&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return hands_back_array(inner, name, file, facts, table, visited)
+                    Expr.Block(statements, result, _, _):
+                        return false if any statement in statements where statement is Stmt.VarDecl(declared, _, _, _) and declared == name
+                        handed_back: mutable darray[Ast::Expr] = [result]
+                        vro_returns(statements, false, &handed_back)
+                        for inner in handed_back |visited|:
+                            return false if not hands_back_array(inner, name, file, facts, table, visited)
+                        return true
+                    Expr.Call(callee, arguments, argument_names, _):
+                        row: i64 = called_function_row(callee, facts, table)
+                        return false if row < 0
+                        if facts.functions[row.usize()] is Decl.Func(called, parameters, return_type, body, _, _, _):
+                            for index in 0..<parameters.count |visited|:
+                                continue if ident_name_of(given_argument(callee, arguments, argument_names, called, index, table)) != name
+                                return true if grows_returned_array(called, parameters[index], return_type, body, file, facts, table, visited)
+                        return false
+                    _:
+                        return ident_name_of(value) == name
+
+        # Whether the function CALLED with BODY grows PARAMETER, an array given by value, and
+        # returns it and nothing else. VISITED names the functions being looked into.
+        def grows_returned_array(called: sview, parameter: Ast::ParamDecl, return_type: Ast::Expr?, body: darray[Ast::Stmt], file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, visited: mutable NameSet&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                returns_array: bool = is_owned_array_type(declared) if return_type is declared else false
+                return false if not returns_array or not is_growable_copy(parameter) or name_set_contains(visited, called)
+                name_set_add(visited, called)
+                returned: mutable darray[Ast::Expr] = []
+                vro_returns(body, true, &returned)
+                for value in returned |visited|:
+                    return false if not hands_back_array(value, parameter.name, file, facts, table, visited)
+                return true if any value in returned where value is Expr.Call(_, _, _, _)
+                use: HceAdoptionScan = parameter_use(parameter.name, body)
+                returned.count > 0 and (use.grows_whole or forwards_to_inferred_region(&use.passing_calls, parameter.name, file, facts, table, visited))
+
+        # Whether FUNCTION takes a region from its caller.
+        def takes_region(function: Ast::Decl, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                match function:
+                    Decl.Func(name, parameters, return_type, body, _, _, position):
+                        for index in 0..<parameters.count:
+                            visited: mutable NameSet = empty_name_set()
+                            return true if region_is_inferred(index, parameters, body, position.line, file, facts, table, &visited)
+                            return true if grows_returned_array(name, parameters[index], return_type, body, file, facts, table, &visited)
+                        return rgv_function_has_region_param(file.local_region_annotations, position.line, position.offset)
+                    _:
+                        return false
+
+        # Whether ARGUMENT is an array literal or comprehension.
+        def is_array_built_in_place(argument: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match argument:
+                    Expr.Paren(inner, _):
+                        return is_array_built_in_place(inner)
+                    Expr.Comprehension(_, _, _, _, position, scope_id):
+                        return clr_builds_container(position, scope_id)
+                    _:
+                        return argument is Expr.Array(_, _)
+
+        # Whether a call of CALLEE gives the calling body a region of its own: the function
+        # returns what it allocates, or takes a region and is given an array built in place.
+        def call_needs_region(callee: Ast::Expr, arguments: darray[Ast::Expr], file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                return true if is_allocating_function(callee, facts)
+                return false if not any argument in arguments where is_array_built_in_place(argument)
+                row: i64 = called_function_row(callee, facts, table)
+                row >= 0 and takes_region(facts.functions[row.usize()], file, facts, table)
