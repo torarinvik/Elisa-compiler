@@ -1,0 +1,220 @@
+"""
+Which declarations a call such as `add(&bytes)`, `Loose::add(&bytes)` or `bytes.add()` can run.
+Several modules may each declare an `add`, and only one of them may grow its argument, so a
+summary of what a function does to its parameters must be read for the declaration the call runs.
+
+The answer leans towards yes: where the module cannot be told, every function of that name may
+run, and an effect that may happen is never dropped.
+"""
+extend Semantic:
+    private:
+        struct CalledFunctions:
+            name: sview
+            # The one module whose declarations can run, when `module_known`.
+            module: sview = ""
+            module_known: bool = false
+            # How many arguments the call passes, a method call's receiver included.
+            supplied: usize
+            # Whether some declaration takes that many, so that the others cannot run.
+            arity_decides: mutable bool = false
+
+        # A parameter of one declaration: its row in the parameter tables, or
+        # SYMBOL_INDEX_ROW_NONE when the declaration has no such parameter.
+        struct CalledParameter:
+            row: u32
+            position: usize
+
+        # CALLEE without parentheses and explicit type arguments: `add` in `(add)[u8](&bytes)`.
+        def called_function_head(callee: Ast::Expr) -> Ast::Expr:
+            return match callee:
+                Expr.Paren(inner, _): called_function_head(inner)
+                Expr.Index(head, _, _) | Expr.IndexN(head, _, _): called_function_head(head)
+                _: callee
+
+        def called_functions(callee: Ast::Expr, argument_count: usize, calling_module: sview @source, table: SymbolTable&) -> CalledFunctions:
+            can Memory.Allocate, Abort.Panic:
+                match called_function_head(callee):
+                    Expr.Ident(name, position):
+                        return called_functions_in(name, argument_count, nearest_called_module(name, calling_module, position, table), table)
+                    Expr.Scope(path, name, position):
+                        return called_functions_in(name, argument_count, qualified_called_module(path, name, calling_module, position, table), table)
+                    Expr.Field(_, method, position):
+                        return called_functions_in(method, argument_count + 1, nearest_called_module(method, calling_module, position, table), table)
+                    _:
+                        return CalledFunctions{name: "", supplied: argument_count}
+
+        def called_functions_in(name: sview, supplied: usize, target: (known: bool, module: sview), table: SymbolTable&) -> CalledFunctions:
+            can Abort.Panic:
+                called: mutable CalledFunctions = CalledFunctions{name: name, module: target.module, module_known: target.known, supplied: supplied}
+                row: mutable u32 = first_called_function(called, table)
+                while row != SYMBOL_INDEX_ROW_NONE and not called.arity_decides |row, called|:
+                    called.arity_decides <- called_function_takes(&table.symbols[row.usize()], supplied)
+                    row <- next_called_function(called, row, table)
+                return called
+
+        def called_function_takes(declaration: Symbol&, supplied: usize) -> bool:
+            return declaration.arity_min.usize() <= supplied and supplied <= declaration.arity_max.usize()
+
+        # The first declaration CALLED can run, as a row of `table.symbols`.
+        def first_called_function(called: CalledFunctions&, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                return SYMBOL_INDEX_ROW_NONE if called.name == ""
+                return called_function_from(called, symbol_chain_head(table, called.name), table)
+
+        def next_called_function(called: CalledFunctions&, row: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                return called_function_from(called, table.symbol_name_next[row.usize()], table)
+
+        def called_function_from(called: CalledFunctions&, start: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                row: mutable u32 = start
+                while row != SYMBOL_INDEX_ROW_NONE |row|:
+                    declaration: Symbol& = &table.symbols[row.usize()]
+                    return row if declaration.kind == SymbolKind.Func and declaration.name == called.name and (not called.module_known or declaration.module_owner == called.module) and (not called.arity_decides or called_function_takes(declaration, called.supplied))
+                    row <- table.symbol_name_next[row.usize()]
+                return SYMBOL_INDEX_ROW_NONE
+
+        # Whether several functions are named NAME, so that a call must tell them apart.
+        def function_name_is_shared(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return direct_function_count(table, name) > 1
+
+        # The module whose NAME a bare call in CALLING_MODULE runs: the nearest enclosing module
+        # that declares one, else an imported one.
+        def nearest_called_module(name: sview, calling_module: sview @source, position: Ast::Pos, table: SymbolTable&) -> (known: bool, module: sview):
+            can Memory.Allocate, Abort.Panic:
+                return (false, "") if not function_name_is_shared(name, table)
+                requester: Ast::EnumAnnotation = call_site_annotation(calling_module, position)
+                nearest: (resolved: bool, module: sview) = extern_bare_module_for_call(name, calling_module, requester, table)
+                return (nearest.resolved, nearest.module)
+
+        def call_site_annotation(calling_module: sview @source, position: Ast::Pos) -> Ast::EnumAnnotation:
+            return Ast::EnumAnnotation{owner: "__call_site", name: "", module: calling_module, line: position.line, offset: position.offset, pos: position}
+
+        # The module PATH names before `::NAME` in CALLING_MODULE. A module inside an enclosing
+        # one comes first, then a module alias, then a top-level module.
+        def qualified_called_module(path: Ast::Expr, name: sview, calling_module: sview @source, position: Ast::Pos, table: SymbolTable&) -> (known: bool, module: sview):
+            can Memory.Allocate, Abort.Panic:
+                return (false, "") if not function_name_is_shared(name, table)
+                nearest_prefix, nearest = nearest_module_at_path(path, name, "", calling_module, table)
+                return (true, nearest) if nearest_prefix > 0
+                requester: Ast::EnumAnnotation = call_site_annotation(calling_module, position)
+                return aliased_called_module(path, name, requester, table) if nearest_module_alias_scope_before(module_path_head(path), requester, table).found
+                return (nearest_prefix == 0, nearest)
+
+        # The module PATH names when its first part is an alias, as in `using Outer::Loose as L`
+        # and `L::add(&bytes)`.
+        def aliased_called_module(path: Ast::Expr, name: sview, requester: Ast::EnumAnnotation, table: SymbolTable&) -> (known: bool, module: sview):
+            can Memory.Allocate, Abort.Panic:
+                alias_row: u32 = binding_module_alias_row_before(module_path_head(path), requester, table)
+                return (false, "") if alias_row == SYMBOL_INDEX_ROW_NONE or alias_row == BINDING_MODULE_ALIAS_ROW_AMBIGUOUS
+                alias: Ast::EnumAnnotation = table.definite_import_annotations[alias_row.usize()]
+                target: sview =
+                    for annotation in table.definite_import_annotations |target: sview = ""| -> target:
+                        target <- annotation.owner if annotation.name == "__using_alias_target" and annotation.module == alias.module and annotation.line == alias.line and annotation.offset == alias.offset
+                nearest_prefix, nearest = nearest_module_at_path(path, name, target, alias.module, table)
+                return (nearest_prefix > 0, nearest)
+
+        # The module that declares NAME and that PATH names seen from SCOPE, the innermost if several
+        # do, with the length of its part before PATH, -1 for none. With ALIAS_TARGET the first
+        # name of PATH stands for that module.
+        def nearest_module_at_path(path: Ast::Expr, name: sview, alias_target: sview, scope: sview, table: SymbolTable&) -> (prefix: i64, module: sview):
+            can Memory.Allocate, Abort.Panic:
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = symbol_chain_head(table, name), nearest_prefix: i64 = -1, nearest: sview = ""| -> nearest_prefix, nearest:
+                    declaration: Symbol& = &table.symbols[row.usize()]
+                    owner: sview = declaration.module_owner
+                    prefix: i64 = module_prefix_before_path(owner, path, alias_target == "") if declaration.kind == SymbolKind.Func and declaration.name == name else -1
+                    if prefix > nearest_prefix:
+                        outer: sview = string_view_slice(owner, 0, prefix)
+                        if semantic_import_scope_visible(outer, scope) if alias_target == "" else semantic_import_module_path_matches(outer, alias_target, scope):
+                            nearest_prefix <- prefix
+                            nearest <- owner
+                    row <- table.symbol_name_next[row.usize()]
+
+        # The first name of a module path: `Outer` in `Outer::Loose`.
+        def module_path_head(path: Ast::Expr) -> sview:
+            return match path:
+                Expr.Ident(name, _): name
+                Expr.Scope(base, _, _) | Expr.Paren(base, _): module_path_head(base)
+                _: ""
+
+        # How long the part of module OWNER before PATH is, or -1 when OWNER does not end in PATH:
+        # 5 for `Outer::Loose` and `Loose`, 0 for `Loose` and `Loose`. Without WITH_HEAD the
+        # first name of PATH is left out of the comparison.
+        def module_prefix_before_path(owner: sview, path: Ast::Expr, with_head: bool) -> i64:
+            can Abort.Panic:
+                match path:
+                    Expr.Paren(inner, _):
+                        return module_prefix_before_path(owner, inner, with_head)
+                    Expr.Ident(name, _):
+                        return module_prefix_before_name(owner, name) if with_head else owner.len.i64()
+                    Expr.Scope(base, name, _):
+                        prefix: i64 = module_prefix_before_name(owner, name)
+                        return -1 if prefix < 0
+                        return module_prefix_before_path(string_view_slice(owner, 0, prefix), base, with_head)
+                    _:
+                        return -1
+
+        def module_prefix_before_name(owner: sview, name: sview) -> i64:
+            can Abort.Panic:
+                return 0 if owner == name and name != ""
+                return -1 if name == "" or owner.len < name.len + 3
+                separator: usize = owner.len - name.len - 2
+                return -1 if owner[separator] != ':' or owner[separator + 1] != ':' or string_view_slice(owner, separator.i64() + 2, owner.len.i64()) != name
+                return separator.i64()
+
+        # The parameter of DECLARATION, a row of `table.symbols`, that takes the argument written
+        # at POSITION or with LABEL.
+        def called_parameter(declaration: u32, position: usize, label: sview, table: SymbolTable&) -> CalledParameter:
+            can Abort.Panic:
+                first: mutable u32 = function_param_chain_head(table, table.symbols[declaration.usize()].name)
+                while first != SYMBOL_INDEX_ROW_NONE and table.function_param_declaration_id[first.usize()].value != declaration |first|:
+                    first <- table.function_param_name_next[first.usize()]
+                return CalledParameter{row: SYMBOL_INDEX_ROW_NONE, position: position} if first == SYMBOL_INDEX_ROW_NONE
+                # A declaration's parameters fill consecutive rows.
+                index: mutable usize = position if label == "" else 0
+                while is_parameter_of(declaration, first.usize() + index, table) |index|:
+                    return CalledParameter{row: first + index.u32(), position: index} if label == "" or table.function_param_name[first.usize() + index] == label
+                    index <- index + 1
+                return CalledParameter{row: SYMBOL_INDEX_ROW_NONE, position: position}
+
+        def is_parameter_of(declaration: u32, row: usize, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return row < table.function_param_declaration_id.count and table.function_param_declaration_id[row].value == declaration
+
+        # Whether PARAMETER is a `mutable T&` borrow whose type can hold relocatable storage.
+        # Only two pointees are known not to: a scalar, and an `@append_only` store, which never
+        # moves the bytes its views read. A darray, a struct with a darray field or a generic may
+        # be grown by the callee through the borrow.
+        def called_parameter_may_relocate(parameter: CalledParameter, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if parameter.row == SYMBOL_INDEX_ROW_NONE or not table.function_param_mutable_ref[parameter.row.usize()]
+                parameter_type: u32 = table.function_param_type_id[parameter.row.usize()]
+                return not storage_view_append_only(parameter_type, table) and not (storage_scalar_pointee(parameter_type, table) can Unsafe.Alias)
+
+        # Name every function that shares its name by its module path, `Loose.add`, so that the
+        # growth summary keeps the namesakes apart. The other rows stay "".
+        def index_shared_function_keys(table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for row in table.shared_function_keys.count..<table.symbols.count |table|:
+                    declaration: Symbol = table.symbols[row]
+                    shared: bool = declaration.kind == SymbolKind.Func and function_name_is_shared(declaration.name, table)
+                    key: sview @source = dotted_declaration_name(declaration.module_owner, declaration.name, table) if shared else ""
+                    table.shared_function_keys <- table.shared_function_keys.push(key)
+
+        # The name the growth summary knows DECLARATION, a row of `table.symbols`, by.
+        def called_function_key(declaration: u32, table: SymbolTable&) -> sview @source:
+            can Abort.Panic:
+                key: sview @source = table.shared_function_keys[declaration.usize()] if declaration.usize() < table.shared_function_keys.count else ""
+                return key if key != ""
+                return table.symbols[declaration.usize()].name
+
+        # The row in `table.symbols` of the function NAME declared at POSITION.
+        def function_declaration_row(name: sview, position: Ast::Pos, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                row: mutable u32 = symbol_chain_head(table, name)
+                while row != SYMBOL_INDEX_ROW_NONE |row|:
+                    declaration: Symbol& = &table.symbols[row.usize()]
+                    return row if declaration.kind == SymbolKind.Func and declaration.name == name and declaration.line == position.line and declaration.offset == position.offset
+                    row <- table.symbol_name_next[row.usize()]
+                return SYMBOL_INDEX_ROW_NONE
