@@ -33,6 +33,7 @@ compiler area its fixtures exercise.
 | [`effects/`](effects/) | Effect handlers, operations, permissions and effectful helpers. | `test/parity/effects_and_concurrency/effects/effect_handler_stage1_smoke.sh` and `test/proofs/check_effect_*.py` |
 | [`emit_reports/`](emit_reports/README.md) | Programs for the compiler's text reports (`-emit doc`, `fmt`, `iface` and others) and the output each report must print. | `test/parity/driver_and_tooling/emit_parity/emit_report_expected_smoke.sh` and other checks in that folder |
 | [`extend_escape/`](extend_escape/) | `dst.extend(make())` calls that must not let storage escape. | `test/parity/regions_and_memory/escapes_and_growth/extend_escape_smoke.sh` |
+| [`labelled_receiver_calls/`](labelled_receiver_calls/) | Calls through a receiver whose arguments are given by label, in any order and with defaults left out. | `test/parity/backend_and_llvm/values_and_layout/labelled_receiver_calls_smoke.sh` |
 | [`lexer/`](lexer/) | Token model and lexer parity inputs. | `test/parity/lexer_and_parser/lexer/run_parity.sh`, `emit_tokens_parity_smoke.sh` |
 | [`loops_and_comprehensions/`](loops_and_comprehensions/) | Loops, loop values, early exits, captured loops and comprehensions. | see below |
 | [`named_variant_patterns/`](named_variant_patterns/) | `Enum.Variant(field: p, _)` patterns compared with Stage0. | `test/parity/control_flow_and_patterns/pattern_matching/named_variant_pattern_smoke.sh` |
