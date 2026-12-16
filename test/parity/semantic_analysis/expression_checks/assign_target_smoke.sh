@@ -79,9 +79,9 @@ grep -q "field \"len\" is immutable" <<< "$out" || fail "string len field not fl
 
 # 2f. Writable capability cannot be laundered through a mutable view or loop binder.
 out=$(printf 'def f(src: darray[i64]&) -> void:\n    v: mutable view[i64] = src[0:2]\n' | "$RPT")
-grep -q "cannot create a mutable view from a read-only source" <<< "$out" || fail "mutable view provenance not flagged: $out"
+grep -q "variable \"v\" expects mutable view\[i64\], got view\[i64\]" <<< "$out" || fail "mutable view provenance not flagged: $out"
 out=$(printf 'def f(src: mutable darray[i64]&) -> void:\n    v: mutable view[i64] = src[0:2]\n' | "$RPT")
-grep -q "cannot create a mutable view" <<< "$out" && fail "mutable source provenance false positive: $out"
+grep -q "expects mutable view" <<< "$out" && fail "mutable source provenance false positive: $out"
 out=$(printf 'def f(src: mutable darray[i64]&) -> void:\n    v: view[i64] = src[0:2]\n    for mutable e in v:\n        e <- e + 1\n' | "$RPT")
 grep -q "mutable iteration requires a writable view" <<< "$out" || fail "readonly mutable iteration not flagged: $out"
 

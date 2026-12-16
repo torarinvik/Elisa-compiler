@@ -59,6 +59,31 @@ def copied(part: view[i64]) -> darray[i64] can[Memory.Allocate]:
     [value for value in part]
 ```
 
+## Views that may write
+
+A `view[T]` only reads the elements it sees. A `mutable view[T]` may write them too. A slice
+may write what its source may: a slice of a `mutable` local or of a `mutable darray[T]&`
+parameter is writable, and a slice of an array the function was only given to read is not.
+
+A writable view stands for a read-only one, but not the other way around. Otherwise a
+function could overwrite data it was only given to read:
+
+```elisa
+def first_two(values: darray[i64]&) -> view[i64]:
+    values[0:2]
+
+def overwrite(values: darray[i64]&) -> void:
+    window: mutable view[i64] = first_two(values)  # refused
+    window[0] <- 99
+```
+
+The refusal names both types, as in `variable "window" expects mutable view[i64], got
+view[i64]`. An assignment, an argument and a returned value are refused the same way. When
+either value of a conditional is read-only, so is the conditional.
+
+`mutable` before the name is something else: `mutable window: view[i64]` can be given another
+view later, but never writes the elements. Use it to move a read-only view along an array.
+
 ## Strings as byte views
 
 A string view (`sview`) is a byte pointer and a length, the pair a view is, and nothing
