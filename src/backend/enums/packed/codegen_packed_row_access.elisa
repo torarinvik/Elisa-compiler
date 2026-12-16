@@ -115,6 +115,46 @@ extend Backend:
 
 
 
+        # Copy consecutive row words into a stack buffer and return it. The sparse and index
+        # runtimes expose a row only as target-sized words, so a value wider than one word has
+        # to be gathered before it can be loaded with its own type.
+        def packed_row_words_gather(first_word: u64, word_count: u64, alignment: u32, state: LLVMValueRef, handle: LLVMValueRef, arena: LLVMValueRef, runtime: Runtime&, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            word_type: LLVMTypeRef = runtime_size_llvm_type(ctx, structs.target.target_pointer_bits)
+            buffer_type: LLVMTypeRef = LLVMArrayType(word_type, word_count.u32())
+            buffer: LLVMValueRef = build_entry_alloca(builder, buffer_type, "packed.row.words")
+            LLVMSetAlignment(buffer, alignment)
+            for word_index in 0..<word_count.usize() |first_word, state, handle, arena, buffer, buffer_type, word_type, runtime, ctx, builder|:
+                word_offset: LLVMValueRef = llvm_constant_integer(word_type, first_word + word_index.u64(), 0)
+                word_args: mutable darray[LLVMValueRef] = [handle, state, word_offset]
+                word_args <- [arena, handle, state, word_offset] if runtime.packed_mode == 1
+                word_args_pointer: void& = (&word_args[0]).cast[void&] can Unsafe.PointerCast
+                word: LLVMValueRef = LLVMBuildCall2(builder, runtime.packed_read_word_type, runtime.packed_read_word, word_args_pointer, word_args.count.u32(), "packed.row.word")
+                indices: mutable darray[LLVMValueRef] = [llvm_constant_integer(LLVMInt32TypeInContext(ctx), 0, 0), llvm_constant_integer(LLVMInt32TypeInContext(ctx), word_index.u64(), 0)]
+                indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+                word_slot: LLVMValueRef = LLVMBuildGEP2(builder, buffer_type, buffer, indices_pointer, 2, "packed.row.word.ptr")
+                _ = LLVMBuildStore(builder, word, word_slot)
+            return buffer
+
+
+
+
+        # Read a variant's whole payload through the raw row-word reader. The writer stores the
+        # payload as one value with its natural LLVM layout, so the reader loads that same value.
+        def packed_row_words_load_payload(payload: ValueType, enum_index: i64, state: LLVMValueRef, handle: LLVMValueRef, arena: LLVMValueRef, runtime: Runtime&, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            payload_type: LLVMTypeRef = llvm_type_of(payload, structs, ctx)
+            payload_bytes: u64 = LLVMABISizeOfType(structs.target.target_data, payload_type)
+            word_bytes: u64 = structs.target.target_pointer_bits.u64() / 8
+            return null if word_bytes != 4 and word_bytes != 8
+            word_count: u64 = (payload_bytes + word_bytes - 1) / word_bytes
+            # Registered payload slots are eight bytes even for 32-bit targets.
+            return null if word_count == 0 or word_count * word_bytes > structs.packed_enums.packed_payload_words[enum_index.usize()].u64() * 8
+            payload_alignment: u32 = LLVMABIAlignmentOfType(structs.target.target_data, payload_type)
+            buffer: LLVMValueRef = packed_row_words_gather(packed_legacy_payload_word_offset(structs, enum_index).u64(), word_count, payload_alignment, state, handle, arena, runtime, structs, ctx, builder)
+            return LLVMBuildLoad2(builder, payload_type, buffer, "packed.row.payload")
+
+
+
+
         # Load an explicitly-inline legacy common from the raw row-word reader. The row still
         # has a typed LLVM shape (`{i32, f32, ...}`), but the sparse/index runtimes expose rows
         # only as uintptr words. Reading word `1 + common_index` is therefore wrong whenever a
@@ -127,11 +167,14 @@ extend Backend:
             return null if value_bytes == 0 or word_bytes == 0
             byte_remainder: u64 = byte_offset % word_bytes
             first_word: u64 = byte_offset / word_bytes
-            # Natural LLVM layout aligns every inline member, so a supported scalar or
-            # aggregate either fits wholly in its first machine word or starts at the next
-            # word. Refuse a crossing field until the backend has a multi-word gather path;
-            # reading it as one word would be an unsound truncation.
-            return null if value_bytes > word_bytes - byte_remainder
+            # A member wider than a word, or one that crosses a word boundary, spans several.
+            if value_bytes > word_bytes - byte_remainder:
+                word_count: u64 = (byte_remainder + value_bytes + word_bytes - 1) / word_bytes
+                words: LLVMValueRef = packed_row_words_gather(first_word, word_count, word_bytes.u32(), state, handle, arena, runtime, structs, ctx, builder)
+                member_indices: mutable darray[LLVMValueRef] = [llvm_constant_integer(LLVMInt64TypeInContext(ctx), byte_remainder, 0)]
+                member_indices_pointer: void& = (&member_indices[0]).cast[void&] can Unsafe.PointerCast
+                member: LLVMValueRef = LLVMBuildGEP2(builder, LLVMInt8TypeInContext(ctx), words, member_indices_pointer, 1, "packed.inline.load.member")
+                return packed_raw_words_load_value(value_type, word_count.u32(), member, 0, structs, ctx, builder)
             word_offset: LLVMValueRef = llvm_constant_integer(runtime_size_llvm_type(ctx, structs.target.target_pointer_bits), first_word, 0)
             word_args: mutable darray[LLVMValueRef] = [handle, state, word_offset]
             word_args <- [arena, handle, state, word_offset] if runtime.packed_mode == 1
