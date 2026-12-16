@@ -1,0 +1,235 @@
+# The type that a stored value is declared with, as it is written: the tree keeps the payload of
+# `T error[Family]` and the parser records the error set beside it, so a `catch` follows a value
+# back to the place where its type is written to learn which errors it can hold.
+extend Semantic:
+    private:
+        # A type as written inside MODULE. The parser recorded the error set after it, if any,
+        # under ERRORS_OWNER at (ERRORS_LINE, ERRORS_OFFSET); ERRORS_OWNER is "" where a type at
+        # this place has none. ANNOTATION is Absent for a type that is not known.
+        struct WrittenType:
+            annotation: Ast::Expr
+            module: sview
+            errors_owner: sview
+            errors_line: u32
+            errors_offset: u32
+
+        # ANNOTATION written inside MODULE at a place where no error set belongs to it.
+        def written_type_without_errors(annotation: Ast::Expr, module: sview) -> WrittenType:
+            WrittenType{annotation: annotation, module: module, errors_owner: "", errors_line: 0, errors_offset: 0}
+
+        def unknown_written_type() -> WrittenType:
+            written_type_without_errors(Ast::Expr.Absent, "")
+
+        # ARGUMENT, a type argument written inside MODULE.
+        def written_type_argument(argument: Ast::Expr, module: sview) -> WrittenType:
+            position: Ast::Pos = Ast::expr_pos(argument)
+            WrittenType{annotation: argument, module: module, errors_owner: "__type_argument_error_union", errors_line: position.line, errors_offset: position.offset}
+
+        # The value first given to the local that VALUE names, or the element first put into the
+        # array literal or comprehension that VALUE indexes or iterates; VALUE itself where its
+        # type is written or it is neither.
+        def made_value(value: Ast::Expr, depth: u32, table: SymbolTable&) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                return value if depth > CAUGHT_VALUE_DEPTH_LIMIT
+                match value:
+                    Expr.Paren(inner, _):
+                        return made_value(inner, depth + 1, table)
+                    Expr.Index(collection, _, _):
+                        element: Ast::Expr = made_element(collection, depth + 1, table)
+                        return value if element is Ast::Expr.Absent
+                        return element
+                    Expr.Ident(_, position):
+                        if inferred_binding_at(position, table) is inferred:
+                            return made_value(inferred.value, depth + 1, table) if not inferred.is_element
+                            element: Ast::Expr = made_element(inferred.value, depth + 1, table)
+                            return value if element is Ast::Expr.Absent
+                            return element
+                        return value
+                    _:
+                        return value
+
+        # The element first put into COLLECTION; Absent where it is not made by a literal or a
+        # comprehension.
+        def made_element(collection: Ast::Expr, depth: u32, table: SymbolTable&) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                match made_value(collection, depth, table):
+                    Expr.Array(elements, _) if elements.count > 0:
+                        return made_value(elements[0], depth + 1, table)
+                    Expr.Comprehension(_, _, _, body, _, _):
+                        return made_value(body, depth + 1, table)
+                    _:
+                        return Ast::Expr.Absent
+
+        # The local read at POSITION, where it is declared without a type.
+        def inferred_binding_at(position: Ast::Pos, table: SymbolTable&) -> InferredBinding?:
+            can Abort.Panic:
+                binding: OwnershipBindingLookupResult = ownership_binding_at_position(table, table.current_function_decl_id, position)
+                return null if not binding.known
+                for index in 0..<table.inferred_bindings.count |table, binding|:
+                    return table.inferred_bindings[index] if ownership_binding_ids_equal(table.inferred_bindings[index].binding_id, binding.binding_id)
+                return null
+
+        # The type that VALUE is declared with.
+        def written_type_of(file: Ast::File&, value: Ast::Expr, depth: u32, table: mutable SymbolTable&) -> WrittenType:
+            can Memory.Allocate, Abort.Panic:
+                return unknown_written_type() if depth > CAUGHT_VALUE_DEPTH_LIMIT
+                match made_value(value, depth, table):
+                    Expr.Ident(_, position):
+                        return written_binding_type(file, position, depth, table) can Global{Read,Write}
+                    Expr.Index(collection, _, _):
+                        return written_element_type((written_type_of(file, collection, depth + 1, table) can Global{Read,Write}), table)
+                    Expr.Slice(collection, _, _, _):
+                        return written_type_of(file, collection, depth + 1, table) can Global{Read,Write}
+                    Expr.Field(object, name, _):
+                        return written_field_type((written_type_of(file, object, depth + 1, table) can Global{Read,Write}), name, table)
+                    Expr.Construct(type_expression, _, _):
+                        return written_type_without_errors(type_expression, table.current_module)
+                    Expr.Call(callee, arguments, argument_names, _):
+                        return written_return_type(file, callee, arguments, argument_names, table) can Global{Read,Write}
+                    _:
+                        return unknown_written_type()
+
+        # The same for the local or parameter read at POSITION. A loop gives its variable each
+        # element of what it iterates.
+        def written_binding_type(file: Ast::File&, position: Ast::Pos, depth: u32, table: mutable SymbolTable&) -> WrittenType:
+            can Memory.Allocate, Abort.Panic:
+                if inferred_binding_at(position, table) is inferred:
+                    return unknown_written_type() if not inferred.is_element
+                    return written_element_type((written_type_of(file, inferred.value, depth + 1, table) can Global{Read,Write}), table)
+                binding: OwnershipBindingLookupResult = ownership_binding_at_position(table, table.current_function_decl_id, position)
+                return unknown_written_type() if not binding.known
+                for declared in table.binding_declared_types |binding|:
+                    continue if not ownership_binding_ids_equal(declared.binding_id, binding.binding_id)
+                    return WrittenType{annotation: declared.annotation, module: declared.module_owner, errors_owner: "__local_error_union", errors_line: declared.pos.line, errors_offset: declared.pos.offset}
+                return unknown_written_type()
+
+        # WRITTEN without its qualifiers and references, an alias followed to what it names.
+        def bare_written_type(written: WrittenType, depth: u32, table: SymbolTable&) -> WrittenType:
+            can Memory.Allocate, Abort.Panic:
+                return unknown_written_type() if depth > CAUGHT_VALUE_DEPTH_LIMIT
+                match written.annotation:
+                    Expr.Unary(operator, inner, _) if operator in {TokenKind.Mutable, TokenKind.Lmut, TokenKind.Ampersand}:
+                        return bare_written_type(WrittenType{..written, annotation: inner}, depth + 1, table)
+                    Expr.Paren(inner, _) | Expr.Refinement(inner, _, _):
+                        return bare_written_type(WrittenType{..written, annotation: inner}, depth + 1, table)
+                    Expr.Ident(_, _) | Expr.Scope(_, _, _):
+                        row: u32 = written_type_declaration(written, table)
+                        return written if row == SYMBOL_INDEX_ROW_NONE or table.symbols[row.usize()].kind != SymbolKind.Alias
+                        for alias in table.type_alias_declarations |row|:
+                            return bare_written_type(written_type_without_errors(alias.target, alias.module_owner), depth + 1, table) if alias.declaration_id.value == row
+                        return unknown_written_type()
+                    _:
+                        return written
+
+        # The symbol row of the struct, enum or alias that WRITTEN names, with or without type
+        # arguments; SYMBOL_INDEX_ROW_NONE for any other type.
+        def written_type_declaration(written: WrittenType, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                match written.annotation:
+                    Expr.Ident(name, _):
+                        return assignment_type_declaration(name, Ast::Expr.Absent, written.module, table)
+                    Expr.Scope(path, name, _):
+                        return assignment_type_declaration(name, path, written.module, table)
+                    Expr.Index(head, _, _) | Expr.IndexN(head, _, _):
+                        return written_type_declaration(WrittenType{..written, annotation: head}, table)
+                    _:
+                        return SYMBOL_INDEX_ROW_NONE
+
+        # The type arguments that ANNOTATION is written with.
+        def written_type_arguments(annotation: Ast::Expr) -> darray[Ast::Expr]:
+            can Memory.Allocate, Abort.Panic:
+                match annotation:
+                    Expr.Index(_, argument, _):
+                        return [argument]
+                    Expr.IndexN(_, arguments, _):
+                        return [argument for argument in arguments]
+                    _:
+                        return []
+
+        # The type of an element of COLLECTION, an array or a view.
+        def written_element_type(collection: WrittenType, table: SymbolTable&) -> WrittenType:
+            can Memory.Allocate, Abort.Panic:
+                bare: WrittenType = bare_written_type(collection, 0, table)
+                match bare.annotation:
+                    Expr.Index(Expr.Ident(name, _), element, _) if name == "darray" or name == "view":
+                        return written_type_argument(element, bare.module)
+                    Expr.IndexN(Expr.Ident(name, _), arguments, _) if name == "darray" or name == "array":
+                        return unknown_written_type() if arguments.count == 0
+                        return written_type_argument(arguments[0], bare.module)
+                    _:
+                        return unknown_written_type()
+
+        # The type of the field NAME of OWNER, a struct. A field whose type is a type parameter
+        # has the type given for it.
+        def written_field_type(owner: WrittenType, name: sview, table: SymbolTable&) -> WrittenType:
+            can Memory.Allocate, Abort.Panic:
+                bare: WrittenType = bare_written_type(owner, 0, table)
+                declaration: u32 = written_type_declaration(bare, table)
+                return unknown_written_type() if declaration == SYMBOL_INDEX_ROW_NONE
+                structure: Symbol = table.symbols[declaration.usize()]
+                row: i64 = struct_field_row_for_type_in_module(table, structure.name, name, structure.module_owner)
+                return unknown_written_type() if row < 0 or table.struct_field_module[row.usize()] != structure.module_owner
+                written: Ast::Expr = table.private_field_types[row.usize()]
+                start: Ast::Pos = nl_expr_start(written)
+                field: WrittenType = WrittenType{annotation: written, module: structure.module_owner, errors_owner: "__field_error_union", errors_line: start.line, errors_offset: start.offset}
+                arguments: darray[Ast::Expr] = written_type_arguments(bare.annotation)
+                if written is Ast::Expr.Ident(parameter, _) and arguments.count > 0 and not has_recorded_errors(field, table):
+                    position: usize = type_parameter_position(structure, parameter, table)
+                    return written_type_argument(arguments[position], bare.module) if position < arguments.count
+                return field
+
+        # The place of PARAMETER among the type parameters of STRUCTURE, or their count where
+        # it is none of them.
+        def type_parameter_position(structure: Symbol, parameter: sview, table: SymbolTable&) -> usize:
+            can Memory.Allocate, Abort.Panic:
+                names: darray[sview] = [table.generic_param_names[row] for row in 0..<table.generic_param_names.count if table.generic_param_lines[row] == structure.line and table.generic_param_owner_offsets[row] == structure.offset]
+                for position in 0..<names.count |names, parameter|:
+                    return position if names[position] == parameter
+                return names.count
+
+        # The type that the one function a call of CALLEE can mean returns, without the errors of
+        # the call itself.
+        def written_return_type(file: Ast::File&, callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview @source], table: mutable SymbolTable&) -> WrittenType:
+            can Memory.Allocate, Abort.Panic:
+                match callee:
+                    Expr.Ident(name, position):
+                        return unknown_written_type() if ownership_binding_at_position(table, table.current_function_decl_id, position).known
+                        return selected_return_type(file, name, "", Ast::Expr.Absent, arguments, argument_names, table) can Global{Read,Write}
+                    Expr.Scope(_, name, _):
+                        qualifier: sview @source = lrc_callee_qualifier(callee, table)
+                        return unknown_written_type() if qualifier == ""
+                        return selected_return_type(file, name, qualifier, Ast::Expr.Absent, arguments, argument_names, table) can Global{Read,Write}
+                    Expr.Field(receiver, name, _):
+                        return unknown_written_type() if any field_name in table.struct_field_name where field_name == name
+                        return selected_return_type(file, name, "", receiver, arguments, argument_names, table) can Global{Read,Write}
+                    _:
+                        return unknown_written_type()
+
+        def selected_return_type(file: Ast::File&, name: sview @source, qualifier: sview @source, receiver: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview @source], table: mutable SymbolTable&) -> WrittenType:
+            can Memory.Allocate, Abort.Panic:
+                is_method: bool = not (receiver is Ast::Expr.Absent)
+                candidates: darray[u32] = caught_call_candidates(file, name, qualifier, is_method, arguments.count.u32() + (1 if is_method else 0), table)
+                selected: darray[u32] = caught_call_overloads(file, candidates, receiver, arguments, argument_names, table) can Global{Read,Write}
+                return unknown_written_type() if selected.count != 1
+                function: Symbol = table.symbols[selected[0].usize()]
+                written_type_without_errors(declared_return_type(file.top_decls, function), function.module_owner)
+
+        # The return type written for FUNCTION, one of DECLARATIONS or inside them; Absent where
+        # there is none.
+        def declared_return_type(declarations: darray[Ast::Decl], function: Symbol) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |function|:
+                    found: Ast::Expr = match declaration:
+                        Decl.Func(name, _, return_type, _, _, _, position) if name == function.name and position.line == function.line and position.offset == function.offset:
+                            get return_type else Ast::Expr.Absent
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            declared_return_type(body, function)
+                        _:
+                            Ast::Expr.Absent
+                    return found if not (found is Ast::Expr.Absent)
+                return Ast::Expr.Absent
+
+        # Whether the parser recorded an error set after WRITTEN.
+        def has_recorded_errors(written: WrittenType, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                any row in annotation_rows_at(table.annotation_indexes, table.protocol_annotations, written.errors_line, written.errors_offset) where table.protocol_annotations[row.usize()].owner == written.errors_owner

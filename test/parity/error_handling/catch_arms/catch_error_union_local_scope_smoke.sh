@@ -10,7 +10,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-catch-local-scope.XXXXXX")"
 trap 'rm -rf -- "$WORK"' EXIT
 
 for optimization in 0 2; do
-    for fixture in catch_error_union_local_scope catch_error_union_payload_local_scope catch_error_union_payload_error_binder catch_error_union_statement_arms dict_error_union_values; do
+    for fixture in catch_error_union_local_scope catch_error_union_payload_local_scope catch_error_union_payload_error_binder catch_error_union_statement_arms dict_error_union_values catch_generic_field_error_union; do
         if ! "$STAGE1" -emit exe "-O$optimization" -o "$WORK/native" \
             "$ROOT/test/fixtures/backend/error_unions/$fixture.elisa" >"$WORK/compile.log" 2>&1; then
             cat "$WORK/compile.log" >&2
