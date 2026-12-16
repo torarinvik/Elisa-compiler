@@ -227,6 +227,7 @@ run_positive "handler_resume_tail.elisa"
 run_positive "nested_handler_forwarding.elisa"
 run_positive "nested_handler_capture_forwarding.elisa"
 run_positive "nested_install_same_line_identity.elisa"
+run_positive "local_handler_forwarding.elisa"
 run_positive "handler_same_leaf_effect_identity.elisa"
 run_positive "operation_identity_same_leaf_signature.elisa"
 run_positive "install_same_name_handler_identity.elisa"
@@ -281,6 +282,7 @@ run_native_result "handler_reply.elisa" 42
 run_native_result "helper_namespace.elisa" 22
 run_native_contract "helper_clone_call_grants.elisa"
 run_native_result "nested_install_same_line_identity.elisa" 42
+run_native_result "local_handler_forwarding.elisa" 42
 run_native_result "handler_same_leaf_effect_identity.elisa" 42
 run_native_result "operation_identity_same_leaf_signature.elisa" 42
 run_native_result "install_same_name_handler_identity.elisa" 42
@@ -321,6 +323,7 @@ fi
 if effect_smoke_phase ir; then
 run_zero_overhead_ir "static_handler_capture.elisa"
 run_zero_overhead_ir "nested_install_same_line_identity.elisa"
+run_zero_overhead_ir "local_handler_forwarding.elisa"
 run_zero_overhead_ir "handler_same_leaf_effect_identity.elisa"
 run_zero_overhead_ir "install_same_name_handler_identity.elisa"
 run_zero_overhead_ir "helper_distinct_owners.elisa"
@@ -486,6 +489,7 @@ run_negative "handler_resume_nonvoid.neg.elisa" 'handler "Bad" operation "ping" 
 run_negative "effectful_helper_unhandled.neg.elisa" 'abstract effect operation Tick.ping requires an installed handler'
 run_negative "helper_view_store.neg.elisa" 'store into longer-lived storage through argument 1'
 run_negative "helper_distinct_owners.neg.elisa" 'effectful helper "sample" requires an installed handler for abstract effect "Reading"'
+run_negative "local_handler_scope.neg.elisa" 'effectful helper "evaluate" requires an installed handler for abstract effect "Feedback"'
 run_negative "helper_mixed_unhandled.neg.elisa" 'effectful helper "emit_tick" requires an installed handler for abstract effect "Tick"'
 run_interpret_warning "deep_permission_alias_uncovered.warn.elisa" 'requires can[Deep00]'
 run_negative "helper_generic_specialization_mismatch.neg.elisa" 'abstract effect specialization mismatch'
