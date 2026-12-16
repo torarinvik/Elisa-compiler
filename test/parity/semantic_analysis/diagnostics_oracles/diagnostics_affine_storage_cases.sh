@@ -34,6 +34,20 @@ run_case optional_values pos "$FIXTURES/ownership/affine_moves/optional_values.p
 run_case optional_values pos "$FIXTURES/ownership/affine_moves/optional_values.pos.elisa" 'linear value "pair.first" must be moved explicitly before move into local "taken"'
 run_case optional_values pos "$FIXTURES/ownership/affine_moves/optional_values.pos.elisa" 'linear value "pair[0]" must be moved explicitly before move into local "taken"'
 run_case optional_values neg "$FIXTURES/ownership/affine_moves/optional_values.neg.elisa" "linear value"
+run_case enum_payloads pos "$FIXTURES/ownership/owning_aggregates/enum_payloads.pos.elisa" 'linear value "slot.first" must be consumed before scope exit'
+run_case enum_payloads pos "$FIXTURES/ownership/owning_aggregates/enum_payloads.pos.elisa" 'linear value "token" must be consumed before scope exit'
+run_case enum_payloads pos "$FIXTURES/ownership/owning_aggregates/enum_payloads.pos.elisa" 'cannot be used: usage facts were consumed by argument to call "spend"'
+run_case enum_payloads pos "$FIXTURES/ownership/owning_aggregates/enum_payloads.pos.elisa" 'linear value "slot" must be consumed before it is overwritten'
+run_case enum_payloads neg "$FIXTURES/ownership/owning_aggregates/enum_payloads.neg.elisa" "linear value"
+run_case inferred_owners pos "$FIXTURES/ownership/owning_aggregates/inferred_owners.pos.elisa" 'linear value "held" must be consumed before scope exit'
+run_case inferred_owners pos "$FIXTURES/ownership/owning_aggregates/inferred_owners.pos.elisa" 'linear value "built" must be consumed before scope exit'
+run_case inferred_owners pos "$FIXTURES/ownership/owning_aggregates/inferred_owners.pos.elisa" 'linear value "either" must be consumed before scope exit'
+run_case inferred_owners pos "$FIXTURES/ownership/owning_aggregates/inferred_owners.pos.elisa" 'linear value "picked" must be consumed before scope exit'
+run_case inferred_owners neg "$FIXTURES/ownership/owning_aggregates/inferred_owners.neg.elisa" "linear value"
+run_case nested_owners pos "$FIXTURES/ownership/owning_aggregates/nested_owners.pos.elisa" 'linear value "outer.inner" must be consumed before scope exit'
+run_case nested_owners pos "$FIXTURES/ownership/owning_aggregates/nested_owners.pos.elisa" 'linear value returned by this call must be consumed; bind it to a name'
+run_case nested_owners pos "$FIXTURES/ownership/owning_aggregates/nested_owners.pos.elisa" 'linear value "outer" must be consumed before scope exit'
+run_case nested_owners neg "$FIXTURES/ownership/owning_aggregates/nested_owners.neg.elisa" "linear value"
 run_case copied_before_destroy pos "$FIXTURES/regions/region_blocks_and_qualifiers/copied_before_destroy.pos.elisa" '"other" cannot be used: region dependency facts were invalidated by destroy of region "scratch"'
 run_case copied_before_destroy neg "$FIXTURES/regions/region_blocks_and_qualifiers/copied_before_destroy.neg.elisa" "cannot be used"
 echo "-- affine_move_in_loop --"
