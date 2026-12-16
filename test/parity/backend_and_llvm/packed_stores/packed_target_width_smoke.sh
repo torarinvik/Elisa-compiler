@@ -30,6 +30,13 @@ case "$MODE" in
         ;;
     *) echo "unknown compiler mode: $MODE (stage1 or stage0)" >&2; exit 2 ;;
 esac
+# The control includes the backend, whose lowering of resumable handlers edits LLVM IR through
+# the compiler's own bridge.
+CXX_RUNTIME=-lc++
+[[ "$(uname -s)" == Linux ]] && CXX_RUNTIME=-lstdc++
+LLVM_BRIDGE="$WORK/llvm_bridge.o"
+bash "$ROOT/scripts/build_stage1_llvm_bridge.sh" "$LLVM_BRIDGE"
+LINK_OBJECTS+=("$LLVM_BRIDGE")
 [[ "${#LINK_OBJECTS[@]}" -gt 0 ]] || { echo "missing link objects" >&2; exit 2; }
 for link_object in "${LINK_OBJECTS[@]}"; do
     [[ -f "$link_object" ]] || { echo "missing link object: $link_object" >&2; exit 2; }
@@ -42,7 +49,7 @@ for opt in 0 2; do
     }
     "$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS \
         "$WORK/control-$opt.o" "${LINK_OBJECTS[@]}" \
-        -L"$ELISA_LLVM_LIBDIR" $ELISA_LLVM_LIBS \
+        -L"$ELISA_LLVM_LIBDIR" $ELISA_LLVM_LIBS "$CXX_RUNTIME" \
         -Wl,-rpath,"$ELISA_LLVM_LIBDIR" $ELISA_LD_STACK_512M -o "$WORK/control-$opt"
     "$WORK/control-$opt"
 done

@@ -68,8 +68,11 @@ printf '%s\n' \
     > "$WORK/non_parser_tests.txt"
 # Source-parsing tests that bypass the recorder, and the Stage1 smoke covering each:
 #   TestOptionalBorrowWrongSuffixOrderNamesTheFix  optional_borrow_smoke.sh (`T?&` diagnostic)
+#   TestParenthesizedConditionalBeforeComprehensionFilter  the differential case
+#                                                  array_fills/comprehension_bound_call_result.elisa
 printf '%s\n' \
     TestOptionalBorrowWrongSuffixOrderNamesTheFix \
+    TestParenthesizedConditionalBeforeComprehensionFilter \
     > "$WORK/unrecorded_parser_tests.txt"
 sort -u "$WORK/non_parser_tests.txt" "$WORK/unrecorded_parser_tests.txt" > "$WORK/expected_unrecorded.txt"
 if ! diff -u "$WORK/expected_unrecorded.txt" "$WORK/unrecorded.txt" >/dev/null; then
@@ -80,4 +83,4 @@ fi
 
 recorded_test_count="$(wc -l < "$WORK/recorded.txt" | tr -d ' ')"
 case_count="$(wc -l < "$ORACLE" | tr -d ' ')"
-echo "parser reference inventory OK: $recorded_test_count/$test_count parsing tests recorded as $case_count cases across $source_count Go files (24 non-source-parser tests, 1 recorder-bypassing parser test)" >&2
+echo "parser reference inventory OK: $recorded_test_count/$test_count parsing tests recorded as $case_count cases across $source_count Go files (24 non-source-parser tests, 2 recorder-bypassing parser tests)" >&2

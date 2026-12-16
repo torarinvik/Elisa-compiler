@@ -23,7 +23,7 @@ def compact(text: str) -> str:
 
 
 if "resolved_call_function_index_at_depth" not in OVERLOADS or \
-        "resolved_call_function_index_at_depth(fns,owner,name,arguments,argument_names,local_scope,structs,generics,depth)" not in compact(RETURN_TYPE) or \
+        "resolved_call_function_index_at_depth(fns,owner,name,arguments,argument_names,local_scope,structs,generics,depth,chained_receiver)" not in compact(RETURN_TYPE) or \
         "resolved_call_function_index_at_depth(fns,callee_owner,callee_name,arguments,argument_names,local_scope,structs,generics,0)" not in compact(CALL):
     raise SystemExit("call typing and emission must share the concrete overload row selector")
 

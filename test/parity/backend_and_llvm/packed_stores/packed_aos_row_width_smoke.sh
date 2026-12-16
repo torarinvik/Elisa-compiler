@@ -19,6 +19,7 @@
 # here — in seconds, with the two numbers side by side — instead of as a trap in gen2.
 set -uo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/stage0_resumable.sh"
 BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$BIN" || exit $?
 EC="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
@@ -35,7 +36,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 SRC="$ROOT/src/semantic/semantic.elisa"
 
 row_width() { # <compiler> <out.ll>
-    "$1" -emit llvm "$SRC" -o "$2" >/dev/null 2>&1 || return 1
+    stage0_until_complete "$1" -emit llvm "$SRC" -o "$2" >/dev/null 2>&1 || return 1
     grep -oE '\{ i32, \[[0-9]+ x i32\] \}' "$2" | head -1 | grep -oE '[0-9]+ x' | grep -oE '[0-9]+'
 }
 
