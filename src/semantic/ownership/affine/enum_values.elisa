@@ -1,0 +1,198 @@
+"""
+An enum whose variants hold values that must be used up owes the values of the variant it
+holds. Each payload is a part of the place, as a field is: `slot.token` for `Full(token: Token)`.
+Where the variant is known, because the program wrote it or a `match` arm names it, the parts
+of the other variants hold nothing (absent_values.elisa). An arm's pattern hands the payloads
+it names to new locals, and the `match` uses up the enum.
+"""
+extend Semantic:
+    private:
+        # What a pattern took out of a part: the local it named, and the part.
+        struct AffineArmBinding:
+            local: sview @source
+            part: sview
+
+        # Whether row `row` of the payload table belongs to the enum named `name`.
+        def affine_payload_of(row: usize, name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                owner: sview = table.enum_payload_owner[row]
+                module: sview = table.enum_payload_module[row]
+                return qualified_name_matches(name, module, owner) or (owner == name and struct_affinity_module_visible(table, module, name))
+
+        # Tracks the payloads of every variant as parts of `whole`. Variants that give a
+        # payload the same name share its part, for a value holds one variant at a time.
+        def affine_add_enum_parts(whole: sview @source, type_id: u32, declared: Ast::Pos, depth: u32, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                name: sview = interned_name(type_id, table)
+                first: usize = table.affine_consumers.parts.count
+                for row in 0..<table.enum_payload_owner.count |table| -> table:
+                    continue if not affine_payload_of(row, name, table)
+                    label: sview = table.enum_payload_name[row]
+                    position: usize = table.enum_payload_position[row].usize()
+                    payload_type: u32 = table.enum_payload_type_id[row]
+                    continue if any part in table.affine_consumers.parts[first..<table.affine_consumers.parts.count] where part.whole == whole and affine_payload_is_part(part, label, position)
+                    table <- affine_add_part(whole, label, position, payload_type, declared, depth, linear_types, table)
+
+        def affine_payload_is_part(part: AffinePart, label: sview, position: usize) -> bool:
+            return part.field == label and (label != "" or part.position == position)
+
+        # Whether `variant` of the enum `name` has the payload that `part` stands for.
+        def affine_variant_holds(name: sview, variant: sview, part: AffinePart, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return any row in 0..<table.enum_payload_owner.count where table.enum_payload_variant[row] == variant and affine_payload_of(row, name, table) and affine_payload_is_part(part, table.enum_payload_name[row], table.enum_payload_position[row].usize())
+
+        # Records that `place`, an enum named `name`, holds one of `variants`.
+        def affine_note_variants(place: sview, name: sview, variants: darray[sview]&, consumed: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for index in 0..<table.affine_consumers.parts.count |consumed, table| -> table:
+                    part: AffinePart = table.affine_consumers.parts[index]
+                    continue if part.whole != place or any variant in variants where affine_variant_holds(name, variant, part, table)
+                    table <- affine_mark_absent(part.place, consumed, table)
+                    for inner_index in 0..<table.affine_consumers.parts.count |consumed, table| -> table:
+                        inner: sview = table.affine_consumers.parts[inner_index].place
+                        table <- affine_mark_absent(inner, consumed, table) if inner != part.place and affine_place_within(inner, part.place)
+
+        # The enum and variant that `callee` names, as `Slot.Full` does, or two empty names.
+        def affine_named_variant(callee: Ast::Expr, table: SymbolTable&) -> (owner: sview, variant: sview):
+            can Abort.Panic:
+                return match callee:
+                    Expr.Field(head, variant, _) | Expr.Scope(head, variant, _):
+                        owner: sview = affine_last_name(head)
+                        known: bool = owner != "" and any row in 0..<table.enum_variant_owner.count where table.enum_variant_owner[row] == owner and table.enum_variant_name[row] == variant
+                        (owner, variant) if known else (sview("", 0, 0), sview("", 0, 0))
+                    _: (sview("", 0, 0), sview("", 0, 0))
+
+        def affine_last_name(path: Ast::Expr) -> sview:
+            return match path:
+                Expr.Ident(name, _) | Expr.Field(_, name, _) | Expr.Scope(_, name, _): name
+                _: ""
+
+        # Records what storing the enum value `value` at `place` leaves empty: the payloads of
+        # the variants it is not, and each payload it gives as `null`.
+        def affine_note_stored_variant(place: sview, value: Ast::Expr, consumed: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global.Read:
+                no_arguments: darray[Ast::Expr] = []
+                no_names: darray[sview] = []
+                callee, arguments, argument_names = match value:
+                    Expr.Call(called, given, given_names, _): (called, given, given_names)
+                    _: (value, no_arguments, no_names)
+                named: (owner: sview, variant: sview) = affine_named_variant(callee, table)
+                return if named.variant == ""
+                variants: darray[sview] = [named.variant]
+                table <- affine_note_variants(place, named.owner, variants, consumed, table)
+                for position, argument in arguments.enumerate() |table, consumed| -> table:
+                    label: sview = argument_names[position] if position < argument_names.count else ""
+                    part: sview = affine_payload_place(place, named.owner, named.variant, label, position, table)
+                    table <- affine_note_stored_absence(part, argument, consumed, table) if part != ""
+
+        # The part of `whole` that `variant` keeps under `label`, or else at `position`, or "".
+        def affine_payload_place(whole: sview, name: sview, variant: sview, label: sview, position: usize, table: SymbolTable&) -> sview @source:
+            can Abort.Panic:
+                while remaining > 0 |remaining: usize = table.affine_consumers.parts.count|:
+                    remaining <- remaining - 1
+                    part: AffinePart = table.affine_consumers.parts[remaining]
+                    continue if part.whole != whole
+                    for row in 0..<table.enum_payload_owner.count:
+                        continue if table.enum_payload_variant[row] != variant or not affine_payload_of(row, name, table)
+                        wanted: bool = table.enum_payload_name[row] == label if label != "" else table.enum_payload_position[row].usize() == position
+                        return part.place if wanted and affine_payload_is_part(part, table.enum_payload_name[row], table.enum_payload_position[row].usize())
+                return ""
+
+        # The type of a payload, as affine_payload_place finds it, or 0.
+        def affine_payload_type(name: sview, variant: sview, label: sview, position: usize, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                for row in 0..<table.enum_payload_owner.count:
+                    continue if table.enum_payload_variant[row] != variant or not affine_payload_of(row, name, table)
+                    wanted: bool = table.enum_payload_name[row] == label if label != "" else table.enum_payload_position[row].usize() == position
+                    return table.enum_payload_type_id[row] if wanted
+                return 0
+
+        # Whether `type_id` is an enum that holds values that must be used up.
+        def affine_is_enum(type_id: u32, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if type_id == 0 or interned_kind(type_id, table) != SemTypeKind.Named or not affine_interned_holds_handles(type_id, 0, table)
+                name: sview = interned_name(type_id, table)
+                return any row in 0..<table.enum_payload_owner.count where affine_payload_of(row, name, table)
+
+        # The alternatives of `pattern`: itself, or those that `|` joins.
+        def affine_pattern_options(pattern: Ast::Pattern) -> darray[Ast::Pattern]:
+            can Memory.Allocate, Abort.Panic:
+                options: mutable darray[Ast::Pattern] = []
+                match pattern:
+                    Pattern.Or(alternatives):
+                        for alternative in alternatives |options|:
+                            options.push(alternative)
+                    _:
+                        options.push(pattern)
+                return options
+
+        # The variant `pattern` names, or "".
+        def affine_pattern_variant(pattern: Ast::Pattern) -> sview:
+            can Abort.Panic:
+                return match pattern:
+                    Pattern.Variant(path, _) | Pattern.Struct(path, _): affine_last_segment(path)
+                    _: ""
+
+        # Enters an arm over `place`, an enum of type `type_id`, or over a value without a
+        # place: marks what the arm's variants rule out, and brings each payload the pattern
+        # names into scope, owing its value. `bound` records the parts handed over.
+        def affine_enter_arm(pattern: Ast::Pattern, place: sview, type_id: u32, declared: Ast::Pos, file: Ast::File&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, in_scope: mutable darray[sview]&, consumed: mutable darray[sview]&, bound: mutable darray[AffineArmBinding]&, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return if not affine_is_enum(type_id, table)
+                name: sview = interned_name(type_id, table)
+                options: darray[Ast::Pattern] = affine_pattern_options(pattern)
+                variants: darray[sview] = [affine_pattern_variant(option) for option in options]
+                # A name or `_` among them may stand for any variant.
+                any_variant: bool = any variant in variants where variant == ""
+                table <- affine_note_variants(place, name, variants, consumed, table) if place != "" and not any_variant
+                for option in options |names, local_types, local_type_ids, flags, in_scope, consumed, bound, table| -> table:
+                    match option:
+                        Pattern.Variant(path, fields) | Pattern.Struct(path, fields):
+                            for position, field in fields.enumerate() |names, local_types, local_type_ids, flags, in_scope, consumed, bound, table| -> table:
+                                table <- affine_enter_payload(field, name, affine_last_segment(path), position, place, declared, file, names, local_types, local_type_ids, flags, in_scope, consumed, bound, linear_types, table)
+                        Pattern.Binding(local):
+                            table <- affine_bind_payload(local, place, type_id, declared, file, names, local_types, local_type_ids, flags, in_scope, consumed, bound, linear_types, table)
+                        _:
+                            pass
+
+        def affine_enter_payload(field: Ast::Pattern, name: sview, variant: sview, position: usize, place: sview, declared: Ast::Pos, file: Ast::File&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, in_scope: mutable darray[sview]&, consumed: mutable darray[sview]&, bound: mutable darray[AffineArmBinding]&, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                label: sview = selector if field is Pattern.Field(selector, _) else ""
+                inner: Ast::Pattern =
+                    match field:
+                        Pattern.Field(_, patterns) if patterns.count == 1: patterns[0]
+                        _: field
+                part: sview = affine_payload_place(place, name, variant, label, position, table) if place != "" else ""
+                part_type: u32 = affine_payload_type(name, variant, label, position, table)
+                match inner:
+                    Pattern.Binding(local):
+                        table <- affine_bind_payload(local, part, part_type, declared, file, names, local_types, local_type_ids, flags, in_scope, consumed, bound, linear_types, table)
+                    _:
+                        table <- affine_enter_arm(inner, part, part_type, declared, file, names, local_types, local_type_ids, flags, in_scope, consumed, bound, linear_types, table)
+
+        # Gives the value at `part` to the new local `local`.
+        def affine_bind_payload(local: sview @source, part: sview, type_id: u32, declared: Ast::Pos, file: Ast::File&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, in_scope: mutable darray[sview]&, consumed: mutable darray[sview]&, bound: mutable darray[AffineArmBinding]&, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return if local == "_" or type_id == 0 or not affine_interned_holds_handles(type_id, 0, table)
+                affine_consume_place(part, names, flags, consumed, table) if part != ""
+                # Alternatives name the same locals.
+                named_before: bool = any binding in bound where binding.local == local
+                bound.push(AffineArmBinding{local: local, part: part}) if part != ""
+                return if named_before
+                names.push(local)
+                local_types.push("__firm_scope_binder__")
+                local_type_ids.push(type_id)
+                flags.push(true)
+                # An earlier binding of the same name says nothing about this one.
+                consumed <- [held for held in consumed if not affine_place_within(held, local)]
+                table <- affine_bind_parts(local, AffineBindingSource{annotation: (Ast::Expr.Absent), value: (Ast::Expr.Absent), type_id: type_id, declared: declared}, file.enum_annotations, linear_types, names, local_types, local_type_ids, flags, in_scope, table)
+                table <- affine_track_whole(local, type_id, declared, linear_types, in_scope, table) if not affine_has_parts(local, table)
+
+        # Leaves an arm: a local from `mark` on that the arm neither used up nor left with is
+        # lost, and with it the part it was bound to.
+        def affine_leave_arm(leaves: bool, mark: usize, bound: darray[AffineArmBinding]&, in_scope: darray[sview]&, consumed: darray[sview]&, partial: darray[sview]&, leaked: mutable darray[sview]&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for owner in in_scope[mark..<in_scope.count] |leaked|:
+                    leaked.push(owner) if not leaves and affine_is_part(owner, table) and not affine_settled(owner, consumed, partial) and not affine_consumed(leaked, owner)
+                for binding in bound |leaked|:
+                    leaked.push(binding.part) if affine_consumed(leaked, binding.local) and not affine_consumed(leaked, binding.part)
