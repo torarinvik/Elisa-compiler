@@ -228,6 +228,14 @@ substitution and through helper calls, including indirect calls.
   copying, double use and use after move are invalid. Safe handles are local
   to one thread. An external caller must serialize access and validate owner,
   generation and state before dispatch. Never recycle a live identity.
+- A continuation stored in a tuple, a struct field, an enum payload or an
+  optional stays the one owner's to use up. Each part is tracked on its own:
+  reading `held[1]` does not answer for a continuation in `held[0]`. An
+  optional owes its continuation until it is moved, taken out with
+  `if waiting is found:` or known to be null on that path, so it cannot be
+  overwritten or dropped while it may hold one. See
+  [a continuation in a tuple](../../../test/fixtures/effects/resumable/resumable_kept_in_tuple.elisa)
+  and [in an optional](../../../test/fixtures/effects/resumable/resumable_kept_in_optional.elisa).
 - All captured borrows and arenas must outlive the last possible use,
   including cleanup. Preserve exclusive access across suspension. A loan
   into producer storage prevents resume, cancellation and destruction for

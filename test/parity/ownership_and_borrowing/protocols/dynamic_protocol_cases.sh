@@ -59,7 +59,7 @@ error_fixture="$REPO_ROOT/test/differential/cases/protocols_and_impls/dynamic_pr
 out=$("$RPT" < "$error_fixture")
 [[ "$out" == $'P 0\nD 0' ]] || fail "complete dynamic catch rejected: $out"
 out=$(sed '/Failure.Offline: -2/d' "$error_fixture" | "$RPT")
-grep -Fq 'function evaluate may fall through' <<< "$out" || fail "incomplete dynamic catch accepted: $out"
+grep -Fq 'non-exhaustive catch over Failure; missing Failure.Offline' <<< "$out" || fail "incomplete dynamic catch accepted: $out"
 out=$(sed -e '/^impl Provider/,$s/ -> Reply error\[Failure\]:/ -> Reply:/' -e '/^        raise Failure\./d' "$error_fixture" | "$RPT")
 grep -Fq 'dyn Provider.query requires the exact protocol result type' <<< "$out" || fail "incompatible method ABI accepted: $out"
 

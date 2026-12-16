@@ -34,7 +34,7 @@ if FIXTURE.count("#line 0 protocol-category-owner.elisa") != 5 or \
         FIXTURE.count("#line 0 protocol-category-owner.elisa\n    type Shared =") != 2:
     raise SystemExit("regression must collide logical line zero across modules with repeated type aliases")
 if "protocol_duplicate_category_owner_line_zero.elisa" not in SMOKE or \
-        'duplicate type "Shared"' not in SMOKE or \
+        'duplicate type "Types.Shared"' not in SMOKE or \
         'duplicate interface "Shared"' not in SMOKE:
     raise SystemExit("smoke must assert the duplicate type category and reject protocol misclassification")
 

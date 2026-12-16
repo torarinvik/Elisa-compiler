@@ -29,6 +29,13 @@ run_case affine_move_projection pos "$FIXTURES/ownership/affine_moves/affine_mov
 run_case affine_move_projection pos "$FIXTURES/ownership/affine_moves/affine_move_projection.pos.elisa" 'linear value "<value>" must be moved explicitly before argument to call "sink"'
 run_case affine_move_projection pos "$FIXTURES/ownership/affine_moves/affine_move_projection.pos.elisa" 'linear value "<value>" must be moved explicitly before move into local "u"'
 run_case affine_move_projection neg "$FIXTURES/ownership/affine_moves/affine_move_projection.neg.elisa" "must be moved explicitly"
+run_case optional_values pos "$FIXTURES/ownership/affine_moves/optional_values.pos.elisa" 'linear value "found" must be consumed before scope exit'
+run_case optional_values pos "$FIXTURES/ownership/affine_moves/optional_values.pos.elisa" 'value containing linear handles "held" must be moved explicitly before move into local "taken"'
+run_case optional_values pos "$FIXTURES/ownership/affine_moves/optional_values.pos.elisa" 'linear value "pair.first" must be moved explicitly before move into local "taken"'
+run_case optional_values pos "$FIXTURES/ownership/affine_moves/optional_values.pos.elisa" 'linear value "pair[0]" must be moved explicitly before move into local "taken"'
+run_case optional_values neg "$FIXTURES/ownership/affine_moves/optional_values.neg.elisa" "linear value"
+run_case copied_before_destroy pos "$FIXTURES/regions/region_blocks_and_qualifiers/copied_before_destroy.pos.elisa" '"other" cannot be used: region dependency facts were invalidated by destroy of region "scratch"'
+run_case copied_before_destroy neg "$FIXTURES/regions/region_blocks_and_qualifiers/copied_before_destroy.neg.elisa" "cannot be used"
 echo "-- affine_move_in_loop --"
 loop_msg='declared outside the loop is consumed on every iteration'
 run_case affine_move_in_for_loop pos "$FIXTURES/ownership/affine_moves_in_control_flow/affine_move_in_for_loop.pos.elisa" "$loop_msg"
