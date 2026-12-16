@@ -25,4 +25,17 @@ grep -q '^D 0$' <<< "$qualified"
 fallback=$(printf '%s%s' "$prefix" $'        error e:\n            0\n' | "$RPT")
 grep -q '^D 0$' <<< "$fallback"
 
+# A stored error union: its errors come from the type it is declared with.
+stored_prefix=$'error FileError:\n    NotFound\n    Busy\nstruct Holder:\n    item: i64 error[FileError]\n    many: darray[i64 error[FileError]]\n'
+arms=$'        value:\n            value\n        FileError.NotFound:\n            1\n'
+for body in \
+    $'def load(many: darray[i64 error[FileError]]) -> i64:\n    return catch many[0]:\n' \
+    $'def load(holder: Holder) -> i64:\n    return catch holder.item:\n' \
+    $'def load(holder: Holder) -> i64:\n    many = holder.many\n    return catch many[0]:\n'; do
+    missing_stored=$(printf '%s%s%s' "$stored_prefix" "$body" "$arms" | "$RPT")
+    grep -Eq 'non-exhaustive catch over ("FileError"|FileError); missing (error "Busy"|FileError\.Busy)' <<< "$missing_stored"
+    complete_stored=$(printf '%s%s%s%s' "$stored_prefix" "$body" "$arms" $'        FileError.Busy:\n            2\n' | "$RPT")
+    grep -q '^D 0$' <<< "$complete_stored"
+done
+
 echo "catch exhaustiveness smoke OK" >&2
