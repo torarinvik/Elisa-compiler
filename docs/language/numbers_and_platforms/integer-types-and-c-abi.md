@@ -65,8 +65,19 @@ def apply(action: fn(i32) -> i32, value: i32) -> i32:
 result = apply(c_add_one, 1)
 ```
 
-On x86 targets the value is not the address of the C function but that of a
-small *forwarder*, a function that does nothing but jump to it. Elisa marks a
+A C function can also return one. Write the function type as the result of the
+`extern`; the value is then used like any other:
+
+```elisa
+extern c_choose(which: i32) -> fn(i32) -> i32
+
+chosen = c_choose(0)
+first = chosen(5)
+second = apply(c_choose(1), 5)
+```
+
+On x86 targets the value of `c_add_one` is not the address of the C function but
+that of a small *forwarder*, a function that does nothing but jump to it. Elisa marks a
 closure by setting the lowest bit of the function value, and a C compiler may
 place an x86 function at an odd address, where that bit is already set. The
 forwarder starts at an even address. Functions on ARM are always at even
@@ -90,5 +101,6 @@ What this means for a program:
   used as it is. If it can point to a C function at an odd x86 address, receive it
   as a raw pointer and call it with `call_as`, which does not look at the bit.
 
-Validation: `bash test/parity/backend_and_llvm/export_abi/extern_function_values_smoke.sh`, and
+Validation: `bash test/parity/backend_and_llvm/export_abi/extern_function_values_smoke.sh`,
+`bash test/parity/backend_and_llvm/export_abi/extern_function_results_smoke.sh`, and
 `bash test/parity/webassembly_and_gpu/webassembly/wasm32_function_values_smoke.sh` for WebAssembly.
