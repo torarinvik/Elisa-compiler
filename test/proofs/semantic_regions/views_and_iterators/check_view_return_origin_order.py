@@ -88,7 +88,7 @@ pipeline_body = pipeline[pipeline_match.start():pipeline_end]
 pipeline_code = "".join(
     "".join(line.split("#", 1)[0].split()) for line in pipeline_body.splitlines())
 origin_rows_call = (
-    "view_origin_rows:darray[sview@source]=view_return_origin_rows(loop_view)"
+    "view_origin_rows:darray[sview@source]=view_return_origin_rows(loop_view,table)canGlobal{Read,Write}"
     "table<-check_local_view_return_escape(loop_view,&view_origin_rows,table)canGlobal{Read,Write}")
 if pipeline_code.count("table<-check_local_view_return_escape(") != 1 or \
         origin_rows_call not in pipeline_code:
