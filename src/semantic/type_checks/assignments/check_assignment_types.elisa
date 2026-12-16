@@ -1,0 +1,216 @@
+# A value assigned with `<-` to a place of another type, as Elisa-core refuses it.
+#
+#     count <- name                 cannot assign sview to i64
+#     count, name <- name, count    tuple element 1 (count) expects i64, got sview
+#     count, name <- pair()         cannot assign i64 to sview, at the name of the target
+#
+# A parallel assignment whose targets are all names gives each element the type of its target,
+# so a mismatch is one element's. With any other target, or written `rebind`, every value is
+# computed first and then assigned to its own place, so a mismatch is that place's. A single
+# value is taken apart the same way, and must be a tuple with one element for each target.
+#
+# The walk is view_argument_walk.elisa's. This check runs after the checks that judge a value
+# by its family alone and takes their place where it refuses the same assignment; it says
+# nothing where any other check already points at the same place.
+
+extend Semantic:
+    private:
+        # The type an assignment to TARGET expects. A parameter that is a reference, or one
+        # that may be null, is assigned through, so it expects what it refers to.
+        def assignment_place_type(target: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                if target is Ast::Expr.Ident(name, _):
+                    bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
+                    return 0 if not bound.found or name == "_"
+                    return assigned_through_type(bound.place.assignment_type, table) if bound.place.is_parameter else bound.place.assignment_type
+                assignment_value_type(target, locals, globals, table) can Global{Read,Write}
+
+        # What an assignment through a place of the type TYPE_ID, a reference or one that may
+        # be null, writes to; TYPE_ID itself for any other type.
+        def assigned_through_type(type_id: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                held: u32 = assignment_type_part(type_id, 0, table) if assignment_type_kind(type_id, table) == AssignmentTypeKind.Optional else type_id
+                referenced_assignment_type(held, table) if assignment_type_kind(held, table) == AssignmentTypeKind.Reference else type_id
+
+        # Whether VALUE is a string literal, or a conditional between string literals.
+        def is_text_literal_value(value: Ast::Expr) -> bool:
+            match value:
+                Ast::Expr.StringLit(_, _): true
+                Ast::Expr.Paren(inner, _) | Ast::Expr.Block(_, inner, _, _): is_text_literal_value(inner)
+                Ast::Expr.If(_, then_value, else_value, _): is_text_literal_value(then_value) and is_text_literal_value(else_value)
+                _: false
+
+        # Whether VALUE is an array literal, whose elements take the type of their place.
+        def is_array_literal_value(value: Ast::Expr) -> bool:
+            match value:
+                Ast::Expr.Array(_, _): true
+                Ast::Expr.Paren(inner, _) | Ast::Expr.Block(_, inner, _, _): is_array_literal_value(inner)
+                Ast::Expr.If(_, then_value, else_value, _): is_array_literal_value(then_value) or is_array_literal_value(else_value)
+                _: false
+
+        # DESTINATION without the optional or error union around it.
+        def bare_assignment_destination(destination: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                kind: AssignmentTypeKind = assignment_type_kind(destination, table)
+                bare_assignment_destination(assignment_type_part(destination, 0, table), table) if kind == AssignmentTypeKind.Optional or kind == AssignmentTypeKind.ErrorUnion else destination
+
+        # Whether the literal VALUE takes its type from a place of the type DESTINATION: a
+        # string literal from a string, an array literal from a collection of any kind.
+        def literal_takes_assignment_type(value: Ast::Expr, destination: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                kind: AssignmentTypeKind = assignment_type_kind(bare_assignment_destination(destination, table), table)
+                return kind == AssignmentTypeKind.StringView or kind == AssignmentTypeKind.TerminatedString if is_text_literal_value(value)
+                is_array_literal_value(value) and kind in {AssignmentTypeKind.Collection, AssignmentTypeKind.FixedArray, AssignmentTypeKind.View, AssignmentTypeKind.Reference}
+
+        # Whether VALUE is a string literal that a `darray[u8]` at DESTINATION copies, as an
+        # assignment of its own lets it.
+        def writes_text_bytes(value: Ast::Expr, destination: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                is_text_literal_value(value) and assignment_type_at(bare_assignment_destination(destination, table), table).spelling == "darray[u8]"
+
+        # Where Elisa-core says the element VALUE of a tuple is: where a struct literal or a
+        # `try` starts, at the `.` of a conversion such as `count.u8()`, and at the sign that
+        # makes any other expression what it is.
+        def assigned_element_pos(value: Ast::Expr, table: SymbolTable&) -> Ast::Pos:
+            can Memory.Allocate, Abort.Panic:
+                value_pos: Ast::Pos = Ast::expr_pos(value)
+                for row in annotation_rows_at(table.annotation_indexes, table.protocol_annotations, value_pos.line, value_pos.offset):
+                    return table.protocol_annotations[row.usize()].pos if table.protocol_annotations[row.usize()].owner == "__try_propagating_expr"
+                match value:
+                    Ast::Expr.Construct(_, _, _): nl_expr_start(value)
+                    Ast::Expr.Call(Ast::Expr.Field(_, method, method_pos), arguments, _, _):
+                        method_pos if arguments.count == 0 and (is_integer_type_name(method) or is_float_type_name(method)) else value_pos
+                    _: value_pos
+
+        # Whether a diagnostic already points at POS. One that judged the value by its
+        # family alone does not count: this check says the same in full, and takes its place
+        # (diagnostic_output.elisa).
+        def is_already_refused_at(pos: Ast::Pos, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                any diagnostic in table.diagnostics where diagnostic.pos.line == pos.line and diagnostic.pos.column == pos.column and diagnostic.pos.end_column != 0 and diagnostic.kind != DiagnosticKind.AssignValueMismatch
+
+        # Says at POS that a value of the type SOURCE is not assignable to DESTINATION, in
+        # the words of FORM; NAME and NUMBER are those of a tuple's element.
+        def refuse_assigned_type(source: u32, destination: u32, form: ValueDestination, name: sview @source, number: usize, pos: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if is_already_refused_at(pos, table)
+                expected: sview @source = assignment_type_at(destination, table).spelling
+                actual: sview @source = assignment_type_at(source, table).spelling
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.DestinationTypeMismatch, name: name, pos: pos, line: pos.line, expected: expected, actual: actual, expected_count: number.u32(), state_code: form.u32()})
+
+        # Checks VALUE assigned to a place of the type DESTINATION. The refusal points at
+        # POS, or for the elements of a tuple literal at each of them. A local that is a
+        # reference also takes a value to write through it.
+        def check_assigned_type(value: Ast::Expr, destination: u32, form: ValueDestination, name: sview @source, number: usize, pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if destination == 0 or literal_takes_assignment_type(value, destination, table)
+                tuple: u32 = bare_assignment_destination(destination, table)
+                if assignment_type_kind(tuple, table) == AssignmentTypeKind.Tuple:
+                    match value:
+                        Ast::Expr.Tuple(elements, tuple_pos):
+                            table <- check_assigned_elements(elements, assigned_tuple_places(tuple, table), tuple_pos, locals, globals, table) can Global{Read,Write}
+                            return
+                        Ast::Expr.If(_, then_value, else_value, _):
+                            table <- check_assigned_type(then_value, destination, form, name, number, pos, locals, globals, table) can Global{Read,Write}
+                            table <- check_assigned_type(else_value, destination, form, name, number, pos, locals, globals, table) can Global{Read,Write}
+                            return
+                        Ast::Expr.Block(statements, block_value, _, _):
+                            inner: darray[ViewArgumentLocal] = locals_inside_block(statements, locals)
+                            table <- check_assigned_type(block_value, destination, form, name, number, pos, inner, globals, table) can Global{Read,Write}
+                            return
+                        _:
+                            pass
+                source: u32 = assignment_value_type(value, locals, globals, table) can Global{Read,Write}
+                return if not assignment_never_fits(destination, source, table) or may_be_narrowed_to_fit(value, source, destination, table)
+                return if form == ValueDestination.Assignment and (writes_text_bytes(value, destination, table) or not assignment_never_fits(assigned_through_type(destination, table), source, table))
+                table <- refuse_assigned_type(source, destination, form, name, number, pos, table)
+
+        # The places a tuple literal's elements are assigned to: the type and name of each.
+        struct AssignedPlaces:
+            types: darray[u32]
+            names: darray[sview @source]
+
+        # The elements of the tuple type TUPLE as places, each named by its label.
+        def assigned_tuple_places(tuple: u32, table: SymbolTable&) -> AssignedPlaces:
+            can Memory.Allocate, Abort.Panic:
+                described: AssignmentType = assignment_type_at(tuple, table)
+                AssignedPlaces{types: [assignment_type_part(tuple, position, table) for position in 0..<described.parts_count], names: [table.assignment_types.part_labels[described.parts_start + position] for position in 0..<described.parts_count]}
+
+        # Checks each of ELEMENTS, the values of the tuple at TUPLE_POS, against its place.
+        def check_assigned_elements(elements: darray[Ast::Expr] @source, places: AssignedPlaces, tuple_pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if elements.count != places.types.count:
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.TupleLiteralArity, name: "", pos: tuple_pos, line: tuple_pos.line, expected: "", actual: "", expected_count: places.types.count.u32(), actual_count: elements.count.u32()})
+                    return
+                for position in 0..<elements.count |table|:
+                    table <- check_assigned_type(elements[position], places.types[position], ValueDestination.TupleElement, places.names[position], position + 1, assigned_element_pos(elements[position], table), locals, globals, table) can Global{Read,Write}
+
+        # Checks the parallel assignment `TARGETS <- VALUE`, whose targets start at
+        # TARGETS_POS.
+        def check_parallel_assignment_types(targets: darray[Ast::Expr] @source, targets_pos: Ast::Pos, value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if threads_assigned_target(value, targets, table) or is_threaded_by_branch(targets, table)
+                only_names: bool = all target in targets where target is Ast::Expr.Ident(_, _)
+                is_rebind: bool = targets_pos.column != 0 and targets_pos.offset < nl_expr_start(targets[0]).offset
+                match value:
+                    Ast::Expr.If(_, then_value, else_value, _):
+                        table <- check_parallel_assignment_types(targets, targets_pos, then_value, locals, globals, table) can Global{Read,Write}
+                        table <- check_parallel_assignment_types(targets, targets_pos, else_value, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.Block(statements, block_value, _, _):
+                        inner: darray[ViewArgumentLocal] = locals_inside_block(statements, locals)
+                        table <- check_parallel_assignment_types(targets, targets_pos, block_value, inner, globals, table) can Global{Read,Write}
+                    Ast::Expr.Array(elements, elements_pos) | Ast::Expr.Tuple(elements, elements_pos):
+                        types: darray[u32] = [assignment_place_type(target, locals, globals, table) for target in targets] can Global{Read,Write}
+                        if only_names and not is_rebind:
+                            is_bare: bool = value is Ast::Expr.Array(_, _)
+                            tuple_pos: Ast::Pos = nl_expr_start(elements[0]) if is_bare else elements_pos
+                            table <- check_assigned_elements(elements, AssignedPlaces{types: types, names: [ident_name_of(target) for target in targets]}, tuple_pos, locals, globals, table) can Global{Read,Write}
+                            return
+                        return if elements.count != targets.count
+                        for position in 0..<targets.count |table|:
+                            table <- check_computed_type((assignment_value_type(elements[position], locals, globals, table) can Global{Read,Write}), types[position], Ast::expr_pos(targets[position]), elements[position], table)
+                    _:
+                        table <- check_destructured_types(targets, targets_pos, value, locals, globals, table) can Global{Read,Write}
+
+        # Checks VALUE, already computed as a value of the type SOURCE, assigned to the place
+        # at POS, which expects DESTINATION. A literal no longer takes the place's type.
+        def check_computed_type(source: u32, destination: u32, pos: Ast::Pos, value: Ast::Expr, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not assignment_never_fits(destination, source, table) or may_be_narrowed_to_fit(value, source, destination, table)
+                return if is_array_literal_value(value) and literal_takes_assignment_type(value, destination, table)
+                table <- refuse_assigned_type(source, destination, ValueDestination.Assignment, "", 0, pos, table)
+
+        # Checks the one value VALUE taken apart into TARGETS.
+        def check_destructured_types(targets: darray[Ast::Expr] @source, targets_pos: Ast::Pos, value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                source: u32 = assignment_value_type(value, locals, globals, table) can Global{Read,Write}
+                return if source == 0 or is_already_refused_at(targets_pos, table)
+                described: AssignmentType = assignment_type_at(source, table)
+                if described.kind != AssignmentTypeKind.Tuple:
+                    may_hold_tuple: bool = may_be_narrowed_to_fit(value, source, bare_assignment_destination(source, table), table)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.TupleDestructureOfNonTuple, name: "", pos: targets_pos, line: targets_pos.line, expected: "", actual: described.spelling}) if not may_hold_tuple
+                    return
+                if described.parts_count != targets.count:
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.TupleDestructureArityMismatch, name: "", pos: targets_pos, line: targets_pos.line, expected: "", actual: "", expected_count: described.parts_count.u32(), actual_count: targets.count.u32()})
+                for position in 0..<min(targets.count, described.parts_count) |table|:
+                    destination: u32 = assignment_place_type(targets[position], locals, globals, table) can Global{Read,Write}
+                    table <- check_computed_type(assignment_type_part(source, position, table), destination, Ast::expr_pos(targets[position]), Ast::Expr.Absent, table)
+
+        # Checks `TARGET <- VALUE`, and notes what each target now holds.
+        def check_assignment_types(target: Ast::Expr, value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if target is Ast::Expr.Array(targets, targets_pos):
+                    table <- check_parallel_assignment_types(targets, targets_pos, value, locals, globals, table) can Global{Read,Write}
+                    for assigned in targets |table|:
+                        forget_narrowed_value(assigned, table)
+                    return
+                destination: u32 = assignment_place_type(target, locals, globals, table) can Global{Read,Write}
+                single: darray[Ast::Expr] = [target]
+                if not threads_assigned_target(value, single, table):
+                    table <- check_assigned_type(value, destination, ValueDestination.Assignment, "", 0, nl_expr_start(target), locals, globals, table) can Global{Read,Write}
+                source: u32 = assignment_value_type(value, locals, globals, table) can Global{Read,Write}
+                may_be_absent: bool = assignment_type_kind(source, table) == AssignmentTypeKind.Optional and not may_be_narrowed_to_fit(value, source, assignment_type_part(source, 0, table), table)
+                if may_be_absent:
+                    forget_narrowed_value(target, table)
+                else:
+                    note_narrowed_value(target, table)

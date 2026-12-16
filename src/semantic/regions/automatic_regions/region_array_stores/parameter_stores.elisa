@@ -5,10 +5,8 @@ Stores of a body's array through a reference parameter.
         row: darray[i64] = [1, 2, 3]
         state.rows[0] <- row            # row is freed when fill returns
 
-The region of the caller's struct is inferred where the body grows a container in it or stores
-a new one there. Where the struct is also the only thing the body can write to, the body
-adopts that region: its locals are built in it, and a store of one leaves nothing dangling.
-check_handler_capture_adoption.elisa describes the same rule and gathers what it needs.
+Where the body adopts the region of the caller's struct or container (adopted_regions.elisa),
+its locals are built there, and a store of one leaves nothing dangling.
 
 An element of an array stands apart. Its storage is the array's, so a store in one is checked
 against the region of the parameter, and Stage0 reports each of the checks that finds fault.
@@ -17,98 +15,6 @@ Stores of a plain local in a container parameter's own elements are check_auto_r
 
 extend Semantic:
     private:
-        # What is inferred for the region of a reference parameter.
-        struct ParameterRegion:
-            # A region is known for what the parameter refers to.
-            inferred: bool
-            # The body builds its locals in that region.
-            adopted: bool
-
-        # The locals of BODY initialized with something built in place.
-        def locals_built_in_place(body: darray[Ast::Stmt], parameter: sview) -> darray[sview]:
-            can Memory.Allocate, Abort.Panic:
-                locals: darray[HceLocal] = hce_body_locals(body, parameter, [])
-                [local.name for local in locals if is_built_in_place(local.value)]
-
-        def is_built_in_place(value: Ast::Expr) -> bool:
-            match value:
-                Expr.Paren(inner, _) | Expr.Move(inner, _):
-                    return is_built_in_place(inner)
-                Expr.Array(_, _) | Expr.SetLit(_, _) | Expr.DictLit(_, _) | Expr.Comprehension(_, _, _, _, _, _) | Expr.Construct(_, _, _):
-                    return true
-                _:
-                    return false
-
-        # Whether VALUE, stored in a field, shows that the field's region is the body's to
-        # allocate in: it is built there, by a function, or from a local of BUILT_LOCALS.
-        def is_new_to_parameter(value: Ast::Expr, built_locals: darray[sview]&) -> bool:
-            can Abort.Panic:
-                match value:
-                    Expr.Paren(inner, _) | Expr.Move(inner, _):
-                        return is_new_to_parameter(inner, built_locals)
-                    Expr.Call(callee, _, _, _):
-                        return ident_name_of(callee) != ""
-                    Expr.Ident(_, _) | Expr.Field(_, _, _):
-                        root: sview = field_path_root(value)
-                        return root != "" and any local in built_locals where local == root
-                    _:
-                        return is_built_in_place(value)
-
-        # The name VALUE is rooted at through fields alone, or "".
-        def field_path_root(value: Ast::Expr) -> sview:
-            can Abort.Panic:
-                match value:
-                    Expr.Field(object, _, _) | Expr.Paren(object, _):
-                        return field_path_root(object)
-                    _:
-                        return ident_name_of(value)
-
-        # Whether one of CALLS gives what PARAMETER refers to, to a function that needs a region
-        # for it.
-        def forwards_to_inferred_region(calls: darray[Ast::Expr]&, parameter: sview, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, visited: mutable NameSet&) -> bool:
-            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
-                for call in calls |visited|:
-                    if call is Expr.Call(callee, arguments, argument_names, _):
-                        function_name: sview = match callee:
-                            Expr.Field(_, method, _): method if direct_function_count(table, method) == 1 else ""
-                            _: only_called_function(callee, table)
-                        row: i64 = name_set_index(facts.function_names, function_name) if function_name != "" else -1
-                        continue if row < 0 or name_set_contains(visited, function_name)
-                        if facts.functions[row.usize()] is Decl.Func(_, parameters, _, body, _, _, position):
-                            for index in 0..<parameters.count |visited|:
-                                continue if argument_place_root(given_argument(callee, arguments, argument_names, function_name, index, table)) != parameter
-                                name_set_add(visited, function_name)
-                                return true if infer_parameter_region(index, parameters, body, position.line, file, facts, table, visited).inferred
-                false
-
-        # What is inferred for parameter INDEX of the function with BODY declared at LINE.
-        # VISITED names the functions being looked into.
-        def infer_parameter_region(index: usize, parameters: darray[Ast::ParamDecl], body: darray[Ast::Stmt], line: u32, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&, visited: mutable NameSet&) -> ParameterRegion:
-            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
-                none: ParameterRegion = ParameterRegion{inferred: false, adopted: false}
-                parameter: Ast::ParamDecl = parameters[index]
-                return none if auto_region_params_mention_arena(parameters) or not parameter_is_caller_storage(parameter, line, file)
-                storage_locals: darray[sview] = hce_storage_locals(body, parameter.name)
-                scan: HceAdoptionScan = hce_adoption_scan(body, parameter.name, storage_locals)
-                built_locals: darray[sview] = locals_built_in_place(body, parameter.name)
-                assigned_new: bool = any value in scan.field_values where is_new_to_parameter(value, built_locals)
-                container: bool = clr_container_head(parameter.type_expression) != ""
-                # A container parameter's region is that of its own growth.
-                grown: bool = scan.grows_whole if container else (scan.grows_field or assigned_new)
-                inferred: bool = grown or forwards_to_inferred_region(&scan.passing_calls, parameter.name, file, facts, table, visited)
-                sole: bool = (count other in parameters where hce_writable_reference(other)) == 1
-                stores_new: bool = (scan.grows_whole and scan.stores_local) if container else (assigned_new or scan.stores_local)
-                ParameterRegion{inferred: inferred, adopted: inferred and sole and stores_new}
-
-        # The region inferred for the parameter PLACE is rooted at, in the body STORE_SCOPE is
-        # of.
-        def place_parameter_region(place: StoredPlace, store_scope: StoreScope&, file: Ast::File&, facts: RegionArrayFacts&, table: SymbolTable&) -> ParameterRegion:
-            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
-                visited: mutable NameSet = empty_name_set()
-                for index in 0..<store_scope.parameters.count |visited|:
-                    return infer_parameter_region(index, store_scope.parameters, store_scope.body, store_scope.line, file, facts, table, &visited) if store_scope.parameters[index].name == place.root
-                ParameterRegion{inferred: false, adopted: false}
-
         # The checks that find fault with a store in an element.
         struct ElementStoreFaults:
             escapes: bool
@@ -124,12 +30,11 @@ extend Semantic:
 
         # What Stage0 finds wrong with VALUE, an array of the body or a struct with one, stored
         # in an element of an array of a struct parameter whose region is REGION.
-        def element_store_faults(value: Ast::Expr, region: ParameterRegion, store_scope: StoreScope&, facts: RegionArrayFacts&) -> ElementStoreFaults:
+        def element_store_faults(value: Ast::Expr, region: ParameterRegion, facts: RegionArrayFacts&) -> ElementStoreFaults:
             can Memory.Allocate, Abort.Panic:
                 return ElementStoreFaults{escapes: true, stored_longer: false, copied_longer: false} if not region.inferred
                 return ElementStoreFaults{escapes: false, stored_longer: false, copied_longer: not region.adopted} if may_yield_fresh_array(value, facts)
-                whole_array: bool = cloned_local_array(value, store_scope).found or passed_region_array(value, store_scope).found
-                ElementStoreFaults{escapes: not region.adopted, stored_longer: whole_array or not region.adopted, copied_longer: not region.adopted}
+                ElementStoreFaults{escapes: not region.adopted, stored_longer: not region.adopted, copied_longer: not region.adopted}
 
         # Whether VALUE is a clone that check_auto_region_escape.elisa does not see: one of a
         # local array, or a local that holds one unseen.
@@ -154,9 +59,9 @@ extend Semantic:
                 if root_is_container(place, store_scope):
                     table <- check_container_parameter_store(place, target, value, store_scope, file, facts, table)
                     return
-                region: ParameterRegion = place_parameter_region(place, store_scope, file, facts, table)
+                region: ParameterRegion = named_parameter_region(place.root, store_scope, file, facts, table)
                 if names_element(target):
-                    table <- report_element_store(value, place.root, element_store_faults(value, region, store_scope, facts), table)
+                    table <- report_element_store(value, place.root, element_store_faults(value, region, facts), table)
                 elif not region.inferred or not (region.adopted or built_struct or may_yield_fresh_array(value, facts)):
                     table <- report_escaping_array(value, array, table)
 
@@ -167,7 +72,7 @@ extend Semantic:
                 own_element: bool = indexes_name(target)
                 unseen_clone: bool = own_element and is_unseen_clone(value, store_scope)
                 return if own_element and is_whole_array(value, store_scope, facts) and not unseen_clone
-                region: ParameterRegion = ParameterRegion{inferred: true, adopted: false} if unseen_clone else place_parameter_region(place, store_scope, file, facts, table) if own_element else ParameterRegion{inferred: false, adopted: true}
+                region: ParameterRegion = named_parameter_region(place.root, store_scope, file, facts, table) if own_element else ParameterRegion{inferred: false, adopted: true}
                 table <- report_element_store(value, place.root, ElementStoreFaults{escapes: true, stored_longer: not region.adopted, copied_longer: not region.adopted}, table)
 
         # Checks VALUE pushed on another name of the darray PARAMETER, whose region is known, and
@@ -188,8 +93,6 @@ extend Semantic:
                 return if in_region_block(store_scope) or (not unseen_clone and (root_is_container(place, store_scope) or is_whole_array(value, store_scope, facts) or ident_name_of(value) != ""))
                 array: RegionArrayOrigin = stored_region_array(value, store_scope, file, facts, table)
                 return if not array.found or array.depth != 1
-                # A container parameter's region is never adopted for a clone.
-                adopted: bool = not root_is_container(place, store_scope) and place_parameter_region(place, store_scope, file, facts, table).adopted
-                return if adopted and not unseen_clone
-                table <- report_element_store(value, place.root, ElementStoreFaults{escapes: false, stored_longer: true, copied_longer: not adopted}, table)
-                table <- report_escaping_array(value, array, table) if not adopted
+                return if named_parameter_region(place.root, store_scope, file, facts, table).adopted
+                table <- report_element_store(value, place.root, ElementStoreFaults{escapes: false, stored_longer: true, copied_longer: true}, table)
+                table <- report_escaping_array(value, array, table)

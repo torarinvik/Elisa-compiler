@@ -1,0 +1,104 @@
+# The error sets of the assignment check's types, and what it reads about the whole file
+# before any function is walked.
+#
+# The tree keeps only the payload of `i64 error[E]`; the parser records the set beside it, at
+# the position of the local, field or function it belongs to. Elisa-core spells such a type
+# `i64 | E`, the set qualified by its module, and `i64 | error[E, G]` for several sets.
+
+extend Semantic:
+    private:
+        # The one error set that FAMILY, the last part of the name it is written with, means
+        # inside MODULE, qualified by its module; "" where none or more than one could be.
+        def error_set_named(family: sview @source, module: sview, table: mutable SymbolTable&) -> (spelling: sview @source, module: sview @source):
+            can Memory.Allocate, Abort.Panic:
+                candidates: darray[usize] = [row for row in 0..<table.assignment_types.error_set_names.count if table.assignment_types.error_set_names[row] == family]
+                chosen: usize = candidates.count if candidates.count != 1 else 0
+                innermost: usize = for place in 0..<module_places_to_look(module) |enclosing: sview = module, found: usize = chosen| -> found:
+                    break if found < candidates.count
+                    found <- for index in 0..<candidates.count |here: usize = candidates.count| -> here:
+                        here <- index if table.assignment_types.error_set_modules[candidates[index]] == enclosing
+                    enclosing <- enclosing_module_of(enclosing)
+                return ("", "") if innermost >= candidates.count
+                owner: sview @source = table.assignment_types.error_set_modules[candidates[innermost]]
+                (dotted_declaration_name(owner, family, table), owner)
+
+        # PAYLOAD with the one error set the parser recorded under OWNER at (LINE, OFFSET), a
+        # name met inside MODULE; PAYLOAD itself where it recorded none.
+        def assignment_type_with_errors(payload: u32, owner: sview, line: u32, offset: u32, module: sview, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                rows: darray[u32] = [row for row in annotation_rows_at(table.annotation_indexes, table.protocol_annotations, line, offset) if table.protocol_annotations[row.usize()].owner == owner]
+                return payload if rows.count == 0
+                error_union_assignment_type(payload, error_set_named(table.protocol_annotations[rows[0].usize()].name, module, table), table)
+
+        # Whether ROWS[POSITION] names an error set that no row before it does.
+        def is_first_error_family(rows: darray[u32]&, position: usize, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                annotation: Ast::EnumAnnotation = table.protocol_annotations[rows[position].usize()]
+                return false if annotation.owner != "__error_set_family"
+                not (any earlier in rows[0:position] where table.protocol_annotations[earlier.usize()].owner == "__error_set_family" and table.protocol_annotations[earlier.usize()].name == annotation.name)
+
+        # What a call of the function DECLARED returns: its declared type, with its error sets.
+        def function_return_assignment_type(declared: FunctionReturnDeclaration, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                payload: u32 = assignment_type_of(declared.type_expression, declared.module, ASSIGNMENT_ALIAS_DEPTH, table)
+                return 0 if payload == 0
+                rows: darray[u32] = annotation_rows_at(table.annotation_indexes, table.protocol_annotations, declared.line, declared.offset)
+                fallible: bool = any row in rows where table.protocol_annotations[row.usize()].name == "__error_return"
+                families: darray[u32] = [rows[position] for position in 0..<rows.count if is_first_error_family(rows, position, table)]
+                return payload if not fallible and families.count == 0
+                return 0 if families.count == 0
+                return error_union_assignment_type(payload, error_set_named(table.protocol_annotations[families[0].usize()].name, declared.module, table), table) if families.count == 1
+                spelled: mutable darray[u8] = []
+                for position in 0..<families.count |spelled, table|:
+                    family: (spelling: sview @source, module: sview @source) = error_set_named(table.protocol_annotations[families[position].usize()].name, declared.module, table)
+                    return 0 if family.spelling == ""
+                    separator: sview = "error[" if position == 0 else ", "
+                    spelled.extend(separator)
+                    spelled.extend(family.spelling)
+                spelled.push(93)
+                error_union_assignment_type(payload, (intern_joined_text(spelled, table), ""), table)
+
+        # The return type of the function FUNCTION_NAME, the only one of that name, called as
+        # `QUALIFIER::FUNCTION_NAME` where QUALIFIER is not empty; 0 where it returns nothing,
+        # its type is not known or it is another module's.
+        def called_assignment_type(function_name: sview, qualifier: sview, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                if table.assignment_types.function_return_rows.get(name_hash(function_name)) is row:
+                    declared: FunctionReturnDeclaration = table.assignment_types.function_returns[row.usize()]
+                    is_named: bool = declared.function_name == function_name and (qualifier == "" or qualifier == declared.module)
+                    return function_return_assignment_type(declared, table) if is_named and direct_function_count(table, function_name) == 1
+                0
+
+        # Records each function DECLARATIONS holds inside MODULE that declares a return type.
+        def collect_function_returns(declarations: darray[Ast::Decl] @source, module: sview @source, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table|:
+                    match declaration:
+                        Decl.Func(name, _, return_type, _, _, _, pos):
+                            if return_type is type_expression:
+                                row: u32 = table.assignment_types.function_returns.count.u32()
+                                table.assignment_types.function_returns.push(FunctionReturnDeclaration{function_name: name, type_expression: type_expression, module: module, line: pos.line, offset: pos.offset})
+                                table.assignment_types.function_return_rows <- table.assignment_types.function_return_rows.put(name_hash(name), row)
+                        Decl.Module(inner, body, _):
+                            collect_function_returns(body, inner, table)
+                        Decl.Scoped(body, _):
+                            collect_function_returns(body, module, table)
+                        _:
+                            pass
+
+        # Reads what the assignment check needs to know about FILE before it walks any
+        # function. The parser reads some tuples twice, so a label may be recorded again.
+        def collect_assignment_facts(file: Ast::File&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table.assignment_types <- AssignmentTypes{}
+                for annotation in file.enum_annotations |table|:
+                    if annotation.owner == "__error_set_decl":
+                        table.assignment_types.error_set_names.push(annotation.name)
+                        table.assignment_types.error_set_modules.push(annotation.module)
+                    elif annotation.owner == "__tuple_label":
+                        recorded: usize = table.assignment_types.tuple_label_offsets.count
+                        last: u32 = table.assignment_types.tuple_label_offsets[recorded - 1] if recorded > 0 else 0
+                        if annotation.offset > last:
+                            table.assignment_types.tuple_label_offsets.push(annotation.offset)
+                            table.assignment_types.tuple_label_names.push(annotation.name)
+                collect_function_returns(file.top_decls, "", table)
