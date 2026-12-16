@@ -31,18 +31,19 @@ for compiler in "${COMPILERS[@]}"; do
         fi
     done
     # Compilation alone cannot catch dangling views after buffer retirement.
-    fixture="$DIR/store_declaration_and_use/append_only_name_lifetime.pos.elisa"
-    "$compiler" -emit llvm -O0 "$fixture" -o "$WORK/lifetime.ll" >"$WORK/lifetime.log" 2>&1 || {
-        cat "$WORK/lifetime.log" >&2
-        exit 1
-    }
-    if grep -F 'call to "NameStore.append" requires' "$WORK/lifetime.log" >&2; then
-        echo "append-only smoke: $tag exposed internal permissions to callers" >&2
-        exit 1
-    fi
-    "${ELISA_CLANG:-clang}" -ffunction-sections "$ELISA_LD_DEAD_STRIP" $ELISA_LINK_EXE_FLAGS \
-        "$WORK/lifetime.ll" "$ROOT/test/parity/profile_hooks.c" -o "$WORK/lifetime"
-    "$WORK/lifetime"
+    for fixture in store_declaration_and_use/append_only_name_lifetime holders_and_threading/append_only_holder_growth; do
+        "$compiler" -emit llvm -O0 "$DIR/$fixture.pos.elisa" -o "$WORK/lifetime.ll" >"$WORK/lifetime.log" 2>&1 || {
+            cat "$WORK/lifetime.log" >&2
+            exit 1
+        }
+        if grep -F 'call to "NameStore.append" requires' "$WORK/lifetime.log" >&2; then
+            echo "append-only smoke: $tag exposed internal permissions to callers" >&2
+            exit 1
+        fi
+        "${ELISA_CLANG:-clang}" -ffunction-sections "$ELISA_LD_DEAD_STRIP" $ELISA_LINK_EXE_FLAGS \
+            "$WORK/lifetime.ll" "$ROOT/test/parity/profile_hooks.c" -o "$WORK/lifetime"
+        "$WORK/lifetime" || { echo "append-only smoke: $tag lost a name in $fixture" >&2; failures=$((failures + 1)); }
+    done
     expects=("$DIR/EXPECT")
     [[ "$compiler" == "$STAGE1" ]] && expects+=("$DIR/EXPECT.stage1")
     while IFS=$'\t' read -r name want; do

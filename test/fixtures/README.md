@@ -24,6 +24,8 @@ compiler area its fixtures exercise.
 | --- | --- | --- |
 | [`amm/`](amm/) | Automatic memory placement: each program once picked storage that died before its value. | `test/parity/regions_and_memory/automatic_memory/amm_placement_soundness_smoke.sh` |
 | [`backend/`](backend/) | Code generation: error unions, foreign (C) interfaces, tuple and enum returns, declines. | backend smokes in `test/parity/backend_and_llvm/` |
+| [`copied_values_escape/`](copied_values_escape/) | Values that only copy what they read from local storage, beside addresses of that storage: only the former may leave the function. | `test/parity/regions_and_memory/escapes_and_growth/copied_values_escape_smoke.sh` |
+| [`call_result_region_facts/`](call_result_region_facts/) | Calls that hand back a view of an argument whose region ends, and views given for text. Each `.expected` file is Stage0's output. | `test/parity/regions_and_memory/view_lifetimes/call_result_region_smoke.sh` |
 | [`counted_prefix/`](counted_prefix/) | LLVM IR functions for the counted-prefix initializer pass. | `test/llvm/memory/prefix_fills/` |
 | [`diagnostics/`](diagnostics/) | One folder per compiler area of semantic diagnostics; see [its README](diagnostics/README.md). | `test/parity/semantic_analysis/diagnostics_oracles/diagnostics_smoke.sh` and others |
 | [`easm/`](easm/) | Elisa assembly: lockstep equivalence, memory and register checks, frames and guards. | the `easm_*_smoke.sh` checks in `test/parity/elisa_assembly/` |
@@ -35,6 +37,7 @@ compiler area its fixtures exercise.
 | [`loops_and_comprehensions/`](loops_and_comprehensions/) | Loops, loop values, early exits, captured loops and comprehensions. | see below |
 | [`named_variant_patterns/`](named_variant_patterns/) | `Enum.Variant(field: p, _)` patterns compared with Stage0. | `test/parity/control_flow_and_patterns/pattern_matching/named_variant_pattern_smoke.sh` |
 | [`ownership/`](ownership/) | Borrow exclusivity, value threading, `lmut` fields and aliasing of references. | see below |
+| [`referenced_text_views/`](referenced_text_views/) | Views of text a record only refers to, beside views of arrays it owns: growing the record ends only the latter. | `test/parity/regions_and_memory/view_lifetimes/referenced_text_views_smoke.sh` |
 | [`region_uninferable/`](region_uninferable/) | Calls whose region parameter cannot be inferred. | `test/parity/regions_and_memory/region_inference/region_param_uninferable_smoke.sh` |
 | [`same_named_calls/`](same_named_calls/) | Bare calls to a function whose name another module shares: which of the two decides whether arena values stay readable. | `test/parity/regions_and_memory/view_lifetimes/same_named_calls_smoke.sh` |
 | [`self_parse_syntax/`](self_parse_syntax/) | Syntax the compiler's own sources use: regions, constants, generic returns. | `test/parity/semantic_analysis/compiler_atom_checks/stage1_region_constant_smoke.py` and others |

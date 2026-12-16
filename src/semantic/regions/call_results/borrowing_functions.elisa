@@ -1,0 +1,160 @@
+"""
+Every function of the program, as the call result check needs it, and which of them a call can
+run. Two modules may each declare a `part`, so a call is matched by the path it is written with,
+by the module it is written in and the imports there, and by what it passes.
+
+Where several functions are still possible the call may run any of them.
+"""
+extend Semantic:
+    private:
+        struct BorrowingFunction:
+            name: sview @source
+            module: sview @source
+            declaration: Ast::Decl
+            required_arguments: usize
+            parameter_count: usize
+            # The interned return type, 0 where it is not known.
+            return_type_id: u32
+            # Which arguments the result may borrow from: parameter bits, and the bit for storage
+            # of the function's own.
+            summary: mutable BorrowFacts = BorrowFacts{}
+            # The summary takes every function it depends on into account.
+            settled: mutable bool = false
+            # The last round of reading that read this function, and whether it is being read.
+            round: mutable usize = 0
+            active: mutable bool = false
+
+        # How a call names its function.
+        struct BorrowCallee:
+            name: sview @source = ""
+            # The module path before the name, "" for a bare name.
+            path: sview @source = ""
+            # The value a method is called on, which is the function's first argument.
+            receiver: Ast::Expr = Ast::Expr.Absent
+            has_receiver: bool = false
+            known: bool = false
+
+        def borrow_collect_functions(file: Ast::File&, table: SymbolTable&) -> BorrowState:
+            can Memory.Allocate, Abort.Panic:
+                state: mutable BorrowState = BorrowState{tuple_labels: [annotation for annotation in file.enum_annotations if annotation.owner == "__tuple_label"]}
+                borrow_collect_declarations(file.top_decls, "", table, state)
+                for function in state.functions |state|:
+                    pft_chain_add(state.functions_by_name, function.name) can Global{Read,Write}
+                state
+
+        def borrow_collect_declarations(declarations: darray[Ast::Decl], module: sview @source, table: SymbolTable&, state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |state|:
+                    match declaration:
+                        Decl.Func(name, parameters, _, _, _, _, position):
+                            required: usize = count parameter in parameters where not parameter.has_default
+                            state.functions.push(BorrowingFunction{name: name, module: module, declaration: declaration, required_arguments: required, parameter_count: parameters.count, return_type_id: borrow_declared_return_type_id(name, position, table)})
+                        Decl.Module(module_name, body, _):
+                            borrow_collect_declarations(body, module_name, table, state)
+                        Decl.Scoped(body, _):
+                            borrow_collect_declarations(body, module, table, state)
+                        _:
+                            pass
+
+        def borrow_declared_return_type_id(name: sview, position: Ast::Pos, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = symbol_chain_head(table, name)|:
+                    symbol: Symbol& = &table.symbols[row.usize()]
+                    return symbol.return_type_id if symbol.kind == SymbolKind.Func and symbol.name == name and symbol.line == position.line and symbol.offset == position.offset
+                    row <- table.symbol_name_next[row.usize()]
+                0
+
+        # Read what CALLEE names. Type arguments name the same function.
+        def borrow_read_callee(callee: Ast::Expr, state: BorrowState&, table: mutable SymbolTable&) -> BorrowCallee:
+            can Memory.Allocate, Abort.Panic:
+                match callee:
+                    Expr.Paren(inner, _) | Expr.Index(inner, _, _) | Expr.IndexN(inner, _, _):
+                        return borrow_read_callee(inner, state, table)
+                    Expr.Ident(name, _):
+                        # A local is a function value: what it runs is not known here.
+                        return BorrowCallee{name: name, known: not borrow_local_row(name, state).found}
+                    Expr.Scope(base, name, _):
+                        return BorrowCallee{name: name, path: borrow_module_path(base, table), known: true}
+                    Expr.Field(receiver, name, _):
+                        root: sview @source = ident_name_of(receiver)
+                        path: sview @source = "" if root == "" or borrow_local_row(root, state).found or global_type_id_of(root, table) != 0 else root
+                        return BorrowCallee{name: name, path: path, receiver: receiver, has_receiver: path == "", known: true}
+                    _:
+                        return BorrowCallee{}
+
+        def borrow_module_path(expression: Ast::Expr, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Ident(name, _):
+                        return name
+                    Expr.Scope(base, name, _):
+                        bytes: mutable darray[u8] = []
+                        bytes.extend(borrow_module_path(base, table))
+                        bytes.extend("::")
+                        bytes.extend(name)
+                        return intern_joined_text(bytes, table)
+                    _:
+                        return ""
+
+        # The rows of the functions a call with ARGUMENT_COUNT arguments, its receiver included,
+        # may run.
+        def borrow_call_candidates(callee: BorrowCallee, argument_count: usize, state: BorrowState&, table: SymbolTable&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                fitting: mutable darray[usize] = []
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = pft_chain_first(state.functions_by_name, callee.name), fitting|:
+                    index: usize = row.usize()
+                    row <- state.functions_by_name.next[index]
+                    function: BorrowingFunction& = &state.functions[index]
+                    fitting.push(index) if function.name == callee.name and argument_count >= function.required_arguments and argument_count <= function.parameter_count
+                return fitting if fitting.count < 2
+                caller_module: sview @source = state.functions[state.frame.function].module
+                return borrow_path_candidates(callee.path, caller_module, fitting, state, table) if callee.path != ""
+                return borrow_method_candidates(callee.receiver, fitting, state, table) if callee.has_receiver
+                borrow_bare_candidates(callee.name, caller_module, fitting, state, table)
+
+        def borrow_path_candidates(path: sview @source, caller_module: sview @source, fitting: darray[usize], state: BorrowState&, table: SymbolTable&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                alias: (count: usize, target: sview, scope: sview) = callable_using_alias_visible_target(table.definite_import_annotations, caller_module, path)
+                target: sview = alias.target if alias.count == 1 and alias.target != "" else path
+                named: darray[usize] = [index for index in fitting if semantic_import_module_path_matches(state.functions[index].module, target, caller_module)]
+                return named if named.count > 0
+                fitting
+
+        # The nearest module around the call that declares the name hides the others; without
+        # one, what an import brings in does.
+        def borrow_bare_candidates(name: sview @source, caller_module: sview @source, fitting: darray[usize], state: BorrowState&, table: SymbolTable&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                enclosing: darray[usize] = [index for index in fitting if semantic_import_scope_visible(state.functions[index].module, caller_module)]
+                if enclosing.count > 0:
+                    nearest: usize = (longest if longest > state.functions[index].module.len else state.functions[index].module.len for index in enclosing with longest: usize = 0)
+                    return [index for index in enclosing if state.functions[index].module.len == nearest]
+                imported: darray[usize] = [index for index in fitting if borrow_import_names_module(name, state.functions[index].module, caller_module, table)]
+                return imported if imported.count > 0
+                fitting
+
+        def borrow_import_names_module(name: sview, module: sview, caller_module: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                for row in table.definite_import_annotations:
+                    continue if not semantic_import_scope_visible(row.module, caller_module)
+                    if row.owner == "__from_src":
+                        continue if not semantic_import_module_path_matches(module, row.name, row.module)
+                        return true if any member in table.definite_import_annotations where member.owner == "__from_member" and member.name == name and member.module == row.module and member.line == row.line
+                    elif row.name == "__using" or row.name == "__binding_wildcard_import":
+                        return true if semantic_import_module_path_matches(module, row.owner, row.module)
+                false
+
+        # A method's first parameter is of the receiver's type, where both are known.
+        def borrow_method_candidates(receiver: Ast::Expr, fitting: darray[usize], state: BorrowState&, table: SymbolTable&) -> darray[usize]:
+            can Memory.Allocate, Abort.Panic:
+                receiver_id: u32 = borrow_stripped_type_id(borrow_value_type_id(receiver, state, table), table)
+                return fitting if receiver_id == 0
+                taking: darray[usize] = [index for index in fitting if borrow_takes_receiver(state.functions[index].declaration, receiver_id, table)]
+                taking
+
+        def borrow_takes_receiver(declaration: Ast::Decl, receiver_id: u32, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if declaration is Decl.Func(_, parameters, _, _, _, _, _):
+                    return false if parameters.count == 0
+                    parameter_id: u32 = borrow_stripped_type_id(region_escape_annotation_type_id(parameters[0].type_expression, table), table)
+                    return parameter_id == 0 or (interned_kind(parameter_id, table) == interned_kind(receiver_id, table) and interned_name(parameter_id, table) == interned_name(receiver_id, table))
+                false

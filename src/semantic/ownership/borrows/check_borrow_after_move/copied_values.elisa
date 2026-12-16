@@ -1,0 +1,145 @@
+extend Semantic:
+    private:
+        # A place reached through a by-value parameter that is NOT frame storage: the
+        # elements of a container parameter (`field` empty) or a reference-typed field of a
+        # struct parameter (`p.data` loads a pointer; it does not borrow `p`). stage0 lets
+        # such places escape inside an aggregate or a lending call; a direct `&p`/`&buf[0]`
+        # return is still reported, except for an element of a view parameter (`lent`).
+        struct BorrowDetachedPlace:
+            root: sview @source
+            field: sview @source
+            # The root is a view parameter: its elements are storage the caller lent, which
+            # outlives this frame however the element's address leaves it.
+            lent: bool = false
+            # Copying the parameter forwards a borrow. Taking its address
+            # still borrows the local slot.
+            borrowed_value: bool = false
+            # A local holding no reference, or (BY_LOAD) a reference to such a value.
+            copied: bool = false
+            copied_by_load: bool = false
+            # A fixed array, or a view of one: the elements live in this frame, so a slice
+            # of the place borrows the frame. No other container keeps its elements here.
+            frame_elements: bool = false
+            # A list or view of views: each element a loop binds is a borrowed value.
+            holds_views: bool = false
+
+        # Whether a function returning RESULT_TYPE only copies text out of PARAMETER_TYPE, a
+        # container of that same text type. A returned element is then a view the container
+        # holds, not the address of the container.
+        def bam_copies_held_text(parameter_type: Ast::Expr, result_type: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                text: sview = ident_name_of(bam_strip_paren(result_type))
+                return false if text not in {"sview", "cstr"}
+                container: Ast::Expr = pointee if affine_ref_pointee(parameter_type) is pointee and not (pointee is Expr.Absent) else parameter_type
+                return match bam_strip_paren(container):
+                    Expr.Index(head, element, _): ident_name_of(head) in {"darray", "view", "array"} and ident_name_of(bam_strip_paren(element)) == text
+                    _: false
+
+        def bam_collect_detached_places(root: sview @source, type_expression: Ast::Expr, detached: mutable darray[BorrowDetachedPlace]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                type_id: u32 = annotation_type_id(type_expression, table) can Global{Read,Write}
+                kind: SemTypeKind = interned_kind(type_id, table)
+                bam_collect_element_places(root, type_id, true, detached, table)
+                if kind == SemTypeKind.Container and interned_name(type_id, table) == "darray":
+                    detached.push(BorrowDetachedPlace{root: root, field: ""})
+                    return
+                if kind == SemTypeKind.Container and interned_name(type_id, table) == "view":
+                    detached.push(BorrowDetachedPlace{root: root, field: "", lent: true, borrowed_value: true})
+                    return
+                owner: sview = interned_name(type_id, table)
+                # The builtin view: `data` is a pointer into storage the view does not own.
+                if owner == "sview":
+                    detached.push(BorrowDetachedPlace{root: root, field: "data"})
+                    return
+
+        # Records whether the elements of ROOT, or of one of its direct fields, live in this
+        # frame, and whether they are views. For a PARAMETER, also its reference fields.
+        def bam_collect_element_places(root: sview @source, type_id: u32, parameter: bool, detached: mutable darray[BorrowDetachedPlace]&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                kind: SemTypeKind = interned_kind(type_id, table)
+                if kind == SemTypeKind.Container:
+                    element_id: u32 = interned_elem(type_id, 0, table)
+                    detached.push(BorrowDetachedPlace{root: root, field: "[array]", frame_elements: true}) if interned_name(type_id, table) == "array"
+                    detached.push(BorrowDetachedPlace{root: root, field: "[views]", holds_views: true}) if bam_type_is_view(element_id, table)
+                    return
+                return if kind != SemTypeKind.Named
+                owner: sview = interned_name(type_id, table)
+                for row in 0..<table.struct_field_owner.count |detached|:
+                    if table.struct_field_owner[row] == owner and row < table.struct_field_type_id.count:
+                        field_type_id: u32 = table.struct_field_type_id[row]
+                        fixed: bool = interned_kind(field_type_id, table) == SemTypeKind.Container and interned_name(field_type_id, table) == "array"
+                        detached.push(BorrowDetachedPlace{root: root, field: table.struct_field_name[row], frame_elements: true}) if fixed
+                        detached.push(BorrowDetachedPlace{root: root, field: table.struct_field_name[row]}) if parameter and interned_kind(field_type_id, table) == SemTypeKind.Ref
+
+        def bam_type_is_view(type_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                interned_kind(type_id, table) == SemTypeKind.Container and interned_name(type_id, table) == "view"
+
+        # Whether a slice of PLACE points into this frame: PLACE is a fixed array, a view of
+        # one, or a direct field holding one.
+        def bam_elements_live_in_frame(place: Ast::Expr, detached: darray[BorrowDetachedPlace]&) -> bool:
+            can Abort.Panic:
+                return match place:
+                    Expr.Ident(root, _): any entry in detached where entry.frame_elements and entry.root == root and entry.field == "[array]"
+                    Expr.Field(Expr.Ident(root, _), field, _): any entry in detached where entry.frame_elements and entry.root == root and entry.field == field
+                    Expr.Paren(inner, _) | Expr.Slice(inner, _, _, _): bam_elements_live_in_frame(inner, detached)
+                    _: false
+
+        # Records each local of a type that holds no reference (`picked: (found: bool, value:
+        # i64)`), and each local reference to such a type, whose loaded value is a copy. The
+        # caller passes only names bound once, so a row describes one declaration.
+        def bam_collect_copied_values(statements: darray[Ast::Stmt], binders: BorrowBinders&, reference_sites: mutable BorrowReferenceSites&, detached: mutable darray[BorrowDetachedPlace]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for statement in statements |reference_sites, detached, table| -> table:
+                    match statement:
+                        Stmt.VarDecl(name, type_expression, value, _) if binders_bound_once(binders, name) and not (type_expression is Expr.Absent):
+                            type_id: u32 = annotation_type_id(type_expression, table)
+                            pointee_id: u32 = bam_strip_ref(type_id, table)
+                            bam_collect_element_places(name, type_id, false, detached, table)
+                            if bam_type_is_view(type_id, table):
+                                detached.push(BorrowDetachedPlace{root: name, field: "[view]", borrowed_value: true})
+                                detached.push(BorrowDetachedPlace{root: name, field: "[array]", frame_elements: true}) if bam_elements_live_in_frame(value, detached)
+                            if bam_type_is_opaque_handle(pointee_id, table) or not bam_type_may_contain_reference(pointee_id, reference_sites, table):
+                                detached.push(BorrowDetachedPlace{root: name, field: "[copy]", copied: true, copied_by_load: pointee_id != type_id})
+                        Stmt.If(_, then_body, else_body, _):
+                            table <- bam_collect_copied_values(then_body, binders, reference_sites, detached, table)
+                            table <- bam_collect_copied_values(else_body, binders, reference_sites, detached, table)
+                        Stmt.Assign(Expr.Ident(name, _), _, value, _) if bam_elements_live_in_frame(value, detached):
+                            detached.push(BorrowDetachedPlace{root: name, field: "[array]", frame_elements: true})
+                        Stmt.For(_, variables, iterable, body, _):
+                            container: sview = ident_name_of(iterable)
+                            views: bool = variables.count == 1 and (any entry in detached where entry.holds_views and entry.root == container)
+                            detached.push(BorrowDetachedPlace{root: variables[0], field: "[view]", borrowed_value: true}) if views and binders_bound_once(binders, variables[0])
+                            table <- bam_collect_copied_values(body, binders, reference_sites, detached, table)
+                        Stmt.While(_, body, _) | Stmt.Block(body: body, _):
+                            table <- bam_collect_copied_values(body, binders, reference_sites, detached, table)
+                        Stmt.Match(_, arms, _):
+                            for arm in arms |reference_sites, detached, table| -> table:
+                                table <- bam_collect_copied_values(arm.body, binders, reference_sites, detached, table)
+                        _:
+                            pass
+
+        # Whether TYPE_ID is an `extern` type: a foreign pointer the language cannot look into.
+        def bam_type_is_opaque_handle(type_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if interned_kind(type_id, table) != SemTypeKind.Named
+                name: sview = interned_name(type_id, table)
+                row: mutable u32 = symbol_chain_head(table, name)
+                found: mutable bool = false
+                while row != SYMBOL_INDEX_ROW_NONE |found, row, name, table|:
+                    symbol: Symbol& = &table.symbols[row.usize()]
+                    if symbol.name == name:
+                        return false if symbol.kind != SymbolKind.Extern
+                        found <- true
+                    row <- table.symbol_name_next[row.usize()]
+                found
+
+        # Whether VALUE is a copied local, a part of one, or a load through a local reference
+        # to a copied type.
+        def bam_value_is_copied(value: Ast::Expr, detached: darray[BorrowDetachedPlace]&) -> bool:
+            can Abort.Panic:
+                return match value:
+                    Expr.Ident(name, _): any entry in detached where entry.copied and not entry.copied_by_load and entry.root == name
+                    Expr.Field(Expr.Ident(name, _), _, _) | Expr.Index(Expr.Ident(name, _), _, _): any entry in detached where entry.copied and entry.root == name
+                    Expr.Paren(inner, _): bam_value_is_copied(inner, detached)
+                    _: false
