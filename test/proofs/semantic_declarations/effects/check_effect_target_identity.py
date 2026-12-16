@@ -71,10 +71,22 @@ for helper in ("ae_effect_identity_declared", "ae_operation_declared_identity"):
     source = function_source(semantic_decls, helper)
     if "effect_identity_id == 0" not in source or "annotation.identity_id == effect_identity_id" not in source:
         raise SystemExit(f"effect lookup must require one exact nonzero identity: {helper}")
-for helper in ("ae_effect_operation_signature_identity", "ae_effect_generic_names_identity"):
-    source = function_source(semantic_signatures, helper)
-    if "effect_identity_id == 0" not in source or "annotation.identity_id == effect_identity_id" not in source:
-        raise SystemExit(f"signature/generic rows must be scoped to one effect identity: {helper}")
+operation_signature = function_source(
+    AST_ANNOTATIONS.with_name("dynamic_protocols.elisa").read_text(), "effect_operation_signature"
+)
+if not all(fragment in operation_signature for fragment in (
+    "effect_identity_id == 0",
+    "name.identity_id != effect_identity_id",
+    "name.name != operation",
+    "signature.identity_id == name.identity_id",
+    "signature.offset == name.offset",
+    "signature.module == name.module",
+)):
+    raise SystemExit("operation signatures must match the exact effect, operation and source declaration")
+
+generic_names = function_source(semantic_signatures, "ae_effect_generic_names_identity")
+if "effect_identity_id == 0" not in generic_names or "annotation.identity_id == effect_identity_id" not in generic_names:
+    raise SystemExit("generic rows must be scoped to one effect identity")
 
 target_index = function_source(semantic_effects, "ae_handler_semantic_index")
 if "annotation.referenced_identity_id" not in target_index or \
@@ -99,7 +111,7 @@ if "handler_identity_id == 0" not in target_identity or "index.target_effect_ids
 for fragment in (
     "target_identity_known: bool = ae_effect_identity_index_declared(effect_identity_index, target_identity_id)",
     "operation_known: bool = ae_effect_operation_index_declared(effect_identity_index, target_identity_id, annotation.name)",
-    "ae_effect_operation_signature_identity(file.enum_annotations, target_identity_id, annotation.name)",
+    "Ast::effect_operation_signature(file.enum_annotations, target_identity_id, annotation.name)",
     "ae_effect_generic_names_identity(file.enum_annotations, target_identity_id)",
 ):
     if fragment not in semantic_effects:

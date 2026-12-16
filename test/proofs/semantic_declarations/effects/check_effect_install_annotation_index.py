@@ -123,7 +123,7 @@ for marker in (
     "ae_effect_operation_identity_index(file.enum_annotations, effect_identity_index)",
     "ae_effect_operation_position_index(file.enum_annotations, effect_identity_index, operation_index, table)",
     "ae_effect_install_position_index(file.enum_annotations, effect_identity_index, handler_index, install_index, table)",
-    "ae_check_declarations(file.top_decls, expression_annotations, operation_index, effect_identity_index, table)",
+    'ae_check_declarations(file.top_decls, "", expression_annotations, operation_index, effect_identity_index, table)',
 ):
     if marker not in semantic:
         raise SystemExit(f"semantic entry point must build and thread the indexes once: {marker}")

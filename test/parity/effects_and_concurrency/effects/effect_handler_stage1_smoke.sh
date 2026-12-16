@@ -230,6 +230,7 @@ run_positive "nested_install_same_line_identity.elisa"
 run_positive "handler_same_leaf_effect_identity.elisa"
 run_positive "operation_identity_same_leaf_signature.elisa"
 run_positive "install_same_name_handler_identity.elisa"
+run_positive "helper_distinct_owners.elisa"
 run_positive "module_local_handler_helper_cross_module.elisa"
 run_positive "handler_private_capture_types.elisa"
 run_positive "static_handler_via.elisa"
@@ -282,6 +283,7 @@ run_native_result "nested_install_same_line_identity.elisa" 42
 run_native_result "handler_same_leaf_effect_identity.elisa" 42
 run_native_result "operation_identity_same_leaf_signature.elisa" 42
 run_native_result "install_same_name_handler_identity.elisa" 42
+run_native_result "helper_distinct_owners.elisa" 42
 run_native_result "module_local_handler_helper_cross_module.elisa" 42
 run_native_contract "handler_private_capture_types.elisa"
 run_native_result "chained_module_alias_effect_identity.elisa" 42
@@ -320,6 +322,7 @@ run_zero_overhead_ir "static_handler_capture.elisa"
 run_zero_overhead_ir "nested_install_same_line_identity.elisa"
 run_zero_overhead_ir "handler_same_leaf_effect_identity.elisa"
 run_zero_overhead_ir "install_same_name_handler_identity.elisa"
+run_zero_overhead_ir "helper_distinct_owners.elisa"
 run_zero_overhead_ir "module_local_handler_helper_cross_module.elisa"
 run_zero_overhead_ir "static_handler_scope_named.elisa"
 run_zero_overhead_ir "static_handler_qualified.elisa"
@@ -480,6 +483,7 @@ run_negative "handler_reply_type.neg.elisa" 'return type expects i64, got bool'
 run_negative "handler_resume_non_tail.neg.elisa" 'handler "Bad" operation "ping" is outside the zero-overhead resumable subset'
 run_negative "handler_resume_nonvoid.neg.elisa" 'handler "Bad" operation "ping" is outside the zero-overhead resumable subset'
 run_negative "effectful_helper_unhandled.neg.elisa" 'abstract effect operation Tick.ping requires an installed handler'
+run_negative "helper_distinct_owners.neg.elisa" 'effectful helper "sample" requires an installed handler for abstract effect "Reading"'
 run_negative "helper_mixed_unhandled.neg.elisa" 'effectful helper "emit_tick" requires an installed handler for abstract effect "Tick"'
 run_interpret_warning "deep_permission_alias_uncovered.warn.elisa" 'requires can[Deep00]'
 run_negative "helper_generic_specialization_mismatch.neg.elisa" 'abstract effect specialization mismatch'

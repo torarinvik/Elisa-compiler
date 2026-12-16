@@ -8,7 +8,7 @@ PARSER = ROOT / "src/parser/expressions/parser_expr_postfix.elisa"
 HANDLER_REWRITE = ROOT / "src/parser/effects/parser_effect_handler_rewrite.elisa"
 HEADS = ROOT / "src/semantic/effects/abstract_effects/check_effect_operation_heads.elisa"
 SEMANTIC = ROOT / "src/semantic/effects/abstract_effects/check_abstract_effects.elisa"
-SIGNATURES = ROOT / "src/semantic/effects/abstract_effects/check_effect_signatures.elisa"
+SIGNATURES = ROOT / "src/parser/ast/dynamic_protocols.elisa"
 SIGNATURE_FIXTURE = ROOT / "test/fixtures/effects/abstract_operations/operation_identity_same_leaf_signature.elisa"
 MISSING_CALL = ROOT / "test/fixtures/effects/abstract_operations/operation_identity_same_leaf_missing_call.neg.elisa"
 MISSING_VALUE = ROOT / "test/fixtures/effects/abstract_operations/operation_identity_same_leaf_missing_value.neg.elisa"
@@ -128,11 +128,11 @@ if "can A::Tick with H" not in ambiguous_bare or "return Tick.ping()" not in amb
 if "module Util:" not in ambiguous_helper or "can[A::Tick]" not in ambiguous_helper or \
         "return Tick.ping()" not in ambiguous_helper or "can A::Tick with AHandler" not in ambiguous_helper:
     raise SystemExit("helper regression must keep third-module bare Tick ambiguous under A's install")
-if "ae_effect_operation_signature_identity(file.enum_annotations, target_identity_id, annotation.name)" not in check_expression and \
-        "ae_effect_operation_signature_identity(file.enum_annotations, target_identity_id, annotation.name)" not in semantic:
+if "Ast::effect_operation_signature(file.enum_annotations, target_identity_id, annotation.name)" not in check_expression and \
+        "Ast::effect_operation_signature(file.enum_annotations, target_identity_id, annotation.name)" not in semantic:
     raise SystemExit("handler signature validation must remain identity-scoped")
-signature_lookup = function_source(signatures, "ae_effect_operation_signature_identity")
-if "effect_identity_id == 0" not in signature_lookup or "annotation.identity_id == effect_identity_id" not in signature_lookup:
+signature_lookup = function_source(signatures, "effect_operation_signature")
+if "effect_identity_id == 0" not in signature_lookup or "name.identity_id != effect_identity_id" not in signature_lookup or "signature.identity_id == name.identity_id" not in signature_lookup:
     raise SystemExit("effect operation signatures must require one exact nonzero effect identity")
 if "handler BHandler(value: i64) for Tick[i64]" not in signature_fixture or \
         "B::Tick[i64].ping(41)" not in signature_fixture or \
