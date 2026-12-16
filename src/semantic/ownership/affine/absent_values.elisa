@@ -1,0 +1,186 @@
+"""
+An optional whose value must be used up owes that value until it is moved, taken out by
+`if held is token:`, or known to hold nothing. Which of these holds differs by path: where a
+condition or a stored `null` says the place is empty, the walk of
+check_affine_use_linear.elisa records its absence mark, `held?`, beside the places it has
+used up. The place can still be read there, but owes nothing. Paths that meet keep the mark
+only if each of them had settled the place.
+"""
+extend Semantic:
+    private:
+        const AFFINE_ABSENCE: u8 = '?'
+
+        def affine_is_absence(name: sview) -> bool:
+            can Abort.Panic:
+                return name.len > 0 and name[name.len - 1] == AFFINE_ABSENCE
+
+        # Whether `place` is known to hold nothing.
+        def affine_absent(place: sview, consumed: darray[sview]&) -> bool:
+            can Abort.Panic:
+                return any name in consumed where affine_is_absence(name) and name.len == place.len + 1 and string_view_slice(name, 0, place.len.i64()) == place
+
+        # Whether `place` owes no value: it was used up on every path here, or holds nothing.
+        def affine_settled(place: sview, consumed: darray[sview]&, partial: darray[sview]&) -> bool:
+            return affine_absent(place, consumed) or (affine_consumed(consumed, place) and not affine_consumed(partial, place))
+
+        # The type an optional holds, or 0 where `type_id` is not an optional of a value that
+        # can be used only once.
+        def affine_optional_value(type_id: u32, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                return 0 if type_id == 0 or interned_kind(type_id, table) != SemTypeKind.Optional
+                return interned_elem(type_id, 0, table) if affine_interned_holds_handles(type_id, 0, table)
+                return 0
+
+        # Whether a value of type `type_id` must be used up before its scope ends.
+        def affine_type_is_linear(type_id: u32, linear_types: darray[LinearDeclaration]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                held: u32 = affine_optional_value(type_id, table)
+                name: sview = interned_name(type_id if held == 0 else held, table)
+                return name != "" and any declaration in linear_types where qualified_name_matches(name, declaration.module, declaration.name) or (name == declaration.name and struct_affinity_module_visible(table, declaration.module, name))
+
+        # Tracks the optional local `name`, or the name a condition gives its value, as one
+        # place that has no parts.
+        def affine_track_whole(name: sview @source, type_id: u32, declared: Ast::Pos, linear_types: darray[LinearDeclaration]&, in_scope: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return if name == "" or name == "_" or not affine_type_is_linear(type_id, linear_types, table)
+                table.affine_consumers.parts <- table.affine_consumers.parts.push(AffinePart{whole: "", field: "", position: 0, place: name, leaf: true, linear: true, declared: declared})
+                in_scope.push(name) if not affine_consumed(in_scope, name)
+
+        def affine_mark_absent(place: sview, consumed: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if place == "" or affine_absent(place, consumed)
+                spelled: mutable darray[u8] = []
+                spelled.extend(place)
+                spelled.push(AFFINE_ABSENCE)
+                mark: sview @source = intern_joined_text(spelled, table)
+                consumed.push(mark)
+
+        # Records what storing `value` at `place` leaves empty: all of it for `null` and for a
+        # local without a value, and each part that a literal gives as `null`.
+        def affine_note_stored_absence(place: sview, value: Ast::Expr, consumed: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Absent:
+                        table <- affine_mark_absent(place, consumed, table)
+                    Expr.Ident("null" | "zeroed", _):
+                        table <- affine_mark_absent(place, consumed, table)
+                    Expr.Paren(inner, _):
+                        table <- affine_note_stored_absence(place, inner, consumed, table)
+                    Expr.Construct(_, fields, _):
+                        for field in fields |table, consumed| -> table:
+                            part: sview = affine_part_named(place, field.name, null, table)
+                            table <- affine_note_stored_absence(part, field.value, consumed, table) if part != ""
+                    Expr.Tuple(elements, _):
+                        for position, element in elements.enumerate() |table, consumed| -> table:
+                            part: sview = affine_part_named(place, "", position, table)
+                            table <- affine_note_stored_absence(part, element, consumed, table) if part != ""
+                    _:
+                        pass
+
+        # The place an `is` or `null` test reads when it is a tracked optional, or "".
+        def affine_tested_place(tested: Ast::Expr, table: SymbolTable&) -> sview:
+            can Abort.Panic:
+                return match tested:
+                    Expr.Move(_, _): ""
+                    _:
+                        place: sview = affine_place(tested, table)
+                        place if affine_is_part(place, table) else ""
+
+        def affine_is_null(expression: Ast::Expr) -> bool:
+            return match expression:
+                Expr.Ident("null", _): true
+                _: false
+
+        # Records in `consumed` what follows from `condition` being `holds`: the places it
+        # shows to be empty, and those whose value it hands to a name.
+        def affine_note_condition(condition: Ast::Expr, holds: bool, consumed: mutable darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match condition:
+                    Expr.Paren(inner, _):
+                        table <- affine_note_condition(inner, holds, consumed, table)
+                    Expr.Unary(TokenKind.Not, inner, _):
+                        table <- affine_note_condition(inner, not holds, consumed, table)
+                    Expr.Binary(left, operator, right, _):
+                        both: bool = (operator == TokenKind.And and holds) or (operator == TokenKind.Or and not holds)
+                        if both:
+                            table <- affine_note_condition(left, holds, consumed, table)
+                            table <- affine_note_condition(right, holds, consumed, table)
+                        elif (operator == TokenKind.EqEq and holds) or (operator == TokenKind.BangEq and not holds):
+                            table <- affine_mark_absent(affine_tested_place(left, table), consumed, table) if affine_is_null(right)
+                            table <- affine_mark_absent(affine_tested_place(right, table), consumed, table) if affine_is_null(left)
+                        elif operator == TokenKind.Is and ident_name_of(right) != "":
+                            place: sview = affine_tested_place(left, table)
+                            if place != "" and holds:
+                                consumed.push(place) if not affine_consumed(consumed, place)
+                                table <- note_affine_binding(place, ident_name_of(right), table)
+                            elif place != "":
+                                table <- affine_mark_absent(place, consumed, table)
+                    _:
+                        pass
+
+        # The places that `consumed` settles, as absence marks.
+        def affine_settled_marks(consumed: darray[sview]&, partial: darray[sview]&, table: lmut SymbolTable) -> darray[sview]:
+            can Memory.Allocate, Abort.Panic:
+                marks: mutable darray[sview] = []
+                for index in 0..<table.affine_consumers.parts.count |marks, table|:
+                    place: sview @source = table.affine_consumers.parts[index].place
+                    table <- affine_mark_absent(place, marks, table) if affine_settled(place, consumed, partial)
+                return marks
+
+        # Gives `consumed`, the join of several paths, the absence marks that all of those
+        # paths settled: `settled` holds the marks of each path, one after another.
+        def affine_join_absence(settled: darray[sview]&, paths: usize, consumed: mutable darray[sview]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                consumed <- [name for name in consumed if not affine_is_absence(name)]
+                for mark in settled |consumed|:
+                    agreeing: usize =
+                        for other in settled |count: usize = 0| -> count:
+                            count <- count + 1 if other == mark
+                    consumed.push(mark) if agreeing == paths and not affine_consumed(consumed, mark)
+
+        # The type that `condition` gives the name `binder` when it takes a value that can be
+        # used only once out of an optional, or 0.
+        def affine_binder_type(condition: Ast::Expr, binder: sview, current_module: sview @source, function_line: Ast::Pos, file: Ast::File&, names: darray[sview @source]&, local_types: darray[sview @source]&, local_type_ids: darray[u32]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return match condition:
+                    Expr.Paren(inner, _): affine_binder_type(inner, binder, current_module, function_line, file, names, local_types, local_type_ids, table)
+                    Expr.Binary(left, TokenKind.And, right, _):
+                        first: u32 = affine_binder_type(left, binder, current_module, function_line, file, names, local_types, local_type_ids, table)
+                        first if first != 0 else affine_binder_type(right, binder, current_module, function_line, file, names, local_types, local_type_ids, table)
+                    Expr.Binary(tested, TokenKind.Is, Expr.Ident(name, _), _) if name == binder: affine_optional_value(affine_call_argument_type_id(affine_unwrapped(tested), current_module, function_line, file.enum_annotations, names, local_types, local_type_ids, table), table)
+                    _: 0
+
+        # Enters the branch that runs when `condition` holds: records in `consumed` what that
+        # shows, and brings the names it binds into scope, each owing the value it was given.
+        def affine_enter_condition(condition: Ast::Expr, position: Ast::Pos, current_module: sview @source, function_line: Ast::Pos, file: Ast::File&, names: mutable darray[sview @source]&, local_types: mutable darray[sview @source]&, local_type_ids: mutable darray[u32]&, flags: mutable darray[bool]&, in_scope: mutable darray[sview]&, consumed: mutable darray[sview]&, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                binders: mutable darray[sview @source] = []
+                gather_truthy_condition_bindings(condition, table, binders)
+                for binder in binders |names, local_types, local_type_ids, flags, in_scope, consumed, table|:
+                    type_id: u32 = affine_binder_type(condition, binder, current_module, function_line, file, names, local_types, local_type_ids, table) if linear_types.count > 0 else 0
+                    names.push(binder)
+                    local_types.push("__firm_scope_binder__")
+                    local_type_ids.push(type_id)
+                    flags.push(type_id != 0)
+                    continue if type_id == 0
+                    # An earlier binding of the same name says nothing about this one.
+                    consumed <- [held for held in consumed if not affine_place_within(held, binder)]
+                    table <- affine_bind_parts(binder, AffineBindingSource{annotation: (Ast::Expr.Absent), value: (Ast::Expr.Absent), type_id: type_id, declared: position}, file.enum_annotations, linear_types, names, local_types, local_type_ids, flags, in_scope, table)
+                table <- affine_note_condition(condition, true, consumed, table)
+
+        # Whether storing a value at `place` would drop the one it still owes.
+        def affine_overwrites_owed(place: sview, in_scope: darray[sview]&, consumed: darray[sview]&, partial: darray[sview]&) -> bool:
+            can Abort.Panic:
+                return any owner in in_scope where affine_place_within(owner, place) and not affine_settled(owner, consumed, partial)
+
+        def affine_owner_in_scope(place: sview, in_scope: darray[sview]&) -> bool:
+            can Abort.Panic:
+                return place != "" and any owner in in_scope where affine_place_within(owner, place)
+
+        # Refuses a call written as a statement when nothing takes the value it returns, which
+        # must be used up.
+        def report_affine_discarded(expression: Ast::Expr, position: Ast::Pos, current_module: sview @source, function_line: Ast::Pos, file: Ast::File&, names: darray[sview @source]&, local_types: darray[sview @source]&, local_type_ids: darray[u32]&, linear_types: darray[LinearDeclaration]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return if linear_types.count == 0 or expression is not Expr.Call(_, _, _, _)
+                type_id: u32 = affine_call_argument_type_id(expression, current_module, function_line, file.enum_annotations, names, local_types, local_type_ids, table)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.LinearScopeExit, name: "", line: position.line, pos: position, expected: "discarded", actual: ""}) if affine_type_is_linear(type_id, linear_types, table)

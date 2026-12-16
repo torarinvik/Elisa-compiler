@@ -124,21 +124,26 @@ extend Semantic:
                         branch_merged: mutable darray[sview] = []
                         branch_merged_counts: mutable darray[usize] = []
                         branches_going_on: mutable usize = 0
+                        branches_settled: mutable darray[sview] = []
                         branches: darray[Ast::Expr] = [then_expression, else_expression]
-                        for branch_index in 0..<branches.count |table, joined, partial, branch_merged, branch_merged_counts, branches_going_on| -> table:
+                        for branch_index in 0..<branches.count |table, joined, partial, branch_merged, branch_merged_counts, branches_going_on, branches_settled| -> table:
                             continue if not affine_conditional_branch_runs(condition, branch_index)
                             branch: Ast::Expr = branches[branch_index]
                             branch_consumed: mutable darray[sview] = []
                             branch_consumed.extend(consumed)
+                            table <- affine_note_condition(condition, branch_index == 0, branch_consumed, table)
                             table <- walk_affine_expression(branch, names, flags, branch_consumed, partial, table)
                             for branch_name in branch_consumed |joined|:
                                 joined.push(branch_name) if not affine_consumed(joined, branch_name)
                             if not affine_expression_leaves(branch):
                                 branches_going_on <- branches_going_on + 1
+                                rebind branch_settled: darray[sview], table = affine_settled_marks(branch_consumed, partial, table)
+                                branches_settled.extend(branch_settled)
                                 affine_count_branch_names(branch_consumed, consumed, branch_merged, branch_merged_counts)
                         affine_record_partial_names(branch_merged, branch_merged_counts, branches_going_on, consumed, partial)
                         for joined_name in joined |consumed|:
                             consumed.push(joined_name) if not affine_consumed(consumed, joined_name)
+                        affine_join_absence(branches_settled, branches_going_on, consumed)
                     Expr.Match(scrutinee, arms, match_line):
                         table <- walk_affine_expression(scrutinee, names, flags, consumed, partial, table)
                         arm_joined: mutable darray[sview] = []
@@ -220,9 +225,10 @@ extend Semantic:
                             names.push(name)
                             local_types.push(local_type)
                             local_type_ids.push(local_type_id)
-                            flags.push(affine_type_expression(type_expression, table))
+                            flags.push(affine_type_expression(type_expression, table) or affine_optional_value(local_type_id, table) != 0)
                             table <- affine_bind_parts(name, AffineBindingSource{annotation: type_expression, value: value, type_id: local_type_id, declared: line}, file.enum_annotations, linear_types, names, local_types, local_type_ids, flags, in_scope, table)
-                            in_scope.push(name) if not affine_has_parts(name, table) and linear_local_type(type_expression, value, current_module, linear_types, table) != ""
+                            in_scope.push(name) if not affine_has_parts(name, table) and not affine_is_part(name, table) and linear_local_type(type_expression, value, current_module, linear_types, table) != ""
+                            table <- affine_note_stored_absence(name, value, consumed, table) if affine_owner_in_scope(name, in_scope)
                             one_shot_register(name, bound_moved, names, local_types, local_type_ids, flags)
                         Stmt.Assign(target, operator, value, line):
                             assign_bound_moved: mutable darray[sview] = []
@@ -242,8 +248,10 @@ extend Semantic:
                                 table <- reject_affine_aggregate_copy(value, "Assign", table)
                             reinit_place: sview = affine_moved_place(target, table)
                             reinitialized: bool = operator == TokenKind.LArrow and reinit_place != "" and (ident_name_of(target) != "" or affine_is_part(reinit_place, table))
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.LinearScopeExit, name: reinit_place, line: line.line, pos: Ast::expr_pos(target), expected: "overwritten", actual: ""}) if reinitialized and affine_overwrites_owed(reinit_place, in_scope, consumed, partial)
                             consumed <- [held for held in consumed if not affine_place_within(held, reinit_place)] if reinitialized
                             partial <- [held for held in partial if not affine_place_within(held, reinit_place)] if reinitialized
+                            table <- affine_note_stored_absence(reinit_place, value, consumed, table) if reinitialized and affine_owner_in_scope(reinit_place, in_scope)
                             # An un-annotated `t = Ticket.new(...)` binds a fresh linear local (parsed
                             # as Assign, not VarDecl); register it so a later `move t` is tracked.
                             assign_name: sview = ident_name_of(target)
@@ -263,12 +271,13 @@ extend Semantic:
                                         _: struct_is_affine(table, assign_local_type) or (assign_local_type_id != 0 and Ast::owned_dynamic(interned_name(assign_local_type_id, table)))
                                 names.push(assign_name)
                                 local_types.push(assign_local_type)
-                                flags.push(assign_is_linear or inferred_owner)
+                                flags.push(assign_is_linear or inferred_owner or affine_optional_value(assign_local_type_id, table) != 0)
                             local_type_ids.push(assign_local_type_id) if assign_is_linear or add_call_binding
                             table <- affine_bind_parts(assign_name, AffineBindingSource{annotation: (Ast::Expr.Absent), value: value, type_id: assign_local_type_id, declared: line}, file.enum_annotations, linear_types, names, local_types, local_type_ids, flags, in_scope, table) if assign_is_linear or add_call_binding
-                            in_scope.push(assign_name) if assign_is_linear and not affine_has_parts(assign_name, table)
+                            in_scope.push(assign_name) if assign_is_linear and not affine_has_parts(assign_name, table) and not affine_is_part(assign_name, table)
                             one_shot_register(assign_name, assign_bound_moved, names, local_types, local_type_ids, flags) if assign_name != ""
                         Stmt.Expr(expression, line):
+                            table <- report_affine_discarded(expression, line, current_module, function_line, file, names, local_types, local_type_ids, linear_types, table)
                             table <- walk_affine_statement_value(expression, current_module, function_line, file, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
                             try_exit_leaks(line, in_scope, consumed, leaked, try_lines)
                             # `raise E.X` leaves the function like a `return`: every linear local
@@ -311,14 +320,11 @@ extend Semantic:
                             then_names_mark: usize = names.count
                             then_types_mark: usize = local_types.count
                             then_flags_mark: usize = flags.count
-                            then_bindings: mutable darray[sview @source] = []
-                            gather_truthy_condition_bindings(condition, table, then_bindings)
-                            for then_binding in then_bindings |names, local_types, local_type_ids, flags|:
-                                names.push(then_binding)
-                                local_types.push("__firm_scope_binder__")
-                                local_type_ids.push(0)
-                                flags.push(false)
+                            table <- affine_enter_condition(condition, line, current_module, function_line, file, names, local_types, local_type_ids, flags, in_scope, then_consumed, linear_types, table)
+                            table <- affine_note_condition(condition, false, else_consumed, table)
                             table <- walk_affine_statements(then_body, current_module, function_line, file, names, local_types, local_type_ids, flags, then_consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                            for owner in in_scope[if_scope_mark..<in_scope.count] |leaked|:
+                                leaked.push(owner) if affine_is_part(owner, table) and not affine_settled(owner, then_consumed, partial) and not affine_consumed(leaked, owner) and not affine_body_exits(then_body, file, current_module, table)
                             linear_scope_closes(in_scope, if_scope_mark, then_consumed, consumed)
                             in_scope.truncate(if_scope_mark)
                             names.truncate(then_names_mark)
@@ -340,6 +346,13 @@ extend Semantic:
                             # branch that always leaves (`return`/`break`) contributes nothing.
                             then_exits: bool = affine_body_exits(then_body, file, current_module, table)
                             else_exits: bool = affine_body_exits(else_body, file, current_module, table)
+                            settled: mutable darray[sview] = []
+                            if not then_exits:
+                                rebind then_settled: darray[sview], table = affine_settled_marks(then_consumed, partial, table)
+                                settled.extend(then_settled)
+                            if not else_exits:
+                                rebind else_settled: darray[sview], table = affine_settled_marks(else_consumed, partial, table)
+                                settled.extend(else_settled)
                             if not (then_exits and else_exits):
                                 # MUST-consumed is what the scope-exit leak check needs: a value
                                 # newly consumed on one fall-through branch but not the other is
@@ -357,6 +370,7 @@ extend Semantic:
                                     consumed.push(then_name) if not then_exits and not affine_consumed(consumed, then_name)
                                 for else_name in else_consumed |consumed|:
                                     consumed.push(else_name) if not else_exits and not affine_consumed(consumed, else_name)
+                                affine_join_absence(settled, (0 if then_exits else 1) + (0 if else_exits else 1), consumed)
                             else:
                                 # Both branches leave, each having answered for its own linear
                                 # values, so nothing after the `if` runs.
@@ -391,15 +405,8 @@ extend Semantic:
                             while_names_mark: usize = names.count
                             while_types_mark: usize = local_types.count
                             while_flags_mark: usize = flags.count
-                            while_bindings: mutable darray[sview @source] = []
-                            gather_truthy_condition_bindings(condition, table, while_bindings)
-                            for while_binding in while_bindings |names, local_types, local_type_ids, flags|:
-                                names.push(while_binding)
-                                local_types.push("__firm_scope_binder__")
-                                local_type_ids.push(0)
-                                flags.push(false)
                             no_loop_variables: darray[sview @source] = []
-                            table <- walk_affine_loop_body(body, current_module, function_line, file, no_loop_variables, (Ast::Expr.Absent), line, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                            table <- walk_affine_loop_body(body, current_module, function_line, file, no_loop_variables, (Ast::Expr.Absent), condition, line, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
                             names.truncate(while_names_mark)
                             local_types.truncate(while_types_mark)
                             local_type_ids.truncate(while_types_mark)
@@ -407,7 +414,7 @@ extend Semantic:
                         Stmt.For(bind, variables, iterable, body, line):
                             table <- walk_affine_expression(iterable, names, flags, consumed, partial, table)
                             try_exit_leaks(line, in_scope, consumed, leaked, try_lines)
-                            table <- walk_affine_loop_body(body, current_module, function_line, file, variables, iterable, line, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
+                            table <- walk_affine_loop_body(body, current_module, function_line, file, variables, iterable, (Ast::Expr.Absent), line, names, local_types, local_type_ids, flags, consumed, partial, broken, continued, in_scope, leaked, linear_types, consuming_fns, consuming_positions, try_lines, table)
                         Stmt.Match(scrutinee, arms, line):
                             matched_root: sview = affine_match_consumed_root(scrutinee, current_module, function_line, file.enum_annotations, names, local_type_ids, table)
                             table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AffineUseAfterConsume, name: matched_root, line: line.line, expected: "match", actual: ""}) if matched_root != "" and affine_consumed(consumed, matched_root)
@@ -421,9 +428,10 @@ extend Semantic:
                             # consumed by fewer than all of them is only PARTIALLY consumed.
                             arms_merged_counts: mutable darray[usize] = []
                             falling_arms: mutable usize = 0
+                            arms_settled: mutable darray[sview] = []
                             # What any arm consumed, the arms that leave included.
                             every_arm_consumed: mutable darray[sview] = []
-                            for arm in arms |table, consumed, partial, names, local_types, local_type_ids, flags, in_scope, arms_merged, arms_merged_counts, falling_arms, every_arm_consumed| -> table:
+                            for arm in arms |table, consumed, partial, names, local_types, local_type_ids, flags, in_scope, arms_merged, arms_merged_counts, falling_arms, every_arm_consumed, arms_settled| -> table:
                                 arm_consumed: mutable darray[sview] = []
                                 arm_consumed.extend(consumed)
                                 arm_scope_mark: usize = in_scope.count
@@ -443,16 +451,22 @@ extend Semantic:
                                     every_arm_consumed.push(arm_name) if not affine_consumed(every_arm_consumed, arm_name)
                                 if not affine_body_exits(arm.body, file, current_module, table):
                                     falling_arms <- falling_arms + 1
+                                    rebind arm_settled: darray[sview], table = affine_settled_marks(arm_consumed, partial, table)
+                                    arms_settled.extend(arm_settled)
                                     affine_count_branch_names(arm_consumed, consumed, arms_merged, arms_merged_counts)
                             # A `match` over literals with no `_` may run no arm at all: that path
                             # goes on holding everything, so what the arms consumed is partial.
-                            falling_arms <- falling_arms + 1 if affine_match_falls_past(arms, affine_match_is_catch(file, line, current_module, table))
+                            if affine_match_falls_past(arms, affine_match_is_catch(file, line, current_module, table)):
+                                falling_arms <- falling_arms + 1
+                                rebind passing_settled: darray[sview], table = affine_settled_marks(consumed, partial, table)
+                                arms_settled.extend(passing_settled)
                             affine_record_partial_names_in_scope(arms_merged, arms_merged_counts, falling_arms, consumed, in_scope, partial)
                             if falling_arms > 0:
                                 # Add the union of the arms that fall through to the existing
                                 # consumed state; every arm snapshot began from that state.
                                 for arm_merged_name in arms_merged |consumed|:
                                     consumed.push(arm_merged_name) if not affine_consumed(consumed, arm_merged_name)
+                                affine_join_absence(arms_settled, falling_arms, consumed)
                             elif affine_match_leaves(arms, line, file, current_module, table):
                                 # An arm always runs and every arm leaves, each having answered for
                                 # its own linear values, so nothing after the `match` runs.
@@ -491,9 +505,15 @@ extend Semantic:
                         # branch the success path skips: its moves are MAY-consumed and, being
                         # on one path only, PARTIAL.
                         if not affine_body_exits(recovery, file, current_module, table):
+                            settled: mutable darray[sview] = []
+                            rebind entry_settled: darray[sview], table = affine_settled_marks(consumed, partial, table)
+                            settled.extend(entry_settled)
+                            rebind recovery_settled: darray[sview], table = affine_settled_marks(recovery_consumed, partial, table)
+                            settled.extend(recovery_settled)
                             for recovery_name in recovery_consumed |consumed, partial|:
                                 partial.push(recovery_name) if not affine_consumed(consumed, recovery_name) and not affine_consumed(partial, recovery_name)
                                 consumed.push(recovery_name) if not affine_consumed(consumed, recovery_name)
+                            affine_join_absence(settled, 2, consumed)
                     _:
                         value_names_mark: usize = names.count
                         value_types_mark: usize = local_types.count
@@ -533,14 +553,14 @@ extend Semantic:
                     scope_name: sview = in_scope[scope_index]
                     step: SemanticLinearExitLeakPolicy::LinearExitScanStep = SemanticLinearExitLeakPolicy::scan_step(scope_name, stopped, loop_only, consumed, leaked)
                     stopped <- step.stopped
-                    leaked.push(scope_name) if step.report
+                    leaked.push(scope_name) if step.report and not affine_absent(scope_name, consumed)
 
         # Closes the scope whose linear locals are those of `in_scope` from `mark`: what the
         # scope consumed of its own stays consumed, also where it ends in a `return`, which
         # has reported the ones it dropped and keeps the rest of its state from the merge.
         def linear_scope_closes(in_scope: darray[sview]&, mark: usize, scope_consumed: darray[sview]&, consumed: mutable darray[sview]&) -> void:
             for name in in_scope[mark..<in_scope.count] |consumed|:
-                consumed.push(name) if name != "" and affine_consumed(scope_consumed, name) and not affine_consumed(consumed, name)
+                consumed.push(name) if name != "" and (affine_consumed(scope_consumed, name) or affine_absent(name, scope_consumed)) and not affine_consumed(consumed, name)
 
         # Whether control never reaches the end of `statements`: it ends in `return`,
         # `break` or `continue`, in an `if` whose branches both do, or in a `match` that
