@@ -50,4 +50,16 @@ for row in x86_64-unknown-linux-gnu:linux:x86_64 aarch64-unknown-linux-gnu:linux
         echo "$stage $triple selects $expected/$architecture PASS"
     done
 done
+# A loop over vectors without a fixed size must get through every pass.
+for stage in stage0 stage1; do
+    compiler="$STAGE0"
+    [[ "$stage" != stage1 ]] || compiler="$STAGE1"
+    for level in -O2 -O3; do
+        "$compiler" "$level" "$ROOT/test/repro/code_generation/gpu_and_host_targets/scalable_vector_loops.elisa" \
+            -target-triple aarch64-unknown-linux-gnu -mcpu=neoverse-v1 \
+            -emit llvm -o "$WORK/$stage-scalable$level.ll"
+        grep -Fq "<vscale x" "$WORK/$stage-scalable$level.ll"
+    done
+    echo "$stage compiles loops for scalable vectors PASS"
+done
 echo 'explicit target platform: requested triple wins over host flags PASS'
