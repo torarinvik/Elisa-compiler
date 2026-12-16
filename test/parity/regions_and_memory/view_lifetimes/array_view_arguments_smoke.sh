@@ -281,6 +281,11 @@ string_views_writable_refused.elisa:29:5-10: variable "bytes" expects mutable vi
 string_views_writable_refused.elisa:34:36-40: struct literal field "bytes" expects mutable view[u8], got sview
 TEXT
 
+cat >"$WORK/view_element_mismatch.expected" <<'TEXT'
+view_element_mismatch.elisa:5:17-22: argument 1 to "count_bytes" expects view[u8], got view[u16]
+TEXT
+
+expect_refusals view_element_mismatch "a view with a different element type"
 expect_refusals fixed_array_refused "each fixed-size array given for a view"
 expect_refusals literal_arrays_refused "each array literal given for a view, empty or of elements spelled by the view"
 expect_sliced_run fixed_array_sliced "slices of a fixed-size array given for a view"
