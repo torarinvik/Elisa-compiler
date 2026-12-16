@@ -798,6 +798,51 @@ check_separate_effect_callbacks "$generic_effect_fixture"
 check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_protocol" main
 check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_hidden_protocol" main
 check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_protocol_collection" main
+check_separate_effect_callbacks "$ROOT/test/parity/fixtures/resumable_protocol_views" main
+
+# A caller can trust the view lifetime contract even when the provider is compiled alone.
+retention_fixtures="$ROOT/test/parity/fixtures/resumable_protocol_views/retention"
+for compiler in "$STAGE0" "$STAGE1"; do
+    for optimization in O0 O2; do
+        for provider in provider provider-callback provider-same-method; do
+            rejected="$WORK/rejected-$optimization-$provider.o"
+            if "$compiler" "-$optimization" -emit obj -o "$rejected" "$retention_fixtures/$provider.elisa" >"$WORK/retention.log" 2>&1; then
+                echo "FAIL: $provider compiled with a borrowed view that outlives its call" >&2
+                exit 1
+            fi
+            test ! -e "$rejected"
+            grep -Eq 'protocol method .*may retain (a )?borrowed view argument' "$WORK/retention.log"
+            if [[ "$provider" == provider-same-method ]]; then
+                test "$(grep -Ec 'protocol method .*may retain (a )?borrowed view argument' "$WORK/retention.log")" -eq 1
+            fi
+        done
+        "$compiler" "-$optimization" -emit obj -o "$WORK/local-wrapper.o" "$retention_fixtures/provider-local-wrapper.elisa"
+    done
+done
+echo 'separate borrowed-view provider lifetimes: PASS'
+
+view_fixtures="$ROOT/test/parity/fixtures/resumable_protocol_views"
+for compiler in "$STAGE0" "$STAGE1"; do
+    for optimization in O0 O2; do
+        for client in client-wrong-element client-escaping-continuation; do
+            rejected="$WORK/rejected-$optimization-$client.o"
+            if "$compiler" "-$optimization" -emit obj -o "$rejected" "$view_fixtures/$client.elisa" >"$WORK/borrowed-view-client.log" 2>&1; then
+                echo "FAIL: $client compiled without satisfying the borrowed view contract" >&2
+                exit 1
+            fi
+            test ! -e "$rejected"
+            if [[ "$client" == client-wrong-element ]]; then
+                grep -Eq 'argument 1 .*expects view\[u8\], got view\[u16\]' "$WORK/borrowed-view-client.log"
+            else
+                grep -Eq '"input".*continuation can outlive the installation' "$WORK/borrowed-view-client.log"
+                grep -Eq '"output".*continuation can outlive the installation' "$WORK/borrowed-view-client.log"
+            fi
+        done
+    done
+done
+echo 'separate borrowed-view caller contracts: PASS'
+
+
 for compiler in "$STAGE0" "$STAGE1"; do
     if "$compiler" -emit obj -O2 -o "$WORK/crossed-resumable.o" "$ROOT/test/parity/fixtures/resumable_hidden_protocol/crossed_state.elisa" >"$WORK/crossed-resumable.log" 2>&1; then
         echo "FAIL: $compiler accepted hidden state from another suspended receiver" >&2
