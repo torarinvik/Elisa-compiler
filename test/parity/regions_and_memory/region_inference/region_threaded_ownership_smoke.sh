@@ -59,6 +59,29 @@ for opt in -O0 -O2; do
     "$WORK/inferred"
 done
 
+# The inferred layout is the one an explicit lifetime argument names, and it keeps
+# the declared field defaults.
+cat >"$WORK/explicit.elisa" <<'ELISA'
+struct Index[@r]:
+    names: darray[sview] @r = []
+    count: usize = 5
+
+def build[@input](extra: usize) -> usize can[Abort.Panic, Memory.Allocate]:
+    slots: mutable darray[Index[input]] @input = [Index[input]{}]
+    slots[0].count <- slots[0].count + extra
+    slots[0].count + slots[0].names.count
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    region scratch:
+        inferred: Index = Index{names: ["a"]}
+        return 0 if build[scratch](2) == 7 and inferred.count + inferred.names.count == 6 else 1
+ELISA
+for opt in -O0 -O2; do
+    bash "$ROOT/scripts/elisac_stage1.sh" -Wnever-leak=strict "$opt" -emit obj -o "$WORK/explicit.o" "$WORK/explicit.elisa"
+    "$CLANG" -o "$WORK/explicit" "$WORK/explicit.o" "$ROOT/build/runtime/elisacore_runtime.o"
+    "$WORK/explicit"
+done
+
 # Inferring a layout never extends the lifetime of a borrowed field.
 cat >"$WORK/escape.elisa" <<'ELISA'
 struct Borrowed[@area]:

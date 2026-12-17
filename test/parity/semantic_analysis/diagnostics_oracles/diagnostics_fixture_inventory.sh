@@ -295,6 +295,8 @@ NAMES=(
     references/reference_authority_and_writes/call_result_arg_to_mutable_ref
     collections/array_literals/destructured_empty_array
     declarations/duplicates_and_shadowing/destructured_duplicate_local
+    regions/region_store_escapes/constructor_named_receiver
+    regions/region_store_escapes/threaded_receiver_view
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -588,6 +590,8 @@ EXPECTS=(
     'argument 1 to "bump" expects mutable S&, got S'
     "empty list literal requires an expected array or darray type"
     'duplicate local "first" (already defined as local)'
+    "value escapes its inferred region via store into longer-lived storage through argument 1"
+    "value escapes its inferred region via store into longer-lived storage through argument 1"
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"
