@@ -14,4 +14,17 @@ if [[ "$count" -ne 2 ]]; then
     exit 1
 fi
 
-echo "fixed-index overflow smoke OK: overflow and zero extent were rejected"
+# Fixed parameter and member slices have the same limits as local arrays.
+slices="$REPO_ROOT/test/parity/fixtures/proof_arithmetic/fixed_slice_bounds.elisa"
+if output="$("$WRAPPER" -emit interpret "$slices" 2>&1)"; then
+    echo "accepted invalid fixed array slices" >&2
+    exit 1
+fi
+for message in 'constant slice end 10 out of bounds' 'constant slice end 9 out of bounds' 'constant slice start 5 is after end 2'; do
+    if ! grep -Fq "$message" <<< "$output"; then
+        printf 'missing %s\n%s\n' "$message" "$output" >&2
+        exit 1
+    fi
+done
+
+echo "fixed-index smoke OK: arithmetic overflow, empty views and invalid fixed slices rejected"
