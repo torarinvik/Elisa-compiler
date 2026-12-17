@@ -1,0 +1,134 @@
+# A fixed array slice [start:start + width] loses elements at the right
+# boundary. Check concrete starts admitted by the caller before treating
+# the requested width as the length passed to a function.
+extend Semantic:
+    private:
+        struct SliceWitness:
+            offset: sview @source
+            start: i64
+            length: i64
+
+        def slice_literal(expression: Ast::Expr) -> i64:
+            can Memory.Allocate, Abort.Panic:
+                value: Ast::Expr = ur_unwrap_paren(expression)
+                if value is Expr.Call(callee, arguments, _, _) and arguments.count == 0:
+                    if callee is Expr.Field(base, name, _) and name == "usize":
+                        return slice_literal(base)
+                literal = fold_const_int(value)
+                literal.value if literal.found and literal.value >= 0 else -1
+
+        # Unknown predicates are never evidence that this witness reaches the call.
+        def slice_guard_permits(predicate: Ast::Expr, witness: SliceWitness&, required: bool) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if ur_unwrap_paren(predicate) is Expr.Binary(left, operator, right, _):
+                    if operator == TokenKind.And or operator == TokenKind.Or:
+                        first: bool = slice_guard_permits(left, witness, required)
+                        second: bool = slice_guard_permits(right, witness, required)
+                        return (first and second) if (operator == TokenKind.And) == required else (first or second)
+                    return false if not is_comparison_operator(operator)
+                    reverse: bool = ident_name_of(right) == witness.offset
+                    return false if not reverse and ident_name_of(left) != witness.offset
+                    bound: i64 = slice_literal(left if reverse else right)
+                    return bound >= 0 and evaluate_comparison(witness.start, flip_comparison(operator) if reverse else operator, bound) == required
+                false
+
+        def slice_witness_reaches(body: darray[Ast::Stmt]&, before: usize, owner: Ast::Pos, file: Ast::File&, witness: SliceWitness&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for index in 0..<file.signature_contract_lines.count:
+                    continue if file.signature_contract_lines[index] != owner.line or file.signature_contract_kinds[index] != "requires"
+                    continue if signature_contract_owner_offset_at(index, file.signature_contract_lines, file.signature_contract_kinds, file.signature_contract_exprs, file.enum_annotations) != owner.offset
+                    return false if not slice_guard_permits(file.signature_contract_exprs[index], witness, true)
+                for index in 0..<before:
+                    match body[index]:
+                        Stmt.If(condition, yes, no, _):
+                            return false if no.count != 0 or yes.count != 1
+                            if yes[0] is Stmt.Return(_, _):
+                                return false if not slice_guard_permits(condition, witness, false)
+                            else:
+                                return false
+                        Stmt.Contract(kind, predicate, _):
+                            return false if kind != "requires" or not slice_guard_permits(predicate, witness, true)
+                        _:
+                            return false
+                true
+
+        def slice_length_fails(predicate: Ast::Expr, application: WhereApplication&, length: i64) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if ur_unwrap_paren(predicate) is Expr.Binary(left, operator, right, _):
+                    if operator == TokenKind.And:
+                        return slice_length_fails(left, application, length) or slice_length_fails(right, application, length)
+                    return false if not is_comparison_operator(operator)
+                    orders: bool[2] = [false, true]
+                    for reverse in orders:
+                        side: Ast::Expr = ur_unwrap_paren(right if reverse else left)
+                        if side is Expr.Field(base, field, _) and field == "len":
+                            continue if ident_name_of(where_actual(base, application)) != application.binder
+                            limit: i64 = slice_literal(where_actual(left if reverse else right, application))
+                            return limit >= 0 and not evaluate_comparison(length, flip_comparison(operator) if reverse else operator, limit)
+                false
+
+        def slice_call_fails(declarations: darray[Ast::Decl] @source, name: sview, binding: sview @source, call: Ast::Expr, length: i64, file: Ast::File&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations:
+                    match declaration:
+                        Decl.Module(_, nested, _) | Decl.Scoped(nested, _):
+                            return true if slice_call_fails(nested, name, binding, call, length, file)
+                        Decl.Func(candidate, parameters, _, body, _, _, position):
+                            continue if candidate != name
+                            application: WhereApplication = WhereApplication{binder: binding, parameters: parameters, call: call}
+                            for statement in body:
+                                if statement is Stmt.Contract(kind, predicate, _) and kind == "requires":
+                                    return true if slice_length_fails(predicate, &application, length)
+                            for index in 0..<file.signature_contract_lines.count:
+                                continue if file.signature_contract_lines[index] != position.line or file.signature_contract_kinds[index] != "requires"
+                                continue if signature_contract_owner_offset_at(index, file.signature_contract_lines, file.signature_contract_kinds, file.signature_contract_exprs, file.enum_annotations) != position.offset
+                                return true if slice_length_fails(file.signature_contract_exprs[index], &application, length)
+                            return false
+                        _:
+                            pass
+                false
+
+        def check_slice_consumer(body: darray[Ast::Stmt]&, index: usize, binding: sview @source, value: Ast::Expr, owner: Ast::Pos, locals: darray[ComprehensionLocal]&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if value is Expr.Slice(source, low, high, _) and high is Expr.Binary(base, operator, delta, _):
+                    offset: sview @source = ident_name_of(low)
+                    return if offset == "" or operator != TokenKind.Plus or ident_name_of(base) != offset
+                    slot: i64 = comprehension_local_index(locals, offset)
+                    return if slot < 0 or not locals[slot.usize()].parameter or ident_name_of(locals[slot.usize()].type_expression) != "usize"
+                    call: Ast::Expr = match body[index + 1]:
+                        Stmt.Return(result, _): get result else (Ast::Expr.Absent)
+                        Stmt.Expr(expression, _) | Stmt.VarDecl(_, _, expression, _): expression
+                        _: (Ast::Expr.Absent)
+                    if call is Expr.Call(callee, arguments, _, position):
+                        return if not (any argument in arguments where ident_name_of(argument) == binding)
+                        name: sview @source = only_called_function(callee, table)
+                        return if name == ""
+                        extent: i64 = fixed_array_extent(fixed_slice_source_type(source, locals, file, table, true))
+                        width: i64 = slice_literal(delta)
+                        return if extent < 0 or extent > 4294967295 or width <= 0 or width > 4294967295
+                        # Endpoints of the full-width interval and the first clipped slice.
+                        first_short: i64 = extent - width + 1 if width <= extent else 0
+                        starts: i64[3] = [0, first_short, extent]
+                        for start in starts |table|:
+                            length: i64 = width if width <= extent - start else extent - start
+                            witness: SliceWitness = SliceWitness{offset: offset, start: start, length: length}
+                            continue if not slice_witness_reaches(body, index, owner, file, &witness)
+                            if slice_call_fails(file.top_decls, name, binding, call, length, file):
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.PreconditionViolated, name: name, pos: position, line: position.line, expected: offset, actual: binding, expected_count: start.u32(), actual_count: length.u32()})
+                                return
+
+        def check_guarded_slices(body: darray[Ast::Stmt]&, owner: Ast::Pos, locals: darray[ComprehensionLocal]&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if body.count < 2
+                for index in 0..<body.count - 1 |table|:
+                    match body[index]:
+                        Stmt.If(_, _, _, _) | Stmt.Contract(_, _, _):
+                            continue
+                        Stmt.VarDecl(binding, _, value, _):
+                            table <- check_slice_consumer(body, index, binding, value, owner, locals, file, table)
+                        Stmt.Assign(target, assignment, value, _):
+                            return if assignment != TokenKind.Assign or ident_name_of(target) == ""
+                            table <- check_slice_consumer(body, index, ident_name_of(target), value, owner, locals, file, table)
+                        _:
+                            pass
+                    return

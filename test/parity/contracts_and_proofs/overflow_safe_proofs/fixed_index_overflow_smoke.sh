@@ -20,7 +20,7 @@ if output="$("$WRAPPER" -emit interpret "$slices" 2>&1)"; then
     echo "accepted invalid fixed array slices" >&2
     exit 1
 fi
-for message in 'constant slice end 10 out of bounds' 'constant slice end 9 out of bounds' 'constant slice start 5 is after end 2'; do
+for message in 'constant slice end 10 out of bounds' 'constant slice end 9 out of bounds' 'constant slice start 5 is after end 2' 'start = 6: span.len is 2' 'start = 6: part.len is 2'; do
     if ! grep -Fq "$message" <<< "$output"; then
         printf 'missing %s\n%s\n' "$message" "$output" >&2
         exit 1
