@@ -1,7 +1,7 @@
 """Run against a compiled pymodule_shared_memory fixture on PYTHONPATH."""
 from array import array
 
-from shared_memory import add, copy, copy_twice
+from shared_memory import add, copy, copy_groups, copy_twice
 
 
 def refused(call, *arguments: object, names: tuple[str, str]) -> None:
@@ -39,6 +39,20 @@ def main() -> None:
     assert list(again) == [7, 8]
     refused(copy_twice, {"read": source, "written": target}, target, names=("again", "pair"))
     refused(copy_twice, {"read": again, "written": target}, again, names=("again", "pair"))
+    # Repeated readers are legal across the inline and heap-backed checks.
+    for count in (47, 48, 49, 512):
+        targets = [array("q", [0, 0]) for _ in range(count)]
+        pairs = [{"read": source, "written": out} for out in targets]
+        copy_groups(pairs[:-1], pairs[-1:])
+        assert all(out == source for out in targets)
+        targets[0][0] = 91
+        refused(copy_groups, pairs[:-1], [pairs[0]], names=("first", "second"))
+        refused(copy_groups, pairs[:-1], [{"read": targets[0], "written": targets[-1]}],
+                names=("first", "second"))
+        refused(copy_groups, pairs + [pairs[0]], [], names=("first", "first"))
+        assert targets[0][0] == 91
+        for out in targets:
+            out.append(0)
     target.append(0)
     again.append(0)
 
