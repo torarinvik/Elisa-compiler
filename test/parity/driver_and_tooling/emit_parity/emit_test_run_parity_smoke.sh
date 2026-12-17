@@ -111,6 +111,25 @@ def skipped_case() -> void:
     return
 EOF
 
+# Tests inside modules, nested ones included, are called through their module path;
+# the report shows the bare name.
+cat > "$WORK/modules.elisa" <<'EOF'
+module Solo:
+    @test
+    def inner() -> void:
+        return
+
+module Outer:
+    module Inner:
+        @test
+        def nested() -> void:
+            return
+
+@test
+def top_level() -> void:
+    return
+EOF
+
 cat > "$WORK/none.elisa" <<'EOF'
 def helper(a: i64) -> i64:
     return a
@@ -145,6 +164,8 @@ compare "filter substring"    "$WORK/pass.elisa" -filter checks
 compare "filter suffix"       "$WORK/pass.elisa" -filter one
 compare "filter no match"     "$WORK/pass.elisa" -filter zzzz
 compare "no @test at all"     "$WORK/none.elisa"
+compare "module tests"        "$WORK/modules.elisa"
+compare "module test filtered" "$WORK/modules.elisa" -filter nested
 compare "skipped"             "$WORK/skip.elisa"
 compare "skipped, filtered"   "$WORK/skip.elisa" -filter skipped
 # This regression parses compiler ASTs and then traverses them through Semantic. An @test
