@@ -5,96 +5,137 @@ body (borrow_summaries.elisa).
 """
 extend Semantic:
     private:
-        def borrow_call(callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview @source], position: Ast::Pos, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
-            can Memory.Allocate, Abort.Panic:
+        def borrow_call(callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview @source], position: Ast::Pos, state: mutable BorrowState&, file: Ast::File&, table: SymbolTable&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                variant: BorrowVariant = borrow_called_variant(callee, state, table)
+                return borrow_made_variant(variant, arguments, argument_names, state, file, table) if variant.known
                 called: BorrowCallee = borrow_read_callee(callee, state, table)
                 receivers: usize = 1 if called.has_receiver else 0
-                # What each argument borrows, the receiver first.
-                given: mutable darray[BorrowFacts] = []
-                given.push(borrow_storage(called.receiver, state, file, table)) if called.has_receiver
-                for argument in arguments |given, state, table|:
-                    given.push(borrow_value(argument, state, file, table))
-                whole: BorrowFacts = (borrow_union(held, facts) for facts in given with held: BorrowFacts = BorrowFacts{})
+                given: mutable darray[BorrowFacts] = borrow_given(called, arguments, state, file, table)
                 return BorrowFacts{} if not called.known
+                borrow_note_arguments(called, arguments, &given, state)
                 builtin: (found: bool, facts: BorrowFacts) = borrow_builtin_call(called, &given, state, table)
                 return builtin.facts if builtin.found
                 candidates: darray[usize] = borrow_call_candidates(called, given.count, state, table)
                 if candidates.count == 0:
                     # `Shape.Circle(value)` holds what it is given.
-                    return whole if whole.mask != 0 and borrow_names_constructor(called, table)
+                    return (borrow_union(held, facts) for facts in given with held: BorrowFacts = BorrowFacts{}) if borrow_names_constructor(called, state, table)
                     return BorrowFacts{}
-                for candidate in candidates |facts: BorrowFacts = BorrowFacts{}, state, table| -> facts:
-                    borrow_note_lent_growth(candidate, 0, called.receiver, state, file, table) if called.has_receiver
-                    for index in 0..<arguments.count |state, table|:
-                        label: sview = argument_names[index] if index < argument_names.count else ""
-                        borrow_note_lent_growth(candidate, borrow_argument_position(candidate, index + receivers, label, state), arguments[index], state, file, table)
-                    result: BorrowFacts = borrow_candidate_result(candidate, &given, argument_names, receivers, whole.mask != 0, state, file, table)
-                    facts <- borrow_join(facts, result, state)
+                for candidate in candidates |facts: BorrowFacts = BorrowFacts{}, given, state| -> facts:
+                    if borrow_lends_place(candidate, called, arguments, state):
+                        _ = borrow_summary(candidate, state, file, table)
+                    if state.functions[candidate].grown != 0 or state.functions[candidate].kept.count != 0:
+                        borrow_write_arguments(candidate, called, arguments, argument_names, &given, state, table)
+                        # What the call writes is there for its result to borrow.
+                        given[0] <- borrow_storage(called.receiver, state, file, table) if called.has_receiver and borrow_place_of(called.receiver, state).found
+                        for index in 0..<arguments.count |given, state|:
+                            given[index + receivers] <- borrow_made_value(arguments[index], state, file, table) if borrow_place_of(arguments[index], state).found
+                    result: BorrowFacts = borrow_candidate_result(candidate, &given, argument_names, receivers, state, file, table)
+                    facts <- borrow_join(facts, result, &state.pool)
 
-        # `Shape.Circle`. An external function may have such a name too, and what it returns
-        # is its own.
-        def borrow_names_constructor(called: BorrowCallee, table: SymbolTable&) -> bool:
+        # What each argument borrows, the receiver first.
+        def borrow_given(called: BorrowCallee, arguments: darray[Ast::Expr], state: mutable BorrowState&, file: Ast::File&, table: SymbolTable&) -> darray[BorrowFacts]:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                given: mutable darray[BorrowFacts] = []
+                given.push(borrow_storage(called.receiver, state, file, table)) if called.has_receiver
+                for argument in arguments |given, state| -> given:
+                    given.push(borrow_made_value(argument, state, file, table))
+
+        # The function in row CANDIDATE can write to a local of the one being read.
+        def borrow_lends_place(candidate: usize, called: BorrowCallee, arguments: darray[Ast::Expr], state: mutable BorrowState&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                if state.functions[candidate].declaration is Decl.Func(_, parameters, _, _, _, _, _):
+                    return false if not any parameter in parameters where type_marker_present_here(parameter.type_expression, TokenKind.Mutable) or type_marker_present_here(parameter.type_expression, TokenKind.Lmut)
+                    return true if borrow_place_of(called.receiver, state).found
+                    for argument in arguments |state|:
+                        return true if borrow_place_of(argument, state).found
+                false
+
+        # The function in row CANDIDATE writes to its ARGUMENTS, which borrow GIVEN, the receiver first.
+        def borrow_write_arguments(candidate: usize, called: BorrowCallee, arguments: darray[Ast::Expr], argument_names: darray[sview @source], given: darray[BorrowFacts]&, state: mutable BorrowState&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                receivers: usize = 1 if called.has_receiver else 0
+                ordered: darray[BorrowFacts] = borrow_parameter_arguments(state.functions[candidate].declaration, given, argument_names, receivers, state)
+                borrow_write_argument(candidate, 0, borrow_place_of(called.receiver, state), &ordered, state, table) if called.has_receiver and borrow_place_of(called.receiver, state).found
+                for index in 0..<arguments.count |state|:
+                    place: BorrowPlace = borrow_place_of(arguments[index], state)
+                    label: sview = argument_names[index] if index < argument_names.count else ""
+                    borrow_write_argument(candidate, borrow_argument_position(candidate, index + receivers, label, state), place, &ordered, state, table) if place.found
+
+        # `Shape.Circle` where the payloads of `Shape` are not told apart. An external function may
+        # have such a name too, and what it returns is its own.
+        def borrow_names_constructor(called: BorrowCallee, state: BorrowState&, table: SymbolTable&) -> bool:
             can Abort.Panic:
-                return false if called.path == "" or symbol_chain_head(table, called.name) != SYMBOL_INDEX_ROW_NONE
-                called.name.len > 0 and called.name[0] >= REGION_ESCAPE_ASCII_UPPER_A and called.name[0] <= REGION_ESCAPE_ASCII_UPPER_Z
+                return false if called.path == "" or not borrow_names_type(called.name)
+                called.path == "." or pft_chain_first(state.types.payloads, called.path) != SYMBOL_INDEX_ROW_NONE or symbol_chain_head(table, called.name) == SYMBOL_INDEX_ROW_NONE
 
         # A call of something the language provides rather than a function of the program.
-        def borrow_builtin_call(called: BorrowCallee, given: darray[BorrowFacts]&, state: mutable BorrowState&, table: mutable SymbolTable&) -> (found: bool, facts: BorrowFacts):
-            can Memory.Allocate, Abort.Panic:
+        def borrow_builtin_call(called: BorrowCallee, given: darray[BorrowFacts]&, state: mutable BorrowState&, table: SymbolTable&) -> (found: bool, facts: BorrowFacts):
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 nothing: BorrowFacts = BorrowFacts{}
                 return (false, nothing) if given.count == 0
                 declared: bool = pft_chain_first(state.functions_by_name, called.name) != SYMBOL_INDEX_ROW_NONE
-                if not called.has_receiver:
-                    return (not declared and vro_view_builtin(called.name), borrow_whole_facts(given[0]))
+                helper: bool = not declared and (vro_view_builtin(called.name) or called.name == "split_at" or called.name == "chunks_exact")
+                return (helper, borrow_whole_facts(given[0])) if helper or not called.has_receiver
                 receiver_id: u32 = borrow_stripped_type_id(borrow_value_type_id(called.receiver, state, table), table)
                 return (false, nothing) if declared and not borrow_is_container(receiver_id, table)
+                receiver: BorrowPlace = borrow_place_of(called.receiver, state)
                 if borrow_is_container(receiver_id, table) and called.name in {"push", "extend", "append", "insert", "put", "add", "prepend", "reserve", "resize", "get_or_insert"}:
-                    borrow_note_growth(called.receiver, state, table)
+                    borrow_grow(receiver, borrow_current_storage(state), false, state, table)
                 match called.name:
                     "push" | "extend" | "append" | "insert" | "put" | "add" | "set" | "prepend":
-                        return (true, borrow_whole_facts(given[0])) if borrow_is_container(receiver_id, table) and not borrow_elements_carry(receiver_id, state, table)
+                        carries: bool = not borrow_is_container(receiver_id, table) or borrow_elements_carry(receiver_id, state, table)
+                        return (true, borrow_pushed_facts(receiver, given[0], nothing, state)) if not carries
                         # `extend` and `append` copy the elements of their argument.
                         copies: bool = called.name == "extend" or called.name == "append"
-                        stored: u64 = (union | (given[position].elements if copies else given[position].mask) for position in 1..<given.count with union: u64 = 0)
-                        target: (found: bool, row: usize) = borrow_local_row(storage_view_place_root(called.receiver), state)
-                        if target.found and stored != 0:
-                            state.locals[target.row].facts <- borrow_union(state.locals[target.row].facts, borrow_plain_facts(stored))
-                        return (true, borrow_union(given[0], borrow_plain_facts(stored)))
+                        stored: BorrowFacts = for position in 1..<given.count |held: BorrowFacts = nothing, state| -> held:
+                            held <- borrow_join(held, borrow_part_facts(given[position], BORROW_ELEMENTS, state.pool) if copies else given[position], &state.pool)
+                        borrow_store_element(receiver, stored, state)
+                        return (true, borrow_pushed_facts(receiver, given[0], stored, state))
                     "truncate" | "ref" | "reserve" | "remove" | "sort":
-                        return (true, borrow_whole_facts(given[0]))
+                        return (true, given[0])
                     "get" | "first" | "last" | "pop":
                         element_id: u32 = borrow_element_type_id(receiver_id, table)
-                        return (true, borrow_plain_facts(given[0].elements) if borrow_type_carries(element_id, state, table) else nothing)
+                        return (true, borrow_part_facts(given[0], BORROW_ELEMENTS, state.pool) if borrow_type_carries(element_id, state, table) else nothing)
                     _:
                         is_view: bool = SemanticRegionEscapeViewMethod::is_view_method(called.name)
-                        return (is_view, borrow_whole_facts(given[0]) if is_view else nothing)
+                        return (is_view, given[0] if is_view else nothing)
 
-        # The result of running one function with arguments that borrow GIVEN, which is nothing
-        # unless BORROWS.
-        def borrow_candidate_result(candidate: usize, given: darray[BorrowFacts]&, argument_names: darray[sview @source], receivers: usize, borrows: bool, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
+        # CALLED is something the language provides for a container, as borrow_builtin_call reads it.
+        def borrow_is_language_method(called: BorrowCallee, state: BorrowState&, table: SymbolTable&) -> bool:
             can Memory.Allocate, Abort.Panic:
+                return false if not called.has_receiver or not borrow_is_container(borrow_stripped_type_id(borrow_value_type_id(called.receiver, state, table), table), table)
+                called.name in {"push", "extend", "append", "insert", "put", "add", "set", "prepend", "truncate", "ref", "reserve", "resize", "remove", "sort", "get", "get_or_insert", "first", "last", "pop"} or SemanticRegionEscapeViewMethod::is_view_method(called.name)
+
+        # The container at RECEIVER, which borrowed FACTS, after something that borrows STORED was
+        # put in it.
+        def borrow_pushed_facts(receiver: BorrowPlace, facts: BorrowFacts, stored: BorrowFacts, state: mutable BorrowState&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                borrow_place_facts(receiver, state) if receiver.found else borrow_with_part(facts, BORROW_ELEMENTS, stored, &state.pool)
+
+        # The result of running one function with arguments that borrow GIVEN.
+        def borrow_candidate_result(candidate: usize, given: darray[BorrowFacts]&, argument_names: darray[sview @source], receivers: usize, state: mutable BorrowState&, file: Ast::File&, table: SymbolTable&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 answer: BorrowTypeAnswer = borrow_type_answer(state.functions[candidate].return_type_id, state, table)
-                return BorrowFacts{} if not answer.carries or (not borrows and not answer.owns_storage)
+                borrows: bool = any facts in given where facts.mask != 0
+                made_here: bool = answer.owns_storage or state.functions[candidate].is_made_for_caller
+                return BorrowFacts{} if not answer.carries or (not borrows and not made_here)
                 summary: BorrowFacts = borrow_summary(candidate, state, file, table)
-                return BorrowFacts{} if borrow_facts_are_empty(summary)
-                arguments: darray[BorrowFacts] = borrow_parameter_arguments(state.functions[candidate].declaration, given, argument_names, receivers)
+                return BorrowFacts{} if summary.mask == 0
+                arguments: darray[BorrowFacts] = borrow_parameter_arguments(state.functions[candidate].declaration, given, argument_names, receivers, state)
                 # A container the function makes and returns is allocated for the caller.
-                own_storage: u64 = borrow_current_storage(state) if answer.owns_storage and state.regions.count > state.frame.first_region else 0
-                return borrow_passed_facts(summary, &arguments, own_storage) if summary.field_count == 0
-                names: darray[sview @source] = [state.field_names[row] for row in summary.first_field..<summary.first_field + summary.field_count]
-                rows: darray[BorrowFacts] = [borrow_passed_facts(state.field_facts[row], &arguments, own_storage) for row in summary.first_field..<summary.first_field + summary.field_count]
-                borrow_fields(&names, &rows, state)
+                borrow_passed_facts(candidate, summary, state.functions[candidate].return_type_id, &arguments, borrow_current_storage(state) if made_here else 0, state, table)
 
         # What each parameter's argument borrows. An argument given by name goes to that
         # parameter wherever it is written.
-        def borrow_parameter_arguments(declaration: Ast::Decl, given: darray[BorrowFacts]&, argument_names: darray[sview @source], receivers: usize) -> darray[BorrowFacts]:
-            can Memory.Allocate, Abort.Panic:
+        def borrow_parameter_arguments(declaration: Ast::Decl, given: darray[BorrowFacts]&, argument_names: darray[sview @source], receivers: usize, state: mutable BorrowState&) -> darray[BorrowFacts]:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 if declaration is Decl.Func(_, parameters, _, _, _, _, _):
                     ordered: mutable darray[BorrowFacts] = [BorrowFacts{} for _ in parameters]
-                    for position in 0..<given.count |ordered|:
+                    for position in 0..<given.count |ordered, state|:
                         label: sview = argument_names[position - receivers] if position >= receivers and position - receivers < argument_names.count else ""
                         target: usize = position if label == "" else borrow_parameter_position(parameters, label)
-                        ordered[target] <- borrow_union(ordered[target], given[position]) if target < ordered.count
+                        ordered[target] <- borrow_join(ordered[target], given[position], &state.pool) if target < ordered.count
                     return ordered
                 []
 
@@ -113,14 +154,3 @@ extend Semantic:
                 for position in 0..<parameters.count:
                     return position if parameters[position].name == name
                 parameters.count
-
-        # What SUMMARY stands for in the caller.
-        def borrow_passed_facts(summary: BorrowFacts, arguments: darray[BorrowFacts]&, own_storage: u64) -> BorrowFacts:
-            can Abort.Panic:
-                BorrowFacts{mask: borrow_passed_mask(summary.mask, arguments, own_storage), elements: borrow_passed_mask(summary.elements, arguments, own_storage)}
-
-        def borrow_passed_mask(summary: u64, arguments: darray[BorrowFacts]&, own_storage: u64) -> u64:
-            can Abort.Panic:
-                whole: u64 = (union | arguments[position].mask for position in 0..<arguments.count if (summary & borrow_parameter_bit(position)) != 0 with union: u64 = 0)
-                elements: u64 = (union | arguments[position].elements for position in 0..<arguments.count if (summary & (borrow_parameter_bit(position) << 1)) != 0 with union: u64 = 0)
-                whole | elements | (own_storage if (summary & BORROW_UNNAMED_STORAGE) != 0 else 0)

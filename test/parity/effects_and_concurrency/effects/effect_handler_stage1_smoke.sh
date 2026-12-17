@@ -297,6 +297,7 @@ run_negative "handler_capture_resets_region.neg.elisa" 'region dependency facts 
 run_native_result "helper_qualified_chain.elisa" 47
 run_native_result "helper_multiple_effects.elisa" 33
 run_native_result "helper_nested_capture.elisa" 22
+run_native_result "helper_block_assignment.elisa" 64
 run_native_result "helper_error_union_capture.elisa" 42
 run_native_result "helper_error_union_overload_capture.elisa" 42
 run_native_result "helper_inferred_try_binding.elisa" 130

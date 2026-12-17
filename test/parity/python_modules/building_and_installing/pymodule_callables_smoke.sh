@@ -24,6 +24,11 @@ PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     -o "$WORK/callables.cpython-314-darwin.so" \
     "$ROOT/test/repro/python_modules/object_semantics/pymodule_callables.elisa" >/dev/null
 
+bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$WORK/callables.c" \
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_callables.elisa" >/dev/null
+grep -q 'PyObject_Vectorcall(state->callable' "$WORK/callables.c"
+grep -q 'PyObject_CallNoArgs(state->callable)' "$WORK/callables.c"
+
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import sys
 import callables
@@ -32,7 +37,22 @@ assert callables.total(5, lambda index: index * index) == 30
 assert callables.scaled(2.0, lambda value, flag: value * (10 if flag else 1)) == 22.0
 assert callables.kept(6, lambda value: value % 2 == 0) == 3
 first, second = object(), [1, 2]
+assert callables.select_object(first, second, False) is first
+assert callables.select_object(first, second, True) is second
+seen = []
+assert callables.invoke(seen.append, (first,))
+assert seen == [first]
+seen.clear()
 assert callables.pick(first, second, lambda a, b: b) is second
+class Receiver:
+    def pick(self, a, b):
+        assert a is first and b is second
+        return a
+
+assert callables.pick(first, second, Receiver().pick) is first
+assert callables.read_value(lambda: 42) == 42
+assert callables.flag(False, lambda value: value is False)
+assert callables.flag(True, lambda value: value is True)
 made = callables.pick(first, second, lambda a, b: ("made", a))
 assert made[0] == "made" and made[1] is first
 
@@ -113,4 +133,14 @@ grep -q 'def total(count: int, step: Callable\[\[int\], int\]) -> int' "$WORK/ca
     || { echo "pymodule callables smoke FAIL: the stub does not type the callable" >&2; exit 1; }
 grep -q 'answer: Callable\[\[memoryview, memoryview, memoryview\], int\]) -> int' "$WORK/callables.pyi" \
     || { echo "pymodule callables smoke FAIL: the stub does not type a callable's views" >&2; exit 1; }
+cat > "$WORK/required_object.elisa" <<'ELISA'
+extern consume(value: py::Object) -> i64
+def invalid() -> i64:
+    consume(null)
+ELISA
+if bash "$ROOT/scripts/elisac_stage1.sh" -emit obj -o "$WORK/required_object.o" "$WORK/required_object.elisa" >"$WORK/diagnostic" 2>&1; then
+    echo "required Python object accepted null" >&2
+    exit 1
+fi
+grep -Eq 'invalid@|non-null|optional' "$WORK/diagnostic"
 echo "pymodule callables smoke OK"

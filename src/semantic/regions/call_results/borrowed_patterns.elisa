@@ -1,0 +1,230 @@
+"""
+What each name in a pattern borrows: the part of the value that it stands for. A value of an enum
+keeps what each payload of each variant borrows, as a struct does for its fields:
+
+    holding = Holding.Held(rows, 1)
+    match holding:
+        Holding.Held(kept, _): kept.name
+
+Where two enums have the same name, the payloads of variants that both have are not told apart.
+"""
+extend Semantic:
+    private:
+        # A value that a pattern is matched with, or a part of one.
+        struct BorrowMatched:
+            facts: BorrowFacts = BorrowFacts{}
+            # Its interned type, 0 where that is not known.
+            type_id: u32 = 0
+
+        # A variant that has payloads, in rows first..<first + count of the payload table. The
+        # first SHARED of them are those that every variant of the enum has.
+        struct BorrowVariant:
+            known: bool = false
+            enum_name: sview @source = ""
+            first: usize = 0
+            count: usize = 0
+            shared: usize = 0
+
+        # Two modules may have an enum ENUM_NAME with a variant NAME, which are not told apart.
+        def borrow_variant(enum_name: sview @source, name: sview, state: BorrowState&, table: SymbolTable&) -> BorrowVariant:
+            can Abort.Panic:
+                rows: (first: usize, count: usize) =
+                    while row != SYMBOL_INDEX_ROW_NONE |row: u32 = pft_chain_first(state.types.variants, name), first: usize = 0, count: usize = 0| -> (first, count):
+                        index: usize = row.usize()
+                        row <- state.types.variants.next[index]
+                        continue if table.enum_payload_variant[index] != name or table.enum_payload_owner[index] != enum_name
+                        return BorrowVariant{} if count > 0 and table.enum_payload_module[first] != table.enum_payload_module[index]
+                        first <- index if count == 0
+                        count <- count + 1
+                return BorrowVariant{} if rows.count == 0
+                BorrowVariant{known: true, enum_name: enum_name, first: rows.first, count: rows.count, shared: borrow_shared_payloads(enum_name, table)}
+
+        # How many payloads every variant of the enum called NAME has.
+        def borrow_shared_payloads(name: sview, table: SymbolTable&) -> usize:
+            can Abort.Panic:
+                for row in 0..<table.enum_common_owners.count:
+                    return table.enum_common_counts[row].usize() if table.enum_common_owners[row] == name
+                0
+
+        # The variant that CALLEE makes a value of: `Shape.Circle` or `geometry::Shape.Circle`.
+        def borrow_called_variant(callee: Ast::Expr, state: BorrowState&, table: SymbolTable&) -> BorrowVariant:
+            can Abort.Panic:
+                match callee:
+                    Expr.Field(Expr.Ident(enum_name, _), name, _):
+                        variant: BorrowVariant = borrow_variant(enum_name, name, state, table)
+                        return variant if variant.known and not borrow_local_row(enum_name, state).found
+                    Expr.Field(Expr.Scope(_, enum_name, _), name, _):
+                        return borrow_variant(enum_name, name, state, table)
+                    _:
+                        pass
+                BorrowVariant{}
+
+        # The variant that a pattern writes as PATH. One without the name of its enum, `.Circle`,
+        # is of the enum TYPE_ID.
+        def borrow_path_variant(path: sview @source, type_id: u32, state: BorrowState&, table: SymbolTable&) -> BorrowVariant:
+            can Abort.Panic:
+                name: sview @source = affine_last_segment(path)
+                written: sview @source = affine_last_segment(path[0:path.len - name.len - 1]) if path.len > name.len else ""
+                borrow_variant(written if written != "" else interned_name(borrow_stripped_type_id(type_id, table), table), name, state, table)
+
+        # What a value of VARIANT made from ARGUMENTS borrows. Those without a label are for the
+        # payloads of the variant itself, or for all of them where there are as many.
+        def borrow_made_variant(variant: BorrowVariant, arguments: darray[Ast::Expr], argument_names: darray[sview @source], state: mutable BorrowState&, file: Ast::File&, table: SymbolTable&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                labelled: usize = count label in argument_names where label != ""
+                offset: usize = 0 if arguments.count - labelled + variant.shared > variant.count else variant.shared
+                parts: darray[BorrowPart] = for index in 0..<arguments.count |parts: mutable darray[BorrowPart] = [], state| -> parts:
+                    label: sview = argument_names[index] if index < argument_names.count else ""
+                    given: BorrowFacts = borrow_made_value(arguments[index], state, file, table)
+                    position: usize = borrow_payload_position(variant, offset + index, label, table)
+                    carries: bool = given.mask != 0 and (position >= variant.count or borrow_type_carries(table.enum_payload_type_id[variant.first + position], state, table))
+                    parts.push(BorrowPart{name: borrow_variant_part(variant, position, state, table), facts: given if carries else BorrowFacts{}})
+                borrow_struct(parts, &state.pool)
+
+        # The name of the payload at POSITION of VARIANT, and one for any part where it has none.
+        def borrow_variant_part(variant: BorrowVariant, position: usize, state: mutable BorrowState&, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                return BORROW_OTHERS if position >= variant.count
+                borrow_payload_name(variant.first + position, table.enum_payload_name[variant.first + position], &state.pool)
+
+        # Where in VARIANT the payload called LABEL is, POSITION for one without a label.
+        def borrow_payload_position(variant: BorrowVariant, position: usize, label: sview, table: SymbolTable&) -> usize:
+            can Abort.Panic:
+                return position if label == ""
+                for offset in 0..<variant.count:
+                    return offset if table.enum_payload_name[variant.first + offset] == label
+                variant.count
+
+        # The payload at POSITION of WHOLE, a value of VARIANT.
+        def borrow_matched_payload(whole: BorrowMatched, variant: BorrowVariant, position: usize, state: mutable BorrowState&, table: SymbolTable&) -> BorrowMatched:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return BorrowMatched{facts: borrow_whole_facts(whole.facts)} if not variant.known or position >= variant.count
+                borrow_matched_part(whole, borrow_variant_part(variant, position, state, table), table.enum_payload_type_id[variant.first + position], state, table)
+
+        # The part of WHOLE that is called NAME and is of type TYPE_ID.
+        def borrow_matched_part(whole: BorrowMatched, name: u32, type_id: u32, state: mutable BorrowState&, table: SymbolTable&) -> BorrowMatched:
+            can Memory.Allocate, Abort.Panic:
+                carries: bool = whole.facts.mask != 0 and borrow_type_carries(type_id, state, table)
+                BorrowMatched{facts: borrow_part_facts(whole.facts, name, state.pool) if carries else BorrowFacts{}, type_id: type_id}
+
+        # The part of WHOLE that a pattern for VARIANT, or else for the struct OWNER, calls LABEL.
+        def borrow_labelled_part(whole: BorrowMatched, variant: BorrowVariant, owner: sview, label: sview @source, state: mutable BorrowState&, table: SymbolTable&) -> BorrowMatched:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return borrow_matched_payload(whole, variant, borrow_payload_position(variant, 0, label, table), state, table) if variant.known
+                holder: sview = owner if owner != "" else interned_name(borrow_stripped_type_id(whole.type_id, table), table)
+                borrow_matched_part(whole, borrow_name(label, &state.pool), region_escape_field_type_id(holder, label, table), state, table)
+
+        # The part at INDEX of WHOLE, where a pattern for a tuple or a list has COUNT of them.
+        def borrow_matched_element(whole: BorrowMatched, index: usize, count: usize, state: mutable BorrowState&, table: SymbolTable&) -> BorrowMatched:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                holder: u32 = borrow_stripped_type_id(whole.type_id, table)
+                return borrow_matched_part(whole, BORROW_ELEMENTS, borrow_element_type_id(holder, table), state, table) if borrow_is_container(holder, table)
+                element_id: u32 = interned_elem(holder, index.u32(), table) if interned_kind(holder, table) == SemTypeKind.Tuple and interned_elem_count(holder, table) == count else 0
+                borrow_matched_part(whole, borrow_tuple_name(index, "", &state.pool), element_id, state, table)
+
+        # Give each name in PATTERN what its part of WHOLE borrows. FIRST is the row of the first
+        # local that the pattern binds.
+        def borrow_bind_pattern(pattern: Ast::Pattern, whole: BorrowMatched, first: usize, state: mutable BorrowState&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                match pattern:
+                    Pattern.Binding(name) | Pattern.TypeBind(_, name) | Pattern.Rest(name):
+                        borrow_bind_name(name, whole, first, state)
+                    Pattern.As(name, inner):
+                        borrow_bind_name(name, whole, first, state)
+                        for part in inner |state|:
+                            borrow_bind_pattern(part, whole, first, state, table)
+                    Pattern.Or(options):
+                        for option in options |state|:
+                            borrow_bind_pattern(option, whole, first, state, table)
+                    Pattern.Variant(path, parts):
+                        variant: BorrowVariant = borrow_path_variant(path, whole.type_id, state, table)
+                        for index in 0..<parts.count |state|:
+                            part: BorrowMatched = borrow_matched_payload(whole, variant, variant.shared + index, state, table)
+                            borrow_bind_labelled(parts[index], whole, part, variant, affine_last_segment(path), first, state, table)
+                    Pattern.Struct(path, parts):
+                        variant: BorrowVariant = borrow_path_variant(path, whole.type_id, state, table)
+                        for part in parts |state|:
+                            if part is Pattern.Binding(name):
+                                borrow_bind_name(name, borrow_labelled_part(whole, variant, affine_last_segment(path), name, state, table), first, state)
+                            else:
+                                borrow_bind_labelled(part, whole, whole, variant, affine_last_segment(path), first, state, table)
+                    Pattern.Tuple(elements):
+                        for index in 0..<elements.count |state|:
+                            element: BorrowMatched = whole if elements[index] is Pattern.Rest(_) else borrow_matched_element(whole, index, elements.count, state, table)
+                            borrow_bind_pattern(elements[index], element, first, state, table)
+                    _:
+                        pass
+
+        # PATTERN stands for PART of WHOLE, unless it says which part by a label.
+        def borrow_bind_labelled(pattern: Ast::Pattern, whole: BorrowMatched, part: BorrowMatched, variant: BorrowVariant, owner: sview, first: usize, state: mutable BorrowState&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                if pattern is Pattern.Field(label, inner):
+                    named: BorrowMatched = borrow_labelled_part(whole, variant, owner, label, state, table)
+                    for inside in inner |state|:
+                        borrow_bind_pattern(inside, named, first, state, table)
+                else:
+                    borrow_bind_pattern(pattern, part, first, state, table)
+
+        # The local NAME stands for MATCHED. Where several alternatives of a pattern bind it, it
+        # may stand for any of them.
+        def borrow_bind_name(name: sview @source, matched: BorrowMatched, first: usize, state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return if name == "" or name == "_"
+                for row in first..<state.locals.count |state|:
+                    continue if state.locals[row].name != name
+                    state.locals[row].facts <- borrow_join(state.locals[row].facts, matched.facts, &state.pool)
+                    return
+                borrow_push_local(name, Ast::Expr.Absent, matched.type_id, matched.facts, state)
+
+        # The same as borrow_bind_pattern for the pattern after `is`, which is an expression.
+        def borrow_bind_tested(pattern: Ast::Expr, whole: BorrowMatched, first: usize, state: mutable BorrowState&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                match pattern:
+                    Expr.Paren(inner, _):
+                        borrow_bind_tested(inner, whole, first, state, table)
+                    Expr.Ident(name, _):
+                        # `shape is Round` asks whether the value fits that type.
+                        borrow_bind_name(name, whole, first, state) if not borrow_names_type(name)
+                    # `shape is Shape.Circle as circle` keeps the name beside the tree.
+                    Expr.Field(_, _, position):
+                        for row in 0..<table.is_variant_alias_offsets.count |state|:
+                            borrow_bind_name(table.is_variant_alias_names[row], whole, first, state) if table.is_variant_alias_offsets[row] == position.offset
+                    Expr.Call(head, arguments, labels, _):
+                        variant: BorrowVariant = borrow_tested_variant(head, whole.type_id, state, table)
+                        for index in 0..<arguments.count |state|:
+                            label: sview @source = labels[index] if index < labels.count else ""
+                            part: BorrowMatched = borrow_matched_payload(whole, variant, variant.shared + index, state, table) if label == "" else borrow_labelled_part(whole, variant, ident_name_of(head), label, state, table)
+                            borrow_bind_tested(arguments[index], part, first, state, table)
+                    Expr.Construct(_, fields, _):
+                        for field in fields |state|:
+                            borrow_bind_tested(field.value, borrow_labelled_part(whole, BorrowVariant{}, "", field.name, state, table), first, state, table)
+                    Expr.Tuple(elements, _):
+                        for index in 0..<elements.count |state|:
+                            borrow_bind_tested(elements[index], borrow_matched_element(whole, index, elements.count, state, table), first, state, table)
+                    _:
+                        pass
+
+        def borrow_tested_variant(head: Ast::Expr, type_id: u32, state: BorrowState&, table: SymbolTable&) -> BorrowVariant:
+            can Abort.Panic:
+                return borrow_variant(interned_name(borrow_stripped_type_id(type_id, table), table), parts[parts.count - 1], state, table) if head is Expr.ShorthandMember(parts, _)
+                borrow_called_variant(head, state, table)
+
+        # Types start with a capital letter, and locals do not.
+        def borrow_names_type(name: sview) -> bool:
+            can Abort.Panic:
+                name.len > 0 and name[0] >= REGION_ESCAPE_ASCII_UPPER_A and name[0] <= REGION_ESCAPE_ASCII_UPPER_Z
+
+        # What the payload called NAME of a value that borrows FACTS does, where the value may be
+        # of any variant of the enum TYPE_ID.
+        def borrow_named_payload(facts: BorrowFacts, type_id: u32, name: sview @source, state: mutable BorrowState&, table: SymbolTable&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                enum_name: sview = interned_name(borrow_stripped_type_id(type_id, table), table)
+                found: (any: bool, facts: BorrowFacts) =
+                    while row != SYMBOL_INDEX_ROW_NONE |row: u32 = pft_chain_first(state.types.payloads, enum_name), any_row: bool = false, held: BorrowFacts = BorrowFacts{}, state| -> (any_row, held):
+                        index: usize = row.usize()
+                        row <- state.types.payloads.next[index]
+                        continue if table.enum_payload_owner[index] != enum_name or table.enum_payload_name[index] != name
+                        part: BorrowFacts = borrow_part_facts(facts, borrow_payload_name(index, name, &state.pool), state.pool)
+                        held <- borrow_join(held, part, &state.pool)
+                        any_row <- true
+                found.facts if found.any else borrow_whole_facts(facts)
