@@ -24,6 +24,11 @@ PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     -o "$WORK/callables.cpython-314-darwin.so" \
     "$ROOT/test/repro/python_modules/object_semantics/pymodule_callables.elisa" >/dev/null
 
+bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$WORK/callables.c" \
+    "$ROOT/test/repro/python_modules/object_semantics/pymodule_callables.elisa" >/dev/null
+grep -q 'PyObject_Vectorcall(state->callable' "$WORK/callables.c"
+grep -q 'PyObject_CallNoArgs(state->callable)' "$WORK/callables.c"
+
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import sys
 import callables
@@ -33,6 +38,15 @@ assert callables.scaled(2.0, lambda value, flag: value * (10 if flag else 1)) ==
 assert callables.kept(6, lambda value: value % 2 == 0) == 3
 first, second = object(), [1, 2]
 assert callables.pick(first, second, lambda a, b: b) is second
+class Receiver:
+    def pick(self, a, b):
+        assert a is first and b is second
+        return a
+
+assert callables.pick(first, second, Receiver().pick) is first
+assert callables.read_value(lambda: 42) == 42
+assert callables.flag(False, lambda value: value is False)
+assert callables.flag(True, lambda value: value is True)
 made = callables.pick(first, second, lambda a, b: ("made", a))
 assert made[0] == "made" and made[1] is first
 
