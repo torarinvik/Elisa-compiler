@@ -99,7 +99,10 @@ The stubs use `collections.abc.Buffer` on Python 3.12+, and the official
 older Python targets. Native module imports gain no backport dependency.
 
 A record field declared as `view[f32]` (or another supported numeric element
-type) borrows a compatible buffer too, and is converted otherwise.
+type) borrows a compatible buffer too, and is converted otherwise. The
+binding reads the mapping entry or property once per field. If it needs to
+copy a sequence, it converts that same value. A conversion error identifies
+the field and the failing element, for example `[0].values[2]`.
 
 A record field declared as `mutable view[f32]` (or another supported numeric
 element type) borrows the caller's writable buffer for the duration of the

@@ -56,11 +56,17 @@ assert struct_views.total(batch) == 6
 assert struct_views.roundtrip({"values": [1], "text": [b"\xce\xb1"], "objects": [], "bytes": []})["text"] == ["α"]
 
 class Ephemeral:
+    def __init__(self):
+        self.reads = []
+
     def __getattr__(self, name):
+        self.reads.append(name)
         values = {"values": [4, 5], "text": ["fresh-text"], "objects": [payload], "bytes": [120, 121]}
         return list(values[name])
 
-result = struct_views.roundtrip(Ephemeral())
+source = Ephemeral()
+result = struct_views.roundtrip(source)
+assert source.reads == list(batch), source.reads
 gc.collect()
 assert result["values"] == [4, 5]
 assert result["text"] == ["fresh-text"]
@@ -83,11 +89,11 @@ assert struct_views.total(borrowed) == 10
 assert struct_views.total(borrowed | {"values": array("i", [5, 6])}) == 11
 assert struct_views.total(borrowed | {"values": memoryview(numbers)[::2]}) == 4
 
-for bad in ({"values": [1], "text": [], "objects": [], "bytes": [256]}, batch | {"values": ["nope"]}):
+for bad, path in ((batch | {"bytes": [256]}, "bytes[0]"), (batch | {"values": ["nope"]}, "values[0]")):
     try:
         struct_views.roundtrip(bad)
-    except (TypeError, OverflowError):
-        pass
+    except (TypeError, OverflowError) as error:
+        assert f"at path .{path}:" in str(error), error
     else:
         raise AssertionError("invalid view struct accepted")
 PY

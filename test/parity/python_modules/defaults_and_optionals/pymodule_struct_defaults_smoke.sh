@@ -65,6 +65,26 @@ defaults = {
     "origin": {"x": 10, "y": 20},
 }
 assert struct_defaults.roundtrip({}) == defaults
+
+# Skipping earlier default fields must not leave them on the error path.
+try:
+    struct_defaults.roundtrip({"view_values": ["bad"]})
+except TypeError as error:
+    assert "at path .view_values[0]:" in str(error), error
+else:
+    raise AssertionError("invalid view element accepted")
+
+class BrokenMapping(dict):
+    def __getitem__(self, key):
+        raise RuntimeError("lookup failed")
+
+try:
+    struct_defaults.roundtrip(BrokenMapping())
+except RuntimeError as error:
+    assert "lookup failed" in str(error), error
+else:
+    raise AssertionError("lookup failure replaced by default")
+
 assert struct_defaults.roundtrip({"retries": 9}) == {
     **defaults,
     "retries": 9,
