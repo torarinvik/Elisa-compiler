@@ -5,17 +5,18 @@ from types import SimpleNamespace
 from writable_record import transfer, update
 
 
-def check_large_records():
+def check_records(count):
     data = array("f", range(200))
     view = memoryview(data)
     # Shared reads, touching writes and zero-length slices are legal.
-    records = [dict(source=view[:8], target=view[i:i + 2]) for i in range(8, 168, 2)]
+    records = [dict(source=view[:8], target=view[i:i + 2]) for i in range(8, 8 + 2 * count, 2)]
     records.append(dict(source=view[9:9], target=view[:0]))
-    assert transfer(records, []) == transfer(records[:40], records[40:]) == 81
+    middle = count // 2
+    assert transfer(records, []) == transfer(records[:middle], records[middle:]) == count + 1
     for field, overlap in (("target", view[9:11]), ("source", view[9:11]),
                            ("target", view[7:8]), ("target", view[8:10])):
         invalid = records[:-1] + [dict(records[-1], **{field: overlap})]
-        for first, second in ((invalid, []), (invalid[:40], invalid[40:])):
+        for first, second in ((invalid, []), (invalid[:middle], invalid[middle:])):
             try:
                 transfer(first, second)
             except ValueError as error:
@@ -25,7 +26,9 @@ def check_large_records():
 
 
 def main():
-    check_large_records()
+    # Two nonempty spans per record, including both sides of the scratch limit.
+    for count in (4, 48, 49, 80):
+        check_records(count)
     values = array("f", [2])
     counter = array("i", [0])
     update({"values": values, "counter": counter})
