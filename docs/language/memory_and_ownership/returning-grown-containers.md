@@ -36,3 +36,24 @@ with `buffer`.
 
 Both compilers reject these forms at check time. Regression fixture:
 `test/parity/regions_and_memory/escapes_and_growth/grown_return_smoke.sh`.
+
+## Appending text
+
+Use `dstr` for an owned, growable string, like C++ `std::string`. Use
+`sview` for a borrowed range, like `std::string_view`. The view does
+not own the storage or extend its lifetime.
+
+A string literal on the right of `+=` appends its UTF-8 bytes in one `extend` operation. Embedded
+zero bytes count toward the length. No terminator is appended.
+
+```elisa
+def finish(text: mutable dstr) -> dstr can[Memory.Allocate, Abort.Panic]:
+    text += "."
+    text
+```
+
+Use `darray[u8]` for binary data. Both types accept `buffer += "abc"`
+and `buffer <- buffer.extend("abc")`. To append a borrowed `sview`,
+use `buffer <- buffer.extend(part)`. A single byte still appends one
+element. Take any views needed afterward from the updated buffer because
+growth can move its storage.
