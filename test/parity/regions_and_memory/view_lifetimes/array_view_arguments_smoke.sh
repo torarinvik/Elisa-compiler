@@ -22,12 +22,11 @@
 # for its collections (nested_expression_arrays_sliced_with_std.elisa).
 #
 # A string view, a slice of a string and a string literal stand for a read-only `view[u8]`
-# in Stage1 alone, which passes the string's bytes and length as the view's
+# in both compilers, which pass the string's bytes and length as the view's
 # (string_views_read.elisa runs to the same result). Both compilers refuse a string for a
 # view of another element type and a `cstr` or `dstr` for any view, in the same words
-# (string_views_refused.elisa). A `mutable view[u8]` may write the bytes it sees, so Stage1
-# refuses a string for one and names its `mutable` (string_views_writable_refused.elisa);
-# Elisa-core refuses every string given for a view.
+# (string_views_refused.elisa). A `mutable view[u8]` may write the bytes it sees, so both
+# refuse a string for one (string_views_writable_refused.elisa).
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -272,14 +271,6 @@ string_views_refused.elisa:74:11-15: argument 1 to "first" expects view[u8], got
 string_views_refused.elisa:79:5-10: variable "bytes" expects view[u8], got darray[u8]
 TEXT
 
-cat >"$WORK/string_views_writable_refused.expected" <<'TEXT'
-string_views_writable_refused.elisa:14:10-14: argument 1 to "poke" expects mutable view[u8], got sview
-string_views_writable_refused.elisa:17:10-15: argument 1 to "poke" expects mutable view[u8], got static u8&
-string_views_writable_refused.elisa:21:14-15: argument 1 to "poke" expects mutable view[u8], got sview
-string_views_writable_refused.elisa:25:5-9: argument 1 to "poke" expects mutable view[u8], got sview
-string_views_writable_refused.elisa:29:5-10: variable "bytes" expects mutable view[u8], got sview
-string_views_writable_refused.elisa:34:36-40: struct literal field "bytes" expects mutable view[u8], got sview
-TEXT
 
 cat >"$WORK/view_element_mismatch.expected" <<'TEXT'
 view_element_mismatch.elisa:5:17-22: argument 1 to "count_bytes" expects view[u8], got view[u16]
@@ -301,6 +292,25 @@ expect_refusals views_for_arrays_refused "each view given for an array"
 expect_refusals writable_views_refused "each array given for a mutable view"
 expect_sliced_run arrays_beside_views "arrays given for arrays and views copied into them"
 expect_refusals string_views_refused "each string given for a view other than a read-only view[u8]"
-expect_refusals string_views_writable_refused "each string given for a mutable view[u8]" stage1
-expect_sliced_run string_views_read "strings given for a read-only view[u8]" stage1
+# Stage0 includes the slice bounds and diagnoses a missing method at
+# the dot. Stage1 diagnoses the receiver as the first argument.
+for compiler in stage0 stage1; do
+    if [[ "$compiler" == stage0 ]]; then
+        slice_type='sview[1, 3]'
+        receiver_error='25:9-10: struct "StringView" has no field "poke"'
+    else
+        slice_type=sview
+        receiver_error='25:5-9: argument 1 to "poke" expects mutable view[u8], got sview'
+    fi
+    cat >"$WORK/string_views_writable_refused.expected" <<TEXT
+string_views_writable_refused.elisa:14:10-14: argument 1 to "poke" expects mutable view[u8], got sview
+string_views_writable_refused.elisa:17:10-15: argument 1 to "poke" expects mutable view[u8], got static u8&
+string_views_writable_refused.elisa:21:14-15: argument 1 to "poke" expects mutable view[u8], got $slice_type
+string_views_writable_refused.elisa:$receiver_error
+string_views_writable_refused.elisa:29:5-10: variable "bytes" expects mutable view[u8], got sview
+string_views_writable_refused.elisa:34:36-40: struct literal field "bytes" expects mutable view[u8], got sview
+TEXT
+    expect_refusals string_views_writable_refused "each string given for a mutable view[u8]" "$compiler"
+done
+expect_sliced_run string_views_read "strings given for a read-only view[u8]"
 echo "array view arguments smoke OK"
