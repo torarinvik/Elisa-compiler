@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Reject omitted or miscopied fields in parallel Diagnostic ownership transfers."""
+"""Reject omitted or miscopied fields in parallel Diagnostic ownership transfers and in the
+encoding forked checks send their diagnostics in."""
 from pathlib import Path
 import re
 
@@ -75,6 +76,47 @@ def function_section(source: str, name: str) -> str:
     return "\n".join(lines[start:end])
 
 
+POSITION_FIELDS = ("line", "column", "offset", "end_line", "end_column", "end_offset")
+
+
+def list_literal(section: str) -> list:
+    """The top-level items of the one list literal SECTION returns."""
+    body = section[section.index("[", section.index("can ")) + 1:section.rindex("]")]
+    return [item.strip() for item in body.split(",") if item.strip()]
+
+
+def check_forked_encoding(source: str, field_types: dict, texts: list) -> None:
+    """Every field goes through diagnostic_numbers or diagnostic_texts, and
+    diagnostic_push_parts reads each back from the place it was written to."""
+    numbers = list_literal(function_section(source, "diagnostic_numbers"))
+    sent_texts = list_literal(function_section(source, "diagnostic_texts"))
+    expected_numbers = []
+    for name, kind in field_types.items():
+        if kind == "Ast::Pos":
+            expected_numbers.extend(f"diagnostic.{name}.{part}" for part in POSITION_FIELDS)
+        elif kind == "DiagnosticKind":
+            expected_numbers.append(f"diagnostic.{name}.u32()")
+        elif kind == "u32":
+            expected_numbers.append(f"diagnostic.{name}")
+    assert sorted(numbers) == sorted(expected_numbers), "forked: diagnostic_numbers does not cover exactly the numeric fields"
+    assert sorted(sent_texts) == sorted(f"diagnostic.{name}" for name in texts), "forked: diagnostic_texts does not cover exactly the text fields"
+    counts = dict(re.findall(r"const (FORKED_PASS_(?:NUMBER|TEXT)_FIELDS): usize = (\d+)", source))
+    assert int(counts["FORKED_PASS_NUMBER_FIELDS"]) == len(numbers), "forked: FORKED_PASS_NUMBER_FIELDS is not the number count"
+    assert int(counts["FORKED_PASS_TEXT_FIELDS"]) == len(sent_texts), "forked: FORKED_PASS_TEXT_FIELDS is not the text count"
+    literal = diagnostic_literal(function_section(source, "diagnostic_push_parts"))
+    position = re.search(r"pos: Ast::Pos\{([^}]*)\}", literal)
+    assert position, "forked: diagnostic_push_parts does not build the position"
+    read = dict(re.findall(r"(\w+): (numbers\[\d+\](?:\.u16\(\)\.DiagnosticKind\(\))?|par_pass_parent_view\(table, first(?: \+ \d+)?\))", literal.replace(position.group(0), "")))
+    read.update({f"pos.{part}": value for part, value in re.findall(r"(\w+): (numbers\[\d+\])", position.group(1))})
+    for index, written in enumerate(numbers):
+        path = written[len("diagnostic."):].removesuffix(".u32()")
+        conversion = ".u16().DiagnosticKind()" if written.endswith(".u32()") else ""
+        assert read.get(path) == f"numbers[{index}]{conversion}", f"forked: diagnostic_push_parts misreads {path}"
+    for index, written in enumerate(sent_texts):
+        path = written[len("diagnostic."):]
+        assert read.get(path) == (f"par_pass_parent_view(table, first + {index})" if index else "par_pass_parent_view(table, first)"), f"forked: diagnostic_push_parts misreads {path}"
+
+
 def main() -> None:
     root = Path(__file__).resolve().parents[2]
     types = (root / "src/semantic/symbol_table/semantic_types.elisa").read_text()
@@ -130,6 +172,7 @@ def main() -> None:
         else:
             expected = f"source.{name}"
         assert normalized_expression(values[name]) == expected, f"export: incorrect copy of {name}"
+    check_forked_encoding((root / "src/semantic/semantic_api/forked_passes.elisa").read_text(), field_types, texts)
     print(f"parallel Diagnostic ownership audit: {len(fields)} fields, {len(texts)} text payloads covered")
 
 

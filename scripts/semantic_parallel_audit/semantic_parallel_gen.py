@@ -508,6 +508,13 @@ def main(argv):
             for b in bad:
                 print("  " + b)
             return 1
+        from semantic_parallel_fork_windows import main as audit_fork_windows
+        fork_problems = audit_fork_windows(globals())
+        if fork_problems:
+            print("semantic_parallel_gen: forked checks may not match a serial run:")
+            for problem in fork_problems:
+                print("  " + problem)
+            return 1
         from semantic_parallel_diagnostic_audit import main as audit_diagnostic_ownership
         try:
             audit_diagnostic_ownership()

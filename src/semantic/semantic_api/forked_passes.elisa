@@ -1,0 +1,356 @@
+# Stage1 semantic layer — heavy checks in forked processes (docs/compiler/parallel_diagnostic_ownership.md).
+#
+# A check whose only lasting effect is the diagnostics it appends can run in a process
+# forked at its place in the pipeline while this process goes on with the statements
+# after it. The fork sees the table exactly as a serial run would at that point; whatever
+# else the check writes (scratch fields, caches, AST nodes) stays in the fork's own
+# address space. The fork sends back the type rows it interned and the diagnostics it
+# added, and the join puts them where a serial run would have them:
+#
+# - the type rows are interned again in the fork's order. A serial run interns them
+#   before any row this process adds after the fork, so the first new row interned while
+#   a fork is open first waits for every open fork and replays its rows
+#   (forked_rows_settle, called from type_table.elisa);
+# - the diagnostics go at the fork's boundary: after the entries that existed at the fork,
+#   before everything appended since. Each open fork keeps that boundary as an index into
+#   the list. Joining a fork moves the boundaries of the forks opened after it past what it
+#   inserted, and statements between a fork and its join drop entries only through
+#   diagnostics_drop_marked, which moves the boundaries before the dropped entries.
+#
+# scripts/semantic_parallel_audit/semantic_parallel_fork_windows.py checks that every
+# statement between a fork and its join leaves those results unchanged: none reads the
+# kinds of diagnostic the check can add, edits an earlier diagnostic, drops one other than
+# through diagnostics_drop_marked, or asks whether a type row exists without interning it;
+# and that nothing after the fork reads what else the check writes.
+#
+# ELISA_SEMANTIC_SERIAL=1, a failed fork and hosts without fork run the check in place.
+#
+# Continues semantic_api.elisa.
+
+# The semantic layer declares the process calls it uses, under its own names: it may be
+# compiled without the backend, which declares them too. Windows has no fork; there every
+# check runs in place.
+static if ELISA_TARGET_OS_WINDOWS:
+    def forked_pipe(descriptors: void&) -> i32:
+        -1
+    def forked_process() -> i32:
+        -1
+    def forked_wait(pid: i32, status: mutable i32&, options: i32) -> i32:
+        -1
+static else:
+    @link_name("pipe")
+    extern forked_pipe(descriptors: void&) -> i32
+    @link_name("fork")
+    extern forked_process() -> i32
+    @link_name("waitpid")
+    extern forked_wait(pid: i32, status: mutable i32&, options: i32) -> i32
+@link_name("_exit")
+extern forked_exit(status: i32) -> void
+@link_name("read")
+# The same signature as every other declaration of `read`: a C symbol has one.
+extern forked_read(fd: i32, data: u8&, count: usize) -> isize
+@link_name("write")
+extern forked_write(fd: FileDescriptor, data: void&, count: usize) -> isize can[Console.Write]
+@link_name("close")
+extern forked_close(fd: i32) -> i32
+
+extend Semantic:
+    public:
+        # A check running in a fork that has not been joined (forked_passes.elisa).
+        struct OpenFork:
+            child: i32
+            # The pipe's read end; -1 once everything has been read.
+            reader: mutable i32
+            rows_at_fork: usize
+            # Where the check's diagnostics go in SymbolTable.diagnostics.
+            boundary: mutable usize
+            # What the fork sent: its type rows, then its diagnostics from diagnostics_offset.
+            received: mutable darray[u8] = []
+            diagnostics_offset: mutable usize = 0
+            rows_replayed: mutable bool = false
+
+        # Drop the diagnostics DROPPED marks, one flag per entry, keeping the rest in order.
+        # Code that may run while a check is forked drops diagnostics only through this, so
+        # that every open fork's boundary keeps its place.
+        def diagnostics_drop_marked(dropped: darray[bool]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for slot in 0..<table.open_forks.count |table|:
+                    dropped_before: usize = for index in 0..<table.open_forks[slot].boundary |count: usize = 0| -> count:
+                        count <- count + 1 if dropped[index]
+                    table.open_forks[slot].boundary <- table.open_forks[slot].boundary - dropped_before
+                kept: darray[Diagnostic] = [table.diagnostics[index] for index in 0..<table.diagnostics.count if not dropped[index]]
+                table.diagnostics <- kept
+
+    private:
+        const enum ForkedPassRole of u8:
+            # This process runs the check now: serial mode, or no fork.
+            InPlace
+            # This process is the fork: it runs the check, sends what it added and exits.
+            Child
+            # The fork runs the check; this process joins it.
+            Parent
+
+        # A check begun by forked_pass_begin. Every path must reach forked_pass_join.
+        linear struct ForkedPass:
+            role: ForkedPassRole
+            # Parent: the fork's process id, which names its entry in SymbolTable.open_forks.
+            child: i32 = -1
+            # Child: the pipe's write end, and the table's sizes at the fork.
+            writer: i32 = -1
+            diagnostics_at_fork: usize = 0
+            rows_at_fork: usize = 0
+
+        const FORKED_PASS_TEXT_FIELDS: usize = 17
+        const FORKED_PASS_NUMBER_FIELDS: usize = 15
+
+        # Fork for the check at this point of the pipeline, or run it in place.
+        def forked_pass_begin(table: mutable SymbolTable&) -> ForkedPass:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                return ForkedPass{role: ForkedPassRole.InPlace} if par_pass_serial()
+                descriptors: mutable darray[i32] = [0, 0]
+                return ForkedPass{role: ForkedPassRole.InPlace} if forked_pipe((&descriptors[0]).cast[void&]) != 0
+                child: i32 = forked_process()
+                if child < 0:
+                    _ = forked_close(descriptors[0])
+                    _ = forked_close(descriptors[1])
+                    return ForkedPass{role: ForkedPassRole.InPlace}
+                if child == 0:
+                    _ = forked_close(descriptors[0])
+                    # Forks still open belong to the parent: drop their read ends.
+                    for entry in table.open_forks:
+                        if entry.reader >= 0:
+                            _ = forked_close(entry.reader)
+                    table.open_forks <- []
+                    return ForkedPass{role: ForkedPassRole.Child, writer: descriptors[1], diagnostics_at_fork: table.diagnostics.count, rows_at_fork: table.type_row_kind.count}
+                _ = forked_close(descriptors[1])
+                table.open_forks.push(OpenFork{child: child, reader: descriptors[0], rows_at_fork: table.type_row_kind.count, boundary: table.diagnostics.count})
+                ForkedPass{role: ForkedPassRole.Parent, child: child}
+
+        # True where the check runs in this process.
+        def forked_pass_runs_here(forked: ForkedPass&) -> bool:
+            forked.role != ForkedPassRole.Parent
+
+        # In the fork: send the type rows and diagnostics the check added, then exit.
+        def forked_pass_send(forked: ForkedPass&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}, Console.Write:
+                return if forked.role != ForkedPassRole.Child
+                panic("semantic: a forked check removed diagnostics it did not add") if table.diagnostics.count < forked.diagnostics_at_fork
+                message: mutable darray[u8] = []
+                ifc_append_u32_bytes(message, (table.type_row_kind.count - forked.rows_at_fork).u32())
+                for row in forked.rows_at_fork..<table.type_row_kind.count |message, table|:
+                    ifc_append_u32_bytes(message, table.type_row_kind[row].u32())
+                    ifc_append_u32_bytes(message, table.type_row_region_ids[row])
+                    forked_append_text(message, table.type_row_name[row])
+                    start: usize = table.type_row_elem_start[row].usize()
+                    count: usize = table.type_row_elem_count[row].usize()
+                    ifc_append_u32_bytes(message, count.u32())
+                    for element in table.type_elem_pool[start:start + count] |message|:
+                        ifc_append_u32_bytes(message, element)
+                for diagnostic in table.diagnostics[forked.diagnostics_at_fork:table.diagnostics.count] |message|:
+                    for number in diagnostic_numbers(diagnostic) |message|:
+                        ifc_append_u32_bytes(message, number)
+                    for text in diagnostic_texts(diagnostic) |message|:
+                        forked_append_text(message, text)
+                sent: usize = while sent < message.count |sent: usize = 0| -> sent:
+                    wrote: isize = forked_write(forked.writer.FileDescriptor(), (&message[sent]).cast[void&], message.count - sent)
+                    break if wrote <= 0
+                    sent <- sent + wrote.usize()
+                forked_exit(0 if sent == message.count else 1)
+
+        # Put the check's type rows and diagnostics where a serial run would have them.
+        def forked_pass_join(forked: ForkedPass, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                child: i32 = forked.child if forked.role == ForkedPassRole.Parent else -1
+                _ = move forked
+                return if child < 0
+                forked_rows_settle(forked_slot(table.open_forks, child) + 1, table) can Global{Read,Write}
+                forked_diagnostics_splice(forked_slot(table.open_forks, child), table)
+                table.open_forks <- forked_retired(table.open_forks, forked_slot(table.open_forks, child))
+
+        # The entry of the fork with process id CHILD.
+        def forked_slot(open_forks: darray[OpenFork]&, child: i32) -> usize:
+            can Abort.Panic:
+                slot: usize = while slot < open_forks.count and open_forks[slot].child != child |slot: usize = 0| -> slot:
+                    slot <- slot + 1
+                panic("semantic: joined a fork that is not open") if slot == open_forks.count
+                slot
+
+        # Put the diagnostics the fork in SLOT sent at its boundary.
+        def forked_diagnostics_splice(slot: usize, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                appended_from: usize = table.diagnostics.count
+                forked_diagnostics_inserted(slot, table)
+                table.diagnostics <- forked_rotated(table.diagnostics, table.open_forks[slot].boundary, appended_from)
+
+        # DIAGNOSTICS with the entries from APPENDED_FROM on moved to BOUNDARY.
+        def forked_rotated(diagnostics: darray[Diagnostic]&, boundary: usize, appended_from: usize) -> darray[Diagnostic]:
+            can Memory.Allocate, Abort.Panic:
+                [diagnostics[forked_rotated_source(position, boundary, appended_from, diagnostics.count)] for position in 0..<diagnostics.count]
+
+        # Where the entry at POSITION of the rotated list comes from.
+        def forked_rotated_source(position: usize, boundary: usize, appended_from: usize, count: usize) -> usize:
+            return position if position < boundary
+            return appended_from + position - boundary if position < boundary + count - appended_from
+            position - (count - appended_from)
+
+        # Append the diagnostics the fork in SLOT sent. Serially, forks opened after it began
+        # after them: their boundaries move past them.
+        def forked_diagnostics_inserted(slot: usize, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                inserted: usize = forked_diagnostics_appended(slot, table)
+                for later_slot in slot + 1..<table.open_forks.count |table|:
+                    table.open_forks[later_slot].boundary <- table.open_forks[later_slot].boundary + inserted
+
+        # Append the diagnostics the fork in SLOT sent, with their texts interned as the
+        # thread runner interns them (semantic_parallel.elisa); how many there were.
+        def forked_diagnostics_appended(slot: usize, table: mutable SymbolTable&) -> usize:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                received: darray[u8] = table.open_forks[slot].received
+                while at < received.count |at: usize = table.open_forks[slot].diagnostics_offset, appended: usize = 0, table| -> appended:
+                    numbers: darray[u32] = [ifc_read_u32(received, at + index * 4) for index in 0..<FORKED_PASS_NUMBER_FIELDS]
+                    at <- at + FORKED_PASS_NUMBER_FIELDS * 4
+                    first: usize = table.parallel_diagnostic_text.count
+                    for _ in 0..<FORKED_PASS_TEXT_FIELDS |at, table|:
+                        table <- par_pass_parent_text(forked_text_view(received, at + 4, ifc_read_u32(received, at).usize()), table)
+                        at <- at + 4 + ifc_read_u32(received, at).usize()
+                    appended <- appended + 1
+                    diagnostic_push_parts(numbers, first, table)
+
+        # OPEN_FORKS once the fork in SLOT is joined: empty once every fork is.
+        def forked_retired(open_forks: mutable darray[OpenFork], slot: usize) -> darray[OpenFork]:
+            can Memory.Allocate, Abort.Panic:
+                open_forks[slot].received <- []
+                return [] if all entry in open_forks where entry.reader < 0 and entry.received.count == 0
+                open_forks
+
+        # True while an open fork's type rows have not been replayed.
+        def forked_rows_pending(table: SymbolTable&) -> bool:
+            any entry in table.open_forks where not entry.rows_replayed
+
+        # Wait for the first THROUGH open forks whose type rows are not replayed and replay
+        # them, in the order the forks began.
+        def forked_rows_settle(through: usize, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                pending: darray[usize] = [slot for slot in 0..<table.open_forks.count if not table.open_forks[slot].rows_replayed]
+                # Claim every pending fork while replaying: a replayed row is interned before the
+                # rows of later forks, so it must not make the interning settle them first.
+                for slot in pending |table|:
+                    table.open_forks[slot].rows_replayed <- true
+                for slot in pending |table|:
+                    if slot < through:
+                        received: darray[u8] = forked_receive(table.open_forks[slot].child, table.open_forks[slot].reader)
+                        table.open_forks[slot].reader <- -1
+                        table.open_forks[slot].diagnostics_offset <- forked_rows_replay(received, table.open_forks[slot].rows_at_fork, table) can Global{Read,Write}
+                        table.open_forks[slot].received <- received
+                for slot in pending |table|:
+                    table.open_forks[slot].rows_replayed <- slot < through
+
+        # Everything CHILD writes to READER, once it has exited successfully.
+        def forked_receive(child: i32, reader: i32) -> darray[u8]:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                received: darray[u8] =
+                    chunk: mutable darray[u8] = [0 for _ in 0..<65536]
+                    while true |received: mutable darray[u8] = [], chunk| -> received:
+                        got: isize = forked_read(reader, &chunk[0], chunk.count)
+                        break if got <= 0
+                        received.extend(chunk[0:got.usize()])
+                _ = forked_close(reader)
+                _ =
+                    status: mutable i32 = 0
+                    waited: i32 = forked_wait(child, &status, 0)
+                    panic("semantic: a forked check failed") if waited != child or status != 0
+                received
+
+        # Intern the fork's type rows again; the offset of its diagnostics in RECEIVED.
+        def forked_rows_replay(received: darray[u8]&, rows_at_fork: usize, table: mutable SymbolTable&) -> usize:
+            can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                replay: (replayed: darray[u32], at: usize) = for _ in 0..<ifc_read_u32(received, 0).usize() |replayed: mutable darray[u32] = [], at: usize = 4, table| -> (replayed, at):
+                    replayed <-
+                        elements: darray[u32] = forked_row_elements(received, at, rows_at_fork, replayed)
+                        region: u32 = ifc_read_u32(received, at + 4)
+                        kind: SemTypeKind = ifc_read_u32(received, at).u8().SemTypeKind()
+                        spelling: darray[u8] = forked_row_name(received, at)
+                        name: sview @source = intern_joined_text(spelling, table)
+                        replayed.push(intern_type(kind, name, elements, table) can Global{Read,Write} if region == 0 else intern_type_with_region_id(kind, name, elements, RegionId{value: region}, table) can Global{Read,Write})
+                    at <- forked_row_end(received, at)
+                replay.at
+
+        # A sent type row at START: kind, region id, name length, name, element count, elements.
+        def forked_row_name_end(received: darray[u8]&, start: usize) -> usize:
+            can Abort.Panic:
+                start + 12 + ifc_read_u32(received, start + 8).usize()
+
+        def forked_row_name(received: darray[u8]&, start: usize) -> darray[u8]:
+            can Memory.Allocate, Abort.Panic:
+                [byte for byte in received[start + 12:forked_row_name_end(received, start)]]
+
+        def forked_row_elements(received: darray[u8]&, start: usize, rows_at_fork: usize, replayed: darray[u32]&) -> darray[u32]:
+            can Memory.Allocate, Abort.Panic:
+                elements_at: usize = forked_row_name_end(received, start)
+                [forked_parent_type_id(ifc_read_u32(received, elements_at + 4 + index * 4), rows_at_fork, replayed) for index in 0..<ifc_read_u32(received, elements_at).usize()]
+
+        def forked_row_end(received: darray[u8]&, start: usize) -> usize:
+            can Abort.Panic:
+                elements_at: usize = forked_row_name_end(received, start)
+                elements_at + 4 + ifc_read_u32(received, elements_at).usize() * 4
+
+        # This process's TypeId for the fork's TYPE_ID: rows before the fork keep their ids.
+        def forked_parent_type_id(type_id: u32, rows_at_fork: usize, replayed: darray[u32]&) -> u32:
+            can Abort.Panic:
+                return type_id if type_id.usize() <= rows_at_fork
+                replayed[type_id.usize() - rows_at_fork - 1]
+
+        # Every numeric field of DIAGNOSTIC, in the order diagnostic_push_parts reads them.
+        def diagnostic_numbers(diagnostic: Diagnostic) -> darray[u32]:
+            can Memory.Allocate, Abort.Panic:
+                [diagnostic.line, diagnostic.pos.line, diagnostic.pos.column, diagnostic.pos.offset, diagnostic.pos.end_line, diagnostic.pos.end_column, diagnostic.pos.end_offset, diagnostic.kind.u32(), diagnostic.expected_count, diagnostic.actual_count, diagnostic.state_code, diagnostic.secondary_line, diagnostic.secondary_column, diagnostic.secondary_end_column, diagnostic.effect_ref_count]
+
+        # Every text field of DIAGNOSTIC, in the order diagnostic_push_parts reads them.
+        def diagnostic_texts(diagnostic: Diagnostic) -> darray[sview]:
+            can Memory.Allocate, Abort.Panic:
+                [diagnostic.name, diagnostic.expected, diagnostic.actual, diagnostic.detail, diagnostic.const_enum_module_expected, diagnostic.const_enum_module_actual, diagnostic.detail2, diagnostic.detail3, diagnostic.effect_ref_1, diagnostic.effect_ref_2, diagnostic.effect_ref_3, diagnostic.effect_ref_4, diagnostic.effect_ref_5, diagnostic.effect_ref_6, diagnostic.effect_ref_7, diagnostic.effect_ref_8, diagnostic.error_set]
+
+        # Append the diagnostic NUMBERS describes, with the texts interned from FIRST in
+        # SymbolTable.parallel_diagnostic_text.
+        def diagnostic_push_parts(numbers: darray[u32]&, first: usize, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table.diagnostics <- table.diagnostics.push(Diagnostic{
+                    line: numbers[0],
+                    pos: Ast::Pos{line: numbers[1], column: numbers[2], offset: numbers[3], end_line: numbers[4], end_column: numbers[5], end_offset: numbers[6]},
+                    kind: numbers[7].u16().DiagnosticKind(),
+                    expected_count: numbers[8],
+                    actual_count: numbers[9],
+                    state_code: numbers[10],
+                    secondary_line: numbers[11],
+                    secondary_column: numbers[12],
+                    secondary_end_column: numbers[13],
+                    effect_ref_count: numbers[14],
+                    name: par_pass_parent_view(table, first),
+                    expected: par_pass_parent_view(table, first + 1),
+                    actual: par_pass_parent_view(table, first + 2),
+                    detail: par_pass_parent_view(table, first + 3),
+                    const_enum_module_expected: par_pass_parent_view(table, first + 4),
+                    const_enum_module_actual: par_pass_parent_view(table, first + 5),
+                    detail2: par_pass_parent_view(table, first + 6),
+                    detail3: par_pass_parent_view(table, first + 7),
+                    effect_ref_1: par_pass_parent_view(table, first + 8),
+                    effect_ref_2: par_pass_parent_view(table, first + 9),
+                    effect_ref_3: par_pass_parent_view(table, first + 10),
+                    effect_ref_4: par_pass_parent_view(table, first + 11),
+                    effect_ref_5: par_pass_parent_view(table, first + 12),
+                    effect_ref_6: par_pass_parent_view(table, first + 13),
+                    effect_ref_7: par_pass_parent_view(table, first + 14),
+                    effect_ref_8: par_pass_parent_view(table, first + 15),
+                    error_set: par_pass_parent_view(table, first + 16)
+                })
+
+        def forked_append_text(message: mutable darray[u8]&, text: sview) -> void:
+            can Memory.Allocate, Abort.Panic:
+                ifc_append_u32_bytes(message, text.len.u32())
+                message.extend(text)
+
+        # A view of LENGTH bytes of RECEIVED from START; valid while RECEIVED is.
+        def forked_text_view(received: darray[u8]&, start: usize, length: usize) -> sview:
+            can Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
+                return "" if length == 0
+                unsafe_sview_bounded_bytes(&received[start], length)

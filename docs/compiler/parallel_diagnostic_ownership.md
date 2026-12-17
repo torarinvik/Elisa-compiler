@@ -40,6 +40,45 @@ actual Diagnostic declaration, checks every textual field's backing/copy mapping
 and verifies every other field is preserved. Adding a defaulted field without
 updating every transfer fails the audit.
 
+## Forked checks
+
+Checks too entangled with shared table state to run on a thread can still run in a
+forked process. `src/semantic/semantic_api/forked_passes.elisa` forks at the check's
+place in the pipeline. The child runs the check on the table exactly as a serial run
+would see it, sends back the type rows it interned and the diagnostics it added, and
+exits. The parent meanwhile runs the statements up to the join, a linear
+`ForkedPass` value that the compiler requires every path to consume.
+
+- **Type rows.** The parent interns them again in the child's order, remapping
+  element ids above the fork's row count. A serial run interns them before any row the
+  parent adds later, so the first new row the parent interns while a fork is open first
+  waits for every open fork and replays its rows (`forked_rows_settle`, called from
+  `type_table.elisa`).
+- **Diagnostics.** They go at the fork's boundary, an index into the parent's list.
+  Joining a fork moves the boundaries of later forks past what it inserted, and
+  `diagnostics_drop_marked` moves boundaries past the entries it drops. The child sends
+  every numeric field and all 17 texts; the parent interns the texts as the thread
+  runner does.
+
+`ELISA_SEMANTIC_SERIAL=1`, a failed `fork` and Windows run the check in place. A child
+that exits abnormally makes the parent panic.
+
+`scripts/semantic_parallel_audit/semantic_parallel_fork_windows.py` runs as part of
+`semantic_parallel_gen.py --check` and refuses a fork unless the following hold:
+
+- the check only appends diagnostics;
+- no statement between the fork and its join reads every diagnostic, or a kind the
+  check can add;
+- none of those statements writes an earlier diagnostic, or drops one other than
+  through `diagnostics_drop_marked`;
+- if the check can intern type rows, none of those statements asks whether a row
+  exists without interning it;
+- nothing after the fork reads a table field the check writes, unless the check
+  restores that field.
+
+The diagnostic audit above also checks the fork's encoding: every field is sent once
+and read back from the place it was written to.
+
 ## Evidence and remaining qualification
 
 Checkpoint 4212814 built but crashed at the diagnostic export boundary. Updated
