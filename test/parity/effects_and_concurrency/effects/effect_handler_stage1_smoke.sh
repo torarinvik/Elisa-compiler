@@ -207,6 +207,8 @@ run_direct_equivalence() {
 if effect_smoke_phase compile; then
 run_positive "static_handler_bare.elisa"
 run_positive "grouped_permission_family_rows.elisa"
+run_positive "qualified_cast.elisa"
+run_negative "qualified_cast_sibling.neg.elisa" 'does not subsume'
 run_positive "qualified_permission_using_alias.elisa"
 run_negative "qualified_permission_late_alias_conflict.neg.elisa" 'conflicting alias: "CapabilityScope" already aliases module "Backend.Parent", cannot also alias "Backend.Alternate"'
 late_permission_alias_log="$WORK/qualified_permission_late_alias_conflict.neg.log"
