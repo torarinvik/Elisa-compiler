@@ -11,7 +11,11 @@
 # The last part: a `view[u8]` given for an `sview` parameter is a type mismatch. stage1 let it
 # through to the backend, which then made invalid LLVM IR.
 #
-# Each reject_*.elisa has the sentences stage0 gives in reject_*.expected.
+# Each reject_*.elisa has the sentences stage0 gives in reject_*.expected. It does not see the
+# programs of reject_left_loops.elisa yet.
+#
+# Calls are followed however many there are in between: the last part writes a chain and a circle
+# of 200 functions that hand their argument on.
 #
 # Usage: test/parity/regions_and_memory/view_lifetimes/call_result_region_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -46,6 +50,40 @@ for fixture in "$FIXTURES"/accept_*.elisa; do
     [ "$status" -eq 0 ] || fail "$name: exited $status"
   fi
 done
+
+handed_on() { # NAME LAST: the last of 200 functions is LAST
+  {
+    for number in $(seq 0 198); do
+      printf 'def step_%d(text: sview, left: i64) -> sview:\n    step_%d(text, left)\n\n' "$number" "$((number + 1))"
+    done
+    printf 'def step_199(text: sview, left: i64) -> sview:\n    %s\n\n' "$2"
+    cat <<'PROGRAM'
+def kept_too_long() -> i64 can[Memory.Allocate, Abort.Panic]:
+    kept: mutable sview = ""
+    region scratch:
+        bytes: mutable darray[u8] = [65, 66]
+        kept <- step_0(bytes.as_sview(), 3)
+    kept.len.i64()
+
+def kept_text() -> i64 can[Memory.Allocate, Abort.Panic]:
+    kept: mutable sview = ""
+    region scratch:
+        bytes: mutable darray[u8] = [65, 66]
+        kept <- step_0("text", bytes.count.i64())
+    kept.len.i64()
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    (kept_too_long() + kept_text()).i32()
+PROGRAM
+  } > "$work/$1.elisa"
+  local line
+  line="$(grep -n 'kept <- step_0(bytes' "$work/$1.elisa" | cut -d: -f1)"
+  ELISA_DIAGNOSTIC_STYLE=plain "$ELISAC" -emit obj -o "$work/out.o" "$work/$1.elisa" > "$work/out.txt" 2>&1 || true
+  grep -v 'warning:' "$work/out.txt" | sed "s|^.*/||" | cut -d: -f1-2 > "$work/actual.txt" || true
+  [ "$(cat "$work/actual.txt")" == "$1.elisa:$line" ] || fail "$1: expected one refusal at line $line, got: $(tr '\n' ' ' < "$work/actual.txt")"
+}
+handed_on chain 'text'
+handed_on circle 'text if left == 0 else step_0(text, left - 1)'
 
 [ "$failures" -eq 0 ] || { echo "call result region smoke: $failures failure(s)" >&2; exit 1; }
 echo "call result region smoke OK: borrowed results stay in their region, copies and the caller's views leave it"

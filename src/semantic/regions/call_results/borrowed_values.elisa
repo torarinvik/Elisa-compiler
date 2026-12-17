@@ -7,6 +7,7 @@ extend Semantic:
     private:
         def borrow_value(expression: Ast::Expr, state: mutable BorrowState&, file: Ast::File&, table: SymbolTable&) -> BorrowFacts:
             can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return BorrowFacts{} if not state.frame.is_open
                 match expression:
                     Expr.Ident(_, _):
                         place: BorrowPlace = borrow_place_of(expression, state)
@@ -17,7 +18,11 @@ extend Semantic:
                     # `get GUARDED else FALLBACK` and `items[index] else FALLBACK`.
                     Expr.Refinement(fallback, guarded, _) | Expr.Binary(guarded, TokenKind.Else, fallback, _):
                         found: BorrowFacts = borrow_value(guarded, state, file, table)
-                        return borrow_join(found, borrow_value(fallback, state, file, table), &state.pool)
+                        found_path: BorrowPath = borrow_path(state)
+                        state.frame.is_open <- true
+                        given: BorrowFacts = borrow_value(fallback, state, file, table)
+                        borrow_meet(&found_path, state)
+                        return borrow_join(found, given, &state.pool)
                     Expr.Unary(operator, operand, _):
                         return borrow_place(operand, state, file, table) if operator == TokenKind.Ampersand
                         operand_facts: BorrowFacts = borrow_value(operand, state, file, table)
@@ -41,9 +46,12 @@ extend Semantic:
                     Expr.RegionNew(operand, region, _):
                         made: BorrowFacts = borrow_value(operand, state, file, table)
                         return borrow_plain_facts(made.mask | (borrow_current_storage(state) if region == "" else borrow_region_mask(region, state)))
-                    Expr.Binary(left, _, right, _):
+                    Expr.Binary(left, operator, right, _):
                         _ = borrow_value(left, state, file, table)
+                        is_open: bool = state.frame.is_open
                         _ = borrow_value(right, state, file, table)
+                        # `found or panic("none")` goes on where the left side decides.
+                        state.frame.is_open <- is_open if operator == TokenKind.And or operator == TokenKind.Or
                         return BorrowFacts{}
                     Expr.Array(elements, _) | Expr.SetLit(elements, _):
                         return borrow_container(0, borrow_values_union(elements, state, file, table), &state.pool)
@@ -61,12 +69,13 @@ extend Semantic:
                     Expr.If(condition, then_value, else_value, _):
                         first_local: usize = state.locals.count
                         borrow_condition(condition, state, file, table)
-                        before: darray[BorrowFacts] = borrow_snapshot(state)
+                        before: BorrowPath = borrow_path(state)
+                        borrow_enter_branch(condition, true, &before, state)
                         then_facts: BorrowFacts = borrow_value(then_value, state, file, table)
-                        then_locals: darray[BorrowFacts] = borrow_snapshot(state)
-                        borrow_restore(&before, state)
+                        then_path: BorrowPath = borrow_path(state)
+                        borrow_enter_branch(condition, false, &before, state)
                         else_facts: BorrowFacts = borrow_value(else_value, state, file, table)
-                        borrow_join_snapshot(&then_locals, state)
+                        borrow_meet(&then_path, state)
                         borrow_close_scope(first_local, state.regions.count, state)
                         return borrow_join(then_facts, else_facts, &state.pool)
                     Expr.Match(scrutinee, arms, _):
@@ -77,13 +86,14 @@ extend Semantic:
                         return borrow_join(guarded_facts, borrow_arms(BorrowMatched{facts: guarded_facts}, arms, state, file, table), &state.pool)
                     Expr.GetElse(guarded, recovery, _):
                         found: BorrowFacts = borrow_value(guarded, state, file, table)
-                        return borrow_join(found, borrow_branch(recovery, state, file, table), &state.pool)
+                        return borrow_join(found, borrow_recovery(recovery, state, file, table), &state.pool)
                     Expr.Comprehension(variable, iterable, condition, body, _, query_id):
                         return borrow_comprehension(variable, iterable, condition, body, query_id, state, file, table)
                     Expr.Block(statements, value, _, _):
                         first_local: usize = state.locals.count
                         open_regions: usize = state.regions.count
                         for statement in statements |state|:
+                            break if not state.frame.is_open
                             _ = borrow_statement(statement, state, file, table)
                         value_facts: BorrowFacts = borrow_value(value, state, file, table)
                         borrow_close_scope(first_local, open_regions, state)
@@ -94,6 +104,8 @@ extend Semantic:
                         return borrow_plain_facts(borrow_captured(parameters, body, state))
                     Expr.StaticEffectCall(_, _, _, arguments, _, _):
                         _ = borrow_values_union(arguments, state, file, table)
+                        # A handler can end the function here.
+                        borrow_note_kept(state)
                         return BorrowFacts{}
                     _:
                         return BorrowFacts{}
@@ -211,8 +223,10 @@ extend Semantic:
                         # `x is y` takes the value out of an optional.
                         held_id: u32 = interned_elem(value.type_id, 0, table) if interned_kind(value.type_id, table) == SemTypeKind.Optional else value.type_id
                         borrow_bind_tested(pattern, BorrowMatched{facts: value.facts, type_id: held_id}, state.locals.count, state, table)
-                    Expr.Binary(left, _, right, _):
+                    Expr.Binary(left, operator, right, _):
                         borrow_condition(left, state, file, table)
+                        is_open: bool = state.frame.is_open
                         borrow_condition(right, state, file, table)
+                        state.frame.is_open <- is_open if operator == TokenKind.And or operator == TokenKind.Or
                     _:
                         _ = borrow_value(condition, state, file, table)

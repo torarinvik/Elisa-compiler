@@ -9,17 +9,22 @@ extend Semantic:
         # Storage of the function's own that no region block names.
         const BORROW_UNNAMED_STORAGE: u64 = 4503599627370496
         const BORROW_PARAMETERS: u64 = 4503599627370495
+        # Regions have so many bits at a time. A function that nests them deeper is read once more
+        # for each further window of them.
         const BORROW_FIRST_REGION_BIT: usize = 53
-        const BORROW_REGION_LIMIT: usize = 6
+        const BORROW_REGION_WINDOW: usize = 6
 
         struct BorrowLocal:
             name: sview @source
             type_expression: Ast::Expr
             # Its interned type, from the written one or the value it was made from.
             type_id: u32
-            # How many regions were open where it was declared, and the storage that was current.
+            # How many regions were open where it was declared, and the storage that was current or
+            # that its declaration names.
             enclosing_regions: usize
             home: mutable u64
+            home_name: mutable sview @source
+            is_pinned: mutable bool = false
             # The place that it is a reference to, and the one whose elements it is a view of.
             refers: mutable BorrowAlias = BorrowAlias{}
             views: mutable BorrowAlias = BorrowAlias{}
@@ -29,9 +34,13 @@ extend Semantic:
 
         struct BorrowRegion:
             name: sview @source
+            # Of the region that is current in the block, as the messages spell it.
+            home_name: sview @source
             mask: u64
             # False for an `in NAME:` block, which allocates in a region that is open already.
             opened: bool
+            # What is declared in the block grows in its storage wherever that happens.
+            holds_growth: bool = true
 
         # The function being read, and where its rows start in the shared stacks.
         struct BorrowFrame:
@@ -39,17 +48,44 @@ extend Semantic:
             first_local: usize = 0
             first_region: usize = 0
             first_arena: usize = 0
+            first_loop: usize = 0
+            first_finding: usize = 0
             parameter_count: usize = 0
+            # Which of the regions, and of the arenas, have a bit now, and whether there are more
+            # after them.
+            window: usize = 0
+            has_more: mutable bool = false
             # The bits of the reference parameters, and parts of them, that something grows behind.
             grown: mutable u64 = 0
             # What each parameter borrows at the start, and, where that is more, when the function
             # returns.
             started: mutable darray[BorrowFacts] = []
             kept: mutable darray[BorrowFacts] = []
-            # The innermost statement being read.
+            # The innermost statement being read, whether anything can still get to it, and the name
+            # of the loop that it is.
             statement: mutable Ast::Pos = Ast::pos_at_line(0)
+            is_open: mutable bool = true
+            label: mutable sview @source = ""
             giving: mutable BorrowGiving = BorrowGiving{}
             result: mutable BorrowFacts = BorrowFacts{}
+
+        # What every local of the function borrows where a path through it ends, unless the path has
+        # left before that: by `return`, for another part of a loop, or with an error.
+        struct BorrowPath:
+            is_open: bool = false
+            facts: darray[BorrowFacts] = []
+
+        # A loop being read: which locals and regions are around it, and whether a path leaves its
+        # body in this round, for good or for the next one. What the locals borrow there is in
+        # state.left_facts from FIRST_FACT on, a row for each with the paths that end the loop, and
+        # then one for each with those that repeat it.
+        struct BorrowLoop:
+            label: sview @source
+            first_local: usize
+            first_region: usize
+            first_fact: usize
+            is_ended: mutable bool = false
+            is_repeated: mutable bool = false
 
         struct BorrowFinding:
             region: sview @source
@@ -62,9 +98,7 @@ extend Semantic:
             keeper: u32 = 0
             home: sview @source = ""
             returns_reference: bool = false
-            # The returned value is a slice or a view of the storage itself rather than
-            # something a call, a field or an element handed back.
-            returns_storage: bool = false
+            returned: BorrowReturned = BorrowReturned.Handed
 
         # What the parser keeps beside the tree.
         struct BorrowNotes:
@@ -89,6 +123,8 @@ extend Semantic:
             alias_steps: mutable darray[u32] = []
             locals: mutable darray[BorrowLocal] = []
             regions: mutable darray[BorrowRegion] = []
+            loops: mutable darray[BorrowLoop] = []
+            left_facts: mutable darray[BorrowFacts] = []
             # The names of arenas, a bit each (borrow_origins.elisa).
             arenas: mutable darray[sview @source] = []
             origins: mutable BorrowOrigins = BorrowOrigins{}
@@ -101,6 +137,16 @@ extend Semantic:
 
         def borrow_parameter_bit(position: usize) -> u64:
             1.u64() << ((BORROW_LAST_PARAMETER if position > BORROW_LAST_PARAMETER else position) * 2).u64()
+
+        # The bit of the region or arena at POSITION among the function's, of which SIZE have one at
+        # a time, from FIRST_BIT on. 0 for one that is not in the window.
+        def borrow_window_bit(position: usize, first_bit: usize, size: usize, state: BorrowState&) -> u64:
+            start: usize = state.frame.window * size
+            return 0 if position < start or position >= start + size
+            1.u64() << (first_bit + position - start).u64()
+
+        def borrow_note_window(position: usize, size: usize, state: mutable BorrowState&) -> void:
+            state.frame.has_more <- state.frame.has_more or position >= (state.frame.window + 1) * size
 
         # What the parameter at POSITION borrows when its function starts.
         def borrow_parameter_facts(position: usize) -> BorrowFacts:
@@ -117,7 +163,7 @@ extend Semantic:
 
         def borrow_push_local(name: sview @source, type_expression: Ast::Expr, type_id: u32, facts: BorrowFacts, state: mutable BorrowState&) -> void:
             can Memory.Allocate, Abort.Panic:
-                state.locals.push(BorrowLocal{name: name, type_expression: type_expression, type_id: type_id, enclosing_regions: state.regions.count, home: borrow_current_storage(state), facts: facts})
+                state.locals.push(BorrowLocal{name: name, type_expression: type_expression, type_id: type_id, enclosing_regions: state.regions.count, home: borrow_current_storage(state), home_name: borrow_current_name(state), facts: facts})
                 borrow_note_origins(name, facts, state)
 
         # The bits of the storage a block named NAME allocates in: a region open here, the
@@ -137,11 +183,39 @@ extend Semantic:
                 return BORROW_UNNAMED_STORAGE if state.regions.count == state.frame.first_region
                 state.regions[state.regions.count - 1].mask
 
+        def borrow_current_name(state: BorrowState&) -> sview @source:
+            can Abort.Panic:
+                "__auto" if state.regions.count == state.frame.first_region else state.regions[state.regions.count - 1].home_name
+
         def borrow_open_region(name: sview @source, state: mutable BorrowState&) -> void:
             can Memory.Allocate, Abort.Panic:
                 depth: usize = state.regions.count - state.frame.first_region
-                mask: u64 = 0 if depth >= BORROW_REGION_LIMIT else 1.u64() << (BORROW_FIRST_REGION_BIT + depth).u64()
-                state.regions.push(BorrowRegion{name: name, mask: mask, opened: true})
+                borrow_note_window(depth, BORROW_REGION_WINDOW, state)
+                state.regions.push(BorrowRegion{name: name, home_name: name, mask: borrow_window_bit(depth, BORROW_FIRST_REGION_BIT, BORROW_REGION_WINDOW, state), opened: true})
+
+        # An `in NAME:` block. One over a packed store changes nothing about where arrays are
+        # made, and one over a reference to an arena nothing about where a local grows later.
+        def borrow_enter_arena(name: sview @source, state: mutable BorrowState&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                local: (found: bool, row: usize) = borrow_local_row(name, state)
+                return if local.found and not borrow_is_arena(name, state)
+                is_region: bool = any row in state.frame.first_region..<state.regions.count where state.regions[row].name == name
+                is_reference: bool = local.found and (state.locals[local.row].refers.found or interned_kind(state.locals[local.row].type_id, table) == SemTypeKind.Ref)
+                state.regions.push(BorrowRegion{name: "", home_name: name if is_region else "" if local.found else "__auto", mask: borrow_region_mask(name, state), opened: false, holds_growth: not is_reference})
+
+        # Where LOCAL grows: in the region its declaration names, or else in the innermost block
+        # it was declared in that holds growth. One declared outside all of those grows in what
+        # was current when the first of them was opened.
+        def borrow_growth_storage(local: BorrowLocal, state: BorrowState&) -> u64:
+            can Abort.Panic:
+                return local.home if local.is_pinned
+                while row > state.frame.first_region |row: usize = local.enclosing_regions|:
+                    row <- row - 1
+                    return state.regions[row].mask if state.regions[row].holds_growth
+                for row in state.frame.first_region..<state.regions.count:
+                    continue if not state.regions[row].holds_growth
+                    return state.regions[row - 1].mask if row > state.frame.first_region else BORROW_UNNAMED_STORAGE
+                borrow_current_storage(state)
 
         # Leave the scope that started with FIRST_LOCAL and FIRST_REGION. Nothing that stays can
         # still be read through a region that ended.
@@ -149,10 +223,102 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 state.locals <- state.locals.truncate(first_local) if state.locals.count > first_local
                 return if state.regions.count == first_region
-                ended: u64 = (bits | state.regions[row].mask for row in first_region..<state.regions.count if state.regions[row].opened with bits: u64 = 0)
+                ended: u64 = borrow_ended_storage(first_region, state)
                 for row in state.frame.first_local..<state.locals.count |state|:
                     state.locals[row].facts <- borrow_without(state.locals[row].facts, ended, &state.pool)
                 state.regions <- state.regions.truncate(first_region)
+
+        # The storage that is gone once the regions from FIRST_REGION on have ended.
+        def borrow_ended_storage(first_region: usize, state: BorrowState&) -> u64:
+            can Abort.Panic:
+                (bits | state.regions[row].mask for row in first_region..<state.regions.count if state.regions[row].opened with bits: u64 = 0)
+
+        def borrow_path(state: BorrowState&) -> BorrowPath:
+            can Memory.Allocate, Abort.Panic:
+                BorrowPath{is_open: state.frame.is_open, facts: [state.locals[row].facts for row in state.frame.first_local..<state.locals.count]}
+
+        # Go on where PATH ended instead of here.
+        def borrow_follow(path: BorrowPath&, state: mutable BorrowState&) -> void:
+            can Abort.Panic:
+                state.frame.is_open <- path.is_open
+                for offset in 0..<path.facts.count |state|:
+                    state.locals[state.frame.first_local + offset].facts <- path.facts[offset]
+
+        # What follows is reached from here and from where PATH ended.
+        def borrow_meet(path: BorrowPath&, state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return if not path.is_open
+                if not state.frame.is_open:
+                    borrow_follow(path, state)
+                    return
+                for offset in 0..<path.facts.count |state|:
+                    row: usize = state.frame.first_local + offset
+                    state.locals[row].facts <- borrow_join(state.locals[row].facts, path.facts[offset], &state.pool)
+
+        # Some local borrows more than where PATH ended.
+        def borrow_path_grew(path: BorrowPath&, state: BorrowState&) -> bool:
+            can Abort.Panic:
+                any offset in 0..<path.facts.count where not borrow_facts_equal(path.facts[offset], state.locals[state.frame.first_local + offset].facts)
+
+        # `break LABEL`, or `continue LABEL` if it REPEATS. Without a label the innermost loop is
+        # meant.
+        def borrow_leave_loop(label: sview, repeats: bool, state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                for distance in 1..=state.loops.count - state.frame.first_loop |state|:
+                    row: usize = state.loops.count - distance
+                    continue if label != "" and state.loops[row].label != label
+                    borrow_note_left(row, repeats, state)
+                    break
+                state.frame.is_open <- false
+
+        def borrow_open_loop(label: sview @source, state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                around: usize = state.locals.count - state.frame.first_local
+                state.loops.push(BorrowLoop{label: label, first_local: state.locals.count, first_region: state.regions.count, first_fact: state.left_facts.count})
+                for _ in 0..<around * 2 |state|:
+                    state.left_facts.push(BorrowFacts{})
+
+        # Forget the innermost loop.
+        def borrow_close_loop(state: mutable BorrowState&) -> void:
+            can Abort.Panic:
+                loop: BorrowLoop = state.loops[state.loops.count - 1]
+                state.loops.truncate(state.loops.count - 1)
+                state.left_facts.truncate(loop.first_fact)
+
+        # This path leaves the body of the loop in ROW, and the regions that were opened there.
+        def borrow_note_left(row: usize, repeats: bool, state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                loop: BorrowLoop = state.loops[row]
+                around: usize = loop.first_local - state.frame.first_local
+                first: usize = loop.first_fact + (around if repeats else 0)
+                ended: u64 = borrow_ended_storage(loop.first_region, state)
+                for offset in 0..<around |state|:
+                    facts: BorrowFacts = borrow_without(state.locals[state.frame.first_local + offset].facts, ended, &state.pool)
+                    state.left_facts[first + offset] <- borrow_join(state.left_facts[first + offset], facts, &state.pool)
+                if repeats:
+                    state.loops[row].is_repeated <- true
+                else:
+                    state.loops[row].is_ended <- true
+
+        # Where the paths meet that end the innermost loop, or repeat it if REPEATS.
+        def borrow_left_path(repeats: bool, state: BorrowState&) -> BorrowPath:
+            can Memory.Allocate, Abort.Panic:
+                loop: BorrowLoop = state.loops[state.loops.count - 1]
+                around: usize = loop.first_local - state.frame.first_local
+                first: usize = loop.first_fact + (around if repeats else 0)
+                BorrowPath{is_open: loop.is_repeated if repeats else loop.is_ended, facts: [state.left_facts[first + offset] for offset in 0..<around]}
+
+        # Keep FINDING. Another window may have told about the same statement: the region that comes
+        # first by name is the one to tell, as if all had been in one.
+        def borrow_add_finding(finding: BorrowFinding, state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for row in state.frame.first_finding..<state.findings.count |state|:
+                    break if state.frame.window == 0
+                    known: BorrowFinding = state.findings[row]
+                    continue if known.position.line != finding.position.line or known.destination != finding.destination
+                    state.findings[row] <- finding if finding.region != "" and (known.region == "" or vro_text_compare(finding.region, known.region) < 0)
+                    return
+                state.findings.push(finding)
 
         # The first in name order of the regions in MASK that a value declared under
         # ENCLOSING_REGIONS of them outlives ("" for none).

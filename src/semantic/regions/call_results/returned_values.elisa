@@ -1,0 +1,113 @@
+"""
+What a function hands back, and which sentence says why it may not. The sentences and their places
+are stage0's:
+
+    return text_of(bytes[0:])    `region dependency facts include`, at the return
+    return made(3)               `value allocated in region`, at the value: the call made it there
+"""
+extend Semantic:
+    private:
+        # What the value of a `return` is.
+        const enum BorrowReturned of u8:
+            # Something that a call, a field or an element handed back.
+            Handed
+            # A slice or a view of the storage itself.
+            Storage
+            # A container that is made where the function returns.
+            Made
+
+        # RETURNED leaves the function being read by the `return` at POSITION.
+        def borrow_return(returned: Ast::Expr, position: Ast::Pos, state: mutable BorrowState&, file: Ast::File&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return_type_id: u32 = state.functions[state.frame.function].return_type_id
+                answer: BorrowTypeAnswer = borrow_type_answer(return_type_id, state, table)
+                facts: BorrowFacts = borrow_made_value(returned, state, file, table) if answer.owns_storage else borrow_value(returned, state, file, table)
+                aggregate: AggregateReturn = borrow_aggregate_return(returned, state, table)
+                state.aggregate_returns.push(aggregate) if aggregate.region != ""
+                return if facts.mask == 0 or not answer.carries
+                state.frame.result <- borrow_join(state.frame.result, facts, &state.pool)
+                region: sview @source = borrow_named_region(facts.mask, state.frame.first_region, state)
+                unnamed: bool = (facts.mask & BORROW_UNNAMED_STORAGE) != 0 and not answer.owns_storage and not state.functions[state.frame.function].is_made_for_caller
+                return if aggregate.region != "" or (region == "" and not unnamed)
+                made: (found: bool, position: Ast::Pos) = borrow_made_position(returned, state, table) if region != "" else (false, position)
+                kind: BorrowReturned = BorrowReturned.Made if made.found else BorrowReturned.Storage if borrow_returns_storage(returned, false) else BorrowReturned.Handed
+                borrow_add_finding(BorrowFinding{region: region, position: made.position if made.found else position, destination: "", returns_reference: interned_kind(return_type_id, table) == SemTypeKind.Ref, returned: kind}, state)
+
+        # Where VALUE is written, if it is a container that is made there: a literal, a call whose
+        # function makes its result for the caller, or a choice that may end in one.
+        def borrow_made_position(value: Ast::Expr, state: mutable BorrowState&, table: SymbolTable&) -> (found: bool, position: Ast::Pos):
+            can Memory.Allocate, Abort.Panic:
+                position: Ast::Pos = Ast::expr_pos(value)
+                return (true, position) if borrow_writes_container(value, state)
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.GetElse(inner, _, _):
+                        return (borrow_made_position(inner, state, table).found, position)
+                    Expr.Refinement(left, right, _) | Expr.Binary(left, TokenKind.Else, right, _) | Expr.If(_, left, right, _):
+                        return (borrow_made_position(left, state, table).found or borrow_made_position(right, state, table).found, position)
+                    Expr.Tuple(elements, _):
+                        for element in elements |state|:
+                            made: (found: bool, position: Ast::Pos) = borrow_made_position(element, state, table)
+                            return made if made.found
+                        return (false, position)
+                    Expr.Call(callee, arguments, _, _):
+                        candidates: darray[usize] = borrow_declared_candidates(callee, arguments.count, state, table)
+                        for candidate in candidates |state|:
+                            return (true, position) if borrow_makes_result(candidate, state, table) and (state.functions[candidate].summary.mask & BORROW_UNNAMED_STORAGE) != 0
+                        return (false, position)
+                    _:
+                        return (false, position)
+
+        # What the function in row CANDIDATE makes and returns is made in storage of its caller.
+        def borrow_makes_result(candidate: usize, state: mutable BorrowState&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                state.functions[candidate].is_made_for_caller or borrow_type_answer(state.functions[candidate].return_type_id, state, table).owns_storage
+
+        # Whether VALUE is a slice of a place or a view method called on one, or a `match` with
+        # such an arm. IN_ARM: a name counts too.
+        def borrow_returns_storage(value: Ast::Expr, in_arm: bool) -> bool:
+            can Abort.Panic:
+                return match value:
+                    Expr.Paren(inner, _): borrow_returns_storage(inner, in_arm)
+                    Expr.Ident(_, _): in_arm
+                    Expr.Slice(object, _, _, _): storage_view_place_root(object) != ""
+                    Expr.Call(Expr.Field(object, method, _), _, _, _): SemanticRegionEscapeViewMethod::is_view_method(method) and storage_view_place_root(object) != ""
+                    Expr.Match(_, arms, _): any arm in arms where arm.body.count > 0 and borrow_tail_returns_storage(arm.body[arm.body.count - 1])
+                    _: false
+
+        def borrow_tail_returns_storage(statement: Ast::Stmt) -> bool:
+            can Abort.Panic:
+                match statement:
+                    Stmt.Expr(value, _): borrow_returns_storage(value, true)
+                    _: false
+
+        # A container that is written out as the last value of a function is made for the caller.
+        # WRITTEN: there is one.
+        def borrow_note_made_result(written: bool, state: mutable BorrowState&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return if not written or not borrow_type_answer(state.functions[state.frame.function].return_type_id, state, table).owns_storage
+                state.frame.result <- borrow_join(state.frame.result, borrow_container(BORROW_UNNAMED_STORAGE, BorrowFacts{}, &state.pool), &state.pool)
+
+        def borrow_return_diagnostic(finding: BorrowFinding) -> Diagnostic:
+            can Memory.Allocate, Abort.Panic:
+                return Diagnostic{kind: DiagnosticKind.RegionReturnEscape, name: "", pos: finding.position, line: finding.position.line, expected: "", actual: finding.region} if finding.returned == BorrowReturned.Made
+                # State code 2 words the sentence for storage that no region block names, and 1
+                # keeps the other sentence about the return.
+                Diagnostic{kind: DiagnosticKind.RegionReturnDependency, name: finding.region, pos: finding.position, line: finding.position.line, expected: "", actual: "", state_code: 2 if finding.region == "" else 1 if finding.returned == BorrowReturned.Storage else 0}
+
+        # The sentence about a container that is made where the function returns is the only one
+        # there, so it takes the place of those that other checks wrote about this return. The same
+        # row twice is printed once.
+        def borrow_report_made(finding: BorrowFinding, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                said: bool = for row in 0..<table.diagnostics.count |said: mutable bool = false, table| -> said:
+                    continue if table.diagnostics[row].line != finding.position.line or not borrow_explains_return(table.diagnostics[row].kind)
+                    table.diagnostics[row] <- borrow_return_diagnostic(finding)
+                    said <- true
+                table.diagnostics <- table.diagnostics.push(borrow_return_diagnostic(finding)) if not said
+
+        def borrow_explains_return(kind: DiagnosticKind) -> bool:
+            kind in {
+                DiagnosticKind.RegionReturnDependency,
+                DiagnosticKind.RegionReturnEscape,
+                DiagnosticKind.RegionValueEscapesReturn
+            }
