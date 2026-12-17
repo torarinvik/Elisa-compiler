@@ -3,6 +3,11 @@
 # its std functions and globals stay private, so only its exports are global. The std's
 # globals used to stay external in every library, as if each were the runtime object, and
 # the link failed with duplicate symbols such as the region caches.
+#
+# The same object also links ON ITS OWN, as a program and as a shared library: it carries
+# weak definitions of the profiler hooks its arena calls, which the runtime object's
+# definitions replace when it is linked beside it. Without them a library linked by
+# another build, such as a Python extension's, failed on _elisa_profile_*.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -46,5 +51,16 @@ for optimization in 1 2; do
     status=$?
     set -e
     [[ "$status" == 7 ]] || { echo "optimized library smoke FAIL: caller exited $status at O$optimization, expected 7" >&2; exit 1; }
+    "${ELISA_CLANG:-clang}" -o "$WORK/alone" "$WORK/caller.c" "$WORK/library.o" -lm >"$WORK/link.log" 2>&1 || {
+        echo "optimized library smoke FAIL: link without the runtime object at O$optimization" >&2; cat "$WORK/link.log" >&2; exit 1
+    }
+    set +e
+    "$WORK/alone"
+    status=$?
+    set -e
+    [[ "$status" == 7 ]] || { echo "optimized library smoke FAIL: caller without the runtime object exited $status at O$optimization, expected 7" >&2; exit 1; }
+    "${ELISA_CLANG:-clang}" -shared -o "$WORK/library.so" "$WORK/library.o" -lm >"$WORK/link.log" 2>&1 || {
+        echo "optimized library smoke FAIL: shared library without the runtime object at O$optimization" >&2; cat "$WORK/link.log" >&2; exit 1
+    }
 done
-echo "optimized library smoke OK: an O1/O2 library with the std links beside the runtime object"
+echo "optimized library smoke OK: an O1/O2 library with the std links beside the runtime object and on its own"
