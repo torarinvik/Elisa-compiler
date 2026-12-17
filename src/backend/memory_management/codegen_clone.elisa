@@ -257,24 +257,19 @@ extend Backend:
 
 
         def emit_clone_darray_builtin(callee: Expr, arguments: darray[Expr]&, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            is_clone: mutable bool = false
-            match callee:
-                Expr.Index(object, type_argument, line):
-                    match object:
-                        Expr.Ident(name, _):
-                            is_clone <- name == "clone"
-                        _:
-                            pass
-                Expr.IndexN(object, type_arguments, line):
-                    match object:
-                        Expr.Ident(name, _):
-                            is_clone <- name == "clone"
-                        _:
-                            pass
-                _:
-                    pass
-            clone_source: Expr = arguments[0] if is_clone and arguments.count == 1 else clone_inferred_source(callee, arguments, local_scope, fns, structs, generics)
-            return null if clone_source is Expr.Absent or expected.kind != TypeKind.DArray
+            explicit_target: Expr = match callee:
+                Expr.Index(Expr.Ident(head, _), target, _): target if head == "clone" else (Expr.Absent)
+                Expr.IndexN(Expr.Ident(multi_head, _), targets, _): targets[0] if multi_head == "clone" and targets.count == 1 else (Expr.Absent)
+                _: (Expr.Absent)
+            return null if expected.kind != TypeKind.DArray
+            if not (explicit_target is Expr.Absent):
+                return null if arguments.count != 1
+                # A contextual result cannot change a requested element type.
+                declared: ValueType = annotation_value_type(explicit_target, structs)
+                return null if declared.kind != TypeKind.DArray
+                return null if not value_type_identity_equal(darray_element_of(declared, structs), darray_element_of(expected, structs))
+            clone_source: Expr = clone_inferred_source(callee, arguments, local_scope, fns, structs, generics) if explicit_target is Expr.Absent else arguments[0]
+            return null if clone_source is Expr.Absent
             declared_source_type: ValueType = expression_type(clone_source, local_scope, fns, structs, generics)
             source_type: ValueType = ref_target_of(declared_source_type, structs) if declared_source_type.kind == TypeKind.Ref else declared_source_type
             return null if source_type.kind != TypeKind.DArray and source_type.kind != TypeKind.View and source_type.kind != TypeKind.SView and source_type.kind != TypeKind.Array
@@ -310,31 +305,36 @@ extend Backend:
                     alloc_arguments: mutable darray[LLVMValueRef] = [runtime.arena, runtime_size_argument(byte_count, ctx, builder, structs.target.target_pointer_bits)]
                     alloc_pointer: void& = (&alloc_arguments[0]).cast[void&] can Unsafe.PointerCast
                     destination_items: LLVMValueRef = LLVMBuildCall2(builder, runtime.arena_alloc_type, (runtime.arena_alloc can Global{Read,Write}), alloc_pointer, 2, "clone.alloc")
-                    function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
-                    index_slot: LLVMValueRef = build_entry_alloca(builder, count_type, "clone.index")
-                    _ = LLVMBuildStore(builder, llvm_constant_integer(count_type, 0, 0), index_slot)
-                    loop_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "clone.loop")
-                    body_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "clone.body")
-                    end_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "clone.end")
-                    _ = LLVMBuildBr(builder, loop_block)
-                    LLVMPositionBuilderAtEnd(builder, loop_block)
-                    current_index: LLVMValueRef = LLVMBuildLoad2(builder, count_type, index_slot, "clone.index.load")
-                    more: LLVMValueRef = LLVMBuildICmp(builder, 36, current_index, source_count, "clone.more")
-                    _ = LLVMBuildCondBr(builder, more, body_block, end_block)
-                    LLVMPositionBuilderAtEnd(builder, body_block)
-                    indices: mutable darray[LLVMValueRef] = [current_index]
-                    indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
-                    source_pointer: LLVMValueRef = LLVMBuildGEP2(builder, llvm_type_of(source_element, structs, ctx), source_items, indices_pointer, 1, "clone.src.ptr")
-                    destination_pointer: LLVMValueRef = LLVMBuildGEP2(builder, llvm_type_of(target_element, structs, ctx), destination_items, indices_pointer, 1, "clone.dst.ptr")
-                    source_element_value: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(source_element, structs, ctx), source_pointer, "clone.src.value")
-                    if (emit_clone_aggregate_value(source_element_value, source_element, target_element, structs, runtime, m, ctx, builder) can Global{Read,Write}) is cloned_element:
-                        _ = LLVMBuildStore(builder, cloned_element, destination_pointer)
+                    # Fresh storage cannot overlap the source. Nested owners
+                    # still require recursive element construction.
+                    if target_element.kind == TypeKind.Signed or target_element.kind == TypeKind.Unsigned or target_element.kind == TypeKind.Float or target_element.kind == TypeKind.Bool:
+                        _ = LLVMBuildMemCpy(builder, destination_items, 1, source_items, 1, byte_count)
                     else:
-                        return null
-                    next_index: LLVMValueRef = LLVMBuildAdd(builder, current_index, llvm_constant_integer(count_type, 1, 0), "clone.next")
-                    _ = LLVMBuildStore(builder, next_index, index_slot)
-                    _ = LLVMBuildBr(builder, loop_block)
-                    LLVMPositionBuilderAtEnd(builder, end_block)
+                        function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+                        index_slot: LLVMValueRef = build_entry_alloca(builder, count_type, "clone.index")
+                        _ = LLVMBuildStore(builder, llvm_constant_integer(count_type, 0, 0), index_slot)
+                        loop_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "clone.loop")
+                        body_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "clone.body")
+                        end_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "clone.end")
+                        _ = LLVMBuildBr(builder, loop_block)
+                        LLVMPositionBuilderAtEnd(builder, loop_block)
+                        current_index: LLVMValueRef = LLVMBuildLoad2(builder, count_type, index_slot, "clone.index.load")
+                        more: LLVMValueRef = LLVMBuildICmp(builder, 36, current_index, source_count, "clone.more")
+                        _ = LLVMBuildCondBr(builder, more, body_block, end_block)
+                        LLVMPositionBuilderAtEnd(builder, body_block)
+                        indices: mutable darray[LLVMValueRef] = [current_index]
+                        indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+                        source_pointer: LLVMValueRef = LLVMBuildGEP2(builder, llvm_type_of(source_element, structs, ctx), source_items, indices_pointer, 1, "clone.src.ptr")
+                        destination_pointer: LLVMValueRef = LLVMBuildGEP2(builder, llvm_type_of(target_element, structs, ctx), destination_items, indices_pointer, 1, "clone.dst.ptr")
+                        source_element_value: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(source_element, structs, ctx), source_pointer, "clone.src.value")
+                        if (emit_clone_aggregate_value(source_element_value, source_element, target_element, structs, runtime, m, ctx, builder) can Global{Read,Write}) is cloned_element:
+                            _ = LLVMBuildStore(builder, cloned_element, destination_pointer)
+                        else:
+                            return null
+                        next_index: LLVMValueRef = LLVMBuildAdd(builder, current_index, llvm_constant_integer(count_type, 1, 0), "clone.next")
+                        _ = LLVMBuildStore(builder, next_index, index_slot)
+                        _ = LLVMBuildBr(builder, loop_block)
+                        LLVMPositionBuilderAtEnd(builder, end_block)
                     result: mutable LLVMValueRef = LLVMGetUndef(header)
                     result <- LLVMBuildInsertValue(builder, result, destination_items, 0, "clone.items")
                     result <- LLVMBuildInsertValue(builder, result, darray_size_value_target(source_count, ctx, builder, "clone.count.target", structs.target.target_pointer_bits), 1, "clone.count")
