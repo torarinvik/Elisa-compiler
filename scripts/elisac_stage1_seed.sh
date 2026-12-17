@@ -51,7 +51,7 @@ stop_seed_memory_watch() {
 
 seed_build() {
   local seed_lock seed_lock_pid global_seed_lock global_seed_lock_pid seed_max_rss_kb seed_rss_poll_seconds seed_opt_level seed_output seed_object seed_object_output seed_profile_hook_source seed_runtime_obj seed_bootstrap_kind seed_runtime_sha256_expected seed_runtime_sha256_actual seed_retained_server
-  local seed_hook_mode seed_object_snapshot seed_early_link_messages seed_llvm_libdir seed_cxx_lib
+  local seed_heap_limit seed_hook_mode seed_object_snapshot seed_early_link_messages seed_llvm_libdir seed_cxx_lib
   local -a seed_link_flags seed_link_extra_objects seed_rpath
   # The EXIT trap runs outside this function's local scope. Keep the lock
   # path available to it and create its parent in a fresh checkout.
@@ -330,6 +330,10 @@ seed_build() {
   # 8.0 GiB, and complete under 10 GiB. 12 GiB leaves a single serialized seed headroom; raise
   # ELISA_STAGE1_SEED_MAX_RSS_KB further on large hosts.
   seed_max_rss_kb="${ELISA_STAGE1_SEED_MAX_RSS_KB:-12582912}"
+  # Stage0's own heap limit is a share of the installed memory, 14.4 GiB of 24, which lets it
+  # grow past the guard. Two thirds of the guard leave room for LLVM: main (2026-12-17) peaks at
+  # 9.3 GB instead of 11.5 GB, and its analysis takes the same 90 s.
+  seed_heap_limit="${GOMEMLIMIT:-$((seed_max_rss_kb * 2 / 3))KiB}"
   seed_rss_poll_seconds="${ELISA_STAGE1_RSS_POLL_SECONDS:-0.05}"
   seed_opt_level="${ELISA_STAGE1_SEED_OPT_LEVEL:--O3}"
   case "$seed_opt_level" in
@@ -381,6 +385,7 @@ seed_build() {
   ELISA_SEED_BRIDGE_PID=$!
   # Stage1 includes its own standard-library copy; authorize only that exact file. The
   # bootstrap loader still requires it to appear in the expanded include set.
+  GOMEMLIMIT="$seed_heap_limit" \
   ELISACORE_RETAINED_SPLICED_CODEGEN="$seed_spliced_codegen" \
   ELISACORE_PARALLEL_OPT="$seed_parallel_opt" \
   ELISACORE_PARALLEL_IR="$seed_parallel_ir" \
