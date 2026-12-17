@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The low bit of a function value marks a closure. x86 code may start at any byte, so every
 # function defined for an x86 target must ask for an even address; a plain function at an odd
-# one would be called as a closure. Other targets align their instructions themselves.
+# one would be called as a closure. Other targets align their instructions themselves. A lambda
+# that captures nothing is a constant closure, allocated by nobody.
 #
 # Usage: test/parity/backend_and_llvm/export_abi/function_value_alignment_smoke.sh
 #   ELISA_STAGE1_BIN overrides the compiler.
@@ -33,6 +34,14 @@ expect_alignment() {
     none) [[ "$aligned" -eq 0 ]] || fail "$aligned functions aligned needlessly for $1" ;;
   esac
 }
+# A lambda that captures nothing is one constant closure, and a lambda captures only the locals
+# its body names: the program allocates the capturing lambda's environment and closure alone.
+"$STAGE1" -emit llvm -O0 -o "$WORK/closures.ll" "$FIXTURE" >"$WORK/out.txt" 2>&1 || fail "no IR: $(grep -v 'warning:' "$WORK/out.txt" | head -1 || true)"
+allocations="$(grep -c 'call ptr @malloc' "$WORK/closures.ll" || true)"
+constants="$(grep -c '^@lambda.closure[.0-9]* = private constant' "$WORK/closures.ll" || true)"
+[[ "$allocations" -eq 2 ]] || fail "$allocations allocations for one capturing lambda, not 2"
+[[ "$constants" -eq 1 ]] || fail "$constants constant closures for one lambda that captures nothing"
+
 expect_alignment x86_64-unknown-linux-gnu all
 expect_alignment x86_64-apple-macosx14.0.0 all
 expect_alignment aarch64-unknown-linux-gnu none
@@ -48,4 +57,4 @@ for level in O0 O2; do
 done
 
 [[ "$failures" -eq 0 ]] || exit 1
-echo 'function value alignment smoke OK: x86 functions leave the closure bit clear'
+echo 'function value alignment smoke OK: x86 functions leave the closure bit clear; capture-free lambdas allocate nothing'

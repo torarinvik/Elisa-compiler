@@ -3,7 +3,8 @@
 # of the installed computation as a one-shot continuation. Each positive program suspends a
 # recursive helper and must exit 0 at -O0, with and without debug information, and at -O2 (it subtracts its expected answer). Each
 # negative program must be refused with its one diagnostic. Cancellation runs the
-# destructors and releases the regions of every abandoned frame.
+# destructors and releases the regions of every abandoned frame, at each suspension point of
+# a program in turn and at random points of 2,000 random walks.
 #
 # Usage: test/parity/effects_and_concurrency/effects/resumable_effect_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -17,7 +18,7 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
 
-for program in resumable_deep_recursion resumable_cancel resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop resumable_cancel_drops resumable_kept_in_tuple resumable_kept_in_optional resumable_kept_in_aggregates resumable_owned_protocol resumable_owned_protocol_collection resumable_dynamic_protocol resumable_hidden_protocol resumable_mixed_protocol_callbacks resumable_generic_protocol_callback resumable_hidden_protocol_errors resumable_protocol_collection resumable_cancel_drops_in_loop resumable_region_answer resumable_no_reply resumable_generators_library resumable_module_large_values resumable_borrowed_capture_scoped resumable_fallible_production resumable_parked_answers resumable_scheduling_routines resumable_scheduling_pipe resumable_parking_tickets resumable_owned_values resumable_kept_arguments resumable_borrowed_reply resumable_read_in_place resumable_packed_store resumable_own_names resumable_null_answer resumable_handler_declared_later; do
+for program in resumable_deep_recursion resumable_cancel resumable_cancel_every_point resumable_cancel_random resumable_mixed_clauses resumable_global_grants resumable_generator resumable_generator_early_stop resumable_cancel_drops resumable_kept_in_tuple resumable_kept_in_optional resumable_kept_in_aggregates resumable_owned_protocol resumable_owned_protocol_collection resumable_dynamic_protocol resumable_hidden_protocol resumable_mixed_protocol_callbacks resumable_generic_protocol_callback resumable_hidden_protocol_errors resumable_protocol_collection resumable_cancel_drops_in_loop resumable_region_answer resumable_no_reply resumable_generators_library resumable_module_large_values resumable_borrowed_capture_scoped resumable_fallible_production resumable_parked_answers resumable_scheduling_routines resumable_scheduling_pipe resumable_parking_tickets resumable_owned_values resumable_kept_arguments resumable_borrowed_reply resumable_read_in_place resumable_packed_store resumable_own_names resumable_null_answer resumable_handler_declared_later; do
   for level in -O0 -O2 "-O0 -g"; do
     # shellcheck disable=SC2086 # a level is one or two arguments
     if ! "$ELISAC" $level -emit obj -o "$work/$program.o" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1; then
