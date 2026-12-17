@@ -1,9 +1,10 @@
-# Stage1 backend — integer literals that a 32-bit target cannot hold. A literal has no type
-# of its own: it takes the type of the place it is written for, and `int`, `isize` and `usize`
-# have 32 bits on wasm32. Building the constant there would keep the low half of a larger
-# literal, so `for index in 0..<9223372036854775807` would count to -1 and never run. Each such
-# literal is noted with its position, and the driver reports it instead of writing the object.
-# A conversion that is written out (`4294967301.int()`) still truncates.
+# Stage1 backend — integer literals that their place cannot hold. A literal has no type of its
+# own: it takes the type of the place it is written for, and building the constant there would
+# keep only the low bits of a larger literal. `check(4294967301)` would pass 5 to an `i32`, and
+# on wasm32, where `int`, `isize` and `usize` have 32 bits, `for index in
+# 0..<9223372036854775807` would count to -1 and never run. Each such literal is noted with its
+# position, and the driver reports it instead of writing the object. A conversion that is
+# written out (`4294967301.i32()`) still truncates.
 # Part of `module Backend` (see codegen.elisa).
 
 const module CutLiteralField:
@@ -11,73 +12,113 @@ const module CutLiteralField:
     COUNT: u32 = 7
 
 const module LiteralWidth:
-    NARROW_BITS: u32 = 32
-    SIGNED_MIN: i64 = -2147483648
-    SIGNED_MAX: i64 = 2147483647
-    UNSIGNED_MAX: i64 = 4294967295
+    # An integer of this many bits holds every literal the AST can carry.
+    LITERAL_BITS: u32 = 64
+    NARROW_TARGET_BITS: u32 = 32
+    # A literal operand up to this value fits every integer type.
+    FITS_EVERYWHERE: i64 = 127
+    # The mask that fills a word of a 32-bit target.
+    FULL_MASK: i64 = 0xFFFFFFFF
 
 extend Backend:
     private:
-        # Whether a 32-bit integer holds VALUE. An AST literal is a bit pattern of 64 bits, so
-        # one SPELLED in the source and negative here is 2^63 or larger. A folded negative
-        # value (`~0`) in an unsigned type is its wrapped form, the same at every width.
-        def narrow_integer_holds(value: i64, unsigned: bool, spelled: bool) -> bool:
-            return false if value < 0 and (spelled or value < LiteralWidth::SIGNED_MIN)
-            value <= (LiteralWidth::UNSIGNED_MAX if unsigned else LiteralWidth::SIGNED_MAX)
+        def is_narrow_integer(value_type: ValueType) -> bool:
+            is_integer_type(value_type) and value_type.bits > 0 and value_type.bits < LiteralWidth::LITERAL_BITS
 
-        # Notes an integer VALUE written at POSITION that VALUE_TYPE would cut on a 32-bit
-        # target. SPELLED: the source literal itself, rather than a folded or negated value.
+        # Whether an integer of BITS bits (below 64) holds VALUE. An AST literal is a bit pattern
+        # of 64 bits, so one SPELLED in the source and negative here is 2^63 or larger. A folded
+        # negative value (`~0`) in an unsigned type is its wrapped form, the same at every width.
+        def narrow_integer_holds(value: i64, bits: u32, unsigned: bool, spelled: bool) -> bool:
+            half: i64 = 1.i64() << (bits - 1).i64()
+            return false if value < 0 and (spelled or value < 0 - half)
+            value < (half * 2 if unsigned else half)
+
+        # Notes an integer VALUE written at POSITION that VALUE_TYPE would cut. SPELLED: the
+        # source literal itself, rather than a folded or negated value.
         def note_literal_width(value: i64, value_type: ValueType, position: Ast::Pos, spelled: bool, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
-            return if structs.target.target_pointer_bits != LiteralWidth::NARROW_BITS
-            return if not is_integer_type(value_type) or value_type.bits != LiteralWidth::NARROW_BITS
-            return if narrow_integer_holds(value, value_type.kind == TypeKind.Unsigned, spelled)
+            return if not is_narrow_integer(value_type) or narrow_integer_holds(value, value_type.bits, value_type.kind == TypeKind.Unsigned, spelled)
             # A pattern has no position of its own: it is reported where its statement is.
             place: Ast::Pos = position if position.line != 0 else structs.diagnostics.statement_position
-            return if any literal in structs.diagnostics.cut_literals where literal.value == value and literal.position.line == place.line and literal.position.column == place.column
-            structs.diagnostics.cut_literals.push(CutLiteral{value: value, value_type: value_type, position: place, spelled: spelled})
+            return if any operand in structs.diagnostics.operand_literals where same_start(operand, place)
+            return if any literal in structs.diagnostics.cut_literals where literal.value == value and same_start(literal.position, place)
+            structs.diagnostics.cut_literals.push(CutLiteral{value: value, value_type: value_type, position: place, spelled: spelled, narrow_target: is_narrow_target(structs)})
 
-        # VALUE after a written conversion to VALUE_TYPE. On a 32-bit target it is truncated here,
-        # so that a constant which says it converts is not noted as cut.
-        def folded_conversion(value: i64, value_type: ValueType, structs: mutable StructTable&) -> i64:
-            return value if structs.target.target_pointer_bits != LiteralWidth::NARROW_BITS
-            return value if not is_integer_type(value_type) or value_type.bits != LiteralWidth::NARROW_BITS
-            low_half: i64 = value & LiteralWidth::UNSIGNED_MAX
-            return low_half if value_type.kind == TypeKind.Unsigned or low_half <= LiteralWidth::SIGNED_MAX
-            low_half - LiteralWidth::UNSIGNED_MAX - 1
+        def same_start(first: Ast::Pos, second: Ast::Pos) -> bool:
+            first.line == second.line and first.column == second.column and first.offset == second.offset
+
+        def is_narrow_target(structs: StructTable&) -> bool:
+            structs.target.target_pointer_bits == LiteralWidth::NARROW_TARGET_BITS
+
+        # A literal OPERAND takes the other operand's type. The semantic checks have judged it
+        # (cut_integers.elisa), and know a mask that fills the width, `value & 0xFFFFFFFF` on an
+        # `i32`, so it is let pass. They judge no `int`, which only a 32-bit target makes
+        # narrow: there only a mask, beside a bitwise OPERATOR, is let pass.
+        def allow_literal_operand(operand: Expr, operator: TokenKind, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            is_mask: bool = operator in {TokenKind.Ampersand, TokenKind.Pipe, TokenKind.Caret}
+            return if is_narrow_target(structs) and not is_mask
+            match paren_stripped_expression(operand):
+                Expr.IntLit(value, position):
+                    # A literal past the largest `i64` is held as its bits, below zero.
+                    fits_everywhere: bool = value >= 0 and value <= LiteralWidth::FITS_EVERYWHERE
+                    past_mask: bool = is_narrow_target(structs) and (value < 0 or value > LiteralWidth::FULL_MASK)
+                    structs.diagnostics.operand_literals.push(position) if not fits_everywhere and not past_mask
+                Expr.Unary(TokenKind.Minus, negated, _):
+                    allow_literal_operand(negated, operator, structs)
+                _:
+                    pass
+
+        # VALUE after a written conversion to VALUE_TYPE, truncated here so that a constant
+        # which says it converts is not noted as cut.
+        def folded_conversion(value: i64, value_type: ValueType) -> i64:
+            return value if not is_narrow_integer(value_type)
+            modulus: i64 = 1.i64() << value_type.bits.i64()
+            low_bits: i64 = value & (modulus - 1)
+            return low_bits if value_type.kind == TypeKind.Unsigned or low_bits < modulus / 2
+            low_bits - modulus
 
         # Notes what folding EXPRESSION to VALUE loses in VALUE_TYPE.
         def note_folded_width(expression: Expr, value: i64, value_type: ValueType, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
             note_literal_width(value, value_type, Ast::expr_pos(expression), paren_stripped_expression(expression) is Expr.IntLit(_, _), structs)
 
+        # Notes constant arithmetic (`65536 * 65537`) whose result VALUE_TYPE cuts.
+        def note_constant_arithmetic(expression: Expr, value_type: ValueType, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            return if not is_narrow_integer(value_type)
+            if paren_stripped_expression(expression) is Expr.Binary(_, _, _, _):
+                folded_ok: mutable bool = true
+                value: i64 = fold_const_expr(expression, structs, folded_ok)
+                note_literal_width(value, value_type, Ast::expr_pos(expression), false, structs) if folded_ok
+
         # Notes a constant of a wider type, such as an unannotated `const`, that an implicit
         # conversion to VALUE_TYPE cuts. A value computed at run time is not a constant.
         def note_converted_constant(expression: Expr, constant: LLVMValueRef, constant_type: ValueType, value_type: ValueType, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
-            return if structs.target.target_pointer_bits != LiteralWidth::NARROW_BITS or constant_type.bits != 64 or not is_integer_type(constant_type)
+            return if not is_narrow_integer(value_type) or constant_type.bits != LiteralWidth::LITERAL_BITS or not is_integer_type(constant_type)
             if LLVMIsAConstantInt(constant) is integer:
                 value: i64 = LLVMConstIntGetSExtValue(integer)
                 note_literal_width(value, value_type, Ast::expr_pos(expression), value < 0 and constant_type.kind == TypeKind.Unsigned, structs)
 
-        # The constant under a minus sign on a 32-bit target, where `-2147483648` fits although
-        # its magnitude alone does not; null when OPERAND is not a literal or the target is wider.
+        # The constant under a minus sign, where `-128` fits an `i8` although its magnitude alone
+        # does not; null when OPERAND is not a literal or every literal fits.
         def negated_literal_operand(operand: Expr, operand_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate]:
-            return null if structs.target.target_pointer_bits != LiteralWidth::NARROW_BITS or not is_integer_type(operand_type)
+            return null if not is_narrow_integer(operand_type)
             if paren_stripped_expression(operand) is Expr.IntLit(magnitude, position):
                 note_literal_width(magnitude if magnitude < 0 else 0 - magnitude, operand_type, position, magnitude < 0, structs)
                 return llvm_constant_integer(llvm_type_of(operand_type, structs, ctx), magnitude.u64(), 1)
             null
 
         def cut_literal_message(literal: CutLiteral, out: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            _ = dbg_push_sview(out, "integer literal " if literal.spelled else "integer value ")
+            _ = dbg_push_sview(out, "integer literal ")
             out.push(45) if literal.value < 0 and not literal.spelled            # '-'
             append_usize_decimal((0 - literal.value if literal.value < 0 and not literal.spelled else literal.value).u64().usize(), out)
             _ = dbg_push_sview(out, " does not fit in ")
-            if literal.value_type.kind == TypeKind.Unsigned:
-                _ = dbg_push_sview(out, "an unsigned 32-bit integer; usize is 32 bits wide on this target, so use a wider type such as u64")
-            elif literal.value_type.spelling == ScalarSpelling.Plain:
-                _ = dbg_push_sview(out, "a signed 32-bit integer; use a wider type such as i64")
-            else:
+            unsigned: bool = literal.value_type.kind == TypeKind.Unsigned
+            if literal.value_type.spelling != ScalarSpelling.Plain:
                 _ = dbg_push_sview(out, "int" if literal.value_type.spelling == ScalarSpelling.Int else "isize")
                 _ = dbg_push_sview(out, ", which is 32 bits wide on this target; use a wider type such as i64")
+            elif unsigned and literal.narrow_target and literal.value_type.bits == LiteralWidth::NARROW_TARGET_BITS:
+                _ = dbg_push_sview(out, "an unsigned 32-bit integer; usize is 32 bits wide on this target, so use a wider type such as u64")
+            else:
+                _ = dbg_push_sview(out, "u" if unsigned else "i")
+                append_usize_decimal(literal.value_type.bits.usize(), out)
 
         # `!elisa.cut_literal`: one node per noted literal, its position and its message.
         def record_cut_literals(structs: StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
@@ -95,6 +136,8 @@ extend Backend:
             value_type: ValueType
             position: Ast::Pos
             spelled: bool
+            # Whether the target's pointers, and with them `usize`, have 32 bits.
+            narrow_target: bool
 
         def cut_literal_count(m: LLVMModuleRef) -> u32:
             LLVMGetNamedMetadataNumOperands(m, "elisa.cut_literal")

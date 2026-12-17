@@ -83,6 +83,7 @@ compiler area its fixtures exercise.
 | `ownership/value_threading/` | The value-threading lint and its expected report. |
 | `ownership/value_threading_pairs/` | `x <- f(x)` and the `mutable T&` form, which must compile alike. |
 | `semantic/adversarial_escape/` | One escape or use-after-free per file, in topic folders; `.neg` must be rejected. |
+| `semantic/literal_width/` | Integer literals that fit and do not fit a sized integer (`test/parity/semantic_analysis/branch_checks/literal_width_smoke.sh`). |
 | `wasm/literal_width/` | Integer literals that fit and do not fit the 32-bit `int` and `usize` of wasm32 (`test/parity/webassembly_and_gpu/webassembly/wasm32_literal_width_smoke.sh`). |
 
 The loose `.elisa` files in `loops_and_comprehensions/` and `ownership/` belong to one smoke
