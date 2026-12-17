@@ -145,24 +145,19 @@ extend Parser:
             rebind keyword_token: Token, parser = parser.advance()   # consume `rebind`
             targets: mutable darray[Ast::Expr] @source = []
             any_colon: mutable bool = false
-            first_is_fresh: mutable bool = false
             first_name: mutable sview = ""
             first_type: mutable Ast::Expr = (Ast::Expr.Invalid)
             target_count: mutable usize = 0
             # Per target: its `: T` (Invalid when bare), and its name token's position.
             target_types: mutable darray[Ast::Expr] = []
             target_positions: mutable darray[Ast::Pos] = []
-            while true |parser, targets, any_colon, first_is_fresh, first_name, first_type, target_count, target_types, target_positions|:
+            while true |parser, targets, any_colon, first_name, first_type, target_count, target_types, target_positions|:
                 rebind name_token: Token, parser = parser.expect(TokenKind.Ident)
                 targets.push((Ast::Expr.Ident(Lexer::text_or_empty(name_token, parser.source, parser.source_length), Ast::pos_of_token(name_token))))
                 target_positions.push(Ast::pos_of_token(name_token))
                 # Optional `: T` marks a fresh binding; the type is a selector here.
                 rebind accepted_colon: bool, parser = parser.accept(TokenKind.Colon)
                 any_colon <- true if accepted_colon
-                # A colon-LESS target re-binds an existing name — it CLAIMS a threaded slot
-                # (docs/120): the callee must thread it (via an `lmut` parameter). Recorded here
-                # keyed by the rebind's line so a semantic check can validate the claim.
-                parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__lmut_rebind_claim", name: Lexer::text_or_empty(name_token, parser.source, parser.source_length), line: keyword_token.line}) if not accepted_colon
                 # The first target's `: T` annotation is RETAINED (not dropped): the bare-`get`
                 # threading form `rebind X: T, recv = get recv.method()` lowers to a plain
                 # VarDecl below, and the VarDecl bare-get path needs T to unwrap the optional.
@@ -184,7 +179,6 @@ extend Parser:
                 target_types.push(target_type)
                 if target_count == 0:
                     first_type <- target_type
-                    first_is_fresh <- accepted_colon
                     first_name <- Lexer::text_or_empty(name_token, parser.source, parser.source_length)
                 target_count <- target_count + 1
                 rebind accepted_comma: bool, parser = parser.accept(TokenKind.Comma)
@@ -193,7 +187,7 @@ extend Parser:
             # Was the RHS a bare `get`? The stripped node loses that marker, so capture it
             # here (the enclosing fn must return an optional for the None to propagate into).
             value_head_token: Token = parser.cursor()
-            value_is_get: bool = parser.peek() == TokenKind.Ident and Lexer::text_or_empty(value_head_token, parser.source, parser.source_length) == "get" and parser.get_keyword_ahead()
+            value_is_get: bool = parser.assigned_get_ahead()
             value: mutable Ast::Expr = (Ast::Expr.Invalid)
             if parser.block_value_rhs_ahead():
                 value, parser <- parser.parse_block_value_rhs(false) can Global{Read,Write}
@@ -214,12 +208,21 @@ extend Parser:
             # same construct — the RHS loop or captured block itself (stage0 rebind.go).
             construct_capture: sview = rebind_construct_capture(value)
             parser <- parser.error_named(Ast::ParseErrorKind.RebindWithCapture, keyword_token, construct_capture, "", 0, keyword_token.column + keyword_token.length) if construct_capture.len > 0
-            # `rebind X: T, recv = get recv.method()` — the single-fresh-binding threading
-            # form. The receiver `recv` threads through the call (an `lmut` argument mutated
-            # in place), so the trailing claim-targets need no store: this is exactly a
-            # VarDecl bare-get `X: T = get recv.method()`. Lower to it so the backend's
+            # A target without a type that names an argument CLAIMS a threaded slot (docs/120): the
+            # callee changes the argument in place, through an `lmut` parameter, and the target
+            # receives nothing. Recorded by the rebind's line, so that a semantic check can
+            # validate the claim.
+            claims: darray[bool] = [target_types[slot] is Ast::Expr.Invalid and rebind_call_is_given(value, targets[slot]) for slot in 0..<target_count]
+            for slot in 0..<target_count |parser|:
+                if claims[slot] and targets[slot] is Ast::Expr.Ident(claimed_name, _):
+                    parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__lmut_rebind_claim", name: claimed_name, line: keyword_token.line})
+            receiving: darray[usize] = [slot for slot in 0..<target_count if not claims[slot]]
+            # `rebind X: T, recv = get recv.method()`: one fresh target receives the value, which
+            # is exactly the declaration `X: T = get recv.method()`. Lower to it, so the backend's
             # VarDecl bare-get path binds X's payload and PROPAGATES None on absent.
-            return (Ast::Stmt.VarDecl(first_name, first_type, value, Ast::pos_of_token(keyword_token))) if value_is_get and first_is_fresh and target_count >= 1
+            if value_is_get and receiving.count == 1 and targets[receiving[0]] is Ast::Expr.Ident(received_name, _):
+                return (Ast::Stmt.VarDecl(received_name, target_types[receiving[0]], value, Ast::pos_of_token(keyword_token))) if not (target_types[receiving[0]] is Ast::Expr.Invalid)
+            value <- keep_assigned_get(value, value_is_get, value_head_token)
             if not rebind_value_is_call(value):
                 # No call to thread through: land each slot like stage0's rebindTargetStmt —
                 # a bare target is a `<-` reassignment of an existing mutable (so E8's
@@ -248,14 +251,18 @@ extend Parser:
                     if split_tuple and slot > 0:
                         parser.pending_statements <- parser.pending_statements.push((Ast::Stmt.VarDecl(temp_name, target_types[slot], tuple_elements[slot], target_positions[slot])))
                 for slot in 0..<target_count |parser|:
-                    temp_name: sview = parser.rebind_temp_name(rebind_number, slot)
-                    if targets[slot] is Ast::Expr.Ident(slot_name, _):
-                        if target_types[slot] is Ast::Expr.Invalid:
-                            parser.pending_statements <- parser.pending_statements.push((Ast::Stmt.Assign((Ast::Expr.Ident(slot_name, target_positions[slot])), TokenKind.LArrow, (Ast::Expr.Ident(temp_name, target_positions[slot])), target_positions[slot])))
-                        else:
-                            parser.pending_statements <- parser.pending_statements.push((Ast::Stmt.VarDecl(slot_name, target_types[slot], (Ast::Expr.Ident(temp_name, target_positions[slot])), target_positions[slot])))
+                    parser <- parser.land_rebind_temp(targets[slot], target_types[slot], parser.rebind_temp_name(rebind_number, slot), target_positions[slot])
                 return (Ast::Stmt.VarDecl(parser.rebind_temp_name(rebind_number, 0), target_types[0], tuple_elements[0], target_positions[0])) if split_tuple
                 return (Ast::Stmt.Assign((Ast::Expr.Array(temp_targets, Ast::pos_of_token(keyword_token))), TokenKind.Assign, value, Ast::pos_of_token(keyword_token)))
+            # Fresh targets beside one that is reassigned (`rebind first: T, second = pair()`): the
+            # results land in temps, and each target is then bound or reassigned from its own.
+            fresh_count: usize = count slot in receiving where not (target_types[slot] is Ast::Expr.Invalid)
+            if fresh_count > 0 and fresh_count < receiving.count:
+                parser.rebind_counter <- parser.rebind_counter + 1
+                for slot in receiving |parser, targets|:
+                    temp_name: sview = parser.rebind_temp_name(parser.rebind_counter, slot)
+                    parser <- parser.land_rebind_temp(targets[slot], target_types[slot], temp_name, target_positions[slot])
+                    targets[slot] <- (Ast::Expr.Ident(temp_name, target_positions[slot]))
             # A colon on ANY target marks the group as introducing fresh bindings (the
             # threading idiom `rebind x: T, parser = …`). With NO colon anywhere, `rebind`
             # re-binds EXISTING targets (like `<-`): lower with LArrow so the resolver
@@ -274,6 +281,36 @@ extend Parser:
                 _:
                     pass
             return []
+
+        # Binds TARGET to the temp TEMP_NAME, once the rebind has filled that: a fresh local of
+        # TYPE_EXPRESSION, or a reassigned one where the target was written without a type.
+        def land_rebind_temp(parser: lmut Parser, target: Ast::Expr, type_expression: Ast::Expr, temp_name: sview @source, position: Ast::Pos) -> void:
+            if target is Ast::Expr.Ident(name, _):
+                temp: Ast::Expr = (Ast::Expr.Ident(temp_name, position))
+                landed: Ast::Stmt = (Ast::Stmt.Assign(target, TokenKind.LArrow, temp, position)) if type_expression is Ast::Expr.Invalid else (Ast::Stmt.VarDecl(name, type_expression, temp, position))
+                parser.pending_statements <- parser.pending_statements.push(landed)
+
+        # The call at the root of a rebind RHS is given TARGET: as an argument, or as the receiver.
+        def rebind_call_is_given(value: Ast::Expr, target: Ast::Expr) -> bool:
+            match value:
+                Ast::Expr.Call(callee, arguments, _, _):
+                    return true if callee is Ast::Expr.Field(receiver, _, _) and rebind_names_target(receiver, target)
+                    return any argument in arguments where rebind_names_target(argument, target)
+                Ast::Expr.Paren(inner, _) | Ast::Expr.GetElse(inner, _, _) | Ast::Expr.Refinement(_, inner, _):
+                    return rebind_call_is_given(inner, target)
+                _:
+                    return false
+
+        # ARGUMENT is the name TARGET, or a reference to it.
+        def rebind_names_target(argument: Ast::Expr, target: Ast::Expr) -> bool:
+            match argument:
+                Ast::Expr.Ident(argument_name, _):
+                    return true if target is Ast::Expr.Ident(target_name, _) and target_name == argument_name
+                    return false
+                Ast::Expr.Paren(inner, _) | Ast::Expr.Unary(TokenKind.Ampersand, inner, _):
+                    return rebind_names_target(inner, target)
+                _:
+                    return false
 
         # Does a rebind RHS carry a call at its root (seen through parens and `get`)? Those
         # keep the lmut-threading lowering: a bare target may claim the call's threaded slot.

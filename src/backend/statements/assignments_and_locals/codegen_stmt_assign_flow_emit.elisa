@@ -16,38 +16,6 @@ extend Backend:
                 _:
                     return false
 
-        # `rebind found, table = lookup(table)`: when the second target is handed to the callee
-        # through a reference, it is an lmut claim, so a tuple result stays whole in the first
-        # target rather than being split across both.
-        def rebind_claims_reference_argument(targets: darray[Expr]&, value: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
-            return false if targets.count != 2
-            claimed: mutable sview = ""
-            if targets[1] is Expr.Ident(claimed_name, _):
-                claimed <- claimed_name
-            return false if claimed == "" or claimed == "_" or lookup_slot(local_scope, claimed) == null
-            if value is Expr.Call(callee, arguments, _, _):
-                name: mutable sview = ""
-                offset: mutable usize = 0
-                receiver_claims: mutable bool = false
-                if callee is Expr.Ident(callee_name, _):
-                    name <- callee_name
-                if callee is Expr.Field(receiver, method_name, _):
-                    name <- method_name
-                    offset <- 1
-                    if receiver is Expr.Ident(receiver_name, _):
-                        receiver_claims <- receiver_name == claimed
-                index: mutable i64 = function_index_of(fns, structs.visibility.current_owner, name)
-                index <- function_index_of(fns, "", name) if index < 0
-                return false if index < 0
-                row: usize = index.usize()
-                start: usize = fns.param_start[row]
-                return true if receiver_claims and fns.param_count[row] > 0 and fns.param_types[start].kind == TypeKind.Ref
-                for position in 0..<arguments.count |arguments, claimed, offset, fns, row, start|:
-                    continue if position + offset >= fns.param_count[row]
-                    if arguments[position] is Expr.Ident(argument_name, _):
-                        return true if argument_name == claimed and fns.param_types[start + position + offset].kind == TypeKind.Ref
-            return false
-
         def emit_statement_assign_flow[@scope_region, @loops_region, @regions_region, @fns_region, @structs_region, @generics_region](statement: Stmt, return_type: ValueType, local_scope: mutable Scope& @scope_region, loops: mutable LoopStack& @loops_region, regions: mutable RegionStack& @regions_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, handled: mutable bool&) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             handled <- true
             # `x <- value`. `<-` is Elisa's ASSIGNMENT operator; `=` is DECLARATION
@@ -76,9 +44,9 @@ extend Backend:
                 #
                 # `_ = <GetElse>` is excluded: the discard path below hands it to the statement
                 # emitter, which runs the guarded expression for its effects and binds nothing.
-                # An EMPTY recovery is excluded too — that is the bare `get` propagation form,
-                # whose own paths (the rebind one here, the VarDecl one) type it from the
-                # function's optional return.
+                # An EMPTY recovery is the bare `get`, whose absence the VarDecl emitter propagates
+                # too. It is that form only around an optional: `get xs[i] else VALUE` is a checked
+                # index that keeps its fallback, and emits as an expression.
                 ag_is_discard: mutable bool = false
                 if assign_target is Expr.Ident(ag_discard_name, ag_discard_line):
                     _ = ag_discard_line
@@ -89,8 +57,9 @@ extend Backend:
                     structs.diagnostics.decline_kind <- "Pool-lifetime handle assignment inside a lexical pool needs ownership tracking"
                     return EmitStatus.Declined
                 if assign_value is Expr.GetElse(ag_guarded, ag_recovery, ag_get_pos):
-                    if ag_recovery.count != 0 and not ag_is_discard:
-                        _ = ag_guarded
+                    # A call for several targets is first divided among them.
+                    ag_for_several: bool = assign_target is Expr.Array(_, _) and is_threading_call(assign_value)
+                    if not ag_is_discard and not ag_for_several and (ag_recovery.count != 0 or expression_type(ag_guarded, local_scope, fns, structs, generics).kind == TypeKind.Optional):
                         ag_status: EmitStatus = emit_statement((Stmt.VarDecl("__assign_get", Expr.Invalid, assign_value, ag_get_pos)), return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                         return EmitStatus.Declined if ag_status != EmitStatus.Open
                         return emit_statement((Stmt.Assign(assign_target, assign_operator, Expr.Ident("__assign_get", ag_get_pos), assign_line)), return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
@@ -169,26 +138,11 @@ extend Backend:
                             _ = discarded_assign_value
                             return EmitStatus.Open
                         return EmitStatus.Declined
-                # `rebind a: T, lexer = call(...)` / `rebind a, b <- call(...)` — parser lowers
-                # rebind to Assign(Array([targets…]), op, value). Stage0: emit the call once,
-                # bind the primary result to the first target, and treat trailing targets that
-                # name existing lmut/locals as claims (no extra IR — lmut mutation is by ptr).
-                # Without this, every lexer/parser `rebind token, lexer = lexer.next_token()`
-                # declines and gen2 cannot compile the product frontend.
+                # `rebind token: Token, lexer = lexer.next_token()`, `rows, first <- take(rows)`: the
+                # parser hands over several targets as an array. The call is emitted once, and
+                # `emit_call_into_targets` decides which of them receive what it returns.
                 if assign_target is Expr.Array(rebind_targets, rebind_array_line):
                     return EmitStatus.Declined if rebind_targets.count == 0
-                    # `xs, last <- xs.pop()`, `xs, item <- xs.remove_at(i)`, `d, found <- d.remove(k)`
-                    # — the value-threading spellings (STYLE_GUIDE.md section 6) of
-                    # `last <- xs.pop()` and friends: the container goes in and comes back, the
-                    # method's own result is the second element. Each method already updates its
-                    # receiver in place, so the form IS the single-target assignment and is
-                    # emitted as exactly that statement.
-                    if rebind_targets.count == 2 and assign_operator == TokenKind.LArrow and assign_value is Expr.Call(claim_callee, _, _, _):
-                        if claim_callee is Expr.Field(claim_receiver, claim_method, _):
-                            claim_darray: bool = (claim_method == "pop" or claim_method == "remove_at") and darray_type_behind_expr(claim_receiver, local_scope, structs).kind == TypeKind.DArray
-                            claim_dict: bool = claim_method == "remove" and dict_type_args_of(claim_receiver, local_scope, fns, structs, generics).count != 0
-                            if (claim_darray or claim_dict) and same_assign_place(rebind_targets[0], claim_receiver):
-                                return emit_statement((Stmt.Assign(rebind_targets[1], assign_operator, assign_value, assign_line)), return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                     # `first, second <- second, first` — POSITIONAL parallel assignment, the
                     # shape check_raise_destination uses to order an error-family pair.
                     #
@@ -302,157 +256,9 @@ extend Backend:
                             for dm_target_name in dm_names:
                                 clear_local_callable_aliases(local_scope, dm_target_name)
                         return match_status
-                    # Named tuple results are positional values, not lmut thread claims.
-                    tuple_result_type: ValueType = expression_type(assign_value, local_scope, fns, structs, generics)
-                    if tuple_result_type.kind == TypeKind.Struct:
-                        if structs.records.names[tuple_result_type.bits.usize()] == "" and not rebind_claims_reference_argument(rebind_targets, assign_value, local_scope, fns, structs):
-                            return emit_tuple_block_assignment(rebind_targets, assign_operator, assign_value, assign_line.line, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
-                    if rebind_targets[0] is Expr.Ident(rb_name, rb_line):
-                        # `rebind X: T, parser = get parser.method()` — value-position BARE `get`:
-                        # the guarded method returns an optional (its receiver `parser` is mutated
-                        # in place, the trailing target); PROPAGATE None on absent (this fn returns
-                        # an optional), bind X's payload on present. emit_expression has no GetElse
-                        # value case and the parser does NOT strip a rebind's `get`, so without this
-                        # every `rebind X: Ast::Expr = get parser.…()` (pervasive in the parser
-                        # dispatchers) declined. Mirrors the VarDecl bare-get path.
-                        if assign_value is Expr.GetElse(rb_get_guarded, rb_get_recovery, rb_get_gline):
-                            if rb_get_recovery.count == 0 and return_type.kind == TypeKind.Optional:
-                                rb_get_opt_type: mutable ValueType = expression_type(rb_get_guarded, local_scope, fns, structs, generics)
-                                # Two-level match (NOT a single nested `is Expr.Call(Expr.Field(_,n,_),…)`):
-                                # the backend's packed-is binds only TOP-LEVEL fields, so a nested pattern
-                                # that binds an inner name would itself decline during self-host.
-                                if rb_get_opt_type.kind != TypeKind.Optional and rb_get_guarded is Expr.Call(rb_get_callee, rb_gm_args, _, _):
-                                    match rb_get_callee:
-                                        Expr.Field(_, rb_gm_name, _):
-                                            rb_gm_ret: mutable ValueType = lookup_return_type(fns, "Parser", rb_gm_name)
-                                            rb_gm_ret <- lookup_return_type(fns, "", rb_gm_name) if rb_gm_ret.kind == TypeKind.Unmodeled
-                                            rb_gm_idx: mutable i64 = function_index_of_arity(fns, "Parser", rb_gm_name, rb_gm_args.count + 1)
-                                            rb_gm_idx <- function_index_of(fns, "Parser", rb_gm_name) if rb_gm_idx < 0
-                                            rb_gm_ret <- copied_type(fns.returns[rb_gm_idx.usize()]) if rb_gm_idx >= 0
-                                            rb_get_opt_type <- rb_gm_ret
-                                        _:
-                                            pass
-                                return EmitStatus.Declined if rb_get_opt_type.kind != TypeKind.Optional
-                                rb_get_payload: ValueType = optional_payload_of(rb_get_opt_type, structs)
-                                return EmitStatus.Declined if rb_get_payload.kind == TypeKind.Unmodeled
-                                if (emit_expression(rb_get_guarded, rb_get_opt_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is rb_get_optional:
-                                    rb_get_fn: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
-                                    rb_get_present: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, rb_get_fn, "rb.get.present")
-                                    rb_get_absent: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, rb_get_fn, "rb.get.absent")
-                                    rb_get_tag: LLVMValueRef = optional_tag_of(rb_get_optional, rb_get_opt_type, structs, ctx, builder)
-                                    _ = LLVMBuildCondBr(builder, rb_get_tag, rb_get_present, rb_get_absent)
-                                    LLVMPositionBuilderAtEnd(builder, rb_get_absent)
-                                    (emit_region_unwind(regions, runtime, builder) can Global{Read,Write})
-                                    _ = LLVMBuildRet(builder, LLVMConstNull(llvm_type_of(return_type, structs, ctx)))
-                                    LLVMPositionBuilderAtEnd(builder, rb_get_present)
-                                    rb_get_value: LLVMValueRef = optional_payload_value_of(rb_get_optional, rb_get_opt_type, structs, ctx, builder)
-                                    rb_get_storage: mutable darray[u8] = []
-                                    rb_get_slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(rb_get_payload, structs, ctx), sview_to_cstr(rb_name, rb_get_storage))
-                                    _ = LLVMBuildStore(builder, rb_get_value, rb_get_slot)
-                                    declare_local(local_scope, rb_name, rb_get_slot, rb_get_payload)
-                                    return EmitStatus.Open
-                                return EmitStatus.Declined
-                        # `parser, _ <- parser.advance()` is the lmut thread-claim form:
-                        # `parser` names the receiver being mutated and `_` discards the
-                        # returned Token. It must not bind that Token over the Parser& slot.
-                        # The same shape occurs throughout the self-hosting parser/lexer.
-                        if lookup_type(local_scope, rb_name).kind == TypeKind.Ref and assign_value is Expr.Call(rb_claim_callee, rb_claim_args, rb_claim_arg_names, rb_claim_line):
-                            match rb_claim_callee:
-                                Expr.Field(rb_claim_recv, rb_method_name, rb_method_line):
-                                    match rb_claim_recv:
-                                        Expr.Ident(rb_receiver_name, rb_receiver_line):
-                                            if rb_receiver_name == rb_name:
-                                                rb_claim_type: mutable ValueType = expression_type(assign_value, local_scope, fns, structs, generics)
-                                                if rb_claim_type.kind == TypeKind.Unmodeled:
-                                                    rb_claim_ret: mutable ValueType = lookup_return_type(fns, "Parser", rb_method_name)
-                                                    rb_claim_ret <- lookup_return_type(fns, "", rb_method_name) if rb_claim_ret.kind == TypeKind.Unmodeled
-                                                    rb_claim_index: mutable i64 = function_index_of_arity(fns, "Parser", rb_method_name, rb_claim_args.count + 1)
-                                                    rb_claim_index <- function_index_of(fns, "Parser", rb_method_name) if rb_claim_index < 0
-                                                    rb_claim_ret <- copied_type(fns.returns[rb_claim_index.usize()]) if rb_claim_index >= 0
-                                                    rb_claim_type <- rb_claim_ret if rb_claim_ret.kind != TypeKind.Unmodeled
-                                                if (emit_expression(assign_value, rb_claim_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is rb_claim_value:
-                                                    # `parser, value <- parser.expression()` — the RECEIVER is
-                                                    # target 0 (mutated through its pointer, no store needed)
-                                                    # and the returned value belongs to target 1. Dropping it
-                                                    # left the second name at its previous value: every
-                                                    # `Stmt.Return(value, …)` in the self-hosted parser was
-                                                    # built with `value` still null, so gen2 emitted nothing.
-                                                    # `parser, _ <- parser.advance()` still discards.
-                                                    if rebind_targets.count > 1 and rb_claim_type.kind != TypeKind.Void and rb_claim_type.kind != TypeKind.Unmodeled:
-                                                        match rebind_targets[1]:
-                                                            Expr.Ident(rb_claim_second, rb_claim_second_line):
-                                                                if rb_claim_second != "_":
-                                                                    rb_claim_existing: LLVMValueRef? = lookup_slot(local_scope, rb_claim_second)
-                                                                    rb_claim_bound: mutable bool = false
-                                                                    if rb_claim_existing is rb_claim_slot:
-                                                                        rb_claim_here: LLVMBasicBlockRef = LLVMGetInsertBlock(builder)
-                                                                        rb_claim_decl_block: LLVMBasicBlockRef = LLVMGetInstructionParent(rb_claim_slot)
-                                                                        rb_claim_fn: LLVMValueRef = LLVMGetBasicBlockParent(rb_claim_here)
-                                                                        rb_claim_entry: LLVMBasicBlockRef = LLVMGetEntryBasicBlock(rb_claim_fn)
-                                                                        rb_claim_prior: ValueType = lookup_type(local_scope, rb_claim_second)
-                                                                        if (rb_claim_decl_block == rb_claim_here or rb_claim_decl_block == rb_claim_entry) and rb_claim_prior.kind == rb_claim_type.kind and rb_claim_prior.bits == rb_claim_type.bits:
-                                                                            _ = LLVMBuildStore(builder, rb_claim_value, rb_claim_slot)
-                                                                            clear_local_callable_aliases(local_scope, rb_claim_second)
-                                                                            rb_claim_bound <- true
-                                                                    if not rb_claim_bound:
-                                                                        rb_claim_alloca: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(rb_claim_type, structs, ctx), "rebind.claim")
-                                                                        _ = LLVMBuildStore(builder, rb_claim_value, rb_claim_alloca)
-                                                                        declare_local(local_scope, rb_claim_second, rb_claim_alloca, rb_claim_type)
-                                                            _:
-                                                                pass
-                                                    return EmitStatus.Open
-                                                return EmitStatus.Declined
-                                        _:
-                                            pass
-                                _:
-                                    pass
-                        rb_type: mutable ValueType = expression_type(assign_value, local_scope, fns, structs, generics)
-                        if rb_type.kind == TypeKind.Unmodeled and assign_value is Expr.Call(rb_method_callee, rb_method_args, _, _):
-                            match rb_method_callee:
-                                Expr.Field(_, rb_method_name, _):
-                                    parser_method_type: mutable ValueType = lookup_return_type(fns, "Parser", rb_method_name)
-                                    parser_method_type <- lookup_return_type(fns, "", rb_method_name) if parser_method_type.kind == TypeKind.Unmodeled
-                                    parser_method_index: mutable i64 = function_index_of_arity(fns, "Parser", rb_method_name, rb_method_args.count + 1)
-                                    parser_method_index <- function_index_of(fns, "Parser", rb_method_name) if parser_method_index < 0
-                                    parser_method_type <- copied_type(fns.returns[parser_method_index.usize()]) if parser_method_index >= 0
-                                    parser_method_type <- ValueType{kind: TypeKind.Void, bits: 0} if rb_method_name == "skip_newlines"
-                                    rb_type <- parser_method_type if parser_method_type.kind != TypeKind.Unmodeled
-                                _:
-                                    pass
-                        rb_type <- lookup_type(local_scope, rb_name) if rb_type.kind == TypeKind.Unmodeled else rb_type
-                        return EmitStatus.Declined if rb_type.kind == TypeKind.Unmodeled
-                        if rb_type.kind == TypeKind.Void:
-                            if (emit_expression(assign_value, rb_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is rb_void_value:
-                                _ = rb_void_value
-                                return EmitStatus.Open
-                            return EmitStatus.Declined
-                        if (emit_expression(assign_value, rb_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is rb_value:
-                            # Reuse a slot only when its alloca dominates this block (the
-                            # usual loop-carried scalar rebind). A same-named declaration from
-                            # a sibling arm does not dominate here, so shadow it with a fresh
-                            # arm-local slot instead.
-                            rb_existing: LLVMValueRef? = lookup_slot(local_scope, rb_name)
-                            if rb_existing is rb_slot_value:
-                                rb_current_block: LLVMBasicBlockRef = LLVMGetInsertBlock(builder)
-                                rb_existing_block: LLVMBasicBlockRef = LLVMGetInstructionParent(rb_slot_value)
-                                rb_function: LLVMValueRef = LLVMGetBasicBlockParent(rb_current_block)
-                                rb_entry_block: LLVMBasicBlockRef = LLVMGetEntryBasicBlock(rb_function)
-                                if rb_existing_block == rb_current_block or rb_existing_block == rb_entry_block:
-                                    _ = LLVMBuildStore(builder, rb_value, rb_slot_value)
-                                    clear_local_callable_aliases(local_scope, rb_name)
-                                else:
-                                    rb_alloca: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(rb_type, structs, ctx), "rebind")
-                                    _ = LLVMBuildStore(builder, rb_value, rb_alloca)
-                                    declare_local(local_scope, rb_name, rb_alloca, rb_type)
-                            else:
-                                rb_alloca: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(rb_type, structs, ctx), "rebind")
-                                _ = LLVMBuildStore(builder, rb_value, rb_alloca)
-                                declare_local(local_scope, rb_name, rb_alloca, rb_type)
-                            # Trailing targets: lmut claims / existing names — stage0 emits no
-                            # extra stores (pointer receivers already mutated in the call).
-                            return EmitStatus.Open
-                        return EmitStatus.Declined
-                    return EmitStatus.Declined
+                    if is_threading_call(assign_value):
+                        return emit_call_into_targets(rebind_targets, assign_operator, assign_value, assign_line, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    return emit_tuple_block_assignment(rebind_targets, assign_operator, assign_value, assign_line.line, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                 # `xs <- xs.push(v)` / `obj.field <- obj.field.push(v)` — stage0's darray push
                 # mutates in place and returns the same container. Lower as in-place push on
                 # the receiver address (same as the statement form `xs.push(v)`), not as a
@@ -465,6 +271,7 @@ extend Backend:
                 return assign_place_value if assign_place_matched
                 return EmitStatus.Declined
             return emit_statement_branching(statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder, handled) can Global{Read,Write}
+include "./codegen_stmt_assign_call_targets.elisa"
 include "./codegen_stmt_assign_place.elisa"
 include "./codegen_stmt_assign_field.elisa"
 include "./codegen_stmt_assign_place_rebind.elisa"
