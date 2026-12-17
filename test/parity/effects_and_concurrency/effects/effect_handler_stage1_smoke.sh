@@ -229,6 +229,7 @@ run_positive "handler_resume_tail.elisa"
 run_positive "nested_handler_forwarding.elisa"
 run_positive "nested_handler_capture_forwarding.elisa"
 run_positive "nested_install_same_line_identity.elisa"
+run_positive "nested_module_install.elisa"
 run_positive "local_handler_forwarding.elisa"
 run_positive "handler_same_leaf_effect_identity.elisa"
 run_positive "operation_identity_same_leaf_signature.elisa"
@@ -284,6 +285,7 @@ run_native_result "handler_reply.elisa" 42
 run_native_result "helper_namespace.elisa" 22
 run_native_contract "helper_clone_call_grants.elisa"
 run_native_result "nested_install_same_line_identity.elisa" 42
+run_native_result "nested_module_install.elisa" 42
 run_native_result "local_handler_forwarding.elisa" 42
 run_native_result "handler_same_leaf_effect_identity.elisa" 42
 run_native_result "operation_identity_same_leaf_signature.elisa" 42
@@ -326,6 +328,7 @@ fi
 if effect_smoke_phase ir; then
 run_zero_overhead_ir "static_handler_capture.elisa"
 run_zero_overhead_ir "nested_install_same_line_identity.elisa"
+run_zero_overhead_ir "nested_module_install.elisa"
 run_zero_overhead_ir "local_handler_forwarding.elisa"
 run_zero_overhead_ir "handler_same_leaf_effect_identity.elisa"
 run_zero_overhead_ir "install_same_name_handler_identity.elisa"
