@@ -40,6 +40,21 @@ for stage in stage0 stage1; do
     set -e
     [[ "$status" -eq 42 ]] \
         || fail "$stage returned $status; expected a readable NUL backing for an empty darray view"
+    for target in 'mutable view[u8]' 'view[u16]'; do
+        for source in text '"abc"' 'data.sview()'; do
+            cat >"$WORK/invalid.elisa" <<EOF
+def borrow(text: sview, data: view[u8]) -> $target:
+    $source
+
+def main() -> i32:
+    0
+EOF
+            if "$compiler" -emit obj -O0 -o "$WORK/invalid.o" "$WORK/invalid.elisa" >"$log" 2>&1; then
+                fail "$stage allowed a string to lend $target"
+            fi
+            grep -Fq 'return type expects' "$log" || fail "$stage missed the invalid return: $(tail -n 6 "$log")"
+        done
+    done
 done
 
 echo "darray sview backing smoke OK: borrowed receivers lower and empty views retain valid backing"

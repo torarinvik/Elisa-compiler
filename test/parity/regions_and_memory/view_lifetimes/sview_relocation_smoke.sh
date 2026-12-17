@@ -26,7 +26,7 @@ fail() { echo "sview relocation smoke FAIL: $1" >&2; exit 1; }
 
 check_view_rejection() {
     local fixture="$1" expected="$2" label="$3" compiler="${4:-$STAGE1}" stage="${5:-stage1}"
-    local optimization output log
+    local optimization output log additional="${6:-}"
     for optimization in 0 2; do
         output="$WORK/$label-$stage-O$optimization.ll"
         log="$output.log"
@@ -34,6 +34,9 @@ check_view_rejection() {
             fail "$stage accepted $label at O$optimization"
         fi
         rg -Fq "$expected" "$log" || fail "$stage rejected $label for an unrelated reason at O$optimization: $(tail -n 8 "$log")"
+        if [[ -n "$additional" ]]; then
+            rg -Fq "$additional" "$log" || fail "$stage missed $additional for $label at O$optimization"
+        fi
         [[ ! -e "$output" ]] || fail "$stage emitted LLVM for $label at O$optimization"
     done
 }
@@ -50,6 +53,10 @@ for stage in stage0 stage1; do
         'storage dependency facts were invalidated by darray push of bytes' byte-window-growth "$compiler" "$stage"
     check_view_rejection "$ROOT/test/parity/fixtures/string_views/sview_byte_window_escape.elisa" \
         'reference into function-local storage' byte-window-escape "$compiler" "$stage"
+
+    check_view_rejection "$ROOT/test/parity/fixtures/string_views/sview_byte_borrow_lifetime.elisa" \
+        'storage dependency facts were invalidated by darray push of bytes' byte-borrow "$compiler" "$stage" \
+        'reference into function-local storage'
 
     bad_output="$WORK/$stage-stale-view.ll"
     bad_log="$bad_output.log"
