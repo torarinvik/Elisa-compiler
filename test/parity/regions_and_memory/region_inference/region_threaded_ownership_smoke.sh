@@ -39,4 +39,43 @@ awk '
     END { exit (bad || exits != 2) }
 ' "$WORK/owned.ll" || { echo "missing or duplicate owned region release on loop exit" >&2; exit 1; }
 
+# Lifetime parameters do not require layout arguments at construction.
+cat >"$WORK/inferred.elisa" <<'ELISA'
+struct Queue[@owner]:
+    values: mutable darray[i64]
+
+def append[@r](queue: mutable Queue& @r, value: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    queue.values <- queue.values.push(value)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    queue: mutable Queue = Queue{values: []}
+    append(&queue, 41)
+    append(&queue, 1)
+    0 if queue.values.count == 2 and queue.values[0] + queue.values[1] == 42 else 1
+ELISA
+for opt in -O0 -O2; do
+    bash "$ROOT/scripts/elisac_stage1.sh" -Wnever-leak=strict "$opt" -emit obj -o "$WORK/inferred.o" "$WORK/inferred.elisa"
+    "$CLANG" -o "$WORK/inferred" "$WORK/inferred.o" "$ROOT/build/runtime/elisacore_runtime.o"
+    "$WORK/inferred"
+done
+
+# Inferring a layout never extends the lifetime of a borrowed field.
+cat >"$WORK/escape.elisa" <<'ELISA'
+struct Borrowed[@area]:
+    body: view[i64] @area
+
+def invalid() -> Borrowed can[Memory.Allocate, Abort.Panic]:
+    region short:
+        values: mutable darray[i64] = [7]
+        return Borrowed{body: values[0:1]}
+
+def main() -> i32:
+    0
+ELISA
+if bash "$ROOT/scripts/elisac_stage1.sh" -emit obj -o "$WORK/escape.o" "$WORK/escape.elisa" >"$WORK/escape.log" 2>&1; then
+    echo "an inferred borrowed field escaped its region" >&2
+    exit 1
+fi
+grep -F 'include local region "short"' "$WORK/escape.log" >/dev/null || { cat "$WORK/escape.log" >&2; exit 1; }
+
 echo "threaded region ownership smoke OK"
