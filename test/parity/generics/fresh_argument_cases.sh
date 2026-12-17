@@ -124,6 +124,22 @@ done
 out=$(printf '%s\n' "$branch_fixture" | sed 's/read\[Owner\]/read[Owner, Other]/;s/tree: Tree\[Owner\]\&, tip: Tip\[Owner\]/tree: Tree[Owner]\&, tip: Tip[Other]/' | "$RPT")
 [[ "$out" == $'P 0\nD 0' ]] || fail "independent owners rejected: $out"
 
+# Projecting through a borrowed generic field must substitute the owner.
+projected=$(cat <<ELISA
+${branch_fixture%def check*}
+struct Retained[Owner]:
+    tree: Tree[Owner]
+struct Bundle[Owner]:
+    retained: Retained[Owner]
+def check(bundle: Bundle[First], tip: Tip[Second]) -> u64:
+    return Branch::read(&bundle.retained.tree, tip)
+ELISA
+)
+out=$(printf '%s\n' "$projected" | "$RPT")
+[[ "$out" == $'P 0\nD 1\n'*'argument 2 to "Branch.read" expects First, got Second' ]] || fail "crossed projected owner: $out"
+out=$(printf '%s\n' "${projected/Tip[[]Second]/Tip[First]}" | "$RPT")
+[[ "$out" == $'P 0\nD 0' ]] || fail "matching projected owner: $out"
+
 # Each qualified factory application introduces a distinct identity, even
 # when the factory is fallible and both calls receive the same value.
 qualified_factory=$(cat "$REPO_ROOT/test/differential/cases/type_name_resolution/fresh_qualified.elisa")
