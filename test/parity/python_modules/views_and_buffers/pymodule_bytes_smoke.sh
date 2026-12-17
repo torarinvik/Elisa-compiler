@@ -23,6 +23,20 @@ PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import bytesprobe
 
+class CustomBytes(bytes):
+    def __iter__(self):
+        return iter([3, 2, 1])
+
+for data in (b"", bytes(range(256)), b"\0" * 4096, bytearray(b"abc"), [0, 255]):
+    assert bytesprobe.field_echo({"data": data}) == bytes(data)
+assert bytesprobe.field_echo({"data": CustomBytes(b"abc")}) == bytes([3, 2, 1])
+try:
+    bytesprobe.field_echo({"data": [256]})
+except OverflowError:
+    pass
+else:
+    raise AssertionError("byte field accepted an out-of-range element")
+
 assert bytesprobe.count(b"abc\x00xyz") == 7
 assert bytesprobe.echo(b"abc\x00xyz") == b"abc\x00xyz"
 assert bytesprobe.echo(b"") == b""
