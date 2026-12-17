@@ -3,8 +3,8 @@
 # region. Storing one into a binding declared outside the block must be refused, in each
 # spelling (`x.clone()`, `clone(x)`, `clone[T](x)`), as a comprehension stored there is:
 # stage1 used to accept it and leave the binding pointing at the freed region. A clone used
-# only inside its block still compiles and runs. Stage0 crashes on the refused programs, so
-# stage1's line is checked against the message the comprehension form already gives.
+# only inside its block still compiles and runs. The message and its place are stage0's for the
+# two spellings it reads; it accepts `clone[T](x)` here.
 #
 # Usage: test/parity/regions_and_memory/escapes_and_growth/clone_region_escape_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -18,7 +18,7 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
 expected_line() {
-  echo "$1.elisa:8: value in region \"scratch\" is stored into longer-lived region \"<inferred>\"; region \"scratch\" is freed first, leaving a dangling reference. Copy it into region \"<inferred>\" (or a region that outlives \"<inferred>\") before storing"
+  echo "$1.elisa:8:13-19: value in region \"scratch\" is stored into longer-lived region \"<inferred>\"; region \"scratch\" is freed first, leaving a dangling reference. Copy it into region \"<inferred>\" (or a region that outlives \"<inferred>\") before storing"
 }
 
 for fixture in reject_method reject_function reject_typed; do

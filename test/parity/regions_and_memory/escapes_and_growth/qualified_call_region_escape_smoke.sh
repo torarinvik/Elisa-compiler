@@ -20,7 +20,7 @@ trap 'rm -rf "$work"' EXIT
 
 failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
-expected='reject_qualified.elisa:10: value in region "scratch" is stored into longer-lived region "<inferred>"; region "scratch" is freed first, leaving a dangling reference. Copy it into region "<inferred>" (or a region that outlives "<inferred>") before storing'
+expected='reject_qualified.elisa:10:9-13: value in region "scratch" is stored into longer-lived region "<inferred>"; region "scratch" is freed first, leaving a dangling reference. Copy it into region "<inferred>" (or a region that outlives "<inferred>") before storing'
 
 status=0
 "$ELISAC" -emit obj -o "$work/out.o" "$FIXTURES/reject_qualified.elisa" > "$work/out.txt" 2>&1 || status=$?
