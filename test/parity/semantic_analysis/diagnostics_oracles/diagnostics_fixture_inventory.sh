@@ -297,6 +297,7 @@ NAMES=(
     declarations/duplicates_and_shadowing/destructured_duplicate_local
     regions/region_store_escapes/constructor_named_receiver
     regions/region_store_escapes/threaded_receiver_view
+    regions/region_store_escapes/scalar_darray_growth
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -592,6 +593,7 @@ EXPECTS=(
     'duplicate local "first" (already defined as local)'
     "value escapes its inferred region via store into longer-lived storage through argument 1"
     "value escapes its inferred region via store into longer-lived storage through argument 1"
+    "value in region \"<inferred>\" is stored into longer-lived region \"<region of views>\""
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"
