@@ -36,7 +36,21 @@ PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import inspect
+import sys
 import optional_pointer_errors
+
+fallback = object()
+assert optional_pointer_errors.first((fallback,)) is fallback
+try:
+    optional_pointer_errors.first(())
+except IndexError:
+    pass
+else:
+    raise AssertionError("a failed tuple lookup must propagate IndexError")
+assert optional_pointer_errors.system_defined("modules")
+assert not optional_pointer_errors.system_defined("__elisa_absent_attribute__")
+assert optional_pointer_errors.system_value("modules", fallback) is sys.modules
+assert optional_pointer_errors.system_value("__elisa_absent_attribute__", fallback) is fallback
 
 assert optional_pointer_errors.text(3) == "ready"
 assert optional_pointer_errors.text(0) is None
@@ -62,4 +76,15 @@ for function, value in ((optional_pointer_errors.text, -1),):
 assert optional_pointer_errors.object(None) is None
 PY
 
+cat > "$WORK/nonnullable.elisa" <<'ELISA'
+extern lookup(value: py::Object) -> py::Object
+def invalid(value: py::Object) -> py::Object:
+    item: py::Object = get lookup(value) else return value
+    item
+ELISA
+if bash "$ROOT/scripts/elisac_stage1.sh" -emit obj -o "$WORK/nonnullable.o" "$WORK/nonnullable.elisa" >"$WORK/diagnostic" 2>&1; then
+    echo "get accepted a nonnullable object" >&2
+    exit 1
+fi
+grep -Eq 'invalid@|optional' "$WORK/diagnostic"
 echo "pymodule optional-pointer-errors smoke OK"
