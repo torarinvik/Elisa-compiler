@@ -40,15 +40,16 @@ L39
 L44
 L55
 L72
+L82
 EOF
 )"
 
 [[ "$stage0_rows" == "$expected_rows" ]] || fail "Stage0 subset diagnostic lines changed:\n$stage0_rows"
 # An empty subset leaves its error union `<invalid>`; neither compiler adds the follow-on
 # "error union expects an error set ... got <invalid>" once the subset error is reported.
-[[ "$stage0_diagnostic_count" == 13 ]] || fail "Stage0 reported $stage0_diagnostic_count diagnostics, expected 13 with no follow-on to the empty subsets"
+[[ "$stage0_diagnostic_count" == 14 ]] || fail "Stage0 reported $stage0_diagnostic_count diagnostics, expected 14 with no follow-on to the empty subsets"
 [[ $(grep -cF 'error[...] requires at least one qualified error tag' <<< "$stage0_output") -eq 3 ]] || fail "Stage0 did not report exactly the three primary empty-subset diagnostics:\n$stage0_output"
-grep -q '^D 11$' <<< "$stage1_output" || fail "Stage1 reported an unexpected diagnostic count:\n$stage1_output"
+grep -q '^D 12$' <<< "$stage1_output" || fail "Stage1 reported an unexpected diagnostic count:\n$stage1_output"
 [[ $(grep -cF 'error[...] requires at least one qualified error tag' <<< "$stage1_output") -eq 3 ]] || fail "Stage1 did not suppress secondary Try mismatches for malformed source and destination sets:\n$stage1_output"
 [[ "$stage1_rows" == "$expected_rows" ]] || fail "Stage1 subset diagnostic lines differ:\n$stage1_rows"
 
