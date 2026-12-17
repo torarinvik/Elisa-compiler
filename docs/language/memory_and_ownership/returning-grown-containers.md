@@ -47,11 +47,14 @@ A string literal on the right of `+=` appends its UTF-8 bytes in one `extend` op
 zero bytes count toward the length. No terminator is appended.
 
 ```elisa
-def finish(text: mutable dstr) -> dstr can[Memory.Allocate, Abort.Panic]:
-    text += "."
-    text
+def greeting() -> dstr can[Memory.Allocate, Abort.Panic]:
+    message: mutable dstr = ""
+    message += "Hello"
+    message += "!"
+    message
 ```
 
+An empty string starts with zero capacity and allocates on first growth.
 Use `darray[u8]` for binary data. Both types accept `buffer += "abc"`
 and `buffer <- buffer.extend("abc")`. To append a borrowed `sview`,
 use `buffer <- buffer.extend(part)`. A single byte still appends one
