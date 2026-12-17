@@ -40,7 +40,7 @@ def main() -> None:
     refused(copy_twice, {"read": source, "written": target}, target, names=("again", "pair"))
     refused(copy_twice, {"read": again, "written": target}, again, names=("again", "pair"))
     # Repeated readers are legal across the inline and heap-backed checks.
-    for count in (47, 48, 49, 512):
+    for count in (47, 48, 49, 255, 256, 257, 512):
         targets = [array("q", [0, 0]) for _ in range(count)]
         pairs = [{"read": source, "written": out} for out in targets]
         copy_groups(pairs[:-1], pairs[-1:])
@@ -50,6 +50,11 @@ def main() -> None:
         refused(copy_groups, pairs[:-1], [{"read": targets[0], "written": targets[-1]}],
                 names=("first", "second"))
         refused(copy_groups, pairs + [pairs[0]], [], names=("first", "first"))
+        # Partial overlap across different starts must also stop all writes.
+        storage = array("q", [1, 2, 3])
+        refused(copy_groups, [*pairs, {"read": source, "written": memoryview(storage)[1:]}],
+                [{"read": memoryview(storage)[:2], "written": again}], names=("first", "second"))
+        assert list(storage) == [1, 2, 3]
         assert targets[0][0] == 91
         for out in targets:
             out.append(0)
