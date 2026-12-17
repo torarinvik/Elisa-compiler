@@ -5,6 +5,8 @@
 # element. Both compilers refuse each line of test/parity/fixtures/view_access/refused.elisa
 # in the same words and accept accepted.elisa beside it, where a slice of something writable
 # is kept as a writable view and `mutable v: view[T]` takes one read-only view after another.
+# They also accept accepted_generic.elisa, a view of a generic struct written with the
+# callee's type parameter.
 # Stage1 also refuses refused_in_second_branch.elisa: a conditional may give its second value.
 set -euo pipefail
 
@@ -109,10 +111,12 @@ expect_refusals() {
 
 for compiler in stage0 stage1; do
     expect_refusals refused "$compiler"
-    analyze accepted "$compiler" || {
-        grep -v 'warning:' "$WORK/accepted.$compiler.log" | head -n 20 >&2 || true
-        fail "$compiler refused a view where what it allows is enough"
-    }
+    for accepted in accepted accepted_generic; do
+        analyze "$accepted" "$compiler" || {
+            grep -v 'warning:' "$WORK/$accepted.$compiler.log" | head -n 20 >&2 || true
+            fail "$compiler refused a view where what it allows is enough ($accepted)"
+        }
+    done
 done
 expect_refusals refused_in_second_branch stage1
 echo "  both compilers refuse a read-only view where a writable one is expected, in the same words"
