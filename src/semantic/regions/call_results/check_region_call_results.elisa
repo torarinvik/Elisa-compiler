@@ -13,17 +13,26 @@ and follows it through locals, fields and tuples.
 It also tells the check of freed regions what each local points into (borrow_origins.elisa).
 
 A function is read when it opens a region, or when it returns something that cannot own storage
-and declares a container, whose buffer ends with the call.
+and has a local that does, whose buffers end with the call.
 """
 include "./borrow_origins.elisa"
 include "./borrow_facts.elisa"
+include "./borrow_pool.elisa"
+include "./borrow_state.elisa"
 include "./borrowing_functions.elisa"
+include "./parameter_parts.elisa"
 include "./borrowed_types.elisa"
+include "./reached_types.elisa"
 include "./borrowed_values.elisa"
 include "./borrowed_calls.elisa"
+include "./borrowed_places.elisa"
+include "./borrowed_patterns.elisa"
+include "./borrowed_items.elisa"
+include "./kept_values.elisa"
 include "./borrow_statements.elisa"
+include "./borrow_targets.elisa"
 include "./borrow_summaries.elisa"
-include "./grown_structs.elisa"
+include "./aggregate_returns.elisa"
 
 extend Semantic:
     private:
@@ -33,7 +42,7 @@ extend Semantic:
                     return true if borrow_opens_region(body)
                     return false if function.return_type_id == 0 or auto_region_params_mention_arena(parameters)
                     answer: BorrowTypeAnswer = borrow_type_answer(function.return_type_id, state, table)
-                    return answer.carries and not answer.owns_storage and borrow_makes_container(body)
+                    return answer.carries and not answer.owns_storage and borrow_makes_owner(body, state, table)
                 false
 
         def borrow_opens_region(statements: darray[Ast::Stmt]) -> bool:
@@ -49,29 +58,38 @@ extend Semantic:
                     return true if found
                 false
 
-        def borrow_makes_container(statements: darray[Ast::Stmt]) -> bool:
+        # A statement declares a container, or a struct that holds one.
+        def borrow_makes_owner(statements: darray[Ast::Stmt], state: mutable BorrowState&, table: SymbolTable&) -> bool:
             can Memory.Allocate, Abort.Panic:
-                for statement in statements:
+                for statement in statements |state|:
                     found: bool = match statement:
-                        Stmt.VarDecl(_, type_expression, value, _): borrow_declares_container(type_expression, value)
-                        Stmt.Block(_, _, _, body, _): borrow_makes_container(body)
-                        Stmt.If(_, then_body, else_body, _): borrow_makes_container(then_body) or borrow_makes_container(else_body)
-                        Stmt.While(_, body, _): borrow_makes_container(body)
-                        Stmt.For(_, _, _, body, _): borrow_makes_container(body)
-                        Stmt.Match(_, arms, _): any arm in arms where borrow_makes_container(arm.body)
+                        Stmt.VarDecl(_, type_expression, value, _): borrow_declares_owner(type_expression, value, state, table)
+                        Stmt.Assign(Expr.Array(_, _), TokenKind.Assign, Expr.Array(values, _), _): any value in values where borrow_declares_owner(Ast::Expr.Absent, value, state, table)
+                        Stmt.Assign(_, TokenKind.Assign, value, _): borrow_declares_owner(Ast::Expr.Absent, value, state, table)
+                        Stmt.Block(_, _, _, body, _): borrow_makes_owner(body, state, table)
+                        Stmt.If(_, then_body, else_body, _): borrow_makes_owner(then_body, state, table) or borrow_makes_owner(else_body, state, table)
+                        Stmt.While(_, body, _): borrow_makes_owner(body, state, table)
+                        Stmt.For(_, _, _, body, _): borrow_makes_owner(body, state, table)
+                        Stmt.Match(_, arms, _): any arm in arms where borrow_makes_owner(arm.body, state, table)
                         _: false
                     return true if found
                 false
 
+        def borrow_declares_owner(type_expression: Ast::Expr, value: Ast::Expr, state: mutable BorrowState&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if borrow_declares_container(type_expression, value, state)
+                type_id: u32 = borrow_value_type_id(value, state, table) if type_expression is Ast::Expr.Absent else region_escape_annotation_type_id(type_expression, table)
+                type_id != 0 and borrow_type_answer(type_id, state, table).owns_storage
+
         # Report FINDING unless another check already refuses that statement. The return walk's
         # own row for the same region takes the precedence of this one, which hides the less
         # exact sentence beside it, unless the storage itself is returned.
-        def borrow_report(finding: BorrowFinding, table: mutable SymbolTable&) -> void:
+        def borrow_report(finding: BorrowFinding, file: Ast::File&, table: mutable SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
                 line: u32 = finding.position.line
                 if finding.destination != "":
                     return if any diagnostic in table.diagnostics where diagnostic.line == line and diagnostic.kind in {DiagnosticKind.RegionStoreEscape, DiagnosticKind.LocalRegionReferenceEscape}
-                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscape, name: finding.destination, pos: finding.position, line: line, expected: "", actual: finding.region, state_code: 1})
+                    table.diagnostics <- table.diagnostics.push(borrow_kept_diagnostic(finding, file))
                     return
                 for row in 0..<table.diagnostics.count |table|:
                     continue if table.diagnostics[row].line != line
@@ -110,15 +128,15 @@ extend Semantic:
     public:
         # The result says where the locals of each function that frees a region may point.
         def check_region_call_results(file: Ast::File&, table: mutable SymbolTable&) -> BorrowOrigins:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 state: mutable BorrowState = borrow_collect_functions(file, table) can Global{Read,Write}
                 for index in 0..<state.functions.count |state, table|:
                     continue if state.functions[index].settled or not borrow_function_is_checked(state.functions[index], state, table)
                     _ = borrow_summary(index, state, file, table)
                 for finding in state.findings |table|:
-                    borrow_report(finding, table)
-                for grown in state.grown_returns |table|:
-                    borrow_report_grown(grown, table)
+                    borrow_report(finding, file, table)
+                for returned in state.aggregate_returns |table|:
+                    borrow_report_aggregate(returned, table)
                 # The rest are read for what their locals borrow alone.
                 for index in 0..<state.functions.count |state, table|:
                     continue if state.functions[index].settled or not borrow_handles_arena(state.functions[index].declaration)

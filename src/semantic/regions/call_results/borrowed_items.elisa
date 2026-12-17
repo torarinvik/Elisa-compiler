@@ -1,0 +1,140 @@
+"""
+What the variables of a loop, a comprehension or a query borrow: the items of what is walked
+over, or the parts of each item.
+
+    for name, rows in table:
+    for {items: kept} in all:
+    for index, rows in all.enumerate():
+    for item in all where item is Holding.Held(rows, _):
+    first rows in all where rows.count > 0
+"""
+extend Semantic:
+    private:
+        # What a query gives: an answer about the items, one of them, or a container of them.
+        const enum BorrowQueryResult of u8:
+            Answer
+            Item
+            Items
+
+        struct BorrowQuery:
+            result: BorrowQueryResult = BorrowQueryResult.Items
+            # The expression in place of a projection is a second condition.
+            is_guarded: mutable bool = false
+
+        # A walk over the items of SOURCE for which CONDITION is true.
+        struct BorrowWalk:
+            source: Ast::Expr
+            condition: Ast::Expr = Ast::Expr.Absent
+            # The first variable is the number of the item.
+            is_numbered: bool = false
+
+        # The queries of the program by the scope numbers of their nodes. A collecting
+        # comprehension has none.
+        def borrow_collect_queries(annotations: darray[Ast::EnumAnnotation]&) -> dict[u32, BorrowQuery]:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                for annotation in annotations |queries: mutable dict[u32, BorrowQuery] = {}| -> queries:
+                    query_id: u32 = Ast::query_scope_id_from_offset(annotation.offset)
+                    if annotation.owner == "__query":
+                        result: BorrowQueryResult = match annotation.name:
+                            "first" | "min" | "max": BorrowQueryResult.Item
+                            "each": BorrowQueryResult.Items
+                            _: BorrowQueryResult.Answer
+                        queries <- queries.put(query_id, BorrowQuery{result: result})
+                    elif annotation.owner == "__query_guard":
+                        if queries.get(query_id) is query:
+                            queries <- queries.put(query_id, BorrowQuery{result: query.result, is_guarded: true})
+
+        def borrow_walk(head: Ast::Expr, state: BorrowState&) -> BorrowWalk:
+            can Memory.Allocate, Abort.Panic:
+                match head:
+                    Expr.Refinement(source, condition, _):
+                        walk: BorrowWalk = borrow_walk(source, state)
+                        return BorrowWalk{source: walk.source, condition: condition, is_numbered: walk.is_numbered}
+                    Expr.Call(Expr.Field(source, method, _), arguments, _, _) if method == "enumerate" and arguments.count == 0:
+                        return BorrowWalk{source: source, is_numbered: true} if pft_chain_first(state.functions_by_name, method) == SYMBOL_INDEX_ROW_NONE
+                    _:
+                        pass
+                BorrowWalk{source: head}
+
+        # Declare the VARIABLES of a walk over HEAD. FIELDS are the fields of an item that they
+        # are for, where the program says so. ITEM is the place that a variable stands for.
+        def borrow_bind_items(variables: darray[sview @source], fields: darray[sview @source], head: Ast::Expr, item: BorrowAlias, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                walk: BorrowWalk = borrow_walk(head, state)
+                value: BorrowMatched = borrow_scrutinee(walk.source, state, file, table)
+                source: BorrowMatched = BorrowMatched{facts: value.facts, type_id: borrow_stripped_type_id(value.type_id, table)}
+                each: BorrowMatched = borrow_walked_item(walk.source, source, state, table)
+                numbers: usize = 1 if walk.is_numbered and variables.count > 1 else 0
+                count: usize = variables.count - numbers
+                first_local: usize = state.locals.count
+                for index in 0..<variables.count |state, table|:
+                    if index < numbers:
+                        borrow_push_local(variables[index], Ast::Expr.Absent, region_escape_named_type_id("i64", table), BorrowFacts{}, state)
+                        continue
+                    part: BorrowMatched = borrow_item_part(source, each, fields, index - numbers, count, state, table)
+                    borrow_push_local(variables[index], Ast::Expr.Absent, part.type_id, part.facts, state)
+                    state.locals[state.locals.count - 1].refers <- item
+                borrow_filter(walk.condition, first_local + numbers, state, file, table)
+
+        # One item of SOURCE, the value of WRITTEN. Only items of a known type that can borrow do,
+        # so copying the bytes of a view borrows nothing.
+        def borrow_walked_item(written: Ast::Expr, source: BorrowMatched, state: mutable BorrowState&, table: SymbolTable&) -> BorrowMatched:
+            can Memory.Allocate, Abort.Panic:
+                return BorrowMatched{} if source.facts.mask == 0
+                # Each chunk is a view of what is cut up.
+                return BorrowMatched{facts: borrow_whole_facts(source.facts)} if written is Expr.Call(callee, _, _, _) and borrow_callee_name(callee) == "chunks_exact"
+                return BorrowMatched{} if not borrow_is_container(source.type_id, table) or not borrow_elements_carry(source.type_id, state, table)
+                item_id: u32 = 0 if interned_name(source.type_id, table) == "dict" else borrow_element_type_id(source.type_id, table)
+                BorrowMatched{facts: borrow_part_facts(source.facts, BORROW_ELEMENTS, state.pool), type_id: item_id}
+
+        # What the variable at INDEX of COUNT stands for in each item, EACH, of SOURCE.
+        def borrow_item_part(source: BorrowMatched, each: BorrowMatched, fields: darray[sview @source], index: usize, count: usize, state: mutable BorrowState&, table: SymbolTable&) -> BorrowMatched:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return borrow_labelled_part(each, BorrowVariant{}, "", fields[index], state, table) if fields.count == count
+                return each if count == 1
+                # The key and the value.
+                return borrow_matched_part(source, BORROW_ELEMENTS, interned_elem(source.type_id, index.u32(), table), state, table) if interned_name(source.type_id, table) == "dict" and count == 2
+                borrow_matched_element(each, index, count, state, table)
+
+        # Read the CONDITION of a walk whose item is the local in row ITEM. It may be a pattern
+        # for the item: `for item in all where Holding.Held(rows, _)`.
+        def borrow_filter(condition: Ast::Expr, item: usize, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                match condition:
+                    Expr.Binary(left, TokenKind.And, right, _):
+                        borrow_filter(left, item, state, file, table)
+                        borrow_condition(right, state, file, table)
+                    Expr.Call(head, _, _, _) if borrow_called_variant(head, state, table).known:
+                        borrow_bind_tested(condition, BorrowMatched{facts: state.locals[item].facts, type_id: state.locals[item].type_id}, state.locals.count, state, table)
+                    _:
+                        borrow_condition(condition, state, file, table)
+
+        # The fields that the variables of the loop at POSITION are for: `{name, items: kept}`.
+        def borrow_loop_fields(position: Ast::Pos, state: BorrowState&) -> darray[sview @source]:
+            can Memory.Allocate, Abort.Panic:
+                [annotation.owner for annotation in state.loop_fields if annotation.offset == position.offset and annotation.line == position.line]
+
+        # A comprehension or a query, whose node keeps only the first of its variables.
+        def borrow_comprehension(variable: sview @source, iterable: Ast::Expr, condition: Ast::Expr, body: Ast::Expr, query_id: u32, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                first_local: usize = state.locals.count
+                variables: mutable darray[sview @source] = [variable]
+                for row in 0..<table.query_binder_offsets.count |variables|:
+                    variables.push(table.query_binder_names[row]) if query_id != 0 and Ast::query_scope_id_from_offset(table.query_binder_offsets[row]) == query_id
+                query: BorrowQuery = borrow_query(query_id, state)
+                borrow_bind_items(variables, [], iterable, BorrowAlias{}, state, file, table)
+                # The first of several variables is not the whole item.
+                item: BorrowFacts = state.locals[first_local].facts if variables.count == 1 else (borrow_union(held, state.locals[first_local + index].facts) for index in 0..<variables.count with held: BorrowFacts = BorrowFacts{})
+                borrow_filter(condition, first_local, state, file, table)
+                made: BorrowFacts = borrow_made_value(body, state, file, table)
+                given: BorrowFacts = item if body is Ast::Expr.Absent or query.is_guarded else made
+                borrow_close_scope(first_local, state.regions.count, state)
+                match query.result:
+                    BorrowQueryResult.Answer: BorrowFacts{}
+                    BorrowQueryResult.Item: given
+                    _: borrow_container(0, given, &state.pool)
+
+        def borrow_query(query_id: u32, state: BorrowState&) -> BorrowQuery:
+            can Abort.Panic:
+                return query if state.queries.get(query_id) is query
+                BorrowQuery{}

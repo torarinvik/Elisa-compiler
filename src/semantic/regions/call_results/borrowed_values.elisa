@@ -6,18 +6,18 @@ also records what it does to locals: the assignments in its blocks, and what a m
 extend Semantic:
     private:
         def borrow_value(expression: Ast::Expr, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 match expression:
-                    Expr.Ident(name, _):
-                        local: (found: bool, row: usize) = borrow_local_row(name, state)
-                        return state.locals[local.row].facts if local.found
+                    Expr.Ident(_, _):
+                        place: BorrowPlace = borrow_place_of(expression, state)
+                        return borrow_place_facts(place, state) if place.found
                         return BorrowFacts{}
                     Expr.Paren(inner, _) | Expr.Move(inner, _):
                         return borrow_value(inner, state, file, table)
-                    # `get GUARDED else FALLBACK`.
-                    Expr.Refinement(fallback, guarded, _):
+                    # `get GUARDED else FALLBACK` and `items[index] else FALLBACK`.
+                    Expr.Refinement(fallback, guarded, _) | Expr.Binary(guarded, TokenKind.Else, fallback, _):
                         found: BorrowFacts = borrow_value(guarded, state, file, table)
-                        return borrow_join(found, borrow_value(fallback, state, file, table), state)
+                        return borrow_join(found, borrow_value(fallback, state, file, table), &state.pool)
                     Expr.Unary(operator, operand, _):
                         return borrow_place(operand, state, file, table) if operator == TokenKind.Ampersand
                         operand_facts: BorrowFacts = borrow_value(operand, state, file, table)
@@ -25,9 +25,9 @@ extend Semantic:
                         return operand_facts
                     Expr.Field(object, field, _):
                         object_facts: BorrowFacts = borrow_value(object, state, file, table)
-                        field_facts: BorrowFacts = borrow_field_facts(object_facts, field, state)
-                        return BorrowFacts{} if field_facts.mask == 0 or not borrow_field_carries(object, field, state, table)
-                        return field_facts
+                        return BorrowFacts{} if object_facts.mask == 0 or not borrow_field_carries(object, field, state, table)
+                        return borrow_named_payload(object_facts, borrow_value_type_id(object, state, table), field, state, table) if borrow_tells_payloads(object_facts, state.pool)
+                        return borrow_part_facts(object_facts, borrow_name(field, &state.pool), state.pool)
                     Expr.Index(object, index, _):
                         _ = borrow_value(index, state, file, table)
                         return borrow_element(object, state, file, table)
@@ -37,7 +37,7 @@ extend Semantic:
                     Expr.Slice(object, low, high, _):
                         _ = borrow_value(low, state, file, table)
                         _ = borrow_value(high, state, file, table)
-                        return borrow_whole_facts(borrow_storage(object, state, file, table))
+                        return borrow_storage(object, state, file, table)
                     Expr.RegionNew(operand, region, _):
                         made: BorrowFacts = borrow_value(operand, state, file, table)
                         return borrow_plain_facts(made.mask | (borrow_current_storage(state) if region == "" else borrow_region_mask(region, state)))
@@ -46,14 +46,14 @@ extend Semantic:
                         _ = borrow_value(right, state, file, table)
                         return BorrowFacts{}
                     Expr.Array(elements, _) | Expr.SetLit(elements, _):
-                        return borrow_plain_facts(borrow_values_union(elements, state, file, table))
+                        return borrow_container(0, borrow_values_union(elements, state, file, table), &state.pool)
                     Expr.DictLit(entries, _):
-                        entry_masks: darray[u64] = [borrow_value(entry.key, state, file, table).mask | borrow_value(entry.value, state, file, table).mask for entry in entries]
-                        return borrow_plain_facts((union | mask for mask in entry_masks with union: u64 = 0))
+                        return for entry in entries |made: BorrowFacts = BorrowFacts{}, state, table| -> borrow_container(0, made, &state.pool):
+                            made <- borrow_join(made, borrow_made_value(entry.key, state, file, table), &state.pool)
+                            made <- borrow_join(made, borrow_made_value(entry.value, state, file, table), &state.pool)
                     Expr.Tuple(elements, _):
-                        names: darray[sview @source] = [vro_tag(position) for position in 0..<elements.count]
-                        rows: darray[BorrowFacts] = [borrow_value(element, state, file, table) for element in elements]
-                        return borrow_fields(&names, &rows, state)
+                        parts: darray[BorrowPart] = [BorrowPart{name: borrow_tuple_name(position, "", &state.pool), facts: borrow_made_value(elements[position], state, file, table)} for position in 0..<elements.count]
+                        return borrow_struct(parts, &state.pool)
                     Expr.Construct(type_expression, fields, _):
                         return borrow_construct(region_escape_type_head_name(type_expression), fields, state, file, table)
                     Expr.RecordUpdate(base, fields, _):
@@ -61,26 +61,25 @@ extend Semantic:
                     Expr.If(condition, then_value, else_value, _):
                         first_local: usize = state.locals.count
                         borrow_condition(condition, state, file, table)
+                        before: darray[BorrowFacts] = borrow_snapshot(state)
                         then_facts: BorrowFacts = borrow_value(then_value, state, file, table)
+                        then_locals: darray[BorrowFacts] = borrow_snapshot(state)
+                        borrow_restore(&before, state)
+                        else_facts: BorrowFacts = borrow_value(else_value, state, file, table)
+                        borrow_join_snapshot(&then_locals, state)
                         borrow_close_scope(first_local, state.regions.count, state)
-                        return borrow_join(then_facts, borrow_value(else_value, state, file, table), state)
+                        return borrow_join(then_facts, else_facts, &state.pool)
                     Expr.Match(scrutinee, arms, _):
-                        return borrow_arms(borrow_value(scrutinee, state, file, table), arms, state, file, table)
+                        return borrow_arms(borrow_scrutinee(scrutinee, state, file, table), arms, state, file, table)
                     Expr.Catch(guarded, arms, _):
                         # Without an error the value is the guarded one.
                         guarded_facts: BorrowFacts = borrow_value(guarded, state, file, table)
-                        return borrow_join(guarded_facts, borrow_arms(guarded_facts, arms, state, file, table), state)
+                        return borrow_join(guarded_facts, borrow_arms(BorrowMatched{facts: guarded_facts}, arms, state, file, table), &state.pool)
                     Expr.GetElse(guarded, recovery, _):
                         found: BorrowFacts = borrow_value(guarded, state, file, table)
-                        return borrow_join(found, borrow_branch(recovery, state, file, table), state)
-                    Expr.Comprehension(variable, iterable, condition, body, _, _):
-                        first_local: usize = state.locals.count
-                        iterable_facts: BorrowFacts = borrow_value(iterable, state, file, table)
-                        borrow_push_local(variable, Ast::Expr.Absent, borrow_element_type_id(borrow_value_type_id(iterable, state, table), table), borrow_item_facts(iterable, iterable_facts, state, table), state)
-                        _ = borrow_value(condition, state, file, table)
-                        body_facts: BorrowFacts = borrow_value(body, state, file, table)
-                        borrow_close_scope(first_local, state.regions.count, state)
-                        return borrow_plain_facts(body_facts.mask)
+                        return borrow_join(found, borrow_branch(recovery, state, file, table), &state.pool)
+                    Expr.Comprehension(variable, iterable, condition, body, _, query_id):
+                        return borrow_comprehension(variable, iterable, condition, body, query_id, state, file, table)
                     Expr.Block(statements, value, _, _):
                         first_local: usize = state.locals.count
                         open_regions: usize = state.regions.count
@@ -99,18 +98,50 @@ extend Semantic:
                     _:
                         return BorrowFacts{}
 
-        def borrow_values_union(expressions: darray[Ast::Expr], state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> u64:
-            can Memory.Allocate, Abort.Panic:
-                for expression in expressions |union: u64 = 0, state, table| -> union:
-                    union <- union | borrow_value(expression, state, file, table).mask
+        # What any of EXPRESSIONS borrows.
+        def borrow_values_union(expressions: darray[Ast::Expr], state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                for expression in expressions |held: BorrowFacts = BorrowFacts{}, state, table| -> held:
+                    held <- borrow_join(held, borrow_made_value(expression, state, file, table), &state.pool)
+
+        # EXPRESSION inside another value, or as an argument: a container that is written out
+        # there is made where it is read.
+        def borrow_made_value(expression: Ast::Expr, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                value: BorrowFacts = borrow_value(expression, state, file, table)
+                borrow_stored_in(borrow_current_storage(state), value) if borrow_writes_container(expression, state) else value
+
+        def borrow_writes_container(expression: Ast::Expr, state: BorrowState&) -> bool:
+            can Abort.Panic:
+                match expression:
+                    Expr.Paren(inner, _): borrow_writes_container(inner, state)
+                    Expr.Array(elements, _) | Expr.SetLit(elements, _): elements.count > 0
+                    Expr.DictLit(entries, _): entries.count > 0
+                    Expr.Comprehension(_, _, _, _, _, query_id): borrow_query(query_id, state).result == BorrowQueryResult.Items
+                    Expr.If(_, then_value, else_value, _): borrow_writes_container(then_value, state) or borrow_writes_container(else_value, state)
+                    Expr.Refinement(fallback, _, _) | Expr.Binary(_, TokenKind.Else, fallback, _): borrow_writes_container(fallback, state)
+                    Expr.Match(_, arms, _): any arm in arms where borrow_ends_in_container(arm.body, state)
+                    Expr.Block(_, value, _, _): borrow_writes_container(value, state)
+                    _: false
+
+        # The value that STATEMENTS end in can be such a container.
+        def borrow_ends_in_container(statements: darray[Ast::Stmt], state: BorrowState&) -> bool:
+            can Abort.Panic:
+                return false if statements.count == 0
+                match statements[statements.count - 1]:
+                    Stmt.Expr(value, _): borrow_writes_container(value, state)
+                    Stmt.If(_, then_body, else_body, _): borrow_ends_in_container(then_body, state) or borrow_ends_in_container(else_body, state)
+                    Stmt.Match(_, arms, _): any arm in arms where borrow_ends_in_container(arm.body, state)
+                    Stmt.Block(_, _, _, body, _): borrow_ends_in_container(body, state)
+                    _: false
 
         # A place whose address is taken or which is sliced: unlike a value read from it, it
         # borrows from what holds it whatever its own type is.
         def borrow_place(expression: Ast::Expr, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 match expression:
                     Expr.Field(object, field, _):
-                        return borrow_field_facts(borrow_place(object, state, file, table), field, state)
+                        return borrow_part_facts(borrow_place(object, state, file, table), borrow_name(field, &state.pool), state.pool)
                     Expr.Index(object, index, _):
                         _ = borrow_value(index, state, file, table)
                         return borrow_plain_facts(borrow_place(object, state, file, table).mask)
@@ -122,38 +153,33 @@ extend Semantic:
         # What holds the elements of EXPRESSION: the buffer it points to, or, for a fixed array or
         # a struct, the place itself.
         def borrow_storage(expression: Ast::Expr, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 type_id: u32 = borrow_stripped_type_id(borrow_value_type_id(expression, state, table), table)
                 pointed: bool = type_id == 0 or interned_kind(type_id, table) == SemTypeKind.String or (borrow_is_container(type_id, table) and interned_name(type_id, table) != "array")
                 borrow_value(expression, state, file, table) if pointed else borrow_place(expression, state, file, table)
 
         def borrow_element(object: Ast::Expr, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 facts: BorrowFacts = borrow_value(object, state, file, table)
                 return BorrowFacts{} if facts.elements == 0
                 element_id: u32 = borrow_element_type_id(borrow_value_type_id(object, state, table), table)
                 return BorrowFacts{} if not borrow_type_carries(element_id, state, table)
-                borrow_plain_facts(facts.elements)
+                borrow_part_facts(facts, BORROW_ELEMENTS, state.pool)
 
         # A struct literal. A container written out in it is made where the literal is read.
         def borrow_construct(owner: sview, fields: darray[Ast::FieldInit], state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
-            can Memory.Allocate, Abort.Panic:
-                names: mutable darray[sview @source] = []
-                rows: mutable darray[BorrowFacts] = []
-                copied: mutable BorrowFacts = BorrowFacts{}
-                for field in fields |names, rows, copied, state, table|:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                made: (parts: darray[BorrowPart], copied: BorrowFacts) = for field in fields |parts: mutable darray[BorrowPart] = [], copied: BorrowFacts = BorrowFacts{}, state, table| -> (parts, copied):
                     if field.is_copy_base:
                         copied <- borrow_value(field.value, state, file, table)
                         continue
-                    names.push(field.name)
-                    rows.push(borrow_field_value(owner, field, state, file, table))
-                made: BorrowFacts = borrow_fields(&names, &rows, state)
-                return made if borrow_facts_are_empty(copied)
-                for index in 0..<names.count |facts: BorrowFacts = copied, state| -> facts:
-                    facts <- borrow_with_field(facts, names[index], rows[index], state)
+                    parts.push(BorrowPart{name: borrow_name(field.name, &state.pool), facts: borrow_field_value(owner, field, state, file, table)})
+                return borrow_struct(made.parts, &state.pool) if made.copied.mask == 0
+                for part in made.parts |facts: BorrowFacts = made.copied, state| -> facts:
+                    facts <- borrow_with_part(facts, part.name, part.facts, &state.pool)
 
         def borrow_field_value(owner: sview, field: Ast::FieldInit, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 value: BorrowFacts = borrow_value(field.value, state, file, table)
                 # An empty literal has no storage to borrow.
                 empty: bool = match field.value:
@@ -167,42 +193,26 @@ extend Semantic:
                 borrow_stored_in(borrow_current_storage(state) if own_storage else 0, value)
 
         def borrow_record_update(base: Ast::Expr, fields: darray[Ast::FieldInit], state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 base_facts: BorrowFacts = borrow_value(base, state, file, table)
+                owner: sview @source = interned_name(borrow_stripped_type_id(borrow_value_type_id(base, state, table), table), table)
                 for field in fields |facts: BorrowFacts = base_facts, state, table| -> facts:
-                    stored: BorrowFacts = borrow_value(field.value, state, file, table)
-                    facts <- borrow_with_field(facts, field.name, stored, state) if stored.mask != 0 or facts.field_count != 0
+                    stored: BorrowFacts = borrow_field_value(owner, field, state, file, table)
+                    facts <- borrow_with_part(facts, borrow_name(field.name, &state.pool), stored, &state.pool) if stored.mask != 0 or facts.mask != 0
 
-        # Read CONDITION and give each name an `is` in it binds what the tested value borrows.
+        # Read CONDITION and give each name that an `is` in it binds what its part of the tested value borrows.
         def borrow_condition(condition: Ast::Expr, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> void:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 match condition:
                     Expr.Paren(inner, _) | Expr.Unary(TokenKind.Not, inner, _):
                         borrow_condition(inner, state, file, table)
                     Expr.Binary(tested, TokenKind.Is, pattern, _):
-                        tested_facts: BorrowFacts = borrow_value(tested, state, file, table)
-                        tested_id: u32 = borrow_value_type_id(tested, state, table) if tested_facts.mask != 0 else 0
-                        match pattern:
-                            Expr.Ident(name, _):
-                                # `x is y` takes the value out of an optional.
-                                held_id: u32 = interned_elem(tested_id, 0, table) if interned_kind(tested_id, table) == SemTypeKind.Optional else tested_id
-                                borrow_push_local(name, Ast::Expr.Absent, held_id, tested_facts, state)
-                            _:
-                                borrow_bind_pattern(pattern, borrow_whole_facts(tested_facts), state)
+                        value: BorrowMatched = borrow_scrutinee(tested, state, file, table)
+                        # `x is y` takes the value out of an optional.
+                        held_id: u32 = interned_elem(value.type_id, 0, table) if interned_kind(value.type_id, table) == SemTypeKind.Optional else value.type_id
+                        borrow_bind_tested(pattern, BorrowMatched{facts: value.facts, type_id: held_id}, state.locals.count, state, table)
                     Expr.Binary(left, _, right, _):
                         borrow_condition(left, state, file, table)
                         borrow_condition(right, state, file, table)
                     _:
                         _ = borrow_value(condition, state, file, table)
-
-        # The names a pattern written as an expression binds: `Shape.Circle(radius)`.
-        def borrow_bind_pattern(pattern: Ast::Expr, facts: BorrowFacts, state: mutable BorrowState&) -> void:
-            can Memory.Allocate, Abort.Panic:
-                match pattern:
-                    Expr.Ident(name, _):
-                        borrow_push_local(name, Ast::Expr.Absent, 0, facts, state)
-                    Expr.Call(_, arguments, _, _):
-                        for argument in arguments |state|:
-                            borrow_bind_pattern(argument, facts, state)
-                    _:
-                        pass

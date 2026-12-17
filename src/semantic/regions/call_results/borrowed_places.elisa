@@ -1,0 +1,148 @@
+"""
+The places a function writes to: a local, or a part of one such as a field of a struct it holds
+or an element of either.
+
+    region inner:
+        rows: mutable Rows = Rows{name: name, items: []}
+        rows.items.push(1)
+        return rows.items
+
+The literal gives `items` no storage; the push does, so from there on `items`, and nothing else
+of `rows`, lives in `inner`. A function that is given `rows` to write to grows it where `rows`
+was made.
+"""
+extend Semantic:
+    private:
+        # A local, and the way from there to a part of it, each step the name of a part.
+        struct BorrowPlace:
+            found: bool = false
+            row: usize = 0
+            steps: darray[u32] = []
+
+        # A place that a local stands for, its steps being rows of state.alias_steps.
+        struct BorrowAlias:
+            found: bool = false
+            row: usize = 0
+            first_step: usize = 0
+            step_count: usize = 0
+
+        def borrow_alias(place: BorrowPlace, state: mutable BorrowState&) -> BorrowAlias:
+            can Memory.Allocate, Abort.Panic:
+                first_step: usize = state.alias_steps.count
+                for step in place.steps |state|:
+                    state.alias_steps.push(step)
+                BorrowAlias{found: place.found, row: place.row, first_step: first_step, step_count: place.steps.count}
+
+        # The place that STEPS lead to from the one ALIAS stands for.
+        def borrow_aliased_place(alias: BorrowAlias, steps: darray[u32], state: BorrowState&) -> BorrowPlace:
+            can Memory.Allocate, Abort.Panic:
+                way: mutable darray[u32] = [state.alias_steps[row] for row in alias.first_step..<alias.first_step + alias.step_count]
+                for step in steps |way|:
+                    way.push(step)
+                BorrowPlace{found: alias.found, row: alias.row, steps: way}
+
+        # The place that EXPRESSION names. A reference to a place stands for that place.
+        def borrow_place_of(expression: Ast::Expr, state: mutable BorrowState&) -> BorrowPlace:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                match expression:
+                    Expr.Ident(name, _):
+                        local: (found: bool, row: usize) = borrow_local_row(name, state)
+                        return BorrowPlace{} if not local.found
+                        return borrow_aliased_place(state.locals[local.row].refers, [], state) if state.locals[local.row].refers.found
+                        return BorrowPlace{found: true, row: local.row}
+                    Expr.Field(object, field, _):
+                        return borrow_place_in(borrow_place_of(object, state), borrow_name(field, &state.pool))
+                    Expr.Index(object, _, _) | Expr.IndexN(object, _, _):
+                        return borrow_place_in(borrow_place_of(object, state), BORROW_ELEMENTS)
+                    # A slice has the elements of what it is cut from.
+                    Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Unary(TokenKind.Ampersand, inner, _) | Expr.Slice(inner, _, _, _):
+                        return borrow_place_of(inner, state)
+                    Expr.Call(Expr.Field(object, method, _), _, _, _):
+                        return borrow_place_of(object, state) if SemanticRegionEscapeViewMethod::is_view_method(method) else BorrowPlace{}
+                    _:
+                        return BorrowPlace{}
+
+        # The part of HOLDER called STEP.
+        def borrow_place_in(holder: BorrowPlace, step: u32) -> BorrowPlace:
+            can Memory.Allocate, Abort.Panic:
+                return holder if not holder.found
+                steps: mutable darray[u32] = [before for before in holder.steps]
+                steps.push(step)
+                BorrowPlace{found: true, row: holder.row, steps: steps}
+
+        # What PLACE borrows now.
+        def borrow_place_facts(place: BorrowPlace, state: BorrowState&) -> BorrowFacts:
+            can Abort.Panic:
+                borrow_facts_at(state.locals[place.row].facts, &place.steps, state.pool)
+
+        # The interned type of what PLACE names, 0 where it is not known.
+        def borrow_place_type_id(place: BorrowPlace, state: BorrowState&, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                for step in place.steps |type_id: u32 = state.locals[place.row].type_id| -> type_id:
+                    holder: u32 = borrow_stripped_type_id(type_id, table)
+                    type_id <- borrow_element_type_id(holder, table) if step == BORROW_ELEMENTS else region_escape_field_type_id(interned_name(holder, table), state.pool.names[step.usize()], table) if holder != 0 else 0
+
+        # Something that borrows STORED is put in PLACE. REPLACES: what was there before is gone.
+        def borrow_store(place: BorrowPlace, stored: BorrowFacts, replaces: bool, state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return if not place.found or (stored.mask == 0 and not replaces)
+                local: BorrowLocal = state.locals[place.row]
+                given: BorrowFacts = borrow_rehomed(place, stored, state) if local.is_lent else stored
+                state.locals[place.row].facts <- borrow_stored_at(local.facts, &place.steps, 0, given, replaces, &state.pool)
+                borrow_note_origins(local.name, state.locals[place.row].facts, state)
+                borrow_report_store(local, given.mask, state)
+                return if not any step in place.steps where step == BORROW_ELEMENTS
+                # The elements of a container are shared with every other name for it.
+                position: usize = place.row - state.frame.first_local
+                if position < state.frame.parameter_count and not local.is_lent:
+                    state.frame.kept[position] <- borrow_stored_at(state.frame.kept[position], &place.steps, 0, given, false, &state.pool)
+                borrow_store(borrow_aliased_place(local.views, place.steps, state), given, false, state) if local.views.found
+
+        # What is made here and put behind a reference parameter is made where the argument has its
+        # storage.
+        def borrow_rehomed(place: BorrowPlace, stored: BorrowFacts, state: mutable BorrowState&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return stored if (stored.mask & BORROW_UNNAMED_STORAGE) == 0
+                own: u64 = borrow_parameter_bit(borrow_part_pair(place.row - state.frame.first_local, &place.steps, state))
+                state.frame.grown <- state.frame.grown | own
+                borrow_exchanged(stored, BORROW_UNNAMED_STORAGE, own, &state.pool)
+
+        # What a value of TYPE_ID borrows after it grew in STORAGE. DEEP: so may everything it holds.
+        def borrow_grown_facts(type_id: u32, storage: u64, deep: bool, levels: usize, state: mutable BorrowState&, table: SymbolTable&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return BorrowFacts{} if not borrow_type_answer(type_id, state, table).owns_storage
+                return borrow_plain_facts(storage) if levels == 0
+                holder: u32 = borrow_stripped_type_id(type_id, table)
+                if borrow_is_container(holder, table):
+                    element: BorrowFacts = borrow_grown_facts(borrow_element_type_id(holder, table), storage, true, levels - 1, state, table) if deep else BorrowFacts{}
+                    return borrow_container(storage, element, &state.pool)
+                fields: darray[BorrowField] = borrow_owning_fields(holder, state, table)
+                return borrow_plain_facts(storage) if fields.count == 0
+                parts: darray[BorrowPart] = [BorrowPart{name: borrow_name(field.name, &state.pool), facts: borrow_grown_facts(field.type_id, storage, deep, levels - 1, state, table)} for field in fields]
+                borrow_struct(parts, &state.pool)
+
+        # What PLACE names grows in STORAGE, and everything it holds may if DEEP.
+        def borrow_grow(place: BorrowPlace, storage: u64, deep: bool, state: mutable BorrowState&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return if not place.found
+                local_id: u32 = state.locals[place.row].type_id
+                if state.locals[place.row].is_lent:
+                    state.frame.grown <- state.frame.grown | borrow_parameter_bit(borrow_part_pair(place.row - state.frame.first_local, &place.steps, state))
+                    return
+                return if interned_kind(local_id, table) == SemTypeKind.Ref
+                grown: BorrowFacts = borrow_grown_facts(borrow_place_type_id(place, state, table), storage, deep, BORROW_PART_LEVELS, state, table)
+                # The storage of a container local is known since it was declared.
+                known: bool = place.steps.count == 0 and borrow_is_container(local_id, table)
+                borrow_store(place, borrow_container(0, borrow_part_facts(grown, BORROW_ELEMENTS, state.pool), &state.pool) if known else grown, false, state)
+
+        # The function in row CANDIDATE ran with PLACE as its parameter at POSITION, and with
+        # arguments that borrow ARGUMENTS.
+        def borrow_write_argument(candidate: usize, position: usize, place: BorrowPlace, arguments: darray[BorrowFacts]&, state: mutable BorrowState&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                home: u64 = state.locals[place.row].home
+                for part in borrow_grown_parts(candidate, position, state) |state|:
+                    borrow_grow((borrow_place_in(reached, step) for step in borrow_part_steps(part) with reached: BorrowPlace = place), home, true, state, table)
+                return if position >= state.functions[candidate].kept.count
+                borrow_note_keeper(candidate, position, state, table)
+                kept: BorrowFacts = state.functions[candidate].kept[position]
+                borrow_store(place, borrow_passed_facts(candidate, kept, borrow_pair_type_id(candidate, position, state), arguments, home, state, table), false, state)

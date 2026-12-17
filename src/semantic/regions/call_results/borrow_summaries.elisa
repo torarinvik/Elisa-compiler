@@ -16,10 +16,12 @@ extend Semantic:
             # An answer grew in this round, and one was asked for while being read.
             grew: mutable bool = false
             met_itself: mutable bool = false
+            # The functions read since the first round of the request.
             read: mutable darray[usize] = []
+            first_round: mutable usize = 0
 
         def borrow_summary(index: usize, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 return state.functions[index].summary if state.functions[index].settled
                 return borrow_outermost_summary(index, state, file, table) if state.requests.depth == 0
                 state.requests.met_itself <- true if state.functions[index].active
@@ -28,14 +30,15 @@ extend Semantic:
                 state.functions[index].summary
 
         def borrow_outermost_summary(index: usize, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> BorrowFacts:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
                 first_finding: usize = state.findings.count
-                first_grown: usize = state.grown_returns.count
+                first_aggregate: usize = state.aggregate_returns.count
                 state.requests.read <- state.requests.read.truncate(0)
+                state.requests.first_round <- state.requests.round + 1
                 for _ in 0..<BORROW_REQUEST_ROUNDS |state, table|:
                     # Only the last round, which knows every answer, reports.
                     state.findings <- state.findings.truncate(first_finding)
-                    state.grown_returns <- state.grown_returns.truncate(first_grown)
+                    state.aggregate_returns <- state.aggregate_returns.truncate(first_aggregate)
                     state.requests.round <- state.requests.round + 1
                     state.requests.grew <- false
                     state.requests.met_itself <- false
@@ -46,23 +49,31 @@ extend Semantic:
                 state.functions[index].summary
 
         def borrow_read_function(index: usize, state: mutable BorrowState&, file: Ast::File&, table: mutable SymbolTable&) -> void:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                state.requests.read.push(index) if state.functions[index].round < state.requests.first_round
                 state.functions[index].round <- state.requests.round
-                state.requests.read.push(index) if not any read in state.requests.read where read == index
                 if state.functions[index].declaration is Decl.Func(_, parameters, return_type, body, _, _, _):
                     caller: BorrowFrame = state.frame
                     state.frame <- BorrowFrame{function: index, first_local: state.locals.count, first_region: state.regions.count, first_arena: state.arenas.count, parameter_count: parameters.count}
                     state.functions[index].active <- true
+                    state.functions[index].parts <- state.functions[index].parts.truncate(0)
+                    state.functions[index].parameter_ids <- state.functions[index].parameter_ids.truncate(0)
                     state.requests.depth <- state.requests.depth + 1
                     for position in 0..<parameters.count |state|:
                         borrow_note_arena(parameters[position].name, parameters[position].type_expression, Ast::Expr.Absent, state)
                         parameter_id: u32 = region_escape_annotation_type_id(parameters[position].type_expression, table)
-                        given: BorrowFacts = borrow_parameter_facts(position) if borrow_type_carries(parameter_id, state, table) else BorrowFacts{}
+                        state.functions[index].parameter_ids.push(parameter_id)
+                        given: BorrowFacts = borrow_started_parameter(index, position, parameter_id, state, table) if borrow_type_carries(parameter_id, state, table) else BorrowFacts{}
                         borrow_push_local(parameters[position].name, parameters[position].type_expression, parameter_id, given, state)
+                        state.locals[state.locals.count - 1].is_lent <- borrow_is_lent_type(parameters[position].type_expression, table)
+                        state.frame.started.push(given)
+                        state.frame.kept.push(BorrowFacts{})
                     value: BorrowFacts = borrow_scope(body, state, file, table)
-                    result: BorrowFacts = borrow_join(state.frame.result, value, state) if borrow_type_carries(state.functions[index].return_type_id, state, table) else state.frame.result
+                    borrow_note_kept(state)
+                    borrow_note_made_result(borrow_ends_in_container(body, state), state, table)
+                    result: BorrowFacts = borrow_join(state.frame.result, value, &state.pool) if borrow_type_carries(state.functions[index].return_type_id, state, table) else state.frame.result
                     borrow_keep_summary(index, result, return_type, state)
-                    borrow_keep_grown(index, state.frame.grown, state)
+                    borrow_keep_writes(index, state.frame.grown, state.frame.kept, state)
                     state.locals <- state.locals.truncate(state.frame.first_local)
                     state.arenas <- state.arenas.truncate(state.frame.first_arena)
                     state.requests.depth <- state.requests.depth - 1
@@ -72,35 +83,63 @@ extend Semantic:
         # Keep RESULT as the answer for the function in row INDEX, with the labels of a tuple
         # result for its fields.
         def borrow_keep_summary(index: usize, result: BorrowFacts, return_type: Ast::Expr?, state: mutable BorrowState&) -> void:
-            can Memory.Allocate, Abort.Panic:
-                outside: BorrowFacts = borrow_without(result, result.mask - (result.mask & (BORROW_PARAMETERS | BORROW_UNNAMED_STORAGE)), state)
-                labels: darray[sview @source] = borrow_tuple_labels(get return_type else (Ast::Expr.Absent), state) if outside.field_count != 0 else []
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                outside: BorrowFacts = borrow_without(result, result.mask - (result.mask & (BORROW_PARAMETERS | BORROW_UNNAMED_STORAGE)), &state.pool)
+                labels: darray[sview @source] = borrow_tuple_labels(get return_type else (Ast::Expr.Absent), state) if outside.parts != 0 else []
                 labelled: BorrowFacts = borrow_labelled(outside, labels, state)
-                return if borrow_facts_equal(labelled, state.functions[index].summary, state)
+                return if borrow_facts_equal(labelled, state.functions[index].summary)
                 state.functions[index].summary <- labelled
                 state.requests.grew <- true
 
-        def borrow_keep_grown(index: usize, grown: u64, state: mutable BorrowState&) -> void:
-            can Abort.Panic:
-                return if grown == state.functions[index].grown
+        # The function being read may return here: what it stored behind its reference parameters
+        # stays there.
+        def borrow_note_kept(state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                for position in 0..<state.frame.parameter_count |state|:
+                    local: BorrowLocal = state.locals[state.frame.first_local + position]
+                    continue if not local.is_lent or borrow_facts_equal(local.facts, state.frame.started[position])
+                    state.frame.kept[position] <- borrow_join(state.frame.kept[position], local.facts, &state.pool)
+
+        # Keep what the function in row INDEX writes behind its parameters.
+        def borrow_keep_writes(index: usize, grown: u64, kept: darray[BorrowFacts], state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                written: darray[BorrowFacts] = [borrow_without(facts, facts.mask - (facts.mask & (BORROW_PARAMETERS | BORROW_UNNAMED_STORAGE)), &state.pool) for facts in kept]
+                count: usize = written.count if any facts in written where facts.mask != 0 else 0
+                same: bool = count == state.functions[index].kept.count and all position in 0..<count where borrow_facts_equal(written[position], state.functions[index].kept[position])
+                return if same and grown == state.functions[index].grown
                 state.functions[index].grown <- grown
+                state.functions[index].kept <- state.functions[index].kept.truncate(0)
+                for position in 0..<count |state|:
+                    state.functions[index].kept.push(written[position])
                 state.requests.grew <- true
 
         def borrow_labelled(facts: BorrowFacts, labels: darray[sview @source], state: mutable BorrowState&) -> BorrowFacts:
-            can Memory.Allocate, Abort.Panic:
-                return facts if facts.field_count == 0 or labels.count != facts.field_count
-                rows: darray[BorrowFacts] = [state.field_facts[row] for row in facts.first_field..<facts.first_field + facts.field_count]
-                borrow_fields(&labels, &rows, state)
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return facts if labels.count == 0
+                parts: darray[BorrowPart] = [BorrowPart{name: borrow_tuple_name(position, labels[position], &state.pool), facts: borrow_part_facts(facts, borrow_tuple_name(position, "", &state.pool), state.pool)} for position in 0..<labels.count]
+                borrow_struct(parts, &state.pool)
+
+        # The row of the first label written at OFFSET or after it.
+        def borrow_first_label(offset: u32, state: BorrowState&) -> usize:
+            can Abort.Panic:
+                while low < high |low: usize = 0, high: usize = state.tuple_labels.count| -> low:
+                    middle: usize = low + (high - low) / 2
+                    if state.tuple_labels[middle].offset < offset:
+                        low <- middle + 1
+                    else:
+                        high <- middle
 
         # The labels of a tuple type, which the parser keeps beside the tree.
         def borrow_tuple_labels(type_expression: Ast::Expr, state: BorrowState&) -> darray[sview @source]:
             can Memory.Allocate, Abort.Panic:
+                return borrow_tuple_labels(declared, state) if type_expression is Expr.Unary(TokenKind.Mutable, declared, _)
                 labels: mutable darray[sview @source] = []
                 if type_expression is Expr.Tuple(elements, position):
                     previous_end: mutable u32 = position.offset
                     for element in elements |labels, previous_end|:
                         element_position: Ast::Pos = Ast::expr_pos(element)
-                        for label in state.tuple_labels |labels|:
-                            labels.push(label.name) if label.offset >= previous_end and label.offset < element_position.offset
+                        for row in borrow_first_label(previous_end, state)..<state.tuple_labels.count |labels|:
+                            break if state.tuple_labels[row].offset >= element_position.offset
+                            labels.push(state.tuple_labels[row].name)
                         previous_end <- element_position.end_offset
                 labels
