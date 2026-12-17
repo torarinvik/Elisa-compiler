@@ -90,3 +90,36 @@ for projection in 'box.item.item' 'pair[0]' 'first' '(issue(left), issue(right))
 done
 out=$(sed 's/first, second = pair/first, second = (box.item.item, issue(right))/;s/read(right, second)/read(left, second)/' "$collection_fixture" | "$RPT")
 [[ "$out" == $'P 0\nD 1\n'*'to "read" expects $fresh@'* ]] || fail "owner lost in destructuring: $out"
+
+# Qualified declarations must agree on the owner even when the enclosing
+# types differ and one parameter is borrowed. Layout equality is insufficient.
+branch_fixture=$(cat <<'ELISA'
+struct First:
+    id: u64
+struct Second:
+    id: u64
+struct Tree[Owner]:
+    id: u64
+struct Tip[Owner]:
+    id: u64
+
+module Branch:
+    public:
+        def read[Owner](tree: Tree[Owner]&, tip: Tip[Owner]) -> u64:
+            return tree.id + tip.id
+        def relay[T](tip: Tip[T]) -> Tip[T]:
+            return tip
+
+def check(tree: Tree[First], tip: Tip[Second]) -> u64:
+    return Branch::read(&tree, tip)
+ELISA
+)
+for call in 'read(&tree, tip)' 'read(tip: tip, tree: &tree)' 'read(&tree, Branch::relay(tip))'; do
+    source_text="${branch_fixture%Branch::read*}Branch::$call"
+    out=$(printf '%s\n' "$source_text" | "$RPT")
+    [[ "$out" == $'P 0\nD 1\n'*'argument 2 to "Branch.read" expects First, got Second' ]] || fail "crossed owner in $call: $out"
+    out=$(printf '%s\n' "${source_text/Tip[[]Second]/Tip[First]}" | "$RPT")
+    [[ "$out" == $'P 0\nD 0' ]] || fail "matching owner in $call: $out"
+done
+out=$(printf '%s\n' "$branch_fixture" | sed 's/read\[Owner\]/read[Owner, Other]/;s/tree: Tree\[Owner\]\&, tip: Tip\[Owner\]/tree: Tree[Owner]\&, tip: Tip[Other]/' | "$RPT")
+[[ "$out" == $'P 0\nD 0' ]] || fail "independent owners rejected: $out"

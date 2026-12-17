@@ -33,20 +33,53 @@ extend Semantic:
                         position <- position + 1
                     row <- table.function_param_name_next[index]
 
+        # The module a struct or enum named TYPE_NAME is declared in, when exactly one is.
+        def firm_only_type_module(table: SymbolTable&, type_name: sview) -> sview @source:
+            can Abort.Panic:
+                found_module: mutable sview @source = ""
+                matches: mutable u32 = 0
+                row: mutable u32 = symbol_chain_head(table, type_name)
+                while row != SYMBOL_INDEX_ROW_NONE |row, found_module, matches, type_name, table|:
+                    symbol: Symbol& = &table.symbols[row.usize()]
+                    row <- table.symbol_name_next[row.usize()]
+                    if (symbol.kind == SymbolKind.Struct or symbol.kind == SymbolKind.Enum) and symbol.name == type_name:
+                        found_module <- symbol.module_owner
+                        matches <- matches + 1
+                return found_module if matches == 1 else ""
+
+        # A named type as stage0 spells it, with its module path (`Probe.Expr`), and with `?`
+        # when OPTIONAL.
+        def firm_qualified_type_spelling(type_id: u32, optional: bool, table: lmut SymbolTable) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                name: sview @source = diagnostic_name_of_row(type_id, table)
+                rebind qualified: sview @source, table = module_qualified_name(firm_only_type_module(table, name), name, table)
+                return qualified if not optional
+                bytes: mutable darray[u8] = []
+                push_sview(&bytes, qualified)
+                bytes.push(63)
+                return intern_joined_text(bytes, table)
+
         # Check a call spelled through a module path, `Module::function(arguments)`, against
         # the one function of that name the path's module declares. The path resolves as every
         # qualified call does: the nearest lexical module, then a `using ... as` alias, then
         # the root spelling. Stage0 names the function with its module, `Module.function`.
         def check_qualified_firm_call(module_expression: Ast::Expr, name: sview @source, arguments: darray[Ast::Expr] @source, argument_names: darray[sview @source], call_pos: Ast::Pos, table: lmut SymbolTable, names: darray[sview @source]&, types: darray[sview @source]&) -> void:
             can Memory.Allocate, Abort.Panic:
+                rebind ignored: u32, table = qualified_call_result(module_expression, name, arguments, argument_names, call_pos, table, names, types, true) can Global{Read,Write}
+                _ = ignored
+
+        # Resolve nested qualified calls against their own declaration. Only
+        # the outer walk emits diagnostics, once per call.
+        def qualified_call_result(module_expression: Ast::Expr, name: sview @source, arguments: darray[Ast::Expr] @source, argument_names: darray[sview @source], call_pos: Ast::Pos, table: lmut SymbolTable, names: darray[sview @source]&, types: darray[sview @source]&, diagnose: bool) -> u32:
+            can Memory.Allocate, Abort.Panic:
                 caller: u32 = table.current_function_decl_id.value
-                return if caller >= table.symbols.count
+                return 0 if caller >= table.symbols.count
                 path_bytes: mutable darray[u8] = []
-                return if not raise_append_scope_path(module_expression, &path_bytes)
+                return 0 if not raise_append_scope_path(module_expression, &path_bytes)
                 qualifier: sview @source = intern_joined_text(path_bytes, table)
                 caller_module: sview = table.symbols[caller.usize()].module_owner
                 rebind resolved: (known: bool, found: bool, module: sview @source), table = errorset_qualified_module_for_call(qualifier, caller_module, call_pos.line, call_pos.offset, true, table)
-                return if not resolved.known or not resolved.found
+                return 0 if not resolved.known or not resolved.found
                 selected, matches =
                     while cur != SYMBOL_INDEX_ROW_NONE |selected: u32 = SYMBOL_INDEX_ROW_NONE, matches: u32 = 0, cur: u32 = symbol_chain_head(table, name)| -> selected, matches:
                         symbol: Symbol = table.symbols[cur.usize()]
@@ -54,17 +87,46 @@ extend Semantic:
                         selected <- symbol.id.value if is_candidate
                         matches <- matches + 1 if is_candidate
                         cur <- table.symbol_name_next[cur.usize()]
-                return if matches != 1
+                return 0 if matches != 1
                 rebind display_name: sview @source, table = module_qualified_name(resolved.module, name, table)
+                declaration: Symbol = table.symbols[selected.usize()]
+                bindings: mutable darray[FreshBinding] = []
                 position: mutable usize = 0
                 row: mutable u32 = function_param_chain_head(table, name)
-                while row != SYMBOL_INDEX_ROW_NONE and position < arguments.count:
+                while row != SYMBOL_INDEX_ROW_NONE:
                     index: usize = row.usize()
-                    if table.function_param_owner[index] == name and index < table.function_param_declaration_id.count and table.function_param_declaration_id[index].value == selected:
-                        if argument_names[position] == "" and literal_kind_of(arguments[position]) == "":
-                            expected: sview = table.function_param_type[index]
-                            actual: InferType = infer_expression_type(arguments[position], names, types, table)
-                            family: sview = family_of_kind(actual)
-                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.FirmArgTypeMismatch, name: display_name, pos: Ast::expr_pos(arguments[position]), line: call_pos.line, expected: expected, actual: stage0_value_spelling(actual), expected_count: (position + 1).u32()}) if expected != "" and family != "" and firm_never_fits(family, expected)
-                        position <- position + 1
                     row <- table.function_param_name_next[index]
+                    continue if table.function_param_owner[index] != name or index >= table.function_param_declaration_id.count or table.function_param_declaration_id[index].value != selected
+                    slot: usize = position
+                    position += 1
+                    argument: usize =
+                        if slot < arguments.count and argument_names[slot] == "":
+                            slot
+                        else:
+                            try_noncall_generic_call_argument_index(arguments, argument_names, table.function_param_name[index], slot)
+                    continue if argument >= arguments.count
+                    if diagnose and argument_names[argument] == "" and literal_kind_of(arguments[argument]) == "":
+                        expected: sview = table.function_param_type[index]
+                        actual: InferType = infer_expression_type(arguments[argument], names, types, table)
+                        family: sview = family_of_kind(actual)
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.FirmArgTypeMismatch, name: display_name, pos: Ast::expr_pos(arguments[argument]), line: call_pos.line, expected: expected, actual: stage0_value_spelling(actual), expected_count: (slot + 1).u32()}) if expected != "" and family != "" and firm_never_fits(family, expected)
+                    formal: u32 = table.function_param_type_id[index]
+                    continue if formal == 0 or not nominal_parameter_in(formal, declaration, table)
+                    bindings <- fresh_parameters(declaration, table) if bindings.count == 0
+                    supplied: mutable u32 = structural_type_id_of(arguments[argument], names, types, table)
+                    if arguments[argument] is Expr.Call(callee, inputs, labels, location):
+                        if callee is Expr.Scope(owner, function, _):
+                            rebind nested: u32, table = qualified_call_result(owner, function, inputs, labels, location, table, names, types, false) can Global{Read,Write}
+                            supplied <- nested if nested != 0
+                    # Structural expression typing exposes the referent of &x.
+                    target: u32 = interned_elem(formal, 0, table) if interned_kind(formal, table) == SemTypeKind.Ref and interned_kind(supplied, table) != SemTypeKind.Ref else formal
+                    conflict: (expected: u32, actual: u32) = bind_fresh_argument(target, supplied, bindings, table, true)
+                    if conflict.expected != 0 and diagnose:
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.FirmArgTypeMismatch, name: display_name, pos: Ast::expr_pos(arguments[argument]), line: call_pos.line, expected: interned_name(conflict.expected, table), actual: interned_name(conflict.actual, table), expected_count: (slot + 1).u32()})
+                return 0 if diagnose or declaration.return_type_id == 0
+                fresh_substitution(declaration.return_type_id, bindings, table) can Global{Read,Write}
+
+        def nominal_parameter_in(row: u32, declaration: Symbol, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return true if interned_kind(row, table) == SemTypeKind.Named and unknown_type_is_generic(interned_name(row, table), declaration.line, declaration.offset, table)
+                any index in 0..<interned_elem_count(row, table).usize() where nominal_parameter_in(interned_elem(row, index.u32(), table), declaration, table)
