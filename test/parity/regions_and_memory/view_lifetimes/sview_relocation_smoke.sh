@@ -24,16 +24,17 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 fail() { echo "sview relocation smoke FAIL: $1" >&2; exit 1; }
 
-check_stage1_alias_stale() {
-    local fixture="$1" expected="$2" label="$3"
+check_view_rejection() {
+    local fixture="$1" expected="$2" label="$3" compiler="${4:-$STAGE1}" stage="${5:-stage1}"
+    local optimization output log
     for optimization in 0 2; do
-        output="$WORK/$label-stage1-O$optimization.ll"
+        output="$WORK/$label-$stage-O$optimization.ll"
         log="$output.log"
-        if "$STAGE1" -emit llvm "-O$optimization" -o "$output" "$fixture" >"$log" 2>&1; then
-            fail "Stage1 accepted $label after its shared darray backing was grown at O$optimization"
+        if "$compiler" -emit llvm "-O$optimization" -o "$output" "$fixture" >"$log" 2>&1; then
+            fail "$stage accepted $label at O$optimization"
         fi
-        rg -Fq "$expected" "$log" || fail "Stage1 rejected $label for an unrelated reason at O$optimization: $(tail -n 8 "$log")"
-        [[ ! -e "$output" ]] || fail "Stage1 emitted LLVM for stale $label at O$optimization"
+        rg -Fq "$expected" "$log" || fail "$stage rejected $label for an unrelated reason at O$optimization: $(tail -n 8 "$log")"
+        [[ ! -e "$output" ]] || fail "$stage emitted LLVM for $label at O$optimization"
     done
 }
 
@@ -44,6 +45,11 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 
 for stage in stage0 stage1; do
     if [[ "$stage" == stage0 ]]; then compiler="$STAGE0"; else compiler="$STAGE1"; fi
+
+    check_view_rejection "$ROOT/test/parity/fixtures/string_views/sview_byte_window_growth.elisa" \
+        'storage dependency facts were invalidated by darray push of bytes' byte-window-growth "$compiler" "$stage"
+    check_view_rejection "$ROOT/test/parity/fixtures/string_views/sview_byte_window_escape.elisa" \
+        'reference into function-local storage' byte-window-escape "$compiler" "$stage"
 
     bad_output="$WORK/$stage-stale-view.ll"
     bad_log="$bad_output.log"
@@ -69,12 +75,12 @@ for stage in stage0 stage1; do
         || fail "$stage rejected a view whose backing was not mutated when an unrelated darray grew: $(tail -n 8 "$good_log")"
 done
 
-check_stage1_alias_stale "$CROSS_FIELD_BAD" 'storage dependency facts were invalidated by darray push of parser' cross-field-alias
-check_stage1_alias_stale "$DARRAY_ALIAS_BAD" 'storage dependency facts were invalidated by darray push of alias' darray-copy-alias
-check_stage1_alias_stale "$AGGREGATE_BAD" 'storage dependency facts were invalidated by darray push of values' aggregate-field-alias
-check_stage1_alias_stale "$AGGREGATE_COPY_BAD" 'storage dependency facts were invalidated by darray push of values' nested-aggregate-copy-alias
-check_stage1_alias_stale "$CLOSURE_BAD" 'storage dependency facts were invalidated by darray push of values' closure-captured-view-alias
-check_stage1_alias_stale "$CLOSURE_ASSIGNMENT_BAD" 'storage dependency facts were invalidated by darray push of values' closure-assignment-target-capture
+check_view_rejection "$CROSS_FIELD_BAD" 'storage dependency facts were invalidated by darray push of parser' cross-field-alias
+check_view_rejection "$DARRAY_ALIAS_BAD" 'storage dependency facts were invalidated by darray push of alias' darray-copy-alias
+check_view_rejection "$AGGREGATE_BAD" 'storage dependency facts were invalidated by darray push of values' aggregate-field-alias
+check_view_rejection "$AGGREGATE_COPY_BAD" 'storage dependency facts were invalidated by darray push of values' nested-aggregate-copy-alias
+check_view_rejection "$CLOSURE_BAD" 'storage dependency facts were invalidated by darray push of values' closure-captured-view-alias
+check_view_rejection "$CLOSURE_ASSIGNMENT_BAD" 'storage dependency facts were invalidated by darray push of values' closure-assignment-target-capture
 
 for optimization in 0 2; do
     pointer_ref_output="$WORK/nullable-pointer-ref-O$optimization.ll"
