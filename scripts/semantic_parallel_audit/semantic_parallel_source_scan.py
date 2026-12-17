@@ -6,6 +6,51 @@ import re
 import sys
 
 
+MODULE_BLOCK_RE = re.compile(r"^(\s*)(module|extend)\s+([A-Za-z_]\w*(?:::\w+)*)\s*:\s*(?:#.*)?$")
+QUALIFIER_RE = re.compile(r"((?:[A-Za-z_]\w*[ \t]*::[ \t]*)+)$")
+
+
+def module_definition_key(name, module):
+    """The node of the definitions of NAME in MODULE, when several modules define NAME."""
+    return f"{name}@{module}"
+
+
+def add_module_definitions(defs):
+    """For a name that several modules define, add one node per module beside the merged
+    node. A call that names its module, or an unqualified call from a module that defines
+    the name, resolves to that module's node; any other call keeps the merged node."""
+    for name, bodies in list(defs.items()):
+        by_module = collections.defaultdict(list)
+        for body in bodies:
+            by_module[body.get("module", "")].append(body)
+        if len(by_module) > 1:
+            for module, module_bodies in by_module.items():
+                if module:
+                    defs[module_definition_key(name, module)] = module_bodies
+
+
+def call_qualifier(code_text, call_start):
+    """`A::B` for a call spelled `A::B::name(...)` starting at CALL_START, else None."""
+    match = QUALIFIER_RE.search(code_text[max(0, call_start - 256):call_start])
+    if match is None:
+        return None
+    return re.sub(r"[ \t]*::[ \t]*", "::", match.group(1)).rstrip(":")
+
+
+def resolve_callee(defs, callee, qualifier, caller_module):
+    """The definition node a call of CALLEE reaches (see add_module_definitions)."""
+    candidates = {body.get("module", "") for body in defs.get(callee, ())}
+    if len(candidates) < 2:
+        return callee
+    if qualifier is not None:
+        named = [module for module in candidates
+                 if module == qualifier or module.endswith("::" + qualifier)]
+        return module_definition_key(callee, named[0]) if len(named) == 1 and named[0] else callee
+    if caller_module in candidates and caller_module:
+        return module_definition_key(callee, caller_module)
+    return callee
+
+
 def elisa_files(_services):
     for base, _dirs, files in os.walk(_services['SRC']):
         for name in sorted(files):
@@ -66,7 +111,23 @@ def parse_functions(_services):
         indent = -1
         current_struct = None
         current_enum = None
+        # (indent, path) of each enclosing `module`/`extend` block, innermost last.
+        modules = []
+        in_docstring = False
         for line in open(path, encoding="utf-8"):
+            stripped = line.strip()
+            if not in_docstring and stripped and not stripped.startswith("#"):
+                line_indent = len(line) - len(line.lstrip())
+                while modules and modules[-1][0] >= line_indent:
+                    modules.pop()
+                block = MODULE_BLOCK_RE.match(line)
+                if block:
+                    keyword, module_path = block.group(2), block.group(3)
+                    if keyword == "module" and modules:
+                        module_path = modules[-1][1] + "::" + module_path
+                    modules.append((line_indent, module_path))
+            if line.count('"""') % 2 == 1:
+                in_docstring = not in_docstring
             enum = _services['ENUM_RE'].match(line)
             if enum:
                 current_enum = {"indent": len(enum.group(1)), "name": enum.group(2)}
@@ -113,14 +174,15 @@ def parse_functions(_services):
             type_alias = _services['TYPE_ALIAS_RE'].match(line)
             if type_alias:
                 type_aliases[type_alias.group(1)].append(type_alias.group(2).strip())
+            module = modules[-1][1] if modules else ""
             external = _services['EXTERN_FUNC_RE'].match(line)
             if external:
                 defs[external.group(1)].append(
-                    {"file": path, "params": "", "body": [], "external": True}
+                    {"file": path, "params": "", "body": [], "external": True, "module": module}
                 )
             m = _services['DEF_RE'].match(line)
             if m:
-                current = {"file": path, "params": m.group(3), "body": [line]}
+                current = {"file": path, "params": m.group(3), "body": [line], "module": module}
                 indent = len(m.group(1))
                 defs[m.group(2)].append(current)
                 continue
@@ -132,6 +194,7 @@ def parse_functions(_services):
                 current["body"].append(line)
         if current_struct is not None:
             struct_field_types[current_struct["name"]].append(current_struct["fields"])
+    add_module_definitions(defs)
     # Alias names are resolved by their terminal identifier. When modules reuse a name,
     # treating all candidates as possible spellings is conservative and avoids binding
     # a qualified global to whichever module happened to be scanned last.

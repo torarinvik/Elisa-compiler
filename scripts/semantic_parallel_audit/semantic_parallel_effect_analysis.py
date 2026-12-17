@@ -12,6 +12,8 @@ import os
 import re
 import sys
 
+import semantic_parallel_source_scan as source_scan
+
 # Below this many definitions, starting worker processes costs more than it saves.
 PROCESS_THRESHOLD = 1024
 # Chunks per worker, so a chunk of slow definitions does not leave the other workers idle.
@@ -326,23 +328,18 @@ def _analyze_definitions(arguments, names):
                     receiver
                     and not _services['receiver_is_static_owner'](receiver)
                     and _services['receiver_method_has_source_dispatch'](
-                        receiver,
-                        callee,
-                        text,
-                        tables,
-                        table_field_types,
-                        type_aliases,
-                        struct_field_types,
-                        defs,
+                        receiver, callee, text, tables, table_field_types, type_aliases, struct_field_types, defs
                     )
                 )
+                qualifier = source_scan.call_qualifier(code_text, m.start())
+                resolved = source_scan.resolve_callee(defs, callee, qualifier, d.get("module", "")) if receiver is None else callee
                 if (
                     callee in defs
-                    and callee != name
+                    and resolved != name
                     and (receiver is None or _services['receiver_is_static_owner'](receiver) or source_receiver_dispatch)
                 ):
-                    callees.add(callee)
-                if any(candidate.get("external") for candidate in defs.get(callee, ())):
+                    callees.add(resolved)
+                if any(candidate.get("external") for candidate in defs.get(resolved, ())):
                     writes.add("external-call:" + callee)
                 if callee in globals_ or callee in global_aliases:
                     writes.add("global-callable:" + callee)
