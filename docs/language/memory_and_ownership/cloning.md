@@ -16,6 +16,21 @@ copy: darray[u8] = [path[item] for item in 0..<path.count]   # before
 copy = path.clone()                                            # now
 ```
 
+## Constructing an owned array or string
+
+Use the destination type as a constructor when the source is a fixed
+array or a borrowed view. The constructor evaluates the source once and
+uses the same allocation and ownership checks as a typed clone.
+
+```elisa
+bytes = darray[u8](try read_header())
+owned = darray[u8](bytes[:])
+message = dstr(text_view)
+```
+
+The copy belongs to the active region. A failed read propagates before
+construction. A slice on its own continues to borrow the original storage.
+
 ## What can be cloned
 
 - Scalars, `sview`, `cstr` and packed enum handles are copied as they are.

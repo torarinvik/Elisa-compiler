@@ -29,7 +29,7 @@ struct Span:
     limit: i64
 
 struct Keeper:
-    part: mutable view[u8]
+    mutable part: view[u8]
 
 def spans() -> darray[Span] can[Memory.Allocate]:
     [Span{first: 1, limit: 3}]
@@ -55,7 +55,7 @@ struct Span:
     limit: i64
 
 struct Keeper:
-    part: mutable view[u8]
+    mutable part: view[u8]
 
 struct Scratch:
     spans: mutable darray[Span]
