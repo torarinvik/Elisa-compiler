@@ -70,6 +70,13 @@ models = [
 assert layer_models.total(models) == 202.75
 assert layer_models.widest(models) == {"activation": 1, "width": 200, "scale": 0.5}
 assert layer_models.activation_number(1) == 1
+assert layer_models.combined([1], [200]) == 201
+try:
+    layer_models.combined([1], [300])
+except (OverflowError, ValueError):
+    pass
+else:
+    raise AssertionError("scoped enum list lost its u8 element range")
 
 try:
     layer_models.total([{"activation": 0, "width": 300, "scale": 0.0}])
