@@ -9,7 +9,7 @@ source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
 
 nonnull=$(printf 'struct Box:\n    value: int\n\ndef bad() -> void:\n    box: Box& = null\n' | "$RPT")
 grep -q '^D 1$' <<< "$nonnull"
-grep -q 'expects non-null reference, got null' <<< "$nonnull"
+grep -q 'variable "box" expects Box&, got null' <<< "$nonnull"
 
 optional=$(printf 'struct Box:\n    value: int\n\ndef ok() -> void:\n    box: Box&? = null\n' | "$RPT")
 grep -q '^D 0$' <<< "$optional"

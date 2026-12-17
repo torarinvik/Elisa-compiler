@@ -24,7 +24,7 @@ check_rejected $'def bad(value: i64&?) -> i64:\n    value + 1\n' 'nullable refer
 check_rejected $'struct Box:\n    field: i64\ndef bad(box: Box&?) -> void:\n    box.field <- 1\n' 'field access requires proven non-null reference'
 check_rejected $'def bad(values: darray[i64]&?) -> i64:\n    return values[0]\n' 'indexing requires proven non-null reference'
 guarded_scalar=$(printf 'def ok(value: i64&?) -> i64:\n    if value == null:\n        return 0\n    return value + 1\n' | "$RPT")
-grep -q 'operator requires numeric operands' <<< "$guarded_scalar"
+grep -q '^D 0$' <<< "$guarded_scalar"
 check_rejected $'struct Box:\n    field: i64\ndef bad(box: Box&?, count: i64) -> i64:\n    while count > 0:\n        return box.field\n    return 0\n' 'field access requires proven non-null reference'
 check_rejected $'struct Box:\n    field: i64\ndef bad(box: Box&?, branch: bool) -> i64:\n    if box == null:\n        return 0\n    if branch:\n        box: Box&? = null\n        return box.field\n    return 1\n' 'field access requires proven non-null reference'
 check_rejected $'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\ndef bad(branch: bool) -> i64:\n    box: mutable Box&? = maybe_box()\n    if box == null:\n        return 0\n    if branch:\n        box <- null\n    return box.field\n' 'field access requires proven non-null reference'
@@ -55,8 +55,10 @@ check_rejected $'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\nexter
 # A check through an alias proves its root ...
 alias_proves_root=$(printf 'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\ndef ok() -> i64:\n    box: mutable Box&? = maybe_box()\n    alias: Box&? = box\n    if alias == null:\n        return 0\n    return box.field\n' | "$RPT")
 grep -q '^D 0$' <<< "$alias_proves_root"
-# ... but a check of the root says nothing about an earlier copy,
-check_rejected $'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\ndef bad() -> i64:\n    box: mutable Box&? = maybe_box()\n    alias: Box&? = box\n    if box == null:\n        return 0\n    return alias.field\n' 'field access requires proven non-null reference'
+# ... and a check of the root proves an earlier copy that still holds its value, as
+# stage0 accepts too,
+root_proves_copy=$(printf 'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\ndef ok() -> i64:\n    box: mutable Box&? = maybe_box()\n    alias: Box&? = box\n    if box == null:\n        return 0\n    return alias.field\n' | "$RPT")
+grep -q '^D 0$' <<< "$root_proves_copy"
 # and rebinding the alias withdraws the proof it lent the root.
 check_rejected $'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\nextern other_box() -> Box&\ndef bad() -> i64:\n    box: mutable Box&? = maybe_box()\n    alias: mutable Box&? = box\n    if alias == null:\n        return 0\n    alias <- other_box()\n    return box.field\n' 'field access requires proven non-null reference'
 
