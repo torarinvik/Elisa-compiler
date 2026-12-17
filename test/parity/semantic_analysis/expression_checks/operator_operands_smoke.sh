@@ -139,6 +139,20 @@ PY
   grep -q 'nesting exceeds the safe semantic-analysis limit' <<< "$out" && fail "deep conjunction exceeded the authority walk limit: $out"
 done
 
+# An indexed record field keeps its type when the next function reuses the name.
+out=$("$RPT" <<'ELISA'
+struct Partner:
+    count: i64
+
+def positive(counts: view[Partner]) -> bool can[Abort.Panic]:
+    counts[0].count > 0
+
+def scalar(counts: view[i64]) -> bool can[Abort.Panic]:
+    counts[0] > 0
+ELISA
+) || fail "record ordering report failed: $out"
+grep -q "comparison requires numeric operands" <<< "$out" && fail "parameter type leaked across functions: $out"
+
 # 11. 0 FP across frontend + stdlib.
 # Counted per line, not per sentence: the reporter analyses one file at a time, so every
 # cross-module name is undefined and poisons its operand -- stage0 emits the same follow-on
