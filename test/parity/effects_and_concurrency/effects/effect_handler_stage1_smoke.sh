@@ -235,6 +235,8 @@ run_positive "handler_same_leaf_effect_identity.elisa"
 run_positive "operation_identity_same_leaf_signature.elisa"
 run_positive "install_same_name_handler_identity.elisa"
 run_positive "helper_distinct_owners.elisa"
+run_positive "helper_nested_subset.elisa"
+run_positive "unused_effect_helper.elisa"
 run_positive "helper_view_store.elisa"
 run_positive "module_local_handler_helper_cross_module.elisa"
 run_positive "handler_private_capture_types.elisa"
@@ -291,6 +293,8 @@ run_native_result "handler_same_leaf_effect_identity.elisa" 42
 run_native_result "operation_identity_same_leaf_signature.elisa" 42
 run_native_result "install_same_name_handler_identity.elisa" 42
 run_native_result "helper_distinct_owners.elisa" 42
+run_native_result "helper_nested_subset.elisa" 42
+run_native_result "unused_effect_helper.elisa" 42
 run_native_result "module_local_handler_helper_cross_module.elisa" 42
 run_native_contract "handler_private_capture_types.elisa"
 run_native_result "chained_module_alias_effect_identity.elisa" 42
@@ -333,6 +337,7 @@ run_zero_overhead_ir "local_handler_forwarding.elisa"
 run_zero_overhead_ir "handler_same_leaf_effect_identity.elisa"
 run_zero_overhead_ir "install_same_name_handler_identity.elisa"
 run_zero_overhead_ir "helper_distinct_owners.elisa"
+run_zero_overhead_ir "helper_nested_subset.elisa"
 run_zero_overhead_ir "module_local_handler_helper_cross_module.elisa"
 run_zero_overhead_ir "static_handler_scope_named.elisa"
 run_zero_overhead_ir "static_handler_qualified.elisa"
@@ -492,7 +497,8 @@ run_negative "handler_reply_twice.neg.elisa" 'handler "Answer" operation "get" i
 run_negative "handler_reply_type.neg.elisa" 'return type expects i64, got bool'
 run_negative "handler_resume_non_tail.neg.elisa" 'handler "Bad" operation "ping" is outside the zero-overhead resumable subset'
 run_negative "handler_resume_nonvoid.neg.elisa" 'handler "Bad" operation "ping" is outside the zero-overhead resumable subset'
-run_negative "effectful_helper_unhandled.neg.elisa" 'abstract effect operation Tick.ping requires an installed handler'
+run_negative "effectful_helper_unhandled.neg.elisa" 'effectful helper "emit_tick" requires an installed handler for abstract effect "Tick"'
+run_negative "unused_effect_helper.neg.elisa" 'effectful helper "twice" requires an installed handler for abstract effect "Reading"'
 run_negative "helper_view_store.neg.elisa" 'store into longer-lived storage through argument 1'
 run_negative "helper_distinct_owners.neg.elisa" 'effectful helper "sample" requires an installed handler for abstract effect "Reading"'
 run_negative "local_handler_scope.neg.elisa" 'effectful helper "evaluate" requires an installed handler for abstract effect "Feedback"'
