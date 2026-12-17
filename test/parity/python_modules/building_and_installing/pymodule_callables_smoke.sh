@@ -37,6 +37,12 @@ assert callables.total(5, lambda index: index * index) == 30
 assert callables.scaled(2.0, lambda value, flag: value * (10 if flag else 1)) == 22.0
 assert callables.kept(6, lambda value: value % 2 == 0) == 3
 first, second = object(), [1, 2]
+assert callables.select_object(first, second, False) is first
+assert callables.select_object(first, second, True) is second
+seen = []
+assert callables.invoke(seen.append, (first,))
+assert seen == [first]
+seen.clear()
 assert callables.pick(first, second, lambda a, b: b) is second
 class Receiver:
     def pick(self, a, b):
@@ -127,4 +133,14 @@ grep -q 'def total(count: int, step: Callable\[\[int\], int\]) -> int' "$WORK/ca
     || { echo "pymodule callables smoke FAIL: the stub does not type the callable" >&2; exit 1; }
 grep -q 'answer: Callable\[\[memoryview, memoryview, memoryview\], int\]) -> int' "$WORK/callables.pyi" \
     || { echo "pymodule callables smoke FAIL: the stub does not type a callable's views" >&2; exit 1; }
+cat > "$WORK/required_object.elisa" <<'ELISA'
+extern consume(value: py::Object) -> i64
+def invalid() -> i64:
+    consume(null)
+ELISA
+if bash "$ROOT/scripts/elisac_stage1.sh" -emit obj -o "$WORK/required_object.o" "$WORK/required_object.elisa" >"$WORK/diagnostic" 2>&1; then
+    echo "required Python object accepted null" >&2
+    exit 1
+fi
+grep -Eq 'invalid@|non-null|optional' "$WORK/diagnostic"
 echo "pymodule callables smoke OK"
