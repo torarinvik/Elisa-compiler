@@ -11,6 +11,29 @@ extend Backend:
         # source name.
         const GET_ELSE_VALUE: sview = "__get_else_value"
 
+        # Use the ordinary array read, redirecting its failing bounds edge.
+        # Evaluate the fallback in the caller's original recovery context.
+        def emit_array_fallback(indexed: Expr, fallback: Expr, result: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if result.kind == TypeKind.Unmodeled
+            parent: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            missing: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, parent, "array.missing")
+            finish: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, parent, "array.end")
+            output: LLVMTypeRef = llvm_type_of(result, structs, ctx)
+            slot: LLVMValueRef = build_entry_alloca(builder, output, "array.result")
+            checked: mutable Runtime = copied_runtime(runtime)
+            checked.index_recovery_active <- true
+            checked.index_recovery_block <- missing
+            if (emit_expression(indexed, result, local_scope, fns, structs, generics, &checked, m, ctx, builder) can Global{Read,Write}) is value:
+                _ = LLVMBuildStore(builder, value, slot)
+                _ = LLVMBuildBr(builder, finish)
+                LLVMPositionBuilderAtEnd(builder, missing)
+                if (emit_expression(fallback, result, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is alternative:
+                    _ = LLVMBuildStore(builder, alternative, slot)
+                    _ = LLVMBuildBr(builder, finish)
+                    LLVMPositionBuilderAtEnd(builder, finish)
+                    return LLVMBuildLoad2(builder, output, slot, "array.selected")
+            return null
+
         # Dictionary-index fallback lowering lives outside the already-large expression
         # dispatcher so self-hosted -O3 compilation does not build an outsized CFG for the
         # general block-expression function. The operation mirrors Stage0: nullable lookup,
@@ -394,13 +417,7 @@ extend Backend:
                     return emit_comprehension(comp_var, comp_iterable, comp_condition, comp_body, comp_line.line, comp_scope_id, expected, local_scope, fns, structs, generics, &owner_runtime, m, ctx, builder) can Global{Read,Write}
                 _:
                     pass
-            # `get xs[i] else FALLBACK` — a BOUNDS-CHECKED index. NOT a Refinement: the
-            # SUBSCRIPT postfix consumes the `else` itself (parser_expr_ops's
-            # accept_subscript_else), producing `Binary(Index(xs, i), TokenKind.Else,
-            # FALLBACK)`, which `get` then wraps in a GetElse with an EMPTY recovery list.
-            # `grep TokenKind.Else src/backend` found nothing at all — the checked-index
-            # operator was simply unimplemented in codegen.
-            #
+            # The parser wraps a value fallback in GetElse(Binary(Index, Else, fallback)).
             # A GetElse whose recovery is empty carries no control flow of its own, so it is
             # value-transparent: emit the guarded expression. A NON-empty recovery
             # (`-1 - (get found(x) else raise Missing)`) leaves through its own statements:
@@ -415,13 +432,8 @@ extend Backend:
                     return emit_scoped_value_block(get_statements, Expr.Ident(GET_ELSE_VALUE, ge_line), get_expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                 _:
                     pass
-            # stage0 lowers the checked index exactly as this does, read from its own -emit
-            # llvm: compare the index against the header's count, load the element when in
-            # range, take the fallback otherwise, and merge.
-            #
-            # Restricted to a DARRAY receiver — the shape with a runtime count to test. A
-            # fixed array's bounds are static and a view/sview carries its length
-            # differently; both keep declining rather than guessing at a count field.
+            # Dynamic arrays carry a runtime count. Fixed arrays use the
+            # ordinary index guard and dictionaries use optional lookup.
             match expression:
                 Expr.Binary(gi_indexed, gi_operator, gi_fallback, gi_line):
                     if gi_operator == TokenKind.Else:
@@ -438,6 +450,9 @@ extend Backend:
                                     gi_dict_type: ValueType = expression_type(gi_receiver, local_scope, fns, structs, generics)
                                     gi_dict_target: mutable ValueType = gi_dict_type
                                     gi_dict_target <- ref_target_of(gi_dict_type, structs) if gi_dict_type.kind == TypeKind.Ref
+                                    if gi_dict_target.kind == TypeKind.Array:
+                                        result: ValueType = array_element_of(gi_dict_target, structs) if expected.kind == TypeKind.Unmodeled else expected
+                                        return emit_array_fallback(gi_indexed, gi_fallback, result, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                                     if gi_dict_target.kind == TypeKind.Struct and synthesized_struct_base_is(structs, gi_dict_target, "DynDict"):
                                         return emit_dict_index_fallback(gi_receiver, gi_index, gi_fallback, expected, gi_index_line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                                 return null if gi_container_type.kind != TypeKind.DArray

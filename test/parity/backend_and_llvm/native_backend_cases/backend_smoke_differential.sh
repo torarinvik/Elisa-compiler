@@ -233,6 +233,9 @@ diff_case region_count_via_ref 'def size(xs: darray[i64]&) -> i64:\n    return x
 # The checked spelling `get xs[0] else 0` also passes stage0, but stage1 cannot parse it yet:
 # `get` is an ungated contextual keyword there (task_66494fc2).
 diff_case region_index_via_ref 'def first(xs: darray[i64]&) -> i64:\n    return xs[0] can Unsafe.UncheckedIndex\n\ndef main() -> i64:\n    ys: mutable darray[i64] = []\n    ys.push(42)\n    can Unsafe.UncheckedIndex:\n        return first(ys)\n'
+# Checked fixed-array reads use the fallback for negative and one-past indices.
+diff_case fixed_index_fallback 'const POWERS: f64[3] = [1.0, 10.0, 100.0]\n\ndef power(index: usize) -> f64:\n    get POWERS[index] else 0.5\n\ndef element(index: i64) -> i64:\n    values: i64[2] = [4, 7]\n    get values[index] else 11\n\ndef main() -> i64:\n    return 1 if power(2) != 100.0 or power(3) != 0.5\n    element(0) + element(1) + element(-1) + element(2)\n'
+diff_case fixed_index_lazy 'def count(calls: mutable i64&) -> i64:\n    calls <- calls + 1\n    11\n\ndef element(index: i64, calls: mutable i64&) -> i64:\n    values: i64[2] = [4, 7]\n    get values[index] else count(calls)\n\ndef main() -> i64:\n    calls: mutable i64 = 0\n    first: i64 = element(0, &calls)\n    return 1 if first != 4 or calls != 0\n    second: i64 = element(-1, &calls)\n    return 2 if second != 11 or calls != 1\n    33\n'
 # Two levels: main's arena is threaded through outer into inner.
 diff_case region_two_levels 'def inner(out: mutable darray[i64]&) -> void:\n    out.push(42)\n\ndef outer(out: mutable darray[i64]&) -> void:\n    inner(out)\n\ndef main() -> i64:\n    xs: mutable darray[i64] = []\n    outer(xs)\n    return (xs[0] can Unsafe.UncheckedIndex)\n'
 # A threaded callee may construct an aggregate temporary before adopting it into the
