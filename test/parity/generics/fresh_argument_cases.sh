@@ -123,3 +123,11 @@ for call in 'read(&tree, tip)' 'read(tip: tip, tree: &tree)' 'read(&tree, Branch
 done
 out=$(printf '%s\n' "$branch_fixture" | sed 's/read\[Owner\]/read[Owner, Other]/;s/tree: Tree\[Owner\]\&, tip: Tip\[Owner\]/tree: Tree[Owner]\&, tip: Tip[Other]/' | "$RPT")
 [[ "$out" == $'P 0\nD 0' ]] || fail "independent owners rejected: $out"
+
+# Each qualified factory application introduces a distinct identity, even
+# when the factory is fallible and both calls receive the same value.
+qualified_factory=$(cat "$REPO_ROOT/test/differential/cases/type_name_resolution/fresh_qualified.elisa")
+out=$(printf '%s\n' "$qualified_factory" | "$RPT")
+[[ "$out" == $'P 0\nD 0' ]] || fail "qualified factory rejected: $out"
+out=$(printf '%s\n' "${qualified_factory/left, token/right, token}" | "$RPT")
+[[ "$out" == $'P 0\nD 1\n'*'argument 2 to "Store.read" expects $fresh@'*', got $fresh@'* ]] || fail "qualified factory mixed owners: $out"
