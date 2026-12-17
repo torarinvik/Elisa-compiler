@@ -285,6 +285,7 @@ if effect_smoke_phase native; then
 run_native_contract "helper_mutual_recursive.elisa"
 run_native_result "handler_reply.elisa" 42
 run_native_result "helper_namespace.elisa" 22
+run_native_result "helper_extensions.elisa" 42
 run_native_contract "helper_clone_call_grants.elisa"
 run_native_result "nested_install_same_line_identity.elisa" 42
 run_native_result "nested_module_install.elisa" 42
@@ -360,6 +361,7 @@ run_zero_overhead_ir "effectful_helper_two_handlers.elisa"
 run_zero_overhead_ir "effectful_helper_chain.elisa"
 run_zero_overhead_ir "effectful_helper_nested_module.elisa"
 run_zero_overhead_ir "effectful_helper_module_sibling.elisa"
+run_zero_overhead_ir "helper_extensions.elisa"
 run_zero_overhead_ir "module_duplicate_handler_names.elisa"
 run_zero_overhead_ir "module_forward_handler.elisa"
 run_zero_overhead_ir "module_forward_duplicate_handler_names.elisa"
