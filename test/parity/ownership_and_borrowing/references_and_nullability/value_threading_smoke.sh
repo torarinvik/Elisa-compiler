@@ -29,7 +29,7 @@ check() {
     set -e
 }
 
-for clean in legal fixed; do
+for clean in legal fixed effect_operation; do
     check "$FIXTURES/$clean.elisa"
     [[ "$status" -eq 0 && -z "$output" ]] || fail "$clean.elisa must check clean (exit $status): $output"
     for level in -O0 -O2; do
@@ -37,6 +37,11 @@ for clean in legal fixed; do
         "$WORK/$clean" || fail "$clean.elisa ($level) exited $?"
     done
 done
+
+# A real dropped update must still fail beside the identically named effect.
+sed 's/slots <- slots.place/slots.place/' "$FIXTURES/effect_operation.elisa" > "$WORK/dropped.elisa"
+check "$WORK/dropped.elisa"
+[[ "$status" -ne 0 && "$output" == *'is the updated "slots"'* && "$output" != *'is the updated "Placement"'* ]] || fail "wrong receiver in dropped update: $output"
 
 check "$FIXTURES/illegal.elisa"
 [[ "$status" -ne 0 ]] || fail "illegal.elisa must fail the check: $output"
