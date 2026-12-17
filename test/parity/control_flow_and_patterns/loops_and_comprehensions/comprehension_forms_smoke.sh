@@ -25,6 +25,12 @@ for source in "$FIXTURES"/*.elisa; do
     base="$(basename "$source" .elisa)"
     for level in -O0 -O2; do
         bash "$WRAPPER" "$level" -emit exe -o "$WORK/$base" "$source" >"$WORK/$base.log" 2>&1 || fail "stage1 $level cannot build $base: $(cat "$WORK/$base.log")"
+        if [[ "$base" == view_offsets ]]; then
+            bash "$WRAPPER" "$level" -emit llvm -o "$WORK/offsets.ll" "$source" || fail "view offset IR"
+            if grep -Eq 'push[.]grow|call .*@__elisa_darray_grow' "$WORK/offsets.ll"; then
+                fail "unfiltered view comprehension still checks growth ($level)"
+            fi
+        fi
         set +e
         "$WORK/$base"
         status=$?
