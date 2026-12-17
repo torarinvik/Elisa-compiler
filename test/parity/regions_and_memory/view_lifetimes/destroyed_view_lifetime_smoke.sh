@@ -56,7 +56,7 @@ ARENA_CLOSURE_ASSIGNMENT_RESET_BAD="$ROOT/test/repro/regions_and_arenas/arena_us
 ARENA_RETURNED_CLOSURE_RESET_BAD="$ROOT/test/repro/regions_and_arenas/arena_use_after_free/arena_returned_closure_after_free.elisa"
 ARENA_CLOSURE_INTERNAL_RESET_BAD="$ROOT/test/repro/regions_and_arenas/arena_use_after_free/arena_closure_internal_reset_then_read.elisa"
 INLINE_CLOSURE_STALE_BAD="$ROOT/test/repro/regions_and_arenas/destroyed_region_views/sview_region_inline_callback_after_destroy.elisa"
-ARENA_TUPLE_CLOSURE_UNSUPPORTED="$ROOT/test/repro/regions_and_arenas/arena_use_after_free/arena_tuple_closure_after_free.elisa"
+ARENA_TUPLE_CLOSURE_RESET_BAD="$ROOT/test/repro/regions_and_arenas/arena_use_after_free/arena_tuple_closure_after_free.elisa"
 ARENA_CAPTURED_CLOSURE_LIVE="$ROOT/test/parity/fixtures/view_lifetimes/arena_captured_closure_live.elisa"
 CONDITION_IF_BAD="$ROOT/test/repro/regions_and_arenas/destroyed_region_views/sview_region_condition_after_destroy.elisa"
 CONDITION_WHILE_BAD="$ROOT/test/repro/regions_and_arenas/destroyed_region_views/sview_region_while_condition_after_destroy.elisa"
@@ -319,19 +319,6 @@ for optimization in 0 2; do
         cat "$captured_closure_live_log.run" >&2
         exit 1
     }
-
-    tuple_closure_output="$WORK/tuple-closure-unsupported-O$optimization"
-    tuple_closure_log="$tuple_closure_output.log"
-    if "$STAGE1" -emit llvm "-O$optimization" -o "$tuple_closure_output.ll" "$ARENA_TUPLE_CLOSURE_UNSUPPORTED" >"$tuple_closure_log" 2>&1; then
-        echo "destroyed view lifetime smoke: emitted LLVM for a tuple containing a capturing closure after its arena was freed at O$optimization" >&2
-        exit 1
-    fi
-    rg -Fq 'backend could not produce a linkable unit' "$tuple_closure_log" || {
-        echo "destroyed view lifetime smoke: tuple closure was rejected for an unexpected reason at O$optimization" >&2
-        cat "$tuple_closure_log" >&2
-        exit 1
-    }
-    [[ ! -e "$tuple_closure_output.ll" ]] || { echo "destroyed view lifetime smoke: wrote LLVM for an unsupported tuple closure at O$optimization" >&2; exit 1; }
 
     for condition_case in if while for match; do
         case "$condition_case" in

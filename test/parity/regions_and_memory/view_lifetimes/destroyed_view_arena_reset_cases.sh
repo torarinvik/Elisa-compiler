@@ -289,11 +289,12 @@
     }
     [[ ! -e "$arena_static_effect_reset_output.ll" ]] || { echo "destroyed view lifetime smoke: wrote LLVM after rejecting a static-effect captured-arena reset at O$optimization" >&2; exit 1; }
 
-    for closure_case in alias assignment returned; do
+    for closure_case in alias assignment returned tuple; do
         case "$closure_case" in
-            alias) closure_source="$ARENA_CLOSURE_ALIAS_RESET_BAD"; closure_region="alloc" ;;
-            assignment) closure_source="$ARENA_CLOSURE_ASSIGNMENT_RESET_BAD"; closure_region="alloc" ;;
-            returned) closure_source="$ARENA_RETURNED_CLOSURE_RESET_BAD"; closure_region="arena" ;;
+            alias) closure_source="$ARENA_CLOSURE_ALIAS_RESET_BAD" ;;
+            assignment) closure_source="$ARENA_CLOSURE_ASSIGNMENT_RESET_BAD" ;;
+            returned) closure_source="$ARENA_RETURNED_CLOSURE_RESET_BAD" ;;
+            tuple) closure_source="$ARENA_TUPLE_CLOSURE_RESET_BAD" ;;
         esac
         closure_output="$WORK/closure-$closure_case-O$optimization"
         closure_log="$closure_output.log"
@@ -301,7 +302,7 @@
             echo "destroyed view lifetime smoke: accepted a closure with an arena-invalidated capture ($closure_case) at O$optimization" >&2
             exit 1
         fi
-        rg -Fq "region dependency facts were invalidated by destroy of region \"$closure_region\"" "$closure_log" || {
+        rg -Fq 'region dependency facts were invalidated by destroy of region "alloc"' "$closure_log" || {
             echo "destroyed view lifetime smoke: closure capture rejection lost its arena dependency ($closure_case) at O$optimization" >&2
             cat "$closure_log" >&2
             exit 1
