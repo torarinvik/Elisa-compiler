@@ -89,6 +89,18 @@ assert result is not batch
 assert result["values"] is not batch["values"]
 assert result["values"][0] is not batch["values"][0]
 assert result["bytes"] == batch["bytes"]
+
+class CustomBytes(bytes):
+    def __iter__(self):
+        return iter((1, 2))
+
+source = bytearray([0, 255])
+def later_row():
+    source.clear()
+    yield 3
+
+rows = [source, later_row(), CustomBytes(b"ignored"), bytearray()]
+assert struct_nested_lists.roundtrip(dict(batch, bytes=rows))["bytes"] == [bytes([0, 255]), b"\x03", b"\x01\x02", b""]
 assert result["texts"] == batch["texts"]
 assert result["labels"] == batch["labels"]
 assert result["objects"][0][0] is batch["objects"][0][0]

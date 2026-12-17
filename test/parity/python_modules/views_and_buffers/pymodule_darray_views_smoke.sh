@@ -25,6 +25,9 @@ PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import darray_views
 
+rows = [b"", bytearray([0, 255]), memoryview(b"abc"), [17]]
+assert list(map(bytes, darray_views.roundtrip_bytes(rows))) == [b"", bytes([0, 255]), b"abc", bytes([17])]
+
 assert darray_views.roundtrip_i64([[1, 2], [], [-3]]) == [[1, 2], [], [-3]]
 assert darray_views.roundtrip_i64([(4, 5)]) == [[4, 5]]
 assert darray_views.roundtrip_text([["a", "β"], [], [b"bytes"]]) == [["a", "β"], [], ["bytes"]]
