@@ -11,6 +11,9 @@ extend Semantic:
             copy_safe: mutable darray[sview] = []
             # By-value locals with no reference fields: even a bare use is only a copy.
             copy_values: mutable darray[sview] = []
+            # Parameters no binder reuses, beside the struct their type names (`parser:
+            # lmut Parser`): `parser.f(...)` can only call the `f` taking that struct first.
+            receivers: mutable (names: darray[sview], types: darray[sview]) = ([], [])
 
         def sts_classes_empty() -> StoreThroughClasses:
             can Memory.Allocate, Abort.Panic:
@@ -112,6 +115,62 @@ extend Semantic:
                         sts_unify_all(classes, pair_names)
                     pair_row <- sts_pair_after(summary, pair_row)
 
+        # Whether TYPE_NAME names exactly one struct. A module and the constructor function
+        # sharing its spelling (`module Parser: struct Parser`, `def Parser(...)`) name no type.
+        def sts_unique_struct(table: SymbolTable&, type_name: sview) -> bool:
+            can Abort.Panic:
+                structs: mutable usize = 0
+                for symbol in table.symbols |structs|:
+                    if symbol.name == type_name and symbol.kind != SymbolKind.Module and symbol.kind != SymbolKind.Func:
+                        return false if symbol.kind != SymbolKind.Struct or symbol.line == 0
+                        structs <- structs + 1
+                structs == 1
+
+        # Whether the first parameter of the function FUNCTION_NAME is the plain struct
+        # TYPE_NAME, behind any reference.
+        def sts_first_parameter_is(table: SymbolTable&, function_name: sview, type_name: sview) -> bool:
+            can Abort.Panic:
+                parameter: mutable u32 = function_param_chain_head(table, function_name)
+                while parameter != SYMBOL_INDEX_ROW_NONE |parameter|:
+                    slot: usize = parameter.usize()
+                    if table.function_param_owner[slot] == function_name:
+                        return false if slot >= table.function_param_type_id.count
+                        formal_type: u32 = bam_strip_ref(table.function_param_type_id[slot], table)
+                        return interned_kind(formal_type, table) == SemTypeKind.Named and interned_name(formal_type, table) == type_name and interned_elem_count(formal_type, table) == 0
+                    parameter <- table.function_param_name_next[slot]
+                false
+
+        # The parameters that no binder of BODY reuses, with the plain nominal type each
+        # names (`parser: lmut Parser`). A loop or pattern variable may reuse a
+        # parameter's name; a local declaration may not.
+        def sts_typed_parameters(parameters: darray[Ast::ParamDecl]&, body: darray[Ast::Stmt]) -> (names: darray[sview], types: darray[sview]):
+            can Memory.Allocate, Abort.Panic:
+                binders: mutable BorrowBinders = BorrowBinders{names: []}
+                borrow_binders_statements(body, binders)
+                for parameter in parameters |names: mutable darray[sview] = [], types: mutable darray[sview] = [], binders| -> (names, types):
+                    type_name: sview = chv_plain_nominal_type(parameter.type_expression, 0)
+                    if type_name != "" and not (any binder in binders.names where binder == parameter.name or binder == "*"):
+                        names.push(parameter.name)
+                        types.push(type_name)
+
+        # Whether `RECEIVER.METHOD(...)` surely calls the one function METHOD, with RECEIVER as
+        # its first argument: RECEIVER is one of RECEIVERS, whose struct type that function
+        # takes first, and no field or second function shares the name.
+        def sts_method_call_resolves(receiver: Ast::Expr, method: sview, argument_names: darray[sview], has_unreadable_binder: bool, summary: StoreThroughSummary&, table: SymbolTable&, receivers: (names: darray[sview], types: darray[sview])&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if:
+                    has_unreadable_binder
+                    not sts_is_declared(summary, method)
+                    direct_function_count(table, method) != 1
+                    any argument_name in argument_names where argument_name != ""
+                    any field in table.struct_field_name where field == method
+                if receiver is Expr.Ident(receiver_name, _):
+                    for index in 0..<receivers.names.count:
+                        if receivers.names[index] == receiver_name:
+                            type_name: sview = receivers.types[index]
+                            return sts_unique_struct(table, type_name) and sts_first_parameter_is(table, method, type_name)
+                false
+
         # Calls anywhere inside EXPRESSION: a summarised callee unifies its stored argument
         # pairs, a method call or any other call unifies everything it was handed.
         def sts_unify_calls(expression: Ast::Expr, summary: StoreThroughSummary&, has_unreadable_binder: bool, function_owner: DeclId, reference_sites: mutable BorrowReferenceSites&, table: SymbolTable&, classes: mutable StoreThroughClasses&) -> void:
@@ -146,6 +205,12 @@ extend Semantic:
                             Expr.Scope(_, scoped_name, _):
                                 if sts_is_declared(summary, scoped_name) and not has_unreadable_binder and not (any argument_name in argument_names where argument_name != ""):
                                     sts_unify_call_pairs(scoped_name, arguments, summary, classes)
+                                    return
+                            Expr.Field(method_receiver, method, _):
+                                if sts_method_call_resolves(method_receiver, method, argument_names, has_unreadable_binder, summary, table, classes.receivers):
+                                    method_arguments: mutable darray[Ast::Expr] = [method_receiver]
+                                    method_arguments.extend(arguments)
+                                    sts_unify_call_pairs(method, method_arguments, summary, classes)
                                     return
                             _:
                                 pass
@@ -182,6 +247,11 @@ extend Semantic:
                         sts_unify_calls(condition, summary, has_unreadable_binder, function_owner, reference_sites, table, classes)
                         sts_unify_calls(then_value, summary, has_unreadable_binder, function_owner, reference_sites, table, classes)
                         sts_unify_calls(else_value, summary, has_unreadable_binder, function_owner, reference_sites, table, classes)
+                    # Building a struct stores nothing; the assignment, binding, argument or
+                    # return that receives it collects its field names.
+                    Expr.Construct(_, fields, _):
+                        for field in fields |classes, reference_sites|:
+                            sts_unify_calls(field.value, summary, has_unreadable_binder, function_owner, reference_sites, table, classes)
                     _:
                         # Anything this walk does not open (a lambda, a block or match value)
                         # may store anything it mentions anywhere.
