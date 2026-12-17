@@ -66,6 +66,17 @@ grep -q "undefined assignment target \"y\"" <<< "$out" || fail "compound-assign 
 # 2e. Read-only view and string-derived places cannot be written through.
 out=$(printf 'def f(src: mutable darray[i64]&) -> void:\n    ro: view[i64] = src[0:2]\n    ro[0] <- 1\n' | "$RPT")
 grep -q "cannot assign to read-only view index result" <<< "$out" || fail "readonly view index not flagged: $out"
+# A prefix permits replacing the field. A type qualifier permits element writes.
+for field in 'values: mutable view[i64]' 'values: (mutable view[i64])' 'mutable values: mutable view[i64]'; do
+    out=$(printf 'struct Rows:\n    %s\ndef f(r: mutable Rows&) -> void:\n    r.values[0] <- 1\n' "$field" | "$RPT")
+    [[ "$out" == $'P 0\nD 0' ]] || fail "writable elements in $field: $out"
+done
+out=$(printf 'struct Rows:\n    mutable values: view[i64]\ndef f(r: mutable Rows&, src: view[i64]) -> void:\n    r.values <- src\n' | "$RPT")
+[[ "$out" == $'P 0\nD 0' ]] || fail "replaceable field: $out"
+out=$(printf 'struct Rows:\n    mutable values: view[i64]\ndef f(r: mutable Rows&) -> void:\n    r.values[0] <- 1\n' | "$RPT")
+grep -q "cannot assign to read-only view index result" <<< "$out" || fail "read-only field elements: $out"
+out=$(printf 'struct Rows:\n    values: mutable view[i64]\ndef f(r: mutable Rows&, src: mutable view[i64]) -> void:\n    r.values <- src\n' | "$RPT")
+grep -q 'field "values" is immutable' <<< "$out" || fail "immutable view field: $out"
 for half in left right; do
     out=$(printf 'def f(src: mutable view[i64]) -> void:\n    pair: mutable SplitView[i64] = src.split_at(1)\n    pair.%s[0] <- 1\n' "$half" | "$RPT")
     grep -q "cannot assign to read-only view index result" <<< "$out" || fail "writable split half $half: $out"
