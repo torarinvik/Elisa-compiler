@@ -23,7 +23,25 @@ PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     "$ROOT/test/repro/python_modules/lists_and_sets/pymodule_darray_views.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
+from array import array
 import darray_views
+
+class CustomRow(array):
+    def __iter__(self):
+        yield 7.5
+
+scratch = array("f", [1, 2])
+
+def following():
+    scratch.append(3)
+    scratch[0] = 9
+    yield 4
+
+rows = [scratch, following(), scratch, array("f"), CustomRow("f", [0])]
+assert darray_views.roundtrip_f32(rows) == [[1, 2], [4], [9, 2, 3], [], [7.5]]
+rows = [memoryview(scratch)[::2], array("d", [1.5]), memoryview(scratch)]
+assert darray_views.roundtrip_f32(rows) == [[9, 3], [1.5], [9, 2, 3]]
+assert darray_views.roundtrip_i64([array("q", [-2**63, 2**63 - 1])]) == [[-2**63, 2**63 - 1]]
 
 rows = [b"", bytearray([0, 255]), memoryview(b"abc"), [17]]
 assert list(map(bytes, darray_views.roundtrip_bytes(rows))) == [b"", bytes([0, 255]), b"abc", bytes([17])]
