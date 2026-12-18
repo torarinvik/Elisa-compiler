@@ -19,6 +19,24 @@
 # corpus. Anything not matching stays SILENT rather than guessing.
 extend Semantic:
     private:
+        # A local reference declared as another name of a caller-owned struct parameter, as in
+        # `again: mutable Tables& = tables`. Region inference does not give a container of the
+        # body the parameter's region through it, so a store through it outlives the container.
+        struct ParameterAlias:
+            name: sview @source
+            parameter: sview @source
+
+        # The parameter NAME is another name of, or "".
+        def aliased_struct_parameter(name: sview, parameter_aliases: darray[ParameterAlias]&) -> sview @source:
+            can Abort.Panic:
+                for alias in parameter_aliases |parameter: sview @source = ""| -> parameter:
+                    parameter <- alias.parameter if alias.name == name else parameter
+
+        # PARAMETER_ALIASES without the ones HIDDEN rebinds.
+        def aliases_except(parameter_aliases: darray[ParameterAlias]&, hidden: darray[sview]&) -> darray[ParameterAlias]:
+            can Memory.Allocate, Abort.Panic:
+                [alias for alias in parameter_aliases if not (any name in hidden where name == alias.name)]
+
         # Whether a type annotation names a growable container (`darray[…]` / `dict[…]`),
         # looking through `&` and `mutable` wrappers.
         def annotation_is_container(type_expression: Ast::Expr) -> bool:
@@ -175,19 +193,20 @@ extend Semantic:
                         return false
 
 
-        def auto_escape_walk(body: darray[Ast::Stmt], caller_params: darray[sview]&, whole_params: darray[sview]&, local_containers: darray[sview]&, scalar_containers: darray[sview]&, container_fns: darray[sview]&, value_darray_fns: darray[sview]&, table: lmut SymbolTable) -> void:
+        def auto_escape_walk(body: darray[Ast::Stmt], caller_params: darray[sview]&, parameter_aliases: darray[ParameterAlias]&, whole_params: darray[sview]&, local_containers: darray[sview]&, scalar_containers: darray[sview]&, container_fns: darray[sview]&, value_darray_fns: darray[sview]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 active_params: mutable darray[sview] = [name for name in caller_params]
+                active_aliases: mutable darray[ParameterAlias] = [alias for alias in parameter_aliases]
                 active_whole: mutable darray[sview] = [name for name in whole_params]
                 active_locals: mutable darray[sview] = [name for name in local_containers]
                 active_scalars: mutable darray[sview] = [name for name in scalar_containers]
-                for statement in body |table, active_params, active_whole, active_locals, active_scalars| -> table:
+                for statement in body |table, active_params, active_aliases, active_whole, active_locals, active_scalars| -> table:
                     match statement:
                         Stmt.Expr(expression, line):
-                            table <- auto_escape_call(expression, line.line, active_params, active_locals, active_scalars, container_fns, table)
+                            table <- auto_escape_call(expression, line.line, active_params, active_aliases, active_locals, active_scalars, container_fns, table)
                         # `_ = dst.put("k", make_item())` — the discarded-result form.
                         Stmt.VarDecl(name, type_expression, value, line):
-                            table <- auto_escape_call(value, line.line, active_params, active_locals, active_scalars, container_fns, table)
+                            table <- auto_escape_call(value, line.line, active_params, active_aliases, active_locals, active_scalars, container_fns, table)
                             initializer_local: bool = value_is_locally_created(value, active_locals, container_fns)
                             active_locals <- [local_name for local_name in active_locals if local_name != name]
                             active_scalars <- [local_name for local_name in active_scalars if local_name != name]
@@ -200,9 +219,13 @@ extend Semantic:
                             active_scalars.push(name) if holds_values or (annotation_is_scalar_darray(type_expression) and not initializer_local and not copied_external)
                             active_params <- [param for param in active_params if param != name]
                             active_whole <- [param for param in active_whole if param != name]
+                            active_aliases <- [alias for alias in active_aliases if alias.name != name]
+                            aliased_name: sview = ident_name_of(value)
+                            names_struct_parameter: bool = type_marker_present_here(type_expression, TokenKind.Ampersand) and not annotation_is_container(type_expression) and (any param in active_params where param == aliased_name)
+                            active_aliases.push(ParameterAlias{name: name, parameter: aliased_name}) if names_struct_parameter
                         # `b.field <- local_container` on a caller-owned struct param.
                         Stmt.Assign(target, operator, value, line):
-                            table <- auto_escape_call(collection_append_call(target, value, line), line.line, active_params, active_locals, active_scalars, container_fns, table) if operator == TokenKind.PlusEq
+                            table <- auto_escape_call(collection_append_call(target, value, line), line.line, active_params, active_aliases, active_locals, active_scalars, container_fns, table) if operator == TokenKind.PlusEq
                             # A bare `out <- xs` on a `mutable darray/dict&` param is a write THROUGH
                             # the reference (the whole container header lands in caller storage), so
                             # it escapes like `out.push(xs)`. stage0 flags a bare local or a call
@@ -224,7 +247,7 @@ extend Semantic:
                                 table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionStoreEscapeVia, name: indexed_owner, pos: Ast::expr_pos(value), line: line.line, expected: "by-value copy", actual: "<inferred>"})
                             # `_ = dst.put("k", make_item())` parses as an ASSIGN to `_`, so
                             # the escaping store lives in the assigned VALUE, not the target.
-                            table <- auto_escape_call(value, line.line, active_params, active_locals, active_scalars, container_fns, table) if not escaping
+                            table <- auto_escape_call(value, line.line, active_params, active_aliases, active_locals, active_scalars, container_fns, table) if not escaping
                             if operator == TokenKind.Assign:
                                 binding_name: sview = ident_name_of(target)
                                 assigned_local: bool = value_is_locally_created(value, active_locals, container_fns)
@@ -234,17 +257,19 @@ extend Semantic:
                                 active_scalars.push(binding_name) if binding_name != "" and assigned_local and call_returns_value_darray(value, value_darray_fns)
                                 active_params <- [param for param in active_params if param != binding_name]
                                 active_whole <- [param for param in active_whole if param != binding_name]
+                                active_aliases <- [alias for alias in active_aliases if alias.name != binding_name]
                         Stmt.Block(kind, clause, binding, block_body, block_line):
                             block_params: darray[sview] = [param for param in active_params if param != binding]
                             block_whole: darray[sview] = [param for param in active_whole if param != binding]
                             block_locals: darray[sview] = [name for name in active_locals if name != binding]
                             block_scalars: darray[sview] = [name for name in active_scalars if name != binding]
-                            table <- auto_escape_walk(block_body, block_params, block_whole, block_locals, block_scalars, container_fns, value_darray_fns, table)
+                            block_aliases: darray[ParameterAlias] = [alias for alias in active_aliases if alias.name != binding]
+                            table <- auto_escape_walk(block_body, block_params, block_aliases, block_whole, block_locals, block_scalars, container_fns, value_darray_fns, table)
                         Stmt.If(condition, then_body, else_body, if_line):
-                            table <- auto_escape_walk(then_body, active_params, active_whole, active_locals, active_scalars, container_fns, value_darray_fns, table)
-                            table <- auto_escape_walk(else_body, active_params, active_whole, active_locals, active_scalars, container_fns, value_darray_fns, table)
+                            table <- auto_escape_walk(then_body, active_params, active_aliases, active_whole, active_locals, active_scalars, container_fns, value_darray_fns, table)
+                            table <- auto_escape_walk(else_body, active_params, active_aliases, active_whole, active_locals, active_scalars, container_fns, value_darray_fns, table)
                         Stmt.While(condition, while_body, while_line):
-                            table <- auto_escape_walk(while_body, active_params, active_whole, active_locals, active_scalars, container_fns, value_darray_fns, table)
+                            table <- auto_escape_walk(while_body, active_params, active_aliases, active_whole, active_locals, active_scalars, container_fns, value_darray_fns, table)
                         # A store in a loop body or a match arm escapes exactly like a
                         # straight-line one (stage0 walks every nested body).
                         Stmt.For(for_bind, for_variables, for_iterable, for_body, for_line):
@@ -252,7 +277,8 @@ extend Semantic:
                             loop_whole: darray[sview] = [param for param in active_whole if not (any variable in for_variables where variable == param)]
                             loop_locals: darray[sview] = [name for name in active_locals if not (any variable in for_variables where variable == name)]
                             loop_scalars: darray[sview] = [name for name in active_scalars if not (any variable in for_variables where variable == name)]
-                            table <- auto_escape_walk(for_body, loop_params, loop_whole, loop_locals, loop_scalars, container_fns, value_darray_fns, table)
+                            loop_aliases: darray[ParameterAlias] = aliases_except(active_aliases, for_variables)
+                            table <- auto_escape_walk(for_body, loop_params, loop_aliases, loop_whole, loop_locals, loop_scalars, container_fns, value_darray_fns, table)
                         Stmt.Match(match_scrutinee, match_arms, match_line):
                             for arm in match_arms |table| -> table:
                                 arm_binders: mutable darray[sview @source] = []
@@ -261,7 +287,8 @@ extend Semantic:
                                 arm_whole: darray[sview] = [param for param in active_whole if not (any binder in arm_binders where binder == param)]
                                 arm_locals: darray[sview] = [name for name in active_locals if not (any binder in arm_binders where binder == name)]
                                 arm_scalars: darray[sview] = [name for name in active_scalars if not (any binder in arm_binders where binder == name)]
-                                table <- auto_escape_walk(arm.body, arm_params, arm_whole, arm_locals, arm_scalars, container_fns, value_darray_fns, table)
+                                arm_aliases: darray[ParameterAlias] = aliases_except(active_aliases, arm_binders)
+                                table <- auto_escape_walk(arm.body, arm_params, arm_aliases, arm_whole, arm_locals, arm_scalars, container_fns, value_darray_fns, table)
                         _:
                             pass
 
@@ -318,8 +345,19 @@ extend Semantic:
                         return false
 
 
+        # A push or put of a local container through an alias of a caller-owned struct
+        # parameter. Elisa-core reports it as a store into the parameter's region, through a
+        # by-value copy out of the inferred region.
+        def auto_escape_alias_store(method: sview, arguments: darray[Ast::Expr]&, line: u32, parameter: sview @source, local_containers: darray[sview]&, container_fns: darray[sview]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                stored_index: i64 = 0 if method == "push" and arguments.count == 1 else (1 if method == "put" and arguments.count == 2 else -1)
+                return if stored_index < 0
+                stored_value: Ast::Expr = arguments[stored_index.usize()]
+                return if not value_is_directly_local(stored_value, local_containers, container_fns)
+                table <- hce_report_by_value(line, Ast::expr_pos(stored_value), parameter, table)
+
         # `dst.push(VALUE)` / `dst.put(KEY, VALUE)` where `dst` is caller-owned.
-        def auto_escape_call(expression: Ast::Expr, line: u32, caller_params: darray[sview]&, local_containers: darray[sview]&, scalar_containers: darray[sview]&, container_fns: darray[sview]&, table: lmut SymbolTable) -> void:
+        def auto_escape_call(expression: Ast::Expr, line: u32, caller_params: darray[sview]&, parameter_aliases: darray[ParameterAlias]&, local_containers: darray[sview]&, scalar_containers: darray[sview]&, container_fns: darray[sview]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
                     Expr.Call(callee, arguments, argument_names, call_line):
@@ -328,6 +366,10 @@ extend Semantic:
                                 # `dst.push(..)` and `h.rows.push(..)` both store into what the
                                 # chain's root parameter owns.
                                 receiver: sview = auto_escape_place_root(object)
+                                aliased: sview = aliased_struct_parameter(receiver, parameter_aliases)
+                                if receiver != "" and aliased != "":
+                                    table <- auto_escape_alias_store(method, arguments, line, aliased, local_containers, container_fns, table)
+                                    return
                                 return if:
                                     receiver == ""
                                     not (any p in caller_params where p == receiver)
@@ -449,7 +491,8 @@ extend Semantic:
                             # A darray-of-numbers parameter holds no region-owned value, and
                             # pushing a container into one is a bulk push of its numbers.
                             scalar_containers: mutable darray[sview] = [parameter.name for parameter in parameters if annotation_is_numeric_darray(parameter.type_expression)]
-                            table <- auto_escape_walk(body, caller_params, whole_params, local_containers, scalar_containers, container_fns, value_darray_fns, table)
+                            no_aliases: darray[ParameterAlias] = []
+                            table <- auto_escape_walk(body, caller_params, no_aliases, whole_params, local_containers, scalar_containers, container_fns, value_darray_fns, table)
                         Decl.Module(module_name, module_body, module_line):
                             table <- check_auto_region_escape_walk(module_body, module_name, annotations, all_container_fns, value_darray_fns, table)
                         Decl.Scoped(scoped_body, scoped_line):
