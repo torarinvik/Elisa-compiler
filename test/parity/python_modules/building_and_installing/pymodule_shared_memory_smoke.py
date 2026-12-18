@@ -58,6 +58,22 @@ def main() -> None:
         assert targets[0][0] == 91
         for out in targets:
             out.append(0)
+    # Interleave adjacent readers and writers across one allocation. Reverse
+    # request order so the sweep must follow the sorted buffer after each pass.
+    for stride in (2, 257):
+        backing = array("q", [0]) * (stride * 256)
+        view = memoryview(backing)
+        pairs = []
+        for index in reversed(range(256)):
+            start = index * stride
+            backing[start] = index + 1
+            pairs.append({"read": view[start:start + 1], "written": view[start + 1:start + 2]})
+        copy_groups(pairs, [])
+        assert list(backing[1::stride]) == list(range(1, 257))
+        refused(copy_groups, pairs, [{"read": view[1:2], "written": again}], names=("first", "second"))
+        pairs.clear()
+        view.release()
+        backing.append(0)
     target.append(0)
     again.append(0)
 
