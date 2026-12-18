@@ -143,6 +143,31 @@ assert nested_darrays.roundtrip_points(points) == points
 deep_points = [[[{"x": 1, "label": "a"}], []], [], [[{"x": 2, "label": "b\x00c"}]]]
 assert nested_darrays.roundtrip_points_deep(deep_points) == deep_points
 
+class NegativeOne:
+    def __index__(self):
+        return -1
+
+class InvalidIndex:
+    calls = 0
+
+    def __index__(self):
+        self.calls += 1
+        raise ValueError("invalid index")
+
+for convert in (nested_darrays.roundtrip, nested_darrays.roundtrip_optional_i64):
+    invalid = InvalidIndex()
+    for bad, error in ((2**63, OverflowError), (-2**63 - 1, OverflowError),
+                       ("bad", TypeError), (invalid, ValueError)):
+        try:
+            convert([[], [0] * 12 + [bad]])
+        except error as exc:
+            assert exc.path == "[1][12]", exc
+        else:
+            raise AssertionError("invalid nested integer accepted")
+    assert invalid.calls == 1
+    assert convert([[NegativeOne(), -2**63, 2**63 - 1]]) == [[-1, -2**63, 2**63 - 1]]
+assert nested_darrays.roundtrip_optional_i64([[None, -1]]) == [[None, -1]]
+
 for bad in ([[1, "bad"]], [None], [[2**63]]):
     try:
         nested_darrays.roundtrip(bad)
