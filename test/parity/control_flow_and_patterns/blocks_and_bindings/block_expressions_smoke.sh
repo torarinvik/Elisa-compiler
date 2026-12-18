@@ -90,6 +90,7 @@ for name, body in {
     'state_unrelated_mutation': '    state: mutable State = zeroed\n    other: mutable i64 = 0\n    state <-\n        other <- 1\n        state.value <- 2\n        state\n    return 0\n',
     'state_mixed_result': '    state: mutable State = zeroed\n    other: State = zeroed\n    state <-\n        state.value <- 2\n        if state.value == 2:\n            state\n        else:\n            other\n    return 0\n',
     'state_leaked_local': '    state: mutable State = zeroed\n    state <-\n        hidden: i64 = 2\n        state.value <- hidden\n        state\n    return hidden\n',
+    'nested_discard_scope': '    _ =\n        step: i64 = 7\n        _ =\n            return step if step == 0\n    return step\n',
     'leaked_local': '    value: i64 =\n        hidden: i64 = 42\n        hidden\n    return hidden\n',
     'uncaptured_tail_method': '    outer: mutable darray[i64] = []\n    _ =\n        item: i64 = 7\n        outer.push(item)\n    return 0\n',
     'uncaptured_mutation': '    outer: mutable i64 = 0\n    value: i64 =\n        outer <- 42\n        outer\n    return value\n',
