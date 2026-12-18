@@ -83,6 +83,10 @@ except KeyError as error:
 else:
     raise AssertionError("lost the object conversion error")
 assert views.first_number([-1]) == -1
+marker = object()
+assert views.matches({"k": marker}, "k", marker)
+assert not views.matches({"k": marker}, "k", object())
+assert not views.matches({}, "k", marker)
 
 for fn, value in ((views.sum_u16, [1, -1]), (views.sum_u16, [1, 65536])):
     try:
