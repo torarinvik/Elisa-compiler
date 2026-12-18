@@ -99,6 +99,7 @@ bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so -o "$WORK/nested_darrays
 (cd "$WORK" && PYTHONPATH="$WORK" "$PYTHON_BIN" -) <<'PY'
 import nested_darrays
 import sys
+import sysconfig
 
 pointer_unsigned_max = 2 * sys.maxsize + 1
 payload = [[1, 2, 3], [], [40, 50]]
@@ -142,6 +143,22 @@ points = [[{"x": 1, "label": "a"}], [], [{"x": 2, "label": "b\x00c"}]]
 assert nested_darrays.roundtrip_points(points) == points
 deep_points = [[[{"x": 1, "label": "a"}], []], [], [[{"x": 2, "label": "b\x00c"}]]]
 assert nested_darrays.roundtrip_points_deep(deep_points) == deep_points
+
+class ClearingIndex:
+    def __index__(self):
+        first.clear()
+        last.clear()
+        rows.clear()
+        return 3
+
+if not sysconfig.get_config_var("Py_GIL_DISABLED"):
+    assert nested_darrays.__elisa_stable_i64_rows__ == 1
+    assert "__elisa_stable_i64_rows__" not in nested_darrays.__all__
+    for convert in (nested_darrays.roundtrip, nested_darrays.roundtrip_optional_i64):
+        first, last = [ClearingIndex(), 2], [4]
+        rows = [first, last]
+        assert convert(rows) == [[3, 2], [4]]
+        assert not rows and not first and not last
 
 class NegativeOne:
     def __index__(self):

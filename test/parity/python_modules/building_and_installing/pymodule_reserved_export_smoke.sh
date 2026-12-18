@@ -75,4 +75,15 @@ test ! -e "$WORK/duplicate_export.so"
 leftover_pymodule_work="$(find "$WORK/tmp" -mindepth 1 -maxdepth 1 -type d -name 'elisa-pymodule-*' -print -quit)"
 test -z "$leftover_pymodule_work"
 
+sed 's/__all__/__elisa_stable_i64_rows__/g' \
+    "$ROOT/test/repro/python_modules/exports_and_names/pymodule_reserved_all.elisa" >"$WORK/marker.elisa"
+for mode in pymodule pymodule-c; do
+    if bash "$ROOT/scripts/elisac_stage1.sh" -emit "$mode" -o "$WORK/marker.out" \
+        "$WORK/marker.elisa" >"$WORK/marker.log" 2>&1; then
+        echo "export replaced the integer row binding marker" >&2
+        exit 1
+    fi
+    grep -Fq 'export name `__elisa_stable_i64_rows__` conflicts with the generated module attribute' "$WORK/marker.log"
+done
+
 echo "pymodule reserved-export diagnostic OK"

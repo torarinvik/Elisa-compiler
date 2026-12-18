@@ -28,6 +28,17 @@ The interface declares every record of the unit's own sources. A record of the
 standard library is declared only where an exported function or constant
 reaches it, through a parameter, a result or a field of a declared record.
 
+## Nested integer arguments
+
+On GIL-enabled CPython, a module with `__elisa_stable_i64_rows__ == 1`
+accepts a list or tuple of list or tuple rows directly for top-level
+`darray[darray[i64]]` and `darray[darray[i64?]]` arguments. Use the exact
+built-in container types. When an element could call Python through
+`__index__`, the binding snapshots the row references and mutable rows
+before converting the first element. This is a shallow snapshot. Changes
+to an index object's own state can still affect its conversion. Exact
+integers and missing optional values need no intermediate Python copies.
+
 ## Blocking and concurrent calls
 
 Mark an exported Elisa function with `@python_release_gil` to release CPython's
