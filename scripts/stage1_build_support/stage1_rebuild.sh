@@ -85,7 +85,9 @@ print(json.load(open(sys.argv[1]))["seed_configuration"]["bootstrap_compiler"]["
   for directory in "$SNAPSHOTS"/*/; do
     directory="${directory%/}"
     [[ "$(basename "$directory")" == "$keep_product" ]] && continue
-    [[ "$keep_bootstrap" == "$directory/"* ]] && continue
+    # The provenance records the bootstrap's physical path; a checkout reached through a
+    # symbolic link names the same snapshot by another path.
+    [[ "$keep_bootstrap" == "$directory/"* || "$keep_bootstrap" == "$(cd -- "$directory" && pwd -P)/"* ]] && continue
     rm -rf -- "$directory"
   done
 }
