@@ -40,7 +40,7 @@ def main() -> None:
     refused(copy_twice, {"read": source, "written": target}, target, names=("again", "pair"))
     refused(copy_twice, {"read": again, "written": target}, again, names=("again", "pair"))
     # Repeated readers are legal across the inline and heap-backed checks.
-    for count in (47, 48, 49, 255, 256, 257, 512):
+    for count in (47, 48, 49, 191, 192, 193, 255, 256, 257, 512):
         targets = [array("q", [0, 0]) for _ in range(count)]
         pairs = [{"read": source, "written": out} for out in targets]
         copy_groups(pairs[:-1], pairs[-1:])
