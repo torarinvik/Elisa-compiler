@@ -58,6 +58,16 @@ def main() -> None:
         assert targets[0][0] == 91
         for out in targets:
             out.append(0)
+    # A short nested reader must not hide the end of an earlier long read.
+    for count in (1, 64, 256):
+        data = memoryview(array("q", range(8)))
+        first = [{"read": data[:6], "written": array("q", [0]) * 6}]
+        first.extend({"read": data[1:2], "written": array("q", [0])} for _ in range(count))
+        copy_groups(first, [{"read": source, "written": data[6:]}])
+        assert list(data[6:]) == list(source)
+        before = list(data)
+        refused(copy_groups, first, [{"read": source, "written": data[5:7]}], names=("first", "second"))
+        assert list(data) == before
     # Interleave adjacent readers and writers across one allocation. Reverse
     # request order so the sweep must follow the sorted buffer after each pass.
     for stride in (2, 257):
