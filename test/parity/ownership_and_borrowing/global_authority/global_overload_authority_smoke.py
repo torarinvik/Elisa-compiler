@@ -23,7 +23,16 @@ for case in cases:
         f"requires can[{family}" in output
         or f"add can {missing}" in output
     ) if missing else False
-    good = result.returncode == 0 and parsed and (re.search(r"^D 0$", output, re.M) if not missing else missing_grant and re.search(rf"\b{re.escape(missing.split('.')[-1])}\b", output) and re.search(r"^S 1$", output, re.M))
+    good = result.returncode == 0 and parsed
+    if len(case) > 4:
+        assert case[4] == "warning" and missing
+        good = (good and missing_grant
+                and re.search(r"^D 1\nS 2\n  L\d+ warning: .*" + re.escape(missing), output, re.M))
+    elif missing:
+        good = (good and missing_grant and re.search(rf"\b{re.escape(missing.split('.')[-1])}\b", output)
+                and re.search(r"^S 1$", output, re.M))
+    else:
+        good = good and re.search(r"^D 0$", output, re.M)
     if rows is not None:
         actual_rows = {}
         for function, ref, mandatory in re.findall(r"^R (\S+) (\S+) ([01])$", output, re.M):
