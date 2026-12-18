@@ -160,6 +160,23 @@ if not sysconfig.get_config_var("Py_GIL_DISABLED"):
         assert convert(rows) == [[3, 2], [4]]
         assert not rows and not first and not last
 
+        # A callback can first appear after a native prefix, mid-row.
+        first, last = [0, -1, ClearingIndex(), 5], [7, 8]
+        rows = [(2**62,), first, last]
+        assert convert(rows) == [[2**62], [0, -1, 3, 5], [7, 8]]
+        assert not rows and not first and not last
+
+        class ClearingRow:
+            def __iter__(self):
+                rows.clear()
+                last.clear()
+                yield 9
+
+        last = [10]
+        rows = [[1], ClearingRow(), last]
+        assert convert(rows) == [[1], [9], [10]]
+        assert not rows and not last
+
 class NegativeOne:
     def __index__(self):
         return -1

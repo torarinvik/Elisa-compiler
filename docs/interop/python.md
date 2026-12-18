@@ -35,7 +35,8 @@ accepts a list or tuple of list or tuple rows directly for top-level
 `darray[darray[i64]]` and `darray[darray[i64?]]` arguments. Use the exact
 built-in container types. When an element could call Python through
 `__index__`, the binding snapshots the row references and mutable rows
-before converting the first element. This is a shallow snapshot. Changes
+before the first callback. Earlier exact integers are already copied into
+native storage. This is a shallow snapshot. Changes
 to an index object's own state can still affect its conversion. Exact
 integers and missing optional values need no intermediate Python copies.
 
