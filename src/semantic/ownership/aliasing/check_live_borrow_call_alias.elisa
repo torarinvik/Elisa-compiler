@@ -12,7 +12,10 @@ Storage is named by a path: the root name, then `.field` and `.[N]` (an integer 
 or `.[*]` (any other index) steps. Two paths overlap when one is a prefix of the other, step by
 step, or the first steps that differ include `[*]`. A reference local passed itself names the
 place it borrows, and its own borrow does not count against it. Reassigning a reference local
-ends its earlier borrow. Only calls that resolve to
+ends its earlier borrow, and a borrow that a local of the same statement list holds, and has not
+handed on to another local, is dead from the statement where nothing after it uses the local
+again before rebinding it. Only calls that
+resolve to
 exactly one declared function, or methods whose receiver parameter is a reference, are checked.
 """
 
@@ -338,56 +341,151 @@ extend Semantic:
                     _ = borrows.jumps.pop()
                 live_join_registries(pending, borrows)
 
+        # Whether NAME may appear in EXPRESSION. A form this does not take apart counts as a
+        # mention, so a borrow is never ended early past a read that it cannot see.
+        def live_expression_may_mention(expression: Ast::Expr, name: sview) -> bool:
+            can Abort.Panic:
+                match expression:
+                    Expr.Absent | Expr.IntLit(_, _) | Expr.FloatLit(_, _) | Expr.StringLit(_, _) | Expr.CharLit(_, _) | Expr.BoolLit(_, _):
+                        false
+                    Expr.Ident(identifier, _):
+                        identifier == name
+                    Expr.Field(object, _, _):
+                        live_expression_may_mention(object, name)
+                    Expr.Unary(_, operand, _):
+                        live_expression_may_mention(operand, name)
+                    Expr.Paren(inner, _):
+                        live_expression_may_mention(inner, name)
+                    Expr.Index(object, index, _):
+                        live_expression_may_mention(object, name) or live_expression_may_mention(index, name)
+                    Expr.Binary(left, _, right, _):
+                        live_expression_may_mention(left, name) or live_expression_may_mention(right, name)
+                    Expr.IndexN(object, arguments, _):
+                        live_expression_may_mention(object, name) or (any argument in arguments where live_expression_may_mention(argument, name))
+                    Expr.Call(callee, arguments, _, _):
+                        live_expression_may_mention(callee, name) or (any argument in arguments where live_expression_may_mention(argument, name))
+                    Expr.Array(elements, _):
+                        any element in elements where live_expression_may_mention(element, name)
+                    Expr.Tuple(elements, _):
+                        any element in elements where live_expression_may_mention(element, name)
+                    _:
+                        true
+
+        # Whether NAME may appear in STATEMENT, which counts any statement with a body.
+        def live_statement_may_mention(statement: Ast::Stmt, name: sview) -> bool:
+            can Abort.Panic:
+                match statement:
+                    Stmt.Expr(expression, _):
+                        live_expression_may_mention(expression, name)
+                    Stmt.VarDecl(declared, _, value, _):
+                        declared == name or live_expression_may_mention(value, name)
+                    Stmt.Assign(target, _, value, _):
+                        live_expression_may_mention(target, name) or live_expression_may_mention(value, name)
+                    Stmt.Return(value, _):
+                        live_expression_may_mention(returned, name) if value is returned else false
+                    Stmt.Break(_, _) | Stmt.Continue(_, _):
+                        false
+                    _:
+                        true
+
+        # Whether the borrow that NAME holds is dead from STATEMENTS[FIRST] on: no statement
+        # from there uses NAME before `NAME <- &PLACE` points it elsewhere, or the list ends.
+        # `NAME <- VALUE` with any other value stores through the reference, which uses it.
+        def live_borrow_dead_from(statements: darray[Ast::Stmt]&, first: usize, name: sview) -> bool:
+            can Abort.Panic:
+                for index in first..<statements.count:
+                    rebinding: Ast::Expr = match statements[index]:
+                        Stmt.Assign(Expr.Ident(target, _), TokenKind.LArrow, Expr.Unary(TokenKind.Ampersand, place, _), _): place if target == name else Ast::Expr.Invalid
+                        _: Ast::Expr.Invalid
+                    # The rebinding itself ends the borrow where it is walked.
+                    return index > first and not live_expression_may_mention(rebinding, name) if not (rebinding is Ast::Expr.Invalid)
+                    return false if live_statement_may_mention(statements[index], name)
+                true
+
+        # Whether a local declared as TYPE_EXPRESSION holds a plain number or truth value,
+        # which copies what a reference reads and keeps no borrow.
+        def live_type_holds_no_borrow(type_expression: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Ident(type_name, _): is_integer_type_name(type_name) or is_float_type_name(type_name) or type_name == "bool"
+                    _: false
+
+        # Whether STATEMENTS before LAST may hand the borrow NAME holds on to another local: NAME
+        # in a declared or assigned value, or anywhere in a statement with a body. A store
+        # through NAME (`NAME <- VALUE`) and a number copied out of it hand nothing on.
+        def live_borrow_may_be_copied(statements: darray[Ast::Stmt]&, last: usize, name: sview) -> bool:
+            can Abort.Panic:
+                any index in 0..<last where match statements[index]:
+                    Stmt.VarDecl(_, type_expression, value, _): not live_type_holds_no_borrow(type_expression) and live_expression_may_mention(value, name)
+                    Stmt.Assign(_, _, value, _): live_expression_may_mention(value, name)
+                    _: live_statement_may_mention(statements[index], name)
+
+        # Walks STATEMENTS. Before each, the borrows of the list's own locals that are dead
+        # from it on are set aside, and put back after it: a local declared here is read
+        # nowhere else, and a loop around the list declares it afresh before reading it.
         def live_walk_statements(statements: darray[Ast::Stmt], fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                for statement in statements |borrows, table| -> table:
-                    match statement:
-                        Stmt.Expr(expression, _):
-                            table <- live_walk_expression(expression, fns, borrows, table)
-                        Stmt.VarDecl(name, type_expression, value, _):
-                            table <- live_walk_expression(value, fns, borrows, table)
-                            table <- live_note_declaration(name, type_expression, value, fns, borrows, table)
-                        Stmt.Assign(target, operator, value, _):
-                            table <- live_walk_expression(target, fns, borrows, table)
-                            table <- live_walk_expression(value, fns, borrows, table)
-                            if target is Expr.Ident(name, _):
-                                # Rebinding a reference local (`r <- &y`) ends the borrow it held;
-                                # the new value's borrow, if any, takes its place.
-                                previous: usize = live_borrow_slot(borrows, name)
-                                held: bool = previous < borrows.names.count
-                                rebinds: bool = operator == TokenKind.Assign or (operator == TokenKind.LArrow and held)
-                                table <- live_note_declaration(name, Ast::Expr.Invalid, value, fns, borrows, table) if rebinds
-                                borrows.paths[previous] <- "" if rebinds and held
-                        Stmt.If(condition, then_body, else_body, _):
-                            table <- live_walk_expression(condition, fns, borrows, table)
-                            pending: mutable darray[RegistryBorrow] = []
-                            table <- live_walk_branch(then_body, fns, borrows, pending, table)
-                            table <- live_walk_branch(else_body, fns, borrows, pending, table)
-                            live_join_registries(pending, borrows)
-                        Stmt.Break(_, _) | Stmt.Continue(_, _):
-                            live_note_jump(borrows)
-                        Stmt.While(condition, body, _):
-                            table <- live_walk_expression(condition, fns, borrows, table)
-                            table <- live_walk_loop(body, fns, borrows, table)
-                        Stmt.For(_, _, iterable, body, _):
-                            table <- live_walk_expression(iterable, fns, borrows, table)
-                            table <- live_walk_loop(body, fns, borrows, table)
-                        Stmt.Block(kind, clause, _, body, _):
-                            granted: bool = (kind == "can" or kind == "trusted") and strict_unsafe_grant_covers(clause, "Unsafe.Alias")
-                            previous_grant: bool = borrows.aliases_granted
-                            borrows.aliases_granted <- previous_grant or granted
-                            table <- live_walk_scope(body, fns, borrows, table)
-                            borrows.aliases_granted <- previous_grant
-                        Stmt.Match(scrutinee, arms, _):
-                            table <- live_walk_expression(scrutinee, fns, borrows, table)
-                            pending: mutable darray[RegistryBorrow] = []
-                            for arm in arms |borrows, pending, table| -> table:
-                                table <- live_walk_branch(arm.body, fns, borrows, pending, table)
-                            live_join_registries(pending, borrows)
-                        Stmt.Return(value, _):
-                            table <- live_walk_expression(returned, fns, borrows, table) if value is returned
-                        _:
-                            pass
+                own_first: usize = borrows.names.count
+                for index in 0..<statements.count |borrows, table| -> table:
+                    dead: darray[(slot: usize, path: sview @source)] = [
+                        (slot: slot, path: borrows.paths[slot]) for slot in own_first..<borrows.names.count
+                        if borrows.paths[slot] != "" and live_borrow_dead_from(statements, index, borrows.names[slot]) and not live_borrow_may_be_copied(statements, index, borrows.names[slot])
+                    ]
+                    for set_aside in dead |borrows|:
+                        borrows.paths[set_aside.slot] <- ""
+                    table <- live_walk_statement(statements[index], fns, borrows, table)
+                    for set_aside in dead |borrows|:
+                        borrows.paths[set_aside.slot] <- set_aside.path if set_aside.slot < borrows.names.count
+
+        def live_walk_statement(statement: Ast::Stmt, fns: ExclusivityFns&, borrows: mutable LiveBorrows&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match statement:
+                    Stmt.Expr(expression, _):
+                        table <- live_walk_expression(expression, fns, borrows, table)
+                    Stmt.VarDecl(name, type_expression, value, _):
+                        table <- live_walk_expression(value, fns, borrows, table)
+                        table <- live_note_declaration(name, type_expression, value, fns, borrows, table)
+                    Stmt.Assign(target, operator, value, _):
+                        table <- live_walk_expression(target, fns, borrows, table)
+                        table <- live_walk_expression(value, fns, borrows, table)
+                        if target is Expr.Ident(name, _):
+                            # Rebinding a reference local (`r <- &y`) ends the borrow it held;
+                            # the new value's borrow, if any, takes its place.
+                            previous: usize = live_borrow_slot(borrows, name)
+                            held: bool = previous < borrows.names.count
+                            rebinds: bool = operator == TokenKind.Assign or (operator == TokenKind.LArrow and held)
+                            table <- live_note_declaration(name, Ast::Expr.Invalid, value, fns, borrows, table) if rebinds
+                            borrows.paths[previous] <- "" if rebinds and held
+                    Stmt.If(condition, then_body, else_body, _):
+                        table <- live_walk_expression(condition, fns, borrows, table)
+                        pending: mutable darray[RegistryBorrow] = []
+                        table <- live_walk_branch(then_body, fns, borrows, pending, table)
+                        table <- live_walk_branch(else_body, fns, borrows, pending, table)
+                        live_join_registries(pending, borrows)
+                    Stmt.Break(_, _) | Stmt.Continue(_, _):
+                        live_note_jump(borrows)
+                    Stmt.While(condition, body, _):
+                        table <- live_walk_expression(condition, fns, borrows, table)
+                        table <- live_walk_loop(body, fns, borrows, table)
+                    Stmt.For(_, _, iterable, body, _):
+                        table <- live_walk_expression(iterable, fns, borrows, table)
+                        table <- live_walk_loop(body, fns, borrows, table)
+                    Stmt.Block(kind, clause, _, body, _):
+                        granted: bool = (kind == "can" or kind == "trusted") and strict_unsafe_grant_covers(clause, "Unsafe.Alias")
+                        previous_grant: bool = borrows.aliases_granted
+                        borrows.aliases_granted <- previous_grant or granted
+                        table <- live_walk_scope(body, fns, borrows, table)
+                        borrows.aliases_granted <- previous_grant
+                    Stmt.Match(scrutinee, arms, _):
+                        table <- live_walk_expression(scrutinee, fns, borrows, table)
+                        pending: mutable darray[RegistryBorrow] = []
+                        for arm in arms |borrows, pending, table| -> table:
+                            table <- live_walk_branch(arm.body, fns, borrows, pending, table)
+                        live_join_registries(pending, borrows)
+                    Stmt.Return(value, _):
+                        table <- live_walk_expression(returned, fns, borrows, table) if value is returned
+                    _:
+                        pass
 
         def live_walk_declarations(declarations: darray[Ast::Decl], prefix_mutable_names: darray[sview @source]&, fns: ExclusivityFns&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
