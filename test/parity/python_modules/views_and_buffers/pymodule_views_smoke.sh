@@ -52,6 +52,37 @@ assert views.count_text(["a", "β", "c"]) == 3
 assert views.count_text([b"a", b"\xce\xb2", b"c"]) == 3
 assert views.count_objects([object(), {"x": 1}, None]) == 3
 assert views.count_nullable([1, None, -2]) == 3
+assert views.count_objects(()) == 0
+assert views.count_objects(iter([None, "x"])) == 2
+
+# Conversion of a later argument can replace the original list contents.
+import weakref
+class Item:
+    pass
+
+class Replace:
+    def __index__(self):
+        items.clear()
+        assert alive() is not None
+        return 1
+
+items = [Item()]
+alive = weakref.ref(items[0])
+assert not views.same_first(items, [Replace()], None)
+assert not items and alive() is None
+assert views.same_first((None,), [0], None)
+
+class FailedNumber:
+    def __index__(self):
+        raise KeyError("original")
+
+try:
+    views.first_number([FailedNumber()])
+except KeyError as error:
+    assert error.args == ("original",)
+else:
+    raise AssertionError("lost the object conversion error")
+assert views.first_number([-1]) == -1
 
 for fn, value in ((views.sum_u16, [1, -1]), (views.sum_u16, [1, 65536])):
     try:

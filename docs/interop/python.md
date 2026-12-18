@@ -12,6 +12,11 @@ PYTHON_BIN=python3 scripts/elisac_stage1.sh -emit pymodule-so \
 PYTHONPATH=build/python python3 -c 'import fastmath; print(fastmath.add(20, 22))'
 ```
 
+A read-only `view[py::Object]` parameter borrows an immutable tuple of
+object references through result conversion. Exact tuples reuse their
+storage. Other iterables are snapshotted so replacing list entries during
+a callback cannot invalidate the view. The objects themselves remain shared.
+
 For two opaque `py::Object` handles, `==` and `!=` compare object identity
 (Python `is` and `is not`). Neither operation invokes Python equality.
 
