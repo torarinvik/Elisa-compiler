@@ -177,6 +177,15 @@ if not sysconfig.get_config_var("Py_GIL_DISABLED"):
         assert convert(rows) == [[1], [9], [10]]
         assert not rows and not last
 
+    # Resume after compact values, including a missing entry, before callbacks.
+    first, last = [None, -1, 7, ClearingIndex(), None], [8]
+    rows = [(None, 1), first, last]
+    assert nested_darrays.roundtrip_optional_i64(rows) == [[None, 1], [None, -1, 7, 3, None], [8]]
+    assert not rows and not first and not last
+
+optional = [[None, -1, 0], [], [1, None, 2**62, -2**63, None]]
+assert nested_darrays.roundtrip_optional_i64(optional) == optional
+
 class NegativeOne:
     def __index__(self):
         return -1
