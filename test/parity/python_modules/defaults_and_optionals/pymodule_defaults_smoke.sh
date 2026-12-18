@@ -165,7 +165,12 @@ for invalid_default in negative_unsigned negative_usize negative_uintptr out_of_
         echo "$invalid_default default should be rejected by pymodule" >&2
         exit 1
     fi
-    grep -Fq "only literal scalar/text or recursively literal container defaults" "$WORK/${invalid_default}_manifest.log"
+    if [[ "$invalid_default" == out_of_range ]]; then
+        # The type checker rejects this literal before generating a manifest.
+        grep -Fq "integer literal 128 does not fit in i8" "$WORK/${invalid_default}_manifest.log"
+    else
+        grep -Fq "only literal scalar/text or recursively literal container defaults" "$WORK/${invalid_default}_manifest.log"
+    fi
 done
 
 if "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.maxsize <= 2147483647 else 1)'; then
@@ -205,7 +210,7 @@ if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
     echo "out-of-range integer default should be rejected by pymodule-c" >&2
     exit 1
 fi
-grep -Fq "only literal scalar/text or recursively literal container defaults" "$WORK/out_of_range.log"
+grep -Fq "integer literal 128 does not fit in i8" "$WORK/out_of_range.log"
 
 # `usize` and `isize` defaults are bounded by the target pointer width. On a
 # 32-bit host these values must be refused; on a 64-bit host both are valid.
