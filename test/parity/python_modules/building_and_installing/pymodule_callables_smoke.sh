@@ -33,6 +33,16 @@ PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import sys
 import callables
 
+class IdentityOnly:
+    def __eq__(self, other):
+        raise AssertionError("opaque identity must not call Python equality")
+
+for left, right in (([], []), (IdentityOnly(), IdentityOnly())):
+    assert callables.same_object(left, left)
+    assert not callables.same_object(left, right)
+    assert not callables.different_objects(left, left)
+    assert callables.different_objects(left, right)
+
 assert callables.total(5, lambda index: index * index) == 30
 assert callables.scaled(2.0, lambda value, flag: value * (10 if flag else 1)) == 22.0
 assert callables.kept(6, lambda value: value % 2 == 0) == 3

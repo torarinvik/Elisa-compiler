@@ -12,6 +12,9 @@ PYTHON_BIN=python3 scripts/elisac_stage1.sh -emit pymodule-so \
 PYTHONPATH=build/python python3 -c 'import fastmath; print(fastmath.add(20, 22))'
 ```
 
+For two opaque `py::Object` handles, `==` and `!=` compare object identity
+(Python `is` and `is not`). Neither operation invokes Python equality.
+
 Compile with the same Python version that will import the module. To generate
 only the interface, use `-emit pymodule-pyi` with a `.pyi` output path.
 
