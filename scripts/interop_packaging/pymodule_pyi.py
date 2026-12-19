@@ -44,7 +44,7 @@ BUILTIN_TYPE_NAMES = {
 }
 TYPING_TYPE_NAMES = {
     "Any", "Callable", "Final", "Iterable", "Literal", "Mapping", "NotRequired", "Protocol",
-    "Sequence", "TypedDict",
+    "Sequence", "TypedDict", "final",
 }
 
 
@@ -340,6 +340,9 @@ def render(manifest: dict) -> str:
     }
     reserved_names.update(error_classes.values())
     reserved_names.update({"ElisaError", "__all__"})
+    # Exported classes are runtime types named exactly as the source declares them.
+    native_classes = [entry["name"] for entry in manifest.get("classes", []) if isinstance(entry.get("name"), str)]
+    reserved_names.update(native_classes)
 
     # Struct declarations are emitted as module-level TypedDict/Protocol names even though
     # they are not runtime exports. Avoid colliding with generated exceptions, __all__, exported
@@ -404,8 +407,9 @@ def render(manifest: dict) -> str:
     if uses_buffers({**manifest, "structs": structs}):
         type_context["Buffer"] = buffer_alias
 
-    typing_imports = [name for name in ("Any", "Callable", "Final", "Iterable", "Literal", "Mapping", "Protocol", "Sequence", "TypedDict")
-                      if name not in reserved_names]
+    typing_names = ("Any", "Callable", "Final", "Iterable", "Literal", "Mapping", "Protocol", "Sequence", "TypedDict")
+    typing_names += ("final",) if native_classes else ()
+    typing_imports = [name for name in typing_names if name not in reserved_names]
     lines = [
         "from __future__ import annotations",
         "",
@@ -517,6 +521,12 @@ def render(manifest: dict) -> str:
                 lines.append(f"    # attribute {field_name!r}: {field_type}")
         lines.append("")
 
+    for class_name in native_classes:
+        lines.append(f"@{qualified_type_symbol('final', type_context)}")
+        lines.append(f"class {class_name}:")
+        lines.append('    """Owns one native Elisa value; only functions of this module create one."""')
+        lines.append("")
+
     for constant in manifest.get("constants", []):
         name = constant.get("name", "constant")
         constant_type = python_type(constant.get("type", ""), struct_aliases, type_context=type_context)
@@ -539,6 +549,8 @@ def render(manifest: dict) -> str:
                     f"{qualified_type_symbol('str', type_context)} | "
                     f"{qualified_type_symbol('bytes', type_context)}{optional_text_suffix}"
                 )
+            elif parameter.get("class"):
+                parameter_type = parameter["class"]
             elif parameter.get("mutable"):
                 # Mutability, format, rank and alignment remain runtime constraints.
                 parameter_type = qualified_type_symbol("Buffer", type_context)
@@ -567,7 +579,7 @@ def render(manifest: dict) -> str:
             parameters.append(f"{parameter_name}: {parameter_type}{suffix}")
             if original_name is not None:
                 renamed_parameters.append(f"{parameter_name} represents Elisa parameter {original_name!r}")
-        return_type = python_type(function.get("return", "void"), struct_aliases, type_context=type_context)
+        return_type = function.get("return_class") or python_type(function.get("return", "void"), struct_aliases, type_context=type_context)
         lines.append(f"def {name}({', '.join(parameters)}) -> {return_type}: ...")
         for renamed_parameter in renamed_parameters:
             lines.append(f"# {renamed_parameter}")
@@ -587,6 +599,7 @@ def render(manifest: dict) -> str:
     exported = [entry.get("name") for entry in manifest.get("functions", [])]
     exported += [entry.get("name") for entry in manifest.get("constants", [])]
     exported += list(error_classes.values())
+    exported += native_classes
     exported.append("ElisaError")
     # Named records are real module-level construction helpers at runtime.  The
     # companion ``Input`` protocols remain typing-only, so only the concrete

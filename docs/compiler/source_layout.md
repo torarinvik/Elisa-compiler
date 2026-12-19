@@ -54,7 +54,7 @@ Builds Python extension modules from Elisa code (`-emit pymodule`).
 | Folder | Files | Responsible for |
 |---|---|---|
 | `default_arguments` | 6 | Python-side default argument values: which defaults are allowed, their scalar and container shape policies, resolving enum and alias targets, and emitting the default value builders. |
-| `function_wrappers` | 12 | The C wrapper generated for each exported function: argument parsing, the native call, result conversion, cleanup and range checks on every exit path, and turning native error payloads into Python exceptions. |
+| `function_wrappers` | 15 | The C wrapper generated for each exported function: argument parsing, the native call, result conversion, cleanup and range checks on every exit path, and turning native error payloads into Python exceptions; and the objects of exported classes, with the borrows a call takes of them. |
 | `type_mapping` | 11 | Naming Elisa types for the Python bridge and deciding which may cross it: scalar, container, dict key and value names, finding the function, constant or struct an export names, and expanding the export list. |
 | `value_conversion` | 18 | Converting arguments and results between Python objects and native values: dicts, sets, nested lists, borrowed views, optionals, and struct records with their generated C typedefs. |
 
@@ -146,7 +146,7 @@ Lowers checked programs to LLVM IR. `codegen.elisa` is the hub; files left at th
 | `expressions` | 8 | Expression emission for literal, string, block, refinement and value-if forms, plus decoding source literals, value conversion and optional values; operators and indexing live in subfolders. |
 | `expressions/indexing_and_fields` | 11 | Index reads, slices, casts, struct construction and field reads, and the place addresses and field-access chains they are built on. |
 | `expressions/operators` | 7 | Unary and binary operators in expression position, optional comparisons, membership tests, and the scalar arithmetic and comparison lowering behind them. |
-| `foreign_interface` | 11 | Everything that crosses into C or Python: generating the C header, the per-target C ABI at an export boundary, export aliases and wrappers, and the Python module bridge. |
+| `foreign_interface` | 12 | Everything that crosses into C or Python: generating the C header, the per-target C ABI at an export boundary, export aliases and wrappers, and the Python module bridge with the size, alignment and drop of each exported class. |
 | `generics` | 7 | Generic code: inferring type arguments, generic calls, instantiating generic structs and function bodies, static effect lowering, and the mangled symbols monomorphized declarations get. |
 | `memory_management` | 14 | Where values live and when memory is freed: regions and hidden arena parameters, automatic region inference, growth arenas, function-local scratch, stack blocks, stable-base arrays, memory speed proofs, global rehoming and deep copies. |
 | `module_emission` | 18 | Emitting a whole module: the canonical `module Backend` declaration and its option switches, the emit_module entry points, declaration selection, the expression and statement dispatchers, lambda lifting, DWARF debug info, and the reporting of declines, compiler faults and trace identities. |

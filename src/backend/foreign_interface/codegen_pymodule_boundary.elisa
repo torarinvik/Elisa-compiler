@@ -149,6 +149,8 @@ extend Backend:
 
 
 
+
+
         # A borrowed scalar fixed array (`array[T, N]&`) is passed as the pointer that
         # stage0 already uses for a reference.  The generated CPython shim copies and
         # validates the Python sequence into an exact-size native buffer, so this bridge
@@ -312,7 +314,7 @@ extend Backend:
         # aggregate exception, lowered through an explicit sret/arena wrapper. Error returns are
         # adapted through the hidden error-out pointer; a single payload field gets a second
         # explicit out pointer so the CPython shim can expose it as ElisaError.payload.
-        def emit_pymodule_symbol(module_name: sview, public_name: sview, target_name: sview, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def emit_pymodule_symbol(module_name: sview, public_name: sview, target_name: sview, fns: FnTable&, structs: mutable StructTable&, class_slots: darray[u32]&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             target_index: i64 = pymodule_target_index(fns, target_name)
             return false if target_index < 0
             is_error: bool = fns.is_error[target_index.usize()]
@@ -337,7 +339,7 @@ extend Backend:
             param_count: usize = fns.param_count[target_index.usize()]
             for param_offset in 0..<param_count |fns, param_start|:
                 parameter_type: ValueType = fns.param_types[param_start + param_offset]
-                scalar_param: bool = parameter_type.kind == TypeKind.Signed or parameter_type.kind == TypeKind.Unsigned or parameter_type.kind == TypeKind.Bool or parameter_type.kind == TypeKind.Float or parameter_type.kind == TypeKind.CStr or parameter_type.kind == TypeKind.SView or parameter_type.kind == TypeKind.View or pymodule_darray_boundary_type(parameter_type, structs) or parameter_type.kind == TypeKind.PyObject or parameter_type.kind == TypeKind.Fn or optional_is_niche(parameter_type, structs) or pymodule_optional_scalar_boundary_type(parameter_type, structs) or pymodule_dict_boundary_type(parameter_type, structs) or pymodule_set_boundary_type(parameter_type, structs) or pymodule_struct_boundary_type(parameter_type, structs) or pymodule_fixed_array_boundary_type(parameter_type, structs)
+                scalar_param: bool = parameter_type.kind == TypeKind.Signed or parameter_type.kind == TypeKind.Unsigned or parameter_type.kind == TypeKind.Bool or parameter_type.kind == TypeKind.Float or parameter_type.kind == TypeKind.CStr or parameter_type.kind == TypeKind.SView or parameter_type.kind == TypeKind.View or pymodule_darray_boundary_type(parameter_type, structs) or parameter_type.kind == TypeKind.PyObject or parameter_type.kind == TypeKind.Fn or (parameter_type.kind == TypeKind.Ref and pymodule_class_value_type(parameter_type, class_slots, structs)) or optional_is_niche(parameter_type, structs) or pymodule_optional_scalar_boundary_type(parameter_type, structs) or pymodule_dict_boundary_type(parameter_type, structs) or pymodule_set_boundary_type(parameter_type, structs) or pymodule_struct_boundary_type(parameter_type, structs) or pymodule_fixed_array_boundary_type(parameter_type, structs)
                 return false if not scalar_param
 
             has_dict_param: mutable bool = false
@@ -386,7 +388,15 @@ extend Backend:
             # The generated CPython shim only owns an arena for byte-array returns. A
             # scalar/string target that happens to need an internal arena would otherwise grow
             # an invisible trailing parameter here and silently disagree with its C declaration.
-            return false if fns.needs_arena[target_index.usize()] and not has_struct_return and not has_darray_return and not has_dict_return and not has_set_return and not has_darray_param and not has_payload_error and not has_optional_struct_arena
+            # A call that reaches an exported class keeps no result in the shim's arena: the
+            # class value's storage lives in regions the value owns. Such a call that still
+            # needs an arena for temporaries gets one from this bridge, freed when it returns.
+            class_result: bool = pymodule_class_value_type(target_return, class_slots, structs)
+            class_call: bool = class_result or (any position in 0..<param_count where pymodule_class_value_type(fns.param_types[param_start + position], class_slots, structs))
+            shim_arena: bool = has_darray_return or has_dict_return or has_set_return or has_darray_param or has_payload_error or has_optional_struct_arena or (has_struct_return and not class_result)
+            bridge_arena: bool = fns.needs_arena[target_index.usize()] and class_call and not shim_arena
+            takes_arena: bool = fns.needs_arena[target_index.usize()] and not bridge_arena
+            return false if takes_arena and not shim_arena and not has_struct_return
             wrapper_type: mutable LLVMTypeRef = LLVMGlobalGetValueType(fns.handles[target_index.usize()])
             if has_struct_return or has_fixed_array_return or has_darray_return or has_dict_return or has_set_return or has_optional_return or (is_error and target_return.kind == TypeKind.View) or has_darray_param or has_fixed_array_param or has_struct_param or has_dict_param or has_set_param or has_view_param or fns.needs_arena[target_index.usize()] or has_payload_error:
                 wrapper_params: mutable darray[LLVMTypeRef] = []
@@ -415,7 +425,7 @@ extend Backend:
                 # A Python-facing wrapper that returns an arena-backed value receives the
                 # caller-owned arena as its final ABI argument. The C shim copies the result
                 # before releasing that arena; the stable symbol therefore must not free it.
-                wrapper_params.push(LLVMPointerTypeInContext(ctx, 0)) if fns.needs_arena[target_index.usize()]
+                wrapper_params.push(LLVMPointerTypeInContext(ctx, 0)) if takes_arena
                 wrapper_pointer: void& = (&wrapper_params[0]).cast[void&] can Unsafe.PointerCast
                 # Aggregate returns use `void` only for ordinary bridges. Error bridges always
                 # return their status code (the payload, when present, is copied to its out
@@ -494,7 +504,9 @@ extend Backend:
                 else:
                     arguments.push(wrapper_argument)
                 wrapper_position <- wrapper_position + 1
-            arguments.push(LLVMGetParam(wrapper, wrapper_position)) if fns.needs_arena[target_index.usize()]
+            arguments.push(LLVMGetParam(wrapper, wrapper_position)) if takes_arena
+            bridge_arena_slot: LLVMValueRef = build_entry_alloca_zeroed(builder, arena_llvm_type(ctx, structs.target.target_pointer_bits), "pymodule.class.arena") if bridge_arena else LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
+            arguments.push(bridge_arena_slot) if bridge_arena
             call_name: mutable cstr = "pymodule.call"
             call_name <- "" if target_return.kind == TypeKind.Void or target_writes_result
             call_result: mutable LLVMValueRef = LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
@@ -506,6 +518,10 @@ extend Backend:
                 arguments_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
                 call_result <- LLVMBuildCall2(builder, target_type, target, arguments_pointer, arguments.count.u32(), call_name)
                 add_call_type_attribute(call_result, 1, "sret", llvm_type_of(target_return, structs, ctx), ctx) if target_writes_result
+            if bridge_arena:
+                release_arguments: darray[LLVMValueRef] = [bridge_arena_slot]
+                release_pointer: void& = (&release_arguments[0]).cast[void&] can Unsafe.PointerCast
+                _ = LLVMBuildCall2(builder, runtime.arena_free_type, (runtime.arena_free can Global{Read,Write}), release_pointer, 1, "")
             # Error functions return a status (or a tagged error-set aggregate carrying
             # the payload); their successful aggregate result was written through the
             # forwarded out-slot above. This branch must precede the ordinary aggregate

@@ -161,3 +161,60 @@ callable writes is copied back into Elisa's memory when it returns without
 raising; a callable that resizes the memory raises `ValueError`. Since
 nothing the callable is given points into Elisa's memory, it may keep the
 `memoryview` or a slice of it; writes after it returns stay its own.
+
+## Classes
+
+`class Public = Type` in an `export pymodule` body exports the struct `Type`
+as an opaque Python class `Public`. Each object owns one native value, stored
+inside the object, so no call copies or converts it:
+
+```elisa
+struct History:
+    memory: owned region
+    values: mutable darray[f64] @memory
+
+def history() -> History:
+    region memory(4096)
+    values: darray[f64] @memory = []
+    History{memory: move memory, values: move values}
+
+def record(history: mutable History&, value: f64) -> void:
+    history.values.push(value)
+
+def length(history: History&) -> usize:
+    history.values.count
+
+export pymodule storage:
+    class History = History
+    fn history
+    fn record
+    fn length
+```
+
+A function that returns `Type`, or `Type error[E]`, returns a new object.
+Python cannot make one any other way: calling the class raises `TypeError`.
+A parameter's type decides how the call reaches the value:
+
+- `Type&` borrows it to read. Several calls may read one object at once.
+- `mutable Type&` borrows it to write, and no other call may borrow it until
+  this one returns.
+- `Type` moves it out: the callee owns the value, and the object is left
+  empty.
+
+A borrow lasts until the call returns, so it also covers callbacks into
+Python. Passing an object of another type raises `TypeError`. Passing an
+empty object raises `ValueError`. Borrowing an object that another call in
+progress holds raises `RuntimeError`. That covers one object passed twice
+when either argument writes, and a callback that passes back an object the
+call is writing.
+
+When Python collects an object that still holds its value, the regions and
+packages that the value owns are freed, as when such a local goes out of
+scope. A class value lives longer than any call, so it may hold only numbers,
+fixed arrays of numbers, structs that obey the same rule, `owned region`
+fields, and containers annotated with one of the value's own regions. A
+field that keeps other storage is refused at export: a view, text, a
+`py::Object`, a callable, or a container that would grow in a call's
+temporary arena. Each class is listed under `classes` in the manifest and
+declared as a `@final` class in the interface. Its struct is not also
+declared as a record.

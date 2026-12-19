@@ -1,0 +1,67 @@
+# Stage1 backend — the native half of an exported Python CLASS (`class Public = Type` in an
+# `export pymodule` body): which struct a class holds, and the size, alignment and drop symbols
+# the generated CPython shim uses to place a value in its object and free what it owns.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # The record slot of the struct an exported class names, by full or last-segment name.
+        def pymodule_class_struct_slot(type_name: sview, structs: StructTable&) -> i64 can[Abort.Panic]:
+            leaf: sview = type_name[pymodule_last_scope_end(type_name):type_name.len]
+            exact: i64 = (index.i64() if found < 0 and structs.records.names[index] == type_name else found for index in 0..<structs.records.names.count with found: i64 = -1)
+            return exact if exact >= 0
+            (index.i64() if found < 0 and structs.records.names[index] == leaf else found for index in 0..<structs.records.names.count with found: i64 = -1)
+
+        # The position after the last `::` in NAME, or 0.
+        def pymodule_last_scope_end(name: sview) -> usize can[Abort.Panic]:
+            (index + 2 if index + 1 < name.len and name[index] == 58 and name[index + 1] == 58 else end for index in 0..<name.len with end: usize = 0)
+
+        # `elisa_pymodule_<module>__class_<Public>_<part>`, NUL-terminated, for one exported
+        # class's native symbol PART (`size`, `align` or `drop`).
+        def pymodule_class_symbol(module_name: sview, public_name: sview, part: sview) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            pieces: darray[sview] = ["elisa_pymodule_", module_name, "__class_", public_name, "_", part]
+            symbol: mutable darray[u8] = for piece in pieces |spelled: mutable darray[u8] = []| -> spelled:
+                for byte in piece |spelled|:
+                    spelled.push(byte)
+            symbol.push(0)
+            symbol
+
+        # The native half of an exported class. The generated shim reads the value's size and
+        # alignment at import to lay out each Python object, and calls `drop` on a value the
+        # object still owns when it is collected: the regions and protocol packages the value
+        # holds are freed exactly as when a local of that type goes out of scope.
+        def emit_pymodule_class_symbols(module_name: sview, public_name: sview, type_name: sview, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            slot: i64 = pymodule_class_struct_slot(type_name, structs)
+            return false if slot < 0
+            value_type: ValueType = ValueType{kind: TypeKind.Struct, bits: slot.u32()}
+            value_llvm_type: LLVMTypeRef = llvm_type_of(value_type, structs, ctx)
+            word: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+            measures: darray[(part: sview, value: u64)] = [(part: "size", value: LLVMABISizeOfType(structs.target.target_data, value_llvm_type)), (part: "align", value: LLVMABIAlignmentOfType(structs.target.target_data, value_llvm_type).u64())]
+            for measure in measures |m, ctx, builder, word, module_name, public_name|:
+                symbol: darray[u8] = pymodule_class_symbol(module_name, public_name, measure.part)
+                symbol_name: cstr = (&symbol[0]).cast[cstr]
+                continue if LLVMGetNamedFunction(m, symbol_name) is existing
+                accessor: LLVMValueRef = LLVMAddFunction(m, symbol_name, LLVMFunctionType(word, null, 0, 0))
+                LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(ctx, accessor, "entry"))
+                _ = LLVMBuildRet(builder, llvm_constant_integer(word, measure.value, 0))
+            drop_symbol: darray[u8] = pymodule_class_symbol(module_name, public_name, "drop")
+            drop_name: cstr = (&drop_symbol[0]).cast[cstr]
+            return true if LLVMGetNamedFunction(m, drop_name) is existing_drop
+            drop_params: darray[LLVMTypeRef] = [LLVMPointerTypeInContext(ctx, 0)]
+            drop_params_pointer: void& = (&drop_params[0]).cast[void&] can Unsafe.PointerCast
+            drop: LLVMValueRef = LLVMAddFunction(m, drop_name, LLVMFunctionType(LLVMVoidTypeInContext(ctx), drop_params_pointer, 1, 0))
+            LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(ctx, drop, "entry"))
+            held: LLVMValueRef = LLVMBuildLoad2(builder, value_llvm_type, LLVMGetParam(drop, 0), "pymodule.class.value")
+            if aggregate_owns_region(value_type, structs):
+                (emit_region_holder_drop(held, value_type, structs, runtime, ctx, builder) can Global{Read,Write})
+            elif aggregate_owns_protocol(value_type, structs):
+                emit_owned_aggregate_drop(held, value_type, structs, ctx, builder)
+            _ = LLVMBuildRetVoid(builder)
+            true
+
+        # Whether VALUE_TYPE is, or borrows, the struct of an exported class. A borrowed class
+        # value (`T&`, `mutable T&`) crosses as the address of the value inside its Python object,
+        # which the bridge forwards unchanged.
+        def pymodule_class_value_type(value_type: ValueType, class_slots: darray[u32]&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            held: ValueType = ref_target_of(value_type, structs) if value_type.kind == TypeKind.Ref else value_type
+            held.kind == TypeKind.Struct and (any slot in class_slots where slot == held.bits)

@@ -43,6 +43,7 @@ assert manifest == {
         },
     ],
     "constants": [],
+    "classes": [],
     "structs": [],
 }
 PY
