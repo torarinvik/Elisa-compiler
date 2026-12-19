@@ -60,8 +60,145 @@ extend Semantic:
                         lexical_head <- parent
                     return false if not (lexical_head is Expr.Ident(name, _) and not (any local in bound where local == name))
                     owner = operator_enum_owner_from_type_expr(head, table.current_module, table)
-                    return owner.known and operator_enum_has_variant(owner.name, owner.module, member, table)
+                    return owner.known and resolved_enum_variant_row(owner.name, owner.module, member, table) != SYMBOL_INDEX_ROW_NONE
                 false
+
+        def resolved_enum_variant_row(owner: sview, module: sview, member: sview, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = enum_owner_chain_head(table, owner)|:
+                    index: usize = row.usize()
+                    return row if table.enum_variant_owner[index] == owner and table.enum_variant_module[index] == module and table.enum_variant_name[index] == member
+                    row <- table.enum_owner_next[index]
+                SYMBOL_INDEX_ROW_NONE
+
+        def enum_payload_reference_type(annotation: Ast::Expr, type_id: u32, module: sview, depth: usize, table: SymbolTable&) -> u32:
+            can Abort.Panic, Memory.Allocate:
+                return type_id if interned_kind(type_id, table) == SemTypeKind.Ref
+                return 0 if depth > table.type_alias_declarations.count + 16
+                match annotation:
+                    Expr.Paren(inner, _) | Expr.Refinement(inner, _, _):
+                        return enum_payload_reference_type(inner, type_id, module, depth + 1, table)
+                    Expr.Unary(operator, inner, _):
+                        inner_id: u32 = interned_elem(type_id, 0, table) if operator == TokenKind.Question else type_id
+                        return enum_payload_reference_type(inner, inner_id, module, depth + 1, table)
+                    Expr.Ident(name, _):
+                        symbol: i64 = operator_named_type_symbol(name, module, SymbolKind.Alias, table)
+                        return 0 if symbol < 0
+                        declaration = table.symbols[symbol.usize()]
+                        # A structural row may erase a module qualifier or wrap an
+                        # unqualified name. Do not let an unrelated alias displace
+                        # a concrete type the same spelling could denote.
+                        return 0 if operator_named_type_symbol(name, module, SymbolKind.Struct, table) >= 0 or operator_named_type_symbol(name, module, SymbolKind.Enum, table) >= 0
+                        row: u32 = affine_call_type_alias_row(name, declaration.module_owner, table)
+                        return 0 if row.usize() >= table.type_alias_declarations.count
+                        target = table.type_alias_declarations[row.usize()]
+                        return enum_payload_reference_type(target.target, target.target_type_id, declaration.module_owner, depth + 1, table)
+                    Expr.Scope(_, _, _):
+                        names: mutable darray[sview] = []
+                        separators: mutable darray[bool] = []
+                        return 0 if not type_path_collect(annotation, names, separators) or names.count < 2
+                        return 0 if any separator in separators where separator
+                        last: usize = names.count - 1
+                        row: i64 = operator_qualified_alias_index(names[last], names, last, module, table)
+                        return 0 if row < 0
+                        target = table.type_alias_declarations[row.usize()]
+                        return enum_payload_reference_type(target.target, target.target_type_id, target.module_owner, depth + 1, table)
+                    _:
+                        return 0
+                0
+
+        # The typed walk sees whether a constructor copies an existing reference
+        # or must take the address of a value. Store the latter by argument site.
+        def record_enum_implicit_borrows(callee: Ast::Expr, arguments: darray[Ast::Expr]&, labels: darray[sview @source]&, names: darray[sview]&, types: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Abort.Panic, Memory.Allocate:
+                return if arguments.count == 0 or table.enum_variant_owner.count == 0
+                if callee is Expr.Field(head, member, _):
+                    lexical_head: mutable Ast::Expr = head
+                    while lexical_head is Expr.Scope(parent, _, _) |lexical_head|:
+                        lexical_head <- parent
+                    return if not (lexical_head is Expr.Ident(name, _) and not (any local in names where local == name))
+                    owner = operator_enum_owner_from_type_expr(head, table.current_module, table)
+                    return if not owner.known
+                    variant: u32 = resolved_enum_variant_row(owner.name, owner.module, member, table)
+                    return if variant == SYMBOL_INDEX_ROW_NONE
+                    first: usize = table.enum_variant_payload_start[variant.usize()]
+                    count: usize = table.enum_variant_arity[variant.usize()].usize()
+                    return if count == 0 or first + count > table.enum_payload_type_id.count
+                    return if not any offset in 0..<count where enum_payload_reference_type(table.enum_payload_annotations[first + offset], table.enum_payload_type_id[first + offset], owner.module, 0, table) != 0
+                    common: usize =
+                        for row in 0..<table.enum_common_owners.count |shared: usize = 0| -> shared:
+                            shared <- table.enum_common_counts[row].usize() if table.enum_common_owners[row] == owner.name and table.enum_common_modules[row] == owner.module
+                    named: usize = count label in labels where label != ""
+                    positional: usize = arguments.count - named
+                    first_position: usize = common if positional + common <= count else 0
+                    claimed: mutable darray[bool] = [position < first_position for position in 0..<count]
+                    next_position: mutable usize = first_position
+                    for index in 0..<arguments.count |table, claimed, next_position| -> table:
+                        label: sview = labels[index] if index < labels.count else ""
+                        position: usize =
+                            if label != "":
+                                for candidate in 0..<count |chosen: usize = count| -> chosen:
+                                    chosen <- candidate if table.enum_payload_name[first + candidate] == label and chosen == count
+                            else:
+                                while next_position < count and claimed[next_position] |next_position|:
+                                    next_position <- next_position + 1
+                                next_position
+                        break if position >= count
+                        claimed[position] <- true
+                        reference: u32 = enum_payload_reference_type(table.enum_payload_annotations[first + position], table.enum_payload_type_id[first + position], owner.module, 0, table)
+                        if reference != 0:
+                            table <- check_enum_reference_argument(arguments[index], interned_elem(reference, 0, table), owner.name, member, names, types, table)
+
+        def check_enum_reference_argument(argument: Ast::Expr, expected: u32, owner: sview @source, variant: sview @source, names: darray[sview]&, types: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Abort.Panic, Memory.Allocate:
+                return if expected == 0 or bam_borrow_root(argument) != ""
+                # A record expression creates a temporary value. Lowering a
+                # value store into a reference slot would give it the wrong ABI.
+                if bam_strip_paren(argument) is Expr.Construct(_, _, _):
+                    position: Ast::Pos = Ast::expr_pos(argument)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.EnumConstructorArgumentError, name: variant, detail: owner, pos: position, line: position.line, expected: "reference_place", actual: ""})
+                    return
+                root: sview = bam_place_root(argument)
+                return if root == "" or not any binding in names where binding == root
+                actual: u32 = enum_argument_value_type(argument, names, types, table)
+                if actual == expected and not enum_place_crosses_reference(argument, names, types, table):
+                    table.enum_implicit_borrow_arguments <- table.enum_implicit_borrow_arguments.push(Ast::expr_pos(argument))
+
+        # A projection through a reference borrows its referent. The ownership
+        # walk already carries the reference's provenance through that projection.
+        def enum_place_crosses_reference(place: Ast::Expr, names: darray[sview]&, types: darray[sview @source]&, table: SymbolTable&) -> bool:
+            can Abort.Panic, Memory.Allocate:
+                match place:
+                    Expr.Field(object, _, _) | Expr.Index(object, _, _) | Expr.IndexN(object, _, _):
+                        receiver: u32 = enum_argument_value_type(object, names, types, table)
+                        return interned_kind(receiver, table) == SemTypeKind.Ref or enum_place_crosses_reference(object, names, types, table)
+                    Expr.Paren(inner, _):
+                        return enum_place_crosses_reference(inner, names, types, table)
+                    _:
+                        return false
+                false
+
+        def enum_argument_value_type(argument: Ast::Expr, names: darray[sview]&, types: darray[sview @source]&, table: SymbolTable&) -> u32:
+            can Abort.Panic, Memory.Allocate:
+                structural: u32 = structural_type_id_of(argument, names, types, table)
+                return structural if structural != 0
+                made: Ast::Expr = made_value(argument, 0, table)
+                match made:
+                    Expr.Construct(type_expression, _, _):
+                        return region_escape_named_type_id(annotation_head_name(type_expression), table)
+                    Expr.Field(object, field, _):
+                        made_object: Ast::Expr = made_value(object, 0, table)
+                        owner: sview =
+                            if made_object is Expr.Construct(type_expression, _, _):
+                                annotation_head_name(type_expression)
+                            else:
+                                interned_name(borrow_stripped_type_id(enum_argument_value_type(object, names, types, table), table), table)
+                        return region_escape_field_type_id(owner, field, table) if owner != ""
+                    Expr.Unary(TokenKind.Ampersand, _, _):
+                        return 0
+                    _:
+                        return structural_type_id_of(made, names, types, table)
+                0
 
 
         # Look up a source-annotated local's nominal owner. `bound` distinguishes an
@@ -238,15 +375,9 @@ extend Semantic:
                 return operator_unknown_const_enum_owner()
 
 
-        def operator_enum_has_variant(enum_name: sview, enum_module: sview, member: sview,
-                                      table: SymbolTable&) -> bool:
+        def operator_enum_has_variant(enum_name: sview, enum_module: sview, member: sview, table: SymbolTable&) -> bool:
             can Abort.Panic:
-                index: mutable usize = 0
-                while index < table.enum_variant_owner.count |index, enum_name, enum_module, member, table|:
-                    module: sview = table.enum_variant_module[index] if index < table.enum_variant_module.count else ""
-                    return true if table.enum_variant_owner[index] == enum_name and table.enum_variant_name[index] == member and module == enum_module
-                    index <- index + 1.usize()
-                return false
+                resolved_enum_variant_row(enum_name, enum_module, member, table) != SYMBOL_INDEX_ROW_NONE
 
 
         def operator_const_enum_owner(expression: Ast::Expr, inferred: InferType,

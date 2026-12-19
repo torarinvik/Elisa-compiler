@@ -24,7 +24,8 @@ enum Record:
 def borrow(cell: Cell&) -> Record:
     Record.Link(cell)
 ELISA
-for form in direct alias helper implicit_helper store; do
+borrow_forms=(direct alias helper implicit_helper store implicit_direct implicit_optional implicit_alias implicit_named_field implicit_projection implicit_store)
+for form in "${borrow_forms[@]}"; do
     cp "$WORK/borrow.elisa" "$WORK/borrow-$form.elisa"
     case "$form" in
         direct)
@@ -61,6 +62,73 @@ ELISA
 def store(target: mutable Record&) -> void:
     local = Cell{value: 42}
     target <- Record.Link(&local)
+ELISA
+            ;;
+        implicit_direct)
+            cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
+def escape() -> Record:
+    local = Cell{value: 42}
+    Record.Link(local)
+ELISA
+            ;;
+        implicit_optional)
+            cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
+enum MaybeRecord:
+    Link(value: Cell&?)
+
+def escape() -> MaybeRecord:
+    local = Cell{value: 42}
+    MaybeRecord.Link(local)
+ELISA
+            ;;
+        implicit_alias)
+            cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
+module Payloads:
+    public:
+        type Link = Cell&?
+
+enum MaybeRecord:
+    Link(value: Payloads::Link)
+
+def escape() -> MaybeRecord:
+    local = Cell{value: 42}
+    MaybeRecord.Link(local)
+ELISA
+            ;;
+        implicit_named_field)
+            cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
+struct Holder:
+    cell: Cell
+
+module Registry:
+    public:
+        enum Entry:
+            Link(marker: i64, value: Cell&)
+
+def escape() -> Registry::Entry:
+    local = Holder{cell: Cell{value: 42}}
+    Registry::Entry.Link(value: local.cell, marker: 12)
+ELISA
+            ;;
+        implicit_projection)
+            cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
+struct Holder:
+    cell: Cell
+
+struct Lens:
+    holder: Holder&
+
+def escape() -> Record:
+    local = Holder{cell: Cell{value: 42}}
+    lens = Lens{holder: &local}
+    Record.Link(lens.holder.cell)
+ELISA
+            ;;
+        implicit_store)
+            cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
+def store(target: mutable Record&) -> void:
+    local = Cell{value: 42}
+    target <- Record.Link(local)
 ELISA
             ;;
     esac
@@ -106,6 +174,40 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     made = Copy::make() can[Memory.Allocate, Abort.Panic]
     0 if length(made) == 6 and length(Copy::choose(Entry.Entries(values, Labels::Mark.First))) == 7 else 1
 ELISA
+cp "$WORK/borrow.elisa" "$WORK/implicit-live.elisa"
+cp "$WORK/borrow.elisa" "$WORK/temporary-payload.elisa"
+cat >> "$WORK/temporary-payload.elisa" <<'ELISA'
+def invalid() -> Record:
+    Record.Link(Cell{value: 42})
+ELISA
+cat >> "$WORK/implicit-live.elisa" <<'ELISA'
+struct Holder:
+    cell: Cell
+
+struct Lens:
+    holder: Holder&
+
+def forward(cell: Cell&) -> Record:
+    same = cell
+    Record.Link(same)
+
+def field(input: Holder&) -> Record:
+    Record.Link(input.cell)
+
+def through_field(input: Holder&) -> Record:
+    lens: Lens = Lens{holder: input}
+    Record.Link(lens.holder.cell)
+
+def read(record: Record) -> i64:
+    match record:
+        Record.Link(cell):
+            cell.value
+
+def main() -> i32:
+    cell = Cell{value: 42}
+    owner = Holder{cell: Cell{value: 19}}
+    0 if read(Record.Link(cell)) == 42 and read(forward(&cell)) == 42 and read(field(&owner)) == 19 and read(through_field(&owner)) == 19 else 1
+ELISA
 cat > "$WORK/borrowed-contents.elisa" <<'ELISA'
 struct Cell:
     number: i32
@@ -137,9 +239,11 @@ def escape() -> Entry:
 ELISA
 for compiler in "${compilers[@]}"; do
     for level in 0 2; do
-        "$compiler" -emit obj "-O$level" -o "$WORK/copied-payload.o" "$WORK/copied-payload.elisa"
-        "${ELISA_CLANG:-clang}" -fno-builtin -o "$WORK/copied-payload" "$WORK/copied-payload.o" "$RUNTIME" "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c"
-        "$WORK/copied-payload"
+        for fixture in copied-payload implicit-live; do
+            "$compiler" -emit obj "-O$level" -o "$WORK/$fixture.o" "$WORK/$fixture.elisa"
+            "${ELISA_CLANG:-clang}" -fno-builtin -o "$WORK/$fixture" "$WORK/$fixture.o" "$RUNTIME" "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c"
+            "$WORK/$fixture"
+        done
         for repro in zeroed_enum_nullable_payload enum_reference_payload_roundtrip; do
             "$compiler" -emit obj "-O$level" -o "$WORK/valid.o" "$ROOT/test/repro/zeroed_initialization/enum_representation/$repro.elisa"
             "${ELISA_CLANG:-clang}" -fno-builtin -o "$WORK/valid" "$WORK/valid.o" "$RUNTIME" "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c"
@@ -158,7 +262,13 @@ for compiler in "${compilers[@]}"; do
         fi
         [[ ! -e "$output" ]] || { echo 'invalid reference payload left LLVM output' >&2; exit 1; }
         rg -q 'zeroed' "$WORK/invalid.log" || { cat "$WORK/invalid.log" >&2; exit 1; }
-        for form in direct alias helper implicit_helper store; do
+        if "$compiler" -emit obj "-O$level" -o "$WORK/temporary.o" "$WORK/temporary-payload.elisa" > "$WORK/temporary.log" 2>&1; then
+            echo "$compiler accepted a temporary value in a reference payload at O$level" >&2
+            exit 1
+        fi
+        [[ ! -e "$WORK/temporary.o" ]]
+        rg -q 'enum constructor argument.*expects' "$WORK/temporary.log" || { cat "$WORK/temporary.log" >&2; exit 1; }
+        for form in "${borrow_forms[@]}"; do
             if "$compiler" -emit obj "-O$level" -o "$WORK/escape.o" "$WORK/borrow-$form.elisa" > "$WORK/escape.log" 2>&1; then
                 echo "$compiler accepted a $form enum payload borrowing function-local storage" >&2
                 exit 1
