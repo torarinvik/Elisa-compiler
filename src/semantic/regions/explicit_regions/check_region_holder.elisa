@@ -13,7 +13,9 @@
 # is handed the holder, borrows the holder's storage. It must not be used after `destroy
 # holder`, and a function must not return it while the holder is its own local, which dies
 # when the function returns. A value of a scalar type is copied out and borrows nothing.
-# The holder itself is consumed by `destroy` until it is assigned again. A region given to
+# The holder itself is consumed by `destroy` until it is assigned again. Destroying it
+# through a mutable reference resets it instead: the holder stays usable, and only what was
+# read out of its regions before is invalidated. A region given to
 # an `owned region` field must be moved there: a copy would be freed twice.
 extend Semantic:
     private:
@@ -21,10 +23,16 @@ extend Semantic:
             holders: mutable darray[sview @source] = []
             holder_types: mutable darray[sview @source] = []
             holder_is_parameter: mutable darray[bool] = []
+            holder_is_reference: mutable darray[bool] = []
+            holder_is_mutable: mutable darray[bool] = []
             # Latest entry wins: a name rebound to an unborrowed value has holder "".
             dependents: mutable darray[sview @source] = []
             dependent_holders: mutable darray[sview @source] = []
             destroyed: mutable darray[sview @source] = []
+            # Values read out of a holder that was destroyed through a reference, which
+            # resets the holder and keeps it usable, and the holder each was read from.
+            invalidated: mutable darray[sview @source] = []
+            invalidated_by: mutable darray[sview @source] = []
             reported_lines: mutable darray[u32] = []
             # Whether the function's result can carry borrowed storage (it is not a scalar).
             result_can_borrow: bool = true
@@ -390,14 +398,15 @@ extend Semantic:
         # Report the first use in STATEMENT of a destroyed holder or of what borrows from one.
         def region_holder_report_uses(statement: Ast::Stmt, flow: mutable RegionHolderFlow&, line: u32, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                return if flow.destroyed.count == 0 or (any reported in flow.reported_lines where reported == line)
+                return if (flow.destroyed.count == 0 and flow.invalidated.count == 0) or (any reported in flow.reported_lines where reported == line)
                 scan: mutable RegionHolderScan = RegionHolderScan{}
                 region_holder_scan_statement(statement, &scan)
                 for position in 0..<scan.names.count |flow, table| -> table:
                     name: sview = scan.names[position]
                     destroyed_holder: bool = any destroyed in flow.destroyed where destroyed == name
-                    holder: sview = name if destroyed_holder else region_holder_dependency(flow, name)
-                    continue if holder == "" or not (any destroyed in flow.destroyed where destroyed == holder)
+                    reset_by: sview = region_holder_reset_by(flow, name)
+                    holder: sview = name if destroyed_holder else (reset_by if reset_by != "" else region_holder_dependency(flow, name))
+                    continue if holder == "" or (reset_by == "" and not (any destroyed in flow.destroyed where destroyed == holder))
                     flow.reported_lines.push(line)
                     table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionHolderUseAfterDestroy, name: name, pos: scan.positions[position], line: line, expected: holder, actual: ""})
                     return
@@ -412,11 +421,41 @@ extend Semantic:
                 return if slot < 0 or flow.holder_is_parameter[slot.usize()]
                 table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionHolderReturnEscape, name: holder, line: line, expected: "", actual: ""})
 
-        def region_holder_add(flow: mutable RegionHolderFlow&, name: sview @source, type_name: sview @source, is_parameter: bool) -> void:
+        def region_holder_add(flow: mutable RegionHolderFlow&, name: sview @source, type_name: sview @source, is_parameter: bool, is_reference: bool, is_mutable: bool) -> void:
             can Memory.Allocate, Abort.Panic:
                 flow.holders.push(name)
                 flow.holder_types.push(type_name)
                 flow.holder_is_parameter.push(is_parameter)
+                flow.holder_is_reference.push(is_reference)
+                flow.holder_is_mutable.push(is_mutable)
+
+        # The holder a destroy through a reference reset, if NAME was read out of it before.
+        def region_holder_reset_by(flow: RegionHolderFlow&, name: sview) -> sview:
+            can Abort.Panic:
+                for position in 0..<flow.invalidated.count:
+                    return flow.invalidated_by[position] if flow.invalidated[position] == name
+                ""
+
+        # `destroy HOLDER` through a reference: what was read out of it is invalidated.
+        def region_holder_reset(flow: mutable RegionHolderFlow&, holder: sview @source) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for position in 0..<flow.dependents.count |flow|:
+                    dependent: sview @source = flow.dependents[position]
+                    continue if dependent == holder or region_holder_dependency(flow, dependent) != holder
+                    flow.invalidated.push(dependent)
+                    flow.invalidated_by.push(holder)
+
+        def region_holder_unreset(flow: mutable RegionHolderFlow&, name: sview) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if flow.invalidated.count == 0
+                names: mutable darray[sview @source] = []
+                holders: mutable darray[sview @source] = []
+                for position in 0..<flow.invalidated.count |names, holders|:
+                    continue if flow.invalidated[position] == name
+                    names.push(flow.invalidated[position])
+                    holders.push(flow.invalidated_by[position])
+                flow.invalidated <- names
+                flow.invalidated_by <- holders
 
         # Forget that NAME was destroyed: it was assigned a new value.
         def region_holder_revive(flow: mutable RegionHolderFlow&, name: sview) -> void:
@@ -429,6 +468,7 @@ extend Semantic:
         def region_holder_bind(declarations: darray[Ast::Decl]&, flow: mutable RegionHolderFlow&, name: sview @source, scalar: bool, value: Ast::Expr) -> void:
             can Memory.Allocate, Abort.Panic:
                 holder: sview @source = "" if scalar else region_holder_borrowed(declarations, flow, value)
+                region_holder_unreset(flow, name)
                 flow.dependents.push(name)
                 flow.dependent_holders.push(holder)
 
@@ -459,7 +499,7 @@ extend Semantic:
                             table <- region_holder_check_constructs(declarations, &scan, pos.line, table)
                             annotated_type: sview @source = region_holder_type_of(declarations, type_expression)
                             holder_type: sview @source = annotated_type if annotated_type != "" else region_holder_value_type(declarations, value)
-                            region_holder_add(flow, name, holder_type, false) if holder_type != ""
+                            region_holder_add(flow, name, holder_type, false, type_marker_present_here(type_expression, TokenKind.Ampersand), type_marker_present_here(type_expression, TokenKind.Mutable)) if holder_type != ""
                             region_holder_bind(declarations, flow, name, region_holder_scalar_type(type_expression), value)
                         Stmt.Assign(target, operator, value, pos):
                             target_name: sview @source = ident_name_of(target)
@@ -485,8 +525,14 @@ extend Semantic:
                                 table <- region_holder_check_return(declarations, flow, returned, pos.line, table)
                         Stmt.Block(kind, clause, binding, body, pos):
                             if kind == "destroy":
-                                for destroyed in clause |flow|:
-                                    flow.destroyed.push(destroyed) if region_holder_index(flow, destroyed) >= 0
+                                for destroyed in clause |flow, table| -> table:
+                                    slot: i64 = region_holder_index(flow, destroyed)
+                                    continue if slot < 0
+                                    if flow.holder_is_reference[slot.usize()]:
+                                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionHolderResetNeedsMutable, name: destroyed, line: pos.line, expected: "", actual: ""}) if not flow.holder_is_mutable[slot.usize()]
+                                        region_holder_reset(flow, destroyed)
+                                    else:
+                                        flow.destroyed.push(destroyed)
                             else:
                                 table <- region_holder_walk(declarations, &body, flow, false, table)
                         Stmt.If(condition, then_body, else_body, pos):
@@ -530,7 +576,7 @@ extend Semantic:
                             flow: mutable RegionHolderFlow = RegionHolderFlow{result_can_borrow: not region_holder_scalar_return(return_type)}
                             for parameter in parameters |flow|:
                                 holder_type: sview @source = region_holder_type_of(all_declarations, parameter.type_expression)
-                                region_holder_add(&flow, parameter.name, holder_type, true) if holder_type != ""
+                                region_holder_add(&flow, parameter.name, holder_type, true, type_marker_present_here(parameter.type_expression, TokenKind.Ampersand), type_marker_present_here(parameter.type_expression, TokenKind.Mutable)) if holder_type != ""
                             table <- region_holder_walk(all_declarations, &body, &flow, true, table)
                         Decl.Module(_, module_body, _):
                             table <- check_region_holder_walk(all_declarations, &module_body, table)

@@ -215,4 +215,166 @@ def main() -> i64:
     values: darray[i64] = leak()
     values[0]
 PROGRAM
-echo "owned region smoke OK: a returned region is emptied before its frame frees it; values built after a bare region live in it; a holder frees its region once and nothing borrowed from it outlives it"
+# Through a mutable reference, `destroy` frees the holder's regions and resets them and what
+# lives in them; the holder stays usable and its other fields keep their values.
+runs holder_reset_through_reference 131 <<'PROGRAM'
+struct Learner:
+    seen: mutable darray[i64]
+    total: mutable i64
+
+struct Capsule:
+    memory: owned region
+    learner: mutable Learner @memory
+    closed: mutable bool
+
+def open() -> Capsule:
+    region memory(4096)
+    Capsule{memory: move memory, learner: Learner{seen: [1, 2], total: 3}, closed: false}
+
+def step(owner: mutable Capsule&?, value: i64) -> i64:
+    if owner is live:
+        live.learner.seen.push(value)
+        return live.learner.seen.count.i64()
+    0
+
+def close(owner: mutable Capsule&) -> void:
+    destroy owner
+    owner.closed <- true
+
+def main() -> i64:
+    holder: mutable Capsule = open()
+    count: i64 = step(&holder, 5)
+    close(&holder)
+    holder.learner.seen.push(7)
+    count * 10 + holder.learner.seen.count.i64() + (100 if holder.closed else 0)
+PROGRAM
+"$ELISAC" -O0 -emit llvm -o "$work/holder_reset_through_reference.ll" "$work/holder_reset_through_reference.elisa" > "$work/log" 2>&1 || fail "holder_reset_through_reference: no LLVM: $(head -1 "$work/log")"
+awk '/^define .*@step\(/ { inside = 1 } inside && /@__elisa_darray_grow\(.*ptr %holder.region.place\)/ { found = 1 }
+     inside && /^}/ { inside = 0 } END { exit found ? 0 : 1 }' "$work/holder_reset_through_reference.ll" ||
+  fail "holder_reset_through_reference: a holder bound by \`is\` does not grow in its own region"
+awk '/^define .*@close\(/ { inside = 1 } inside && /@arena_free\(ptr %holder.reset.field/ { freed = 1 }
+     inside && freed && /store .* zeroinitializer, ptr %holder.reset.field/ { emptied = 1 }
+     inside && /^}/ { inside = 0 } END { exit freed && emptied ? 0 : 1 }' "$work/holder_reset_through_reference.ll" ||
+  fail "holder_reset_through_reference: close does not free and empty the region"
+refused holder_reset_through_readonly_reference 'must be a mutable reference' <<'PROGRAM'
+struct Holder:
+    memory: owned region
+    values: mutable darray[i64] @memory
+
+def open() -> Holder:
+    region memory(4096)
+    values: darray[i64] @memory = [1, 2, 3]
+    Holder{memory: move memory, values: move values}
+
+def close(holder: Holder&) -> void:
+    destroy holder
+
+def main() -> i64:
+    holder: mutable Holder = open()
+    close(&holder)
+    0
+PROGRAM
+refused holder_value_after_reset 'value "kept" cannot be used: region dependency facts were invalidated by destroy of "holder"' <<'PROGRAM'
+struct Holder:
+    memory: owned region
+    values: mutable darray[i64] @memory
+
+def open() -> Holder:
+    region memory(4096)
+    values: darray[i64] @memory = [1, 2, 3]
+    Holder{memory: move memory, values: move values}
+
+def close(holder: mutable Holder&) -> i64:
+    kept: darray[i64] = holder.values
+    destroy holder
+    kept[0]
+
+def main() -> i64:
+    holder: mutable Holder = open()
+    close(&holder)
+PROGRAM
+# A holder literal that takes a region along owns what lives there, so it may be stored through a
+# reference that outlives the frame the region was opened in; a value from another region may not.
+runs holder_stored_through_reference 5 <<'PROGRAM'
+error Failure:
+    Bad
+
+struct Learner:
+    seen: mutable darray[i64]
+
+struct Capsule:
+    memory: owned region
+    learner: mutable Learner @memory
+    closed: mutable bool
+
+def new_learner(count: i64) -> Learner error[Failure]:
+    raise Failure.Bad if count < 0
+    Learner{seen: [value for value in 0..<count]}
+
+def open(owner: mutable Capsule&, count: i64) -> void error[Failure]:
+    region memory(4096)
+    owner <- Capsule{memory: move memory, learner: try new_learner(count), closed: false}
+
+def run() -> i64 error[Failure]:
+    region memory(64)
+    holder: mutable Capsule = Capsule{memory: move memory, learner: Learner{seen: []}, closed: false}
+    try open(&holder, 5)
+    holder.learner.seen.count.i64()
+
+def main() -> i64:
+    try run() else 1
+PROGRAM
+refused holder_stored_with_other_region 'value in region "other" is stored into "owner", which outlives the region' <<'PROGRAM'
+struct Learner:
+    seen: mutable darray[i64]
+
+struct Capsule:
+    memory: owned region
+    learner: mutable Learner @memory
+    closed: mutable bool
+
+def open(owner: mutable Capsule&) -> void:
+    region memory(4096)
+    region other(4096):
+        values: darray[i64] @other = [1, 2, 3]
+        owner <- Capsule{memory: move memory, learner: Learner{seen: values}, closed: false}
+
+def main() -> i64:
+    region memory(64)
+    holder: mutable Capsule = Capsule{memory: move memory, learner: Learner{seen: []}, closed: false}
+    open(&holder)
+    holder.learner.seen.count.i64()
+PROGRAM
+runs holder_built_from_earlier_settings 5 <<'PROGRAM'
+struct Settings:
+    count: i64
+
+struct Learner:
+    settings: Settings
+    seen: mutable darray[i64]
+
+struct Capsule:
+    memory: owned region
+    learner: mutable Learner @memory
+    closed: mutable bool
+
+def new_learner(settings: Settings) -> Learner:
+    Learner{settings: settings, seen: [value for value in 0..<settings.count]}
+
+def open(owner: mutable Capsule&, count: i64) -> void:
+    settings: Settings = Settings{count: count}
+    region memory(4096)
+    owner <- Capsule{memory: move memory, learner: new_learner(settings), closed: false}
+
+def main() -> i64:
+    region memory(64)
+    holder: mutable Capsule = Capsule{memory: move memory, learner: Learner{settings: Settings{count: 0}, seen: []}, closed: false}
+    open(&holder, 5)
+    holder.learner.seen.count.i64()
+PROGRAM
+"$ELISAC" -O0 -emit llvm -o "$work/earlier_settings.ll" "$work/holder_built_from_earlier_settings.elisa" > "$work/log" 2>&1 || fail "holder_built_from_earlier_settings: no LLVM: $(head -1 "$work/log")"
+# `settings` holds no region storage, so it cannot pull the learner into the frame's own region.
+awk '/^define .*@open\(/ { inside = 1 } inside && /call .*@new_learner\(.*ptr %memory\)/ { found = 1 }
+     inside && /^}/ { exit !found }' "$work/earlier_settings.ll" ||
+  fail "holder_built_from_earlier_settings: the learner is not built in the holder's region"
+echo "owned region smoke OK: a returned region is emptied before its frame frees it; values built after a bare region live in it, whatever region-free values they read; a holder frees its region once, resets through a reference, and nothing borrowed from it outlives it"
