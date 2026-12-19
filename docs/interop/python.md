@@ -104,9 +104,10 @@ scope. Text set queries support `set[cstr]` and `set[sview]`. String-view keys u
 length-aware byte-content hashing and equality, preserving embedded NULs.
 Borrowed key storage must remain alive and unchanged while the set uses it.
 
-Numeric read-only views borrow compatible one-dimensional C-contiguous,
-natively aligned buffers; other sequences and incompatible read-only buffers
-are converted into temporary native storage. Mutable numeric views require a
+Numeric read-only views borrow compatible C-contiguous, natively aligned
+buffers. A buffer with several dimensions is read in row-major order, as one
+run of its elements. Other sequences and incompatible read-only buffers are
+converted into temporary native storage. Mutable numeric views require a
 writable buffer with matching type, layout and alignment, since copying would
 discard updates. Rejected borrows release the buffer before conversion or error.
 

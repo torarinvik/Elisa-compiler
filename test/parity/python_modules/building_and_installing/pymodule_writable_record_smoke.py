@@ -44,6 +44,16 @@ def main():
         values.append(0)  # The first export was released on partial failure.
         values.pop()
     assert list(values) == [4] and list(counter) == [2]
+    # A writable field takes a C-contiguous buffer of any shape, first element first.
+    grid = array("f", [10, 20, 30, 40])
+    update({"values": memoryview(grid).cast("B").cast("f", (2, 2)), "counter": counter})
+    assert list(grid) == [11, 20, 30, 40] and list(counter) == [3]
+    try:
+        update({"values": memoryview(grid)[::2], "counter": counter})
+    except TypeError as error:
+        assert "values" in str(error) and "C-contiguous buffer of f32" in str(error), error
+    else:
+        raise AssertionError("strided writable buffer accepted")
     counter.append(0)  # Successful calls released their exports too.
 
 

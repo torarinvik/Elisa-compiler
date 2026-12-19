@@ -38,6 +38,11 @@ assert b.identity_f64(doubles) == [0.5, 1.5, 2.0]
 assert b.sum_f64(array("f", [0.5, 1.5])) == 2.0
 assert b.sum_f64(array("i", [1, 2])) == 3.0
 assert b.sum_f64(memoryview(doubles)[::2]) == 2.5
+# A C-contiguous buffer of several dimensions is borrowed in row-major order; indexing it
+# as a sequence is not possible, so a result proves the borrow.
+grid = array("d", [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+assert b.sum_f64(memoryview(grid).cast("B").cast("d", (2, 3))) == 21.0
+assert b.identity_f64(memoryview(grid).cast("B").cast("d", (3, 2))) == list(grid)
 assert b.sum_f32(array("f", [0.25, 0.5])) == 0.75
 assert b.sum_i32(array("i", [-3, 5, 7])) == 9
 assert b.sum_u64(array("Q", [2**63, 1])) == 2**63 + 1
