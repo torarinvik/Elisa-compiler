@@ -1,0 +1,107 @@
+# A buffer of a region parameter returned inside an aggregate whose type names no region
+# (stage0 checkRegionParamReturnEscape): in `def event_of[@r](...) -> Event`, the result
+# `Event{value: parsed.digits}` with `parsed: Parsed[r]` hands the caller a buffer of `r`
+# under a type that promises caller-owned buffers. A caller that builds the result in a
+# longer-lived region keeps that buffer after `r` is freed.
+#
+# Decidable subset (everything else declines):
+# - the function declares region parameters and no return tie, and its result type names
+#   none of them;
+# - the returned expression is a struct literal, as a `return` or as the body's last
+#   expression, found through if/else and while bodies;
+# - a field value is a local declared at the top of the body, or a field chain rooted at
+#   one, whose declared type names a region parameter and whose own type is a container.
+extend Semantic:
+    private:
+        def rpbf_root_name(expression: Ast::Expr) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Ident(name, _): name
+                    Expr.Paren(inner, _) | Expr.Field(inner, _, _): rpbf_root_name(inner)
+                    _: sview("", 0, 0)
+
+        # The region parameter the local NAME was declared in, or "".
+        def rpbf_local_region(name: sview, local_names: darray[sview @source]&, local_regions: darray[sview @source]&) -> sview:
+            can Abort.Panic:
+                for index in 0..<local_names.count:
+                    return local_regions[index] if local_names[index] == name
+                sview("", 0, 0)
+
+        def rpbf_check_literal(value: Ast::Expr, line: u32, local_names: darray[sview @source]&, local_types: darray[Ast::Expr]&, local_regions: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if value is Expr.Construct(_, fields, _):
+                    for field in fields |table|:
+                        region: sview = rpbf_local_region(rpbf_root_name(field.value), local_names, local_regions)
+                        continue if region == ""
+                        field_type: mutable u32 = region_escape_expression_type_id(field.value, local_names, local_types, table)
+                        while interned_kind(field_type, table) == SemTypeKind.Ref |field_type|:
+                            field_type <- interned_elem(field_type, 0, table)
+                        continue if interned_kind(field_type, table) != SemTypeKind.Container
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionParamInferenceFailure, name: "", pos: Ast::expr_pos(field.value), line: line, expected: rpbf_root_name(field.value), actual: region, state_code: 2})
+
+        def rpbf_check_returns(statements: darray[Ast::Stmt]&, is_function_body: bool, local_names: darray[sview @source]&, local_types: darray[Ast::Expr]&, local_regions: darray[sview @source]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for position, statement in statements.enumerate() |table| -> table:
+                    match statement:
+                        Stmt.Return(value, return_pos):
+                            if value is returned:
+                                table <- rpbf_check_literal(returned, return_pos.line, local_names, local_types, local_regions, table)
+                        Stmt.Expr(expression, expression_pos):
+                            table <- rpbf_check_literal(expression, expression_pos.line, local_names, local_types, local_regions, table) if is_function_body and position + 1 == statements.count
+                        Stmt.If(_, then_body, else_body, _):
+                            table <- rpbf_check_returns(then_body, false, local_names, local_types, local_regions, table)
+                            table <- rpbf_check_returns(else_body, false, local_names, local_types, local_regions, table)
+                        Stmt.While(_, while_body, _):
+                            table <- rpbf_check_returns(while_body, false, local_names, local_types, local_regions, table)
+                        _:
+                            pass
+
+        # The function's region parameters, or none when it declares a return tie or its
+        # result type names one of them.
+        def rpbf_untied_region_parameters(annotations: darray[Ast::LocalRegionAnnotation]&, name: sview, line: Ast::Pos, table: SymbolTable&) -> darray[sview @source]:
+            can Memory.Allocate, Abort.Panic:
+                function_id: DeclId = function_declaration_id(table, name, line.offset)
+                result_id: u32 = table.symbols[function_id.value.usize()].return_type_id if function_id.value.usize() < table.symbols.count else 0
+                for annotation in annotations |regions: mutable darray[sview @source] = []| -> regions:
+                    continue if annotation.line != line.line or annotation.owner_offset != line.offset
+                    return [] if annotation.name == "__region_return"
+                    continue if annotation.name != "__region_param"
+                    region_id: RegionId = type_region_binding_id_at(annotation.region, line.line, line.offset, table)
+                    return [] if result_id != 0 and region_id.value != 0 and rpbr_result_has_region(result_id, region_id.value, table)
+                    regions.push(annotation.region)
+
+        # The first of REGIONS the type expression names, or "".
+        def rpbf_named_region(type_expression: Ast::Expr, regions: darray[sview @source]&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                for region in regions:
+                    single: darray[sview] = [region]
+                    return region if expr_mentions_name_in(type_expression, single)
+                sview("", 0, 0)
+
+        def rpbf_walk(declarations: darray[Ast::Decl]&, annotations: darray[Ast::LocalRegionAnnotation]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table| -> table:
+                    match declaration:
+                        Decl.Func(name, _, _, body, _, _, line):
+                            regions: darray[sview @source] = rpbf_untied_region_parameters(annotations, name, line, table)
+                            continue if regions.count == 0
+                            # The body's top-level locals, each with the region parameter its
+                            # declared type names.
+                            local_names: mutable darray[sview @source] = []
+                            local_types: mutable darray[Ast::Expr] = []
+                            local_regions: mutable darray[sview @source] = []
+                            for statement in body |local_names, local_types, local_regions, regions|:
+                                if statement is Stmt.VarDecl(declared, declared_type, _, _):
+                                    local_names.push(declared)
+                                    local_types.push(declared_type)
+                                    local_regions.push(rpbf_named_region(declared_type, regions))
+                            table <- rpbf_check_returns(body, true, local_names, local_types, local_regions, table) if any region in local_regions where region != ""
+                        Decl.Module(_, module_body, _):
+                            table <- rpbf_walk(module_body, annotations, table)
+                        _:
+                            pass
+
+    public:
+        def check_region_param_buffer_return(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table <- rpbf_walk(file.top_decls, file.local_region_annotations, table)
