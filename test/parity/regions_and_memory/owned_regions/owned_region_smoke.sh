@@ -73,4 +73,142 @@ def main() -> i64:
     destroy memory
     items[0]
 PROGRAM
-echo "owned region smoke OK: a returned region is emptied before its frame frees it; values built after a bare region live in it and die with it"
+# A struct with an `owned region` field holds that region: it frees it when it dies, or at
+# `destroy holder`, and what is read out of the region borrows from the holder.
+runs holder_destroyed 10 <<'PROGRAM'
+struct Holder:
+    memory: owned region
+    values: mutable darray[i64] @memory
+
+def open() -> Holder:
+    region memory(4096)
+    values: darray[i64] @memory = [1, 2, 3]
+    Holder{memory: move memory, values: move values}
+
+def grow(holder: mutable Holder&) -> void:
+    holder.values.push(4)
+
+def main() -> i64:
+    holder: mutable Holder = open()
+    grow(&holder)
+    total: i64 = holder.values[0] + holder.values[1] + holder.values[2] + holder.values[3]
+    destroy holder
+    total
+PROGRAM
+runs holder_dropped 9 <<'PROGRAM'
+struct Holder:
+    memory: owned region
+    values: mutable darray[i64] @memory
+
+def open() -> Holder:
+    region memory(4096)
+    values: darray[i64] @memory = [1, 2, 3]
+    Holder{memory: move memory, values: move values}
+
+def main() -> i64:
+    holder: mutable Holder = open()
+    other: mutable Holder = move holder
+    other.values.push(9)
+    other.values[3]
+PROGRAM
+"$ELISAC" -O0 -emit llvm -o "$work/holder_dropped.ll" "$work/holder_dropped.elisa" > "$work/log" 2>&1 || fail "holder_dropped: no LLVM: $(head -1 "$work/log")"
+# The moved-from holder is disarmed; the one that dies frees its region once.
+frees="$(awk '/^define .*@main\(/ { inside = 1 } inside && /call void @arena_free\(ptr %holder.region.slot/ { count++ } inside && /^}/ { print count + 0; exit }' "$work/holder_dropped.ll")"
+[ "$frees" -eq 2 ] || fail "holder_dropped: expected a guarded free per holder, found $frees"
+refused holder_region_copied 'region "memory" is move-only: write `move memory`' <<'PROGRAM'
+struct Counter:
+    memory: owned region
+    total: i64
+
+def main() -> i64:
+    region memory(4096)
+    counter: Counter = Counter{memory: memory, total: 1}
+    counter.total
+PROGRAM
+refused holder_copied 'linear value "holder" must be moved explicitly' <<'PROGRAM'
+struct Holder:
+    memory: owned region
+    values: mutable darray[i64] @memory
+
+def open() -> Holder:
+    region memory(4096)
+    values: darray[i64] @memory = [1, 2, 3]
+    Holder{memory: move memory, values: move values}
+
+def main() -> i64:
+    holder: Holder = open()
+    copy: Holder = holder
+    copy.values[0]
+PROGRAM
+refused holder_used_after_destroy 'linear value "holder" cannot be used: usage facts were consumed by destroy of "holder"' <<'PROGRAM'
+struct Holder:
+    memory: owned region
+    values: mutable darray[i64] @memory
+
+def open() -> Holder:
+    region memory(4096)
+    values: darray[i64] @memory = [1, 2, 3]
+    Holder{memory: move memory, values: move values}
+
+def main() -> i64:
+    holder: mutable Holder = open()
+    destroy holder
+    holder.values[0]
+PROGRAM
+refused holder_value_after_destroy 'value "kept" cannot be used: region dependency facts were invalidated by destroy of "holder"' <<'PROGRAM'
+struct Holder:
+    memory: owned region
+    values: mutable darray[i64] @memory
+
+def open() -> Holder:
+    region memory(4096)
+    values: darray[i64] @memory = [1, 2, 3]
+    Holder{memory: move memory, values: move values}
+
+def main() -> i64:
+    holder: mutable Holder = open()
+    kept: darray[i64] = holder.values
+    destroy holder
+    kept[0]
+PROGRAM
+refused holder_call_result_after_destroy 'value "keeper" cannot be used: region dependency facts were invalidated by destroy of "holder"' <<'PROGRAM'
+struct Holder:
+    memory: owned region
+    values: mutable darray[i64] @memory
+
+def open() -> Holder:
+    region memory(4096)
+    values: darray[i64] @memory = [1, 2, 3]
+    Holder{memory: move memory, values: move values}
+
+struct Keeper:
+    values: darray[i64]
+
+def keep(holder: Holder&) -> Keeper:
+    Keeper{values: holder.values}
+
+def main() -> i64:
+    holder: mutable Holder = open()
+    keeper: Keeper = keep(&holder)
+    destroy holder
+    keeper.values[0]
+PROGRAM
+refused holder_value_returned 'cannot return value: region dependency facts include local region "holder"' <<'PROGRAM'
+struct Holder:
+    memory: owned region
+    values: mutable darray[i64] @memory
+
+def open() -> Holder:
+    region memory(4096)
+    values: darray[i64] @memory = [1, 2, 3]
+    Holder{memory: move memory, values: move values}
+
+def leak() -> darray[i64]:
+    holder: mutable Holder = open()
+    holder.values
+
+def main() -> i64:
+    values: darray[i64] = leak()
+    values[0]
+PROGRAM
+echo "owned region smoke OK: a returned region is emptied before its frame frees it; values built after a bare region live in it; a holder frees its region once and nothing borrowed from it outlives it"

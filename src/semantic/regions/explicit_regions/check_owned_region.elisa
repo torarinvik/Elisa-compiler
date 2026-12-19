@@ -41,6 +41,67 @@ extend Semantic:
                         return sview("", 0, 0)
 
 
+        # Whether a field's declared type is `owned region`: the holder owns that region and
+        # frees it when it dies, and its other fields may live in it (`items: T @memory`).
+        def type_is_owned_region(type_expression: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(operator, operand, unary_line):
+                        return ident_name_of(operand) == "region" if operator == TokenKind.Owned
+                        return type_is_owned_region(operand) if operator == TokenKind.Mutable
+                        return false
+                    _:
+                        return false
+
+        # Whether MEMBERS declare a field NAME of type `owned region`.
+        def members_own_region(members: darray[Ast::StructMember]&, name: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return any member in members where member.name == name and type_is_owned_region(member.type_expression)
+
+
+        # Whether a struct with MEMBERS owns a region: it declares an `owned region` field, or a
+        # field whose struct does. Such a struct frees those regions when it dies, so it is
+        # moved, never copied, like a struct with a destructor.
+        def members_own_any_region(declarations: darray[Ast::Decl]&, members: darray[Ast::StructMember]&, depth: u32 = 0) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if depth > 16
+                any member in members where type_is_owned_region(member.type_expression) or declared_struct_owns_region(declarations, holder_type_name(member.type_expression), depth + 1)
+
+        def declared_struct_owns_region(declarations: darray[Ast::Decl]&, name: sview, depth: u32) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if name == ""
+                for declaration in declarations:
+                    if declaration is Decl.Struct(name: struct_name, members: struct_members, _) and struct_name == name:
+                        return members_own_any_region(declarations, &struct_members, depth)
+                false
+
+        # The struct a field's type names by value (`mutable` aside), or "".
+        def holder_type_name(type_expression: Ast::Expr) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(operator, operand, unary_line):
+                        return holder_type_name(operand) if operator == TokenKind.Mutable
+                        return ""
+                    Expr.Ident(name, ident_line):
+                        return name
+                    _:
+                        return ""
+
+
+        # Whether EXPRESSION is a struct literal that takes `move REGION` into one of its fields.
+        # The literal then owns REGION, so what it holds from REGION leaves with it: returning
+        # or storing the literal carries no dependency on a region that dies here.
+        def construct_takes_region(expression: Ast::Expr, region: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Paren(inner, paren_line):
+                        return construct_takes_region(inner, region)
+                    Expr.Construct(construct_type, construct_fields, construct_line):
+                        return region != "" and any construct_field in construct_fields where owned_move_source(construct_field.value) == region
+                    _:
+                        return false
+
+
         # Every name a `move X` consumes anywhere in an expression -- notably a CALL ARGUMENT
         # (`sink(move r)`), which transfers ownership just as an initializer does.
         def owned_collect_moves(expression: Ast::Expr, out: mutable darray[sview]&) -> void:
@@ -64,6 +125,13 @@ extend Semantic:
                         owned_collect_moves(index_argument, out)
                     Expr.Field(object, field, field_line):
                         owned_collect_moves(object, out)
+                    # `Holder{memory: move memory}` hands the region to the holder's field.
+                    Expr.Construct(construct_type, construct_fields, construct_line):
+                        for construct_field in construct_fields |out|:
+                            owned_collect_moves(construct_field.value, out)
+                    Expr.Tuple(tuple_elements, tuple_line):
+                        for tuple_element in tuple_elements |out|:
+                            owned_collect_moves(tuple_element, out)
                     # `submit[...] worker(move r)` parses to a value Block wrapping the call.
                     Expr.Block(block_statements, block_value, block_captures, block_line):
                         owned_collect_moves(block_value, out)
@@ -133,8 +201,11 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 for statement in statements |out|:
                     match statement:
+                        # A holder that takes the region (`Holder{memory: move memory}`) is
+                        # what the caller receives, not the region.
                         Stmt.Return(value, line):
-                            owned_collect_moves(returned, out) if value is returned
+                            if value is returned:
+                                owned_collect_moves(returned, out) if not (returned is Expr.Construct(_, _, _))
                         Stmt.If(condition, then_body, else_body, if_line):
                             collect_return_moves(then_body, out)
                             collect_return_moves(else_body, out)
@@ -206,11 +277,14 @@ extend Semantic:
                             # value. stage0 names both sides in the message.
                             copies_owned: bool = declares_owned and moved_from == "" and source_name != "" and (any l in live where l == source_name)
                             table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.OwnedRegionMoveOnly, name: source_name, line: line.line, expected: name, actual: ""}) if copies_owned
-                            # A move CONSUMES its source.
-                            if moved_from != "":
-                                already: bool = (any l in live where l == moved_from) and (any c in consumed where c == moved_from)
-                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.OwnedRegionAlreadyDestroyed, name: moved_from, line: line.line, expected: "", actual: ""}) if already
-                                consumed.push(moved_from)
+                            # A move CONSUMES its source, whether the whole initializer moves it
+                            # or a holder's field takes it.
+                            declaration_moves: mutable darray[sview] = []
+                            owned_collect_moves(value, declaration_moves)
+                            for declaration_moved in declaration_moves |consumed, table| -> table:
+                                already: bool = (any l in live where l == declaration_moved) and (any c in consumed where c == declaration_moved)
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.OwnedRegionAlreadyDestroyed, name: declaration_moved, line: line.line, expected: "", actual: ""}) if already
+                                consumed.push(declaration_moved)
                             # A local bound to a call returning an owned region inherits the
                             # linear obligation, even when its annotation is a bare `Arena`.
                             returns_owned_region: bool = moved_from == "" and value_calls_owned_returning_fn(value, owned_returning_fns)

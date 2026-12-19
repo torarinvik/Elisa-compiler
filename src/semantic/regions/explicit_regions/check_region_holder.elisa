@@ -1,0 +1,560 @@
+# A struct that owns a region (an `owned region` field, directly or through a field's
+# struct) is that region's holder, and a local of that type stands for the region:
+#
+#   struct Holder:
+#       memory: owned region
+#       values: mutable darray[i64] @memory
+#
+#   kept: darray[i64] = holder.values     # borrows the holder's region
+#   destroy holder                        # frees it
+#   kept[0]                               # invalidated by destroy of "holder"
+#
+# What is read out of a field that lives in the holder's region, or returned by a call that
+# is handed the holder, borrows the holder's storage. It must not be used after `destroy
+# holder`, and a function must not return it while the holder is its own local, which dies
+# when the function returns. A value of a scalar type is copied out and borrows nothing.
+# The holder itself is consumed by `destroy` until it is assigned again. A region given to
+# an `owned region` field must be moved there: a copy would be freed twice.
+extend Semantic:
+    private:
+        struct RegionHolderFlow:
+            holders: mutable darray[sview @source] = []
+            holder_types: mutable darray[sview @source] = []
+            holder_is_parameter: mutable darray[bool] = []
+            # Latest entry wins: a name rebound to an unborrowed value has holder "".
+            dependents: mutable darray[sview @source] = []
+            dependent_holders: mutable darray[sview @source] = []
+            destroyed: mutable darray[sview @source] = []
+            reported_lines: mutable darray[u32] = []
+            # Whether the function's result can carry borrowed storage (it is not a scalar).
+            result_can_borrow: bool = true
+
+        struct RegionHolderScan:
+            names: mutable darray[sview @source] = []
+            positions: mutable darray[Ast::Pos] = []
+            constructs: mutable darray[Ast::Expr] = []
+
+        # Whether a type annotation names a builtin scalar, `mutable` aside.
+        def region_holder_scalar_type(type_expression: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(operator, operand, unary_pos):
+                        return operator == TokenKind.Mutable and region_holder_scalar_type(operand)
+                    Expr.Ident(name, ident_pos):
+                        return SemanticPrimitiveTypeName::is_builtin_scalar_type_name(name)
+                    _:
+                        return false
+
+        # The holder struct a type annotation names, through qualifiers and `&`, or "".
+        def region_holder_type_of(declarations: darray[Ast::Decl]&, type_expression: Ast::Expr) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(operator, operand, unary_pos):
+                        return region_holder_type_of(declarations, operand)
+                    Expr.Paren(inner, paren_pos):
+                        return region_holder_type_of(declarations, inner)
+                    Expr.Ident(name, ident_pos):
+                        return name if declared_struct_owns_region(declarations, name, 0) else ""
+                    _:
+                        return ""
+
+        # What FIELD of struct OWNER is: whether it is declared, lives in a sibling owned
+        # region, is a scalar, and the struct its type names.
+        def region_holder_member(declarations: darray[Ast::Decl]&, owner: sview, field: sview) -> (found: bool, region_borne: bool, scalar: bool, type_name: sview):
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations:
+                    match declaration:
+                        Decl.Struct(name: struct_name, members: struct_members, _):
+                            if struct_name == owner:
+                                for member in struct_members:
+                                    if member.name == field:
+                                        region_name: sview = member.region
+                                        return (true, region_name != "" and members_own_region(&struct_members, region_name), region_holder_scalar_type(member.type_expression), holder_type_name(member.type_expression))
+                        Decl.Module(_, body, _):
+                            nested: (found: bool, region_borne: bool, scalar: bool, type_name: sview) = region_holder_member(&body, owner, field)
+                            return nested if nested.found
+                        Decl.Scoped(body, _):
+                            nested: (found: bool, region_borne: bool, scalar: bool, type_name: sview) = region_holder_member(&body, owner, field)
+                            return nested if nested.found
+                        _:
+                            pass
+                (false, false, false, "")
+
+        # Whether reading FIELDS[INDEX..] out of a value of struct OWNER borrows its region.
+        def region_holder_chain_borrows(declarations: darray[Ast::Decl]&, owner: sview, fields: darray[sview]&, index: usize, borrowed: bool) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return borrowed if index >= fields.count or owner == ""
+                member: (found: bool, region_borne: bool, scalar: bool, type_name: sview) = region_holder_member(declarations, owner, fields[index])
+                # A property of a builtin value (`.count`): keep what is already known.
+                return borrowed if not member.found
+                return false if member.scalar
+                region_holder_chain_borrows(declarations, member.type_name, fields, index + 1, borrowed or member.region_borne)
+
+        # The identifier a field chain starts from, with its fields pushed root first.
+        def region_holder_field_chain(expression: Ast::Expr, fields: mutable darray[sview]&) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Field(object, field, field_pos):
+                        root: sview = region_holder_field_chain(object, fields)
+                        fields.push(field)
+                        root
+                    Expr.Paren(inner, paren_pos):
+                        region_holder_field_chain(inner, fields)
+                    Expr.Ident(name, ident_pos):
+                        name
+                    _:
+                        ""
+
+        def region_holder_index(flow: RegionHolderFlow&, name: sview) -> i64:
+            can Abort.Panic:
+                for position in 0..<flow.holders.count:
+                    return position.i64() if flow.holders[position] == name
+                -1
+
+        # The holder a dependent NAME borrows from, or "".
+        def region_holder_dependency(flow: RegionHolderFlow&, name: sview) -> sview:
+            can Abort.Panic:
+                while remaining > 0 |remaining: usize = flow.dependents.count|:
+                    remaining <- remaining - 1
+                    return flow.dependent_holders[remaining] if flow.dependents[remaining] == name
+                ""
+
+        # Whether EXPRESSION is a holder itself (`holder`, `&holder`), not something read out of it.
+        def region_holder_named(flow: RegionHolderFlow&, expression: Ast::Expr) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Unary(operator, operand, unary_pos):
+                        region_holder_named(flow, operand)
+                    Expr.Paren(inner, paren_pos):
+                        region_holder_named(flow, inner)
+                    Expr.Ident(name, ident_pos):
+                        name if region_holder_index(flow, name) >= 0 else ""
+                    _:
+                        ""
+
+        # Whether a declared return type is a scalar; no annotation returns nothing borrowed.
+        def region_holder_scalar_return(return_type: Ast::Expr?) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if return_type is declared:
+                    return region_holder_scalar_type(declared)
+                true
+
+        # The holder an argument hands to a call: the holder itself or what borrows from it.
+        def region_holder_handed(declarations: darray[Ast::Decl]&, flow: RegionHolderFlow&, argument: Ast::Expr) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                named: sview = region_holder_named(flow, argument)
+                named if named != "" else region_holder_borrowed(declarations, flow, argument)
+
+        # Whether every function named NAME is declared to return a scalar.
+        def region_holder_returns_scalar(declarations: darray[Ast::Decl]&, name: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if name == ""
+                found: (any: bool, all_scalar: bool) = region_holder_scalar_returns(declarations, name)
+                found.any and found.all_scalar
+
+        def region_holder_scalar_returns(declarations: darray[Ast::Decl]&, name: sview) -> (any: bool, all_scalar: bool):
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |any: bool = false, all_scalar: bool = true| -> (any, all_scalar):
+                    match declaration:
+                        Decl.Func(function_name, _, return_type, _, _, _, _):
+                            if function_name == name:
+                                any <- true
+                                all_scalar <- all_scalar and region_holder_scalar_return(return_type)
+                        Decl.Module(_, body, _):
+                            nested: (any: bool, all_scalar: bool) = region_holder_scalar_returns(&body, name)
+                            any <- any or nested.any
+                            all_scalar <- all_scalar and nested.all_scalar
+                        Decl.Scoped(body, _):
+                            nested: (any: bool, all_scalar: bool) = region_holder_scalar_returns(&body, name)
+                            any <- any or nested.any
+                            all_scalar <- all_scalar and nested.all_scalar
+                        _:
+                            pass
+
+        # The holder whose storage VALUE borrows, or "".
+        def region_holder_borrowed(declarations: darray[Ast::Decl]&, flow: RegionHolderFlow&, value: Ast::Expr) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, paren_pos):
+                        region_holder_borrowed(declarations, flow, inner)
+                    Expr.Unary(operator, operand, unary_pos):
+                        region_holder_borrowed(declarations, flow, operand)
+                    Expr.Move(operand, move_pos):
+                        region_holder_borrowed(declarations, flow, operand)
+                    Expr.Ident(name, ident_pos):
+                        region_holder_dependency(flow, name)
+                    Expr.Field(_, _, _):
+                        fields: mutable darray[sview] = []
+                        root: sview = region_holder_field_chain(value, fields)
+                        holder_slot: i64 = region_holder_index(flow, root)
+                        if holder_slot >= 0:
+                            return root if region_holder_chain_borrows(declarations, flow.holder_types[holder_slot.usize()], &fields, 0, false)
+                            return ""
+                        region_holder_dependency(flow, root)
+                    Expr.Index(object, _, _):
+                        region_holder_borrowed(declarations, flow, object)
+                    Expr.Slice(object, _, _, _):
+                        region_holder_borrowed(declarations, flow, object)
+                    Expr.IndexN(object, _, _):
+                        region_holder_borrowed(declarations, flow, object)
+                    Expr.Call(callee, arguments, argument_names, call_pos):
+                        # `receiver.method(...)` hands the receiver over like an argument.
+                        callee_name: sview = ident_name_of(callee)
+                        if callee is Expr.Field(object, method, _):
+                            return "" if region_holder_returns_scalar(declarations, method)
+                            receiver_holder: sview = region_holder_handed(declarations, flow, object)
+                            return receiver_holder if receiver_holder != ""
+                        else:
+                            return "" if region_holder_returns_scalar(declarations, callee_name)
+                        for argument in arguments |handed: sview = ""| -> handed:
+                            handed <- region_holder_handed(declarations, flow, argument) if handed == ""
+                    Expr.Binary(left, _, right, _):
+                        found: sview = region_holder_borrowed(declarations, flow, left)
+                        found if found != "" else region_holder_borrowed(declarations, flow, right)
+                    Expr.If(_, then_value, else_value, _):
+                        found: sview = region_holder_borrowed(declarations, flow, then_value)
+                        found if found != "" else region_holder_borrowed(declarations, flow, else_value)
+                    Expr.Block(_, block_value, _, _):
+                        region_holder_borrowed(declarations, flow, block_value)
+                    Expr.Construct(_, construct_fields, _):
+                        for construct_field in construct_fields |found: sview = ""| -> found:
+                            found <- region_holder_borrowed(declarations, flow, construct_field.value) if found == ""
+                    Expr.Tuple(elements, _):
+                        for element in elements |found: sview = ""| -> found:
+                            found <- region_holder_borrowed(declarations, flow, element) if found == ""
+                    Expr.Array(elements, _):
+                        for element in elements |found: sview = ""| -> found:
+                            found <- region_holder_borrowed(declarations, flow, element) if found == ""
+                    _:
+                        ""
+
+        # Every identifier EXPRESSION mentions, and every struct literal in it.
+        def region_holder_scan(expression: Ast::Expr, scan: mutable RegionHolderScan&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Ident(name, ident_pos):
+                        scan.names.push(name)
+                        scan.positions.push(ident_pos)
+                    Expr.Call(callee, arguments, _, _):
+                        region_holder_scan(callee, scan)
+                        region_holder_scan_all(&arguments, scan)
+                    Expr.StaticEffectCall(_, _, candidates, arguments, _, _):
+                        region_holder_scan_all(&arguments, scan)
+                        for candidate in candidates |scan|:
+                            region_holder_scan_all(&candidate.captures, scan)
+                    Expr.Field(object, _, _):
+                        region_holder_scan(object, scan)
+                    Expr.Index(object, index, _):
+                        region_holder_scan(object, scan)
+                        region_holder_scan(index, scan)
+                    Expr.Slice(object, low, high, _):
+                        region_holder_scan(object, scan)
+                        region_holder_scan(low, scan)
+                        region_holder_scan(high, scan)
+                    Expr.IndexN(object, arguments, _):
+                        region_holder_scan(object, scan)
+                        region_holder_scan_all(&arguments, scan)
+                    Expr.Binary(left, _, right, _):
+                        region_holder_scan(left, scan)
+                        region_holder_scan(right, scan)
+                    Expr.Unary(_, operand, _):
+                        region_holder_scan(operand, scan)
+                    Expr.Move(operand, _):
+                        region_holder_scan(operand, scan)
+                    Expr.RegionNew(operand, _, _):
+                        region_holder_scan(operand, scan)
+                    Expr.Paren(inner, _):
+                        region_holder_scan(inner, scan)
+                    Expr.Array(elements, _):
+                        region_holder_scan_all(&elements, scan)
+                    Expr.Tuple(elements, _):
+                        region_holder_scan_all(&elements, scan)
+                    Expr.SetLit(elements, _):
+                        region_holder_scan_all(&elements, scan)
+                    Expr.DictLit(entries, _):
+                        for entry in entries |scan|:
+                            region_holder_scan(entry.key, scan)
+                            region_holder_scan(entry.value, scan)
+                    Expr.Construct(_, construct_fields, _):
+                        scan.constructs.push(expression)
+                        for construct_field in construct_fields |scan|:
+                            region_holder_scan(construct_field.value, scan)
+                    Expr.RecordUpdate(base, update_fields, _):
+                        region_holder_scan(base, scan)
+                        for update_field in update_fields |scan|:
+                            region_holder_scan(update_field.value, scan)
+                    Expr.If(condition, then_value, else_value, _):
+                        region_holder_scan(condition, scan)
+                        region_holder_scan(then_value, scan)
+                        region_holder_scan(else_value, scan)
+                    Expr.Match(scrutinee, arms, _):
+                        region_holder_scan(scrutinee, scan)
+                        region_holder_scan_arms(&arms, scan)
+                    Expr.Catch(guarded, arms, _):
+                        region_holder_scan(guarded, scan)
+                        region_holder_scan_arms(&arms, scan)
+                    Expr.Comprehension(_, iterable, condition, body, _, _):
+                        region_holder_scan(iterable, scan)
+                        region_holder_scan(condition, scan)
+                        region_holder_scan(body, scan)
+                    Expr.GetElse(guarded, recovery, _):
+                        region_holder_scan(guarded, scan)
+                        region_holder_scan_statements(&recovery, scan)
+                    Expr.Lambda(_, body, _):
+                        region_holder_scan_statements(&body, scan)
+                    Expr.Block(statements, block_value, _, _):
+                        region_holder_scan_statements(&statements, scan)
+                        region_holder_scan(block_value, scan)
+                    _:
+                        pass
+
+        def region_holder_scan_all(expressions: darray[Ast::Expr]&, scan: mutable RegionHolderScan&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for expression in expressions |scan|:
+                    region_holder_scan(expression, scan)
+
+        def region_holder_scan_arms(arms: darray[Ast::MatchArm]&, scan: mutable RegionHolderScan&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for arm in arms |scan|:
+                    region_holder_scan(arm.guard, scan)
+                    region_holder_scan_statements(&arm.body, scan)
+
+        def region_holder_scan_statements(statements: darray[Ast::Stmt]&, scan: mutable RegionHolderScan&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |scan|:
+                    region_holder_scan_statement(statement, scan)
+
+        def region_holder_scan_statement(statement: Ast::Stmt, scan: mutable RegionHolderScan&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match statement:
+                    Stmt.Expr(expression, _):
+                        region_holder_scan(expression, scan)
+                    Stmt.VarDecl(_, _, value, _):
+                        region_holder_scan(value, scan)
+                    Stmt.Assign(target, _, value, _):
+                        region_holder_scan(target, scan)
+                        region_holder_scan(value, scan)
+                    Stmt.Return(value, _):
+                        region_holder_scan(returned, scan) if value is returned
+                    Stmt.If(condition, then_body, else_body, _):
+                        region_holder_scan(condition, scan)
+                        region_holder_scan_statements(&then_body, scan)
+                        region_holder_scan_statements(&else_body, scan)
+                    Stmt.While(condition, body, _):
+                        region_holder_scan(condition, scan)
+                        region_holder_scan_statements(&body, scan)
+                    Stmt.For(_, _, iterable, body, _):
+                        region_holder_scan(iterable, scan)
+                        region_holder_scan_statements(&body, scan)
+                    Stmt.Match(scrutinee, arms, _):
+                        region_holder_scan(scrutinee, scan)
+                        region_holder_scan_arms(&arms, scan)
+                    Stmt.Block(kind, clause, _, body, block_pos):
+                        if kind == "destroy":
+                            for destroyed in clause |scan|:
+                                scan.names.push(destroyed)
+                                scan.positions.push(block_pos)
+                        region_holder_scan_statements(&body, scan)
+                    Stmt.Contract(_, expression, _):
+                        region_holder_scan(expression, scan)
+                    _:
+                        pass
+
+        # A struct literal that copies a region into an `owned region` field.
+        def region_holder_check_constructs(declarations: darray[Ast::Decl]&, scan: RegionHolderScan&, line: u32, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for construct in scan.constructs |table| -> table:
+                    if construct is Expr.Construct(construct_type, construct_fields, _):
+                        owner: sview = ident_name_of(construct_type)
+                        for construct_field in construct_fields |table| -> table:
+                            continue if not (construct_field.value is Expr.Ident(_, _))
+                            member: (found: bool, region_borne: bool, scalar: bool, type_name: sview) = region_holder_member(declarations, owner, construct_field.name)
+                            continue if not member.found or member.type_name != "" or not region_holder_field_owns_region(declarations, owner, construct_field.name)
+                            table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.OwnedRegionMoveOnly, name: ident_name_of(construct_field.value), line: line, expected: construct_field.name, actual: "", detail: "field"})
+
+        def region_holder_field_owns_region(declarations: darray[Ast::Decl]&, owner: sview, field: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations:
+                    match declaration:
+                        Decl.Struct(name: struct_name, members: struct_members, _):
+                            if struct_name == owner:
+                                return any member in struct_members where member.name == field and type_is_owned_region(member.type_expression)
+                        Decl.Module(_, body, _):
+                            return true if region_holder_field_owns_region(&body, owner, field)
+                        Decl.Scoped(body, _):
+                            return true if region_holder_field_owns_region(&body, owner, field)
+                        _:
+                            pass
+                false
+
+        # Report the first use in STATEMENT of a destroyed holder or of what borrows from one.
+        def region_holder_report_uses(statement: Ast::Stmt, flow: mutable RegionHolderFlow&, line: u32, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if flow.destroyed.count == 0 or (any reported in flow.reported_lines where reported == line)
+                scan: mutable RegionHolderScan = RegionHolderScan{}
+                region_holder_scan_statement(statement, &scan)
+                for position in 0..<scan.names.count |flow, table| -> table:
+                    name: sview = scan.names[position]
+                    destroyed_holder: bool = any destroyed in flow.destroyed where destroyed == name
+                    holder: sview = name if destroyed_holder else region_holder_dependency(flow, name)
+                    continue if holder == "" or not (any destroyed in flow.destroyed where destroyed == holder)
+                    flow.reported_lines.push(line)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionHolderUseAfterDestroy, name: name, pos: scan.positions[position], line: line, expected: holder, actual: ""})
+                    return
+
+        # A returned VALUE that borrows from a holder this function owns.
+        def region_holder_check_return(declarations: darray[Ast::Decl]&, flow: RegionHolderFlow&, value: Ast::Expr, line: u32, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not flow.result_can_borrow
+                holder: sview = region_holder_borrowed(declarations, flow, value)
+                return if holder == ""
+                slot: i64 = region_holder_index(flow, holder)
+                return if slot < 0 or flow.holder_is_parameter[slot.usize()]
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionHolderReturnEscape, name: holder, line: line, expected: "", actual: ""})
+
+        def region_holder_add(flow: mutable RegionHolderFlow&, name: sview @source, type_name: sview @source, is_parameter: bool) -> void:
+            can Memory.Allocate, Abort.Panic:
+                flow.holders.push(name)
+                flow.holder_types.push(type_name)
+                flow.holder_is_parameter.push(is_parameter)
+
+        # Forget that NAME was destroyed: it was assigned a new value.
+        def region_holder_revive(flow: mutable RegionHolderFlow&, name: sview) -> void:
+            can Memory.Allocate, Abort.Panic:
+                kept: mutable darray[sview @source] = []
+                for destroyed in flow.destroyed |kept|:
+                    kept.push(destroyed) if destroyed != name
+                flow.destroyed <- kept
+
+        def region_holder_bind(declarations: darray[Ast::Decl]&, flow: mutable RegionHolderFlow&, name: sview @source, scalar: bool, value: Ast::Expr) -> void:
+            can Memory.Allocate, Abort.Panic:
+                holder: sview @source = "" if scalar else region_holder_borrowed(declarations, flow, value)
+                flow.dependents.push(name)
+                flow.dependent_holders.push(holder)
+
+        # The holder type a declaration's value gives its local when it has no annotation.
+        def region_holder_value_type(declarations: darray[Ast::Decl]&, value: Ast::Expr) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Construct(construct_type, _, _):
+                        region_holder_type_of(declarations, construct_type)
+                    Expr.Move(operand, _):
+                        region_holder_value_type(declarations, operand)
+                    Expr.Paren(inner, _):
+                        region_holder_value_type(declarations, inner)
+                    _:
+                        ""
+
+        # Walk STATEMENTS in order. ENDS_FUNCTION says the last one is the function's value.
+        def region_holder_walk(declarations: darray[Ast::Decl]&, statements: darray[Ast::Stmt]&, flow: mutable RegionHolderFlow&, ends_function: bool, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for index in 0..<statements.count |flow, table| -> table:
+                    statement: Ast::Stmt = statements[index]
+                    is_tail: bool = ends_function and index + 1 == statements.count
+                    match statement:
+                        Stmt.VarDecl(name, type_expression, value, pos):
+                            table <- region_holder_report_uses(statement, flow, pos.line, table)
+                            scan: mutable RegionHolderScan = RegionHolderScan{}
+                            region_holder_scan(value, &scan)
+                            table <- region_holder_check_constructs(declarations, &scan, pos.line, table)
+                            annotated_type: sview @source = region_holder_type_of(declarations, type_expression)
+                            holder_type: sview @source = annotated_type if annotated_type != "" else region_holder_value_type(declarations, value)
+                            region_holder_add(flow, name, holder_type, false) if holder_type != ""
+                            region_holder_bind(declarations, flow, name, region_holder_scalar_type(type_expression), value)
+                        Stmt.Assign(target, operator, value, pos):
+                            target_name: sview @source = ident_name_of(target)
+                            if target_name != "" and target_name != "_":
+                                checked: Ast::Stmt = Stmt.Expr(value, pos)
+                                table <- region_holder_report_uses(checked, flow, pos.line, table)
+                                region_holder_revive(flow, target_name)
+                                region_holder_bind(declarations, flow, target_name, false, value)
+                            else:
+                                table <- region_holder_report_uses(statement, flow, pos.line, table)
+                        Stmt.Expr(expression, pos):
+                            table <- region_holder_report_uses(statement, flow, pos.line, table)
+                            scan: mutable RegionHolderScan = RegionHolderScan{}
+                            region_holder_scan(expression, &scan)
+                            table <- region_holder_check_constructs(declarations, &scan, pos.line, table)
+                            table <- region_holder_check_return(declarations, flow, expression, pos.line, table) if is_tail
+                        Stmt.Return(value, pos):
+                            table <- region_holder_report_uses(statement, flow, pos.line, table)
+                            if value is returned:
+                                scan: mutable RegionHolderScan = RegionHolderScan{}
+                                region_holder_scan(returned, &scan)
+                                table <- region_holder_check_constructs(declarations, &scan, pos.line, table)
+                                table <- region_holder_check_return(declarations, flow, returned, pos.line, table)
+                        Stmt.Block(kind, clause, binding, body, pos):
+                            if kind == "destroy":
+                                for destroyed in clause |flow|:
+                                    flow.destroyed.push(destroyed) if region_holder_index(flow, destroyed) >= 0
+                            else:
+                                table <- region_holder_walk(declarations, &body, flow, false, table)
+                        Stmt.If(condition, then_body, else_body, pos):
+                            table <- region_holder_report_uses(Stmt.Expr(condition, pos), flow, pos.line, table)
+                            mark: usize = flow.destroyed.count
+                            table <- region_holder_walk(declarations, &then_body, flow, is_tail, table)
+                            then_destroyed: darray[sview @source] = [flow.destroyed[position] for position in mark..<flow.destroyed.count]
+                            flow.destroyed <- flow.destroyed.truncate(mark)
+                            table <- region_holder_walk(declarations, &else_body, flow, is_tail, table)
+                            flow.destroyed.extend(then_destroyed)
+                        Stmt.Match(scrutinee, arms, pos):
+                            table <- region_holder_report_uses(Stmt.Expr(scrutinee, pos), flow, pos.line, table)
+                            mark: usize = flow.destroyed.count
+                            arm_destroyed: darray[sview @source] = for arm in arms |flow, table, arm_destroyed: mutable darray[sview @source] = []| -> arm_destroyed:
+                                table <- region_holder_walk(declarations, &arm.body, flow, is_tail, table)
+                                for position in mark..<flow.destroyed.count |arm_destroyed, flow|:
+                                    arm_destroyed.push(flow.destroyed[position])
+                                flow.destroyed <- flow.destroyed.truncate(mark)
+                            flow.destroyed.extend(arm_destroyed)
+                        # A loop body runs again after itself: walk it twice, so a destroy late
+                        # in the body reaches a use early in it.
+                        Stmt.While(condition, body, pos):
+                            table <- region_holder_report_uses(Stmt.Expr(condition, pos), flow, pos.line, table)
+                            table <- region_holder_walk(declarations, &body, flow, false, table)
+                            table <- region_holder_walk(declarations, &body, flow, false, table)
+                        Stmt.For(_, _, iterable, body, pos):
+                            table <- region_holder_report_uses(Stmt.Expr(iterable, pos), flow, pos.line, table)
+                            table <- region_holder_walk(declarations, &body, flow, false, table)
+                            table <- region_holder_walk(declarations, &body, flow, false, table)
+                        Stmt.Contract(_, _, pos):
+                            table <- region_holder_report_uses(statement, flow, pos.line, table)
+                        _:
+                            pass
+
+        def check_region_holder_walk(all_declarations: darray[Ast::Decl]&, declarations: darray[Ast::Decl]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table| -> table:
+                    match declaration:
+                        Decl.Func(function_name, parameters, return_type, body, _, _, _):
+                            # A function whose value is a scalar returns nothing borrowed.
+                            flow: mutable RegionHolderFlow = RegionHolderFlow{result_can_borrow: not region_holder_scalar_return(return_type)}
+                            for parameter in parameters |flow|:
+                                holder_type: sview @source = region_holder_type_of(all_declarations, parameter.type_expression)
+                                region_holder_add(&flow, parameter.name, holder_type, true) if holder_type != ""
+                            table <- region_holder_walk(all_declarations, &body, &flow, true, table)
+                        Decl.Module(_, module_body, _):
+                            table <- check_region_holder_walk(all_declarations, &module_body, table)
+                        Decl.Scoped(scoped_body, _):
+                            table <- check_region_holder_walk(all_declarations, &scoped_body, table)
+                        _:
+                            pass
+
+        def declarations_have_region_holder(declarations: darray[Ast::Decl]&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations:
+                    match declaration:
+                        Decl.Struct(members: struct_members, _):
+                            return true if any member in struct_members where type_is_owned_region(member.type_expression)
+                        Decl.Module(_, body, _):
+                            return true if declarations_have_region_holder(&body)
+                        Decl.Scoped(body, _):
+                            return true if declarations_have_region_holder(&body)
+                        _:
+                            pass
+                false
+
+    public:
+        def check_region_holder(declarations: darray[Ast::Decl], table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not declarations_have_region_holder(&declarations)
+                table <- check_region_holder_walk(&declarations, &declarations, table)
