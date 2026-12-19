@@ -230,6 +230,13 @@ repository root, for example
 keeps the programs and tables only it uses (`.elisa`, `.ll`, `.c`, `.tsv`) in
 its own folder.
 
+User code may not name the `Arena` type or write an `in OWNER:` block over a
+region (see [regions](../language/memory_and_ownership/regions.md)). The
+compiler's own source and many fixtures still do, so `run_all.sh` and the seed
+set `ELISACORE_STD_INTERNALS=1`, which lifts the refusal in both compilers. A
+smoke run by hand on such a fixture needs the same setting; a check of the
+refusal itself clears it.
+
 Every check runs as one job on a shared pool of workers; no check waits for
 another. A check that sweeps many independent programs can declare
 `# gate-shards: N`, a smoke or a named check alike. `run_all.sh` then runs it as

@@ -106,6 +106,9 @@ if [[ -z "${ELISA_CORE:-}" && -n "${ELISACORE_BIN:-}" && -x "$ELISACORE_BIN" ]];
     ELISA_CORE="$(cd -- "$(dirname -- "$ELISACORE_BIN")/../.." && pwd)"
 fi
 export ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
+# The fixtures exercise the Arena type and `in OWNER:` blocks, which user code may not use.
+# A check of that refusal clears the setting for its own compiles.
+export ELISACORE_STD_INTERNALS="${ELISACORE_STD_INTERNALS-1}"
 STAGE1_BIN="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
 # ELISA_GATE_PRODUCT_PHASE=before runs only the checks that never run the Stage1 product
 # (`# gate-product: none`, see gate_profiles.sh) while test/parity/fast_check.sh rebuilds it:

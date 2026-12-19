@@ -70,7 +70,11 @@ printf '%s\n' \
 #   TestOptionalBorrowWrongSuffixOrderNamesTheFix  optional_borrow_smoke.sh (`T?&` diagnostic)
 #   TestParenthesizedConditionalBeforeComprehensionFilter  the differential case
 #                                                  array_fills/comprehension_bound_call_result.elisa
+#   TestArenaTypeIsRefusedInUserSource, TestArenaTypeIsAllowedInStandardLibrarySource
+#                                                  std_internals_refused_smoke.sh
 printf '%s\n' \
+    TestArenaTypeIsAllowedInStandardLibrarySource \
+    TestArenaTypeIsRefusedInUserSource \
     TestOptionalBorrowWrongSuffixOrderNamesTheFix \
     TestParenthesizedConditionalBeforeComprehensionFilter \
     > "$WORK/unrecorded_parser_tests.txt"

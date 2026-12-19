@@ -114,6 +114,11 @@ else
   done
   BOOTSTRAP_BIN="${BOOTSTRAP_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 fi
+# The compiler's own source still uses the Arena type and `in OWNER:` blocks, which user
+# code may not. Building the compiler lifts that restriction; compiling a program does not.
+case "${1:-}" in
+  --seed|--rebuild|--emit-driver) export ELISACORE_STD_INTERNALS=1 ;;
+esac
 # Run this script's seed in a bounded process group that ends at the given deadline.
 seed_within() {
   ELISA_TIMEOUT_LIBRARY_PATH_SET="${LIBRARY_PATH+x}" \

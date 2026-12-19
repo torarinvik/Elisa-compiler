@@ -1,8 +1,9 @@
 # Regions
 
 A region is a block of memory that is freed all at once. Regions are how a program says
-where its containers live and when they are released. The `Arena` type and the `in OWNER:`
-block are internal to the standard library; user code names regions instead.
+where its containers live and when they are released. The `Arena` type and an `in OWNER:`
+block over a region are internal to the standard library. Both compilers refuse them in
+user code, which names regions instead.
 
 ## A region block
 
