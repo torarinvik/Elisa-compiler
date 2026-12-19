@@ -17,6 +17,8 @@ PROFILE="$ROOT/test/parity/profile_hooks.c"
 FIXTURE="$ROOT/test/repro/control_flow_and_patterns/matching_and_state_machines/pattern_binding_scope.elisa"
 # Every arm form leaves an outer local of the binder's name alone; exits 0.
 SHADOWING="$ROOT/test/repro/control_flow_and_patterns/matching_and_state_machines/match_arm_shadowing.elisa"
+# What an `is` pattern left of `and` binds is read by the right operand in value position; exits 0.
+AND_VALUE="$ROOT/test/repro/control_flow_and_patterns/matching_and_state_machines/pattern_and_value.elisa"
 
 [[ -x "$STAGE1" ]] || { echo "pattern-binding scope smoke FAIL: no stage1 at $STAGE1" >&2; exit 1; }
 [[ -f "$RUNTIME" ]] || { echo "pattern-binding scope smoke FAIL: no runtime object at $RUNTIME" >&2; exit 1; }
@@ -49,16 +51,18 @@ run_binary stage0
 run_stage1
 run_binary stage1
 
-for level in -O0 -O2; do
-    "$STAGE0" -emit obj "$level" -o "$WORK/shadow0.o" "$SHADOWING"
-    ELISA_STAGE1_BIN="$STAGE1" bash "$ROOT/scripts/elisac_stage1.sh" "$level" -o "$WORK/shadow1.o" "$SHADOWING"
-    for tag in shadow0 shadow1; do
-        clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$tag" "$WORK/$tag.o" "$RUNTIME" "$WORK/profile_hooks.o"
-        "$WORK/$tag" > "$WORK/$tag.log" 2>&1 || {
-            echo "pattern-binding scope smoke FAIL: match_arm_shadowing.elisa from $tag at $level: $(head -1 "$WORK/$tag.log")" >&2
-            exit 1
-        }
+for fixture in "$SHADOWING" "$AND_VALUE"; do
+    for level in -O0 -O2; do
+        "$STAGE0" -emit obj "$level" -o "$WORK/fixture0.o" "$fixture"
+        ELISA_STAGE1_BIN="$STAGE1" bash "$ROOT/scripts/elisac_stage1.sh" "$level" -o "$WORK/fixture1.o" "$fixture"
+        for tag in fixture0 fixture1; do
+            clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$tag" "$WORK/$tag.o" "$RUNTIME" "$WORK/profile_hooks.o"
+            "$WORK/$tag" > "$WORK/$tag.log" 2>&1 || {
+                echo "pattern-binding scope smoke FAIL: $(basename "$fixture") from $tag at $level exited $?: $(head -1 "$WORK/$tag.log")" >&2
+                exit 1
+            }
+        done
     done
 done
 
-echo "pattern-binding scope smoke OK: is, catch and match bindings stay in their scope and post-match loads dominate"
+echo "pattern-binding scope smoke OK: is, catch and match bindings stay in their scope, post-match loads dominate, and \`and\` sees its left pattern's bindings"
