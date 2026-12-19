@@ -95,6 +95,10 @@ def main() -> i64:
     destroy holder
     total
 PROGRAM
+"$ELISAC" -O0 -emit llvm -o "$work/holder_destroyed.ll" "$work/holder_destroyed.elisa" > "$work/log" 2>&1 || fail "holder_destroyed: no LLVM: $(head -1 "$work/log")"
+# What grows a holder's field allocates in the holder's own region, not the caller's frame.
+awk '/^define .*@grow\(/ { inside = 1 } inside && /@__elisa_darray_grow\(.*ptr %holder.region.place\)/ { found = 1 }
+     inside && /^}/ { exit !found }' "$work/holder_destroyed.ll" || fail "holder_destroyed: grow does not grow values in the holder's region"
 runs holder_dropped 9 <<'PROGRAM'
 struct Holder:
     memory: owned region
