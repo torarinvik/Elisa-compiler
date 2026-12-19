@@ -70,7 +70,46 @@ ARENA_BLOCK_RESET_BAD="$ROOT/test/repro/regions_and_arenas/arena_reset_leaks/are
 GOOD="$ROOT/test/parity/fixtures/view_lifetimes/sview_region_live_use.elisa"
 SHADOW_GOOD="$ROOT/test/parity/fixtures/view_lifetimes/region_shadow_outer_live_use.elisa"
 LAST_USE="$ROOT/test/repro/regions_and_arenas/destroyed_region_views/sview_region_last_use_before_destroy.elisa"
+
+cat > "$WORK/sized-region-payload.elisa" <<'ELISA'
+struct Cell:
+    number: i32
+
+enum Entry:
+    Link(cell: Cell&)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    region scratch(1024)
+    cell: Cell& @scratch = new[scratch] Cell{number: 4}
+    entries: Entry[1] = [Entry.Link(cell)]
+    destroy scratch
+    match entries[0]:
+        Entry.Link(value):
+            0 if value.number == 4 else 1
+ELISA
+sed '/^    destroy scratch$/d' "$WORK/sized-region-payload.elisa" > "$WORK/live-sized-region-payload.elisa"
+
 for optimization in 0 2; do
+    for strategy in default fixed; do
+        input="$WORK/sized-region-payload.elisa"
+        if [[ "$strategy" == fixed ]]; then
+            input="$WORK/fixed-region-payload.elisa"
+            sed 's/region scratch(1024)/region scratch(1024) using fixed/' "$WORK/sized-region-payload.elisa" > "$input"
+        fi
+        packed_output="$WORK/region-payload-$strategy-O$optimization.o"
+        if "$STAGE1" -emit obj "-O$optimization" -o "$packed_output" "$input" > "$WORK/packed-region.log" 2>&1; then
+            echo "accepted a borrowed enum array after destroying its $strategy backing region" >&2
+            exit 1
+        fi
+        [[ ! -e "$packed_output" ]]
+        rg -Fq 'value "entries" cannot be used: region dependency facts were invalidated by destroy of region "scratch"' "$WORK/packed-region.log" || {
+            cat "$WORK/packed-region.log" >&2
+            exit 1
+        }
+    done
+    "$STAGE1" -emit exe "-O$optimization" -o "$WORK/live-sized-O$optimization" "$WORK/live-sized-region-payload.elisa"
+    "$WORK/live-sized-O$optimization"
+
     bad_output="$WORK/bad-O$optimization"
     bad_log="$bad_output.log"
     if "$STAGE1" -emit exe "-O$optimization" -o "$bad_output" "$BAD" >"$bad_log" 2>&1; then
