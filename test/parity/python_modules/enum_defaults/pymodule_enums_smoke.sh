@@ -10,7 +10,7 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$(command -v clang ||
 fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
-bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
+PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
     -o "$WORK/enums.cpython-314-darwin.so" \
     "$ROOT/test/repro/python_modules/enum_lookup/pymodule_enums.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

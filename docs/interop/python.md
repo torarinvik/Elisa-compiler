@@ -20,8 +20,12 @@ a callback cannot invalidate the view. The objects themselves remain shared.
 For two opaque `py::Object` handles, `==` and `!=` compare object identity
 (Python `is` and `is not`). Neither operation invokes Python equality.
 
-Compile with the same Python version that will import the module. To generate
-only the interface, use `-emit pymodule-pyi` with a `.pyi` output path.
+Compile with the same Python version that will import the module. The
+output file name need not carry CPython's ABI tag, so the module itself
+checks the interpreter: importing it into a Python whose major and minor
+version differ from the headers it was built with raises `ImportError`.
+To generate only the interface, use `-emit pymodule-pyi` with a `.pyi`
+output path.
 
 When building an extension from separate objects, link the matching Elisa
 runtime once. Its arena caches and locks are shared by the module's collection
