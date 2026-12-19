@@ -10,10 +10,11 @@ positions supply one:
 - an assignment: `xs <- [x for x in 0..<n]`;
 - a struct field: `Holder{items: [x for x in 0..<n]}`;
 - the body of a function whose return type is a container, or whose body already allocates
-  without an `Arena` parameter (the compiler wraps such bodies in an automatic region);
-- anything inside a `region NAME(...):` or `in OWNER:` block;
+  (the compiler wraps such bodies in an automatic region);
+- anything inside a `region NAME(...):` block (see [regions](regions.md));
+- the argument of `xs.push(...)`, which is built in the region of `xs`;
 - for a comprehension only, the single argument of `xs.extend(...)`, which appends straight
-  into `xs`. `xs.push([...])` and `xs.extend(&[...])` still need a destination.
+  into `xs`. `xs.extend(&[...])` still needs a destination.
 
 A nested comprehension used as an element inherits the outer container's
 destination. For example, `rows: darray[darray[i64]] = [[0 for _ in 0..<n] for _ in 0..<n]`

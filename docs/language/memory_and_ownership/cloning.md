@@ -58,5 +58,4 @@ method spelling still reaches the builtin for receivers that function doesn't ac
 
 A clone allocates, so like a container literal it takes its region from its destination (see
 [where container literals and comprehensions allocate](container-literal-regions.md)). A
-function that clones gets an automatic region, unless it receives an `Arena` parameter. In
-that case the clone needs an `in <owner>:` block.
+function that clones gets an automatic region.
