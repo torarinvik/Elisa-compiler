@@ -405,3 +405,154 @@ extend Semantic:
                 while interned_kind(stripped, table) == SemTypeKind.Ref |stripped|:
                     stripped <- interned_elem(stripped, 0, table)
                 return stripped
+
+        struct BorrowFrameTypes:
+            visited: mutable dict[u32, bool] = {}
+            types: mutable darray[u32] = []
+            text_bytes: mutable bool = false
+
+        # The result contributes the referents it can reach. The parameter
+        # contributes only the types whose storage is inline in its referent.
+        # If either walk is incomplete, keep the possibility of an address borrow.
+        def bam_collect_frame_types(type_id: u32, result: bool, walk: mutable BorrowFrameTypes&, sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                kind: SemTypeKind = interned_kind(type_id, table)
+                return false if type_id == 0 or kind == SemTypeKind.Unknown or kind == SemTypeKind.Region
+                return true if walk.visited.get(type_id) != null
+                walk.visited <- walk.visited.put(type_id, true)
+                walk.types.push(type_id) if not result
+                name: sview = interned_name(type_id, table)
+                match kind:
+                    SemTypeKind.Ref:
+                        return true if not result
+                        target: u32 = interned_elem(type_id, 0, table)
+                        return false if target == 0 or interned_kind(target, table) == SemTypeKind.Void
+                        walk.types.push(target)
+                        return bam_collect_frame_types(target, true, walk, sites, table)
+                    SemTypeKind.String:
+                        walk.text_bytes <- true if result and name != "dstr"
+                        return true
+                    SemTypeKind.Named:
+                        return bam_collect_nominal_frame_types(name, result, walk, sites, table)
+                    SemTypeKind.Container:
+                        return false if name not in {"array", "view", "darray", "list", "set", "dict"}
+                        return true if not result and name != "array"
+                        return false if interned_elem_count(type_id, table) == 0
+                        walk.types.push(interned_elem(type_id, 0, table)) if name == "view"
+                    SemTypeKind.Tuple | SemTypeKind.Optional:
+                        pass
+                    _:
+                        return true
+                for position in 0..<interned_elem_count(type_id, table) |walk, sites|:
+                    return false if not bam_collect_frame_types(interned_elem(type_id, position.u32(), table), result, walk, sites, table)
+                true
+
+        def bam_collect_nominal_frame_types(name: sview @source, result: bool, walk: mutable BorrowFrameTypes&, sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return false if Ast::is_dynamic_protocol(name)
+                owner: sview = sts_unqualified_type_name(name)
+                if bam_frame_const_enum_name(owner, table):
+                    # A const enum carries no borrow. Conservatively count its
+                    # inline representation as potentially byte-addressable.
+                    walk.text_bytes <- true if not result
+                    return true
+                nominal_kind: u32 = bam_named_type_declaration_kind(owner, sites, table)
+                if nominal_kind == 1:
+                    return false if table.struct_field_type_id.count != table.struct_field_owner.count or table.struct_field_owner_next.count != table.struct_field_owner.count
+                    row: mutable u32 = struct_field_owner_head(table, owner)
+                    found: mutable bool = false
+                    while row != SYMBOL_INDEX_ROW_NONE |row, found, walk, sites|:
+                        if table.struct_field_owner[row.usize()] == owner:
+                            found <- true
+                            return false if not bam_collect_frame_types(table.struct_field_type_id[row.usize()], result, walk, sites, table)
+                        row <- table.struct_field_owner_next[row.usize()]
+                    return found
+                return false if nominal_kind != 2 or not bam_index_enum_payload_owners(sites, table)
+                hash: u64 = name_hash(owner)
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = (head if sites.enum_payload_owner_heads.get(hash) is head else SYMBOL_INDEX_ROW_NONE), walk, sites|:
+                    if table.enum_payload_owner[row.usize()] == owner:
+                        return false if not bam_collect_frame_types(table.enum_payload_type_id[row.usize()], result, walk, sites, table)
+                    row <- sites.enum_payload_owner_next[row.usize()]
+                true
+
+        # Interned nominal IDs omit module identity. Every declaration they
+        # could denote must be a const enum, including same-spelled re-exports.
+        def bam_frame_const_enum_name(name: sview @source, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if not (any enumeration in table.const_enum_names where enumeration == name) or (any parameter in table.generic_param_names where parameter == name)
+                found: mutable bool = false
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = symbol_chain_head(table, name), found|:
+                    symbol: Symbol& = &table.symbols[row.usize()]
+                    row <- table.symbol_name_next[row.usize()]
+                    continue if symbol.name != name
+                    match symbol.kind:
+                        SymbolKind.Enum:
+                            return false if not symbol.is_const_enum
+                            found <- true
+                        SymbolKind.Alias:
+                            alias: u32 = affine_call_type_alias_row(symbol.name, symbol.module_owner, table)
+                            return false if alias >= table.type_alias_declarations.count.u32()
+                            return false if not bam_frame_const_enum_alias(table.type_alias_declarations[alias.usize()], table)
+                        SymbolKind.Struct | SymbolKind.Extern:
+                            return false
+                        _:
+                            pass
+                found
+
+        def bam_frame_const_enum_alias(alias: TypeAliasDeclaration, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                path: mutable darray[sview] = []
+                separators: mutable darray[bool] = []
+                return false if not type_path_collect(alias.target, path, separators) or path.count < 2 or any separator in separators where separator
+                module_count: usize = path.count - 1
+                name: sview = path[module_count]
+                target: mutable u32 = SYMBOL_INDEX_ROW_NONE
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = symbol_chain_head(table, name), target|:
+                    symbol: Symbol& = &table.symbols[row.usize()]
+                    exact: bool = module_symbol_matches(symbol.module_owner, "", path, 0, module_count)
+                    relative: bool = alias.module_owner != "" and module_symbol_matches_relative(symbol.module_owner, alias.module_owner, path, module_count)
+                    if symbol.name == name and (exact or relative) and symbol.kind in {SymbolKind.Alias, SymbolKind.Enum, SymbolKind.Struct, SymbolKind.Extern}:
+                        return false if target != SYMBOL_INDEX_ROW_NONE or symbol.kind != SymbolKind.Enum or not symbol.is_const_enum
+                        target <- row
+                    row <- table.symbol_name_next[row.usize()]
+                target != SYMBOL_INDEX_ROW_NONE
+
+        def bam_lender_contents_only(result_type: u32, referent: u32, sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                targets: mutable BorrowFrameTypes = BorrowFrameTypes{}
+                return false if not bam_collect_frame_types(result_type, true, targets, sites, table)
+                inline_types: mutable BorrowFrameTypes = BorrowFrameTypes{}
+                return false if not bam_collect_frame_types(referent, false, inline_types, sites, table)
+                return false if targets.text_bytes and inline_types.text_bytes
+                for part in inline_types.types:
+                    part_kind: SemTypeKind = interned_kind(part, table)
+                    part_name: sview = sts_unqualified_type_name(interned_name(part, table))
+                    return false if targets.text_bytes and (part_name in {"i8", "u8"} or part_kind == SemTypeKind.Char)
+                    # A common kind and name can overlap even when the interned
+                    # type uses a different qualifier or an unresolved argument.
+                    for target in targets.types:
+                        return false if interned_kind(target, table) == part_kind and sts_unqualified_type_name(interned_name(target, table)) == part_name
+                true
+
+        def bam_frame_lender_key(declaration: DeclId, position: usize) -> u64:
+            (declaration.value.u64() << 32) | position.u64()
+
+        def bam_index_contents_lenders(declarations: darray[Ast::Decl], names: darray[sview]&, positions: darray[usize]&, targets: mutable BorrowResolvedCallTargets&, sites: mutable BorrowReferenceSites&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for declaration in declarations |targets, sites, table| -> table:
+                    match declaration:
+                        Decl.Func(name, parameters, returned, _, _, _, at):
+                            owner: DeclId = function_declaration_id(table, name, at.offset)
+                            continue if owner.value == BORROW_CALL_TARGET_NONE
+                            if returned is result:
+                                for position in 0..<parameters.count |targets, sites, table| -> table:
+                                    parameter: Ast::Expr = parameters[position].type_expression
+                                    if affine_annotation_is_ref(parameter) and bam_lend_position_exists(names, positions, name, position):
+                                        type_id: u32 = annotation_type_id(parameter, table)
+                                        result_id: u32 = annotation_type_id(result, table)
+                                        if interned_kind(type_id, table) == SemTypeKind.Ref and bam_lender_contents_only(result_id, interned_elem(type_id, 0, table), sites, table):
+                                            targets.contents_only <- targets.contents_only.put(bam_frame_lender_key(owner, position), true)
+                        Decl.Module(_, members, _) | Decl.Scoped(members, _):
+                            table <- bam_index_contents_lenders(members, names, positions, targets, sites, table)
+                        _:
+                            pass

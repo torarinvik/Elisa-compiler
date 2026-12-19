@@ -24,7 +24,7 @@ enum Record:
 def borrow(cell: Cell&) -> Record:
     Record.Link(cell)
 ELISA
-for form in direct alias helper store; do
+for form in direct alias helper implicit_helper store; do
     cp "$WORK/borrow.elisa" "$WORK/borrow-$form.elisa"
     case "$form" in
         direct)
@@ -49,6 +49,13 @@ def escape() -> Record:
     borrow(&local)
 ELISA
             ;;
+        implicit_helper)
+            cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
+def escape() -> Record:
+    local = Cell{value: 42}
+    borrow(local)
+ELISA
+            ;;
         store)
             cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
 def store(target: mutable Record&) -> void:
@@ -58,8 +65,81 @@ ELISA
             ;;
     esac
 done
+cat > "$WORK/copied-payload.elisa" <<'ELISA'
+module Labels:
+    public:
+        const enum Mark of u8:
+            First
+
+type Mark = Labels::Mark
+
+enum Entry:
+    Text(value: sview)
+    Entries(values: darray[sview], mark: Mark)
+
+module Copy:
+    private:
+        def first(values: darray[sview]&) -> Entry:
+            Entry.Text(values[0])
+
+    public:
+        def choose(value: Entry) -> Entry:
+            match value:
+                Entry.Entries(entries, _):
+                    first(entries)
+                _:
+                    value
+
+        def make() -> Entry can[Memory.Allocate, Abort.Panic]:
+            values: darray[sview] = ["caller"]
+            first(&values)
+
+def length(value: Entry) -> i32:
+    match value:
+        Entry.Text(text):
+            text.len.i32()
+        _:
+            0
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    values: darray[sview] = ["outside"]
+    made = Copy::make() can[Memory.Allocate, Abort.Panic]
+    0 if length(made) == 6 and length(Copy::choose(Entry.Entries(values, Labels::Mark.First))) == 7 else 1
+ELISA
+cat > "$WORK/borrowed-contents.elisa" <<'ELISA'
+struct Cell:
+    number: i32
+
+enum Entry:
+    Linked(cell: Cell&)
+
+def pick(cells: darray[Cell&]&) -> Entry:
+    Entry.Linked(cells[0])
+
+def forward(cells: darray[Cell&]&) -> Entry:
+    pick(cells)
+
+def escape() -> Entry can[Memory.Allocate, Abort.Panic]:
+    local = Cell{number: 4}
+    cells: darray[Cell&] = [&local]
+    forward(&cells)
+ELISA
+cat > "$WORK/inline-view.elisa" <<'ELISA'
+enum Entry:
+    Bytes(value: view[u8])
+
+def borrow(bytes: u8[2]&) -> Entry:
+    Entry.Bytes(bytes[:])
+
+def escape() -> Entry:
+    bytes: u8[2] = [1, 2]
+    borrow(bytes)
+ELISA
 for compiler in "${compilers[@]}"; do
     for level in 0 2; do
+        "$compiler" -emit obj "-O$level" -o "$WORK/copied-payload.o" "$WORK/copied-payload.elisa"
+        "${ELISA_CLANG:-clang}" -fno-builtin -o "$WORK/copied-payload" "$WORK/copied-payload.o" "$RUNTIME" "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c"
+        "$WORK/copied-payload"
         for repro in zeroed_enum_nullable_payload enum_reference_payload_roundtrip; do
             "$compiler" -emit obj "-O$level" -o "$WORK/valid.o" "$ROOT/test/repro/zeroed_initialization/enum_representation/$repro.elisa"
             "${ELISA_CLANG:-clang}" -fno-builtin -o "$WORK/valid" "$WORK/valid.o" "$RUNTIME" "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c"
@@ -78,13 +158,21 @@ for compiler in "${compilers[@]}"; do
         fi
         [[ ! -e "$output" ]] || { echo 'invalid reference payload left LLVM output' >&2; exit 1; }
         rg -q 'zeroed' "$WORK/invalid.log" || { cat "$WORK/invalid.log" >&2; exit 1; }
-        for form in direct alias helper store; do
+        for form in direct alias helper implicit_helper store; do
             if "$compiler" -emit obj "-O$level" -o "$WORK/escape.o" "$WORK/borrow-$form.elisa" > "$WORK/escape.log" 2>&1; then
                 echo "$compiler accepted a $form enum payload borrowing function-local storage" >&2
                 exit 1
             fi
             [[ ! -e "$WORK/escape.o" ]]
             rg -q 'function-local storage' "$WORK/escape.log" || { cat "$WORK/escape.log" >&2; exit 1; }
+        done
+        for fixture in borrowed-contents inline-view; do
+            if "$compiler" -emit obj "-O$level" -o "$WORK/escape.o" "$WORK/$fixture.elisa" > "$WORK/escape.log" 2>&1; then
+                echo "$compiler accepted an escaping borrow in $fixture at O$level" >&2
+                exit 1
+            fi
+            [[ ! -e "$WORK/escape.o" ]]
+            rg -q 'function-local storage|region dependency facts include an inferred local region' "$WORK/escape.log" || { cat "$WORK/escape.log" >&2; exit 1; }
         done
     done
     for level in 0 2; do
