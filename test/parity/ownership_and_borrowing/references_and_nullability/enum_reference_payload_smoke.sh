@@ -12,6 +12,52 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 compilers=("$STAGE1")
 [[ ! -x "$STAGE0" ]] || compilers+=("$STAGE0")
+# Borrowed payloads must survive their containing value, including when
+# carried through a helper or assigned into a caller's storage.
+cat > "$WORK/borrow.elisa" <<'ELISA'
+struct Cell:
+    value: i64
+
+enum Record:
+    Link(value: Cell&)
+
+def borrow(cell: Cell&) -> Record:
+    Record.Link(cell)
+ELISA
+for form in direct alias helper store; do
+    cp "$WORK/borrow.elisa" "$WORK/borrow-$form.elisa"
+    case "$form" in
+        direct)
+            cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
+def escape() -> Record:
+    local = Cell{value: 42}
+    Record.Link(&local)
+ELISA
+            ;;
+        alias)
+            cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
+def escape() -> Record:
+    local = Cell{value: 42}
+    alias = Record.Link(value: &local)
+    alias
+ELISA
+            ;;
+        helper)
+            cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
+def escape() -> Record:
+    local = Cell{value: 42}
+    borrow(&local)
+ELISA
+            ;;
+        store)
+            cat >> "$WORK/borrow-$form.elisa" <<'ELISA'
+def store(target: mutable Record&) -> void:
+    local = Cell{value: 42}
+    target <- Record.Link(&local)
+ELISA
+            ;;
+    esac
+done
 for compiler in "${compilers[@]}"; do
     for level in 0 2; do
         for repro in zeroed_enum_nullable_payload enum_reference_payload_roundtrip; do
@@ -32,6 +78,14 @@ for compiler in "${compilers[@]}"; do
         fi
         [[ ! -e "$output" ]] || { echo 'invalid reference payload left LLVM output' >&2; exit 1; }
         rg -q 'zeroed' "$WORK/invalid.log" || { cat "$WORK/invalid.log" >&2; exit 1; }
+        for form in direct alias helper store; do
+            if "$compiler" -emit obj "-O$level" -o "$WORK/escape.o" "$WORK/borrow-$form.elisa" > "$WORK/escape.log" 2>&1; then
+                echo "$compiler accepted a $form enum payload borrowing function-local storage" >&2
+                exit 1
+            fi
+            [[ ! -e "$WORK/escape.o" ]]
+            rg -q 'function-local storage' "$WORK/escape.log" || { cat "$WORK/escape.log" >&2; exit 1; }
+        done
     done
     for level in 0 2; do
         "$compiler" -emit llvm "-O$level" -target-triple wasm32-unknown-wasi -o "$WORK/wasm.ll" "$ROOT/test/repro/zeroed_initialization/enum_representation/enum_reference_payload_roundtrip.elisa"
