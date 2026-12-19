@@ -137,12 +137,20 @@ impl Source for Number:
     def read(self: Self&) -> i32:
         self.value
 
-def consume(source: dyn Source[i32]) -> i32:
-    source.read()
+enum Item:
+    Hidden(source: dyn Source)
+    Known(source: dyn Source[i32])
+
+def consume(item: Item) -> i32:
+    match item:
+        Item.Hidden(source):
+            0
+        Item.Known(source):
+            source.read()
 
 def run(dyn: Number&) -> i32:
     source: dyn Source[i32] = dyn Source(dyn)
-    consume(source)
+    consume(Item.Known(source))
 ELISA
 read -r dynamic_errors dynamic_files < <("$WORK/run" "$WORK/dynamic_protocol.elisa")
 if [[ "$dynamic_errors" != "0" || "$dynamic_files" != "1" ]]; then

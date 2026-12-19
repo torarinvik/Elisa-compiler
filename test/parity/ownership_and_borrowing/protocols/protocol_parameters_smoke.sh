@@ -12,9 +12,9 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 runtime="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 clang -c "$ROOT/test/parity/profile_hooks.c" -o "$WORK/hooks.o"
-for fixture in protocol_value_parameters protocol_parameter_in_module protocol_reference_parameter dynamic_protocol_dispatch dynamic_protocol_exclusive dynamic_protocol_owned dynamic_protocol_handler dynamic_protocol_method_handler dynamic_protocol_generic_handlers dynamic_protocol_caller_handler dynamic_protocol_associated_types dynamic_protocol_hidden dynamic_protocol_errors dynamic_protocol_registry dynamic_protocol_region dynamic_protocol_owned_region dynamic_protocol_module dynamic_protocol_qualified_associated dynamic_protocol_generic_associated; do
+for fixture in protocol_value_parameters protocol_parameter_in_module protocol_reference_parameter dynamic_protocol_dispatch dynamic_protocol_exclusive dynamic_protocol_owned dynamic_protocol_handler dynamic_protocol_method_handler dynamic_protocol_generic_handlers dynamic_protocol_caller_handler dynamic_protocol_associated_types dynamic_protocol_hidden dynamic_protocol_errors dynamic_protocol_registry dynamic_protocol_region dynamic_protocol_owned_region dynamic_protocol_module dynamic_protocol_qualified_associated dynamic_protocol_generic_associated dynamic_protocol_enum_payloads; do
     optimizations=(O0)
-    if [[ "$fixture" == dynamic_protocol_caller_handler || "$fixture" == dynamic_protocol_generic_associated ]]; then
+    if [[ "$fixture" == dynamic_protocol_caller_handler || "$fixture" == dynamic_protocol_generic_associated || "$fixture" == dynamic_protocol_enum_payloads ]]; then
         optimizations+=(O2)
     fi
     for optimization in "${optimizations[@]}"; do
@@ -50,6 +50,95 @@ PYTHON
             printf '%s: stage%s runtime PASS at %s\n' "$fixture" "$stage" "$optimization"
         done
         cmp "$WORK/output0" "$WORK/output1"
+    done
+done
+# A variant, a forwarded result and a local alias must all retain the
+# receiver's borrow. Storing the variant in caller storage also escapes.
+enum_fixture="$ROOT/test/differential/cases/protocols_and_impls/dynamic_protocol_enum_payloads.elisa"
+for form in direct alias helper store destroyed destroyed_helper destroyed_array returned_region; do
+    expected='function-local storage'
+    sed '/^def main/,$d' "$enum_fixture" > "$WORK/enum-$form.elisa"
+    case "$form" in
+        direct)
+            cat >> "$WORK/enum-$form.elisa" <<'ELISA'
+def escape() -> Term:
+    receiver = Source{number: 2}
+    Term.ReadOnly(dyn Initial(&receiver))
+ELISA
+            ;;
+        alias)
+            cat >> "$WORK/enum-$form.elisa" <<'ELISA'
+def escape() -> Term:
+    receiver = Source{number: 2}
+    package = dyn Initial(&receiver)
+    term = Term.ReadOnly(objective: package)
+    term
+ELISA
+            ;;
+        helper)
+            cat >> "$WORK/enum-$form.elisa" <<'ELISA'
+def escape() -> Term:
+    receiver = Source{number: 2}
+    read_only(&receiver)
+ELISA
+            ;;
+        store)
+            cat >> "$WORK/enum-$form.elisa" <<'ELISA'
+def store(target: mutable Term&) -> void:
+    receiver = Source{number: 2}
+    target <- Term.ReadOnly(dyn Initial(&receiver))
+ELISA
+            ;;
+        destroyed|destroyed_helper)
+            expected='region dependency facts were invalidated'
+            cat >> "$WORK/enum-$form.elisa" <<'ELISA'
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    region scratch(1024)
+    receiver: Source& @scratch = new[scratch] Source{number: 2}
+    term = Term.ReadOnly(dyn Initial(receiver))
+    destroy scratch
+    evaluate(term).i32()
+ELISA
+            if [[ "$form" == destroyed_helper ]]; then
+                sed 's/term = Term.ReadOnly(dyn Initial(receiver))/term = read_only(receiver)/' "$WORK/enum-$form.elisa" > "$WORK/helper-region.elisa"
+                mv "$WORK/helper-region.elisa" "$WORK/enum-$form.elisa"
+            fi
+            ;;
+        destroyed_array)
+            expected='region dependency facts were invalidated'
+            cat >> "$WORK/enum-$form.elisa" <<'ELISA'
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    region scratch(1024)
+    receiver: Source& @scratch = new[scratch] Source{number: 2}
+    terms: Term[1] = [Term.ReadOnly(dyn Initial(receiver))]
+    destroy scratch
+    match terms[0]:
+        Term.ReadOnly(objective):
+            objective.run(3).i32()
+        _:
+            0
+ELISA
+            ;;
+        returned_region)
+            expected='region dependency facts include local region "scratch"'
+            cat >> "$WORK/enum-$form.elisa" <<'ELISA'
+def escape() -> Term can[Memory.Allocate, Abort.Panic]:
+    region scratch(1024)
+    receiver: Source& @scratch = new[scratch] Source{number: 2}
+    Term.ReadOnly(dyn Initial(receiver))
+ELISA
+            ;;
+    esac
+    for compiler in "$STAGE0" "$STAGE1"; do
+        for optimization in O0 O2; do
+            output="$WORK/enum-$form.o"
+            if "$compiler" -emit obj "-$optimization" -o "$output" "$WORK/enum-$form.elisa" > "$WORK/enum.log" 2>&1; then
+                echo "$compiler accepted the invalid $form enum payload lifetime" >&2
+                exit 1
+            fi
+            [[ ! -e "$output" ]]
+            grep -q "$expected" "$WORK/enum.log" || { cat "$WORK/enum.log" >&2; exit 1; }
+        done
     done
 done
 # Explicit generic arguments must agree with the package's associated type.
