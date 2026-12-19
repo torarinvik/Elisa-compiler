@@ -15,9 +15,13 @@ from stage1_artifact_fingerprint import fingerprint_artifact
 
 def toolchain_content_view(value):
     """A fingerprint without its file-system stat fields and the linker probe's cache key,
-    which change when nothing a build reads does."""
+    which change when nothing a build reads does. A file fingerprinted by its digest is
+    the same input wherever it lies, so its path is left out too: a seed records a copy of
+    its bootstrap compiler, and the identical compiler named elsewhere must still match."""
     if isinstance(value, dict):
         stat_fields = {"size", "mtime_ns", "ctime_ns", "device", "inode"}
+        if "sha256" in value:
+            stat_fields = stat_fields | {"path"}
         return {
             key: toolchain_content_view(item)
             for key, item in value.items()

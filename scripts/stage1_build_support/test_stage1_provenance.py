@@ -516,4 +516,17 @@ with tempfile.TemporaryDirectory() as directory:
     )
     assert check.returncode == 0, check.stderr
 
+# A bootstrap compiler is identified by its digest, not by where it lies: the seed
+# records a copy, and the same compiler named through ELISACORE_BIN must match it.
+recorded_bootstrap = {"path": "/seed-inputs/compiler", "sha256": "a" * 64, "inode": 1, "size": 9}
+same_bytes_elsewhere = {"path": "/installed/elisac-stage0", "sha256": "a" * 64, "inode": 2, "size": 9}
+other_bytes = {"path": "/seed-inputs/compiler", "sha256": "b" * 64, "inode": 1, "size": 9}
+assert (stage1_toolchain_fingerprint.toolchain_content_view({"bootstrap_compiler": recorded_bootstrap})
+        == stage1_toolchain_fingerprint.toolchain_content_view({"bootstrap_compiler": same_bytes_elsewhere}))
+assert (stage1_toolchain_fingerprint.toolchain_content_view({"bootstrap_compiler": recorded_bootstrap})
+        != stage1_toolchain_fingerprint.toolchain_content_view({"bootstrap_compiler": other_bytes}))
+# A path with no digest beside it stays part of the view.
+assert (stage1_toolchain_fingerprint.toolchain_content_view({"clang": {"path": "/a"}})
+        != stage1_toolchain_fingerprint.toolchain_content_view({"clang": {"path": "/b"}}))
+
 print("stage1 provenance: exact source, recipe and product fingerprints verified")
