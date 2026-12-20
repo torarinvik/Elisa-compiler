@@ -579,7 +579,7 @@ def render(manifest: dict) -> str:
             parameters.append(f"{parameter_name}: {parameter_type}{suffix}")
             if original_name is not None:
                 renamed_parameters.append(f"{parameter_name} represents Elisa parameter {original_name!r}")
-        return_type = function.get("return_class") or python_type(function.get("return", "void"), struct_aliases, type_context=type_context)
+        return_type = function.get("return_class") or function.get("return_buffer") or python_type(function.get("return", "void"), struct_aliases, type_context=type_context)
         lines.append(f"def {name}({', '.join(parameters)}) -> {return_type}: ...")
         for renamed_parameter in renamed_parameters:
             lines.append(f"# {renamed_parameter}")

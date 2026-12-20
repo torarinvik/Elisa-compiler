@@ -26,4 +26,12 @@ expect_refusal pymodule_class_unowned_storage 'class `Log`: field `lines` keeps 
 expect_refusal pymodule_class_not_struct 'class `Width`: its target must name a struct'
 expect_refusal pymodule_class_name_taken 'class `point`: another export of the module has the same Python name'
 
+lend='function `lent`: `@python_lend` is refused: '
+expect_refusal pymodule_class_lend_container_field "${lend}the field it returns must be a view annotated with a region the value owns"
+expect_refusal pymodule_class_lend_computed "${lend}its body must be one field of its parameter"
+expect_refusal pymodule_class_lend_read_only "${lend}a \`mutable view\` result needs a \`mutable\` class parameter"
+expect_refusal pymodule_class_lend_moved "${lend}it needs exactly one parameter, an exported class taken by reference"
+expect_refusal pymodule_class_lend_two_parameters "${lend}it needs exactly one parameter, an exported class taken by reference"
+expect_refusal pymodule_class_lend_unlocked 'function `bump`: `@python_release_gil` is refused: its class lends buffers to Python'
+
 echo "pymodule class refusals OK"

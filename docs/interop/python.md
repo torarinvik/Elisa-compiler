@@ -224,3 +224,43 @@ field that keeps other storage is refused at export: a view, text, a
 temporary arena. Each class is listed under `classes` in the manifest and
 declared as a `@final` class in the interface. Its struct is not also
 declared as a record.
+
+### Lent buffers
+
+A class can lend Python its own memory. Mark a function `@python_lend`, give
+it the class by reference as its only parameter, and return one of the
+value's view fields:
+
+```elisa
+struct Signal:
+    memory: owned region
+    values: mutable view[f32] @memory
+
+@python_lend
+def samples(signal: mutable Signal&) -> mutable view[f32]:
+    signal.values
+
+export pymodule lending:
+    class Signal = Signal
+    fn samples
+```
+
+`samples(signal)` returns a `memoryview` of the numbers themselves, with the
+element's format (`"f"` for `f32`, `"q"` for `i64`). Nothing is copied: what
+Python writes, the next native call reads, and what a native call writes shows
+in every view already handed out. A `view` result is read-only in Python; a
+`mutable view` result is writable and needs a `mutable` class parameter.
+
+The field must be a view annotated with a region the value owns. A view has a
+fixed extent and a region returns none of its memory before it is destroyed,
+so the memory stays where it is for as long as the object holds its value. A
+container is refused, since it moves when it grows; so is any body other than
+the one field.
+
+Each view keeps its object alive. While any buffer of an object is lent, a
+call that would move the value out of it raises `RuntimeError`; calls that
+read or write the object are unaffected. Such calls hold the interpreter lock,
+so Python never touches the memory while Elisa does. For that reason
+`@python_release_gil` is refused on every function that takes a class with a
+lender, and on the lender itself. The manifest marks a lender with
+`"return_buffer": "memoryview"`.

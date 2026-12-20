@@ -1,0 +1,203 @@
+# `-emit pymodule` — buffers lent from exported classes. A function marked `@python_lend` that
+# takes one exported class by reference and returns one of its view fields hands Python a
+# `memoryview` of that memory itself, with no copy. The field must be a view tied to a region the
+# value owns: a view has a fixed extent, and a region gives none of its memory back before it is
+# destroyed, so the memory stays where it is for as long as the object holds its value. The
+# `memoryview` keeps the object alive, and the object refuses to give its value away while any of
+# its buffers is lent. Later calls may still read and write the object; they run with the
+# interpreter lock held, so Python and Elisa never touch the memory at the same moment.
+
+
+# What an exported function lends: the class it reads, the element of the view, and whether
+# Python may write through it. `reason` says why a function marked `@python_lend` cannot lend.
+struct PyLender:
+    lends: bool = false
+    public: sview = ""
+    element: sview = ""
+    writable: bool = false
+    reason: sview = ""
+
+
+const module PyLend:
+    DECORATOR: sview = "python_lend"
+    RELEASE_GIL: sview = "python_release_gil"
+
+
+# The buffer format and the size in bytes of an element Python can read in place, or "" for an
+# element whose width depends on the machine or that is not a number.
+def pymodule_lent_format(element: sview) -> (format: sview, size: sview):
+    when element:
+        "u8" -> ("B", "1")
+        "i8" -> ("b", "1")
+        "u16" -> ("H", "2")
+        "i16" -> ("h", "2")
+        "u32" -> ("I", "4")
+        "i32" -> ("i", "4")
+        "u64" -> ("Q", "8")
+        "i64" -> ("q", "8")
+        "f32" -> ("f", "4")
+        "f64" -> ("d", "8")
+        _ -> ("", "")
+
+
+# The field a lender's body names: `parameter.field`, alone, as its value or behind `return`.
+def pymodule_lent_field(body: darray[Ast::Stmt]&, parameter: sview) -> sview can[Abort.Panic]:
+    return "" if body.count != 1
+    match body[0]:
+        Stmt.Expr(written, _):
+            return pymodule_lent_field_of(written, parameter)
+        Stmt.Return(returned, _):
+            if returned is value:
+                return pymodule_lent_field_of(value, parameter)
+            return ""
+        _:
+            return ""
+
+
+# FIELD when VALUE is `PARAMETER.FIELD`, possibly in parentheses, else "".
+def pymodule_lent_field_of(value: Ast::Expr, parameter: sview) -> sview can[Abort.Panic]:
+    match value:
+        Expr.Paren(inner, _):
+            return pymodule_lent_field_of(inner, parameter)
+        Expr.Field(Expr.Ident(root, _), field, _):
+            return field if root == parameter else ""
+        _:
+            return ""
+
+
+# Whether the struct named TYPE_NAME holds FIELD as a view tied to a region the struct owns.
+def pymodule_lent_field_is_owned_view(file: Ast::File&, type_name: sview, field: sview) -> bool can[Abort.Panic, Memory.Allocate]:
+    declaration: Ast::Decl? = pymodule_find_struct_in(file.top_decls, type_name)
+    if declaration is found:
+        if found is Decl.Struct(_, members, _, _, _, _, _):
+            owned_regions: darray[sview] = [member.name for member in members if pymodule_type_is_owned_region(member.type_expression)]
+            return any member in members where member.name == field and member.region != "" and (any region in owned_regions where region == member.region) and pymodule_is_view_type(pymodule_alias_type_name(file, member.type_expression))
+    false
+
+
+# What the function TARGET lends, read from its declaration.
+def pymodule_lender(file: Ast::File&, target: sview) -> PyLender can[Abort.Panic, Memory.Allocate]:
+    declaration: Ast::Decl? = pymodule_find_function_in(file.top_decls, target)
+    if declaration is found:
+        if found is Decl.Func(_, source_params, target_return, body, _, decorators, _):
+            return PyLender{} if not (any decorator in decorators where decorator.name == PyLend::DECORATOR)
+            return PyLender{reason: "it cannot also release the interpreter lock"} if any decorator in decorators where decorator.name == PyLend::RELEASE_GIL
+            params: darray[Ast::ParamDecl] = pymodule_alias_normalize_params(file, source_params)
+            classes: darray[PyClassParameter] = pymodule_class_parameters(file, params)
+            return PyLender{reason: "it needs exactly one parameter, an exported class taken by reference"} if params.count != 1 or classes.count != 1 or classes[0].access == PyClassAccess::MOVE
+            return PyLender{reason: "it cannot return an error"} if pymodule_function_is_error(file, target)
+            if target_return is declared:
+                element: sview = pymodule_view_element_name(pymodule_alias_type_name(file, declared))
+                return PyLender{reason: "its result must be a view of fixed-width numbers"} if pymodule_lent_format(element).format == ""
+                writable: bool = pymodule_type_contains_mutable(declared)
+                return PyLender{reason: "a `mutable view` result needs a `mutable` class parameter"} if writable and classes[0].access != PyClassAccess::WRITE
+                field: sview = pymodule_lent_field(body, params[0].name)
+                return PyLender{reason: "its body must be one field of its parameter, such as `team.weights`"} if field == ""
+                struct_name: sview = pymodule_class_base_name(params[0].type_expression)
+                return PyLender{reason: "the field it returns must be a view annotated with a region the value owns"} if not pymodule_lent_field_is_owned_view(file, struct_name, field)
+                return PyLender{lends: true, public: classes[0].public, element: element, writable: writable}
+            return PyLender{reason: "its result must be a view of fixed-width numbers"}
+    PyLender{}
+
+
+# The target function an export annotation names.
+def pymodule_export_target(file: Ast::File&, annotation: Ast::EnumAnnotation) -> sview can[Abort.Panic]:
+    (candidate.owner if candidate.name == "__pymodule_target_ref" and candidate.line == annotation.line and candidate.offset == annotation.offset else found for candidate in file.enum_annotations with found: sview = "")
+
+
+# Whether any export of the module lends a buffer.
+def pymodule_module_lends(file: Ast::File&) -> bool can[Abort.Panic, Memory.Allocate]:
+    any annotation in file.enum_annotations where annotation.name == "__pymodule_fn" and pymodule_lender(file, pymodule_export_target(file, annotation)).lends
+
+
+# Whether some export lends a buffer of the class PUBLIC.
+def pymodule_class_lends(file: Ast::File&, public: sview) -> bool can[Abort.Panic, Memory.Allocate]:
+    for annotation in file.enum_annotations |file, public|:
+        continue if annotation.name != "__pymodule_fn"
+        lender: PyLender = pymodule_lender(file, pymodule_export_target(file, annotation))
+        return true if lender.lends and lender.public == public
+    false
+
+
+# Reports one refused function: `error: -emit MODE function `NAME`: REASON`.
+def pymodule_lender_refusal(emit_mode: sview, name: sview, reason: sview) -> bool can[Abort.Panic, Memory.Allocate, Console]:
+    message: mutable darray[u8] = []
+    pieces: sview[6] = ["error: -emit ", emit_mode, " function `", name, "`: ", reason]
+    for piece in pieces |message|:
+        emit_tokens_push_sview(&message, piece)
+    message.push(10)
+    write_stderr(message)
+    false
+
+
+# Every function marked `@python_lend` can lend, and no function that releases the interpreter
+# lock takes a class with lent buffers: Python could then touch that memory while the call runs.
+def pymodule_validate_lenders(file: Ast::File&, emit_mode: sview) -> bool can[Abort.Panic, Memory.Allocate, Console]:
+    for annotation in file.enum_annotations |file, emit_mode|:
+        continue if annotation.name != "__pymodule_fn"
+        target: sview = pymodule_export_target(file, annotation)
+        lender: PyLender = pymodule_lender(file, target)
+        if lender.reason != "":
+            reason: mutable darray[u8] = []
+            pieces: sview[2] = ["`@python_lend` is refused: ", lender.reason]
+            for piece in pieces |reason|:
+                emit_tokens_push_sview(&reason, piece)
+            return pymodule_lender_refusal(emit_mode, annotation.owner, bytes_view_range(reason, 0, reason.count))
+        declaration: Ast::Decl? = pymodule_find_function_in(file.top_decls, target)
+        if declaration is found:
+            if found is Decl.Func(_, source_params, _, _, _, decorators, _):
+                continue if not (any decorator in decorators where decorator.name == PyLend::RELEASE_GIL)
+                params: darray[Ast::ParamDecl] = pymodule_alias_normalize_params(file, source_params)
+                for parameter in pymodule_class_parameters(file, params) |file, emit_mode, annotation|:
+                    return pymodule_lender_refusal(emit_mode, annotation.owner, "`@python_release_gil` is refused: its class lends buffers to Python, which could change them while the call runs") if pymodule_class_lends(file, parameter.public)
+    true
+
+
+# The C that lends: one object type per module. Each object records the memory, keeps the class
+# object alive and is what the `memoryview` exports. Emitted after the class support.
+def emit_pymodule_lent_support(buffer: mutable darray[u8]&, file: Ast::File&, module_name: sview) -> void can[Abort.Panic, Memory.Allocate]:
+    return if not pymodule_module_lends(file)
+    emit_tokens_push_sview(buffer, "/* A buffer lent from an exported class: the memory stays in the class object's own region. */\n")
+    emit_tokens_push_sview(buffer, "typedef struct { PyObject_HEAD PyObject *owner; void *data; Py_ssize_t count; Py_ssize_t itemsize; const char *format; int readonly; } ElisaPyLent;\n")
+    emit_tokens_push_sview(buffer, "static PyTypeObject *elisa_pylent_type = NULL;\n")
+    emit_tokens_push_sview(buffer, "static int elisa_pylent_getbuffer(PyObject *self, Py_buffer *view, int flags) {\n")
+    emit_tokens_push_sview(buffer, "    ElisaPyLent *lent = (ElisaPyLent *)self;\n")
+    emit_tokens_push_sview(buffer, "    if ((flags & PyBUF_WRITABLE) == PyBUF_WRITABLE && lent->readonly) {\n")
+    emit_tokens_push_sview(buffer, "        view->obj = NULL;\n        PyErr_SetString(PyExc_BufferError, \"this lent buffer is read-only\");\n        return -1;\n    }\n")
+    emit_tokens_push_sview(buffer, "    view->buf = lent->data;\n    view->len = lent->count * lent->itemsize;\n    view->itemsize = lent->itemsize;\n    view->readonly = lent->readonly;\n")
+    emit_tokens_push_sview(buffer, "    view->ndim = 1;\n    view->format = (flags & PyBUF_FORMAT) == PyBUF_FORMAT ? (char *)lent->format : NULL;\n")
+    emit_tokens_push_sview(buffer, "    view->shape = (flags & PyBUF_ND) == PyBUF_ND ? &lent->count : NULL;\n    view->strides = (flags & PyBUF_STRIDES) == PyBUF_STRIDES ? &lent->itemsize : NULL;\n")
+    emit_tokens_push_sview(buffer, "    view->suboffsets = NULL;\n    view->internal = NULL;\n    view->obj = self;\n    Py_INCREF(self);\n    return 0;\n}\n")
+    emit_tokens_push_sview(buffer, "static void elisa_pylent_dealloc(PyObject *self) {\n    ElisaPyLent *lent = (ElisaPyLent *)self;\n    PyTypeObject *type = Py_TYPE(self);\n")
+    emit_tokens_push_sview(buffer, "    if (lent->owner != NULL) {\n        ((ElisaPyClassHead *)lent->owner)->elisa_lent -= 1;\n        Py_DECREF(lent->owner);\n    }\n")
+    emit_tokens_push_sview(buffer, "    type->tp_free(self);\n    Py_DECREF(type);\n}\n")
+    emit_tokens_push_sview(buffer, "static int elisa_pylent_create(void) {\n")
+    emit_tokens_push_sview(buffer, "    PyType_Slot slots[] = {{Py_tp_dealloc, (void *)elisa_pylent_dealloc}, {Py_tp_new, (void *)elisa_pyclass_refuse_new}, {Py_bf_getbuffer, (void *)elisa_pylent_getbuffer}, {0, NULL}};\n")
+    emit_tokens_push_sview(buffer, "    PyType_Spec spec = {\"")
+    emit_tokens_push_sview(buffer, module_name)
+    emit_tokens_push_sview(buffer, "._LentBuffer\", (int)sizeof(ElisaPyLent), 0, Py_TPFLAGS_DEFAULT, slots};\n")
+    emit_tokens_push_sview(buffer, "    elisa_pylent_type = (PyTypeObject *)PyType_FromSpec(&spec);\n    return elisa_pylent_type == NULL ? -1 : 0;\n}\n")
+    emit_tokens_push_sview(buffer, "/* A `memoryview` of COUNT elements at DATA inside OWNER's value. An empty view has no memory to\n   point at, so it points at the lender itself. */\n")
+    emit_tokens_push_sview(buffer, "static PyObject *elisa_pylent_view(PyObject *owner, void *data, int64_t count, Py_ssize_t itemsize, const char *format, int readonly) {\n")
+    emit_tokens_push_sview(buffer, "    if (count < 0 || count > PY_SSIZE_T_MAX / itemsize || (data == NULL && count != 0)) {\n")
+    emit_tokens_push_sview(buffer, "        PyErr_SetString(PyExc_RuntimeError, \"native Elisa function returned an invalid view\");\n        return NULL;\n    }\n")
+    emit_tokens_push_sview(buffer, "    ElisaPyLent *lent = (ElisaPyLent *)PyType_GenericAlloc(elisa_pylent_type, 0);\n    if (lent == NULL) return NULL;\n")
+    emit_tokens_push_sview(buffer, "    Py_INCREF(owner);\n    lent->owner = owner;\n    ((ElisaPyClassHead *)owner)->elisa_lent += 1;\n")
+    emit_tokens_push_sview(buffer, "    lent->data = data != NULL ? data : (void *)lent;\n    lent->count = (Py_ssize_t)count;\n    lent->itemsize = itemsize;\n    lent->format = format;\n    lent->readonly = readonly;\n")
+    emit_tokens_push_sview(buffer, "    PyObject *view = PyMemoryView_FromObject((PyObject *)lent);\n    Py_DECREF(lent);\n    return view;\n}\n\n")
+
+
+# Module initialization: create the lender type.
+def emit_pymodule_lent_registration(buffer: mutable darray[u8]&, file: Ast::File&) -> void can[Abort.Panic, Memory.Allocate]:
+    return if not pymodule_module_lends(file)
+    emit_tokens_push_sview(buffer, "    if (elisa_pylent_create() < 0) { Py_DECREF(module); return NULL; }\n")
+
+
+# After the native call and the end of its borrow: hand out the view the call returned.
+def emit_pymodule_lent_result(buffer: mutable darray[u8]&, lender: PyLender) -> void can[Abort.Panic, Memory.Allocate]:
+    shape: (format: sview, size: sview) = pymodule_lent_format(lender.element)
+    emit_tokens_push_sview(buffer, "    return elisa_pylent_view(arg0, result.data, result.len, ")
+    emit_tokens_push_sview(buffer, shape.size)
+    emit_tokens_push_sview(buffer, ", \"")
+    emit_tokens_push_sview(buffer, shape.format)
+    emit_tokens_push_sview(buffer, "\", 0);\n" if lender.writable else "\", 1);\n")
