@@ -304,6 +304,9 @@ NAMES=(
     collections/darrays/darray_push_nested_element
     collections/runtime_key_types/runtime_dict_sview_key_methods
     collections/containers/container_argument_spelling
+    regions/region_store_escapes/region_parameter_view_store
+    regions/region_store_escapes/region_parameter_view_assign
+    regions/region_store_escapes/owned_region_caller_view
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -606,6 +609,9 @@ EXPECTS=(
     "darray push expects darray[i64], got int"
     "runtime-backed dict keys must be cstr"
     "argument 1 to \"take\" expects i64, got darray[i64]"
+    "parameter \"inputs\" is borrowed from the caller with no region, so it is not known to outlive region \"r\""
+    "parameter \"fresh\" is borrowed from the caller with no region, so it is not known to outlive region \"r\""
+    "field \"values\" lives in region \"memory\", but this value lives in a region the caller provides"
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"

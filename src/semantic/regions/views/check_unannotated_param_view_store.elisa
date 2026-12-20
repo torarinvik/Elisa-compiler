@@ -1,5 +1,5 @@
 """
-A view parameter with no region, stored into storage of a program-lived region.
+A view parameter stored where it is not known to live long enough.
 
     global region source
     struct Note:
@@ -11,35 +11,74 @@ The caller may pass a view of a local string, which dies before region `source` 
 Annotating the parameter (`subject: sview @source`) makes every caller prove the longer
 lifetime. stage0 reports the store at the stored value, naming the parameter and the region.
 
-The check covers the store stage0 makes into a struct literal field whose declared type
-carries a global region, when the stored value is the parameter itself or a slice of it.
+Three stores into a struct literal are covered, when the stored value is a view parameter
+itself or a slice of it:
+
+- a field of a global region, given a parameter with no region;
+- a field of a region the struct owns (`memory: owned region`, `values: view[f32] @memory`),
+  given any parameter: that region is made inside the function, so no caller's view lives in it;
+- a field of the struct's region parameter, given a parameter with no region, when the literal
+  is the function's result of type `Owner[r]` or is assigned through a parameter of type
+  `mutable Owner[r]&`. A field assignment through such a parameter (`bound.inputs <- inputs`)
+  is covered as well.
+
 Values that reach the field through a local are left to stage0.
 """
 
 extend Semantic:
     private:
-        # What one function's walk needs: its `sview` parameters that carry no region, and
-        # the program's global regions.
+        # What one function's walk needs. Parallel lists describe its view parameters with the
+        # region each is tied to ("" for none), and its parameters of type `Owner[r]&` with
+        # that owner and region. `result_owner` and `result_region` are `Owner` and `r` of a
+        # result type `Owner[r]`, or "".
         struct ParamViewStoreScope:
             view_parameters: darray[sview @source]
+            view_regions: darray[sview @source]
+            reference_parameters: darray[sview @source]
+            reference_owners: darray[sview @source]
+            reference_regions: darray[sview @source]
             global_regions: darray[sview @source]
+            result_owner: sview @source
+            result_region: sview @source
 
         # The global regions the file declares (`global region source`).
         def param_view_store_global_regions(annotations: darray[Ast::EnumAnnotation]&) -> darray[sview @source]:
             can Memory.Allocate, Abort.Panic:
                 [annotation.name for annotation in annotations if annotation.owner == "__global_region"]
 
-        # Whether PARAMETER of the function declared at FUNCTION_LINE is a bare `sview` with no
-        # region (`@r`) of its own.
-        def param_view_store_is_plain_view(parameter: Ast::ParamDecl, function_line: u32, regions: darray[Ast::LocalRegionAnnotation]&) -> bool:
+        # Whether a type is a view: `sview`, `view[T]` or `mutable view[T]`.
+        def param_view_store_is_view_type(type_expression: Ast::Expr) -> bool:
             can Abort.Panic:
-                is_view: bool = match parameter.type_expression:
+                match type_expression:
                     Expr.Ident(type_name, _): type_name == "sview"
+                    Expr.Index(Expr.Ident(head, _), _, _): head == "view"
+                    Expr.Unary(operator, operand, _): operator == TokenKind.Mutable and param_view_store_is_view_type(operand)
+                    Expr.Paren(inner, _): param_view_store_is_view_type(inner)
                     _: false
-                is_view and not (any annotation in regions where annotation.name == parameter.name and annotation.line == function_line and annotation.region != "")
+
+        # `Owner` and `r` of the type `Owner[r]`, under references and mutability; "" otherwise.
+        def param_view_store_applied(type_expression: Ast::Expr) -> (owner: sview @source, region: sview @source):
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Index(Expr.Ident(owner, _), Expr.Ident(region, _), _): (owner, region)
+                    Expr.Unary(_, operand, _): param_view_store_applied(operand)
+                    Expr.Paren(inner, _): param_view_store_applied(inner)
+                    _: ("", "")
+
+        # The region PARAMETER of the function declared at FUNCTION_LINE is tied to, or "".
+        def param_view_store_tie(parameter: sview, function_line: u32, regions: darray[Ast::LocalRegionAnnotation]&) -> sview @source:
+            can Abort.Panic:
+                for annotation in regions |parameter, function_line|:
+                    return annotation.region if annotation.name == parameter and annotation.line == function_line
+                ""
+
+        # The position of NAME among NAMES, or NAMES.count.
+        def param_view_store_place(names: darray[sview @source]&, name: sview) -> usize:
+            can Abort.Panic:
+                (index if found == names.count and names[index] == name else found for index in 0..<names.count with found: usize = names.count)
 
         # The parameter a stored VALUE borrows from: `subject` or `subject[low:high]`, when
-        # `subject` is one of the region-less view parameters. "" otherwise.
+        # `subject` is one of the view parameters. "" otherwise.
         def param_view_store_source(value: Ast::Expr, store_scope: ParamViewStoreScope&) -> sview @source:
             can Abort.Panic:
                 name: sview @source = match value:
@@ -47,7 +86,42 @@ extend Semantic:
                     Expr.Slice(Expr.Ident(sliced_name, _), _, _, _): sliced_name
                     Expr.Paren(inner, _): param_view_store_source(inner, store_scope)
                     _: ""
-                name if name != "" and (any parameter in store_scope.view_parameters where parameter == name) else ""
+                name if name != "" and param_view_store_place(store_scope.view_parameters, name) < store_scope.view_parameters.count else ""
+
+        # The region a view parameter of the scope is tied to, or "".
+        def param_view_store_region_of(parameter: sview, store_scope: ParamViewStoreScope&) -> sview @source:
+            can Abort.Panic:
+                place: usize = param_view_store_place(store_scope.view_parameters, parameter)
+                store_scope.view_regions[place] if place < store_scope.view_regions.count else ""
+
+        def param_view_store_report(parameter: sview @source, region: sview @source, at: Ast::Expr, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UnannotatedParamViewStore, name: parameter, pos: Ast::expr_pos(at), line: Ast::expr_pos(at).line, expected: region, actual: ""})
+
+        # A struct literal of OWNER that will live in REGION, the region bound to the struct's
+        # own region parameter: a view parameter with no region may not fill a field tied to it.
+        def param_view_store_check_bound_construct(value: Ast::Expr, owner: sview, region: sview @source, store_scope: ParamViewStoreScope&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        table <- param_view_store_check_bound_construct(inner, owner, region, store_scope, table)
+                    Expr.Construct(type_expression, fields, _):
+                        if owner != "" and region != "" and ident_name_of(type_expression) == owner:
+                            for field in fields |table| -> table:
+                                parameter: sview @source = param_view_store_source(field.value, store_scope)
+                                if parameter != "" and param_view_store_region_of(parameter, store_scope) == "":
+                                    table <- param_view_store_check_bound_field(parameter, owner, field.name, region, field.value, store_scope, table)
+                    _:
+                        pass
+
+        # FIELD of OWNER, tied to the struct's own region parameter, is given PARAMETER. The
+        # report stands AT the stored value of a literal, or at the target of an assignment.
+        def param_view_store_check_bound_field(parameter: sview @source, owner: sview, field: sview, region: sview @source, at: Ast::Expr, store_scope: ParamViewStoreScope&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                field_region: (found: bool, region: sview, module: sview) = region_escape_field_region_info(owner, field, table)
+                is_global: bool = any program_region in store_scope.global_regions where program_region == field_region.region
+                is_owned: bool = region_escape_field_region_info(owner, field_region.region, table).found
+                table <- param_view_store_report(parameter, region, at, table) if field_region.found and field_region.region != "" and not is_global and not is_owned
 
         def param_view_store_check_construct(type_expression: Ast::Expr, fields: darray[Ast::FieldInit]&, store_scope: ParamViewStoreScope&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -56,9 +130,13 @@ extend Semantic:
                 for field in fields |table| -> table:
                     parameter: sview @source = param_view_store_source(field.value, store_scope)
                     if parameter != "":
+                        tied: sview @source = param_view_store_region_of(parameter, store_scope)
                         field_region: (found: bool, region: sview, module: sview) = region_escape_field_region_info(owner, field.name, table)
                         is_global: bool = field_region.found and (any region in store_scope.global_regions where region == field_region.region)
-                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UnannotatedParamViewStore, name: parameter, pos: Ast::expr_pos(field.value), line: Ast::expr_pos(field.value).line, expected: field_region.region, actual: ""}) if is_global
+                        # A region named like a field of the struct is one the struct owns.
+                        is_owned: bool = field_region.found and field_region.region != "" and field_region.region != tied and region_escape_field_region_info(owner, field_region.region, table).found
+                        table <- param_view_store_report(parameter, field_region.region, field.value, table) if is_global and tied == ""
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.CallerViewInOwnedRegion, name: field.name, pos: Ast::expr_pos(field.value), line: Ast::expr_pos(field.value).line, expected: field_region.region, actual: ""}) if is_owned and not is_global
 
         def param_view_store_expressions(expressions: darray[Ast::Expr]&, store_scope: ParamViewStoreScope&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -100,6 +178,23 @@ extend Semantic:
                     _:
                         pass
 
+        # `reference <- Owner{...}` and `reference.field <- parameter`, where `reference` is a
+        # parameter of type `mutable Owner[r]&`: both store into the caller's `r`.
+        def param_view_store_check_assign(target: Ast::Expr, value: Ast::Expr, store_scope: ParamViewStoreScope&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match target:
+                    Expr.Ident(reference, _):
+                        place: usize = param_view_store_place(store_scope.reference_parameters, reference)
+                        if place < store_scope.reference_parameters.count:
+                            table <- param_view_store_check_bound_construct(value, store_scope.reference_owners[place], store_scope.reference_regions[place], store_scope, table)
+                    Expr.Field(Expr.Ident(reference, _), field, _):
+                        place: usize = param_view_store_place(store_scope.reference_parameters, reference)
+                        parameter: sview @source = param_view_store_source(value, store_scope)
+                        if place < store_scope.reference_parameters.count and parameter != "" and param_view_store_region_of(parameter, store_scope) == "":
+                            table <- param_view_store_check_bound_field(parameter, store_scope.reference_owners[place], field, store_scope.reference_regions[place], target, store_scope, table)
+                    _:
+                        pass
+
         def param_view_store_statements(statements: darray[Ast::Stmt]&, store_scope: ParamViewStoreScope&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 for statement in statements |table| -> table:
@@ -107,10 +202,13 @@ extend Semantic:
                         Stmt.Expr(expression, _):
                             table <- param_view_store_expression(expression, store_scope, table)
                         Stmt.Return(value, _):
-                            table <- param_view_store_expression(returned, store_scope, table) if value is returned
+                            if value is returned:
+                                table <- param_view_store_check_bound_construct(returned, store_scope.result_owner, store_scope.result_region, store_scope, table)
+                                table <- param_view_store_expression(returned, store_scope, table)
                         Stmt.VarDecl(_, _, value, _):
                             table <- param_view_store_expression(value, store_scope, table)
                         Stmt.Assign(target, _, value, _):
+                            table <- param_view_store_check_assign(target, value, store_scope, table)
                             table <- param_view_store_expression(target, store_scope, table)
                             table <- param_view_store_expression(value, store_scope, table)
                         Stmt.If(condition, then_body, else_body, _):
@@ -136,10 +234,24 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 for declaration in declarations |table| -> table:
                     match declaration:
-                        Decl.Func(_, parameters, _, body, _, _, position):
-                            view_parameters: darray[sview @source] = [parameter.name for parameter in parameters if param_view_store_is_plain_view(parameter, position.line, regions)]
-                            store_scope: ParamViewStoreScope = ParamViewStoreScope{view_parameters: view_parameters, global_regions: [region for region in global_regions]}
-                            table <- param_view_store_statements(body, store_scope, table) if store_scope.view_parameters.count > 0
+                        Decl.Func(_, parameters, return_type, body, _, _, position):
+                            views: darray[Ast::ParamDecl] = [parameter for parameter in parameters if param_view_store_is_view_type(parameter.type_expression)]
+                            references: darray[Ast::ParamDecl] = [parameter for parameter in parameters if param_view_store_applied(parameter.type_expression).owner != ""]
+                            result: (owner: sview @source, region: sview @source) = param_view_store_applied(declared) if return_type is declared else ("", "")
+                            store_scope: ParamViewStoreScope = ParamViewStoreScope{
+                                view_parameters: [parameter.name for parameter in views],
+                                view_regions: [param_view_store_tie(parameter.name, position.line, regions) for parameter in views],
+                                reference_parameters: [parameter.name for parameter in references],
+                                reference_owners: [param_view_store_applied(parameter.type_expression).owner for parameter in references],
+                                reference_regions: [param_view_store_applied(parameter.type_expression).region for parameter in references],
+                                global_regions: [region for region in global_regions],
+                                result_owner: result.owner,
+                                result_region: result.region}
+                            if store_scope.view_parameters.count > 0:
+                                # A body's last expression is its result.
+                                if body.count > 0 and body[body.count - 1] is Stmt.Expr(last, _):
+                                    table <- param_view_store_check_bound_construct(last, store_scope.result_owner, store_scope.result_region, store_scope, table)
+                                table <- param_view_store_statements(body, store_scope, table)
                         Decl.Module(_, module_body, _):
                             table <- param_view_store_declarations(module_body, global_regions, regions, table)
                         Decl.Scoped(scoped_body, _):
@@ -150,5 +262,4 @@ extend Semantic:
         def check_unannotated_param_view_store(file: Ast::File&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 global_regions: darray[sview @source] = param_view_store_global_regions(file.enum_annotations)
-                return if global_regions.count == 0
                 table <- param_view_store_declarations(file.top_decls, global_regions, file.local_region_annotations, table)
