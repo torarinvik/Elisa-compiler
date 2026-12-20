@@ -124,7 +124,7 @@ require_fragments(expression_walk, (
     'Expr.Match(scrutinee,arms,line)',
     'match_judged_type:InferType=infer_expression_type(match_scrutinee_without_store(scrutinee),var_types,type_names,table)',
     'kind:DiagnosticKind.MatchScrutineeNotMatchable',
-    'notmatch_arms_have_error_pattern(arms)andmatch_scrutinee_is_unmatchable(match_judged_type)',
+    'match_scrutinee_is_unmatchable(match_judged_type)andnotstatement_match_is_catch(table,line)',
     'table<-walk_expression_for_void_match_scrutinee(scrutinee,table,var_types,type_names)',
     'table<-walk_statements_for_void_match_scrutinee(arm.body,table,var_types,type_names)',
 ), "expression match path no longer applies the proved guard to the unwrapped scrutinee")
@@ -134,7 +134,7 @@ require_fragments(statement_walk, (
     'Stmt.Match(scrutinee,arms,line)',
     'stmt_judged_type:InferType=infer_expression_type(match_scrutinee_without_store(scrutinee),var_types,type_names,table)',
     'kind:DiagnosticKind.MatchScrutineeNotMatchable',
-    'notmatch_arms_have_error_pattern(arms)andmatch_scrutinee_is_unmatchable(stmt_judged_type)',
+    'match_scrutinee_is_unmatchable(stmt_judged_type)andnotstatement_match_is_catch(table,line)',
     'table<-walk_expression_for_void_match_scrutinee(scrutinee,table,var_types,type_names)',
     'table<-walk_expression_for_void_match_scrutinee(arm.guard,table,var_types,type_names)',
     'table<-walk_statements_for_void_match_scrutinee(arm.body,table,var_types,type_names)',
@@ -149,7 +149,7 @@ declaration_walk = compact(function_section(consumer_text, "check_void_match_scr
 require_fragments(declaration_walk, (
     'Decl.Func(name,params,return_type,body,effects,decorators,line)',
     'table<-walk_statements_for_void_match_scrutinee(body,table,var_types,type_names)',
-    'Decl.Module(module_name,body,line):table<-check_void_match_scrutinee_declarations(body,table)',
+    'Decl.Module(module_name,body,line):enclosing_module:sview=table.current_moduletable.current_module<-module_nametable<-check_void_match_scrutinee_declarations(body,table)table.current_module<-enclosing_module',
     'Decl.Scoped(body,line):table<-check_void_match_scrutinee_declarations(body,table)',
 ), "match-scrutinee traversal no longer reaches function and nested declarations")
 entry = compact(function_section(consumer_text, "check_void_match_scrutinee"))
