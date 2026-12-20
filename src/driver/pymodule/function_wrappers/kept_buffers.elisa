@@ -1,0 +1,400 @@
+# `-emit pymodule` — what an exported class may hold of Python's memory.
+#
+# A class object outlives every call, and the wrapper gives each buffer back when its call
+# returns. Elisa refuses its own callers that would leave a view dangling this way at the call
+# site; for a Python module the wrapper is that caller, so the rule is applied here:
+#
+# - A function that takes a class by `mutable` reference takes no other argument whose memory
+#   the class could hold on to (`pymodule_validate_kept`).
+# - A struct with a region parameter may hold views tied to it (`weights: mutable view[f32]
+#   @python`). A function that returns such a class keeps every buffer its arguments lent:
+#   the object releases them when Python collects it, or when its value is given away. Python
+#   cannot resize an array while a buffer of it is exported, so the views stay valid, and writes
+#   on either side are seen by the other. Later calls refuse a buffer that shares memory with a
+#   kept one when either is written. The region itself has an arena that the object owns: what a
+#   function builds in it (`cache: darray[f32] @r`) lives until the object releases its buffers.
+
+
+const module PyKeep:
+    # Memory that is someone else's: a view, text, a reference, an object or a callable.
+    VIEWS: u8 = 0
+    # Growable storage: a darray, a dict or a set.
+    CONTAINERS: u8 = 1
+
+
+# The struct a type names under references, mutability, refinements and region arguments, by
+# its last path segment; "" for any other type.
+def pymodule_type_struct_name(file: Ast::File&, expression: Ast::Expr) -> sview can[Abort.Panic, Memory.Allocate]:
+    pymodule_struct_leaf_name(pymodule_alias_type_expression(file, expression))
+
+
+def pymodule_struct_leaf_name(expression: Ast::Expr) -> sview can[Abort.Panic]:
+    match expression:
+        Expr.Unary(_, operand, _): pymodule_struct_leaf_name(operand)
+        Expr.Paren(inner, _): pymodule_struct_leaf_name(inner)
+        Expr.Refinement(base, _, _): pymodule_struct_leaf_name(base)
+        Expr.Scope(_, name, _): name
+        Expr.Ident(name, _): name
+        _: ""
+
+
+# The enum named WANTED that DECLARATIONS declare, in any module.
+def pymodule_find_enum_in(declarations: darray[Ast::Decl]&, wanted: sview) -> Ast::Decl? can[Abort.Panic, Memory.Allocate]:
+    for declaration in declarations |wanted|:
+        if declaration is Decl.Enum(name, _, _, _, _):
+            return declaration if name == wanted
+        if declaration is Decl.Module(_, module_body, _):
+            nested: Ast::Decl? = pymodule_find_enum_in(module_body, wanted)
+            return nested if nested != null
+        if declaration is Decl.Scoped(scoped_body, _):
+            scoped: Ast::Decl? = pymodule_find_enum_in(scoped_body, wanted)
+            return scoped if scoped != null
+    null
+
+
+# Whether the struct named STRUCT_NAME has a field tied to a region that is not its own, or
+# holds a struct that has: such a value borrows from whoever made it.
+def pymodule_struct_keeps_arguments(file: Ast::File&, struct_name: sview, depth: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+    return false if depth > 32 or struct_name == ""
+    declaration: Ast::Decl? = pymodule_find_struct_in(file.top_decls, struct_name)
+    if declaration is found:
+        if found is Decl.Struct(_, members, _, _, _, _, _):
+            owned_regions: darray[sview] = [member.name for member in members if pymodule_type_is_owned_region(member.type_expression)]
+            for member in members |file, owned_regions, depth|:
+                continue if pymodule_type_is_owned_region(member.type_expression)
+                return true if member.region != "" and not (any region in owned_regions where region == member.region)
+                return true if pymodule_type_keeps_arguments(file, pymodule_alias_type_expression(file, member.type_expression), depth + 1)
+    false
+
+
+# Whether a value of this type holds a struct that keeps arguments, itself or as an element.
+def pymodule_type_keeps_arguments(file: Ast::File&, expression: Ast::Expr, depth: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+    return false if depth > 32
+    match expression:
+        Expr.Unary(_, operand, _): pymodule_type_keeps_arguments(file, operand, depth + 1)
+        Expr.Paren(inner, _): pymodule_type_keeps_arguments(file, inner, depth + 1)
+        Expr.Refinement(base, _, _): pymodule_type_keeps_arguments(file, base, depth + 1)
+        Expr.Index(_, argument, _): pymodule_type_keeps_arguments(file, argument, depth + 1)
+        Expr.IndexN(_, arguments, _): any argument in arguments where pymodule_type_keeps_arguments(file, argument, depth + 1)
+        Expr.Ident(name, _): pymodule_struct_keeps_arguments(file, name, depth + 1)
+        Expr.Scope(_, name, _): pymodule_struct_keeps_arguments(file, name, depth + 1)
+        _: false
+
+
+# Whether a value of this type can hold what WHAT names (`PyKeep`), directly or inside an
+# element, a field or a payload. A type this cannot read is taken to hold it.
+def pymodule_type_can_hold(file: Ast::File&, expression: Ast::Expr, what: u8, depth: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+    return true if depth > 32
+    match expression:
+        Expr.Unary(operator, operand, _):
+            return true if what == PyKeep::VIEWS and operator == Lexer::TokenKind.Ampersand
+            pymodule_type_can_hold(file, operand, what, depth + 1)
+        Expr.Paren(inner, _): pymodule_type_can_hold(file, inner, what, depth + 1)
+        Expr.Refinement(base, _, _): pymodule_type_can_hold(file, base, what, depth + 1)
+        Expr.Index(head, argument, _):
+            return true if pymodule_type_head_holds(head, what)
+            pymodule_type_can_hold(file, argument, what, depth + 1)
+        Expr.IndexN(head, arguments, _):
+            return true if pymodule_type_head_holds(head, what)
+            any argument in arguments where pymodule_type_can_hold(file, argument, what, depth + 1)
+        Expr.IntLit(_, _): false
+        Expr.Ident(name, _): pymodule_named_type_can_hold(file, name, what, depth)
+        Expr.Scope(_, name, _): pymodule_named_type_can_hold(file, name, what, depth)
+        _: true
+
+
+# Whether an applied type's head is itself what WHAT names: `view[...]`, or `darray[...]`,
+# `dict[...]` and `set[...]`.
+def pymodule_type_head_holds(head: Ast::Expr, what: u8) -> bool can[Abort.Panic]:
+    if head is Expr.Ident(name, _):
+        return name == "view" if what == PyKeep::VIEWS
+        return name == "darray" or name == "dict" or name == "set"
+    false
+
+
+def pymodule_named_type_can_hold(file: Ast::File&, name: sview, what: u8, depth: usize) -> bool can[Abort.Panic, Memory.Allocate]:
+    return false if pymodule_fixed_array_scalar_element_supported(name) or name == "void"
+    return what == PyKeep::VIEWS if name == "sview" or name == "cstr" or name == "Object"
+    structure: Ast::Decl? = pymodule_find_struct_in(file.top_decls, name)
+    if structure is found_struct:
+        if found_struct is Decl.Struct(_, members, _, _, _, _, _):
+            return any member in members where not pymodule_type_is_owned_region(member.type_expression) and pymodule_type_can_hold(file, pymodule_alias_type_expression(file, member.type_expression), what, depth + 1)
+    enumeration: Ast::Decl? = pymodule_find_enum_in(file.top_decls, name)
+    if enumeration is found_enum:
+        if found_enum is Decl.Enum(_, variants, _, _, _):
+            return any variant in variants where (any field in variant.fields where pymodule_type_can_hold(file, pymodule_alias_type_expression(file, field), what, depth + 1))
+    true
+
+
+# The parameters whose conversion borrows Python's memory, as a buffer or inside records.
+def pymodule_kept_parameters(file: Ast::File&, target_params: darray[Ast::ParamDecl]&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+    [index for index in 0..<target_params.count if pymodule_parameter_borrows_buffer(file, target_params[index]) or pymodule_parameter_keeps_references(file, target_params[index])]
+
+
+# Whether a function whose result keeps its arguments can take this parameter: a number, a view
+# of numbers, a record, or a view of records.
+def pymodule_kept_parameter_supported(file: Ast::File&, parameter: Ast::ParamDecl) -> bool can[Abort.Panic, Memory.Allocate]:
+    type_name: sview = pymodule_alias_type_name(file, parameter.type_expression)
+    return true if pymodule_fixed_array_scalar_element_supported(type_name)
+    return false if parameter.has_default or pymodule_type_contains_ref(parameter.type_expression)
+    return pymodule_parameter_borrows_buffer(file, parameter) or pymodule_struct_input_supported(file, pymodule_view_element_name(type_name)) if pymodule_is_view_type(type_name)
+    not pymodule_is_dict_type(type_name) and not pymodule_is_darray_type(type_name) and pymodule_parameter_keeps_references(file, parameter)
+
+
+# The class a function returns when that class keeps its arguments, else "".
+def pymodule_kept_result(file: Ast::File&, target_return: Ast::Expr?) -> sview can[Abort.Panic, Memory.Allocate]:
+    public: sview = pymodule_class_result(file, target_return)
+    if target_return is declared:
+        return public if public != "" and pymodule_struct_keeps_arguments(file, pymodule_type_struct_name(file, declared), 0)
+    ""
+
+
+# How many region parameters (`def bind[@r, @s](...)`) a function declares.
+def pymodule_function_region_count(file: Ast::File&, function: Ast::Decl) -> usize can[Abort.Panic]:
+    if function is Decl.Func(_, _, _, _, _, _, position):
+        return (count + 1 for annotation in file.local_region_annotations if annotation.name == "__region_param" and annotation.line == position.line and annotation.owner_offset == position.offset with count: usize = 0)
+    0
+
+
+# Whether a function's wrapper passes the arena of a class object's kept region: it declares
+# region parameters and takes or returns a class.
+def pymodule_kept_region_call(file: Ast::File&, function: Ast::Decl) -> bool can[Abort.Panic, Memory.Allocate]:
+    if function is Decl.Func(_, source_params, target_return, _, _, _, _):
+        return false if pymodule_function_region_count(file, function) == 0
+        params: darray[Ast::ParamDecl] = pymodule_alias_normalize_params(file, source_params)
+        return pymodule_class_result(file, target_return) != "" or pymodule_class_parameters(file, params).count > 0
+    false
+
+
+# Reports one refused function, naming a parameter: `error: -emit MODE function `NAME`: parameter `P` REASON`.
+def pymodule_kept_refusal(emit_mode: sview, name: sview, parameter: sview, reason: sview) -> bool can[Abort.Panic, Memory.Allocate, Console]:
+    message: mutable darray[u8] = []
+    pieces: sview[4] = ["parameter `", parameter, "` ", reason]
+    for piece in pieces |message|:
+        emit_tokens_push_sview(&message, piece)
+    pymodule_lender_refusal(emit_mode, name, bytes_view_range(message, 0, message.count))
+
+
+# Every exported function leaves no class holding memory that its call gives back.
+def pymodule_validate_kept(file: Ast::File&, emit_mode: sview) -> bool can[Abort.Panic, Memory.Allocate, Console]:
+    for annotation in file.enum_annotations |file, emit_mode|:
+        continue if annotation.name != "__pymodule_fn"
+        declaration: Ast::Decl? = pymodule_find_function_in(file.top_decls, pymodule_export_target(file, annotation))
+        if declaration is found:
+            if found is Decl.Func(_, source_params, target_return, _, _, decorators, _):
+                params: darray[Ast::ParamDecl] = pymodule_alias_normalize_params(file, source_params)
+                classes: darray[PyClassParameter] = pymodule_class_parameters(file, params)
+                keeps_result: bool = pymodule_kept_result(file, target_return) != ""
+                releases: bool = any decorator in decorators where decorator.name == PyLend::RELEASE_GIL
+                keepers: usize = pymodule_kept_class_positions(file, params, classes).count + (1 if keeps_result else 0)
+                return pymodule_lender_refusal(emit_mode, annotation.owner, "has a region parameter, so it must take or return exactly one class that keeps buffers: that object's region is the one the parameter names") if pymodule_kept_region_call(file, found) and keepers != 1
+                return pymodule_lender_refusal(emit_mode, annotation.owner, "takes or returns a class that keeps buffers, so it must name their region with a region parameter (`def bind[@r](...) -> Bound[r]`)") if keepers != 0 and pymodule_function_region_count(file, found) == 0
+                return pymodule_lender_refusal(emit_mode, annotation.owner, "`@python_release_gil` is refused: its result keeps Python's buffers, which Python could change while a call runs") if keeps_result and releases
+                for position, parameter in params.enumerate() |file, emit_mode, annotation, classes, keeps_result|:
+                    continue if pymodule_class_parameter_at(classes, position)
+                    return pymodule_kept_refusal(emit_mode, annotation.owner, parameter.name, "must be a number, a view of numbers, a record or a view of records, without a default: the result keeps what its arguments lend") if keeps_result and not pymodule_kept_parameter_supported(file, parameter)
+                for class_parameter in classes |file, emit_mode, annotation, params, classes, keeps_result, releases|:
+                    class_type: Ast::Expr = params[class_parameter.index].type_expression
+                    struct_name: sview = pymodule_type_struct_name(file, class_type)
+                    keeps: bool = pymodule_struct_keeps_arguments(file, struct_name, 0)
+                    return pymodule_kept_refusal(emit_mode, annotation.owner, params[class_parameter.index].name, "is a class that keeps Python's buffers, which Python could change while a call runs: `@python_release_gil` is refused") if keeps and releases
+                    continue if not (pymodule_type_contains_ref(class_type) and pymodule_type_contains_mutable(class_type))
+                    for position, parameter in params.enumerate() |file, emit_mode, annotation, classes, struct_name|:
+                        continue if pymodule_class_parameter_at(classes, position)
+                        for what in [PyKeep::VIEWS, PyKeep::CONTAINERS] |file, emit_mode, annotation, parameter, struct_name|:
+                            return pymodule_kept_refusal(emit_mode, annotation.owner, parameter.name, "lends memory that the class taken by `mutable` reference could keep after the call gives it back; take the class by plain reference, or pass what it must keep to the function that makes it") if pymodule_named_type_can_hold(file, struct_name, what, 0) and pymodule_type_can_hold(file, pymodule_alias_type_expression(file, parameter.type_expression), what, 0)
+    true
+
+
+# The C a kept result needs, emitted with the class support: the record of what one object
+# keeps, and the test a later call makes against it.
+def emit_pymodule_kept_support(buffer: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+    emit_tokens_push_sview(buffer, "/* What a class object keeps from the call that made it: each argument's buffer exports, the\n   sequence and element array they were read from, and the sorted unions of their spans. */\n")
+    emit_tokens_push_sview(buffer, "typedef struct { ElisaPyRefs refs; PyObject *sequence; void *items; Py_buffer buffer; int borrowed; } ElisaPyKeptArgument;\n")
+    emit_tokens_push_sview(buffer, "typedef struct { uintptr_t start; uintptr_t end; } ElisaPyKeptSpan;\n")
+    emit_tokens_push_sview(buffer, "typedef struct { ElisaArena arena; Py_ssize_t count; ElisaPyRange *notes; Py_ssize_t noted; Py_ssize_t capacity; ElisaPyKeptSpan *all; Py_ssize_t all_count; ElisaPyKeptSpan *written; Py_ssize_t written_count; ElisaPyKeptArgument arguments[1]; } ElisaPyKept;\n")
+    emit_tokens_push_sview(buffer, "static ElisaPyKept *elisa_pymodule_kept_new(Py_ssize_t count) {\n")
+    emit_tokens_push_sview(buffer, "    ElisaPyKept *kept = (ElisaPyKept *)PyMem_Calloc(1, sizeof(ElisaPyKept) + (size_t)count * sizeof(ElisaPyKeptArgument));\n")
+    emit_tokens_push_sview(buffer, "    if (kept == NULL) { PyErr_NoMemory(); return NULL; }\n    kept->count = count;\n    return kept;\n}\n")
+    emit_tokens_push_sview(buffer, "static ElisaArena *elisa_pymodule_kept_arena(PyObject *object) { return &((ElisaPyKept *)((ElisaPyClassHead *)object)->elisa_kept)->arena; }\n")
+    emit_tokens_push_sview(buffer, "static void elisa_pymodule_kept_free(void *raw) {\n    ElisaPyKept *kept = (ElisaPyKept *)raw;\n    if (kept == NULL) return;\n")
+    emit_tokens_push_sview(buffer, "    for (Py_ssize_t index = 0; index < kept->count; ++index) {\n        ElisaPyKeptArgument *argument = &kept->arguments[index];\n")
+    emit_tokens_push_sview(buffer, "        elisa_pymodule_struct_refs_free(&argument->refs);\n        Py_XDECREF(argument->sequence);\n        PyMem_Free(argument->items);\n")
+    emit_tokens_push_sview(buffer, "        if (argument->borrowed) PyBuffer_Release(&argument->buffer);\n    }\n")
+    emit_tokens_push_sview(buffer, "    arena_free(&kept->arena);\n    PyMem_Free(kept->notes);\n    PyMem_Free(kept->all);\n    PyMem_Free(kept);\n}\n")
+    emit_tokens_push_sview(buffer, "/* Record one borrowed span. A reader is stored with a negative length, as in the record sweep. */\n")
+    emit_tokens_push_sview(buffer, "static int elisa_pymodule_kept_note(ElisaPyKept *kept, const Py_buffer *buffer, int written) {\n    if (buffer->len <= 0) return 0;\n")
+    emit_tokens_push_sview(buffer, "    if (kept->noted == kept->capacity) {\n        Py_ssize_t next = kept->capacity == 0 ? 16 : kept->capacity * 2;\n")
+    emit_tokens_push_sview(buffer, "        if (next < kept->capacity || next > PY_SSIZE_T_MAX / (Py_ssize_t)sizeof(ElisaPyRange)) { PyErr_NoMemory(); return -1; }\n")
+    emit_tokens_push_sview(buffer, "        ElisaPyRange *grown = (ElisaPyRange *)PyMem_Realloc(kept->notes, (size_t)next * sizeof(ElisaPyRange));\n")
+    emit_tokens_push_sview(buffer, "        if (grown == NULL) { PyErr_NoMemory(); return -1; }\n        kept->notes = grown;\n        kept->capacity = next;\n    }\n")
+    emit_tokens_push_sview(buffer, "    kept->notes[kept->noted++] = (ElisaPyRange){(uintptr_t)buffer->buf, written ? buffer->len : -buffer->len};\n    return 0;\n}\n")
+    emit_tokens_push_sview(buffer, "static int elisa_pymodule_kept_note_record(ElisaPyKept *kept, const ElisaPyRefs *refs) {\n")
+    emit_tokens_push_sview(buffer, "    for (const ElisaPyBuffers *block = refs->buffers; block != NULL; block = block->next)\n")
+    emit_tokens_push_sview(buffer, "        for (Py_ssize_t index = 0; index < block->count; ++index)\n")
+    emit_tokens_push_sview(buffer, "            if (elisa_pymodule_kept_note(kept, &block->items[index], block->written[index]) < 0) return -1;\n    return 0;\n}\n")
+    emit_tokens_push_sview(buffer, "static void elisa_pymodule_kept_merge(ElisaPyKeptSpan *spans, Py_ssize_t *count, uintptr_t start, uintptr_t end) {\n")
+    emit_tokens_push_sview(buffer, "    if (*count != 0 && spans[*count - 1].end >= start) { if (spans[*count - 1].end < end) spans[*count - 1].end = end; }\n")
+    emit_tokens_push_sview(buffer, "    else spans[(*count)++] = (ElisaPyKeptSpan){start, end};\n}\n")
+    emit_tokens_push_sview(buffer, "/* Sort the noted spans and merge them into two unions: all of them, and the written ones. */\n")
+    emit_tokens_push_sview(buffer, "static int elisa_pymodule_kept_seal(ElisaPyKept *kept) {\n    if (kept->noted == 0) return 0;\n")
+    emit_tokens_push_sview(buffer, "    qsort(kept->notes, (size_t)kept->noted, sizeof(ElisaPyRange), elisa_pymodule_range_order);\n")
+    emit_tokens_push_sview(buffer, "    kept->all = (ElisaPyKeptSpan *)PyMem_Malloc(2 * (size_t)kept->noted * sizeof(ElisaPyKeptSpan));\n")
+    emit_tokens_push_sview(buffer, "    if (kept->all == NULL) { PyErr_NoMemory(); return -1; }\n    kept->written = kept->all + kept->noted;\n")
+    emit_tokens_push_sview(buffer, "    for (Py_ssize_t index = 0; index < kept->noted; ++index) {\n        uintptr_t start = kept->notes[index].start;\n        Py_ssize_t length = kept->notes[index].length;\n")
+    emit_tokens_push_sview(buffer, "        uintptr_t end = start + (uintptr_t)(length > 0 ? length : -length);\n")
+    emit_tokens_push_sview(buffer, "        elisa_pymodule_kept_merge(kept->all, &kept->all_count, start, end);\n")
+    emit_tokens_push_sview(buffer, "        if (length > 0) elisa_pymodule_kept_merge(kept->written, &kept->written_count, start, end);\n    }\n    return 0;\n}\n")
+    emit_tokens_push_sview(buffer, "/* Whether [start, end) meets a span of a sorted union of disjoint spans. */\n")
+    emit_tokens_push_sview(buffer, "static int elisa_pymodule_kept_meets(const ElisaPyKeptSpan *spans, Py_ssize_t count, uintptr_t start, uintptr_t end) {\n")
+    emit_tokens_push_sview(buffer, "    Py_ssize_t low = 0, high = count;\n    while (low < high) {\n        Py_ssize_t middle = low + (high - low) / 2;\n")
+    emit_tokens_push_sview(buffer, "        if (spans[middle].start < end) low = middle + 1; else high = middle;\n    }\n    return low > 0 && spans[low - 1].end > start;\n}\n")
+    emit_tokens_push_sview(buffer, "/* Whether a buffer of this call shares memory with one the class object keeps, where either is written. */\n")
+    emit_tokens_push_sview(buffer, "static int elisa_pymodule_kept_clashes(PyObject *object, const Py_buffer *buffer, int written) {\n")
+    emit_tokens_push_sview(buffer, "    ElisaPyKept *kept = (ElisaPyKept *)((ElisaPyClassHead *)object)->elisa_kept;\n    if (kept == NULL || buffer->len <= 0) return 0;\n")
+    emit_tokens_push_sview(buffer, "    uintptr_t start = (uintptr_t)buffer->buf, end = start + (uintptr_t)buffer->len;\n")
+    emit_tokens_push_sview(buffer, "    return written ? elisa_pymodule_kept_meets(kept->all, kept->all_count, start, end) : elisa_pymodule_kept_meets(kept->written, kept->written_count, start, end);\n}\n")
+    emit_tokens_push_sview(buffer, "static int elisa_pymodule_kept_clashes_record(PyObject *object, const ElisaPyRefs *refs) {\n")
+    emit_tokens_push_sview(buffer, "    for (const ElisaPyBuffers *block = refs->buffers; block != NULL; block = block->next)\n")
+    emit_tokens_push_sview(buffer, "        for (Py_ssize_t index = 0; index < block->count; ++index)\n")
+    emit_tokens_push_sview(buffer, "            if (elisa_pymodule_kept_clashes(object, &block->items[index], block->written[index])) return 1;\n    return 0;\n}\n")
+    emit_tokens_push_sview(buffer, "static void elisa_pymodule_refuse_kept(const char *function_name, const char *parameter_name, const char *class_name) { PyErr_Format(PyExc_ValueError, \"shares memory with a buffer that argument '%s' keeps, and one of them is written\", class_name); elisa_pymodule_annotate_argument_error(function_name, parameter_name); }\n")
+    emit_tokens_push_sview(buffer, "static void elisa_pymodule_refuse_copy(const char *function_name, const char *parameter_name) { PyErr_SetString(PyExc_TypeError, \"expected buffers: the result keeps this memory, and a sequence would be copied\"); elisa_pymodule_annotate_argument_error(function_name, parameter_name); }\n")
+    emit_tokens_push_sview(buffer, "/* Move one borrowed buffer into what the object keeps. PyBuffer_FillInfo points a simple\n   buffer's shape and strides at its own fields, so those follow the move. */\n")
+    emit_tokens_push_sview(buffer, "static void elisa_pymodule_kept_take(ElisaPyKeptArgument *argument, Py_buffer *buffer) {\n    argument->buffer = *buffer;\n")
+    emit_tokens_push_sview(buffer, "    if (buffer->shape == &buffer->len) argument->buffer.shape = &argument->buffer.len;\n")
+    emit_tokens_push_sview(buffer, "    if (buffer->strides == &buffer->itemsize) argument->buffer.strides = &argument->buffer.itemsize;\n    argument->borrowed = 1;\n}\n")
+    emit_tokens_push_sview(buffer, "/* Release what an object keeps, once its value is dropped or given away. */\n")
+    emit_tokens_push_sview(buffer, "static void elisa_pyclass_forget(PyObject *object) {\n    ElisaPyClassHead *head = (ElisaPyClassHead *)object;\n    elisa_pymodule_kept_free(head->elisa_kept);\n    head->elisa_kept = NULL;\n}\n")
+
+
+def emit_pymodule_kept_argument(buffer: mutable darray[u8]&, index: usize, suffix: sview) -> void can[Abort.Panic, Memory.Allocate]:
+    emit_tokens_push_sview(buffer, "arg")
+    append_decimal(buffer, index.i64())
+    emit_tokens_push_sview(buffer, suffix)
+
+
+# `goto` the label that gives back every class access taken and releases the call's arguments.
+def emit_pymodule_kept_failure(buffer: mutable darray[u8]&, undo_label: usize) -> void can[Abort.Panic, Memory.Allocate]:
+    emit_tokens_push_sview(buffer, "goto elisa_pymodule_class_error_")
+    append_decimal(buffer, undo_label.i64())
+    emit_tokens_push_sview(buffer, ";")
+
+
+def emit_pymodule_kept_refuse(buffer: mutable darray[u8]&, helper: sview, function_name: sview, parameter_name: sview, class_name: sview, undo_label: usize) -> void can[Abort.Panic, Memory.Allocate]:
+    emit_tokens_push_sview(buffer, ") { ")
+    emit_tokens_push_sview(buffer, helper)
+    emit_tokens_push_sview(buffer, "(\"")
+    emit_tokens_push_sview(buffer, function_name)
+    emit_tokens_push_sview(buffer, "\", \"")
+    emit_tokens_push_sview(buffer, parameter_name)
+    if class_name != "":
+        emit_tokens_push_sview(buffer, "\", \"")
+        emit_tokens_push_sview(buffer, class_name)
+    emit_tokens_push_sview(buffer, "\"); ")
+    emit_pymodule_kept_failure(buffer, undo_label)
+    emit_tokens_push_sview(buffer, " }\n")
+
+
+# Before the call that makes a kept result: every argument that lends memory must lend its own
+# buffers, and their spans are recorded while a failure can still give everything back.
+def emit_pymodule_kept_prepare(buffer: mutable darray[u8]&, file: Ast::File&, function_name: sview, target_params: darray[Ast::ParamDecl]&) -> void can[Abort.Panic, Memory.Allocate]:
+    kept: darray[usize] = pymodule_kept_parameters(file, target_params)
+    emit_tokens_push_sview(buffer, "    elisa_kept = elisa_pymodule_kept_new(")
+    append_decimal(buffer, kept.count.i64())
+    emit_tokens_push_sview(buffer, ");\n    if (elisa_kept == NULL) goto elisa_pymodule_class_error_0;\n")
+    for index in kept |buffer, file, function_name, target_params|:
+        parameter: Ast::ParamDecl = target_params[index]
+        if pymodule_parameter_borrows_buffer(file, parameter):
+            emit_tokens_push_sview(buffer, "    if (!")
+            emit_pymodule_kept_argument(buffer, index, "_borrowed")
+            emit_pymodule_kept_refuse(buffer, "elisa_pymodule_refuse_copy", function_name, parameter.name, "", 0)
+            emit_tokens_push_sview(buffer, "    if (elisa_pymodule_kept_note(elisa_kept, &")
+            emit_pymodule_kept_argument(buffer, index, "_buffer")
+            emit_tokens_push_sview(buffer, ", 1) < 0) " if pymodule_mutable_view_parameter(pymodule_alias_type_name(file, parameter.type_expression), parameter.type_expression) else ", 0) < 0) ")
+            emit_pymodule_kept_failure(buffer, 0)
+            emit_tokens_push_sview(buffer, "\n")
+        if pymodule_parameter_keeps_references(file, parameter):
+            # A sequence given where a record wants a buffer is copied into the argument's arena.
+            emit_tokens_push_sview(buffer, "    if (")
+            emit_pymodule_kept_argument(buffer, index, "_struct_arena.base != NULL")
+            emit_pymodule_kept_refuse(buffer, "elisa_pymodule_refuse_copy", function_name, parameter.name, "", 0)
+            emit_tokens_push_sview(buffer, "    if (elisa_pymodule_kept_note_record(elisa_kept, &")
+            emit_pymodule_kept_argument(buffer, index, "_struct_refs")
+            emit_tokens_push_sview(buffer, ") < 0) ")
+            emit_pymodule_kept_failure(buffer, 0)
+            emit_tokens_push_sview(buffer, "\n")
+    emit_tokens_push_sview(buffer, "    if (elisa_pymodule_kept_seal(elisa_kept) < 0) goto elisa_pymodule_class_error_0;\n    ElisaArena *elisa_region_arena = &elisa_kept->arena;\n")
+
+
+# `kept->arguments[POSITION].FIELD = argINDEX_SUFFIX; argINDEX_SUFFIX = NULL;`
+def emit_pymodule_kept_move(buffer: mutable darray[u8]&, position: usize, field: sview, index: usize, suffix: sview) -> void can[Abort.Panic, Memory.Allocate]:
+    emit_tokens_push_sview(buffer, "        elisa_kept->arguments[")
+    append_decimal(buffer, position.i64())
+    emit_tokens_push_sview(buffer, "].")
+    emit_tokens_push_sview(buffer, field)
+    emit_tokens_push_sview(buffer, " = ")
+    emit_pymodule_kept_argument(buffer, index, suffix)
+    emit_tokens_push_sview(buffer, "; ")
+    emit_pymodule_kept_argument(buffer, index, suffix)
+    emit_tokens_push_sview(buffer, " = NULL;\n")
+
+
+# After the call that made a kept result: the object takes over what conversion borrowed, so
+# the cleanup that follows finds nothing left to release.
+def emit_pymodule_kept_publish(buffer: mutable darray[u8]&, file: Ast::File&, target_params: darray[Ast::ParamDecl]&) -> void can[Abort.Panic, Memory.Allocate]:
+    emit_tokens_push_sview(buffer, "    if (result != NULL) {\n")
+    for position, index in pymodule_kept_parameters(file, target_params).enumerate() |buffer, file, target_params|:
+        parameter: Ast::ParamDecl = target_params[index]
+        if pymodule_is_view_type(pymodule_alias_type_name(file, parameter.type_expression)):
+            emit_pymodule_kept_move(buffer, position, "sequence", index, "_seq")
+            emit_pymodule_kept_move(buffer, position, "items", index, "_items")
+        if pymodule_parameter_borrows_buffer(file, parameter):
+            emit_tokens_push_sview(buffer, "        elisa_pymodule_kept_take(&elisa_kept->arguments[")
+            append_decimal(buffer, position.i64())
+            emit_tokens_push_sview(buffer, "], &")
+            emit_pymodule_kept_argument(buffer, index, "_buffer); ")
+            emit_pymodule_kept_argument(buffer, index, "_borrowed = 0;\n")
+        if pymodule_parameter_keeps_references(file, parameter):
+            emit_tokens_push_sview(buffer, "        elisa_kept->arguments[")
+            append_decimal(buffer, position.i64())
+            emit_tokens_push_sview(buffer, "].refs = ")
+            emit_pymodule_kept_argument(buffer, index, "_struct_refs; ")
+            emit_pymodule_kept_argument(buffer, index, "_struct_refs = (ElisaPyRefs){0};\n")
+    emit_tokens_push_sview(buffer, "        ((ElisaPyClassHead *)result)->elisa_kept = elisa_kept;\n    } else elisa_pymodule_kept_free(elisa_kept);\n")
+
+
+# The class parameters of a call whose objects keep buffers, as positions in CLASSES.
+def pymodule_kept_class_positions(file: Ast::File&, target_params: darray[Ast::ParamDecl]&, classes: darray[PyClassParameter]&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+    [position for position in 0..<classes.count if pymodule_struct_keeps_arguments(file, pymodule_type_struct_name(file, target_params[classes[position].index].type_expression), 0)]
+
+
+# Whether the call compares its buffers with what a class argument keeps.
+def pymodule_kept_checks(file: Ast::File&, target_params: darray[Ast::ParamDecl]&, classes: darray[PyClassParameter]&) -> bool can[Abort.Panic, Memory.Allocate]:
+    pymodule_kept_class_positions(file, target_params, classes).count > 0 and pymodule_kept_parameters(file, target_params).count > 0
+
+
+# Once every class access is taken: no buffer of this call may share memory with a kept one
+# where either is written. A refusal gives back all the accesses.
+def emit_pymodule_kept_checks(buffer: mutable darray[u8]&, file: Ast::File&, function_name: sview, target_params: darray[Ast::ParamDecl]&, classes: darray[PyClassParameter]&) -> void can[Abort.Panic, Memory.Allocate]:
+    # Every access is taken, so the object that keeps the call's region is live and has an arena.
+    for position in pymodule_kept_class_positions(file, target_params, classes) |buffer, classes|:
+        emit_tokens_push_sview(buffer, "    ElisaArena *elisa_region_arena = elisa_pymodule_kept_arena(")
+        emit_pymodule_kept_argument(buffer, classes[position].index, ");\n")
+    return if not pymodule_kept_checks(file, target_params, classes)
+    for position in pymodule_kept_class_positions(file, target_params, classes) |buffer, file, function_name, target_params, classes|:
+        keeper: usize = classes[position].index
+        for index in pymodule_kept_parameters(file, target_params) |buffer, file, function_name, target_params, classes, keeper|:
+            parameter: Ast::ParamDecl = target_params[index]
+            if pymodule_parameter_borrows_buffer(file, parameter):
+                emit_tokens_push_sview(buffer, "    if (")
+                emit_pymodule_kept_argument(buffer, index, "_borrowed && elisa_pymodule_kept_clashes(")
+                emit_pymodule_kept_argument(buffer, keeper, ", &")
+                emit_pymodule_kept_argument(buffer, index, "_buffer")
+                emit_tokens_push_sview(buffer, ", 1)" if pymodule_mutable_view_parameter(pymodule_alias_type_name(file, parameter.type_expression), parameter.type_expression) else ", 0)")
+                emit_pymodule_kept_refuse(buffer, "elisa_pymodule_refuse_kept", function_name, parameter.name, target_params[keeper].name, classes.count)
+            if pymodule_parameter_keeps_references(file, parameter):
+                emit_tokens_push_sview(buffer, "    if (elisa_pymodule_kept_clashes_record(")
+                emit_pymodule_kept_argument(buffer, keeper, ", &")
+                emit_pymodule_kept_argument(buffer, index, "_struct_refs)")
+                emit_pymodule_kept_refuse(buffer, "elisa_pymodule_refuse_kept", function_name, parameter.name, target_params[keeper].name, classes.count)

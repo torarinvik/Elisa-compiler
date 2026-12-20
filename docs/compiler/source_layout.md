@@ -54,7 +54,7 @@ Builds Python extension modules from Elisa code (`-emit pymodule`).
 | Folder | Files | Responsible for |
 |---|---|---|
 | `default_arguments` | 6 | Python-side default argument values: which defaults are allowed, their scalar and container shape policies, resolving enum and alias targets, and emitting the default value builders. |
-| `function_wrappers` | 16 | The C wrapper generated for each exported function: argument parsing, the native call, result conversion, cleanup and range checks on every exit path, and turning native error payloads into Python exceptions; and the objects of exported classes, with the borrows a call takes of them. |
+| `function_wrappers` | 17 | The C wrapper generated for each exported function: argument parsing, the native call, result conversion, cleanup and range checks on every exit path, and turning native error payloads into Python exceptions; and the objects of exported classes, with the borrows a call takes of them. |
 | `type_mapping` | 11 | Naming Elisa types for the Python bridge and deciding which may cross it: scalar, container, dict key and value names, finding the function, constant or struct an export names, and expanding the export list. |
 | `value_conversion` | 18 | Converting arguments and results between Python objects and native values: dicts, sets, nested lists, borrowed views, optionals, and struct records with their generated C typedefs. |
 

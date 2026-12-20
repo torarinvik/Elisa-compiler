@@ -34,4 +34,11 @@ expect_refusal pymodule_class_lend_moved "${lend}it needs exactly one parameter,
 expect_refusal pymodule_class_lend_two_parameters "${lend}it needs exactly one parameter, an exported class taken by reference"
 expect_refusal pymodule_class_lend_unlocked 'function `bump`: `@python_release_gil` is refused: its class lends buffers to Python'
 
+# What a class may keep of the memory a call lends (kept_buffers.elisa).
+expect_refusal pymodule_class_keeps_view 'function `mix`: parameter `fresh` lends memory that the class taken by `mutable` reference could keep'
+expect_refusal pymodule_class_keeps_container 'function `extend`: parameter `more` lends memory that the class taken by `mutable` reference could keep'
+expect_refusal pymodule_class_kept_unlocked 'function `total`: parameter `bound` is a class that keeps Python'"'"'s buffers'
+expect_refusal pymodule_class_kept_copy 'function `bind`: parameter `sizes` must be a number, a view of numbers, a record or a view of records'
+expect_refusal pymodule_class_kept_two 'function `exchange`: has a region parameter, so it must take or return exactly one class that keeps buffers'
+
 echo "pymodule class refusals OK"

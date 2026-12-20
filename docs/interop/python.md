@@ -218,10 +218,19 @@ When Python collects an object that still holds its value, the regions and
 packages that the value owns are freed, as when such a local goes out of
 scope. A class value lives longer than any call, so it may hold only numbers,
 fixed arrays of numbers, structs that obey the same rule, `owned region`
-fields, and containers annotated with one of the value's own regions. A
+fields, containers annotated with one of the value's own regions, and fields
+tied to a region parameter of the struct ([Kept buffers](#kept-buffers)). A
 field that keeps other storage is refused at export: a view, text, a
 `py::Object`, a callable, or a container that would grow in a call's
-temporary arena. Each class is listed under `classes` in the manifest and
+temporary arena.
+
+The wrapper gives every buffer and converted container back when its call
+returns. A function that takes a class by `mutable` reference therefore takes
+no other argument whose memory the class could keep: a view, text or record of
+views when the class holds any of those, a list, dictionary or set when the
+class holds a growable container. Such an export is refused. Pass what the
+value must keep to the function that makes it, or write it into a
+[lent buffer](#lent-buffers). Each class is listed under `classes` in the manifest and
 declared as a `@final` class in the interface. Its struct is not also
 declared as a record.
 
@@ -264,3 +273,50 @@ so Python never touches the memory while Elisa does. For that reason
 `@python_release_gil` is refused on every function that takes a class with a
 lender, and on the lender itself. The manifest marks a lender with
 `"return_buffer": "memoryview"`.
+
+### Kept buffers
+
+A class can keep the buffers Python passes to the function that makes it, so
+that later calls use them without converting them again. Give the struct a
+region parameter and tie its views to it; the function that makes the value
+names the same region on its parameters and its result:
+
+```elisa
+struct Bound[@python]:
+    weights: mutable view[f32] @python
+    inputs: view[f32] @python
+
+def bind[@r](weights: mutable view[f32] @r, inputs: view[f32] @r) -> Bound[r]:
+    Bound{weights: weights, inputs: inputs}
+
+def step[@r](bound: mutable Bound[r]&, rate: f32) -> void:
+    for index in 0..<bound.weights.len |bound, rate|:
+        bound.weights[index] <- bound.weights[index] + rate * bound.inputs[index]
+
+export pymodule training:
+    class Bound = Bound
+    fn bind
+    fn step
+```
+
+`bind(weights, inputs)` copies nothing. The object keeps every buffer its
+arguments lent, directly or inside records and lists of records, until Python
+collects it or a call moves its value out. Meanwhile Python cannot resize
+those arrays (`BufferError`), and each side sees what the other writes.
+
+- Every argument of such a function is a number, a buffer, a record, or a
+  list of records. An argument that would be copied (a list of numbers where
+  a view is expected) raises `TypeError`, since the copy would last for the
+  call alone.
+- A later call may pass buffers of its own. One that shares memory with a kept
+  buffer raises `ValueError` when either of the two is written.
+- The views can be written through any reference, so every call borrows the
+  object alone, and holds the interpreter lock: `@python_release_gil` is
+  refused.
+- The region has an arena that the object owns. What a function builds in the
+  region, or grows in the value, is freed with the object.
+- A function with a region parameter takes or returns exactly one such class.
+
+The compiler checks the same rule inside Elisa: a view parameter with no
+region cannot be stored in a field tied to a region, only one annotated with
+that region can.

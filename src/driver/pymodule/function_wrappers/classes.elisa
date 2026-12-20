@@ -60,7 +60,9 @@ def pymodule_class_parameters(file: Ast::File&, target_params: darray[Ast::Param
         expression: Ast::Expr = target_params[index].type_expression
         public: sview = pymodule_class_public_name(file, pymodule_class_base_name(expression))
         continue if public == ""
-        access: u8 = (PyClassAccess::WRITE if pymodule_type_contains_mutable(expression) else PyClassAccess::READ) if pymodule_type_contains_ref(expression) else PyClassAccess::MOVE
+        # The views a class keeps can be written through any reference, so it is never shared.
+        writes: bool = pymodule_type_contains_mutable(expression) or pymodule_struct_keeps_arguments(file, pymodule_type_struct_name(file, expression), 0)
+        access: u8 = (PyClassAccess::WRITE if writes else PyClassAccess::READ) if pymodule_type_contains_ref(expression) else PyClassAccess::MOVE
         found.push(PyClassParameter{index: index, public: public, access: access})
 
 
@@ -96,8 +98,9 @@ def emit_pymodule_class_template(buffer: mutable darray[u8]&, text: sview, publi
 def emit_pymodule_class_support(buffer: mutable darray[u8]&, file: Ast::File&, module_name: sview) -> void can[Abort.Panic, Memory.Allocate]:
     return if not (any annotation in file.enum_annotations where annotation.name == "__pymodule_class")
     emit_tokens_push_sview(buffer, "/* Exported classes: each object owns one native value, placed after this head.\n")
-    emit_tokens_push_sview(buffer, "   elisa_borrows counts the calls reading the value, or is -1 while one call writes it.\n   elisa_lent counts the buffers of the value that Python holds. */\n")
-    emit_tokens_push_sview(buffer, "typedef struct { PyObject_HEAD int32_t elisa_live; int32_t elisa_borrows; int32_t elisa_lent; } ElisaPyClassHead;\n")
+    emit_tokens_push_sview(buffer, "   elisa_borrows counts the calls reading the value, or is -1 while one call writes it.\n   elisa_lent counts the buffers of the value that Python holds.\n   elisa_kept is what the value borrows from the call that made it, or NULL. */\n")
+    emit_tokens_push_sview(buffer, "typedef struct { PyObject_HEAD int32_t elisa_live; int32_t elisa_borrows; int32_t elisa_lent; void *elisa_kept; } ElisaPyClassHead;\n")
+    emit_pymodule_kept_support(buffer)
     emit_tokens_push_sview(buffer, "static PyObject *elisa_pyclass_refuse_new(PyTypeObject *type, PyObject *args, PyObject *kwargs) {\n")
     emit_tokens_push_sview(buffer, "    (void)args; (void)kwargs;\n")
     emit_tokens_push_sview(buffer, "    PyErr_Format(PyExc_TypeError, \"cannot create '%s' objects directly; the module's functions return them\", type->tp_name);\n")
@@ -144,7 +147,7 @@ def emit_pymodule_class_support(buffer: mutable darray[u8]&, file: Ast::File&, m
         emit_pymodule_class_template(buffer, "static PyObject *elisa_pyclass_@_new_empty(void) { return PyType_GenericAlloc(elisa_pyclass_@_type, 0); }\n", public)
         emit_pymodule_class_template(buffer, "static void elisa_pyclass_@_dealloc(PyObject *object) {\n    ElisaPyClassHead *head = (ElisaPyClassHead *)object;\n    PyTypeObject *type = Py_TYPE(object);\n    if (head->elisa_live) {\n        head->elisa_live = 0;\n        ", public)
         emit_pymodule_class_symbol(buffer, module_name, public, "drop")
-        emit_pymodule_class_template(buffer, "(elisa_pyclass_@_value(object));\n    }\n    type->tp_free(object);\n    Py_DECREF(type);\n}\n", public)
+        emit_pymodule_class_template(buffer, "(elisa_pyclass_@_value(object));\n    }\n    elisa_pyclass_forget(object);\n    type->tp_free(object);\n    Py_DECREF(type);\n}\n", public)
         emit_pymodule_class_template(buffer, "static int elisa_pyclass_@_create(PyObject *module) {\n    uint64_t size = ", public)
         emit_pymodule_class_symbol(buffer, module_name, public, "size")
         emit_tokens_push_sview(buffer, "(), align = ")
@@ -176,12 +179,15 @@ def emit_pymodule_class_registration(buffer: mutable darray[u8]&, file: Ast::Fil
 # After conversion and the overlap check: allocate the object a class result will fill, then take
 # each class argument's access. A refused access gives back those already taken, releases what
 # conversion took and returns NULL. Each argument's value address is `argN_class`.
-def emit_pymodule_class_acquire(buffer: mutable darray[u8]&, file: mutable Ast::File&, function_name: sview, target_params: darray[Ast::ParamDecl]&, classes: darray[PyClassParameter]&, result_class: sview) -> void can[Abort.Panic, Memory.Allocate]:
+def emit_pymodule_class_acquire(buffer: mutable darray[u8]&, file: mutable Ast::File&, function_name: sview, target_params: darray[Ast::ParamDecl]&, classes: darray[PyClassParameter]&, result_class: sview, result_type: Ast::Expr) -> void can[Abort.Panic, Memory.Allocate]:
     return if classes.count == 0 and result_class == ""
     # Conversion is over: a refused access names its own function and parameter.
     emit_tokens_push_sview(buffer, "    elisa_pymodule_current_path_clear(); elisa_pymodule_current_function = NULL; elisa_pymodule_current_parameter = NULL; elisa_pymodule_current_expected = NULL;\n")
+    keeps_result: bool = result_class != "" and pymodule_struct_keeps_arguments(file, pymodule_type_struct_name(file, result_type), 0)
+    emit_tokens_push_sview(buffer, "    ElisaPyKept *elisa_kept = NULL;\n") if keeps_result
     if result_class != "":
         emit_pymodule_class_template(buffer, "    PyObject *result = elisa_pyclass_@_new_empty();\n    if (result == NULL) goto elisa_pymodule_class_error_0;\n", result_class)
+    emit_pymodule_kept_prepare(buffer, file, function_name, target_params) if keeps_result
     for position, parameter in classes.enumerate() |buffer, function_name, target_params|:
         emit_tokens_push_sview(buffer, "    void *arg")
         append_decimal(buffer, parameter.index.i64())
@@ -198,9 +204,12 @@ def emit_pymodule_class_acquire(buffer: mutable darray[u8]&, file: mutable Ast::
         emit_tokens_push_sview(buffer, "_class) < 0) goto elisa_pymodule_class_error_")
         append_decimal(buffer, position.i64())
         emit_tokens_push_sview(buffer, ";\n")
+    emit_pymodule_kept_checks(buffer, file, function_name, target_params, classes)
     emit_tokens_push_sview(buffer, "    goto elisa_pymodule_class_ok;\n")
-    # Acquiring argument P failed at label P: give back arguments P-1 down to 0.
-    for remaining in 1..<classes.count |buffer, classes|:
+    # Acquiring argument P failed at label P: give back arguments P-1 down to 0. A buffer that
+    # clashes with a kept one fails after the last argument, at the label one past it.
+    first_label: usize = 0 if pymodule_kept_checks(file, target_params, classes) else 1
+    for remaining in first_label..<classes.count |buffer, classes|:
         position: usize = classes.count - remaining
         emit_tokens_push_sview(buffer, "elisa_pymodule_class_error_")
         append_decimal(buffer, position.i64())
@@ -211,6 +220,7 @@ def emit_pymodule_class_acquire(buffer: mutable darray[u8]&, file: mutable Ast::
         emit_tokens_push_sview(buffer, ");\n")
     emit_tokens_push_sview(buffer, "elisa_pymodule_class_error_0:\n")
     emit_tokens_push_sview(buffer, "    Py_XDECREF(result);\n") if result_class != ""
+    emit_tokens_push_sview(buffer, "    elisa_pymodule_kept_free(elisa_kept);\n") if keeps_result
     emit_pymodule_struct_argument_cleanup(buffer, file, target_params, "    ")
     emit_pymodule_darray_cleanup(buffer, target_params, "    ", false, file)
     emit_pymodule_dict_cleanup(buffer, target_params, "    ", false, file)
@@ -221,7 +231,12 @@ def emit_pymodule_class_acquire(buffer: mutable darray[u8]&, file: mutable Ast::
 # the result object or, when the call failed, discard the still-empty object.
 def emit_pymodule_class_release(buffer: mutable darray[u8]&, classes: darray[PyClassParameter]&, result_class: sview, is_error: bool) -> void can[Abort.Panic, Memory.Allocate]:
     for parameter in classes |buffer|:
-        continue if parameter.access == PyClassAccess::MOVE
+        if parameter.access == PyClassAccess::MOVE:
+            # The callee has dropped the value, so nothing reads what it borrowed any more.
+            emit_tokens_push_sview(buffer, "    elisa_pyclass_forget(arg")
+            append_decimal(buffer, parameter.index.i64())
+            emit_tokens_push_sview(buffer, ");\n")
+            continue
         emit_tokens_push_sview(buffer, "    elisa_pyclass_release(arg")
         append_decimal(buffer, parameter.index.i64())
         emit_tokens_push_sview(buffer, ", ")
@@ -282,9 +297,9 @@ def pymodule_class_refusal(emit_mode: sview, public: sview, reason: sview) -> bo
 
 # The first field of the struct named TYPE_NAME (or of a struct it holds) that keeps storage the
 # value does not own, or "". A class object lives until Python collects it, longer than any call,
-# so its value may hold only numbers, nested such values, regions it owns and the containers that
-# grow in those regions. A view, text, object, callable or container from anywhere else would
-# outlive the memory it points into.
+# so its value may hold only numbers, nested such values, regions it owns, the containers that
+# grow in those regions, and fields tied to a region parameter of the struct. Any other view,
+# text, object, callable or container would outlive the memory it points into.
 def pymodule_class_unowned_field(file: Ast::File&, type_name: sview, depth: usize) -> sview can[Abort.Panic, Memory.Allocate]:
     return "" if depth > 32
     declaration: Ast::Decl? = pymodule_find_struct_in(file.top_decls, type_name)
@@ -296,8 +311,13 @@ def pymodule_class_unowned_field(file: Ast::File&, type_name: sview, depth: usiz
                 continue if member.region != "" and (any region in owned_regions where region == member.region)
                 return member.name if pymodule_type_contains_ref(member.type_expression)
                 field_type: sview = pymodule_alias_type_name(file, member.type_expression)
-                return member.name if not pymodule_class_field_is_plain(field_type) and not pymodule_struct_declared(file, pymodule_class_base_name(member.type_expression))
-                nested: sview = pymodule_class_unowned_field(file, pymodule_class_base_name(member.type_expression), depth + 1) if pymodule_struct_declared(file, pymodule_class_base_name(member.type_expression)) else ""
+                # A field tied to a region parameter of the struct lives in memory borrowed from the
+                # call that makes the value, or built in that region; the object keeps both
+                # (kept_buffers.elisa).
+                continue if member.region != ""
+                field_struct: sview = pymodule_class_base_name(pymodule_alias_type_expression(file, member.type_expression))
+                return member.name if not pymodule_class_field_is_plain(field_type) and not pymodule_struct_declared(file, field_struct)
+                nested: sview = pymodule_class_unowned_field(file, field_struct, depth + 1) if pymodule_struct_declared(file, field_struct) else ""
                 return member.name if nested != ""
     ""
 
