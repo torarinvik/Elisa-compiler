@@ -10,6 +10,8 @@ cat >"$work/rows.elisa" <<'EOF'
 include "std:python_rows.elisa"
 export pymodule rows:
     fn copy = PythonRows::copy
+    fn matrix = PythonRows::matrix
+    fn column = PythonRows::column
 EOF
 for level in 0 2; do
     bash "$root/scripts/elisac_stage1.sh" -O"$level" -Wnever-leak=strict -fstrict-fp \
@@ -41,5 +43,22 @@ for item in (None, 0, Float(1), nan, inf, -inf):
 for width in (0, 1, 3, 2**63):
     assert not rows.copy(valid, width, output)
 assert not rows.copy(valid, 2, array("d", [0.0] * 3))
+empty = array("d")
+assert rows.matrix([(), ()], 2, 0, empty)
+assert not rows.matrix([(), ()], 3, 0, empty)
+assert not rows.matrix([(), (1.0,)], 2, 0, empty)
+assert not rows.matrix([], 0, 0, empty)
+assert not rows.matrix(valid, 2**63, 2, output)
+assert not rows.matrix(valid, 2, 2**63, output)
+assert not rows.matrix(valid, 2, 0, output)
+for source in ([1.0, 2.0, 3.0, -0.0], (1.0, 2.0, 3.0, -0.0)):
+    assert rows.column(source, output)
+    assert output.tolist() == [1.0, 2.0, 3.0, -0.0]
+    assert copysign(1, output[-1]) == -1
+for source in (None, [0.0], Row(output), list(output) + [1.0]):
+    assert not rows.column(source, output)
+for item in (None, 0, Float(1), nan, inf, -inf):
+    assert not rows.column([0.0, 1.0, 2.0, item], output)
+assert not rows.column([], empty)
 PY
 done

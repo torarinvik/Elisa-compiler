@@ -161,6 +161,12 @@ function fills the view in row order without invoking conversion hooks.
 It returns false on empty input, a shape mismatch or an invalid element.
 Discard the entire output on failure because a prefix may have been written.
 
+Use `PythonRows::matrix(rows, count, width, values)` for an explicit
+positive row count. Width zero is valid for rows of empty tuples and
+a zero-length destination. `PythonRows::column(source, values)` accepts
+a flat, nonempty list or tuple of finite built-in floats. Both check exact
+container types and the full destination length before copying.
+
 Keep the GIL on this path. On free-threaded CPython the copy holds the
 outer container's critical section. The module emitter supplies the C
 accessors when the declaration is present. Standalone Elisa kernels
