@@ -72,7 +72,7 @@ import errors
 
 assert errors.__doc__ == "Elisa Python module errors."
 assert errors.divide.__doc__ == "Elisa export of checked_divide."
-assert errors.__all__ == ["divide", "flag", "float", "unsigned", "text", "rejected_text", "object", "checked_dict", "checked_view", "checked_list", "checked_list_result", "checked_list_payload", "checked_bytes_result", "checked_dict_list", "checked_dict_result", "checked_dict_payload", "ping", "DivideError", "ListError", "ListPayloadError", "DictResultError", "DictResultPayloadError", "ElisaError"]
+assert errors.__all__ == ["divide", "flag", "float", "unsigned", "text", "rejected_text", "object", "checked_number", "checked_dict", "checked_view", "checked_list", "checked_list_result", "checked_list_payload", "checked_bytes_result", "checked_dict_list", "checked_dict_result", "checked_dict_payload", "ping", "DivideError", "ListError", "ListPayloadError", "DictResultError", "DictResultPayloadError", "ElisaError"]
 assert str(inspect.signature(errors.divide)) == "(value, divisor)"
 assert str(inspect.signature(errors.ping)) == "()"
 assert errors.divide(value=10, divisor=2) == 5
@@ -133,6 +133,24 @@ assert errors.text("ok") == "ok"
 assert errors.text("") == ""
 value = {"kept": True}
 assert errors.object(value) is value
+failure = ValueError("conversion failed")
+class InvalidNumber:
+    def __float__(self):
+        raise failure
+
+try:
+    errors.checked_number(InvalidNumber())
+except ValueError as exc:
+    assert exc is failure
+else:
+    raise AssertionError("lost Python conversion error")
+try:
+    errors.checked_number(-1.0)
+except errors.DivideError:
+    pass
+else:
+    raise AssertionError("lost the native error without a Python exception")
+assert errors.checked_number(2.5) == 2.5
 assert errors.ping() is None
 assert errors.checked_dict({1: 2, 3: 4}) == 2
 try:
