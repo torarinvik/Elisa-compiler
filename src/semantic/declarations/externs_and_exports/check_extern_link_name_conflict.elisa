@@ -79,6 +79,10 @@ extend Semantic:
             return_pointer: bool
             return_optional: bool
             param_start: u32
+            # The `static if` branches that enclose it, as rows of the file's branch table, at
+            # BRANCH_START in the shared list of enclosing branches.
+            branch_start: u32
+            branch_count: u32
 
         # Whether the returns of FIRST and SECOND reach the native side as different types; no
         # `-> T` clause is `-> void`.
@@ -106,23 +110,63 @@ extend Semantic:
                 return true if returns_differ(first, second, names)
                 any offset in 0..<first.arity where parameters_differ(extern_params, first.param_start.usize() + offset.usize(), second.param_start.usize() + offset.usize(), names)
 
+        # The row of the `static if` branch whose body starts at LINE and OFFSET, or the row count
+        # when no branch starts there.
+        def static_if_branch_row(file: Ast::File&, line: u32, offset: u32) -> usize:
+            can Abort.Panic:
+                paired: usize = file.static_if_lines.count if file.static_if_lines.count < file.static_if_offsets.count else file.static_if_offsets.count
+                for row in 0..<paired |found: usize = file.static_if_lines.count| -> found:
+                    found <- row if file.static_if_lines[row] == line and file.static_if_offsets[row] == offset
+
+        # The row of the chain head that branch ROW belongs to: the nearest earlier branch at its
+        # depth that starts a chain.
+        def static_if_chain_head(file: Ast::File&, row: usize) -> usize:
+            can Abort.Panic:
+                return row if row >= file.static_if_depths.count or row >= file.static_if_kinds.count
+                depth: u32 = file.static_if_depths[row]
+                for back in 0..<(row + 1) |head: usize = file.static_if_lines.count| -> head:
+                    candidate: usize = row - back
+                    continue if head < file.static_if_lines.count or file.static_if_depths[candidate] != depth
+                    head <- candidate if file.static_if_kinds[candidate] == StaticIfBranch::Kind.ChainHead
+
+        # Whether FIRST and SECOND sit in different branches of one `static if` chain, so that no
+        # build compiles both.
+        def in_exclusive_branches(first: NativeExtern&, second: NativeExtern&, branches: darray[u32]&, file: Ast::File&) -> bool:
+            can Abort.Panic:
+                for first_slot in first.branch_start..<(first.branch_start + first.branch_count) |file, branches, second|:
+                    first_row: usize = branches[first_slot.usize()].usize()
+                    for second_slot in second.branch_start..<(second.branch_start + second.branch_count) |file, branches, first_row|:
+                        second_row: usize = branches[second_slot.usize()].usize()
+                        return true if first_row != second_row and static_if_chain_head(file, first_row) == static_if_chain_head(file, second_row)
+                false
+
         # Collect every extern whose native symbol is known: each `@link_name`-carrying one, and
-        # each top-level one under its own name.
-        def collect_native_externs(declarations: darray[Ast::Decl], top_level: bool, file: Ast::File&, indexes: AnnotationIndexes&, externs: mutable darray[NativeExtern]&) -> void:
+        # each top-level one under its own name. A `static if` branch known not to be taken for
+        # this target declares nothing, so its externs bind no symbol; the branches of any other
+        # enclosing it are recorded, ENCLOSING holding the first DEPTH of them.
+        def collect_native_externs(declarations: darray[Ast::Decl], top_level: bool, lexical_module: sview, file: Ast::File&, table: SymbolTable&, enclosing: mutable darray[u32]&, depth: usize, branches: mutable darray[u32]&, externs: mutable darray[NativeExtern]&) -> void:
             can Memory.Allocate, Abort.Panic:
-                for declaration in declarations |externs|:
+                for declaration in declarations |enclosing, branches, externs|:
                     match declaration:
                         Decl.Extern(extern_name, param_start, arity, variadic, callable, return_type_name, decorators, extern_position):
                             named: sview = extern_link_name_value(decorators, file.annotation_args)
                             symbol: sview = extern_name if named == "" and top_level else named
                             if symbol != "":
-                                pointer: bool = extern_return_flag(indexes, file.enum_annotations, "__extern_return_ptr", extern_name, extern_position.line, extern_position.offset)
-                                optional: bool = extern_return_flag(indexes, file.enum_annotations, "__extern_return_optional", extern_name, extern_position.line, extern_position.offset)
-                                externs.push(NativeExtern{symbol: symbol, name: extern_name, line: extern_position.line, callable: callable, arity: arity, variadic: variadic, return_head: return_type_name, return_pointer: pointer, return_optional: optional, param_start: param_start})
+                                pointer: bool = extern_return_flag(&table.annotation_indexes, file.enum_annotations, "__extern_return_ptr", extern_name, extern_position.line, extern_position.offset)
+                                optional: bool = extern_return_flag(&table.annotation_indexes, file.enum_annotations, "__extern_return_optional", extern_name, extern_position.line, extern_position.offset)
+                                branch_start: u32 = branches.count.u32()
+                                for row in enclosing[0:depth] |branches|:
+                                    branches.push(row)
+                                externs.push(NativeExtern{symbol: symbol, name: extern_name, line: extern_position.line, callable: callable, arity: arity, variadic: variadic, return_head: return_type_name, return_pointer: pointer, return_optional: optional, param_start: param_start, branch_start: branch_start, branch_count: depth.u32()})
                         Decl.Module(module_name, module_body, module_line):
-                            collect_native_externs(module_body, false, file, indexes, externs)
-                        Decl.Scoped(scoped_body, scoped_line):
-                            collect_native_externs(scoped_body, top_level, file, indexes, externs)
+                            collect_native_externs(module_body, false, module_name, file, table, enclosing, depth, branches, externs)
+                        Decl.Scoped(scoped_body, scoped_position):
+                            branch: (known: bool, selected: bool) = cpb_static_if_branch_selection(file, scoped_position.line, scoped_position.offset, lexical_module, table)
+                            row: usize = static_if_branch_row(file, scoped_position.line, scoped_position.offset)
+                            branch_depth: usize = depth + 1 if row < file.static_if_lines.count else depth
+                            enclosing <- enclosing.truncate(depth)
+                            enclosing.push(row.u32()) if row < file.static_if_lines.count
+                            collect_native_externs(scoped_body, top_level, lexical_module, file, table, enclosing, branch_depth, branches, externs) if not branch.known or branch.selected
                         _:
                             pass
 
@@ -130,9 +174,11 @@ extend Semantic:
         def check_extern_link_name_conflict(file: Ast::File&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 externs: mutable darray[NativeExtern] = []
-                collect_native_externs(file.top_decls, true, file, &table.annotation_indexes, externs)
+                enclosing: mutable darray[u32] = []
+                branches: mutable darray[u32] = []
+                collect_native_externs(file.top_decls, true, "", file, table, enclosing, 0, branches, externs)
                 names: mutable NativeTypeNames = NativeTypeNames{}
                 collect_native_type_names(file.top_decls, &names)
                 for index, current in externs.enumerate() |table| -> table:
-                    conflict: bool = any earlier in externs[0:index] where earlier.symbol == current.symbol and extern_signatures_differ(&earlier, &current, file.extern_params, &names)
+                    conflict: bool = any earlier in externs[0:index] where earlier.symbol == current.symbol and not in_exclusive_branches(&earlier, &current, &branches, file) and extern_signatures_differ(&earlier, &current, file.extern_params, &names)
                     table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ExternLinkNameConflict, name: current.name, line: current.line, expected: current.symbol, actual: "", expected_count: 1}) if conflict
