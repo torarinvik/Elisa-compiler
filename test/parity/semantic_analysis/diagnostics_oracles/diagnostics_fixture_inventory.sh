@@ -27,6 +27,7 @@ NAMES=(
     declarations/constants_and_constructors/const_enum_literal_argument
     declarations/constants_and_constructors/const_enum_primitive_argument
     declarations/constants_and_constructors/const_enum_primitive_initializer
+    declarations/duplicates_and_shadowing/extern_native_symbol_conflict
     error_handling/error_set_returns/raise_without_error_set
     regions/region_parameters/region_annotation_scalar
     regions/region_parameters/region_param_inference_failure
@@ -328,6 +329,7 @@ EXPECTS=(
     "argument 1 to \"number\" expects Channel, got int"
     "argument 1 to \"number\" expects Channel, got sview"
     "variable \"channel\" expects Channel, got int"
+    "extern link_name \"abs\" for \"abs\" has a signature that conflicts"
     "raise requires the current function to return an error union"
     "region annotation \`@owner\` is only valid on a function return type; named values do not carry an independent region"
     "cannot be returned with a region-less type"
