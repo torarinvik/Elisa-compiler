@@ -23,6 +23,7 @@ NAMES=(
     functions/contracts/ghost_field_default
     declarations/constants_and_constructors/const_enum_storage
     declarations/constants_and_constructors/const_enum_value
+    declarations/constants_and_constructors/const_enum_from_value
     error_handling/error_set_returns/raise_without_error_set
     regions/region_parameters/region_annotation_scalar
     regions/region_parameters/region_param_inference_failure
@@ -320,6 +321,7 @@ EXPECTS=(
     "cannot have a default value: it is verification-only"
     "storage type must be an explicit integer type, got bool"
     "value 300 does not fit storage type u8"
+    "argument 1 to \"Phase__from_value\" expects u8, got bool"
     "raise requires the current function to return an error union"
     "region annotation \`@owner\` is only valid on a function return type; named values do not carry an independent region"
     "cannot be returned with a region-less type"

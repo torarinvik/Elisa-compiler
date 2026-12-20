@@ -1,0 +1,118 @@
+# `Kind.from_value(raw)` — the checked conversion from an integer to a const enum.
+#
+# It returns the member of `Kind` whose value is `raw`, or `null` when no member has that
+# value. Elisa has no static methods, so the parser rewrites the call to a function it
+# synthesizes beside the caller, once per module and spelling of `Kind`:
+#
+#     def Native__SignalKind__from_value(raw: i64) -> Native::SignalKind?:
+#         return Native::SignalKind.Given if raw == Native::SignalKind.Given.i64()
+#         return Native::SignalKind.Stale if raw == Native::SignalKind.Stale.i64()
+#         return null
+#
+# The body only compares `raw` with each member's own value in the enum's storage type, so it
+# never reinterprets an integer as the enum, and a sparse enum's gaps are refused. `raw` has
+# the storage type the enum declares with `of`, or `i64` when it declares none. The members
+# come from the enum's parse metadata: the enum must be declared earlier in the compilation
+# unit, and a name that several const enums with different members share must be qualified
+# by its module. Otherwise the call is left as written and fails to resolve. The function is
+# synthesized only when a call names it, so programs that never convert are unchanged.
+# Mirrors stage0's parser/parser_enum_from_value.go.
+extend Parser:
+    private:
+        # The names along `Head` in `Head.from_value`, an identifier or a `::` chain of them;
+        # none for any other head.
+        def enum_value_head_names(head: Ast::Expr) -> darray[sview @source]:
+            can Abort.Panic, Memory.Allocate:
+                match head:
+                    Expr.Ident(name, _):
+                        [name]
+                    Expr.Scope(base, name, _):
+                        names: mutable darray[sview @source] = enum_value_head_names(base)
+                        names.push(name) if names.count > 0
+                        names
+                    _:
+                        []
+
+        # A fresh `Head` expression for each use, so no node has two meanings.
+        def enum_value_head(names: darray[sview @source], pos: Ast::Pos) -> Ast::Expr:
+            can Abort.Panic, Memory.Allocate:
+                for index in 1..<names.count |head: mutable Ast::Expr = (Ast::Expr.Ident(names[0], pos))| -> head:
+                    head <- (Ast::Expr.Scope(head, names[index], pos))
+
+        def enum_value_qualifier_matches(owner: sview, names: darray[sview @source]) -> bool:
+            can Abort.Panic, Memory.Allocate:
+                qualifier: mutable darray[u8] = []
+                for index in 0..<(names.count - 1) |qualifier|:
+                    if index > 0:
+                        qualifier.push(58)
+                        qualifier.push(58)
+                    for byte in names[index] |qualifier|:
+                        qualifier.push(byte)
+                return names.count > 1 and owner.len == qualifier.count and all position in 0..<qualifier.count where owner[position] == qualifier[position]
+
+        def enum_value_same_members(parser: Parser&, first: usize, second: usize) -> bool:
+            can Abort.Panic:
+                count: usize = parser.enum_decl_variant_counts[first]
+                return false if count != parser.enum_decl_variant_counts[second] or parser.enum_decl_storage_heads[first] != parser.enum_decl_storage_heads[second]
+                all offset in 0..<count where parser.enum_decl_variant_names[parser.enum_decl_variant_starts[first] + offset] == parser.enum_decl_variant_names[parser.enum_decl_variant_starts[second] + offset]
+
+        # The metadata row of the const enum `names` denotes: the one its module qualifier
+        # names, or any of those sharing its name when they agree on members and storage.
+        def enum_value_declaration(parser: Parser&, names: darray[sview @source]) -> (found: bool, row: usize):
+            can Abort.Panic, Memory.Allocate:
+                name: sview = names[names.count - 1]
+                candidates: darray[usize] = [row for row in 0..<parser.enum_decl_names.count if parser.enum_decl_is_const[row] and parser.enum_decl_names[row] == name]
+                return (false, 0) if candidates.count == 0
+                qualified: darray[usize] = [row for row in candidates if enum_value_qualifier_matches(parser.enum_decl_owners[row], names)]
+                return (true, qualified[0]) if qualified.count == 1
+                agree: bool = all row in candidates where enum_value_same_members(parser, candidates[0], row)
+                (agree, candidates[0])
+
+        def enum_value_storage_is_integer(storage: sview) -> bool:
+            storage == "i8" or storage == "i16" or storage == "i32" or storage == "i64" or storage == "isize" or storage == "u8" or storage == "u16" or storage == "u32" or storage == "u64" or storage == "usize"
+
+        # `Head.from_value` -> the conversion synthesized for `Head`, built here on first use.
+        # Any other `.from_value` is left alone, so a function of that name still resolves.
+        def enum_value_conversion_callee(parser: lmut Parser, callee: Ast::Expr) -> Ast::Expr:
+            can Abort.Panic, Memory.Allocate:
+                if callee is Expr.Field(head_expression, field, field_pos):
+                    return callee if field != "from_value"
+                    names: darray[sview @source] = enum_value_head_names(head_expression)
+                    return callee if names.count == 0
+                    declaration: (found: bool, row: usize) = enum_value_declaration(parser, names)
+                    return callee if not declaration.found
+                    written_storage: sview = parser.enum_decl_storage_heads[declaration.row]
+                    storage: sview = "i64" if written_storage == "" else written_storage
+                    return callee if not enum_value_storage_is_integer(storage)
+                    name_bytes: mutable darray[u8] = []
+                    for name in names |name_bytes|:
+                        append_machine_name_text(name_bytes, name)
+                        append_machine_name_text(name_bytes, "__")
+                    append_machine_name_text(name_bytes, "from_value")
+                    function_name: sview @source = NameStore::append(&parser.module_name_store, name_bytes, parser.name_store_chunk())
+                    synthesized: bool = any index in 0..<parser.value_conversion_names.count where parser.value_conversion_names[index] == function_name and parser.value_conversion_modules[index] == parser.current_module
+                    if not synthesized:
+                        # The synthesized nodes sit at the call, but with no width: a span equal to
+                        # the call's own would make the resolver's record of the `raw` reference in
+                        # the body claim the rewritten callee as a local binding.
+                        here: Ast::Pos = Ast::Pos{line: field_pos.line, column: field_pos.column, offset: field_pos.offset, end_line: field_pos.line, end_column: field_pos.column, end_offset: field_pos.offset}
+                        start: usize = parser.enum_decl_variant_starts[declaration.row]
+                        body: mutable darray[Ast::Stmt] @source = []
+                        for offset in 0..<parser.enum_decl_variant_counts[declaration.row] |body, names, here, storage, parser, start|:
+                            member: sview @source = parser.enum_decl_variant_names[start + offset]
+                            # return Head.Member if raw == Head.Member.storage()
+                            member_value: Ast::Expr = (Ast::Expr.Call((Ast::Expr.Field((Ast::Expr.Field(enum_value_head(names, here), member, here)), storage, here)), [], [], here))
+                            matches: Ast::Expr = (Ast::Expr.Binary((Ast::Expr.Ident("raw", here)), TokenKind.EqEq, member_value, here))
+                            returned: Ast::Expr? = (Ast::Expr.Field(enum_value_head(names, here), member, here))
+                            found_body: darray[Ast::Stmt] @source = [(Ast::Stmt.Return(returned, here))]
+                            body.push((Ast::Stmt.If(matches, found_body, [], here)))
+                        absent: Ast::Expr? = (Ast::Expr.Ident("null", here))
+                        body.push((Ast::Stmt.Return(absent, here)))
+                        params: mutable darray[Ast::ParamDecl] @source = []
+                        params.push(Ast::ParamDecl{name: "raw", type_expression: (Ast::Expr.Ident(storage, here)), is_mutable: false, has_default: false, default_value: (Ast::Expr.Invalid)})
+                        return_type: Ast::Expr? = (Ast::Expr.Unary(TokenKind.Question, enum_value_head(names, here), here))
+                        parser.pending_decls <- parser.pending_decls.push((Ast::Decl.Func(function_name, params, return_type, body, [], [], here)))
+                        parser.value_conversion_names <- parser.value_conversion_names.push(function_name)
+                        parser.value_conversion_modules <- parser.value_conversion_modules.push(parser.current_module)
+                    return (Ast::Expr.Ident(function_name, field_pos))
+                callee
