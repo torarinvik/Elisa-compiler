@@ -95,7 +95,9 @@ an adapter that converts to and from `f32` instead.
 A const enum, as a parameter, a result or a record field, crosses as the
 integer it is stored as, range-checked against that integer type. Write it
 with its module path, `Activation::Kind`, to name one module's enum where
-another module declares an enum of the same name.
+another module declares an enum of the same name. The path names the enum in
+any `extend` of that module as well, and a view field of such an enum takes a
+buffer of its integer type.
 
 Text inputs accept `str` or UTF-8 `bytes`, including inside records and
 containers. Invalid UTF-8 is rejected before calling native code. `cstr`

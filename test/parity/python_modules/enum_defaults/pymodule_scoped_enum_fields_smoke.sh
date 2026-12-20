@@ -6,6 +6,8 @@
 # there. A parameter of such a type crosses the same way, and a returned record
 # gives the integers back. When a module alias is named like a real module, the
 # path means the alias's target, as in Elisa-core: `Mode::Kind` is then Other's u8.
+# An enum declared in an `extend` of its module crosses the same way, as a field and
+# as the elements of a view field.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../../../.." && pwd)
@@ -17,6 +19,7 @@ PYTHON_CONFIG="${PYTHON_CONFIG:-$ELISA_PYTHON314_CONFIG}"
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
 SOURCE="$ROOT/test/repro/python_modules/enum_lookup/pymodule_scoped_enum_fields.elisa"
 ALIASED_SOURCE="$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_aliased_enum_field.elisa"
+EXTENDED_SOURCE="$ROOT/test/repro/python_modules/enum_lookup/pymodule_extended_enum_fields.elisa"
 
 if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROOT/build/runtime/elisacore_runtime.o" ]]; then
     echo "pymodule scoped enum fields smoke SKIP (Python/Homebrew clang/runtime unavailable)"
@@ -58,9 +61,14 @@ PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so -o "$WORK/layer_models$SUFFIX" "$SOURCE" >/dev/null
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so -o "$WORK/aliased_enum_field$SUFFIX" "$ALIASED_SOURCE" >/dev/null
+PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
+    bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so -o "$WORK/extended_enum_fields$SUFFIX" "$EXTENDED_SOURCE" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
+from array import array
+
 import aliased_enum_field
+import extended_enum_fields
 import layer_models
 
 models = [
@@ -92,5 +100,12 @@ except (OverflowError, ValueError) as exc:
     assert ".kind" in str(exc), exc
 else:
     raise AssertionError("a kind past the u8 that the alias `Mode` names was accepted")
+assert extended_enum_fields.squares({"first": 1, "kinds": array("q", [0, 1, 1])}) == 3
+try:
+    extended_enum_fields.squares({"first": 0, "kinds": array("d", [1.0])})
+except TypeError as exc:
+    assert "kinds" in str(exc), exc
+else:
+    raise AssertionError("a column of floats was taken as the extended enum's i64 kinds")
 print("pymodule scoped enum fields smoke OK")
 PY
