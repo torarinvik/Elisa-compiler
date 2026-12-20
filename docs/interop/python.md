@@ -151,6 +151,21 @@ naming the two arguments when one that the call writes overlaps another.
 Passing one buffer twice and passing two overlapping `memoryview` slices are
 both refused; arguments that are only read may share memory.
 
+### Copying dense float rows
+
+Include `"std:python_rows.elisa"` in a Stage1 CPython extension to use
+`PythonRows::copy(rows, width, values)`. Supply an exact list or tuple
+of nonempty, equal-width built-in tuples of finite built-in floats and
+a private mutable FP64 view with exactly one slot per element. The
+function fills the view in row order without invoking conversion hooks.
+It returns false on empty input, a shape mismatch or an invalid element.
+Discard the entire output on failure because a prefix may have been written.
+
+Keep the GIL on this path. On free-threaded CPython the copy holds the
+outer container's critical section. The module emitter supplies the C
+accessors when the declaration is present. Standalone Elisa kernels
+can take the populated view directly and omit this Python-only include.
+
 ## Callable parameters
 
 A parameter of a function type, such as `step: fn(i64) -> i64`, takes a
