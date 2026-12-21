@@ -57,6 +57,11 @@
 #   fuzz_callarg_mutref_*        `use(&buf, buf.as_sview())`: the callee grows buf, reads s (F3)
 #   fuzz_aff_closure_*           a closure moving a captured affine value is one-shot (F12)
 #   fuzz_drain/move_with_live_*  a ref/view into xs read after `move xs` / a drain (F16)
+# Round 7 (stores written in the function itself, through a reference parameter):
+#   holder_direct_*_store        `holder.label <- bytes.as_sview()`, `holder.values <- local[:]`
+#                                and the same through a local name (run-proven stale read)
+#   holder_direct_caller_and_scalar_stores.pos  numbers, caller views and literals stored
+#                                the same way
 # Each .neg must be REJECTED by the semantic layer (not a backend decline); each .pos twin
 # (same shape, no escape) must still compile to a non-empty object.
 set -u
