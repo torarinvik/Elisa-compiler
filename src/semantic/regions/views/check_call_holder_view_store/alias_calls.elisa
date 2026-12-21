@@ -162,43 +162,72 @@ extend Semantic:
                     _:
                         return ""
 
-        # A chain starting with a direct call and repeatedly invoking the same
-        # unique darray transformer has no field dispatch. Each step returns
-        # exactly the receiver type required by the next step.
+        # The return type of the only source function named NAME, or 0 when there is none
+        # or more than one.
+        def chv_unique_function_result(name: sview, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                for symbol in table.symbols |found: mutable u32 = 0| -> found:
+                    if symbol.name == name:
+                        return 0 if found != 0 or symbol.kind != SymbolKind.Func or symbol.line == 0 or symbol.return_type_id == 0
+                        found <- symbol.return_type_id
+
+        # `make(x).grow(y)`: a method on the result of a call has no field dispatch when
+        # the call is to the only source function of its name, that function returns a
+        # darray, and the method is the only source function of its name and takes exactly
+        # that darray type first.
         def chv_array_chain(receiver: Ast::Expr, method: sview, table: SymbolTable&) -> bool:
             can Memory.Allocate, Abort.Panic:
-                head: mutable Ast::Expr = receiver
-                while head is Expr.Call(callee, _, _, _) |head|:
-                    match callee:
-                        Expr.Field(previous, member, _):
-                            return false if member != method
-                            head <- previous
-                        Expr.Scope(_, name, _) | Expr.Ident(name, _):
-                            return false if name != method
-                            break
+                made: u32 =
+                    match receiver:
+                        Expr.Call(Expr.Field(_, name, _), _, _, _) | Expr.Call(Expr.Scope(_, name, _), _, _, _) | Expr.Call(Expr.Ident(name, _), _, _, _):
+                            chv_unique_function_result(name, table)
                         _:
-                            return false
-                return false if not (head is Expr.Call(_, _, _, _))
-                result: u32 =
-                    for symbol in table.symbols |found: mutable u32 = 0| -> found:
-                        if symbol.name == method:
-                            return false if found != 0 or symbol.kind != SymbolKind.Func or symbol.line == 0 or symbol.return_type_id == 0
-                            found <- symbol.return_type_id
-                return false if result == 0 or interned_kind(result, table) != SemTypeKind.Container or interned_name(result, table) != "darray"
+                            0
+                return false if made == 0 or interned_kind(made, table) != SemTypeKind.Container or interned_name(made, table) != "darray"
+                return false if chv_unique_function_result(method, table) == 0
                 parameter: mutable u32 = function_param_chain_head(table, method)
-                while parameter != SYMBOL_INDEX_ROW_NONE |parameter, table, method, result|:
+                while parameter != SYMBOL_INDEX_ROW_NONE |parameter, table, method, made|:
                     slot: usize = parameter.usize()
                     if table.function_param_owner[slot] == method:
-                        return slot < table.function_param_type_id.count and table.function_param_type_id[slot] == result
+                        return slot < table.function_param_type_id.count and table.function_param_type_id[slot] == made
                     parameter <- table.function_param_name_next[slot]
                 false
+
+        # A call that can only produce a darray of numbers, truth values or characters: it is
+        # written `M::f(..)`, `f(..)` with no local of that name, or as a method this check
+        # resolves, and the only source function of that name returns such a darray. The
+        # value is storage of its own: it carries no view of what the call was handed.
+        def chv_call_makes_scalar_darray(expression: Ast::Expr, binders: darray[sview]&, flow: CHVViewFlow&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Paren(inner, _):
+                        chv_call_makes_scalar_darray(inner, binders, flow, table)
+                    Expr.Call(callee, _, _, _):
+                        name: sview =
+                            match callee:
+                                Expr.Scope(_, scoped_name, _):
+                                    scoped_name
+                                Expr.Ident(direct_name, _):
+                                    direct_name
+                                Expr.Field(receiver, method, _):
+                                    method if chv_has_direct_method_summary(receiver, method, binders, flow, table) else ""
+                                _:
+                                    ""
+                        return false if name == "" or chv_flow_latest(flow, name) < flow.names.count or (any binder in binders where binder == name)
+                        made: u32 = chv_unique_function_result(name, table)
+                        return false if made == 0 or interned_kind(made, table) != SemTypeKind.Container or interned_name(made, table) != "darray" or interned_elem_count(made, table) != 1
+                        element: SemTypeKind = interned_kind(interned_elem(made, 0, table), table)
+                        element == SemTypeKind.Int or element == SemTypeKind.Float or element == SemTypeKind.Bool or element == SemTypeKind.Char
+                    _:
+                        false
 
         # A built-in `push` or `extend` copies its argument's elements into the receiver. A darray
         # of plain scalars holds those copies only, never a view of the argument's storage, so
         # `buffer.extend(local[:])` stores nothing that outlives `local`.
-        def chv_grows_scalar_darray(receiver: Ast::Expr, method: sview, flow: CHVViewFlow&, summary: StoreThroughSummary&) -> bool:
+        def chv_grows_scalar_darray(receiver: Ast::Expr, method: sview, binders: darray[sview]&, flow: CHVViewFlow&, summary: StoreThroughSummary&, table: SymbolTable&) -> bool:
             can Memory.Allocate, Abort.Panic:
                 return false if (method != "push" and method != "extend") or sts_is_declared(summary, method)
+                return true if chv_call_makes_scalar_darray(receiver, binders, flow, table)
                 row: usize = chv_flow_latest(flow, chv_grown_array(receiver, summary))
                 return false if row >= flow.names.count or row >= flow.binding_types.count or not flow.binding_type_known[row]
                 if flow.binding_types[row] is type_expression:
@@ -211,10 +240,12 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 return false if any binder in binders where binder == method
                 return false if chv_flow_latest(flow, method) < flow.names.count
-                return false if any field in table.struct_field_name where field == method
+                # A darray has no fields, so a struct field of the method's name elsewhere in
+                # the unit cannot be what a method on a call's darray result names.
                 if receiver is Expr.Call(_, _, _, _):
                     return false if any shadow in flow.scalar_calls.shadow_names where shadow == method
                     return chv_array_chain(receiver, method, table)
+                return false if any field in table.struct_field_name where field == method
                 match receiver:
                     Expr.Ident(name, _):
                         row: usize = chv_flow_latest(flow, name)
@@ -265,7 +296,7 @@ extend Semantic:
                         # Growing a darray this function owns copies the argument into local storage.
                         method_receiver_row: usize = chv_flow_latest(flow, chv_grown_array(receiver, summary))
                         return if (method == "push" or method == "extend") and method_receiver_row < flow.names.count and flow.owned[method_receiver_row]
-                        return if chv_grows_scalar_darray(receiver, method, flow, summary)
+                        return if chv_grows_scalar_darray(receiver, method, binders, flow, summary, table)
                         if sts_is_declared(summary, method) and chv_has_direct_method_summary(receiver, method, binders, flow, table) and not chv_call_has_named_arguments(argument_names):
                             chv_check_call_target(method, method_arguments, method_owned_views, method_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
                         else:
