@@ -62,6 +62,10 @@
 #                                and the same through a local name (run-proven stale read)
 #   holder_direct_caller_and_scalar_stores.pos  numbers, caller views and literals stored
 #                                the same way
+#   view_*_element_store         `labels[0] <- bytes.as_sview()` through a `mutable view[sview]`
+#                                parameter or the view field of a struct passed by value
+#                                (both compilers accepted it); .pos: another caller element,
+#                                a literal, a passed view and a number stored the same way
 # Each .neg must be REJECTED by the semantic layer (not a backend decline); each .pos twin
 # (same shape, no escape) must still compile to a non-empty object.
 set -u

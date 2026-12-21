@@ -316,11 +316,96 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 any index in 0..<view_names.count where view_names[index] == name and index < view_values.count and chv_forms_owned_view(view_values[index], view_names, view_values, flow, depth + 1)
 
-        # Whether `target <- value` stores a view of this function's own storage through a
-        # caller's reference, where it dangles once the function returns:
-        # `holder.label <- bytes.as_sview()`. A scalar field holds no view.
+        # Whether `target <- value` stores a view of this function's own storage where the
+        # caller reads it once the function has returned: through a caller's reference
+        # (`holder.label <- bytes.as_sview()`), or into an element of a view the caller
+        # passed (`labels[0] <- bytes.as_sview()`). A scalar field holds no view.
         def chv_direct_store_escapes(target: Ast::Expr, value: Ast::Expr, target_root: sview, target_aliases_caller: bool, ref_params: darray[sview]&, view_names: darray[sview]&, view_values: darray[Ast::Expr]&, flow: CHVViewFlow&) -> bool:
             can Memory.Allocate, Abort.Panic:
-                return false if not target_aliases_caller and not (any ref_name in ref_params where ref_name == target_root)
+                through_reference: bool = target_aliases_caller or (any ref_name in ref_params where ref_name == target_root)
+                return false if not through_reference and not chv_stores_caller_view_element(target, target_root, view_names, flow)
                 return false if chv_is_known_scalar(target, flow, 0)
                 chv_forms_owned_view(value, view_names, view_values, flow, 0)
+
+        # Whether TYPE is a view whose elements are views themselves: `mutable view[sview]`.
+        def chv_type_is_view_of_views(type_expression: Ast::Expr) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Index(Expr.Ident(head_name, _), element, _):
+                        return head_name == "view" and exclusivity_type_is_view(element)
+                    Expr.Unary(operator, operand, _):
+                        return operator != TokenKind.Ampersand and chv_type_is_view_of_views(operand)
+                    Expr.Paren(inner, _):
+                        return chv_type_is_view_of_views(inner)
+                    _:
+                        return false
+
+        # The struct a by-value type names, or "" for any other type.
+        def chv_type_struct_name(type_expression: Ast::Expr) -> sview:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Ident(type_name, _):
+                        return type_name
+                    Expr.Unary(operator, operand, _) if operator != TokenKind.Ampersand:
+                        return chv_type_struct_name(operand)
+                    Expr.Paren(inner, _):
+                        return chv_type_struct_name(inner)
+                    _:
+                        return ""
+
+        def chv_view_of_views_fields(declarations: darray[Ast::Decl]) -> darray[CHVCollectionField]:
+            can Memory.Allocate, Abort.Panic:
+                owners: mutable darray[sview] = []
+                members: mutable darray[darray[Ast::StructMember]] = []
+                chv_collect_structs(declarations, owners, members)
+                for index, owner in owners.enumerate() |fields: mutable darray[CHVCollectionField] = []| -> fields:
+                    for member in members[index] |fields|:
+                        fields.push(CHVCollectionField{owner: owner, name: member.name, element: member.type_expression}) if chv_type_is_view_of_views(member.type_expression)
+
+        # Whether FIELD of the struct OWNER, or any of its fields when FIELD is "", is a
+        # view whose elements are views.
+        def chv_field_is_view_of_views(owner: sview, field: sview, fields: CHVScalarFields&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                any declared in fields.views_of_views where declared.owner == owner and (field == "" or declared.name == field)
+
+        # Whether a parameter of this type shows the caller's own elements and those elements
+        # are views: a view of views, or a struct, passed by value too, with such a field.
+        def chv_type_shows_caller_views(type_expression: Ast::Expr, fields: CHVScalarFields&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if chv_type_is_view_of_views(type_expression)
+                owner: sview = chv_type_struct_name(type_expression)
+                owner != "" and chv_field_is_view_of_views(owner, "", fields)
+
+        # Whether TARGET is an element of a view the caller passed: of a view parameter
+        # (`labels[0]`) or of the view field of a struct parameter (`rows.labels[0]`).
+        # LOCAL_NAMES are the names the function declares; a view declared here may show
+        # the function's own storage.
+        def chv_stores_caller_view_element(target: Ast::Expr, target_root: sview, local_names: darray[sview]&, flow: CHVViewFlow&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if any local_name in local_names where local_name == target_root
+                row: usize = chv_flow_latest(flow, target_root)
+                return false if row >= flow.names.count or flow.owned[row] or not flow.caller_rooted[row]
+                if flow.binding_types[row] is root_type:
+                    match target:
+                        Expr.Paren(inner, _):
+                            return chv_stores_caller_view_element(inner, target_root, local_names, flow)
+                        Expr.Index(Expr.Ident(_, _), _, _):
+                            return chv_type_is_view_of_views(root_type)
+                        Expr.Index(Expr.Field(Expr.Ident(_, _), field, _), _, _):
+                            owner: sview = chv_type_struct_name(root_type)
+                            return owner != "" and chv_field_is_view_of_views(owner, field, flow.scalar_calls.fields)
+                        _:
+                            return false
+                false
+
+        def chv_declares_view_of_views_parameter(declarations: darray[Ast::Decl]) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations:
+                    match declaration:
+                        Decl.Func(params: parameters, _):
+                            return true if any parameter in parameters where chv_type_is_view_of_views(parameter.type_expression)
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            return true if chv_declares_view_of_views_parameter(body)
+                        _:
+                            pass
+                return false
