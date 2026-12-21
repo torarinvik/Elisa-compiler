@@ -141,7 +141,7 @@ Error sets, error unions, `try`, `catch` and `raise`: name resolution of error f
 | Folder | Programs | What the programs check |
 |---|---|---|
 | `catch_aliases_and_branches` | 19 | `catch` through aliases, global and nested names, static branches and value-arm prefixes. |
-| `catch_qualified_families` | 13 | `catch` over module-qualified and multi-family error sets: exhaustiveness and subsets. |
+| `catch_qualified_families` | 14 | `catch` over module-qualified and multi-family error sets: exhaustiveness, subsets and the value an error arm binds. |
 | `catch_subsets_and_payloads` | 14 | `catch` over subsets and composite payloads, including payloads that cross the C ABI. |
 | `error_calls_and_families` | 17 | Calling fallible functions through module paths, default and named arguments, callbacks and generics. |
 | `error_set_parameters` | 20 | Error-set parameters and payloads, and the local declarations that shadow imported error sets. |
@@ -196,7 +196,7 @@ Modules, imports, private sections, static branches, and the authority to read o
 |---|---|---|
 | `global_authority` | 17 | Which functions may read or write a global, and globals shadowed by locals and parameters. |
 | `imports_and_aliases` | 17 | Import conflicts, wildcard and selective imports, alias cycles and type path aliases. |
-| `module_namespacing` | 18 | Names declared inside modules: constants, enums, structs and aliases with the same spelling elsewhere. |
+| `module_namespacing` | 19 | Names declared inside modules: constants, enums, structs and aliases with the same spelling elsewhere, and struct constants read from outside their module. |
 | `module_struct_fields` | 13 | Struct fields and qualified names across modules. |
 | `private_visibility` | 18 | Private declarations: calls to them through aliases, imports and static branches. |
 | `static_if_and_blocks` | 15 | `static if` and `static` blocks: which branch is active and which runtime calls they may make. |
@@ -210,7 +210,7 @@ Loops, blocks, conditionals, `defer`, pattern matching and state machines.
 |---|---|---|
 | `loops_blocks_and_conditionals` | 12 | Loops, `defer`, block values and conditional expressions. |
 | `matching_and_state_machines` | 9 | `match` and `when`, pattern bindings and state machines. |
-| `fold_forms` | 4 | Fold comprehensions with two loop variables, several accumulators and an early `while` stop. |
+| `fold_forms` | 6 | Fold comprehensions with two loop variables, several accumulators, an early `while` stop, a wildcard loop variable and a module-level fixed array as the source. |
 
 ### `collections`
 
