@@ -109,7 +109,8 @@ PY
 # A checkout without a product (a new worktree) adopts the product of another worktree of the
 # same repository when it is fresh against this checkout's sources: the provenance check
 # compares their content, so a worktree made from a seeded branch needs no seed of its own.
-# The copy is newer than every source, as a product built here would be.
+# The copy is newer than every source, as a product built here would be. It is snapshotted
+# while it is fresh, so the rebuild after the first edit has a bootstrap to build with.
 adopt_sibling_product() {
   local worktree candidate runtime_object
   while IFS= read -r worktree; do
@@ -151,9 +152,16 @@ snapshot_sibling_product() {
   return 1
 }
 
-if [[ ! -e "$BIN" && -z "$(newest_snapshot)" ]]; then
-  adopt_sibling_product && exit 0
-  snapshot_sibling_product || true
+# A checkout with no snapshot takes its bootstrap from a sibling worktree: it adopts a
+# product that is fresh here, or else snapshots one that is fresh in its own worktree. A
+# product adopted before adoption snapshotted it, and since made stale by an edit, takes
+# the second way too.
+if [[ -z "$(newest_snapshot)" ]]; then
+  if [[ ! -e "$BIN" ]] && adopt_sibling_product; then
+    snapshot_product
+    exit 0
+  fi
+  product_is_fresh || snapshot_sibling_product || true
 fi
 
 if product_is_fresh; then
