@@ -19,4 +19,40 @@ status=0
 "$WORK/cast" || status=$?
 [ "$status" -eq 3 ] || { echo "holder cast scalar smoke FAIL: exited $status, expected 3" >&2; exit 1; }
 
+# A helper may copy a scalar from a local array, but forwarding its
+# slice into a caller-owned field would outlive the array.
+cat >"$WORK/copy.elisa" <<'ELISA'
+struct Holder:
+    values: mutable view[i64]
+
+def store(holder: mutable Holder&, values: view[i64]) -> void can[Abort.Panic]:
+    holder.values[0] <- values[0]
+
+def forward(holder: mutable Holder&, values: view[i64]) -> void can[Abort.Panic]:
+    store(holder, values) can Abort.Panic
+
+def fill(holder: mutable Holder&) -> void can[Abort.Panic]:
+    local: i64[2] = [7, 8]
+    forward(holder, local[:]) can Abort.Panic
+
+def main() -> i32 can[Abort.Panic]:
+    data: mutable i64[2] = []
+    _ = |data|
+        holder: mutable Holder = Holder{values: data[:]}
+        fill(&holder) can Abort.Panic
+    0 if data[0] == 7 and data[1] == 0 else 1
+ELISA
+driver="$ROOT/scripts/elisac_stage1.sh"
+export ELISA_STAGE1_BIN="$STAGE1"
+bash "$driver" -emit exe -o "$WORK/copy" "$WORK/copy.elisa"
+"$WORK/copy"
+sed -e 's/values: mutable view/mutable values: view/' \
+    -e 's/holder.values\[0\] <- values\[0\]/holder.values <- values/' \
+    "$WORK/copy.elisa" >"$WORK/retain.elisa"
+if bash "$driver" -emit obj -o "$WORK/retain.o" "$WORK/retain.elisa" >"$WORK/log" 2>&1; then
+    echo "holder retained a view of a local array" >&2
+    exit 1
+fi
+grep -F 'store into longer-lived storage through argument 1' "$WORK/log" || { cat "$WORK/log" >&2; exit 1; }
+
 echo "holder cast scalar smoke OK"
