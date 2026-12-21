@@ -100,10 +100,18 @@ fi
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$REPO_ROOT/scripts/platform.sh"
-# The Stage0 tree is ELISA_CORE, else the checkout that holds ELISACORE_BIN
-# (<core>/compiler/bin/elisac), else the Elisa-core checkout beside this repository.
+# The Stage0 tree is ELISA_CORE, else the checkout whose sources ELISA_STAGE0_SOURCE_ROOT
+# names (<core>/compiler), else the one that holds ELISACORE_BIN (<core>/compiler/bin/elisac),
+# else the Elisa-core checkout beside this repository. An installed ELISACORE_BIN lies
+# outside any checkout, so a candidate counts only when it holds Stage0's standard library.
+is_stage0_tree() { [[ -d "$1/compiler/runtime/elisacore_std" ]]; }
+if [[ -z "${ELISA_CORE:-}" && -n "${ELISA_STAGE0_SOURCE_ROOT:-}" ]]; then
+    candidate="$(cd -- "$ELISA_STAGE0_SOURCE_ROOT/.." 2>/dev/null && pwd)"
+    if is_stage0_tree "$candidate"; then ELISA_CORE="$candidate"; fi
+fi
 if [[ -z "${ELISA_CORE:-}" && -n "${ELISACORE_BIN:-}" && -x "$ELISACORE_BIN" ]]; then
-    ELISA_CORE="$(cd -- "$(dirname -- "$ELISACORE_BIN")/../.." && pwd)"
+    candidate="$(cd -- "$(dirname -- "$ELISACORE_BIN")/../.." && pwd)"
+    if is_stage0_tree "$candidate"; then ELISA_CORE="$candidate"; fi
 fi
 export ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 # The fixtures exercise the Arena type and `in OWNER:` blocks, which user code may not use.
