@@ -9,7 +9,13 @@ FIXTURES="$REPO_ROOT/test/parity/fixtures/mutual_decreases"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-"$WRAPPER" -emit obj -O0 -o "$WORK/valid.o" "$FIXTURES/mutual_decreases_valid.elisa"
+valid_output="$("$WRAPPER" -emit obj -O0 -o "$WORK/valid.o" "$FIXTURES/mutual_decreases_valid.elisa" 2>&1)"
+# Each call there follows an `if remaining <= 1: return` exit, so `remaining - 1` meets the
+# callee's `requires remaining > 0`; Stage0 proves it, and so must Stage1.
+if [[ "$valid_output" == *'could not be proven'* ]]; then
+    printf 'mutual-decreases regression: the guarded calls were left unproved\n%s\n' "$valid_output" >&2
+    exit 1
+fi
 "$WRAPPER" -emit obj -O0 -o "$WORK/measure-not-first.o" "$FIXTURES/mutual_decreases_measure_not_first.elisa"
 "$WRAPPER" -emit obj -O0 -o "$WORK/capture-not-shadow.o" "$FIXTURES/mutual_decreases_capture_not_shadow.elisa"
 "$WRAPPER" -emit obj -O0 -o "$WORK/capture-reference-args.o" "$FIXTURES/mutual_decreases_capture_with_reference_args.elisa"
