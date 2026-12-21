@@ -19,16 +19,23 @@ status=0
 "$WORK/cast" || status=$?
 [ "$status" -eq 3 ] || { echo "holder cast scalar smoke FAIL: exited $status, expected 3" >&2; exit 1; }
 
-# A helper may copy a scalar from a local array, but forwarding its
-# slice into a caller-owned field would outlive the array.
+# A helper may copy a scalar from a local array, or store what it computes from
+# such scalars, but forwarding its slice into a caller-owned field would outlive
+# the array.
 cat >"$WORK/copy.elisa" <<'ELISA'
 struct Holder:
     values: mutable view[i64]
+    total: mutable i64
 
 def store(holder: mutable Holder&, values: view[i64]) -> void can[Abort.Panic]:
     holder.values[0] <- values[0]
+    holder.total <- holder.total + -values[1] * 2
+
+def differs(holder: mutable Holder&, values: view[i64]) -> bool can[Abort.Panic]:
+    any i in 0..<values.len where holder.values[i] != values[i]
 
 def forward(holder: mutable Holder&, values: view[i64]) -> void can[Abort.Panic]:
+    return if not differs(holder, values)
     store(holder, values) can Abort.Panic
 
 def fill(holder: mutable Holder&) -> void can[Abort.Panic]:
@@ -37,10 +44,11 @@ def fill(holder: mutable Holder&) -> void can[Abort.Panic]:
 
 def main() -> i32 can[Abort.Panic]:
     data: mutable i64[2] = []
-    _ = |data|
-        holder: mutable Holder = Holder{values: data[:]}
+    total: i64 = |data|
+        holder: mutable Holder = Holder{values: data[:], total: 20}
         fill(&holder) can Abort.Panic
-    0 if data[0] == 7 and data[1] == 0 else 1
+        holder.total
+    0 if data[0] == 7 and data[1] == 0 and total == 4 else 1
 ELISA
 driver="$ROOT/scripts/elisac_stage1.sh"
 export ELISA_STAGE1_BIN="$STAGE1"
@@ -51,6 +59,22 @@ sed -e 's/values: mutable view/mutable values: view/' \
     "$WORK/copy.elisa" >"$WORK/retain.elisa"
 if bash "$driver" -emit obj -o "$WORK/retain.o" "$WORK/retain.elisa" >"$WORK/log" 2>&1; then
     echo "holder retained a view of a local array" >&2
+    exit 1
+fi
+grep -F 'store into longer-lived storage through argument 1' "$WORK/log" || { cat "$WORK/log" >&2; exit 1; }
+
+# A query that only compares stores nothing, but one that calls a storing helper
+# still stores what the helper does.
+sed -e 's/values: mutable view/mutable values: view/' \
+    -e 's/where holder.values\[i\] != values\[i\]/where kept(holder, values)/' \
+    -e 's/^def differs/def kept(holder: mutable Holder\&, values: view[i64]) -> bool:\
+    holder.values <- values\
+    true\
+\
+def differs/' \
+    "$WORK/copy.elisa" >"$WORK/query.elisa"
+if bash "$driver" -emit obj -o "$WORK/query.o" "$WORK/query.elisa" >"$WORK/log" 2>&1; then
+    echo "a query's helper retained a view of a local array" >&2
     exit 1
 fi
 grep -F 'store into longer-lived storage through argument 1' "$WORK/log" || { cat "$WORK/log" >&2; exit 1; }
