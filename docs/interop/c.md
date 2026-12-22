@@ -45,12 +45,27 @@ and stack slots exactly as a C pointer and a `size_t` do, however many
 parameters come before them. The caller keeps the memory; the view borrows
 it for the call only.
 
+An exported function may grow a container only in a value that owns the region
+the container lives in ([owned regions](../language/memory_and_ownership/regions.md#a-region-that-a-value-owns)).
+The memory an export allocates otherwise ends with the call, so growing a
+plain `mutable darray[T]&`, or a struct that holds one, is refused.
+
 A view cannot be an export's result, since C has no view type. Fill a
 `mutable view[T]` parameter the caller passes instead. The compiler says so:
 
 ```text
 export func "first_value" cannot return a view: C has no view type; fill a mutable view parameter the caller passes instead
 ```
+
+A callback, `fn(mutable void&, i64) -> void`, is a C function pointer. Its parameters and
+result are spelled as an exported function's are, without the `void&` keeping its `mutable`:
+
+```c
+int64_t visit_callback(void (*arg0)(void *arg0, int64_t arg1, double *arg2), void *arg1, double *arg2);
+```
+
+A callback cannot take or return a struct by value, and it cannot be fallible; the header is
+refused then. Pass a reference to the struct instead.
 
 ## From Python with ctypes
 

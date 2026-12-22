@@ -22,3 +22,8 @@ wrap a call in `can Time.Read:` as above. Stage0 warns about a call without that
 yet. The function exists on macOS, Linux and FreeBSD (`clock_gettime` with
 `CLOCK_MONOTONIC`) and on Windows (`QueryPerformanceCounter`); a WebAssembly target
 has no definition of it.
+
+`monotonic_clock_read(clock, &time)` reads any clock of the system by its number into a
+`MonotonicClockTime`, in seconds and nanoseconds, and returns nought on success. The number
+of the clock above is `MONOTONIC_CLOCK_ID`. Windows also has `THREAD_CPU_CLOCK_ID`, the
+processor time the calling thread has used, in steps of about 16 milliseconds.

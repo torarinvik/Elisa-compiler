@@ -186,7 +186,7 @@ Functions as values, overloads and call arguments.
 | Folder | Programs | What the programs check |
 |---|---|---|
 | `lambdas_and_function_values` | 18 | Lambdas, function values and callbacks, including fallible ones. |
-| `overloads_and_arguments` | 13 | Overload selection, named and variadic arguments. |
+| `overloads_and_arguments` | 14 | Overload selection, named and variadic arguments. |
 
 ### `modules_and_visibility`
 

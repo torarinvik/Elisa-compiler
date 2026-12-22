@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Stable storage from elisacore_std/posix_file.elisa: run the fixture on the host, which writes a
-# file and synchronizes its contents and its name, and compile it for each POSIX target. Darwin
+# file and synchronizes its contents and its name, and compile it for each POSIX target and Windows. Darwin
 # must ask for F_FULLFSYNC, since its fsync leaves data in the drive's cache, and fall back to
 # fsync where a filesystem refuses it; Linux and FreeBSD have only fsync.
 set -euo pipefail
@@ -28,4 +28,7 @@ grep -Eq "call i32 \(i32, i32, \.\.\.\) @fcntl\(i32 %[^,]*, i32 51" "$WORK/aarch
 for triple in x86_64-unknown-linux-gnu x86_64-unknown-freebsd; do
     ! grep -q "@fcntl(" "$WORK/$triple.ll" || fail "$triple asks for a Darwin-only fcntl command"
 done
+"$STAGE1" -emit llvm -O0 -target-triple aarch64-w64-windows-gnu -o "$WORK/windows.ll" "$SOURCE" >"$WORK/windows.out" 2>&1 \
+    || fail "Windows did not compile: $(cat "$WORK/windows.out")"
+grep -q "@FlushFileBuffers(" "$WORK/windows.ll" || fail "Windows does not synchronize with FlushFileBuffers"
 echo 'synchronize smoke OK'

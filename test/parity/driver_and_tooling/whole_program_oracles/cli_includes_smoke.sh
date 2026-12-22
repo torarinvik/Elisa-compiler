@@ -313,6 +313,21 @@ else
     fail "include_directory_without_value: the missing value was not reported"
 fi
 
+# --- 9. An empty included file --------------------------------------------------------------
+# It adds nothing. Counted as a failed expansion, it made the driver compile the top source
+# without any of its includes, and declarations went missing with no word about why.
+total=$((total + 1))
+mkdir -p "$WORK/empty"
+: > "$WORK/empty/empty.elisa"
+printf 'def before() -> i64:\n    1\ninclude "./empty.elisa"\ndef after() -> i64:\n    2\n' > "$WORK/empty/middle.elisa"
+printf 'include "./middle.elisa"\ndef main() -> i64:\n    before() + after()\n' > "$WORK/empty/main.elisa"
+RUN "$BIN" -emit ast -o "$WORK/empty.ast" "$WORK/empty/main.elisa" >"$WORK/empty.stderr" 2>&1
+if [ "$(grep -cE '^def (before|after|main)\(' "$WORK/empty.ast")" -eq 3 ]; then
+    ok
+else
+    fail "empty_include: declarations beside an empty include are missing: $(head -c 300 "$WORK/empty.ast" "$WORK/empty.stderr")"
+fi
+
 if [ "$pass" -ne "$total" ]; then
     echo "cli_includes_smoke FAILED: passed=$pass total=$total"
     exit 1
