@@ -45,7 +45,7 @@ refused_accesses() {
     sed -n "s/.*$2\.elisa:\([0-9]*:[0-9]*\)-.*mutable global [a-z]* requires can\[Global\].*/\1/p" "$WORK/$2.$1.log" | sort -u
 }
 
-for run in arm_values_run arm_statements_run arm_endings_run arm_tuples_run; do
+for run in arm_values_run arm_statements_run arm_endings_run arm_tuples_run returned_records_run; do
     for compiler in stage0 stage1; do
         for level in -O0 -O2; do
             compile_object "$compiler" "$run" "$level" || fail "$compiler $level refused $run: $(cat "$WORK/$run.$compiler.log")"
@@ -68,6 +68,13 @@ for compiler in stage0 stage1; do
     while read -r arm; do
         grep -Fxq "$arm" "$WORK/$compiler.places" || fail "$compiler did not refuse the arm at $arm: $(cat "$WORK/$refused.$compiler.log")"
     done < <(awk '/# refused$/ { match($0, /&?(counter|pair)/); start = RSTART + (substr($0, RSTART, 1) == "&"); print NR ":" start }' "$FIXTURES/$refused.elisa")
+done
+
+for compiler in stage0 stage1; do
+    refused=returned_records_refused
+    compile_object "$compiler" "$refused" && fail "$compiler dropped the producer's global read"
+    grep -Fq 'requires can[Global]' "$WORK/$refused.$compiler.log" ||
+        fail "$compiler refused the producer for another reason: $(cat "$WORK/$refused.$compiler.log")"
 done
 
 alias=arm_alias_read_refused
