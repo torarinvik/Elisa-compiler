@@ -61,7 +61,8 @@ Narrow with either spelling:
 
 - `if edges is e:` binds `e` for the `then` block.
 - `e = get edges else return` binds `e` for the rest of the block. A written type works too:
-  `e: mutable darray[usize]& = get edges else return`.
+  `e: mutable darray[usize]& = get edges else return`. In place of `return`, `raise`, `break`,
+  `continue` or `panic("...")` leaves in its own way.
 
 Inside, `e` is an ordinary borrow under the normal borrow rules.
 
