@@ -23,8 +23,8 @@ def counted(directory: Directory&, suffix: sview) -> i64 can[Blocking.IO, Unsafe
 - `Directories::close(directory)` gives the directory back and returns false when the
   system refused.
 
-The module exists on macOS, Linux and FreeBSD (`opendir` and `readdir`). Windows and
-WebAssembly targets have no definition of it yet.
+The module exists on macOS, Linux and FreeBSD (`opendir` and `readdir`) and on Windows
+(`FindFirstFileW`). WebAssembly targets have no definition of it yet.
 
 A directory cannot yet be walked with `for name in directory:`: the iteration protocols grant
 no effects to their methods, and reading a directory blocks on the file system.

@@ -1,0 +1,197 @@
+# Processes with fork and exec. See elisacore_processes.elisa. On Windows this file is empty.
+static if ELISA_TARGET_OS_MACOS or ELISA_TARGET_OS_LINUX or ELISA_TARGET_OS_FREEBSD:
+    @link_name("fork")
+    extern posix_process_forked() -> i32
+    @link_name("execvp")
+    extern posix_process_replaced(file: u8&, arguments: uintptr&) -> i32 can[Blocking.IO]
+    @link_name("_exit")
+    extern posix_process_left(status: i32) -> void
+    @link_name("waitpid")
+    extern posix_process_waited(process: i32, status: mutable i32&, options: i32) -> i32 can[Blocking.IO]
+    @link_name("kill")
+    extern posix_process_signalled(process: i32, signal: i32) -> i32
+    @link_name("getppid")
+    extern posix_process_parent() -> i32
+    @link_name("setenv")
+    extern posix_process_variable(name: u8&, value: u8&, replace: i32) -> i32
+    @link_name("pipe")
+    extern posix_process_pipe(ends: mutable i32&) -> i32
+    @link_name("fcntl")
+    extern posix_process_control(descriptor: i32, command: i32, ...) -> i32
+    @link_name("dup2")
+    extern posix_process_descriptor(open: i32, copy: i32) -> i32
+    @link_name("close")
+    extern posix_process_closed(descriptor: i32) -> i32
+    @link_name("open")
+    extern posix_process_opened(path: u8&, flags: i32, ...) -> i32 can[Blocking.IO]
+    @link_name("read")
+    extern posix_process_read(descriptor: i32, bytes: mutable u8&, count: usize) -> isize can[Blocking.IO]
+    @link_name("write")
+    extern posix_process_written(descriptor: i32, bytes: u8&, count: usize) -> isize can[Blocking.IO]
+    @link_name("sigaddset")
+    extern posix_signal_added(signals: mutable u64&, signal: i32) -> i32
+    @link_name("sigismember")
+    extern posix_signal_member(signals: u64&, signal: i32) -> i32
+    @link_name("sigprocmask")
+    extern posix_signals_masked(change: i32, signals: u64&, previous: mutable u64&) -> i32
+    @link_name("sigpending")
+    extern posix_signals_pending(signals: mutable u64&) -> i32
+
+    # Large enough for the signal set of every supported system.
+    type PosixSignals = u64[16]
+
+    module PosixProcesses:
+        public:
+            def job() -> uintptr error[ProcessError]:
+                0
+
+            def job_closed(job: uintptr) -> void:
+                pass
+
+            def started(job: uintptr, command: ProcessCommand&) -> Child error[ProcessError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO]:
+                raise ProcessError.NotFound if any argument in command.arguments where holds_zero(argument)
+                # The memory the child reads is made ready here, before the fork.
+                texts: darray[darray[u8]] = [ended_text(argument) for argument in command.arguments]
+                names: darray[darray[u8]] = [ended_text(change.name) for change in command.changes]
+                values: darray[darray[u8]] = [ended_text(change.value) for change in command.changes]
+                can Unsafe.PointerCast:
+                    table: mutable darray[uintptr] = [(&text[0]).cast[uintptr] for text in texts]
+                    table.push(0)
+                    outputs = try opened(command)
+                    told: mutable i32[2] = [-1, -1]
+                    if posix_process_pipe(&told[0]) != 0:
+                        let_go(outputs)
+                        raise ProcessError.NotStarted
+                    for descriptor in told[:]:
+                        _ = posix_process_control(descriptor, SetDescriptorFlags, CloseOnExec)
+                    process = posix_process_forked()
+                    if process == 0:
+                        become(table[:], names[:], values[:], outputs, &command.requests)
+                        _ = posix_process_written(told[1], &"x"[0], 1)
+                        posix_process_left(127)
+                    let_go(outputs)
+                    _ = posix_process_closed(told[1])
+                    # The child's end closes when the program starts. Where it did not, the child sends a byte first.
+                    failed = process > 0 and refused(told[0])
+                    _ = posix_process_closed(told[0])
+                    raise ProcessError.NotStarted if process < 0
+                    if failed:
+                        status: mutable i32 = 0
+                        _ = posix_process_waited(process, &status, 0)
+                        raise ProcessError.NotFound
+                    Child{number: process, handle: process.uintptr()}
+
+            def ended(child: mutable Child&) -> ProcessEnd? can[Blocking.IO]:
+                status: mutable i32 = 0
+                found = posix_process_waited(child.number, &status, WithoutWaiting)
+                return null if found == 0
+                child[0] <- Child{number: child.number, handle: 0}
+                # Someone else in this program waited for it, so how it ended is lost.
+                return ProcessEnd.Signalled(Kill) if found < 0
+                return ProcessEnd.Signalled(status & 127) if (status & 127) != 0
+                ProcessEnd.Exited((status >> 8) & 255)
+
+            def asked(child: Child) -> void:
+                _ = posix_process_signalled(child.number, TerminateSignal)
+
+            def killed(child: mutable Child&) -> void can[Blocking.IO]:
+                _ = posix_process_signalled(child.number, Kill)
+                _ =
+                    status: mutable i32 = 0
+                    posix_process_waited(child.number, &status, 0)
+                child[0] <- Child{number: child.number, handle: 0}
+
+            def parent() -> i32:
+                posix_process_parent()
+
+            # The requests are blocked, so the system keeps one until `request` looks for it.
+            def requests_held() -> StopHandling:
+                previous: mutable PosixSignals = zeroed
+                blocked: mutable PosixSignals = zeroed
+                _ = posix_signal_added(&blocked[0], InterruptSignal)
+                _ = posix_signal_added(&blocked[0], TerminateSignal)
+                done = posix_signals_masked(Block, &blocked[0], &previous[0]) == 0
+                StopHandling{held: done, blocked: previous}
+
+            def request() -> StopRequest:
+                pending: mutable PosixSignals = zeroed
+                _ = posix_signals_pending(&pending[0])
+                return StopRequest.Interrupt if posix_signal_member(&pending[0], InterruptSignal) == 1
+                StopRequest.Terminate if posix_signal_member(&pending[0], TerminateSignal) == 1 else StopRequest.None
+
+        private:
+            const InterruptSignal: i32 = 2
+            const Kill: i32 = 9
+            const TerminateSignal: i32 = 15
+            const WithoutWaiting: i32 = 1
+            const SetDescriptorFlags: i32 = 2
+            const CloseOnExec: i32 = 1
+
+            static if ELISA_TARGET_OS_LINUX:
+                const Block: i32 = 0
+                const Restore: i32 = 2
+                # To write, made where it is absent, emptied where it is not.
+                const WriteAnew: i32 = 577
+            static else:
+                const Block: i32 = 1
+                const Restore: i32 = 3
+                const WriteAnew: i32 = 1537
+
+            # Descriptors for what the child writes and for its errors, or -1 for this process's own.
+            struct Outputs:
+                output: i32
+                errors: i32
+
+            def holds_zero(text: sview) -> bool can[Abort.Panic]:
+                any byte in text where byte == 0
+
+            def ended_text(text: sview) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
+                bytes: mutable darray[u8] = [byte for byte in text]
+                bytes.push(0)
+                bytes
+
+            def written_anew(path: sview) -> i32 can[Memory.Allocate, Abort.Panic, Blocking.IO]:
+                return -1 if path.len == 0
+                descriptor =
+                    name = ended_text(path)
+                    posix_process_opened(&name[0], WriteAnew, 420)
+                _ = posix_process_control(descriptor, SetDescriptorFlags, CloseOnExec)
+                descriptor
+
+            def opened(command: ProcessCommand&) -> Outputs error[ProcessError] can[Memory.Allocate, Abort.Panic, Blocking.IO]:
+                output = written_anew(command.output)
+                raise ProcessError.Output if output < 0 and command.output.len > 0
+                # One file for both takes them in the order they are written.
+                errors = output if command.errors.len > 0 and command.errors == command.output else written_anew(command.errors)
+                if errors < 0 and command.errors.len > 0:
+                    let_go(Outputs{output: output, errors: -1})
+                    raise ProcessError.Output
+                Outputs{output: output, errors: errors}
+
+            def let_go(outputs: Outputs) -> void:
+                if outputs.output >= 0:
+                    _ = posix_process_closed(outputs.output)
+                if outputs.errors >= 0 and outputs.errors != outputs.output:
+                    _ = posix_process_closed(outputs.errors)
+
+            # Whether the child said that it could not become the program.
+            def refused(descriptor: i32) -> bool can[Blocking.IO]:
+                byte: mutable u8[1] = [0]
+                while true |byte, tries: i32 = 0|:
+                    count = posix_process_read(descriptor, &byte[0], 1)
+                    # A signal may interrupt the read, which is then made again.
+                    return count > 0 if count >= 0 or tries == 1000
+                    tries <- tries + 1
+
+            # In the child. Returns only where the program could not start.
+            def become(table: view[uintptr], names: view[darray[u8]], values: view[darray[u8]], outputs: Outputs, requests: StopHandling&) -> void can[Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+                if outputs.output >= 0:
+                    _ = posix_process_descriptor(outputs.output, 1)
+                if outputs.errors >= 0:
+                    _ = posix_process_descriptor(outputs.errors, 2)
+                for index, name in names.enumerate():
+                    _ = posix_process_variable(&name[0], &values[index][0], 1)
+                if requests.held:
+                    unused: mutable PosixSignals = zeroed
+                    _ = posix_signals_masked(Restore, &requests.blocked[0], &unused[0])
+                _ = posix_process_replaced(table[0].cast[u8&], &table[0])
