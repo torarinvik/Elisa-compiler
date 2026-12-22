@@ -5,6 +5,10 @@ A name such as `Mode` can be declared in several places and also brought in by i
 - `using Source::Mode` is a **selective import**: it brings in the one name `Mode`.
 - `using Source` is a **wildcard import**: it brings in every public name of `Source`.
 
+A local variable or a generic parameter of the name comes before all of these: inside
+`def total[Size: usize]`, `Size` is the parameter, whatever constants or globals are called
+`Size`. A qualified name such as `Other::Size` always means the declaration in that module.
+
 When code uses the bare name, it is looked up in this order. The first step that finds the
 name decides; later steps are not consulted.
 
