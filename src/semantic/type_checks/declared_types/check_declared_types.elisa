@@ -1,0 +1,290 @@
+"""
+Refuses a value of another type than its place (other_types.elisa):
+
+    def weight(box: Box&) -> i64
+    weight(&crate)                  argument 1 to "weight" expects Box&, got Crate&
+    boxes.push(crate)               cannot assign Crate to Box
+
+The places are an argument, the receiver of a method call, a payload, a field, an element, a
+declared local, and an assigned or returned value. Where several functions could take the call,
+it is refused when none of them does. view_argument_walk.elisa calls `check_statement_types` and
+`check_expression_types` for each statement and expression it meets, with the names in scope.
+"""
+extend Semantic:
+    private:
+        # A place a value is given for: its type, and how a refusal names it.
+        struct TypedPlace:
+            destination: u32
+            form: ValueDestination
+            name: sview @source = ""
+            number: usize = 0
+            # `boxes.push(crate)` and `crate.weight()` are refused in words of their own.
+            refusal: DiagnosticKind = DiagnosticKind.DestinationTypeMismatch
+
+        # The values a call gives, a method call's receiver first, with their labels.
+        struct GivenArguments:
+            values: mutable darray[Ast::Expr] @source
+            labels: mutable darray[sview @source]
+            # Where a method call names its method; line 0 for another call.
+            method_pos: Ast::Pos = Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
+
+        # Where VALUE is refused: a name written after its module at the module's, and a struct
+        # literal at its type's.
+        def given_value_pos(value: Ast::Expr) -> Ast::Pos:
+            can Abort.Panic:
+                match value:
+                    Ast::Expr.Scope(_, _, _) | Ast::Expr.Construct(_, _, _): nl_expr_start(value)
+                    _: Ast::expr_pos(value)
+
+        # Where VALUE, given at POS for DESTINATION, or a value it is made of, never stands for
+        # what is expected of it.
+        def find_type_clash(value: Ast::Expr, destination: u32, pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> TypeClash:
+            can Memory.Allocate, Abort.Panic:
+                return TypeClash{} if not is_judged_place(destination, table)
+                match value:
+                    Ast::Expr.Paren(inner, _):
+                        return find_type_clash(inner, destination, pos, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.If(_, then_value, else_value, _):
+                        chosen: TypeClash = find_type_clash(then_value, destination, pos, locals, globals, table) can Global{Read,Write}
+                        return chosen if chosen.source != 0
+                        return find_type_clash(else_value, destination, pos, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.Block(statements, block_value, _, _):
+                        inner: darray[ViewArgumentLocal] = locals_inside_block(statements, locals)
+                        return find_type_clash(block_value, destination, pos, inner, globals, table) can Global{Read,Write}
+                    Ast::Expr.Array(elements, _):
+                        return find_element_clash(elements, held_type_of_sequence(destination, table), locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.Comprehension(variable, iterable, _, element, _, _):
+                        inner: mutable darray[ViewArgumentLocal] = locals.clone()
+                        inner.push(iterated_view_argument_local(variable, iterable, locals, globals, table) can Global{Read,Write})
+                        return find_element_clash([element], held_type_of_sequence(destination, table), inner, globals, table) can Global{Read,Write}
+                    Ast::Expr.Tuple(elements, _):
+                        return find_tuple_clash(elements, bare_assignment_type(destination, table), locals, globals, table) can Global{Read,Write}
+                    _:
+                        source: u32 = given_assignment_type(value, locals, globals, table) can Global{Read,Write}
+                        TypeClash{source: source, destination: destination, pos: pos} if never_stands_for(destination, source, table) else TypeClash{}
+
+        # The type of the elements a literal given for DESTINATION holds, or 0.
+        def held_type_of_sequence(destination: u32, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                sequence: u32 = bare_assignment_type(destination, table)
+                described: AssignmentType = assignment_type_at(sequence, table)
+                assignment_type_part(sequence, 0, table) if is_sequence_kind(described.kind) and described.parts_count == 1 else 0
+
+        # The first of ELEMENTS, each given for DESTINATION, that clashes with it.
+        def find_element_clash(elements: darray[Ast::Expr] @source, destination: u32, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> TypeClash:
+            can Memory.Allocate, Abort.Panic:
+                return TypeClash{} if not is_judged_place(destination, table)
+                for element in elements |table, found: TypeClash = TypeClash{}| -> found:
+                    break if found.source != 0
+                    clash: TypeClash = find_type_clash(element, destination, given_value_pos(element), locals, globals, table) can Global{Read,Write}
+                    found <- TypeClash{..clash, inside: true}
+
+        def find_tuple_clash(elements: darray[Ast::Expr] @source, tuple: u32, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> TypeClash:
+            can Memory.Allocate, Abort.Panic:
+                described: AssignmentType = assignment_type_at(tuple, table)
+                return TypeClash{} if described.kind != AssignmentTypeKind.Tuple or described.parts_count != elements.count
+                for position in 0..<elements.count |table, found: TypeClash = TypeClash{}| -> found:
+                    break if found.source != 0
+                    clash: TypeClash = find_type_clash(elements[position], assignment_type_part(tuple, position, table), given_value_pos(elements[position]), locals, globals, table) can Global{Read,Write}
+                    found <- TypeClash{..clash, inside: true}
+
+        # Says that CLASH was found in the value given for PLACE. An element is refused as an
+        # assignment of its own, for the place's name is not the element's.
+        def refuse_type_clash(clash: TypeClash, place: TypedPlace, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if clash.source == 0
+                if clash.inside or place.refusal == DiagnosticKind.DestinationTypeMismatch:
+                    form: ValueDestination = ValueDestination.Assignment if clash.inside else place.form
+                    table <- refuse_assigned_type(clash.source, clash.destination, form, place.name, place.number, clash.pos, table)
+                    return
+                return if is_already_refused_at(clash.pos, table)
+                source: sview @source = assignment_type_at(clash.source, table).spelling
+                has_no_method: bool = place.refusal == DiagnosticKind.UnknownFieldAccess
+                expected: sview @source = assignment_type_at(bare_assignment_type(clash.source, table), table).spelling if has_no_method else assignment_type_at(clash.destination, table).spelling
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: place.refusal, name: place.name, pos: clash.pos, line: clash.pos.line, expected: expected, actual: "" if has_no_method else source})
+
+        def check_typed_place(value: Ast::Expr, place: TypedPlace, pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                clash: TypeClash = find_type_clash(value, place.destination, pos, locals, globals, table) can Global{Read,Write}
+                table <- refuse_type_clash(clash, place, table)
+
+        # The type of the parameter of the function at ROW that argument POSITION of GIVEN is
+        # for, or 0.
+        def given_parameter_type(row: u32, given: GivenArguments&, position: usize, type_arguments: darray[Ast::Expr]&, table: mutable SymbolTable&) -> (type_id: u32, number: usize):
+            can Memory.Allocate, Abort.Panic:
+                declared: FunctionParameters = table.assignment_types.function_parameters[row.usize()]
+                number: usize = position if given.labels[position] == "" else labelled_parameter(declared.parameters, given.labels[position])
+                return (0, number) if number >= declared.parameters.count
+                (written_parameter_type(declared, number, type_arguments, table), number)
+
+        # Refuses the call that gives GIVEN to one of the functions CANDIDATES, where each of
+        # them has a parameter that an argument never stands for: the first such argument.
+        def check_candidates(candidates: darray[u32]&, given: GivenArguments&, type_arguments: darray[Ast::Expr]&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                refused: mutable (clash: TypeClash, row: u32, number: usize) = (TypeClash{}, 0, 0)
+                for row in candidates |refused, table|:
+                    clashing: (clash: TypeClash, number: usize) = find_argument_clash(row, given, type_arguments, locals, globals, table) can Global{Read,Write}
+                    return if clashing.clash.source == 0
+                    refused <- (clashing.clash, row, clashing.number) if refused.clash.source == 0
+                return if refused.clash.source == 0
+                declared: FunctionParameters = table.assignment_types.function_parameters[refused.row.usize()]
+                return if is_protocol_method(declared.function_name, table)
+                if refused.number == 0 and given.method_pos.line != 0:
+                    # No function of this name takes the receiver.
+                    method: TypedPlace = TypedPlace{destination: refused.clash.destination, form: ValueDestination.Argument, name: declared.function_name, refusal: DiagnosticKind.UnknownFieldAccess}
+                    table <- refuse_type_clash(TypeClash{..refused.clash, pos: given.method_pos}, method, table)
+                    return
+                rebind spelled: sview @source, table = module_qualified_name(declared.module, declared.function_name, table)
+                table <- refuse_type_clash(refused.clash, TypedPlace{destination: refused.clash.destination, form: ValueDestination.Argument, name: spelled, number: refused.number + 1}, table)
+
+        # The first argument of GIVEN that clashes with its parameter of the function at ROW.
+        def find_argument_clash(row: u32, given: GivenArguments&, type_arguments: darray[Ast::Expr]&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> (clash: TypeClash, number: usize):
+            can Memory.Allocate, Abort.Panic:
+                for position in 0..<given.values.count |table, found: (clash: TypeClash, number: usize) = (TypeClash{}, 0)| -> found:
+                    break if found.clash.source != 0
+                    parameter: (type_id: u32, number: usize) = given_parameter_type(row, given, position, type_arguments, table)
+                    value: Ast::Expr = given.values[position]
+                    found <- (find_type_clash(value, parameter.type_id, given_value_pos(value), locals, globals, table), parameter.number) can Global{Read,Write}
+
+        # Checks ARGUMENTS against the parameters of the function type CALLED_TYPE.
+        def check_function_value_types(called_type: u32, arguments: darray[Ast::Expr] @source, name: sview @source, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                function_type: u32 = bare_assignment_type(called_type, table)
+                described: AssignmentType = assignment_type_at(function_type, table)
+                return if described.kind != AssignmentTypeKind.Function or described.parts_count != arguments.count + 1
+                for index in 0..<arguments.count |table|:
+                    place: TypedPlace = TypedPlace{destination: assignment_type_part(function_type, index, table), form: ValueDestination.Argument, name: name, number: index + 1}
+                    table <- check_typed_place(arguments[index], place, given_value_pos(arguments[index]), locals, globals, table) can Global{Read,Write}
+
+        def check_payload_types(enumeration: u32, variant: sview @source, arguments: darray[Ast::Expr] @source, labels: darray[sview @source], locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for index in 0..<arguments.count |table|:
+                    argument: ArgumentPlace = ArgumentPlace{label: labels[index] if index < labels.count else "", position: index}
+                    place: TypedPlace = TypedPlace{destination: payload_assignment_type(assignment_type_at(enumeration, table), variant, argument, table), form: ValueDestination.Argument, name: variant, number: index + 1}
+                    table <- check_typed_place(arguments[index], place, given_value_pos(arguments[index]), locals, globals, table) can Global{Read,Write}
+
+        # Checks each argument of the call CALLEE(ARGUMENTS), and the receiver of a method call.
+        def check_call_types(callee: Ast::Expr, arguments: darray[Ast::Expr] @source, labels: darray[sview @source], locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                called: CalledFunction = called_function(callee)
+                given: GivenArguments = GivenArguments{values: arguments, labels: [labels[index] if index < labels.count else "" for index in 0..<arguments.count]}
+                module: sview @source = table.assignment_types.module
+                match called.callee:
+                    Ast::Expr.Ident(name, position):
+                        if callee_is_lexical_binding(called.callee, table) or view_argument_binding(name, locals, globals).found:
+                            called_type: u32 = assignment_value_type(called.callee, locals, globals, table) can Global{Read,Write}
+                            table <- check_function_value_types(called_type, arguments, name, locals, globals, table) can Global{Read,Write}
+                            return
+                        nearest: darray[u32] = functions_of_module(name, nearest_called_module(name, module, position, table), table)
+                        table <- check_candidates(nearest, given, called.type_arguments, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.Scope(path, name, position):
+                        qualified: (known: bool, module: sview) = module_of_path(path, name, module, position, table)
+                        # A path to a module that another file declares may name any function.
+                        return if not qualified.known
+                        table <- check_candidates(functions_of_module(name, qualified, table), given, called.type_arguments, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.Field(receiver, method, position):
+                        table <- check_method_types(receiver, method, position, given, called, locals, globals, table) can Global{Read,Write}
+                    _:
+                        pass
+
+        # Checks the call `RECEIVER.METHOD(GIVEN)`: a variant's payloads, a function stored in a
+        # field, what is added to an array, or the function that takes the receiver first.
+        def check_method_types(receiver: Ast::Expr, method: sview @source, position: Ast::Pos, given: GivenArguments&, called: CalledFunction&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                variant: u32 = variant_assignment_type(receiver, method, locals, globals, table)
+                if variant != 0:
+                    table <- check_payload_types(variant, method, given.values, given.labels, locals, globals, table) can Global{Read,Write}
+                    return
+                receiver_type: u32 = bare_assignment_type((given_assignment_type(receiver, locals, globals, table) can Global{Read,Write}), table)
+                return if receiver_type == 0 or method == "clone"
+                owner: AssignmentType = assignment_type_at(receiver_type, table)
+                table <- check_added_types(receiver_type, method, given, locals, globals, table) can Global{Read,Write} if owner.kind == AssignmentTypeKind.Collection
+                if owner.kind == AssignmentTypeKind.Structure and struct_field_row_for_type_in_module(table, owner.name, method, owner.module) >= 0:
+                    stored_type: u32 = assignment_value_type(called.callee, locals, globals, table) can Global{Read,Write}
+                    table <- check_function_value_types(stored_type, given.values, method, locals, globals, table) can Global{Read,Write}
+                    return
+                with_receiver: mutable GivenArguments = GivenArguments{values: [receiver], labels: [""], method_pos: position}
+                with_receiver.values.extend(given.values)
+                with_receiver.labels.extend(given.labels)
+                # A number, a string or an array has methods of its own, so only a function that
+                # takes the receiver's own type first is surely the one called.
+                is_declared: bool = owner.kind in {AssignmentTypeKind.Structure, AssignmentTypeKind.Enumeration, AssignmentTypeKind.ConstEnumeration}
+                candidates: darray[u32] = functions_of_method(method, 0 if is_declared else receiver_type, position, table)
+                table <- check_candidates(candidates, with_receiver, called.type_arguments, locals, globals, table) can Global{Read,Write}
+
+        # Checks what `push` or `extend` adds to the array COLLECTION.
+        def check_added_types(collection: u32, method: sview, given: GivenArguments&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                described: AssignmentType = assignment_type_at(collection, table)
+                return if described.name != "darray" or given.values.count != 1
+                element: u32 = assignment_type_part(collection, 0, table)
+                added: Ast::Expr = given.values[0]
+                source: u32 = given_assignment_type(added, locals, globals, table) can Global{Read,Write}
+                held: u32 = held_type_of_sequence(source, table)
+                if method == "push":
+                    # `boxes.push(more_boxes)` adds each element of another sequence of boxes.
+                    is_sequence: bool = is_sequence_kind(assignment_type_kind(bare_assignment_type(source, table), table))
+                    return if is_sequence and (held == 0 or not never_stands_for(element, held, table))
+                    table <- check_typed_place(added, TypedPlace{destination: element, form: ValueDestination.Assignment, refusal: DiagnosticKind.DarrayPushTypeMismatch}, given_value_pos(added), locals, globals, table) can Global{Read,Write}
+                if method == "extend":
+                    clashes: bool = is_judged_place(element, table) and never_stands_for(element, held, table)
+                    table <- refuse_assigned_type(held, element, ValueDestination.Assignment, "", 0, given_value_pos(added), table) if clashes
+
+        # The type of the field FIELD_NAME of the struct OWNER; one declared as a type parameter
+        # is the type argument OWNER has for it.
+        def constructed_field_type(owner: AssignmentType, field_name: sview, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                return struct_field_assignment_type(owner, field_name, table) if owner.parts_count == 0
+                row: i64 = struct_field_row_for_type_in_module(table, owner.name, field_name, owner.module)
+                declaration: u32 = assignment_type_declaration(owner.name, Ast::Expr.Absent, owner.module, table)
+                return 0 if row < 0 or declaration == SYMBOL_INDEX_ROW_NONE
+                written: sview = ident_name_of(table.private_field_types[row.usize()])
+                symbol: Symbol = table.symbols[declaration.usize()]
+                parameters: darray[sview] = type_parameters_at(table, symbol.line, symbol.offset)
+                for position in 0..<min(parameters.count, owner.parts_count) |held: u32 = 0| -> held:
+                    held <- table.assignment_types.parts[owner.parts_start + position] if parameters[position] == written
+
+        # Checks FIELDS, given to a struct of the type OWNER.
+        def check_field_types(owner: u32, fields: darray[Ast::FieldInit] @source, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                described: AssignmentType = assignment_type_at(owner, table)
+                return if described.kind != AssignmentTypeKind.Structure
+                for field in fields |table|:
+                    place: TypedPlace = TypedPlace{destination: constructed_field_type(described, field.name, table), form: ValueDestination.StructField, name: field.name}
+                    table <- check_typed_place(field.value, place, given_value_pos(field.value), locals, globals, table) can Global{Read,Write}
+
+        # Checks the values that EXPRESSION itself gives a place. What it is made of is walked
+        # on its own.
+        def check_expression_types(expression: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Ast::Expr.Call(callee, arguments, labels, _):
+                        table <- check_call_types(callee, arguments, labels, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.Construct(type_expression, fields, _):
+                        constructed: u32 = assignment_type_of(type_expression, table.assignment_types.module, ASSIGNMENT_ALIAS_DEPTH, table)
+                        table <- check_field_types(constructed, fields, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.RecordUpdate(base, fields, _):
+                        updated: u32 = bare_assignment_type((assignment_value_type(base, locals, globals, table) can Global{Read,Write}), table)
+                        table <- check_field_types(updated, fields, locals, globals, table) can Global{Read,Write}
+                    _:
+                        pass
+
+        # Checks the value that STATEMENT gives a place, in a function that returns
+        # RETURNED_TYPE.
+        def check_statement_types(statement: Ast::Stmt, returned_type: u32, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match statement:
+                    Ast::Stmt.VarDecl(name, type_expression, value, declaration_pos):
+                        declared: u32 = assignment_type_of(type_expression, table.assignment_types.module, ASSIGNMENT_ALIAS_DEPTH, table)
+                        name_pos: Ast::Pos = Ast::Pos{..declaration_pos, end_column: declaration_pos.column + name.len.u32()}
+                        table <- check_typed_place(value, TypedPlace{destination: declared, form: ValueDestination.Variable, name: name}, name_pos, locals, globals, table) can Global{Read,Write}
+                    Ast::Stmt.Assign(target, TokenKind.LArrow, value, _) if not (target is Ast::Expr.Array(_, _)):
+                        assigned: u32 = assignment_place_type(target, locals, globals, table) can Global{Read,Write}
+                        single: darray[Ast::Expr] = [target]
+                        return if threads_assigned_target(value, single, table)
+                        table <- check_typed_place(value, TypedPlace{destination: assigned, form: ValueDestination.Assignment}, nl_expr_start(target), locals, globals, table) can Global{Read,Write}
+                    Ast::Stmt.Return(returned, return_pos):
+                        if returned is value:
+                            table <- check_typed_place(value, TypedPlace{destination: returned_type, form: ValueDestination.Return}, returned_value_pos(value, return_pos), locals, globals, table) can Global{Read,Write}
+                    _:
+                        pass
