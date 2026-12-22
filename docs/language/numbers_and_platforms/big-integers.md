@@ -18,7 +18,8 @@ leaves its operands unchanged. Division truncates toward zero, and `%` gives the
 sign of the left side, as for the other integers. Dividing by zero panics.
 
 `total += value` and its kin `-=`, `*=`, `/=` and `%=` change `total` in its own storage. `&=`,
-`|=`, `^=`, `<<=` and `>>=` give `total` a new value.
+`|=`, `^=`, `<<=` and `>>=` give `total` a new value. A parameter `total: mutable BigInt&`, a
+field and an element take them as well, and so does `total *= total`.
 
 A literal stands for an `i64`, or for a `u64` when it is too large for one. A longer number comes
 from text. A variable never becomes a `BigInt` unasked: write `BigInt(count)` to initialize or pass
@@ -56,7 +57,8 @@ A `BigInt` can be the key of a `dict` and an element of a `set`, as any struct c
 `abs`, `min` and `max`, which take an integer beside a `BigInt` too, `pow(base, exponent)`, `gcd`,
 `lcm`, `integer_square_root`, `pow_modulo(base, exponent, modulus)`, and
 `inverse_modulo(value, modulus)`, which is null when there is no inverse. `divided(a, b)` gives the
-quotient and the remainder together.
+quotient and the remainder together. A program can declare C's `pow` and `abs` beside them, and a
+call picks [by its arguments](../types_and_control_flow/function-overloads.md#a-function-and-an-extern-of-one-name).
 
 ## In a hot loop
 

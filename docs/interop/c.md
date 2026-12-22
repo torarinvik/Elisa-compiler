@@ -24,6 +24,18 @@ scripts/elisac_stage1.sh -emit header -o views.h views.elisa
 clang caller.c views.o build/runtime/elisacore_runtime.o -o caller
 ```
 
+## Names that C has too
+
+A function without an export or a `@link_name` belongs to its own object. It may go by the name
+of a C function, such as `pow`, `read` or `index`: an `extern` of that name in the same file, and
+the C code it is linked with, still reach C's. In the object it is called `def.pow`, which a
+debugger or `nm` shows.
+
+`export fn pow(...) = ...` and `@link_name("pow")` on a definition do define C's symbol, for the
+whole program. An `extern` of that symbol then refers to the definition and must have its
+signature. Exporting one function under the name of another is refused: `exported symbol "pow"
+collides with existing func`.
+
 ## Parameters
 
 Scalars and references are passed as in C: an `f32` is a `float`, an `i64`

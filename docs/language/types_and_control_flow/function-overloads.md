@@ -37,6 +37,26 @@ def main() -> i64:
 
 The compiler refuses a call that still fits two functions equally well.
 
+## A function and an `extern` of one name
+
+An `extern` takes part like a definition. Beside a function with other parameters it is an
+overload, and a call picks one by its arguments:
+
+```elisa
+include "std:elisacore_bigint.elisa"        # defines pow(BigInt, u64)
+
+extern pow(base: f64, exponent: f64) -> f64
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    whole: BigInt = pow(BigInt(3), 4)       # the function of the standard library
+    root: f64 = pow(2.0, 0.5)               # C's pow
+    0 if whole == 81 and root > 1.41 else 1
+```
+
+Beside a function with the same parameters it only declares that function, and calls reach the
+definition. The results must then agree, or the compiler refuses the pair with `extern function
+"pow" declaration does not match implementation`.
+
 ## Parameter names alone do not make a different function
 
 Two functions that differ only in what their parameters are called are the same function

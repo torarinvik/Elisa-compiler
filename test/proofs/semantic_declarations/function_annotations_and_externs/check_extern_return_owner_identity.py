@@ -80,7 +80,7 @@ if "annotation.line == marker.line and annotation.offset == marker.offset" not i
         'annotation.name == "__extern_return_text_complete"' not in try_alias_checker or \
         'annotation.name == "__export_fn"' not in try_alias_checker:
     raise SystemExit("try alias metadata fallback must pair exported/extern completion markers by exact position")
-if 'Ast::EnumAnnotation{owner: name, name: "__export_fn", line: token.line, offset: token.start}' not in producer:
+if 'Ast::EnumAnnotation{owner: name, name: "__export_fn", line: token.line, offset: token.start, pos: Ast::pos_of_token(token)}' not in producer:
     raise SystemExit("export function marker used by the try fallback must retain its source token offset")
 
 if FIXTURE.count("#line 0 extern-return-owner.elisa") != 2 or not all(
