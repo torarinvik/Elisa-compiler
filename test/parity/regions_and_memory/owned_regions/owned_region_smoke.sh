@@ -97,7 +97,7 @@ def main() -> i64:
 PROGRAM
 "$ELISAC" -O0 -emit llvm -o "$work/holder_destroyed.ll" "$work/holder_destroyed.elisa" > "$work/log" 2>&1 || fail "holder_destroyed: no LLVM: $(head -1 "$work/log")"
 # What grows a holder's field allocates in the holder's own region, not the caller's frame.
-awk '/^define .*@grow\(/ { inside = 1 } inside && /@__elisa_darray_grow\(.*ptr %holder.region.place\)/ { found = 1 }
+awk '/^define .*@grow\(/ { inside = 1 } inside && /@__elisa_darray_grow\(.*ptr %holder.region.place[0-9]*\)/ { found = 1 }
      inside && /^}/ { exit !found }' "$work/holder_destroyed.ll" || fail "holder_destroyed: grow does not grow values in the holder's region"
 runs holder_dropped 9 <<'PROGRAM'
 struct Holder:
@@ -249,7 +249,7 @@ def main() -> i64:
     count * 10 + holder.learner.seen.count.i64() + (100 if holder.closed else 0)
 PROGRAM
 "$ELISAC" -O0 -emit llvm -o "$work/holder_reset_through_reference.ll" "$work/holder_reset_through_reference.elisa" > "$work/log" 2>&1 || fail "holder_reset_through_reference: no LLVM: $(head -1 "$work/log")"
-awk '/^define .*@step\(/ { inside = 1 } inside && /@__elisa_darray_grow\(.*ptr %holder.region.place\)/ { found = 1 }
+awk '/^define .*@step\(/ { inside = 1 } inside && /@__elisa_darray_grow\(.*ptr %holder.region.place[0-9]*\)/ { found = 1 }
      inside && /^}/ { inside = 0 } END { exit found ? 0 : 1 }' "$work/holder_reset_through_reference.ll" ||
   fail "holder_reset_through_reference: a holder bound by \`is\` does not grow in its own region"
 awk '/^define .*@close\(/ { inside = 1 } inside && /@arena_free\(ptr %holder.reset.field/ { freed = 1 }

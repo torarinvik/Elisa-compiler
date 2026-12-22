@@ -1,0 +1,201 @@
+# Choosing a region for each value of a body from the graph of placement_graph.elisa.
+#
+# A given node has its region from outside: the result, a parameter, or a region that a value
+# owns. A local or a statement's allocations get the region of a given node that keeps them.
+# When several do, the first in the order below is chosen, and the others then keep storage of
+# another region. That is sound only when that region lasts at least as long, which the
+# caller knows: the demand becomes part of the function's contract
+# (placement_contracts.elisa). A demand on a region that ends with this body is refused.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Storage of the node SOURCE is kept by the given node SINK, of another region.
+        struct PlacementDemand:
+            source: usize
+            sink: usize
+            line: u32
+
+        struct PlacementHome:
+            node: usize
+            home: usize
+
+        struct PlacementRefusal:
+            line: u32
+            reason: sview
+
+        struct PlacementSolution:
+            graph: PlacementGraph
+            homes: mutable darray[PlacementHome] = []
+            demands: mutable darray[PlacementDemand] = []
+            refusals: mutable darray[PlacementRefusal] = []
+
+        const PLACEMENT_OWNER_ENDS: sview = "this keeps storage in the region of a value that ends before what keeps it: copy it with `.clone()`, or keep its owner"
+        const PLACEMENT_USED_AFTER_OWNER: sview = "this value lives in the region of an owner that ends before the value's last use: use it earlier, keep the owner longer, or store a copy made with `.clone()`"
+        const PLACEMENT_OWNER_UNKNOWN: sview = "this value is stored in the region of an owner that is not in scope where the value is built: open the owner first, or store a copy made with `.clone()`"
+
+        def placement_is_given(node: usize, graph: PlacementGraph&) -> bool can[Abort.Panic]:
+            match graph.nodes[node].kind:
+                PlacementKind.Result | PlacementKind.Parameter | PlacementKind.Owned: true
+                _: false
+
+        # A region owned by a value the caller lent, so it lasts beyond this body.
+        def placement_owner_is_lent(node: usize, graph: PlacementGraph&) -> bool can[Abort.Panic]:
+            graph.nodes[node].kind == PlacementKind.Owned and graph.nodes[graph.nodes[node].owner.usize()].kind == PlacementKind.Parameter
+
+        # For each node whether its storage is kept, directly or through locals, by the given
+        # node SINK. What keeps a region that this body opens keeps the storage in it.
+        def placement_kept_by(sink: usize, graph: PlacementGraph&) -> darray[bool] can[Abort.Panic, Memory.Allocate]:
+            for _ in 0..<graph.nodes.count |kept: darray[bool] = [candidate == sink for candidate in 0..<graph.nodes.count], settled: bool = false| -> kept:
+                break if settled
+                settled <- true
+                for edge in graph.edges |graph, sink, kept, settled|:
+                    holder: usize = graph.nodes[edge.target].owner.usize() if placement_is_opened(edge.target, graph) and edge.target != sink else edge.target
+                    continue if not kept[holder] or kept[edge.source]
+                    continue if holder != sink and placement_is_given(holder, graph)
+                    kept[edge.source] <- true
+                    settled <- false
+
+        # The order in which a value is given a region when several nodes keep it: a lent
+        # owner, a parameter, the result, an owner of this body.
+        def placement_rank(node: usize, graph: PlacementGraph&) -> usize can[Abort.Panic]:
+            match graph.nodes[node].kind:
+                PlacementKind.Owned: 0 if placement_owner_is_lent(node, graph) else 3
+                PlacementKind.Parameter: 1
+                _: 2
+
+        # Whether NODE has to be in the region of the given node SINK that keeps it. An owner
+        # that never leaves this body ends with it, so storage of the body's own region is as
+        # good, unless NODE is made in a `region` block that ends before the owner does.
+        def placement_sink_matters(sink: usize, node: usize, graph: PlacementGraph&, leaves: darray[bool]&) -> bool can[Abort.Panic]:
+            return graph.nodes[sink].has_region if graph.nodes[sink].kind != PlacementKind.Owned or placement_owner_is_lent(sink, graph)
+            owner: usize = graph.nodes[sink].owner.usize()
+            leaves[owner] or graph.nodes[node].depth > graph.nodes[owner].depth or (any end in graph.ends where end.node == owner and end.moved)
+
+        # For each node whether it holds storage of the node ORIGIN, directly or through locals.
+        def placement_followers(origin: usize, graph: PlacementGraph&) -> darray[bool] can[Abort.Panic, Memory.Allocate]:
+            for _ in 0..<graph.nodes.count |reached: darray[bool] = [candidate == origin for candidate in 0..<graph.nodes.count], settled: bool = false| -> reached:
+                break if settled
+                settled <- true
+                for edge in graph.edges |graph, origin, reached, settled|:
+                    continue if not reached[edge.source] or reached[edge.target]
+                    continue if edge.source != origin and placement_is_given(edge.source, graph)
+                    reached[edge.target] <- true
+                    settled <- false
+
+        # The storage of a region opened here that NODE can be built in, or -1: nothing else
+        # keeps NODE, and all that holds it came after the region. When what took the region
+        # over LEAVES the body, none of it may be used after that either.
+        def placement_opened_home(node: usize, leaves: bool, graph: PlacementGraph&) -> i64 can[Abort.Panic, Memory.Allocate]:
+            followers: darray[bool] = placement_followers(node, graph)
+            given: darray[usize] = [candidate for candidate in 0..<graph.nodes.count if followers[candidate] and placement_is_given(candidate, graph)]
+            return -1 if given.count != 1 or not placement_is_opened(given[0], graph)
+            region: PlacementNode& = &graph.nodes[graph.nodes[given[0]].owner.usize()]
+            elsewhere: bool = any candidate in 0..<graph.nodes.count where followers[candidate] and candidate != given[0] and (graph.nodes[candidate].offset <= region.offset or (leaves and graph.nodes[candidate].last_use > region.first_taken))
+            -1 if elsewhere else given[0].i64()
+
+        def placement_solve(graph: PlacementGraph) -> PlacementSolution can[Abort.Panic, Memory.Allocate]:
+            solution: mutable PlacementSolution = PlacementSolution{graph: graph}
+            sinks: darray[usize] = [candidate for candidate in 0..<graph.nodes.count if placement_is_given(candidate, &graph)]
+            node_count: usize = graph.nodes.count
+            # One row per sink, one column per node.
+            kept: mutable darray[bool] = []
+            leaves: mutable darray[bool] = [false for _ in 0..<node_count]
+            for sink in sinks |graph, kept, leaves, node_count|:
+                row: darray[bool] = placement_kept_by(sink, &graph)
+                for node in 0..<node_count |row, sink, leaves, kept|:
+                    kept.push(row[node])
+                    leaves[node] <- true if row[node] and node != sink and not placement_is_opened(sink, &graph)
+            ranked: darray[usize] = [row for rank in 0..<4 for row in 0..<sinks.count if placement_rank(sinks[row], &graph) == rank]
+            for node in 0..<node_count |graph, sinks, kept, ranked, leaves, node_count, solution|:
+                continue if graph.nodes[node].kind == PlacementKind.Region or placement_is_opened(node, &graph)
+                keepers: darray[usize] = [sinks[row] for row in ranked if kept[row * node_count + node] and sinks[row] != node and not placement_is_opened(sinks[row], &graph) and placement_sink_matters(sinks[row], node, &graph, leaves)]
+                given: bool = placement_is_given(node, &graph)
+                if not given and (any row in 0..<sinks.count where kept[row * node_count + node] and placement_is_opened(sinks[row], &graph)):
+                    opened: i64 = placement_opened_home(node, keepers.count > 0, &graph)
+                    solution.homes.push(PlacementHome{node: node, home: opened.usize()}) if opened >= 0
+                    continue if opened >= 0
+                continue if keepers.count == 0
+                home: usize = node if given else keepers[0]
+                solution.homes.push(PlacementHome{node: node, home: home}) if not given
+                for keeper in keepers |solution, node, home, graph|:
+                    solution.demands.push(PlacementDemand{source: home, sink: keeper, line: graph.nodes[node].line}) if keeper != home
+            placement_check_demands(&solution, sinks, kept)
+            placement_check_ends(&solution)
+            solution
+
+        # Replace a demand that an owner of this body makes by what keeps the owner itself,
+        # and refuse one on a region that this body ends.
+        def placement_check_demands(solution: mutable PlacementSolution&, sinks: darray[usize]&, kept: darray[bool]&) -> void can[Abort.Panic, Memory.Allocate]:
+            node_count: usize = solution.graph.nodes.count
+            position: mutable usize = 0
+            while position < solution.demands.count |solution, sinks, kept, node_count, position|:
+                demand: PlacementDemand = solution.demands[position]
+                position <- position + 1
+                break if position > node_count * node_count + node_count
+                source: PlacementNode = solution.graph.nodes[demand.source]
+                sink: PlacementNode = solution.graph.nodes[demand.sink]
+                own_source: bool = source.kind == PlacementKind.Owned and not placement_owner_is_lent(demand.source, &solution.graph)
+                if own_source:
+                    # What keeps the owner as well keeps its region.
+                    together: bool = any row in 0..<sinks.count where sinks[row] == demand.sink and kept[row * node_count + source.owner.usize()]
+                    solution.refusals.push(PlacementRefusal{line: demand.line, reason: PLACEMENT_OWNER_ENDS}) if not together
+                    continue
+                if sink.kind != PlacementKind.Owned or placement_owner_is_lent(demand.sink, &solution.graph):
+                    solution.refusals.push(PlacementRefusal{line: demand.line, reason: PLACEMENT_OWNER_ENDS}) if source.kind == PlacementKind.Result
+                    continue
+                owner: usize = sink.owner.usize()
+                if any end in solution.graph.ends where end.node == owner and end.moved:
+                    solution.refusals.push(PlacementRefusal{line: demand.line, reason: PLACEMENT_OWNER_UNKNOWN})
+                for row in 0..<sinks.count |solution, sinks, kept, node_count, owner, demand|:
+                    continue if not kept[row * node_count + owner] or sinks[row] == demand.source or sinks[row] == demand.sink
+                    continue if any known in solution.demands where known.source == demand.source and known.sink == sinks[row]
+                    solution.demands.push(PlacementDemand{source: demand.source, sink: sinks[row], line: demand.line})
+
+        # Whether NODE, a value without a region of its own choice, is built in the storage REGION
+        # of a region that this body opens, before a literal takes that over.
+        def placement_is_ambient(node: usize, region: usize, solution: PlacementSolution&) -> bool can[Abort.Panic]:
+            graph: PlacementGraph& = &solution.graph
+            opened: i64 = graph.nodes[region].owner
+            return false if graph.nodes[node].ambient < 0 or graph.nodes[node].ambient != opened
+            graph.nodes[node].offset <= graph.nodes[opened.usize()].last_taken and not (any placed in solution.homes where placed.node == node)
+
+        # For each node whether it keeps storage of the region REGION: of the owner's fields, or
+        # of a value built there, directly or through locals.
+        def placement_keeps(region: usize, solution: PlacementSolution&) -> darray[bool] can[Abort.Panic, Memory.Allocate]:
+            graph: PlacementGraph& = &solution.graph
+            built_there: darray[bool] = [candidate == region or placement_is_ambient(candidate, region, solution) or (any placed in solution.homes where placed.node == candidate and placed.home == region) for candidate in 0..<graph.nodes.count]
+            for _ in 0..<graph.nodes.count |keeps: darray[bool] = built_there, settled: bool = false| -> keeps:
+                break if settled
+                settled <- true
+                for edge in graph.edges |graph, region, keeps, settled|:
+                    continue if not keeps[edge.source] or keeps[edge.target]
+                    continue if edge.source != region and placement_is_given(edge.source, graph)
+                    keeps[edge.target] <- true
+                    # An owner keeps what its region keeps.
+                    owner: i64 = graph.nodes[edge.target].owner
+                    keeps[owner.usize()] <- true if owner >= 0
+                    settled <- false
+
+        # Whether the storage REGION, which a value owns, ends with the node ENDED: with its owner, or with
+        # what took over the region that this body opened.
+        def placement_ends_with(region: usize, ended: usize, graph: PlacementGraph&) -> bool can[Abort.Panic, Memory.Allocate]:
+            owner: usize = graph.nodes[region].owner.usize()
+            return true if owner == ended
+            return false if not placement_is_opened(region, graph)
+            holders: darray[bool] = placement_followers(owner, graph)
+            holders[ended]
+
+        # Refuse a local that is used after the owner of the region it has storage in is gone,
+        # and storage of an owner destroyed here that the caller keeps elsewhere.
+        def placement_check_ends(solution: mutable PlacementSolution&) -> void can[Abort.Panic, Memory.Allocate]:
+            for end in solution.graph.ends.clone() |solution|:
+                owned: darray[usize] = [candidate for candidate in 0..<solution.graph.nodes.count if solution.graph.nodes[candidate].kind == PlacementKind.Owned and placement_ends_with(candidate, end.node, &solution.graph)]
+                for region in owned |solution, end|:
+                    keeps: darray[bool] = placement_keeps(region, solution)
+                    for candidate in 0..<solution.graph.nodes.count |solution, end, keeps|:
+                        node: PlacementNode = solution.graph.nodes[candidate]
+                        continue if not keeps[candidate] or candidate == region or candidate == end.node or node.owner == end.node.i64()
+                        used_later: bool = node.kind == PlacementKind.Local and node.offset < end.offset and node.last_use > end.offset
+                        kept_outside: bool = not end.moved and placement_is_given(candidate, &solution.graph)
+                        solution.refusals.push(PlacementRefusal{line: end.line, reason: PLACEMENT_USED_AFTER_OWNER}) if used_later or kept_outside
