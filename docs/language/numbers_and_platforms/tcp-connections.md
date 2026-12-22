@@ -37,3 +37,17 @@ A connection sends small writes at once instead of gathering them. The module ex
 macOS, Linux and FreeBSD; Windows and WebAssembly targets have no definition of it.
 `std:sha1.elisa` (`Sha1::digest`) and `std:base64.elisa` (`Base64::encoded`,
 `Base64::decoded`) hold what the opening handshake of a WebSocket needs beside it.
+
+## Waiting for either of two inputs
+
+`try Tcp::readable_pair(first, second, milliseconds)` borrows two distinct
+open socket descriptors and returns a `u8` mask without consuming data.
+Bit 0 identifies the first descriptor and bit 1 the second. Both bits
+can be set. Zero indicates a timeout. Pass zero milliseconds to check
+immediately. A hangup or socket error also wakes the reader, so handle
+closure on the subsequent read. Keep both descriptors open throughout
+the wait and avoid competing readers.
+
+Negative descriptors, repeated descriptors and negative timeouts raise
+`TcpError.Refused`. An invalid open-file reference or a failed system
+wait, including interruption, raises `TcpError.Closed`.
