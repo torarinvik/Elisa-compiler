@@ -287,6 +287,14 @@ class SemanticParallelCallsTests(unittest.TestCase):
 
         self.assertTrue(audit.append_only(info, "root")[0], audit.append_only(info, "root"))
 
+    def test_cast_hooks_count_only_from_compiled_library_files(self):
+        # The compiler includes the runtime, whose hooks give text, and not the big integers,
+        # whose hooks give every integer type.
+        targets = audit.cast_hook_target_types()
+
+        self.assertIn("cstr", targets)
+        self.assertNotIn("i64", targets)
+
     def test_read_only_get_on_unknown_receiver_is_a_read(self):
         info = analyze({
             "root": [definition(
