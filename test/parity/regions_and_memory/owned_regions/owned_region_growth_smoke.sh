@@ -263,4 +263,49 @@ def both(first: mutable Holder&, second: mutable Holder&) -> void can[Memory.All
     second.values <- right
 PROGRAM
 
+# A C export gives its target a region for each container the target grows. The region ends
+# with the call, so only a value that owns the region it grows in may be changed that way.
+runs exported_growth <<'PROGRAM'
+struct Holder:
+    memory: owned region
+    values: mutable darray[i64] @memory
+
+def opened() -> Holder:
+    region memory(4096)
+    Holder{memory: move memory, values: []}
+
+module Growth:
+    public:
+        def both(first: mutable Holder&, second: mutable Holder&, count: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+            for index in 0..<count |first, second|:
+                first.values.push(index)
+                second.values.push(index)
+            first.values.count.i64()
+
+export fn grow_both(first: mutable Holder&, second: mutable Holder&, count: i64) -> i64 = Growth::both
+
+def scribble() -> bool can[Memory.Allocate, Abort.Panic]:
+    scratch: darray[i64] = [-7 for _ in 0..<30000]
+    all value in scratch where value == -7
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    first: mutable Holder = opened()
+    second: mutable Holder = opened()
+    count: i64 = grow_both(&first, &second, 1000)
+    return 1 if count != 1000 or not scribble()
+    0 if (all index in 0..<1000 where first.values[index] == index.i64() and second.values[index] == index.i64()) else 2
+PROGRAM
+refused exported_caller_growth 'it grows a container of its caller, which has no region to grow in' <<'PROGRAM'
+struct Holder:
+    values: mutable darray[i64]
+
+module Growth:
+    public:
+        def one(holder: mutable Holder&, value: i64) -> i64 can[Memory.Allocate, Abort.Panic]:
+            holder.values.push(value)
+            holder.values.count.i64()
+
+export fn grow_one(holder: mutable Holder&, value: i64) -> i64 = Growth::one
+PROGRAM
+
 echo "owned region growth smoke OK"

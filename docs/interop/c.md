@@ -45,6 +45,11 @@ and stack slots exactly as a C pointer and a `size_t` do, however many
 parameters come before them. The caller keeps the memory; the view borrows
 it for the call only.
 
+An exported function may grow a container only in a value that owns the region
+the container lives in ([owned regions](../language/memory_and_ownership/regions.md#a-region-that-a-value-owns)).
+The memory an export allocates otherwise ends with the call, so growing a
+plain `mutable darray[T]&`, or a struct that holds one, is refused.
+
 A view cannot be an export's result, since C has no view type. Fill a
 `mutable view[T]` parameter the caller passes instead. The compiler says so:
 
