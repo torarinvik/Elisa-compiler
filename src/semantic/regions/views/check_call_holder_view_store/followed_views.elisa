@@ -1,0 +1,224 @@
+"""
+Follows the views of a function's parameters through its statements (carried_views.elisa), and
+collects what each function stores and returns.
+"""
+extend Semantic:
+    private:
+        # Adds what the call CALLEE(ARGUMENTS) stores in the values it is given.
+        def chv_follow_call(callee: Ast::Expr, arguments: darray[Ast::Expr], carrier: mutable CHVCarrier&, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                called: (rows: sview, given: darray[Ast::Expr]) = chv_called_rows(callee, arguments, carrier, carried, summary, table)
+                if called.rows != "":
+                    carrier.called.push(name_hash(called.rows))
+                    for target in 0..<called.given.count |carried, reference_sites|:
+                        for source in 0..<called.given.count |carried, reference_sites|:
+                            if source != target and sts_stores_view(summary, called.rows, target, source):
+                                set: u64 = chv_carried_by(called.given[source], carrier, carried, summary, reference_sites, table)
+                                row: usize = chv_carrying_place(called.given[target], carried)
+                                chv_carry_at(row, set, carried) if row < carried.names.count
+                elif callee is Expr.Field(receiver, method, _) and chv_collection_mutator_adds_values(method):
+                    collection: u32 = chv_carried_type(receiver, carried, table).type_id
+                    holds_none: bool = collection != 0 and bam_type_is_proven_reference_free_cached(collection, reference_sites, table)
+                    row: usize = chv_carrying_place(receiver, carried)
+                    if not holds_none and row < carried.names.count:
+                        chv_carry_at(row, chv_carried_by_all(arguments, carrier, carried, summary, reference_sites, table), carried)
+
+        # Follows the calls, the blocks and the bindings inside EXPRESSION.
+        def chv_follow_expression(expression: Ast::Expr, carrier: mutable CHVCarrier&, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                match expression:
+                    Expr.Ident(_, _) | Expr.IntLit(_, _) | Expr.StringLit(_, _):
+                        return
+                    Expr.Call(callee, arguments, _, _):
+                        chv_follow_call(callee, arguments, carrier, carried, summary, reference_sites, table)
+                    Expr.Comprehension(variable, iterable, _, _, _, _):
+                        chv_carry(variable, chv_carried_by(iterable, carrier, carried, summary, reference_sites, table), CHVPlacedType{}, carried)
+                    Expr.Binary(scrutinee, TokenKind.Is, _, _):
+                        chv_follow_condition(expression, scrutinee, carrier, carried, summary, reference_sites, table)
+                    Expr.Block(statements, value, _, _):
+                        chv_follow_statements(statements, carrier, carried, summary, reference_sites, table)
+                        chv_follow_expression(value, carrier, carried, summary, reference_sites, table)
+                    Expr.Match(scrutinee, arms, _) | Expr.Catch(scrutinee, arms, _):
+                        chv_follow_arms(scrutinee, arms, carrier, carried, summary, reference_sites, table)
+                    Expr.GetElse(_, recovery, _):
+                        chv_follow_statements(recovery, carrier, carried, summary, reference_sites, table)
+                    _:
+                        pass
+                nothing: darray[sview @source] = []
+                for operand in storage_view_operands(expression, nothing) |carrier, carried, reference_sites|:
+                    chv_follow_expression(operand, carrier, carried, summary, reference_sites, table)
+
+        # `SCRUTINEE is name` binds what the scrutinee holds.
+        def chv_follow_condition(condition: Ast::Expr, scrutinee: Ast::Expr, carrier: CHVCarrier&, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                bound: mutable darray[sview @source] = []
+                gather_truthy_condition_bindings(condition, table, bound)
+                set: u64 = chv_carried_by(scrutinee, carrier, carried, summary, reference_sites, table) if bound.count > 0 else 0
+                for name in bound |carried|:
+                    chv_carry(name, set, CHVPlacedType{}, carried)
+
+        def chv_follow_arms(scrutinee: Ast::Expr, arms: darray[Ast::MatchArm], carrier: mutable CHVCarrier&, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                set: u64 = chv_carried_by(scrutinee, carrier, carried, summary, reference_sites, table)
+                for arm in arms |carrier, carried, reference_sites|:
+                    bound: mutable darray[sview] = []
+                    collect_pattern_binding_names(arm.pattern, bound)
+                    for name in bound |carried|:
+                        chv_carry(name, set, CHVPlacedType{}, carried)
+                    chv_follow_expression(arm.guard, carrier, carried, summary, reference_sites, table)
+                    chv_follow_statements(arm.body, carrier, carried, summary, reference_sites, table)
+
+        # Follows VALUE into TARGET. A name that is given to the call VALUE is threaded through it
+        # and holds only what the call stores there.
+        def chv_follow_store(target: Ast::Expr, value: Ast::Expr, carrier: CHVCarrier&, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                match target:
+                    Expr.Array(targets, _) | Expr.Tuple(targets, _):
+                        no_parts: darray[Ast::Expr] = []
+                        parts: darray[Ast::Expr] =
+                            match value:
+                                Expr.Array(elements, _) | Expr.Tuple(elements, _) if elements.count == targets.count: elements
+                                _: no_parts
+                        for position in 0..<targets.count |carried, reference_sites, table|:
+                            part: Ast::Expr = parts[position] if parts.count > 0 else value
+                            place: usize = chv_carrying_place(targets[position], carried)
+                            is_threaded: bool = part is Expr.Call(_, arguments, _, _) and place < carried.names.count and (any argument in arguments where chv_carrying_place(argument, carried) == place)
+                            chv_follow_store(targets[position], part, carrier, carried, summary, reference_sites, table) if not is_threaded
+                    _:
+                        set: u64 = chv_carried_by(value, carrier, carried, summary, reference_sites, table)
+                        placed_type: CHVPlacedType = chv_carried_type(target, carried, table)
+                        return if placed_type.type_id != 0 and bam_type_is_proven_reference_free_cached(placed_type.type_id, reference_sites, table)
+                        row: usize = chv_carrying_place(target, carried)
+                        if row < carried.names.count:
+                            chv_carry_at(row, set, carried)
+                        else:
+                            chv_carry(ident_name_of(target), set, chv_carried_type(value, carried, table), carried)
+
+        # Declares NAME with the type TYPE_EXPRESSION, or that of VALUE. A name declared as a
+        # reference, or as the address of a place, stands for that place.
+        def chv_follow_declaration(name: sview, type_expression: Ast::Expr, value: Ast::Expr, carrier: CHVCarrier&, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                declared: u32 = bam_strip_ref(annotation_type_id(type_expression, table), table)
+                placed_type: CHVPlacedType = CHVPlacedType{type_id: declared, module: carrier.module} if declared != 0 else chv_carried_type(value, carried, table)
+                holds_none: bool = declared != 0 and bam_type_is_proven_reference_free_cached(declared, reference_sites, table)
+                refers: bool = type_marker_present_here(type_expression, TokenKind.Ampersand) or value is Expr.Unary(TokenKind.Ampersand, _, _)
+                place: usize = chv_carrying_place(value, carried) if refers else carried.names.count
+                chv_carry(name, 0 if holds_none else chv_carried_by(value, carrier, carried, summary, reference_sites, table), placed_type, carried)
+                carried.places[chv_carried_row(name, carried)] <- place if place < carried.names.count - 1 and chv_carried_row(name, carried) < carried.names.count
+
+        def chv_follow_statements(statements: darray[Ast::Stmt], carrier: mutable CHVCarrier&, carried: mutable CHVCarriedViews&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for statement in statements |carrier, carried, reference_sites, table|:
+                    match statement:
+                        Stmt.VarDecl(name, type_expression, value, _):
+                            chv_follow_expression(value, carrier, carried, summary, reference_sites, table)
+                            chv_follow_declaration(name, type_expression, value, carrier, carried, summary, reference_sites, table)
+                        Stmt.Assign(target, _, value, _):
+                            chv_follow_expression(value, carrier, carried, summary, reference_sites, table)
+                            chv_follow_store(target, value, carrier, carried, summary, reference_sites, table)
+                        Stmt.Expr(value, _):
+                            chv_follow_expression(value, carrier, carried, summary, reference_sites, table)
+                        Stmt.Block(_, _, _, body, _):
+                            chv_follow_statements(body, carrier, carried, summary, reference_sites, table)
+                        Stmt.If(condition, then_body, else_body, _):
+                            chv_follow_expression(condition, carrier, carried, summary, reference_sites, table)
+                            chv_follow_statements(then_body, carrier, carried, summary, reference_sites, table)
+                            chv_follow_statements(else_body, carrier, carried, summary, reference_sites, table)
+                        Stmt.While(condition, body, _):
+                            chv_follow_expression(condition, carrier, carried, summary, reference_sites, table)
+                            chv_follow_statements(body, carrier, carried, summary, reference_sites, table)
+                        Stmt.For(_, variables, iterable, body, _):
+                            chv_follow_expression(iterable, carrier, carried, summary, reference_sites, table)
+                            set: u64 = chv_carried_by(iterable, carrier, carried, summary, reference_sites, table)
+                            element: CHVPlacedType = chv_element_type(chv_carried_type(iterable, carried, table), table)
+                            for variable in variables |carried|:
+                                chv_carry(variable, set, element if variables.count == 1 else CHVPlacedType{}, carried)
+                            chv_follow_statements(body, carrier, carried, summary, reference_sites, table)
+                        Stmt.Return(returned, _):
+                            if returned is value:
+                                chv_follow_expression(value, carrier, carried, summary, reference_sites, table)
+                                chv_carry(CHV_RETURNED_NAME, chv_carried_by(value, carrier, carried, summary, reference_sites, table), CHVPlacedType{}, carried)
+                        Stmt.Match(scrutinee, arms, _):
+                            chv_follow_expression(scrutinee, carrier, carried, summary, reference_sites, table)
+                            chv_follow_arms(scrutinee, arms, carrier, carried, summary, reference_sites, table)
+                        _:
+                            pass
+
+        def chv_returns_view(return_type: Ast::Expr?, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                if return_type is declared_return:
+                    returned: u32 = annotation_type_id(declared_return, table)
+                    holds_none: bool = returned != 0 and bam_type_is_proven_reference_free_cached(returned, reference_sites, table)
+                    return not holds_none and ident_name_of(declared_return) != "void"
+                false
+
+        # Adds the functions of DECLARATIONS, declared in MODULE, that may store a view through a
+        # parameter or return one.
+        def chv_collect_carriers(declarations: darray[Ast::Decl] @source, module: sview @source, holders: CHVHolders&, carriers: mutable darray[CHVCarrier]&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for declaration in declarations |carriers, reference_sites, table|:
+                    match declaration:
+                        Decl.Func(name: name, params: parameters, return_type: return_type, body: body, pos: position, _):
+                            returns_view: bool = chv_returns_view(return_type, reference_sites, table)
+                            keeps_view: bool = parameters.count > 1 and (any parameter in parameters where chv_parameter_keeps_view(parameter, module, holders, false, table))
+                            if name != "" and name != "_" and parameters.count > 0 and parameters.count < CHV_RETURNED and (keeps_view or returns_view):
+                                own_name: sview @source = sts_own_name(summary, function_declaration_id(table, name, position.offset).value)
+                                carriers.push(CHVCarrier{module: module, name: name, own_name: own_name, parameters: parameters, body: body})
+                        Decl.Module(inner, body, _):
+                            chv_collect_carriers(body, inner, holders, carriers, summary, reference_sites, table)
+                        Decl.Scoped(body, _):
+                            chv_collect_carriers(body, module, holders, carriers, summary, reference_sites, table)
+                        _:
+                            pass
+
+        # Follows the views of CARRIER's parameters until no name holds more of them.
+        def chv_followed(carrier: mutable CHVCarrier&, summary: StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> CHVCarriedViews:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                carried: mutable CHVCarriedViews = CHVCarriedViews{}
+                for position, parameter in carrier.parameters.enumerate() |carried, reference_sites, table|:
+                    declared: u32 = bam_strip_ref(annotation_type_id(parameter.type_expression, table), table)
+                    holds_none: bool = declared != 0 and bam_type_is_proven_reference_free_cached(declared, reference_sites, table)
+                    chv_carry(parameter.name, 0 if holds_none else 1.u64() << position.u64(), CHVPlacedType{type_id: declared, module: carrier.module}, carried)
+                carried.grew <- true
+                while carried.grew |carrier, carried, reference_sites, table|:
+                    carried.grew <- false
+                    carrier.called.truncate(0)
+                    chv_follow_statements(carrier.body, carrier, carried, summary, reference_sites, table)
+                carried
+
+        # Adds the rows of one function: that TARGET holds the views of each parameter of SET.
+        # Returns whether one is new.
+        def chv_add_rows(carrier: CHVCarrier&, target: usize, set: u64, summary: mutable StoreThroughSummary&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for source in 0..<carrier.parameters.count |summary, added: bool = false| -> added:
+                    continue if source == target or (set >> source.u64()) & 1 == 0
+                    for rows in [carrier.name, carrier.own_name] |summary, added|:
+                        continue if rows == "" or sts_stores_view(summary, rows, target, source)
+                        summary.views.pairs <- summary.views.pairs.put(sts_stored_view_key(rows, target, source), true)
+                        added <- true
+
+        # Adds to SUMMARY what each function of DECLARATIONS stores and returns of the views it is
+        # given. Rows only grow, and there are finitely many; a function is followed again only
+        # where one that it calls has a new row.
+        def chv_add_view_rows(declarations: darray[Ast::Decl] @source, holders: CHVHolders&, summary: mutable StoreThroughSummary&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                carriers: mutable darray[CHVCarrier] = []
+                chv_collect_carriers(declarations, "", holders, carriers, summary, reference_sites, table)
+                changed: mutable dict[u64, bool] = {}
+                first: mutable bool = true
+                while first or changed.count > 0 |first, changed, carriers, summary, reference_sites, table|:
+                    before: dict[u64, bool] = changed
+                    changed <- {}
+                    for index in 0..<carriers.count |changed, carriers, summary, reference_sites, table|:
+                        calls_changed: bool = any called in carriers[index].called where before.get(called) is _
+                        continue if not first and not calls_changed
+                        carried: CHVCarriedViews = chv_followed(&carriers[index], summary, reference_sites, table)
+                        returned: usize = chv_carried_row(CHV_RETURNED_NAME, carried)
+                        added: mutable bool = chv_add_rows(&carriers[index], CHV_RETURNED, carried.sets[returned] if returned < carried.names.count else 0, summary)
+                        for position, parameter in carriers[index].parameters.enumerate() |added, summary|:
+                            if chv_parameter_keeps_view(parameter, carriers[index].module, holders, false, table):
+                                added <- chv_add_rows(&carriers[index], position, carried.sets[chv_carried_row(parameter.name, carried)], summary) or added
+                        if added:
+                            changed <- changed.put(name_hash(carriers[index].name), true)
+                            changed <- changed.put(name_hash(carriers[index].own_name), true)
+                    first <- false

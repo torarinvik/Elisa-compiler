@@ -1,0 +1,140 @@
+"""
+Which types hold a view, for check_call_holder_view_store: a view itself, whatever is made of one
+(`darray[sview]`, `sview?`, `(text: sview, size: i64)`), and every struct, enum and alias
+declared with such a type. A program that declares none has nothing for the check to do.
+
+A struct with a view of its own as a field is a direct holder. A call that may store a local view
+in one is refused already where the view is only suspected (chv_check_named_callee), and for any
+other holder where it is certain (stored_views.elisa).
+"""
+extend Semantic:
+    private:
+        # The declared types that hold a view, as rows of `table.symbols`: a type of another
+        # module may share the name of one.
+        struct CHVHolders:
+            direct: darray[u32]
+            all: darray[u32]
+            # Whether some enum variant has a payload that is a view.
+            has_view_payload: bool
+
+        # A struct, enum or alias as a row of `table.symbols`, with the types it is made of as
+        # they are written inside MODULE.
+        struct CHVDeclaredType:
+            row: u32
+            module: sview
+            kind: SymbolKind
+            parts: darray[Ast::Expr] @source
+
+        # The last type of KIND declared as NAME directly in MODULE.
+        def chv_declared_row(name: sview, kind: SymbolKind, module: sview, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                while cursor != SYMBOL_INDEX_ROW_NONE |cursor: u32 = symbol_chain_head(table, name), row: u32 = SYMBOL_INDEX_ROW_NONE| -> row:
+                    symbol: Symbol& = &table.symbols[cursor.usize()]
+                    row <- cursor if symbol.name == name and symbol.kind == kind and symbol.module_owner == module
+                    cursor <- table.symbol_name_next[cursor.usize()]
+
+        # Adds the types DECLARATIONS declare inside MODULE.
+        def chv_collect_declared_types(declarations: darray[Ast::Decl] @source, module: sview, types: mutable darray[CHVDeclaredType]&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |types|:
+                    match declaration:
+                        Decl.Struct(name: name, members: members, _):
+                            types.push(CHVDeclaredType{row: chv_declared_row(name, SymbolKind.Struct, module, table), module: module, kind: SymbolKind.Struct, parts: [member.type_expression for member in members]})
+                        Decl.Enum(name: name, variants: variants, is_const: is_const, _) if not is_const:
+                            payloads: darray[Ast::Expr] @source = [field for variant in variants for field in variant.fields]
+                            types.push(CHVDeclaredType{row: chv_declared_row(name, SymbolKind.Enum, module, table), module: module, kind: SymbolKind.Enum, parts: payloads})
+                        Decl.Alias(name, target, _):
+                            types.push(CHVDeclaredType{row: chv_declared_row(name, SymbolKind.Alias, module, table), module: module, kind: SymbolKind.Alias, parts: [target]})
+                        Decl.Module(inner, body, _):
+                            chv_collect_declared_types(body, inner, types, table)
+                        Decl.Scoped(body, _):
+                            chv_collect_declared_types(body, module, types, table)
+                        _:
+                            pass
+
+        def chv_view_holders(declarations: darray[Ast::Decl], table: SymbolTable&) -> CHVHolders:
+            can Memory.Allocate, Abort.Panic:
+                types: mutable darray[CHVDeclaredType] = []
+                chv_collect_declared_types(declarations, "", types, table)
+                has_payload: bool = any declared in types where declared.kind == SymbolKind.Enum and (any part in declared.parts where exclusivity_type_is_view(part))
+                CHVHolders{direct: chv_holders_among(types, true, table), all: chv_holders_among(types, false, table), has_view_payload: has_payload}
+
+        # The rows of TYPES that hold a view, or only the direct holders.
+        def chv_holders_among(types: darray[CHVDeclaredType]&, direct: bool, table: SymbolTable&) -> darray[u32]:
+            can Memory.Allocate, Abort.Panic:
+                while more |more: bool = true, holders: darray[u32] = []| -> holders:
+                    found: usize = holders.count
+                    for declared in types |holders|:
+                        known: bool = any holder in holders where holder == declared.row
+                        continue if known or (direct and declared.kind != SymbolKind.Struct)
+                        holds: bool = any part in declared.parts where (exclusivity_type_is_view(part) or chv_type_names_holder_row(part, declared.module, holders, table) if direct else chv_type_holds_view(part, declared.module, holders, table))
+                        holders.push(declared.row) if holds
+                    more <- holders.count > found
+
+        # Whether TYPE_EXPRESSION, read in MODULE, names a type in HOLDERS: `S`, `mutable S`, `S&`,
+        # `S?`, `Mod::S`.
+        def chv_type_names_holder_row(type_expression: Ast::Expr, module: sview, holders: darray[u32]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Ident(name, _):
+                        chv_name_is_view_holder(name, Ast::Expr.Absent, module, holders, table)
+                    Expr.Scope(path, name, _):
+                        chv_name_is_view_holder(name, path, module, holders, table)
+                    Expr.Unary(_, inner, _) | Expr.Paren(inner, _):
+                        chv_type_names_holder_row(inner, module, holders, table)
+                    _:
+                        false
+
+        # Whether a value of the type TYPE_EXPRESSION, read in MODULE, holds a view or refers to
+        # something that does, where HOLDERS are the declared types known to.
+        def chv_type_holds_view(type_expression: Ast::Expr, module: sview, holders: darray[u32]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Ident("sview" | "cstr", _):
+                        true
+                    Expr.Ident(_, _) | Expr.Scope(_, _, _):
+                        chv_type_names_holder_row(type_expression, module, holders, table)
+                    Expr.Unary(_, inner, _) | Expr.Paren(inner, _) | Expr.Refinement(inner, _, _):
+                        chv_type_holds_view(inner, module, holders, table)
+                    Expr.Index(head, argument, _):
+                        ident_name_of(head) == "view" or chv_type_holds_view(head, module, holders, table) or chv_type_holds_view(argument, module, holders, table)
+                    Expr.IndexN(head, arguments, _):
+                        chv_type_holds_view(head, module, holders, table) or (any argument in arguments where chv_type_holds_view(argument, module, holders, table))
+                    Expr.Tuple(elements, _):
+                        any element in elements where chv_type_holds_view(element, module, holders, table)
+                    _:
+                        false
+
+        # Whether NAME, written after PATH inside MODULE, names a type in HOLDERS. A name that may
+        # mean several types counts when any of them is one.
+        def chv_name_is_view_holder(name: sview, path: Ast::Expr, module: sview, holders: darray[u32]&, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if holders.count == 0
+                row: u32 = assignment_type_declaration(name, path, module, table)
+                return (any holder in holders where holder == row) if row != SYMBOL_INDEX_ROW_NONE
+                any holder in holders where holder == SYMBOL_INDEX_ROW_NONE or table.symbols[holder.usize()].name == name
+
+        # Whether what a function of MODULE stores into PARAMETER reaches its caller and may be a
+        # view: HOLDERS.all are the types that hold one, or only HOLDERS.direct where DIRECT. An
+        # `lmut` parameter is threaded back to the caller, so a store into it reaches the caller
+        # as surely as one through a `mutable T&`.
+        def chv_parameter_keeps_view(parameter: Ast::ParamDecl, module: sview, holders: CHVHolders&, direct: bool, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                reaches_caller: bool = param_is_mutable_ref(parameter) or type_marker_present_here(parameter.type_expression, TokenKind.Lmut)
+                return false if not reaches_caller
+                return chv_type_names_holder_row(parameter.type_expression, module, holders.direct, table) if direct
+                chv_type_holds_view(parameter.type_expression, module, holders.all, table)
+
+        # Whether some function DECLARATIONS hold takes a place that keeps a view, though no
+        # declared type holds one.
+        def chv_declares_view_parameter(declarations: darray[Ast::Decl], holders: CHVHolders&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations:
+                    match declaration:
+                        Decl.Func(params: parameters, _):
+                            return true if any parameter in parameters where chv_parameter_keeps_view(parameter, "", holders, false, table)
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            return true if chv_declares_view_parameter(body, holders, table)
+                        _:
+                            pass
+                false

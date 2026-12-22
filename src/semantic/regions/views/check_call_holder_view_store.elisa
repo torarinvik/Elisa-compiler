@@ -10,9 +10,8 @@
 # The direct store `h.s <- b.as_sview()` is the `in auto:` store escape; the callee's own
 # checks accept the store (both are its parameters), so the CALLER checks it, using the
 # store-through summary machinery (store_through_summary.elisa) with a different notion of a
-# writable target: a `mutable S&` parameter whose struct S holds a view field (sview, cstr,
-# view[T]), directly or through a nested struct field. Container holders (`mutable
-# darray[sview]&`) are the region container rule's, not this one's.
+# writable target: a `mutable T&` parameter whose type holds a view (sview, cstr, view[T])
+# anywhere: in a field, an element, a payload, an optional or a tuple (view_holders.elisa).
 #
 # The stored argument must be a view of OWNED storage: `x.as_sview()` / `x.as_cstr()` /
 # `x.view()` / `x[a:b]` whose root `x` is a local declared with a non-reference type outside
@@ -193,9 +192,10 @@ extend Semantic:
                         return all field in fields where chv_place_is_caller_rooted(field.value, flow)
                     Expr.Comprehension(variable, iterable, condition, body, _, _):
                         # Each element is the body with the variable bound to an element of a
-                        # caller-rooted iterable. A filter may bind names of its own, so only
-                        # an unfiltered comprehension is read this way.
-                        return false if not (condition is Expr.Absent) or not chv_place_is_caller_rooted(iterable, flow)
+                        # caller-rooted iterable, or to a number of a range. A filter may bind
+                        # names of its own, so only an unfiltered comprehension is read this way.
+                        is_range: bool = iterable is Expr.Binary(_, TokenKind.Range | TokenKind.RangeLt | TokenKind.RangeLe, _, _)
+                        return false if not (condition is Expr.Absent) or not (is_range or chv_place_is_caller_rooted(iterable, flow))
                         element_flow: CHVViewFlow =
                             bound: mutable CHVViewFlow = chv_flow_clone(flow)
                             chv_flow_bind(&bound, variable, false, false, false)
@@ -378,44 +378,9 @@ extend Semantic:
                         _:
                             pass
 
-        def chv_has_enum_view_payload(declarations: darray[Ast::Decl]) -> bool:
-            can Memory.Allocate, Abort.Panic:
-                for declaration in declarations:
-                    match declaration:
-                        Decl.Enum(_, variants, is_const, _, _):
-                            continue if is_const
-                            for variant in variants:
-                                return true if any field in variant.fields where exclusivity_type_is_view(field)
-                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
-                            return true if chv_has_enum_view_payload(body)
-                        _:
-                            pass
-                return false
-
-        # Structs holding a view field, directly or through a field of another such struct.
-        # Each is a row of `table.symbols`: a struct of another module may share its name.
-        def chv_view_holders(declarations: darray[Ast::Decl], table: SymbolTable&) -> darray[u32]:
-            can Memory.Allocate, Abort.Panic:
-                names: mutable darray[sview] = []
-                members: mutable darray[darray[Ast::StructMember]] = []
-                chv_collect_structs(declarations, names, members)
-                rows: mutable darray[u32] = []
-                modules: mutable darray[sview] = []
-                chv_collect_struct_rows(declarations, "", rows, modules, table)
-                holders: mutable darray[u32] = []
-                more: mutable bool = true
-                while more |more, holders|:
-                    more <- false
-                    for index in 0..<names.count |more, holders|:
-                        if not (any holder in holders where holder == rows[index]):
-                            holds: bool = any member in members[index] where exclusivity_type_is_view(member.type_expression) or chv_type_is_view_holder(member.type_expression, modules[index], holders, table)
-                            if holds:
-                                holders.push(rows[index])
-                                more <- true
-                return holders
-
-        # The store-through summary restricted to view-holder targets.
-        def chv_build_summary(declarations: darray[Ast::Decl], holders: darray[u32]&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> StoreThroughSummary:
+        # The store-through summary restricted to the parameters that are direct view holders,
+        # and beside its rows those of the views each function stores in any holder or returns.
+        def chv_build_summary(declarations: darray[Ast::Decl], holders: CHVHolders&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> StoreThroughSummary:
             can Memory.Allocate, Abort.Panic:
                 summary: mutable StoreThroughSummary = sts_empty()
                 sts_name_functions(table, summary)
@@ -437,11 +402,7 @@ extend Semantic:
                                 position: mutable usize = 0
                                 writable_found: mutable bool = false
                                 for parameter in function_parameters |position, writable_found, summary|:
-                                    # An `lmut` parameter is threaded back to the caller, so what is
-                                    # stored into it reaches the caller as surely as a store through a
-                                    # `mutable T&`.
-                                    writable_parameter: bool = param_is_mutable_ref(parameter) or type_marker_present_here(parameter.type_expression, TokenKind.Lmut)
-                                    if writable_parameter and chv_type_is_view_holder(parameter.type_expression, modules[function_position], holders, table):
+                                    if chv_parameter_keeps_view(parameter, modules[function_position], holders, true, table):
                                         sts_add_writable(summary, function_name, position) can Global{Read,Write}
                                         sts_add_writable(summary, own_name, position) can Global{Read,Write} if own_name != ""
                                         writable_found <- true
@@ -456,6 +417,7 @@ extend Semantic:
                 # Summaries only grow, so the worklist reaches the same fixpoint as summarising
                 # every function each round, and re-summarises only the readers of a change.
                 sts_reach_fixpoint(summarised, summarised_unreadable, summarised_modules, reference_sites, table, summary) can Global{Read,Write}
+                chv_add_view_rows(declarations, holders, summary, reference_sites, table) can Global{Read,Write}
                 return summary
 
         # Every binder of a function body (VarDecl names and `r = ...` definitions), with
