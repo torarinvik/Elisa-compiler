@@ -1,0 +1,135 @@
+# Stage1 backend — function pointers in a generated header: a `fn(void&, i64) -> i64` field or
+# parameter named `visit` becomes `int64_t (*visit)(void *arg0, int64_t arg1)`.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Where a function type is written: the key of its parameters and result in the
+        # parser's side tables. Line 0 stands for an unknown place.
+        struct HeaderCallbackSource:
+            line: i64
+            offset: u32
+
+        const UNKNOWN_CALLBACK_SOURCE: HeaderCallbackSource = HeaderCallbackSource{line: 0, offset: 0}
+
+        def header_callback_source(annotation: Ast::Expr) -> HeaderCallbackSource:
+            match annotation:
+                Expr.Lambda(_, _, position): HeaderCallbackSource{line: position.line.i64(), offset: position.offset}
+                Expr.Unary(_, operand, _) | Expr.Paren(operand, _): header_callback_source(operand)
+                _: UNKNOWN_CALLBACK_SOURCE
+
+        # The function type that the alias NAME stands for as it is written, and Absent where
+        # NAME is no alias.
+        def header_alias_target(declarations: darray[Ast::Decl]&, name: sview) -> Ast::Expr can[Abort.Panic]:
+            for declaration in declarations:
+                match declaration:
+                    Decl.Alias(alias_name, target, _):
+                        return target if alias_name == name
+                    Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                        nested: Ast::Expr = header_alias_target(body, name)
+                        return nested if not (nested is Expr.Absent)
+                    _:
+                        pass
+            Expr.Absent
+
+        # Where the function type of the exported parameter PARAMETER is written: in the
+        # signature, or in the alias it names. Unknown where PARAMETER is no function.
+        def header_parameter_callback_source(file: Ast::File&, parameter: ExternParam) -> HeaderCallbackSource can[Abort.Panic]:
+            return UNKNOWN_CALLBACK_SOURCE if parameter.provenance_bearing
+            return HeaderCallbackSource{line: parameter.fn_type_line.i64(), offset: parameter.fn_type_offset} if parameter.fn_type_line > 0
+            header_callback_source(header_alias_target(file.top_decls, parameter.type_name))
+
+        # Whether a callback's argument or result of VALUE_TYPE crosses to C as declared. A
+        # structure by value does not: a call through a function value passes its fields the
+        # way Elisa does, and C may pack them into other registers.
+        def header_callback_value_crosses(value_type: ValueType) -> bool:
+            value_type.kind != TypeKind.Struct and value_type.kind != TypeKind.Array
+
+        # The function type written at SOURCE, and Unmodeled where C has no equal: a function
+        # that may fail, or one that takes or returns a structure by value.
+        def header_callback_type(source: HeaderCallbackSource, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            return unmodeled_type() if source.line == 0
+            parameter_count: usize = count row in 0..<structs.function_types.fn_type_param_lines.count where is_callback_parameter_row(row, source, structs)
+            callback: ValueType = annotation_lambda_value_type(source.line, source.offset, parameter_count, structs)
+            return callback if callback.kind != TypeKind.Fn
+            slot: usize = callback.bits.usize()
+            return unmodeled_type() if structs.function_types.fn_pool_errors[slot] or not header_callback_value_crosses(structs.function_types.fn_pool_returns[slot])
+            first: usize = structs.function_types.fn_pool_param_start[slot]
+            crosses: bool = all index in 0..<structs.function_types.fn_pool_param_count[slot] where header_callback_value_crosses(structs.function_types.fn_pool_params[first + index])
+            callback if crosses else unmodeled_type()
+
+        def is_callback_parameter_row(row: usize, source: HeaderCallbackSource, structs: StructTable&) -> bool can[Abort.Panic]:
+            structs.function_types.fn_type_param_lines[row] == source.line and structs.function_types.fn_type_param_offsets[row] == source.offset
+
+        # Parameter POSITION of the function type at SOURCE as it is written.
+        def header_callback_parameter(source: HeaderCallbackSource, position: usize, structs: StructTable&) -> Ast::Expr can[Abort.Panic]:
+            for row in 0..<structs.function_types.fn_type_param_lines.count |passed: usize = 0| -> Expr.Absent:
+                if is_callback_parameter_row(row, source, structs):
+                    return structs.function_types.fn_type_param_exprs[row] if passed == position
+                    passed <- passed + 1
+
+        # The result of the function type at SOURCE as it is written.
+        def header_callback_result(source: HeaderCallbackSource, structs: StructTable&) -> Ast::Expr can[Abort.Panic]:
+            for row in 0..<structs.function_types.fn_type_return_lines.count:
+                return structs.function_types.fn_type_return_exprs[row] if structs.function_types.fn_type_return_lines[row] == source.line and structs.function_types.fn_type_return_offsets[row] == source.offset
+            Expr.Absent
+
+        # The name under the `mutable`, `&` and `?` of ANNOTATION.
+        def header_annotation_head(annotation: Ast::Expr) -> sview:
+            match annotation:
+                Expr.Ident(name, _): name
+                Expr.Unary(_, operand, _) | Expr.Paren(operand, _): header_annotation_head(operand)
+                _: ""
+
+        # What a value of VALUE_TYPE points to in the end, itself where it is no pointer.
+        def header_pointed_type(value_type: ValueType, structs: StructTable&) -> ValueType can[Abort.Panic]:
+            match value_type.kind:
+                TypeKind.Ref: header_pointed_type(structs.interned_types.ref_targets[value_type.bits.usize()], structs)
+                TypeKind.Optional if structs.interned_types.optional_targets[value_type.bits.usize()].kind == TypeKind.Ref: header_pointed_type(structs.interned_types.optional_targets[value_type.bits.usize()], structs)
+                _: value_type
+
+        # The C type of a callback's argument or result, without its stars. An integer is
+        # spelled by the name in ANNOTATION, as `i64` and `isize` are one ValueType but two
+        # C types, and C refuses a callback declared with the other.
+        def header_callback_type_name(file: Ast::File&, value_type: ValueType, annotation: Ast::Expr, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return true if is_integer_type(header_pointed_type(value_type, structs)) and header_c_name_for_source_type(header_annotation_head(annotation), out)
+            header_type_name(file, value_type, structs, out)
+
+        def header_function_pointer_decl(file: Ast::File&, value_type: ValueType, source: HeaderCallbackSource, name: sview, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if:
+                value_type.kind != TypeKind.Fn
+                value_type.bits.usize() >= structs.function_types.fn_pool_returns.count
+            slot: usize = value_type.bits.usize()
+            return_type: ValueType = copied_type(structs.function_types.fn_pool_returns[slot])
+            return false if not header_callback_type_name(file, return_type, header_callback_result(source, structs), structs, out)
+            out.push(' ')
+            return_depth: i64 = header_pointer_depth(return_type, structs)
+            for _return_star in 0..<return_depth |out|:
+                out.push('*')
+            header_push(out, " (*" if return_depth > 0 else "(*")
+            header_push(out, name)
+            header_push(out, ")(")
+            parameter_start: usize = structs.function_types.fn_pool_param_start[slot]
+            parameter_count: usize = structs.function_types.fn_pool_param_count[slot]
+            header_push(out, "void") if CHeaderPrototypeMarker::needs_void_parameter_marker(parameter_count)
+            for index in 0..<parameter_count |structs, out|:
+                header_push(out, ", ") if index > 0
+                parameter: ValueType = copied_type(structs.function_types.fn_pool_params[parameter_start + index])
+                return false if not header_function_parameter_decl(file, parameter, header_callback_parameter(source, index, structs), index, structs, out)
+            header_push(out, ")")
+            true
+
+        def header_function_parameter_decl(file: Ast::File&, value_type: ValueType, annotation: Ast::Expr, index: usize, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not header_callback_type_name(file, value_type, annotation, structs, out)
+            out.push(' ')
+            for _star in 0..<header_pointer_depth(value_type, structs) |out|:
+                out.push('*')
+            header_push(out, "arg")
+            header_push_int(out, index.i64())
+            array_type: mutable ValueType = copied_type(value_type)
+            while array_type.kind == TypeKind.Array |array_type, structs, out|:
+                header_push(out, "[")
+                header_push_int(out, structs.interned_types.array_extents[array_type.bits.usize()].i64())
+                out.push(']')
+                array_type <- copied_type(structs.interned_types.array_elements[array_type.bits.usize()])
+            true
