@@ -10,6 +10,10 @@ Unsigned arithmetic wraps, as in stage0. Modular unsigned arithmetic is routinel
 intentional, for example in hashes and ring counters. Division, remainder and shifts are
 not affected by any of this.
 
+`number.abs()` has the number's own type and does not trap. The smallest value of a signed
+type has no positive counterpart there and stays itself, as with `abs_i64` of the standard
+library.
+
 ## `-foverflow=trap|wrap`
 
 | Mode | How to select it | Signed `+ - *` lowers to |
