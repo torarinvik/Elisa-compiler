@@ -309,6 +309,7 @@ NAMES=(
     regions/region_store_escapes/owned_region_caller_view
     functions/qualified_calls/number_for_address
     operators/indexing_and_slicing/text_branch_index_store
+    collections/array_literals/empty_literal_view_field
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -616,6 +617,7 @@ EXPECTS=(
     "field \"values\" lives in region \"memory\", but this value lives in a region the caller provides"
     'argument 1 to "fill" expects mutable void&, got uintptr'
     'cannot assign to read-only view index result'
+    'empty list literal requires an expected array or darray type'
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"
