@@ -11,7 +11,8 @@
 # declaration, not by a namesake in another module, and numbers copied out of a local array
 # hold nothing of it. A view of local bytes that is stored in an array, optional, tuple,
 # dictionary or struct inside what the caller passed escapes too, whether or not some struct of
-# the program has a view as a field of its own.
+# the program has a view as a field of its own. A library function named `push`, `extend` or `clone`
+# for a type of its own changes none of this.
 #
 # Usage: test/parity/regions_and_memory/escapes_and_growth/extend_escape_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
