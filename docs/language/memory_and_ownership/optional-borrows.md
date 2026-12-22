@@ -83,6 +83,11 @@ value (`i64?`, `Pair?`), and for a field: `if holder.held != null:` narrows `hol
 (`other: i64&? = held`) has the same value as the original, so a test of either narrows both,
 until the original is given another value.
 
+For an optional value, `&pair` is then a reference to the value it holds, a `Pair&`, and so is
+`pair` itself where a `Pair&` is expected. A function given one can change the value but not
+empty the optional, so the test still counts after the call. Before a test, `&pair` is refused
+there: `argument 1 to "left_of" expects Pair&, got stack Pair?&`.
+
 A reference to a number is read where an optional number is expected too: after the test,
 `size: i64? = held` holds the number.
 
