@@ -55,6 +55,7 @@ compiler area its fixtures exercise.
 | --- | --- |
 | `backend/error_unions/` | Catching, returning and forwarding error unions. |
 | `backend/foreign_interface/` | Extern functions: fallible `ensure` clauses, views, private externs and C variadics. |
+| `backend/c_symbols/` | Functions of a unit that go by names of C functions, beside externs and in a library for a C program (`test/parity/backend_and_llvm/extern_abi/c_symbol_names_smoke.sh`). |
 | `backend/tuple_and_enum_returns/` | Functions that return nested tuples, enums and machine states. |
 | `backend/decline_line/`, `dict_ref_param/`, `opaque_extern_field/`, `overload_ref_exact/` | One backend smoke each, named like the folder (`test/parity/backend_and_llvm/declines_and_verification/decline_line_smoke.sh`, ...). |
 | `backend/struct_operators/` | Operators on structs as method calls: with literals and integers beside them, operands from every place that holds a struct, and results stored through references (`test/parity/generics/struct_operator_smoke.sh`). |

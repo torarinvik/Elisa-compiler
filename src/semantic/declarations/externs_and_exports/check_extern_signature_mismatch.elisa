@@ -1,12 +1,14 @@
-# Extern/implementation signature mismatch. When an `extern f(...)` and another same-named
-# declaration (a `def f` implementation, or a second `extern f`) disagree on a parameter type or
-# the return type, stage0 rejects it: "extern function 'f' declaration does not match
-# implementation". stage0 compares by CANONICAL TYPE NAME — i32, i64, u32, u64 and `int` are all
+# Two declarations of one function that disagree on its result: an `extern f(...)` beside its
+# implementation `def f`, or beside a second `extern f`, with the same parameters and another
+# return type. stage0 rejects it: "extern function 'f' declaration does not match
+# implementation". It compares by CANONICAL TYPE NAME — i32, i64, u32, u64 and `int` are all
 # DISTINCT (verified: even `int` vs `i64` mismatches), so this is decidable structurally. SOUND
-# subset: only same-arity pairs where at least one side is `extern`, and a differing type is
+# subset: only same-arity pairs where at least one side is `extern`, and a differing result is
 # flagged ONLY when BOTH spellings are primitives (a differing NON-primitive is likely a type
 # alias — `type T = i32` — that stage0 resolves, so it is left as a conservative miss). A single
-# trailing `&` is normalized so a ref param and its extern spelling compare equal.
+# trailing `&` is normalized so a ref param and its extern spelling compare equal. Where the
+# parameters differ, stage0 rejects a definition beside an extern; stage1 has the two as
+# overloads, as it has two definitions.
 extend Semantic:
     private:
         # Two type spellings equal, ignoring at most one trailing `&` on each (the extern side
@@ -69,27 +71,23 @@ extend Semantic:
                     Ast::Decl.Func(name, params, return_type, body, effects, decorators, line): bare_type_name(get return_type else (Ast::Expr.Absent))
                     _: sview("", 0, 0)
 
+        # The type of a definition's parameter as an extern's is kept: without `mutable` and `&`.
+        def parameter_type_spelling(type_expression: Ast::Expr) -> sview:
+            can Abort.Panic:
+                name: sview = bare_type_name_through_ref(type_expression)
+                match name:
+                    "mutable_view": "view"
+                    "mutable_darray": "darray"
+                    "mutable_array": "array"
+                    _: name
+
         # The i-th parameter's type spelling (extern params live in the `extern_params` side table).
         def extern_decl_param_type(declaration: Ast::Decl, position: usize, extern_params: darray[Ast::ExternParam]&) -> sview:
             can Memory.Allocate, Abort.Panic:
                 return match declaration:
                     Ast::Decl.Extern(name, param_start, arity, variadic, callable, return_type_name, decorators, line): extern_params[param_start.usize() + position].type_name if position < arity.usize() else sview("", 0, 0)
-                    Ast::Decl.Func(name, params, return_type, body, effects, decorators, line): bare_type_name(params[position].type_expression) if position < params.count else sview("", 0, 0)
+                    Ast::Decl.Func(name, params, return_type, body, effects, decorators, line): parameter_type_spelling(params[position].type_expression) if position < params.count else sview("", 0, 0)
                     _: sview("", 0, 0)
-
-        # Whether two same-named callables have a conflicting signature. Only same-arity,
-        # non-variadic pairs are compared (a conservative cut); a differing primitive param or
-        # return type is a conflict.
-        def extern_signatures_conflict(a: Ast::Decl, b: Ast::Decl, extern_params: darray[Ast::ExternParam]&) -> bool:
-            can Memory.Allocate, Abort.Panic:
-                return false if extern_decl_variadic(a) or extern_decl_variadic(b)
-                a_arity: u32 = extern_decl_arity(a)
-                return false if a_arity != extern_decl_arity(b)
-                param_conflict: bool =
-                    for position in 0..<a_arity.usize() |conflict: bool = false| -> conflict:
-                        conflict <- true if extern_types_mismatch(extern_decl_param_type(a, position, extern_params), extern_decl_param_type(b, position, extern_params))
-                return true if param_conflict
-                return extern_types_mismatch(extern_decl_return_name(a), extern_decl_return_name(b))
 
         # Whether some declaration at an index < `before` is an extern with signature name `name`
         # (used so only the FIRST extern of a given name anchors the report — stateless dedup).
@@ -100,31 +98,38 @@ extend Semantic:
                         seen <- true if extern_decl_is_extern(declarations[earlier]) and extern_decl_sig_name(declarations[earlier]) == name
                 return found
 
-        # Does this PAIR conflict? An extern vs its IMPLEMENTATION conflicts on any
-        # signature difference. Two EXTERNS are different: differing PARAMETER types are a
-        # legal overload — stage0 compiles `extern f(u8&) -> int` beside
-        # `extern f(cstr) -> i64`, and the compiler's own source relies on exactly that for
-        # `puts` — while the SAME parameters with a different RETURN do conflict, which
-        # stage0 rejects (pinned by the internal suite:
-        # `extern puts(text: u8&) -> int` / `-> u64`, expected errors=1).
-        def extern_pair_conflicts(a: Ast::Decl, b: Ast::Decl, extern_params: darray[Ast::ExternParam]&) -> bool:
+        # Whether a type spelling, or what it refers to, is known not to be an alias of another.
+        def names_known_type(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                held: sview = name[:name.len - 1] if name.len > 0 and name[name.len - 1] == '&' else name
+                match held:
+                    "view" | "darray" | "array" | "dict" | "set" | "sview" | "cstr" | "dstr" | "str": true
+                    _: extern_name_is_primitive(held) or is_registered_struct(table, held)
+
+        # Whether a parameter spelled A is of another type than one spelled B: neither is an alias,
+        # and they are not the same.
+        def parameter_types_differ(a: sview, b: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                not extern_type_names_equal(a, b) and names_known_type(a, table) and names_known_type(b, table)
+
+        # Whether the extern A and B, another extern or a definition of its name, contradict each
+        # other. With other parameters B is an overload, which a call tells from A by its
+        # arguments: `extern pow(f64, f64) -> f64` beside `def pow(BigInt, u64) -> BigInt`, or
+        # `extern puts(u8&) -> int` beside `extern puts(cstr) -> i64`. With the same parameters
+        # the two are one function, whose result is one type. Two externs are compared by the
+        # spelling of their parameters, and a definition, whose parameters may go by the name of
+        # an alias, only differs where both types are known.
+        def extern_pair_conflicts(a: Ast::Decl, b: Ast::Decl, extern_params: darray[Ast::ExternParam]&, table: SymbolTable&) -> bool:
             can Memory.Allocate, Abort.Panic:
-                return extern_signatures_conflict(a, b, extern_params) if not extern_decl_is_extern(b)
                 return false if extern_decl_variadic(a) or extern_decl_variadic(b)
                 a_arity: u32 = extern_decl_arity(a)
                 return false if a_arity != extern_decl_arity(b)
-                # DISTINCT parameter lists mean an overload, so compare the type NAMES
-                # directly here rather than through extern_types_mismatch — the latter only
-                # reports a difference when BOTH names are primitives, so `u8&` vs `cstr`
-                # read as "same parameters" and the pair fell through to its differing
-                # return. That is exactly the compiler's own `puts` pair, which stage0
-                # accepts.
-                params_differ: bool =
-                    for position in 0..<a_arity.usize() |differs: bool = false| -> differs:
-                        differs <- true if not extern_type_names_equal(extern_decl_param_type(a, position, extern_params), extern_decl_param_type(b, position, extern_params))
-                return false if params_differ
-                return extern_types_mismatch(extern_decl_return_name(a), extern_decl_return_name(b))
-
+                both_extern: bool = extern_decl_is_extern(b)
+                for position in 0..<a_arity.usize():
+                    a_type: sview = extern_decl_param_type(a, position, extern_params)
+                    b_type: sview = extern_decl_param_type(b, position, extern_params)
+                    return false if (not extern_type_names_equal(a_type, b_type) if both_extern else parameter_types_differ(a_type, b_type, table))
+                extern_types_mismatch(extern_decl_return_name(a), extern_decl_return_name(b))
 
         def extern_mismatch_list(declarations: darray[Ast::Decl], extern_params: darray[Ast::ExternParam]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -136,7 +141,7 @@ extend Semantic:
                     continue if not is_first_extern
                     conflict_found: bool =
                         for other_index in 0..<declarations.count |hit: bool = false| -> hit:
-                            hit <- true if other_index != anchor_index and extern_decl_sig_name(declarations[other_index]) == anchor_name and extern_pair_conflicts(anchor, declarations[other_index], extern_params)
+                            hit <- true if other_index != anchor_index and extern_decl_sig_name(declarations[other_index]) == anchor_name and extern_pair_conflicts(anchor, declarations[other_index], extern_params, table)
                     table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ExternImplMismatch, name: anchor_name, line: 0, expected: "", actual: ""}) if is_first_extern and conflict_found
 
         def check_extern_signature_mismatch_decls(declarations: darray[Ast::Decl], extern_params: darray[Ast::ExternParam]&, table: lmut SymbolTable) -> void:

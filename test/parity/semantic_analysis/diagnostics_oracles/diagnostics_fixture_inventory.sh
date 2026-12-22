@@ -623,5 +623,5 @@ EXPECTS=(
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"
 # The fixtures of containers that grow in the wrong region or in none.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_growth.sh"
-# The fixtures of structs and optionals given by their address.
+# The fixtures of structs and optionals given by their address, and of names that externs share.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_structs_and_externs.sh"
