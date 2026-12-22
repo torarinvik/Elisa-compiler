@@ -14,7 +14,9 @@ def half(x: i64) -> i64:
 - `requires` is checked at every call site. A call that provably breaks it (`half(1)`) is an
   error, with no flag needed.
 - `ensure` states a fact about `result`. Proving it needs the SMT tier.
-- `assert` adds a fact inside the body.
+- `assert` adds a fact inside the body. Optimized builds leave the whole assertion out, so the
+  compiler warns when it contains a call that changes something. Make the call first and
+  assert on its result.
 
 The SMT tier is opt-in: set `ELISA_STAGE1_SMT=1`, or put `# smt` on the file's first line. It
 proves more (`ensure` goals, relations between parameters), so some code that warns without

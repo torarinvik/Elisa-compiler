@@ -1,0 +1,108 @@
+# Calls that change something inside an `assert`.
+#
+#     assert(queue.advance())      # an optimized build never calls `advance`
+#
+# Optimized builds leave out the whole assertion, not only its test. A call in it that writes
+# through a `mutable` reference, or that needs a permission beyond reading, allocating or
+# aborting, then no longer happens and the program behaves differently. The finding is a
+# warning, since the program is well defined in either build.
+extend Semantic:
+    private:
+        struct AssertedCall:
+            name: sview
+            pos: Ast::Pos
+            # What the declarations of the name say so far.
+            declarations: mutable usize
+            changing: mutable usize
+
+        def asserted_calls_of(expression: Ast::Expr, calls: mutable darray[AssertedCall]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Call(callee, arguments, _, at):
+                        name: sview = Ast::value_thread_callee_name(callee)
+                        calls.push(AssertedCall{name: name, pos: at, declarations: 0, changing: 0}) if name != ""
+                        asserted_calls_of(object, calls) if callee is Expr.Field(object, _, _)
+                        for argument in arguments |calls|:
+                            asserted_calls_of(argument, calls)
+                    Expr.Field(operand, _, _) | Expr.Paren(operand, _) | Expr.Unary(_, operand, _):
+                        asserted_calls_of(operand, calls)
+                    Expr.Binary(left, _, right, _) | Expr.Index(left, right, _):
+                        asserted_calls_of(left, calls)
+                        asserted_calls_of(right, calls)
+                    _:
+                        pass
+
+        def asserted_calls_in_value(value: Ast::Expr, calls: mutable darray[AssertedCall]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                asserted_calls_in(statements, calls) if value is Expr.Block(statements, _, _, _)
+
+        def asserted_calls_in(statements: darray[Ast::Stmt], calls: mutable darray[AssertedCall]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |calls|:
+                    match statement:
+                        Stmt.Contract(kind, expression, _):
+                            asserted_calls_of(expression, calls) if kind == "assert"
+                        Stmt.If(_, then_body, else_body, _):
+                            asserted_calls_in(then_body, calls)
+                            asserted_calls_in(else_body, calls)
+                        Stmt.Block(kind, _, _, body, _):
+                            # The steps of a proof never run in any build.
+                            asserted_calls_in(body, calls) if kind != "assert_by" and kind != "static_assert" and kind != "static"
+                        Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _):
+                            asserted_calls_in(body, calls)
+                        Stmt.Match(_, arms, _):
+                            for arm in arms |calls|:
+                                asserted_calls_in(arm.body, calls)
+                        Stmt.Expr(value, _) | Stmt.VarDecl(_, _, value, _) | Stmt.Assign(_, _, value, _):
+                            asserted_calls_in_value(value, calls)
+                        _:
+                            pass
+
+        def asserted_calls_in_declarations(declarations: darray[Ast::Decl], calls: mutable darray[AssertedCall]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |calls|:
+                    match declaration:
+                        Decl.Func(body: body, _):
+                            asserted_calls_in(body, calls)
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            asserted_calls_in_declarations(body, calls)
+                        _:
+                            pass
+
+        # Whether using permission EFFECT leaves a trace the caller could miss.
+        def assert_effect_changes(effect: sview) -> bool:
+            can Abort.Panic:
+                harmless: bool = when effect:
+                    "Memory" | "Memory.Allocate" | "Global.Read" | "Atomics.Load" -> true
+                    _ -> sview_starts_with(effect, "Abort") or sview_starts_with(effect, "Unsafe")
+                not harmless
+
+        def assert_function_changes(params: darray[Ast::ParamDecl], effects: darray[sview]) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                lends: bool = any param in params where sst_is_mutable_borrow(param.type_expression)
+                lends or any effect in effects where assert_effect_changes(effect)
+
+        def judge_asserted_calls(declarations: darray[Ast::Decl], calls: mutable darray[AssertedCall]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |calls|:
+                    match declaration:
+                        Decl.Func(name: name, params: params, effects: effects, _):
+                            for index in 0..<calls.count |calls|:
+                                continue if calls[index].name != name
+                                calls[index].declarations <- calls[index].declarations + 1
+                                calls[index].changing <- calls[index].changing + 1 if assert_function_changes(params, effects)
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            judge_asserted_calls(body, calls)
+                        _:
+                            pass
+
+    public:
+        # A name with several declarations is reported only when each of them changes something.
+        def check_assert_effects(declarations: darray[Ast::Decl], table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                calls: mutable darray[AssertedCall] = []
+                asserted_calls_in_declarations(declarations, &calls)
+                return if calls.count == 0
+                judge_asserted_calls(declarations, &calls)
+                for call in calls |table|:
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.AssertEffectDropped, name: call.name, pos: call.pos, line: call.pos.line, expected: "", actual: ""}) if call.declarations > 0 and call.declarations == call.changing

@@ -1,0 +1,330 @@
+# Which statements of a loop body may allocate in storage that ends with the iteration.
+#
+# Everything a loop body allocates used to live until the function returned, so a long loop
+# grew without bound. The proof below divides the leaf statements of the body in two:
+#
+#   * a KEPT statement allocates where it always did, in the region active before the loop;
+#   * every other statement allocates in a region that is reset when the iteration ends.
+#
+# The division starts with no kept statement. A statement that could carry storage out of the
+# iteration, or that the proof does not model, becomes kept, and with it every local of the
+# body it mentions whose value holds an address. A statement that fills a kept local is kept in
+# turn, so the walk repeats until no new name is kept. A kept statement therefore never sees
+# iteration storage, and any doubt gives the lifetime the program had before.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Expressions and statements one proof may visit before it gives up.
+        const ITERATION_PROOF_BUDGET: usize = 20000
+
+        struct IterationProof:
+            # Names and types only: the locals outside the loop, then those of the body.
+            scope: mutable Scope
+            outer_count: usize
+            return_type: ValueType
+            kept_names: mutable darray[sview @source] = []
+            kept_offsets: mutable darray[u32] = []
+            # Whether a statement that is not kept allocates storage.
+            allocates: mutable bool = false
+            # Set when the body holds something no division is safe for.
+            refused: mutable bool = false
+            budget: mutable usize = ITERATION_PROOF_BUDGET
+
+        def iteration_charge(proof: mutable IterationProof&) -> bool:
+            proof.refused <- true if proof.budget == 0
+            return false if proof.refused
+            proof.budget <- proof.budget - 1
+            true
+
+        # The type of EXPRESSION with the locals of the body in scope, or Unmodeled.
+        def iteration_type_of(expression: Expr, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            expression_type(expression, &proof.scope, fns, structs, generics)
+
+        # The newest local called NAME, or -1.
+        def iteration_index_of(proof: mutable IterationProof&, name: sview) -> i64 can[Abort.Panic]:
+            lookup_index(&proof.scope, name)
+
+        def iteration_name_is_kept(name: sview, proof: IterationProof&) -> bool:
+            any kept in proof.kept_names where kept == name
+
+        def iteration_name_is_inner(name: sview, proof: mutable IterationProof&) -> bool can[Abort.Panic]:
+            iteration_index_of(proof, name) >= proof.outer_count.i64()
+
+        def iteration_declare(name: sview @source, value_type: ValueType, proof: mutable IterationProof&) -> void can[Abort.Panic, Memory.Allocate]:
+            return if name == "_"
+            index: i64 = iteration_index_of(proof, name)
+            # The proof goes by name, so a local that hides one outside the loop defeats it.
+            proof.refused <- true if index >= 0 and index < proof.outer_count.i64()
+            proof.scope.names.push(name)
+            proof.scope.types.push(value_type)
+
+        def iteration_leave_scope(mark: usize, proof: mutable IterationProof&) -> void can[Abort.Panic]:
+            while proof.scope.names.count > mark |proof|:
+                _ = proof.scope.names.pop()
+                _ = proof.scope.types.pop()
+
+        # Keep STATEMENT, and every local of the body it may mention that holds an address.
+        def iteration_keep(statement: Stmt, proof: mutable IterationProof&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            offset: u32 = backend_statement_position(statement).offset
+            # A statement without a position could not be recognised again when it is emitted.
+            proof.refused <- true if offset == 0
+            proof.kept_offsets.push(offset)
+            for index in proof.outer_count..<proof.scope.names.count |proof, structs|:
+                name: sview = proof.scope.names[index]
+                continue if iteration_name_is_kept(name, proof) or iteration_type_is_plain(proof.scope.types[index], structs)
+                mentioned: SubmitGroupNameSet = SubmitGroupNameSet{first: name, second: name, third: name, fail_closed_nested_scopes: true}
+                proof.kept_names.push(name) if submit_group_statement_mentions_names(statement, mentioned, true)
+
+        # Whether ARGUMENT may hold storage of this iteration, rather than plain data, a
+        # literal, or something rooted at a kept local or one outside the loop.
+        def iteration_carries_storage(argument: Expr, argument_type: ValueType, proof: mutable IterationProof&, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if argument is Expr.StringLit or iteration_type_is_plain(argument_type, structs)
+            root: sview = growth_root_name(argument)
+            index: i64 = iteration_index_of(proof, root) if root != "" else -1
+            index < 0 or (index >= proof.outer_count.i64() and not iteration_name_is_kept(root, proof))
+
+        # A local of the body whose changes stay in the body, however a callee makes them.
+        def iteration_argument_is_local(argument: Expr, proof: mutable IterationProof&, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            root: sview = growth_root_name(argument)
+            return false if root == "" or not iteration_name_is_inner(root, proof) or iteration_name_is_kept(root, proof)
+            iteration_type_is_flat(proof.scope.types[iteration_index_of(proof, root).usize()], structs)
+
+        # Whether function ROW leaves no storage of the iteration behind when it is called with
+        # ARGUMENTS: not in a parameter it changes, not in a global, not in foreign code.
+        def iteration_row_confines(row: usize, name: sview, arguments: darray[Expr]&, argument_types: darray[ValueType]&, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return false if:
+                fns.is_error[row] or fns.is_variadic[row] or fns.needs_store[row]
+                region_parameter_count(fns.lines[row], fns.offsets[row], structs) != 0
+            carries: darray[bool] = [iteration_carries_storage(arguments[position], argument_types[position], proof, structs) for position in 0..<arguments.count]
+            is_extern: bool = row < fns.is_extern.count and fns.is_extern[row]
+            if (any carried in carries where carried) or (fns.needs_arena[row] and not is_extern):
+                return false if:
+                    is_extern or row >= structs.memory.local_scratch_bodies.count
+                    not structs.memory.local_scratch_bodies[row].known or structs.memory.local_scratch_bodies[row].writes_globals
+            outer_sinks: mutable usize = 0
+            local_sinks: mutable usize = 0
+            for position in 0..<arguments.count |row, name, arguments, argument_types, carries, outer_sinks, local_sinks, proof, fns, structs, generics|:
+                parameter: ValueType = copied_type(fns.param_types[fns.param_start[row] + position])
+                place: ValueType = iteration_place_type(parameter, structs)
+                continue if iteration_type_is_plain(place, structs)
+                # A read-only parameter is a sink only when it can hold a mutable reference.
+                read_only: bool = not fns.param_may_change[fns.param_start[row] + position]
+                continue if read_only and (place.kind == TypeKind.SView or place.kind == TypeKind.CStr or not iteration_type_borrows(place, structs))
+                if iteration_argument_is_local(arguments[position], proof, structs):
+                    local_sinks <- local_sinks + 1
+                    continue
+                return false if iteration_index_of(proof, growth_root_name(arguments[position])) < 0
+                outer_sinks <- outer_sinks + 1
+                for other in 0..<arguments.count |position, place, carries, name, arguments, argument_types, proof, fns, structs, generics|:
+                    continue if other == position or not carries[other] or not iteration_type_absorbs(place, argument_types[other], structs)
+                    return false if iteration_type_borrows(place, structs)
+                    shadows: mutable darray[sview] = [local for local in proof.scope.names]
+                    shadows.extend(generics.names)
+                    kept_inside: bool = local_scratch_call_position_safe(name, other, arguments.count, iteration_place_type(argument_types[other], structs), shadows, fns, structs)
+                    local_scratch_finish_proof(kept_inside, structs)
+                    return false if not kept_inside
+            # One region backs all that a callee grows, so it may not grow both kinds.
+            return false if outer_sinks > 0 and local_sinks > 0
+            proof.allocates <- proof.allocates or (fns.needs_arena[row] and outer_sinks == 0)
+            true
+
+        # Overload selection is not available here, so every function of the name must qualify.
+        def iteration_call_confines(name: sview, arguments: darray[Expr]&, labels: darray[sview @source]&, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return false if:
+                any label in labels where label != ""
+                name_chain_first(generics.name_buckets, generics.name_next, generics.names, name) >= 0
+            argument_types: darray[ValueType] = [iteration_type_of(argument, proof, fns, structs, generics) for argument in arguments]
+            row: mutable i64 = first_function_named(fns, name)
+            candidates: mutable usize = 0
+            while row >= 0 |row, candidates, name, arguments, argument_types, proof, fns, structs, generics|:
+                if fns.param_count[row.usize()] >= arguments.count:
+                    candidates <- candidates + 1
+                    return false if not iteration_row_confines(row.usize(), name, arguments, argument_types, proof, fns, structs, generics)
+                row <- next_function_named(fns, name, row)
+            candidates > 0
+
+        # A growing or shrinking method of a darray of plain elements: it copies what it is
+        # given, and grows the container in the region the container was declared in.
+        def iteration_darray_method(object: Expr, method: sview, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            known: bool = when method:
+                "push" | "extend" | "reserve" | "clear" | "truncate" | "pop" -> true
+                _ -> false
+            root: sview = growth_root_name(object)
+            return false if not known or root == "" or iteration_index_of(proof, root) < 0
+            receiver: ValueType = iteration_place_type(iteration_type_of(object, proof, fns, structs, generics), structs)
+            receiver.kind == TypeKind.DArray and iteration_type_is_plain(darray_element_of(receiver, structs), structs)
+
+        def iteration_method_confines(object: Expr, method: sview, arguments: darray[Expr]&, labels: darray[sview @source]&, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return false if not iteration_expression(object, proof, fns, structs, generics)
+            return true if iteration_darray_method(object, method, proof, fns, structs, generics)
+            receiver: ValueType = iteration_type_of(object, proof, fns, structs, generics)
+            if first_function_named(fns, method) < 0 and arguments.count == 0 and receiver.kind != TypeKind.Unmodeled:
+                return true if method == "clone" or (memory_conversion_method(method) and iteration_type_is_plain(receiver, structs))
+            passed: mutable darray[Expr] = [object]
+            passed.extend(arguments)
+            iteration_call_confines(method, passed, labels, proof, fns, structs, generics)
+
+        def iteration_expressions(expressions: darray[Expr]&, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            all expression in expressions where iteration_expression(expression, proof, fns, structs, generics)
+
+        # Whether evaluating EXPRESSION leaves no storage of the iteration behind. Its value may
+        # be such storage: the statement decides where the value goes.
+        def iteration_expression(expression: Expr, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return false if not iteration_charge(proof)
+            match expression:
+                Expr.Absent | Expr.IntLit(_, _) | Expr.FloatLit(_, _) | Expr.StringLit(_, _) | Expr.CharLit(_, _) | Expr.BoolLit(_, _) | Expr.ShorthandMember(_, _):
+                    true
+                Expr.Ident(_, _) | Expr.Scope(_, _, _):
+                    iteration_type_of(expression, proof, fns, structs, generics).kind != TypeKind.Unmodeled
+                Expr.Field(object, _, _):
+                    named_constant: bool = object is Expr.Ident(owner, _) and iteration_index_of(proof, owner) < 0
+                    iteration_type_is_plain(iteration_type_of(expression, proof, fns, structs, generics), structs) if named_constant else iteration_expression(object, proof, fns, structs, generics)
+                Expr.Index(object, index, _):
+                    iteration_expression(object, proof, fns, structs, generics) and iteration_expression(index, proof, fns, structs, generics)
+                Expr.Slice(object, low, high, _):
+                    iteration_expression(object, proof, fns, structs, generics) and iteration_expression(low, proof, fns, structs, generics) and iteration_expression(high, proof, fns, structs, generics)
+                Expr.Paren(inner, _) | Expr.Unary(_, inner, _) | Expr.Move(inner, _):
+                    iteration_expression(inner, proof, fns, structs, generics)
+                Expr.Binary(left, operator, right, _):
+                    operator != TokenKind.Is and iteration_expression(left, proof, fns, structs, generics) and iteration_expression(right, proof, fns, structs, generics)
+                Expr.If(condition, then_value, else_value, _):
+                    iteration_expression(condition, proof, fns, structs, generics) and iteration_expression(then_value, proof, fns, structs, generics) and iteration_expression(else_value, proof, fns, structs, generics)
+                Expr.Array(elements, _) | Expr.Tuple(elements, _):
+                    iteration_expressions(elements, proof, fns, structs, generics)
+                Expr.Construct(_, fields, _):
+                    all field in fields where iteration_expression(field.value, proof, fns, structs, generics)
+                Expr.Comprehension(variable, iterable, condition, body, _, _):
+                    mark: usize = proof.scope.names.count
+                    confined: bool = iteration_bind(variable, iterable, proof, fns, structs, generics) and iteration_expression(condition, proof, fns, structs, generics) and iteration_expression(body, proof, fns, structs, generics)
+                    iteration_leave_scope(mark, proof)
+                    confined
+                Expr.Block(statements, value, _, _):
+                    mark: usize = proof.scope.names.count
+                    iteration_statements(statements, proof, fns, structs, generics)
+                    confined: bool = value is Expr.Invalid or iteration_expression(value, proof, fns, structs, generics)
+                    iteration_leave_scope(mark, proof)
+                    confined
+                Expr.Call(callee, arguments, labels, _):
+                    return false if not iteration_expressions(arguments, proof, fns, structs, generics)
+                    match callee:
+                        Expr.Ident(name, _):
+                            iteration_index_of(proof, name) < 0 and iteration_call_confines(name, arguments, labels, proof, fns, structs, generics)
+                        Expr.Scope(_, name, _):
+                            iteration_call_confines(name, arguments, labels, proof, fns, structs, generics)
+                        Expr.Field(object, method, _):
+                            iteration_method_confines(object, method, arguments, labels, proof, fns, structs, generics)
+                        _: false
+                _: false
+
+        # Declare the variable of a loop or comprehension over a range or a darray.
+        def iteration_bind(variable: sview @source, iterable: Expr, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return false if not iteration_expression(iterable, proof, fns, structs, generics)
+            if iterable is Expr.Binary(low, operator, high, _) and (operator == TokenKind.RangeLt or operator == TokenKind.RangeLe):
+                bound: ValueType = iteration_type_of(high, proof, fns, structs, generics)
+                iteration_declare(variable, bound if is_integer_type(bound) else ValueType{kind: TypeKind.Signed, bits: 64}, proof)
+                return true
+            source_type: ValueType = iteration_place_type(iteration_type_of(iterable, proof, fns, structs, generics), structs)
+            return false if source_type.kind != TypeKind.DArray
+            element: ValueType = darray_element_of(source_type, structs)
+            iteration_declare(variable, element, proof)
+            # An element that holds an address may be bound by reference; a kept one keeps
+            # the whole loop, since its container must then be kept as well.
+            iteration_type_is_plain(element, structs) or not iteration_name_is_kept(variable, proof)
+
+        # A value that puts new storage in the local it is given to.
+        def iteration_value_allocates(value: Expr) -> bool:
+            match value:
+                Expr.Call(_, _, _, _) | Expr.Array(_, _) | Expr.Comprehension(_, _, _, _, _, _) | Expr.Binary(_, _, _, _) | Expr.Construct(_, _, _) | Expr.Block(_, _, _, _) | Expr.If(_, _, _, _): true
+                _: false
+
+        # Whether TARGET may be given a value of this iteration by `<-`.
+        def iteration_assignment(target: Expr, value: Expr, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return iteration_expression(value, proof, fns, structs, generics) if target is Expr.Ident("_", _)
+            return false if not iteration_expression(target, proof, fns, structs, generics) or not iteration_expression(value, proof, fns, structs, generics)
+            target_type: ValueType = iteration_type_of(target, proof, fns, structs, generics)
+            return true if iteration_type_is_plain(target_type, structs)
+            return false if target_type.kind == TypeKind.Unmodeled
+            if target is Expr.Ident(name, _):
+                if iteration_name_is_inner(name, proof) and not iteration_name_is_kept(name, proof) and not iteration_type_borrows(target_type, structs):
+                    proof.allocates <- proof.allocates or iteration_value_allocates(value)
+                    return true
+                # `rows <- rows.push(value)` only grows `rows`, where `rows` was declared.
+                if value is Expr.Call(Expr.Field(Expr.Ident(receiver, _), method, _), _, _, _):
+                    return receiver == name and method != "pop" and iteration_darray_method(target, method, proof, fns, structs, generics)
+            false
+
+        def iteration_declaration(name: sview @source, type_expression: Expr, value: Expr, position: Ast::Pos, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            # A local with a named region says where it lives.
+            proof.refused <- true if any pinned_line in structs.regions.local_region_lines where pinned_line == position.line
+            confined: bool = iteration_expression(value, proof, fns, structs, generics)
+            inferred: bool = type_expression is Expr.Invalid or type_expression is Expr.Absent
+            declared: ValueType = iteration_type_of(value, proof, fns, structs, generics) if inferred else parameter_value_type(type_expression, structs)
+            iteration_declare(name, declared, proof)
+            return confined if name == "_" or iteration_type_is_plain(declared, structs)
+            return false if not confined or declared.kind == TypeKind.Unmodeled or iteration_name_is_kept(name, proof)
+            proof.allocates <- true if value_type_owns_region_storage(declared, structs, 0) and iteration_value_allocates(value)
+            true
+
+        def iteration_nested(body: darray[Stmt]&, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            mark: usize = proof.scope.names.count
+            iteration_statements(body, proof, fns, structs, generics)
+            iteration_leave_scope(mark, proof)
+            true
+
+        # Whether STATEMENT may run with the iteration's region active. The statements nested
+        # in it are divided on their own.
+        def iteration_statement(statement: Stmt, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match statement:
+                Stmt.Expr(expression, _) | Stmt.Contract(_, expression, _):
+                    iteration_expression(expression, proof, fns, structs, generics)
+                Stmt.VarDecl(name, type_expression, value, position):
+                    iteration_declaration(name, type_expression, value, position, proof, fns, structs, generics)
+                Stmt.Assign(target, _, value, _):
+                    iteration_assignment(target, value, proof, fns, structs, generics)
+                Stmt.If(condition, then_body, else_body, _):
+                    iteration_expression(condition, proof, fns, structs, generics) and iteration_nested(then_body, proof, fns, structs, generics) and iteration_nested(else_body, proof, fns, structs, generics)
+                Stmt.While(condition, body, _):
+                    iteration_expression(condition, proof, fns, structs, generics) and iteration_nested(body, proof, fns, structs, generics)
+                Stmt.For(binding, variables, iterable, body, _):
+                    return false if binding != "" or variables.count != 1
+                    mark: usize = proof.scope.names.count
+                    confined: bool = iteration_bind(variables[0], iterable, proof, fns, structs, generics) and iteration_nested(body, proof, fns, structs, generics)
+                    iteration_leave_scope(mark, proof)
+                    confined
+                Stmt.Return(value, _):
+                    if value is returned:
+                        return iteration_type_is_plain(proof.return_type, structs) and iteration_expression(returned, proof, fns, structs, generics)
+                    true
+                Stmt.Break(_, _) | Stmt.Continue(_, _): true
+                Stmt.Block(kind, _, _, body, _):
+                    if kind == "can" or kind == "trusted":
+                        return iteration_nested(body, proof, fns, structs, generics)
+                    # Every other block has a cleanup, a region, or a store of its own.
+                    proof.refused <- proof.refused or kind != "static_assert"
+                    false
+                _: false
+
+        def iteration_statements(body: darray[Stmt]&, proof: mutable IterationProof&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for statement in body |proof, fns, structs, generics|:
+                return if not iteration_charge(proof)
+                allocated_before: bool = proof.allocates
+                continue if iteration_statement(statement, proof, fns, structs, generics)
+                proof.allocates <- allocated_before
+                iteration_keep(statement, proof, structs)
+
+        # Divide the statements of BODY. The answer is refused when nothing would be gained.
+        def iteration_proof_of(body: darray[Stmt]&, return_type: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> IterationProof can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            names: darray[sview @source] = [name for name in local_scope.names]
+            types: darray[ValueType] = [copied_type(value_type) for value_type in local_scope.types]
+            proof: mutable IterationProof = IterationProof{scope: Scope{names: names, types: types, slots: [], pool_names: [], group_names: [], deferred: []}, outer_count: names.count, return_type: copied_type(return_type)}
+            settled: mutable bool = false
+            while not settled |settled, proof, body, fns, structs, generics|:
+                kept_before: usize = proof.kept_names.count
+                proof.kept_offsets <- []
+                proof.allocates <- false
+                iteration_statements(body, proof, fns, structs, generics)
+                iteration_leave_scope(proof.outer_count, proof)
+                settled <- proof.refused or proof.kept_names.count == kept_before
+            proof.refused <- proof.refused or not proof.allocates
+            proof
