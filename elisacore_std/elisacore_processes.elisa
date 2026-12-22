@@ -1,0 +1,160 @@
+"""
+Other programs run by this one: start them with arguments and a changed
+environment, send what they write to a file, wait for whichever ends first, and
+stop them. The interface is the same on macOS, Linux, FreeBSD and Windows. The
+modules PosixProcesses and WindowsProcesses, in the folder `platform`, hold what
+differs, and one of them stands for `SystemProcesses` below.
+
+A `ChildGroup` holds the children of one piece of work. On Windows the system
+ends all of them when the group is closed or this process dies, however it dies.
+POSIX has nothing like it that every system shares, so a child there that must
+not outlive its parent asks `ChildProcesses::parent_left` now and then.
+"""
+include "std:elisacore_runtime_prelude.elisa"
+include "std:elisacore_runtime_concurrency.elisa"
+include "std:elisacore_runtime_clock.elisa"
+include "std:collections.elisa"
+
+error ProcessError:
+    # There is no such program, or this user may not run it.
+    NotFound
+    # The system would not start another process.
+    NotStarted
+    # A file for what the program writes could not be opened.
+    Output
+
+# Whether this process holds requests to stop back, and the signals it had blocked before it did.
+struct StopHandling:
+    held: bool
+    blocked: u64[16]
+
+# A variable the child finds changed. The rest of its environment is this process's.
+struct EnvironmentChange:
+    name: sview
+    value: sview
+
+struct ProcessCommand:
+    # The program, by its path or by a name to look for where the system keeps programs, then its arguments.
+    arguments: view[sview]
+    changes: view[EnvironmentChange]
+    # The files that take what the program writes and its error messages, or nothing for this process's own streams.
+    output: sview
+    errors: sview
+    # How this process meets requests to stop, so that the child meets them as usual: `StopRequests::usual()`,
+    # or what `StopRequests::held` answered.
+    requests: StopHandling
+
+# A started program. The handle is nought once it has ended and the system has let go of it.
+struct Child:
+    number: i32
+    handle: uintptr
+
+# How a program ended: by itself, or by a signal. Windows has none, but Ctrl-C ends a program there as signal 2 does.
+enum ProcessEnd:
+    Exited(status: i32)
+    Signalled(signal: i32)
+
+struct EndedChild:
+    index: usize
+    end: ProcessEnd
+
+# A group is `Held` until `ChildProcesses::close` consumes it.
+struct ChildGroup[State]:
+    job: uintptr
+
+# What a user or the system asked this program to do, numbered as a shell counts such requests in a status.
+const enum StopRequest of i32:
+    None = 0
+    Interrupt = 2
+    Terminate = 15
+
+include "./platform/processes_posix.elisa"
+include "./platform/processes_windows.elisa"
+
+static if ELISA_TARGET_OS_WINDOWS:
+    using WindowsProcesses as SystemProcesses
+static else:
+    using PosixProcesses as SystemProcesses
+
+module ChildProcesses:
+    public:
+        def group() -> ChildGroup[Held] error[ProcessError]:
+            opened: ChildGroup[Held] = ChildGroup[Held]{job: try SystemProcesses::job()}
+            move opened
+
+        # End the children that still run, where the system does that, and give the group back.
+        def close(group: ChildGroup[Held]) -> void:
+            job = group.job
+            _ = move group
+            SystemProcesses::job_closed(job)
+
+        def start(group: ChildGroup[Held]&, command: ProcessCommand&) -> Child error[ProcessError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO]:
+            raise ProcessError.NotFound if command.arguments.len == 0 or command.arguments[0].len == 0
+            try SystemProcesses::started(group.job, command)
+
+        # How CHILD ended, or null while it runs. After the answer the system has forgotten the child.
+        def ended(child: mutable Child&) -> ProcessEnd? can[Blocking.IO]:
+            return null if child.handle == 0
+            SystemProcesses::ended(child)
+
+        # Wait until one of CHILDREN has ended, for at most MILLISECONDS. Null when none did.
+        def first_ended(children: mutable view[Child], milliseconds: u32) -> EndedChild? can[Blocking.IO, Thread.Sleep, Abort.Panic]:
+            deadline = now() + milliseconds.u64() * 1000
+            while true |children, pause: u64 = ShortestPause|:
+                for index in 0..<children.len |children|:
+                    if ended(&children[index]) is found:
+                        return EndedChild{index: index, end: found}
+                moment = now()
+                return null if moment >= deadline or not any_running(children)
+                thread_sleep_usec(pause if pause < deadline - moment else deadline - moment)
+                pause <- pause * 2 if pause < LongestPause else pause
+
+        def any_running(children: view[Child]) -> bool can[Abort.Panic]:
+            any child in children where child.handle != 0
+
+        # Ask each child that still runs to stop, give all of them MILLISECONDS, and end those that
+        # have not. A program on Windows cannot be asked, so there each ends at once. No child runs
+        # after the answer, and the files they had open are closed.
+        def stop(children: mutable view[Child], milliseconds: u32) -> void can[Blocking.IO, Thread.Sleep, Abort.Panic]:
+            for child in children:
+                SystemProcesses::asked(child) if child.handle != 0
+            deadline = now() + milliseconds.u64() * 1000
+            while any_running(children) and now() < deadline |children|:
+                _ = first_ended(children, ((deadline - now()) / 1000 + 1).u32())
+            for index in 0..<children.len |children|:
+                if children[index].handle != 0:
+                    SystemProcesses::killed(&children[index])
+
+        # Whether the process that started this one, whose `Program::number()` was PARENT, has
+        # gone. Always false on Windows, where the group ends its children with it.
+        def parent_left(parent: i32) -> bool:
+            SystemProcesses::parent_left(parent)
+
+    private:
+        # In microseconds. The pauses between looks at the children grow, since a program that
+        # ran for long is not missed for a moment.
+        const ShortestPause: u64 = 1000
+        const LongestPause: u64 = 32000
+
+        def now() -> u64:
+            can Time.Read:
+                monotonic_microseconds()
+
+module StopRequests:
+    public:
+        # Requests to stop end this process at once, as every program starts out.
+        def usual() -> StopHandling:
+            StopHandling{held: false, blocked: zeroed}
+
+        # From now on a request to stop waits for `asked`, rather than end this process: an
+        # interrupt from the keyboard, or a request to terminate; on Windows also the closing of
+        # the console window or the end of the session. Call it on the first thread, before others
+        # start.
+        def held() -> StopHandling can[Global]:
+            can Global:
+                SystemProcesses::requests_held()
+
+        # The request that came, or `StopRequest.None`.
+        def asked() -> StopRequest can[Global]:
+            can Global:
+                SystemProcesses::request()
