@@ -92,8 +92,41 @@ Growing `holder.values` allocates in the holder's region. The region is freed on
 `destroy holder` or when the holder goes out of scope. The holder is move-only, and a
 value read out of its region may not be used after the holder is destroyed.
 
-A function that takes the holder as a parameter and stores a new container in such a
-field, as in `holder.values <- fresh`, builds what it allocates in the holder's region, so
-the stored container lives as long as the holder. Its other temporaries then live there
-too, unless they provably stay in the function. A function that stores new containers in
-two holders is refused, because no one region suits both: split it into one per holder.
+## Where a function builds its values
+
+A function builds each value in the region of whatever keeps it:
+
+- its result, in the region the caller gives for the result;
+- what it adds to a container of its caller, in the region that container grows in;
+- what it stores in a field of a holder, in the region the holder owns, whether the holder
+  is a parameter, a local that the function returns, or the binding of `if holder is live:`;
+- what a literal keeps that takes over a region, `Holder{memory: move memory, ...}`, in that
+  region, if it was built after `region memory(...)` and nothing else keeps it.
+
+These regions are independent. In
+
+```
+def added(rows: mutable darray[Row]&, items: darray[i64]) -> darray[i64]:
+    rows.push(Row{items: items.clone()})
+    [item * 2 for item in items]
+
+doubled: darray[i64] = added(&holder.rows, items)
+destroy holder
+```
+
+the clone lives in `holder`'s region and `doubled` in the caller's, so `doubled` may be used
+after `holder` is destroyed.
+
+A value that two places keep is built once, in the region of the holder or container. The
+other place then depends on that region, and so does the caller: if `added` returned the
+array that it also pushed, `doubled` could not outlive `holder`. The compiler follows this
+through calls and refuses a program in which a region would end too early:
+
+- a function that returns storage from the region of one of its own holders;
+- a value that is used after the holder it was stored in is destroyed, given away or left
+  with the block or the loop iteration that declared it, or that was built in a region which
+  the holder took over;
+- a value built before the holder it is stored in was opened, when the holder leaves the
+  function.
+
+Store or return a copy, made with `.clone()`, or open the holder first.
