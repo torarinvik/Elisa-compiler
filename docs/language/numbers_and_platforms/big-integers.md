@@ -1,43 +1,55 @@
 # Integers of any size
 
 `include "std:elisacore_bigint.elisa"` gives `BigInt`, a signed integer that grows as needed. It
-is used like the numbers built into the language:
+is used like the integers built into the language:
 
 ```elisa
 include "std:elisacore_bigint.elisa"
 
 def factorial(count: u64) -> BigInt can[Abort.Panic, Memory.Allocate]:
-    (product * index.BigInt() for index in 1.u64()..<count + 1 with product: BigInt = 1.u64().BigInt())
+    (product * factor for factor in 1.u64()..<count + 1 with product: BigInt = 1.u64().BigInt())
 ```
 
-`+`, `-`, `*`, `/`, unary `-` and the comparisons work on two `BigInt`s and leave them unchanged.
-Division truncates toward zero, and dividing by zero panics.
+`+`, `-`, `*`, `/`, unary `-` and the comparisons take a `BigInt` on the left and a `BigInt`, a
+`u64` or an `i64` on the right, as in `total == 0.u64()`. No comparison allocates. An operator
+leaves its operands unchanged. Division truncates toward zero, as for the other integers, and
+dividing by zero panics.
 
 ## Conversions
 
-- `BigInt(count)` and `count.BigInt()` take an integer of any type.
-- `.u64()` and `.i64()` keep the lowest 64 bits of the two's complement, as a written-out
-  conversion between two integer types does. `.exact_u64()` and `.exact_i64()` give an optional
-  that is null when the number does not fit.
+- `BigInt(count)` and `count.BigInt()` take an integer of any type, a `bool`, or an `f64`, whose
+  fraction is dropped. An `f64` that is not finite panics.
+- `.u8()` to `.i64()` keep the bits that fit, of the two's complement, as a written-out conversion
+  between two integer types does. `.exact_u8()` to `.exact_i64()` give an optional that is null
+  when the number does not fit.
 - `.f64()` gives the nearest `f64`, a tie to the even one, and an infinity past the largest.
-- `BigInt::from_text("-123")` reads decimal text and `BigInt::from_bytes(bytes)` reads little-endian
-  two's complement. Both raise a `BigIntError` for input that spells no number.
-- `.text()` and `.bytes()` write them back; `.append_text(&output)` adds the text to an array.
+- `BigInt::from_text("-123")` reads decimal text, and hexadecimal or binary text after `0x` or
+  `0b`. Other text raises `BigIntError.Text`.
+- `.text()` gives the decimal text, and `.append_text(&output)` adds it to an array. With
+  `include "std:elisacore_bigint_text.elisa"`, `print(number)` and `number.cstr()` work too.
+- `BigInt::from_bytes(bytes)` and `.bytes()` use the two's complement with the least significant
+  byte first; `from_big_endian_bytes` and `big_endian_bytes` use the other order.
 
-## Methods
+## Bits
 
-`is_zero`, `sign`, `bit_length`, `absolute`, `low_limb`, `compare` and `compare_absolute` tell about
-a number. `a.divided(b)` gives the quotient and the remainder, which has the sign of `a`.
+A `BigInt` acts as its two's complement with the sign repeated without end, so `number >> 1`
+rounds down. `a.bit(index)` tests one bit, `a.bit_length()` counts the binary digits of the
+magnitude, and `a.trailing_zeros()` counts the zeros below the lowest set bit.
 
-An operator allocates its result. A hot loop can reuse storage instead, with the methods that
-change their receiver:
+## Number functions
 
-| Method | Effect |
+`abs`, `min`, `max`, `pow(base, exponent)`, `gcd`, `lcm`, `integer_square_root`,
+`pow_modulo(base, exponent, modulus)`, and `inverse_modulo(value, modulus)`, which is null when
+there is no inverse. `divided(a, b)` gives the quotient and the remainder together.
+
+## In a hot loop
+
+An operator allocates its result. These forms change a number and reuse its storage:
+
+| Form | Effect |
 |---|---|
-| `a.set(number)`, `a.assign(&b)` | `a` becomes a `u64` or `i64`, or a copy of `b` |
-| `a.add(&b)`, `a.subtract(&b)` | adds or subtracts `b` |
+| `a.assign(b)` | `a` becomes a `u64` or an `i64`, or a copy of `&b` |
 | `a.add_product(&b, factor)`, `a.subtract_product(&b, factor)` | adds or subtracts `b` times a `u64` |
-| `a.multiply(factor)` | multiplies by a `u64` |
 | `a.divide(divisor)` | divides by a `u64` and gives the remainder of the magnitude |
 | `a.set_product(&b, &c)` | `a` becomes `b * c` |
 | `a.set_quotient(&b, &c, &scratch)` | `a` becomes `b / c` |
