@@ -7,13 +7,22 @@ is used like the integers built into the language:
 include "std:elisacore_bigint.elisa"
 
 def factorial(count: u64) -> BigInt can[Abort.Panic, Memory.Allocate]:
-    (product * factor for factor in 1.u64()..<count + 1 with product: BigInt = 1.u64().BigInt())
+    (product * factor for factor in 1.u64()..<count + 1 with product: BigInt = BigInt(1))
 ```
 
-`+`, `-`, `*`, `/`, unary `-` and the comparisons take a `BigInt` on the left and a `BigInt`, a
-`u64` or an `i64` on the right, as in `total == 0.u64()`. No comparison allocates. An operator
-leaves its operands unchanged. Division truncates toward zero, as for the other integers, and
-dividing by zero panics.
+`+`, `-`, `*`, `/`, `%`, `&`, `|`, `^` and the comparisons take a `BigInt` on both sides, or an
+integer variable or literal on either side: `total == 0`, `3 * total`, `100 - total`. `<<` and
+`>>` take a count, and unary `-` and `~` work too. No comparison allocates, and none makes a
+`BigInt` of the integer beside it. An operator leaves its operands unchanged. Division truncates
+toward zero, and `%` gives the remainder with the sign of the left side, as for the other
+integers. Dividing by zero panics.
+
+`total += value` and its kin `-=`, `*=`, `/=` and `%=` change `total` in its own storage when
+`value` is a variable or an integer. `&=`, `|=`, `^=`, `<<=` and `>>=` give `total` a new value.
+
+A literal stands for an `i64`, or for a `u64` when it is too large for one. A longer number comes
+from text. A variable never becomes a `BigInt` unasked: write `BigInt(count)` to initialize or pass
+one.
 
 ## Conversions
 
