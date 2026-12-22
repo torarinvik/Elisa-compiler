@@ -1,0 +1,92 @@
+# Value-threading call sites, part 4: moves and uses inside one expression, in the order the
+# expression is evaluated (check_value_threading_flow.elisa walks the statements).
+#
+#     push_one(arr, 4).count + arr.count      # the right side reads what the left side moved
+#     pair(arr, push_one(arr, 4))             # the first argument shares the storage the call writes
+#
+# The two branches of an `if` exclude each other: each starts from the state after the
+# condition, and a local counts as moved afterwards if either branch moved it.
+extend Semantic:
+    private:
+        # Report NAME, read at AT, when it was moved before.
+        def vtc_read_name(name: sview, at: Ast::Pos, bindings: VtcScope&, slots: VtcSlots&, reported: mutable darray[bool]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                slot: i64 = vtc_slot_of(bindings, name)
+                return if slot < 0
+                return if slots.lines[slot.usize()] == 0 or reported[slot.usize()]
+                reported[slot.usize()] <- true
+                table <- vtc_report(Diagnostic{kind: DiagnosticKind.ValueThreadUseAfterMove, name: name, pos: at, line: at.line, actual: slots.functions[slot.usize()], expected: ("storage" if slots.calls[slot.usize()] is Expr.Absent else ""), secondary_line: slots.lines[slot.usize()], secondary_column: slots.columns[slot.usize()], secondary_end_column: slots.end_columns[slot.usize()], detail: (vtc_thread_text(slots.places[slot.usize()], slots.calls[slot.usize()]) can Global{Read,Write})}, table)
+
+        # Record the bare local that the threaded call EXPRESSION moves, unless the statement
+        # puts it back into REFILL (its `<-` target, or Absent).
+        def vtc_record_move(expression: Ast::Expr, refill: Ast::Expr, functions: darray[Ast::ValueThreadFn]& @source, bindings: VtcScope&, slots: mutable VtcSlots&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if expression is Expr.Call(callee, arguments, argument_names, _):
+                    call_index: i64 = Ast::value_thread_call_index(functions, callee, arguments, argument_names)
+                    return if call_index < 0
+                    function: Ast::ValueThreadFn = functions[call_index.usize()]
+                    place: Ast::Expr = Ast::value_thread_call_argument(function, callee, arguments)
+                    if place is Expr.Ident(moved_name, moved_at):
+                        kept: mutable bool = false
+                        if function.tuple_slot < 0:
+                            kept <- Ast::value_thread_place_equal(refill, place)
+                        elif refill is Expr.Array(refill_targets, _):
+                            kept <- refill_targets.count == 2 and Ast::value_thread_place_equal(refill_targets[function.tuple_slot.usize()], place)
+                        slot: i64 = vtc_slot_of(bindings, moved_name)
+                        if not kept and slot >= 0 and not vtc_listed(bindings.borrowed, moved_name):
+                            slots.lines[slot.usize()] <- moved_at.line
+                            slots.columns[slot.usize()] <- moved_at.column
+                            slots.end_columns[slot.usize()] <- moved_at.end_column
+                            slots.functions[slot.usize()] <- function.name
+                            slots.places[slot.usize()] <- place
+                            # A call that hands nothing back cannot be written as `name <- call`.
+                            slots.calls[slot.usize()] <- (Ast::Expr.Absent) if function.tuple_slot == -2 else expression
+
+        # An argument written as a bare local shares its storage until the call runs, so an
+        # argument after it must not move that local.
+        def vtc_check_shared_arguments(arguments: darray[Ast::Expr], entry: VtcSlots&, bindings: VtcScope&, slots: VtcSlots&, reported: mutable darray[bool]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for argument in arguments |reported, table|:
+                    if argument is Expr.Ident(name, at):
+                        slot: i64 = vtc_slot_of(bindings, name)
+                        table <- vtc_read_name(name, at, bindings, slots, reported, table) can Global{Read,Write} if slot >= 0 and entry.lines[slot.usize()] == 0
+
+        def vtc_walk_list(expressions: darray[Ast::Expr], functions: darray[Ast::ValueThreadFn]& @source, bindings: VtcScope&, slots: mutable VtcSlots&, reported: mutable darray[bool]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for expression in expressions |slots, reported, table|:
+                    table <- vtc_walk_expression(expression, (Ast::Expr.Absent), functions, bindings, slots, reported, table) can Global{Read,Write}
+
+        # Report the moved locals EXPRESSION reads and record the ones it moves.
+        def vtc_walk_expression(expression: Ast::Expr, refill: Ast::Expr, functions: darray[Ast::ValueThreadFn]& @source, bindings: VtcScope&, slots: mutable VtcSlots&, reported: mutable darray[bool]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Ident(name, at):
+                        table <- vtc_read_name(name, at, bindings, slots, reported, table) can Global{Read,Write}
+                    Expr.Call(callee, arguments, _, _):
+                        table <- vtc_walk_expression(callee, (Ast::Expr.Absent), functions, bindings, slots, reported, table) can Global{Read,Write}
+                        entry: VtcSlots = vtc_slots_copy(slots)
+                        table <- vtc_walk_list(arguments, functions, bindings, slots, reported, table) can Global{Read,Write}
+                        table <- vtc_check_shared_arguments(arguments, entry, bindings, slots, reported, table) can Global{Read,Write}
+                        vtc_record_move(expression, refill, functions, bindings, slots)
+                    Expr.Field(operand, _, _) | Expr.Unary(_, operand, _) | Expr.Move(operand, _):
+                        table <- vtc_walk_expression(operand, (Ast::Expr.Absent), functions, bindings, slots, reported, table) can Global{Read,Write}
+                    Expr.Paren(operand, _):
+                        table <- vtc_walk_expression(operand, refill, functions, bindings, slots, reported, table) can Global{Read,Write}
+                    Expr.Index(left, right, _) | Expr.Binary(left, _, right, _):
+                        table <- vtc_walk_expression(left, (Ast::Expr.Absent), functions, bindings, slots, reported, table) can Global{Read,Write}
+                        table <- vtc_walk_expression(right, (Ast::Expr.Absent), functions, bindings, slots, reported, table) can Global{Read,Write}
+                    Expr.Slice(sliced, low, high, _):
+                        table <- vtc_walk_list([sliced, low, high], functions, bindings, slots, reported, table) can Global{Read,Write}
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _) | Expr.SetLit(elements, _):
+                        table <- vtc_walk_list(elements, functions, bindings, slots, reported, table) can Global{Read,Write}
+                    Expr.Construct(_, fields, _):
+                        for field in fields |slots, reported, table|:
+                            table <- vtc_walk_expression(field.value, (Ast::Expr.Absent), functions, bindings, slots, reported, table) can Global{Read,Write}
+                    Expr.If(condition, then_expression, else_expression, _):
+                        table <- vtc_walk_expression(condition, (Ast::Expr.Absent), functions, bindings, slots, reported, table) can Global{Read,Write}
+                        else_slots: mutable VtcSlots = vtc_slots_copy(slots)
+                        table <- vtc_walk_expression(then_expression, refill, functions, bindings, slots, reported, table) can Global{Read,Write}
+                        table <- vtc_walk_expression(else_expression, refill, functions, bindings, &else_slots, reported, table) can Global{Read,Write}
+                        vtc_slots_merge(slots, else_slots)
+                    _:
+                        pass

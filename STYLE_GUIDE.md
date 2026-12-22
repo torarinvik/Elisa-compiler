@@ -300,6 +300,12 @@ def main() -> i64:
     return 0 if last == 3 and a.count == 2 else 1
 ```
 
+**Shared storage.** Passing a value copies what it holds itself; a `darray` inside it keeps
+the same storage. A function may therefore take a value over (`state: mutable State = given`)
+and write its elements without a copy, and its argument counts as moved like a threaded one.
+An operator method (`__add__` and the others) may not: `a + b` leaves both operands alone, so
+start from `clone(self)`.
+
 **The call.** The argument is moved into the call, so put the result back in the same
 statement:
 
@@ -367,8 +373,9 @@ illegal.elisa:40:5-7: `ys, last <- xs.pop()` would update "xs" in place and leav
 
 `&` stays for data reached through borrows (`s: State&`), arenas, side-effect-only functions,
 and a function you also call in expression position or pass as a value: such a call keeps the
-threaded function by value (a copy, the same meaning), so its other calls are no longer
-in-place either. `g <- f(g, ..)` on a global threads through a local copy (the callee may read
+threaded function by value, so its other calls are no longer in-place either. The argument is
+moved there too: after `push_one(arr, 4).count`, even in the same expression, `arr` cannot be
+used. To keep it, give the call a copy, `push_one(arr.clone(), 4)`. `g <- f(g, ..)` on a global threads through a local copy (the callee may read
 `g` by name). stage0 has no value-threading: it rejects writing a by-value parameter, so
 threaded code builds with stage1 only.
 
