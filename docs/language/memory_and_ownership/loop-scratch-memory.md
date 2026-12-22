@@ -12,6 +12,33 @@ aliases, slices, aggregate escapes, extra loop-local declarations, and unrecogni
 syntax retain the existing allocation behavior. This is a conservative proof, not
 general interprocedural escape analysis.
 
+## Values that calls return
+
+Any other loop body is divided statement by statement
+(`src/backend/memory_management/iteration_regions/`). A statement allocates in a region that
+is reset after each iteration when nothing it builds can outlive the iteration:
+
+```elisa
+for round in 0..<rounds |total, rows|:
+    line: darray[i64] = render(round)     # freed when the iteration ends
+    total <- total + total_of(line)
+    row: darray[i64] = render(round + 1)  # pushed below, so it lives as long as `rows`
+    rows.push(row)
+```
+
+A statement keeps the region that was active before the loop when it could pass storage on:
+by assigning or pushing it to something outside the loop, returning it, or handing it to a
+function that may store it, write a global, or is foreign. Every local such a statement
+mentions keeps that region too. So does anything the analysis does not model, such as `match`,
+`catch`, dictionaries and calls to generic functions. Blocks with their own cleanup or region
+(`defer`, `region`, `nursery`, ...) switch it off for the whole loop.
+
+An accumulator that takes a new value each round still grows until the function returns:
+`sum <- sum + next` on a type that holds an array keeps every old sum. Update such a value in
+place instead. Memory used by a `while` condition is not reset either.
+
+`ELISA_DISABLE_MEMORY_ITERATION=1` switches the analysis off, for comparisons.
+
 A retained arena carrier is initialized once in the function entry. Scope exits
 reset it after user defers; function exits release it. Tests cover normal exit,
 break, continue, early return, skipped loops, nested regions, void fallthrough,
