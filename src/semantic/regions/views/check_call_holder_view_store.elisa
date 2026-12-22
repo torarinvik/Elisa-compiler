@@ -70,6 +70,13 @@ extend Semantic:
             # Every struct field declared as a view of views (`labels: mutable view[sview]`),
             # whether or not the proofs above know its struct.
             views_of_views: mutable darray[CHVCollectionField] = []
+            # The functions proven to return a scalar only where their own module calls them.
+            placed_functions: mutable darray[CHVPlacedFunction] = []
+
+        # A function that shares its name, but whose namesakes in MODULE all return a scalar.
+        struct CHVPlacedFunction:
+            module: sview
+            name: sview
 
         # Every payload field of every enum variant, one row each and as declared:
         # `Pass.Wavefront(u32)` is the row (Pass, Wavefront, 0, "", u32, 1). A binder of a
@@ -99,6 +106,8 @@ extend Semantic:
             contextual_calls_allowed: bool = false
 
         struct CHVViewFlow:
+            # The module that declares the function being checked.
+            module: sview = ""
             names: mutable darray[sview] = []
             owned: mutable darray[bool] = []
             may_owned_view: mutable darray[bool] = []
@@ -140,7 +149,7 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 # Analysis-wide metadata is immutable and outlives every branch flow.
                 # Only the lexical provenance below needs an independent mutable copy.
-                clone: mutable CHVViewFlow = CHVViewFlow{rebind_claims: flow.rebind_claims, lambda_metadata: flow.lambda_metadata, contextual_call: flow.contextual_call, contextual_argument: flow.contextual_argument, reference_holders: flow.reference_holders, type_alias_names: flow.type_alias_names, type_alias_targets: flow.type_alias_targets, scalar_type_mask: flow.scalar_type_mask, scalar_calls: flow.scalar_calls}
+                clone: mutable CHVViewFlow = CHVViewFlow{module: flow.module, rebind_claims: flow.rebind_claims, lambda_metadata: flow.lambda_metadata, contextual_call: flow.contextual_call, contextual_argument: flow.contextual_argument, reference_holders: flow.reference_holders, type_alias_names: flow.type_alias_names, type_alias_targets: flow.type_alias_targets, scalar_type_mask: flow.scalar_type_mask, scalar_calls: flow.scalar_calls}
                 clone.names.extend(flow.names)
                 clone.owned.extend(flow.owned)
                 clone.may_owned_view.extend(flow.may_owned_view)
@@ -384,27 +393,32 @@ extend Semantic:
                 return false
 
         # Structs holding a view field, directly or through a field of another such struct.
-        def chv_view_holders(declarations: darray[Ast::Decl]) -> darray[sview]:
+        # Each is a row of `table.symbols`: a struct of another module may share its name.
+        def chv_view_holders(declarations: darray[Ast::Decl], table: SymbolTable&) -> darray[u32]:
             can Memory.Allocate, Abort.Panic:
                 names: mutable darray[sview] = []
                 members: mutable darray[darray[Ast::StructMember]] = []
                 chv_collect_structs(declarations, names, members)
-                holders: mutable darray[sview] = []
+                rows: mutable darray[u32] = []
+                modules: mutable darray[sview] = []
+                chv_collect_struct_rows(declarations, "", rows, modules, table)
+                holders: mutable darray[u32] = []
                 more: mutable bool = true
                 while more |more, holders|:
                     more <- false
                     for index in 0..<names.count |more, holders|:
-                        if not (any holder in holders where holder == names[index]):
-                            holds: bool = any member in members[index] where exclusivity_type_is_view(member.type_expression) or chv_type_names_holder(member.type_expression, holders)
+                        if not (any holder in holders where holder == rows[index]):
+                            holds: bool = any member in members[index] where exclusivity_type_is_view(member.type_expression) or chv_type_is_view_holder(member.type_expression, modules[index], holders, table)
                             if holds:
-                                holders.push(names[index])
+                                holders.push(rows[index])
                                 more <- true
                 return holders
 
         # The store-through summary restricted to view-holder targets.
-        def chv_build_summary(declarations: darray[Ast::Decl], holders: darray[sview]&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> StoreThroughSummary:
+        def chv_build_summary(declarations: darray[Ast::Decl], holders: darray[u32]&, reference_sites: mutable BorrowReferenceSites&, table: mutable SymbolTable&) -> StoreThroughSummary:
             can Memory.Allocate, Abort.Panic:
                 summary: mutable StoreThroughSummary = sts_empty()
+                sts_name_functions(table, summary)
                 functions: mutable darray[Ast::Decl] = []
                 sts_collect_functions(declarations, functions)
                 modules: mutable darray[sview @source] = []
@@ -417,7 +431,9 @@ extend Semantic:
                     match function:
                         Decl.Func(name: function_name, params: function_parameters, body: function_body, pos: function_pos, _):
                             if function_name != "" and function_name != "_":
-                                sts_declare(summary, function_name) can Global{Read,Write} if not sts_is_declared(summary, function_name)
+                                function_owner: DeclId = function_declaration_id(table, function_name, function_pos.offset)
+                                own_name: sview @source = sts_own_name(summary, function_owner.value)
+                                sts_declare_function(summary, function_name, own_name)
                                 position: mutable usize = 0
                                 writable_found: mutable bool = false
                                 for parameter in function_parameters |position, writable_found, summary|:
@@ -425,12 +441,12 @@ extend Semantic:
                                     # stored into it reaches the caller as surely as a store through a
                                     # `mutable T&`.
                                     writable_parameter: bool = param_is_mutable_ref(parameter) or type_marker_present_here(parameter.type_expression, TokenKind.Lmut)
-                                    if writable_parameter and chv_type_names_holder(parameter.type_expression, holders):
+                                    if writable_parameter and chv_type_is_view_holder(parameter.type_expression, modules[function_position], holders, table):
                                         sts_add_writable(summary, function_name, position) can Global{Read,Write}
+                                        sts_add_writable(summary, own_name, position) can Global{Read,Write} if own_name != ""
                                         writable_found <- true
                                     position <- position + 1
                                 if writable_found and function_parameters.count > 1:
-                                    function_owner: DeclId = function_declaration_id(table, function_name, function_pos.offset)
                                     has_unreadable_binder: bool = borrow_function_has_unreadable_binder(function_parameters, function_body) or function_owner.value.usize() >= table.symbols.count
                                     summarised.push(function)
                                     summarised_unreadable.push(has_unreadable_binder)

@@ -7,7 +7,9 @@
 # stage0's line and span. Pushing a bound byte darray stores the darray itself and must be
 # rejected (stage1's wording for that store still differs from stage0's). A byte darray that
 # is threaded through calls keeps no view of what the calls copied into it, while a structure
-# with a view field does.
+# with a view field does. What a function stores, returns or takes is judged by its own
+# declaration, not by a namesake in another module, and numbers copied out of a local array
+# hold nothing of it.
 #
 # Usage: test/parity/regions_and_memory/escapes_and_growth/extend_escape_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -39,13 +41,18 @@ expect_rejection() {
   actual:   $actual"
 }
 
-for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers accept_bound_bytes accept_pushed_call accept_threaded_bytes; do
+for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers accept_bound_bytes accept_pushed_call accept_threaded_bytes accept_namesakes accept_local_elements; do
   expect_run "$fixture"
 done
 expect_rejection reject_local_rows 'reject_local_rows.elisa:9:23-27: value in region "<inferred>" is stored into longer-lived region "<region of buffer>"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "<region of buffer>" (or a region that outlives "<region of buffer>") before storing'
 expect_rejection reject_bound_views 'reject_bound_views.elisa:12:23-28: value in region "<inferred>" is stored into longer-lived region "<region of buffer>"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "<region of buffer>" (or a region that outlives "<region of buffer>") before storing'
 expect_rejection reject_bound_bytes_push 'reject_bound_bytes_push.elisa:12:19-22: value in region "<inferred>" is stored into longer-lived region "<region of rows>"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "<region of rows>" (or a region that outlives "<region of rows>") before storing'
-expect_rejection reject_threaded_holders 'reject_threaded_holders.elisa:15:23-24: value escapes its inferred region via store into longer-lived storage through argument 1; the region is freed at scope exit. Give it an explicit lifetime — copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region'
+through_argument='value escapes its inferred region via store into longer-lived storage through argument 1; the region is freed at scope exit. Give it an explicit lifetime — copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region'
+expect_rejection reject_threaded_holders "reject_threaded_holders.elisa:15:23-24: $through_argument"
+expect_rejection reject_namesakes "reject_namesakes.elisa:24:37-38: $through_argument
+reject_namesakes.elisa:25:45-46: $through_argument
+reject_namesakes.elisa:26:36-37: $through_argument"
+expect_rejection reject_local_elements "reject_local_elements.elisa:17:26-30: $through_argument"
 
 [ "$failures" -eq 0 ] || { echo "extend escape smoke: $failures failure(s)" >&2; exit 1; }
-echo "extend escape smoke OK: 5 extends of returned darrays and a pushed call run; the local-rows and bound-views extends and the bound push match stage0"
+echo "extend escape smoke OK: 5 extends of returned darrays and a pushed call run; the local-rows and bound-views extends and the bound push match stage0; namesakes and copied elements are judged by their own declarations"
