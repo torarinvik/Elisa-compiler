@@ -18,8 +18,8 @@ def main() -> i64:
 
 An argument goes to the parameter of its own type where there is one. Otherwise:
 
-- A literal, such as `7`, `-7` or `1 + 2`, counts as an `i64`, or as a `u64` when no `i64` holds
-  it. A literal with a fraction counts as an `f64`.
+- A literal, such as `7`, `-7`, `1 + 2` or `1 if ready else 0`, counts as an `i64`,
+  or as a `u64` when no `i64` holds it. A literal with a fraction counts as an `f64`.
 - A variable of a narrower type goes to the narrowest wider parameter of its own signedness, so
   no value is lost.
 

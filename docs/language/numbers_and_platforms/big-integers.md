@@ -11,14 +11,14 @@ def factorial(count: u64) -> BigInt can[Abort.Panic, Memory.Allocate]:
 ```
 
 `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^` and the comparisons take a `BigInt` on both sides, or an
-integer variable or literal on either side: `total == 0`, `3 * total`, `100 - total`. `<<` and
-`>>` take a count, and unary `-` and `~` work too. No comparison allocates, and none makes a
-`BigInt` of the integer beside it. An operator leaves its operands unchanged. Division truncates
-toward zero, and `%` gives the remainder with the sign of the left side, as for the other
-integers. Dividing by zero panics.
+integer variable or literal on either side: `total == 0`, `3 * total`, `100 - total`. Through a
+`BigInt&` they read the number it leads to. `<<` and `>>` take a count, and unary `-` and `~` work
+too. No comparison allocates, and none makes a `BigInt` of the integer beside it. An operator
+leaves its operands unchanged. Division truncates toward zero, and `%` gives the remainder with the
+sign of the left side, as for the other integers. Dividing by zero panics.
 
-`total += value` and its kin `-=`, `*=`, `/=` and `%=` change `total` in its own storage when
-`value` is a variable or an integer. `&=`, `|=`, `^=`, `<<=` and `>>=` give `total` a new value.
+`total += value` and its kin `-=`, `*=`, `/=` and `%=` change `total` in its own storage. `&=`,
+`|=`, `^=`, `<<=` and `>>=` give `total` a new value.
 
 A literal stands for an `i64`, or for a `u64` when it is too large for one. A longer number comes
 from text. A variable never becomes a `BigInt` unasked: write `BigInt(count)` to initialize or pass
@@ -34,8 +34,9 @@ one.
 - `.f64()` gives the nearest `f64`, a tie to the even one, and an infinity past the largest.
 - `BigInt::from_text("-123")` reads decimal text, and hexadecimal or binary text after `0x` or
   `0b`. Other text raises `BigIntError.Text`.
-- `.text()` gives the decimal text, and `.append_text(&output)` adds it to an array. With
-  `include "std:elisacore_bigint_text.elisa"`, `print(number)` and `number.cstr()` work too.
+- `.text()` gives the decimal text, also for an f-string as `f"{total.text()}"`, and
+  `.append_text(&output)` adds it to an array. With `include "std:elisacore_bigint_text.elisa"`,
+  `print(number)` and `number.cstr()` work too.
 - `BigInt::from_bytes(bytes)` and `.bytes()` use the two's complement with the least significant
   byte first; `from_big_endian_bytes` and `big_endian_bytes` use the other order.
 
@@ -45,11 +46,17 @@ A `BigInt` acts as its two's complement with the sign repeated without end, so `
 rounds down. `a.bit(index)` tests one bit, `a.bit_length()` counts the binary digits of the
 magnitude, and `a.trailing_zeros()` counts the zeros below the lowest set bit.
 
+## Keys
+
+A `BigInt` can be the key of a `dict` and an element of a `set`, as any struct can that implements
+`Eq` and `Hash`.
+
 ## Number functions
 
-`abs`, `min`, `max`, `pow(base, exponent)`, `gcd`, `lcm`, `integer_square_root`,
-`pow_modulo(base, exponent, modulus)`, and `inverse_modulo(value, modulus)`, which is null when
-there is no inverse. `divided(a, b)` gives the quotient and the remainder together.
+`abs`, `min` and `max`, which take an integer beside a `BigInt` too, `pow(base, exponent)`, `gcd`,
+`lcm`, `integer_square_root`, `pow_modulo(base, exponent, modulus)`, and
+`inverse_modulo(value, modulus)`, which is null when there is no inverse. `divided(a, b)` gives the
+quotient and the remainder together.
 
 ## In a hot loop
 
