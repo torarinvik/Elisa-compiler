@@ -82,7 +82,7 @@ expect_same() {
 expect_stage1_row() {
     local name="$1" file="$2" expected="$3" rows
     rows="$(stage1_globals "$file")"
-    if ! printf '%s\n' "$rows" | grep -F -x -q "$expected"; then
+    if ! grep -F -x -q "$expected" <<< "$rows"; then
         printf 'global permissions smoke FAILED: %s missing row %s\nRows: %s\n' \
             "$name" "$expected" "${rows//$'\n'/ | }" >&2
         failed=$((failed + 1))
@@ -92,7 +92,7 @@ expect_stage1_row() {
 expect_no_stage1_row() {
     local name="$1" file="$2" unexpected="$3" rows
     rows="$(stage1_globals "$file")"
-    if printf '%s\n' "$rows" | grep -F -x -q "$unexpected"; then
+    if grep -F -x -q "$unexpected" <<< "$rows"; then
         printf 'global permissions smoke FAILED: %s unexpectedly has row %s\nRows: %s\n' \
             "$name" "$unexpected" "${rows//$'\n'/ | }" >&2
         failed=$((failed + 1))
@@ -543,7 +543,7 @@ for expected in \
     'caller Global.Write' \
     'main Global.Read' \
     'main Global.Write'; do
-    if ! printf '%s\n' "$stage1_rows_actual" | grep -F -x -q "$expected"; then
+    if ! grep -F -x -q "$expected" <<< "$stage1_rows_actual"; then
         echo "global permissions smoke FAILED: missing inferred row '$expected'" >&2
         failed=$((failed + 1))
     fi

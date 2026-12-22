@@ -9,7 +9,7 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 clang -c "$ROOT/test/parity/profile_hooks.c" -o "$WORK/hooks.o"
-for fixture in loop_scratch_inferred loop_region_reuse_exits loop_scratch_borrow_fallback loop_scratch_outer_growth region_container_metadata_copy loop_scratch_summary_chain loop_scratch_summary_unknown loop_scratch_summary_overload region_parameter_in_scope loop_scratch_summary_reduction loop_scratch_surviving_output loop_scratch_summary_nonlocal loop_scratch_summary_module loop_scratch_summary_multi_mutation trace_function_prologue_location; do
+for fixture in loop_scratch_inferred loop_region_reuse_exits loop_scratch_borrow_fallback loop_scratch_outer_growth region_container_metadata_copy loop_scratch_summary_chain loop_scratch_summary_unknown loop_scratch_summary_overload region_parameter_in_scope loop_scratch_summary_reduction loop_scratch_surviving_output loop_scratch_summary_nonlocal loop_scratch_summary_module loop_scratch_summary_multi_mutation iteration_region_temporaries iteration_region_escapes trace_function_prologue_location; do
     for stage in 0 1; do
         compiler="$STAGE0"
         [[ "$stage" == 0 ]] || compiler="$STAGE1"
@@ -32,6 +32,17 @@ done
 for fixture in loop_scratch_borrow_fallback loop_scratch_summary_chain loop_scratch_outer_growth loop_scratch_summary_reduction loop_scratch_surviving_output loop_scratch_summary_module; do
     "$STAGE1" -emit llvm -O0 -o "$WORK/summary.ll" "$ROOT/test/differential/cases/loop_scratch_memory/$fixture.elisa"
     grep -q '__loop_scratch' "$WORK/summary.ll"
+done
+# What a call returns inside a loop body ends with the iteration unless it escapes, and
+# switching the analysis off gives back the function's region.
+for fixture in iteration_region_temporaries iteration_region_escapes; do
+    "$STAGE1" -emit llvm -O0 -o "$WORK/iteration.ll" "$ROOT/test/differential/cases/loop_scratch_memory/$fixture.elisa"
+    grep -q 'arena_reset(ptr %__iteration_region' "$WORK/iteration.ll"
+    ELISA_DISABLE_MEMORY_ITERATION=1 "$STAGE1" -emit llvm -O0 -o "$WORK/iteration.ll" "$ROOT/test/differential/cases/loop_scratch_memory/$fixture.elisa"
+    if grep -q '__iteration_region' "$WORK/iteration.ll"; then
+        echo "iteration regions stay on when switched off in $fixture" >&2
+        exit 1
+    fi
 done
 # Opt-in explanations describe both a proof and its first blocking operation.
 ELISA_EXPLAIN_MEMORY=1 "$STAGE1" -emit obj -o "$WORK/explain.o" "$ROOT/test/differential/cases/loop_scratch_memory/loop_scratch_summary_reduction.elisa" > "$WORK/explain.txt"

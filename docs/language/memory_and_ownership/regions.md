@@ -91,3 +91,9 @@ def open() -> Holder:
 Growing `holder.values` allocates in the holder's region. The region is freed once, by
 `destroy holder` or when the holder goes out of scope. The holder is move-only, and a
 value read out of its region may not be used after the holder is destroyed.
+
+A function that takes the holder as a parameter and stores a new container in such a
+field, as in `holder.values <- fresh`, builds what it allocates in the holder's region, so
+the stored container lives as long as the holder. Its other temporaries then live there
+too, unless they provably stay in the function. A function that stores new containers in
+two holders is refused, because no one region suits both: split it into one per holder.

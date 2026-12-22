@@ -1,0 +1,226 @@
+"""
+Ed25519 signature verification (RFC 8032, section 5.1.7), and nothing else: this
+module makes no keys and no signatures, handles no secret data, and therefore does
+not hide its operands from an observer who measures time.
+
+`verified` answers exactly as OpenSSL does. With the key A, the signature R || S
+and h = SHA-512(R || A || message) modulo the group's order L, it accepts when
+S < L, A decodes, and [S]B - [h]A, encoded, is R byte for byte. That is the
+equation without the cofactor, which RFC 8032 allows beside the one multiplied
+by 8. Two consequences for keys and signatures no honest signer makes:
+
+- A key is read more leniently than RFC 8032's section 5.1.3 asks. A y coordinate
+  from p up stands for its remainder, and the sign bit of a point with x = 0 is
+  ignored. Of these keys only those of small order can be given a signature, and
+  one for a key of small order proves nothing about who made it.
+- R is only ever compared, never decoded, so any encoding of it but the one RFC 8032
+  prescribes is refused.
+"""
+include "./ed25519_field.elisa"
+include "./sha512.elisa"
+
+# A point (x / z, y / z) of the curve.
+struct Ed25519Projective:
+    x: Ed25519FieldElement
+    y: Ed25519FieldElement
+    z: Ed25519FieldElement
+
+# The same with t = x * y / z, which additions need.
+struct Ed25519Extended:
+    point: Ed25519Projective
+    t: Ed25519FieldElement
+
+# The point (e / g, h / f), as a doubling or an addition leaves it.
+struct Ed25519Quotients:
+    e: Ed25519FieldElement
+    f: Ed25519FieldElement
+    g: Ed25519FieldElement
+    h: Ed25519FieldElement
+
+# A point prepared to be added often: y + x, y - x, 2z and 2dt.
+struct Ed25519Addend:
+    sum: Ed25519FieldElement
+    difference: Ed25519FieldElement
+    twice_z: Ed25519FieldElement
+    scaled_t: Ed25519FieldElement
+
+# Numbers modulo the order of the base point, as four little-endian 64-bit words.
+module Ed25519Scalar:
+    private:
+        # The order L = 2^252 + 27742317777372353535851937790883648493.
+        const Order: u64[4] = [0x5812631a5cf5d3ed, 0x14def9dea2f79cd6, 0, 0x1000000000000000]
+
+        # a - b, for b at most a.
+        def difference(a: u64[4], b: u64[4]) -> u64[4]:
+            words, _ =
+                for index in 0..<4 |words: u64[4] = [], borrow: u64 = 0| -> (words, borrow):
+                    part: u64 = a[index] - b[index]
+                    words[index] <- part - borrow
+                    borrow <- (1 if a[index] < b[index] or part < borrow else 0).u64()
+            words
+
+    public:
+        # Whether `a` is below the order, as the S of a signature must be.
+        def is_canonical(a: u64[4]) -> bool:
+            # The highest word that differs decides.
+            (a[index] < Order[index] if a[index] != Order[index] else below for index in 0..<4 with below: bool = false)
+
+        # A number of 512 bits modulo the order.
+        def remainder(wide: u64[8]) -> u64[4]:
+            # The top 252 bits are below the order. The other 260 follow one at a time, highest first.
+            top: u64[4] = [(wide[index + 4] >> 4) | (wide[index + 5] << 60 if index < 3 else 0) for index in 0..<4]
+            for step in 0..<260 |rest: u64[4] = top| -> rest:
+                rest <-
+                    place: usize = 259 - step.usize()
+                    bit: u64 = (wide[place / 64] >> (place % 64).u64()) & 1
+                    doubled: u64[4] = [(rest[index] << 1) | (rest[index - 1] >> 63 if index > 0 else bit) for index in 0..<4]
+                    doubled if is_canonical(doubled) else difference(doubled, Order)
+
+        # Digits that sum to `a` when the one at place i counts 2^i-fold. Each is zero or odd,
+        # from -15 to 15, and of any five neighbours at most one is not zero.
+        def signed_digits(a: u64[4]) -> i64[256]:
+            requires a[3] < 0x2000000000000000
+            digits, _, _ =
+                while place < 256 |digits: i64[256] = [], place: usize = 0, carry: u64 = 0| -> (digits, place, carry):
+                    window: u64 =
+                        word: usize = place / 64
+                        shift: u64 = (place % 64).u64()
+                        above: u64 = a[word + 1] << (64 - shift) if shift > 59 and word < 3 else 0
+                        carry + (((a[word] >> shift) | above) & 31)
+                    if window & 1 == 0:
+                        place <- place + 1
+                    else:
+                        digits[place] <- window.i64() if window < 16 else window.i64() - 32
+                        carry <- (1 if window >= 16 else 0).u64()
+                        place <- place + 5
+            digits
+
+# The curve -x^2 + y^2 = 1 + d x^2 y^2 with d = -121665 / 121666. The formulas are those
+# of RFC 8032, section 5.1.4, and hold for every pair of points. Every coordinate of a
+# point is tight; the parts of quotients and addends are loose.
+module Ed25519Curve:
+    private:
+        const D: Ed25519FieldElement = Ed25519FieldElement{limbs: [0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff]}
+        const TwiceD: Ed25519FieldElement = Ed25519FieldElement{limbs: [0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff]}
+
+        def projective(a: Ed25519Quotients) -> Ed25519Projective:
+            Ed25519Projective{x: Ed25519Field::product(a.e, a.f), y: Ed25519Field::product(a.g, a.h), z: Ed25519Field::product(a.f, a.g)}
+
+        def extended(a: Ed25519Quotients) -> Ed25519Extended:
+            Ed25519Extended{point: projective(a), t: Ed25519Field::product(a.e, a.h)}
+
+        def doubled(a: Ed25519Projective) -> Ed25519Quotients:
+            x_squared: Ed25519FieldElement = Ed25519Field::square(a.x)
+            y_squared: Ed25519FieldElement = Ed25519Field::square(a.y)
+            h: Ed25519FieldElement = Ed25519Field::sum(x_squared, y_squared)
+            g: Ed25519FieldElement = Ed25519Field::difference(x_squared, y_squared)
+            f: Ed25519FieldElement =
+                z_squared: Ed25519FieldElement = Ed25519Field::square(a.z)
+                Ed25519Field::sum(Ed25519Field::sum(z_squared, z_squared), g)
+            Ed25519Quotients{e: Ed25519Field::difference(h, Ed25519Field::square(Ed25519Field::sum(a.x, a.y))), f: f, g: g, h: h}
+
+        def prepared(a: Ed25519Extended) -> Ed25519Addend:
+            Ed25519Addend{sum: Ed25519Field::sum(a.point.y, a.point.x), difference: Ed25519Field::difference(a.point.y, a.point.x), twice_z: Ed25519Field::sum(a.point.z, a.point.z), scaled_t: Ed25519Field::product(a.t, TwiceD)}
+
+        # -a: x and t change their signs.
+        def negated(a: Ed25519Addend) -> Ed25519Addend:
+            Ed25519Addend{sum: a.difference, difference: a.sum, twice_z: a.twice_z, scaled_t: Ed25519Field::difference(Ed25519Field::small(0), a.scaled_t)}
+
+        def added(a: Ed25519Extended, b: Ed25519Addend) -> Ed25519Quotients:
+            along: Ed25519FieldElement = Ed25519Field::product(Ed25519Field::difference(a.point.y, a.point.x), b.difference)
+            across: Ed25519FieldElement = Ed25519Field::product(Ed25519Field::sum(a.point.y, a.point.x), b.sum)
+            c: Ed25519FieldElement = Ed25519Field::product(a.t, b.scaled_t)
+            d: Ed25519FieldElement = Ed25519Field::product(a.point.z, b.twice_z)
+            Ed25519Quotients{e: Ed25519Field::difference(across, along), f: Ed25519Field::difference(d, c), g: Ed25519Field::sum(d, c), h: Ed25519Field::sum(across, along)}
+
+        # a, 3a, 5a and on to 15a.
+        def odd_multiples(a: Ed25519Extended) -> Ed25519Addend[8] can[Abort.Panic]:
+            twice: Ed25519Addend = prepared(extended(doubled(a.point)))
+            multiples, _ =
+                for index in 0..<8 |multiples: Ed25519Addend[8] = [], multiple: Ed25519Extended = a| -> (multiples, multiple):
+                    multiples[index] <- prepared(multiple)
+                    multiple <- extended(added(multiple, twice))
+            multiples
+
+        # `a` plus `digit` times the point whose odd multiples these are.
+        def stepped(a: Ed25519Quotients, digit: i64, multiples: Ed25519Addend[8]&) -> Ed25519Quotients can[Abort.Panic]:
+            requires digit >= -15 and digit <= 15
+            if digit > 0:
+                added(extended(a), multiples[(digit / 2).usize()])
+            elif digit < 0:
+                added(extended(a), negated(multiples[(-digit / 2).usize()]))
+            else:
+                a
+
+    public:
+        # The point B that generates the group signatures live in.
+        def base() -> Ed25519Extended:
+            Ed25519Extended{
+                point: Ed25519Projective{
+                    x: Ed25519FieldElement{limbs: [0x62d608f25d51a, 0x412a4b4f6592a, 0x75b7171a4b31d, 0x1ff60527118fe, 0x216936d3cd6e5]},
+                    y: Ed25519FieldElement{limbs: [0x6666666666658, 0x4cccccccccccc, 0x1999999999999, 0x3333333333333, 0x6666666666666]},
+                    z: Ed25519Field::small(1)},
+                t: Ed25519FieldElement{limbs: [0x68ab3a5b7dda3, 0xeea2a5eadbb, 0x2af8df483c27e, 0x332b375274732, 0x67875f0fd78b7]}}
+
+        # The point that 32 bytes, read as little-endian words, stand for, or null when no point
+        # has that y. The introduction above says where this is more lenient than RFC 8032.
+        def decoded(words: u64[4]) -> Ed25519Extended?:
+            y: Ed25519FieldElement = Ed25519Field::decoded(words)
+            root: Ed25519FieldElement =
+                y_squared: Ed25519FieldElement = Ed25519Field::square(y)
+                one: Ed25519FieldElement = Ed25519Field::small(1)
+                get Ed25519Field::root_of_ratio(Ed25519Field::difference(y_squared, one), Ed25519Field::sum(Ed25519Field::product(y_squared, D), one)) else return null
+            x: Ed25519FieldElement =
+                matches: bool = Ed25519Field::is_odd(root) == (words[3] >> 63 == 1)
+                root if matches else Ed25519Field::carried(Ed25519Field::difference(Ed25519Field::small(0), root))
+            Ed25519Extended{point: Ed25519Projective{x: x, y: y, z: Ed25519Field::small(1)}, t: Ed25519Field::product(x, y)}
+
+        # The one encoding RFC 8032 prescribes (section 5.1.2), as little-endian words.
+        def encoded(a: Ed25519Projective) -> u64[4]:
+            inverse: Ed25519FieldElement = Ed25519Field::inverse(a.z)
+            y: u64[4] = Ed25519Field::encoded(Ed25519Field::product(a.y, inverse))
+            sign: u64 = (1 if Ed25519Field::is_odd(Ed25519Field::product(a.x, inverse)) else 0).u64()
+            [y[0], y[1], y[2], y[3] | (sign << 63)]
+
+        # [s]B - [h]A, both sums built along one chain of doublings.
+        def combined(s: u64[4], h: u64[4], a: Ed25519Extended) -> Ed25519Projective can[Abort.Panic]:
+            base_digits: i64[256] = Ed25519Scalar::signed_digits(s)
+            key_digits: i64[256] = Ed25519Scalar::signed_digits(h)
+            base_multiples: Ed25519Addend[8] = odd_multiples(base())
+            key_multiples: Ed25519Addend[8] = odd_multiples(a)
+            one: Ed25519FieldElement = Ed25519Field::small(1)
+            for step in 0..<256 |sum: Ed25519Projective = Ed25519Projective{x: Ed25519Field::small(0), y: one, z: one}| -> sum:
+                sum <-
+                    place: usize = 255 - step.usize()
+                    with_base: Ed25519Quotients = stepped(doubled(sum), base_digits[place], &base_multiples)
+                    projective(stepped(with_base, -key_digits[place], &key_multiples))
+
+module Ed25519:
+    private:
+        # Eight bytes of `bytes` from `first` on as a little-endian number.
+        def word(bytes: view[u8], first: usize) -> u64 can[Abort.Panic]:
+            requires bytes.len >= 8 and first <= bytes.len - 8
+            (value | (bytes[first + place].u64() << (place * 8).u64()) for place in 0..<8 with value: u64 = 0)
+
+        # Thirty-two bytes as four such numbers.
+        def words(bytes: view[u8]) -> u64[4] can[Abort.Panic]:
+            requires bytes.len == 32
+            [word(bytes, index * 8) for index in 0..<4]
+
+        # SHA-512 of the three parts in a row, modulo the order of the base point.
+        def challenge(commitment: view[u8], key: view[u8], message: view[u8]) -> u64[4] can[Abort.Panic]:
+            digest: u8[64] = Sha512::finish(Sha512::update(Sha512::update(Sha512::update(Sha512::begin(), commitment), key), message))
+            Ed25519Scalar::remainder([word(digest[0:64], index * 8) for index in 0..<8])
+
+    public:
+        # Whether `signature` is one that the holder of `key` made of `message`, as the
+        # introduction above defines it. A key that is not 32 bytes long, or a signature that
+        # is not 64, is refused like a wrong one.
+        def verified(key: view[u8], message: view[u8], signature: view[u8]) -> bool can[Abort.Panic]:
+            return false if key.len != 32 or signature.len != 64
+            s: u64[4] = words(signature[32:64])
+            return false if not Ed25519Scalar::is_canonical(s)
+            point: Ed25519Extended = get Ed25519Curve::decoded(words(key)) else return false
+            expected: u64[4] = Ed25519Curve::encoded(Ed25519Curve::combined(s, challenge(signature[0:32], key, message), point))
+            commitment: u64[4] = words(signature[0:32])
+            all index in 0..<4 where expected[index] == commitment[index]
