@@ -14,6 +14,29 @@ def main() -> i64:
     return load(1) + load("one")    # load(i64), then load(sview)
 ```
 
+## Integers that fit several parameters
+
+An argument goes to the parameter of its own type where there is one. Otherwise:
+
+- A literal, such as `7`, `-7`, `1 + 2` or `1 if ready else 0`, counts as an `i64`,
+  or as a `u64` when no `i64` holds it. A literal with a fraction counts as an `f64`.
+- A variable of a narrower type goes to the narrowest wider parameter of its own signedness, so
+  no value is lost.
+
+```elisa
+def width(count: i64) -> i64:
+    return 64
+
+def width(count: u64) -> i64:
+    return 65
+
+def main() -> i64:
+    small: u8 = 7
+    return width(-3) + width(small)    # width(i64), then width(u64)
+```
+
+The compiler refuses a call that still fits two functions equally well.
+
 ## Parameter names alone do not make a different function
 
 Two functions that differ only in what their parameters are called are the same function

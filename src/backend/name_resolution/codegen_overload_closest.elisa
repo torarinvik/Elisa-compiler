@@ -6,13 +6,17 @@ extend Backend:
         `int` in one and `i32` in the other.
 
         One row is closer to the arguments than another when, at every position where the
-        two rows' parameters differ, its own parameter is the argument's own type. An
-        integer literal fits every integer parameter, so at its position neither row is
-        closer. The closest row is the one closer than every other row accepting the
-        shape. Two externs of one name declare one C function, so when neither is closer
-        the first declared serves the call; any other tie leaves the call ambiguous.
-        Only positional calls are ranked, so each argument sits at its parameter's
-        position; callers pass no argument names.
+        two rows' parameters differ, its own parameter is the argument's own type. A bare
+        literal, or arithmetic on or a choice between such literals, counts as an i64, one
+        that no i64 holds as a u64, and a fraction as an f64; where neither parameter is
+        that type, any integer parameter is closer to an integer literal than another type,
+        and two integer parameters are equally close. An integer narrower than every
+        parameter goes to the narrowest one of its own signedness that is wider, which holds
+        each of its values. The closest row is the one closer than every other row accepting
+        the shape. Two externs of one name declare one C function, so when neither is closer
+        the first declared serves the call; any other tie leaves the call ambiguous. Only
+        positional calls are ranked, so each argument sits at its parameter's position;
+        callers pass no argument names.
         """
         const ROW_FARTHER: i64 = -1
         const ROW_TIED: i64 = 0
@@ -31,12 +35,37 @@ extend Backend:
             index < fns.is_extern.count and fns.is_extern[index] and declared.kind == TypeKind.Ref and actual.kind == TypeKind.Ref and ref_target_of(declared, structs).kind == TypeKind.Void
 
 
-        def argument_is_integer_literal(argument: Expr) -> bool:
+        # The type a literal argument has when nothing else gives it one, or unmodeled.
+        def literal_own_type(argument: Expr) -> ValueType:
             match argument:
-                Expr.IntLit(_, _):
-                    return true
-                _:
-                    return false
+                # A literal past the largest i64 is held as its bits, below zero.
+                Expr.IntLit(value, _): ValueType{kind: TypeKind.Signed if value >= 0 else TypeKind.Unsigned, bits: 64}
+                Expr.FloatLit(_, _): ValueType{kind: TypeKind.Float, bits: 64}
+                Expr.Paren(inner, _): literal_own_type(inner)
+                Expr.Unary(operator, inner, _) if operator == TokenKind.Minus or operator == TokenKind.Plus: literal_own_type(inner)
+                Expr.Binary(left, operator, right, _) if operator in {TokenKind.Plus, TokenKind.Minus, TokenKind.Star, TokenKind.Slash, TokenKind.Percent, TokenKind.LShift, TokenKind.RShift}: joined_literal_type(literal_own_type(left), literal_own_type(right))
+                Expr.If(_, chosen, otherwise, _): joined_literal_type(literal_own_type(chosen), literal_own_type(otherwise))
+                _: unmodeled_type()
+
+        # The type of arithmetic on two literals of the types FIRST and SECOND, or of a choice
+        # between them; unmodeled where either is not a literal.
+        def joined_literal_type(first: ValueType, second: ValueType) -> ValueType:
+            return unmodeled_type() if first.kind == TypeKind.Unmodeled or second.kind == TypeKind.Unmodeled
+            second if second.kind == TypeKind.Float or second.kind == TypeKind.Unsigned else first
+
+        # Whether every value of the integer type ACTUAL is one of the wider type DECLARED too.
+        def widens_integer(declared: ValueType, actual: ValueType) -> bool:
+            is_integer_type(actual) and declared.kind == actual.kind and declared.bits > actual.bits and declared.enum_id == 0 and actual.enum_id == 0
+
+        # ROW_CLOSER, ROW_TIED or ROW_FARTHER for one position whose two parameters differ.
+        def parameter_closeness(preferred: ValueType, other: ValueType, actual: ValueType, literal: bool) -> i64:
+            return ROW_CLOSER if value_type_identity_equal(preferred, actual)
+            return ROW_FARTHER if value_type_identity_equal(other, actual)
+            if literal and is_integer_type(actual):
+                return ROW_TIED if is_integer_type(preferred) and is_integer_type(other)
+                return ROW_CLOSER if is_integer_type(preferred)
+            widened: bool = not literal and widens_integer(preferred, actual) and (not widens_integer(other, actual) or preferred.bits < other.bits)
+            ROW_CLOSER if widened else ROW_FARTHER
 
 
         # ROW_CLOSER, ROW_TIED or ROW_FARTHER: how `preferred` compares with `other`.
@@ -45,15 +74,22 @@ extend Backend:
             return ROW_FARTHER if fns.param_count[preferred] != fns.param_count[other] or arguments.count > fns.param_count[preferred]
             preferred_start: usize = fns.param_start[preferred]
             other_start: usize = fns.param_start[other]
+            one_extern: bool = both_rows_extern(preferred, other, fns)
             closeness: mutable i64 = ROW_TIED
-            for position in 0..<arguments.count |closeness, fns, preferred_start, other_start, arguments, local_scope, structs, generics, depth, chained_receiver|:
+            for position in 0..<arguments.count |closeness, one_extern, fns, preferred_start, other_start, arguments, local_scope, structs, generics, depth, chained_receiver|:
                 preferred_type: ValueType = fns.param_types[preferred_start + position]
                 other_type: ValueType = fns.param_types[other_start + position]
                 continue if value_type_identity_equal(preferred_type, other_type)
-                continue if argument_is_integer_literal(arguments[position]) and is_integer_type(preferred_type) and is_integer_type(other_type)
-                actual: ValueType = known if chained_receiver is known and position == 0 else expression_type_depth(arguments[position], local_scope, fns, structs, generics, depth + 1)
-                return ROW_FARTHER if not value_type_identity_equal(preferred_type, actual)
-                closeness <- ROW_CLOSER
+                literal_type: ValueType = literal_own_type(arguments[position])
+                continue if one_extern and is_integer_type(literal_type) and is_integer_type(preferred_type) and is_integer_type(other_type)
+                literal: bool = literal_type.kind != TypeKind.Unmodeled
+                written: ValueType = literal_type if literal else (known if chained_receiver is known and position == 0 else expression_type_depth(arguments[position], local_scope, fns, structs, generics, depth + 1))
+                # The call reads a value parameter through a reference.
+                read_through: bool = written.kind == TypeKind.Ref and preferred_type.kind != TypeKind.Ref and other_type.kind != TypeKind.Ref
+                actual: ValueType = ref_target_of(written, structs) if read_through else written
+                compared: i64 = parameter_closeness(preferred_type, other_type, actual, literal)
+                return ROW_FARTHER if compared == ROW_FARTHER
+                closeness <- ROW_CLOSER if compared == ROW_CLOSER
             closeness
 
 
