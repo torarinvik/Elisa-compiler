@@ -100,6 +100,9 @@ def name_total(name: sview, grown: dstr) -> i64:
     total(name) + total(name[1:3]) + total("ab") + total(grown[0:grown.count])
 ```
 
+Beside a `view[u8]` in the branches of an `if` or a `match`, a string is that view too, so
+`"0"[:] if empty else digits` is a read-only `view[u8]`.
+
 A string stands for no other view, and the compiler refuses it there:
 
 | The string given | Refusal |
