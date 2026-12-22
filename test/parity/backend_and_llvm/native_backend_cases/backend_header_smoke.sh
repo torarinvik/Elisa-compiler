@@ -69,4 +69,31 @@ grep -q 'void (\*callback)(void \*arg0, int32_t arg1);' "$WORK/generated.h"
 grep -q 'int64_t add(' "$WORK/generated.h"
 cc -x c -fsyntax-only "$WORK/generated.h"
 c++ -x c++ -fsyntax-only "$WORK/generated.h"
-echo "backend header smoke OK (byte-identical to stage0)"
+
+# A `bool` parameter, result or field is C's `bool`. Stage0 refuses it, so C is the check.
+cat > "$WORK/flags.elisa" <<'ELISA'
+struct Flags layout(c):
+    ready: bool
+    count: u32
+export type Flags as PublicFlags
+def pick(value: i32, chosen: bool) -> i32:
+    value if chosen else -1
+def both(left: bool, right: bool) -> bool:
+    left and right
+export fn flags_pick(value: i32, chosen: bool) -> i32 = pick
+export fn flags_both(left: bool, right: bool) -> bool = both
+ELISA
+cat > "$WORK/flags.c" <<'C'
+#include "flags.h"
+_Static_assert(sizeof(PublicFlags) == 8, "a bool takes one byte");
+int main(void) {
+    return !(flags_pick(7, true) == 7 && flags_pick(7, false) == -1 && flags_both(true, true) && !flags_both(true, false));
+}
+C
+"$STAGE1" -emit header -o "$WORK/flags.h" "$WORK/flags.elisa"
+"$STAGE1" -emit obj -O2 -o "$WORK/flags.o" "$WORK/flags.elisa"
+cc -Wall -Werror -o "$WORK/flags" "$WORK/flags.c" "$WORK/flags.o" "$ROOT/build/runtime/elisacore_runtime.o" "$ROOT/test/parity/profile_hooks.c"
+"$WORK/flags"
+c++ -x c++ -fsyntax-only "$WORK/flags.h"
+! grep -q stdbool "$WORK/generated.h"
+echo "backend header smoke OK (byte-identical to stage0; bool checked from C)"
