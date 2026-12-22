@@ -25,6 +25,32 @@ module Fitting:
 ELISA
     ! grep -Fq 'can[Global]' <<< "$out" || { printf '%s taken for a global:\n%s\n' "$container" "$out" >&2; exit 1; }
 done
+# So does an array, however its length is written.
+for length in 4 'Part::Count' 'Part::Count + 1'; do
+    for element in usize Cell; do
+        value=''
+        [[ "$element" == usize ]] || value='.value'
+        report <<ELISA
+global mutable total: i32 = 0
+const module Part:
+    Count: usize = 4
+struct Cell:
+    value: usize
+struct Placed:
+    starts: $element[$length]
+module Layout:
+    public:
+        def first(items: darray[Placed]) -> darray[Placed]:
+            items
+module Network:
+    public:
+        def width(items: darray[Placed], number: usize) -> usize can[Abort.Panic]:
+            starts = Layout::first(items)[0].starts
+            starts[number]$value
+ELISA
+        ! grep -Fq 'can[Global]' <<< "$out" || { printf '%s[%s] taken for a global:\n%s\n' "$element" "$length" "$out" >&2; exit 1; }
+    done
+done
 # `Item` names different structs in the two scopes, and only the declaring one holds a reference.
 report <<'ELISA'
 struct Item:
