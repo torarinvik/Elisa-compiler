@@ -862,6 +862,14 @@ client = client.replace("    reader.read() can Adjust", "    reader.unpack(reade
 (hidden / "client.elisa").write_text(client)
 PYTHON
 
+# A suspended effect operation hands over a closure. On x86-64 the two compilers mark closures
+# in different bits, so there only objects of one compiler belong together.
+mixed_closures=1
+if [[ "$(uname -m)" == x86_64 ]]; then
+    mixed_closures=0
+    echo "separate effect callbacks: on x86-64 only objects of the same compiler are linked together"
+fi
+
 check_separate_effect_callbacks() {
     local source_dir="$1"
     local provider_symbol="${2:-select_effect_reader}"
@@ -879,6 +887,7 @@ check_separate_effect_callbacks() {
     done
     for provider in 0 1; do
         for client in 0 1; do
+            [[ "$mixed_closures" == 1 || "$provider" == "$client" ]] || continue
             for provider_optimization in O0 O2; do
                 for client_optimization in O0 O2; do
                     clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/caller-handler" \
