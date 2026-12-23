@@ -122,4 +122,24 @@ def kept(shelf: Shelf&) -> bool can[Abort.Panic]:
     good(&shelf.rows[0].items)
 PROGRAM
 
+# A struct passed by value is the function's own copy. What the copy grows by goes with the
+# function, and the caller's struct stays as it was, also where both had room to grow.
+runs struct_by_value <<'PROGRAM'
+def summed(row: mutable Row, count: i64) -> i64 can[Abort.Panic]:
+    row.items.push(5)
+    for _ in 1..<count |row|:
+        row.items.push(5)
+    (sum + item for item in row.items with sum: i64 = 0)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    row: mutable Row = Row{items: counted(97)}
+    row.items.push(97)
+    return 1 if summed(row, 1) != 97 * 98 / 2 + 5 or summed(row, 3000) != 97 * 98 / 2 + 15000
+    return 2 if row.items.count != 98
+    row.items.push(98)
+    row.items.push(99)
+    return 3 if not scribble()
+    0 if good(&row.items) else 4
+PROGRAM
+
 echo "$SMOKE OK"
