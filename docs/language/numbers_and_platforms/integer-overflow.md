@@ -7,8 +7,15 @@ program stops with `SIGTRAP` (exit status 133 in a shell). It never continues wi
 value.
 
 Unsigned arithmetic wraps, as in stage0. Modular unsigned arithmetic is routinely
-intentional, for example in hashes and ring counters. Division, remainder and shifts are
-not affected by any of this.
+intentional, for example in hashes and ring counters. Division and remainder are not
+affected by any of this.
+
+A shift must be by less than the width of the value's type. A constant amount that is not is
+refused by the check. An amount known only at run time is checked where `+` is: a shift of a
+signed value by its width or more traps. For an unsigned value, and in the `wrap` mode, the
+amount counts modulo the width, so `1.u32() << amount` with an amount of 33 is 2 on every
+machine. An amount below zero is as large as its bits read without a sign. Bits that a shift
+moves out of the type are lost without a word, for signed values too.
 
 `number.abs()` has the number's own type and does not trap. The smallest value of a signed
 type has no positive counterpart there and stays itself, as with `abs_i64` of the standard
