@@ -31,14 +31,13 @@ for source in "$PROGRAMS"/*.elisa; do
     *) unproven=0 ;;
   esac
   [[ "$checked" -eq 0 ]] || fail "$name is refused"
-  # A program built with optimization no longer checks the contract, so the warning has to be there.
   [[ "$(grep -c 'precondition of "part" could not be proven' "$WORK/out.txt")" -eq "$unproven" ]] || fail "$name does not have $unproven unproven contracts"
   for level in O0 O2; do
     "$STAGE1" "-$level" -emit exe -o "$WORK/program" "$source" >"$WORK/out.txt" 2>&1 || fail "$name is refused at $level"
     status=0
     ("$WORK/program") >"$WORK/out.txt" 2>&1 || status=$?
-    if [[ "$unproven" -eq 1 && "$level" == O0 ]]; then
-      [[ "$status" -ne 0 ]] && grep -q "precondition failed" "$WORK/out.txt" || fail "$name breaks a contract and runs on"
+    if [[ "$unproven" -eq 1 ]]; then
+      [[ "$status" -ne 0 ]] && grep -q "precondition failed" "$WORK/out.txt" || fail "$name breaks a contract and runs on at $level"
     else
       [[ "$status" -eq 0 ]] || fail "$name answers $status at $level"
     fi
