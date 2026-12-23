@@ -26,6 +26,9 @@ function names `darray[i64]` or a type bound by `Seq[i64]`.
 
 A reference to one of these types satisfies what the type satisfies.
 
+`rev` walks a range from its last value to its first: `rev(0..<4)` gives 3, 2, 1, 0, and
+`rev(1..<9..3)` gives 7, 4, 1.
+
 ## One length
 
 Every built-in type with a length answers `value.len`. `value.count` is accepted on the same
