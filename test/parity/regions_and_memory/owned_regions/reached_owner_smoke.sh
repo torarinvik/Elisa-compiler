@@ -93,6 +93,28 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.A
     0
 PROGRAM
 
+# A function that passes on a part of the owner, and that can fail.
+with_owner_outside <<'PROGRAM' | runs part_filled
+def added(row: mutable Row&, value: i64) -> void can[Memory.Allocate, Abort.Panic]:
+    row.items.push(value)
+
+def learned(row: mutable Row&, values: view[i64]) -> void error[Bad] can[Memory.Allocate, Abort.Panic]:
+    raise Bad.Worse if values.len == 0
+    for value in values |row|:
+        added(row, value)
+
+def learned_at(address: uintptr, values: view[i64]) -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    catch learned(&holder_at(address).row, values):
+        _: 0
+        error _: 1
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    address: uintptr = placed()
+    values: darray[i64] = counted(100)
+    return 1 if learned_at(address, values[:]) != 0 or not scribble()
+    0 if good(&holder_at(address).row.items) else 2
+PROGRAM
+
 # A method of a dictionary or a set that a call leads to changes the one that the owner holds.
 runs tables_outside <<'PROGRAM'
 struct Index:

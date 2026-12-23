@@ -103,6 +103,10 @@ A function builds each value in the region of whatever keeps it:
 - what a literal keeps that takes over a region, `Holder{memory: move memory, ...}`, in that
   region, if it was built after `region memory(...)` and nothing else keeps it.
 
+The form of the program does not change this. A value may get a name first, with or without a
+type, come out of a tuple, a loop or the arm of a `match`, or pass through functions that only
+store it: `put_items(&table.row, counted(100))` builds the array in the region of `table`.
+
 These regions are independent. In
 
 ```
