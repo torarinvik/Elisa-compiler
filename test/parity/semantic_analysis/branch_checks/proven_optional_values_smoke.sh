@@ -4,17 +4,21 @@
 # a declaration, an argument, a result, an operand, a local without a type. So is a field, and an
 # optional whose copy was tested. Stage1 used to refuse it there.
 #
+# Without a test both must refuse it, whether a name is declared optional or a call, a field, a
+# tuple, a pattern or a loop gives the optional (unproven_sources_refused.elisa).
+#
 # Where an optional number is expected, a reference to a number is read too; Stage1 used to give an
 # empty one.
 #
 # Both compilers must accept the fixtures whose names end in `_run`, and their programs must return
-# 0 at -O0 and at -O2. Both must refuse every function of unproven_refused.elisa whose name ends in
-# `_refused`, where nothing shows the optional to hold a value of the expected type. Stage1 used to
-# accept one in an assignment and in a field.
+# 0 at -O0 and at -O2; Stage0 refuses only copies_kept_run.elisa. Both must refuse every function of
+# unproven_refused.elisa whose name ends in `_refused`, where nothing shows the optional to hold a
+# value of the expected type. Stage1 used to accept one in an assignment and in a field.
 #
 # Stage1 must also refuse the fixtures whose names start with `changed_`, where the optional may
 # have been emptied since the test. Stage0 accepts them, and their programs read through null.
-# kept_past_branch_run.elisa has the blocks after which a test still counts.
+# kept_past_branch_run.elisa has the blocks after which a test still counts, and
+# kept_through_loop_run.elisa the loops.
 #
 # Conditionals with an optional in a branch are owned_borrowed_branches_smoke.sh.
 set -euo pipefail
@@ -46,27 +50,32 @@ compile_object() {
     fi
 }
 
-for program in read_as_value_run read_as_optional_run read_in_other_forms_run kept_past_branch_run; do
-    for compiler in stage0 stage1; do
-        for level in -O0 -O2; do
-            compile_object "$compiler" "$program" "$level" ||
-                fail "$compiler $level refused $program: $(cat "$WORK/$program.$compiler.log")"
-            if [[ ! -x "$CLANG" || ! -f "$RUNTIME" ]]; then
-                echo "  no runtime object to link: $program was not run"
-                continue
-            fi
-            "$CLANG" -o "$WORK/program" "$WORK/$program.$compiler.o" "$RUNTIME" || fail "$compiler $level: $program does not link"
-            status=0
-            "$WORK/program" || status=$?
-            [[ "$status" == 0 ]] || fail "$compiler $level: check $status of $program is wrong"
-        done
+# PROGRAM, compiled by COMPILER at LEVEL, must return 0.
+check_program() {
+    local compiler="$1" program="$2" level="$3" status=0
+    compile_object "$compiler" "$program" "$level" ||
+        fail "$compiler $level refused $program: $(cat "$WORK/$program.$compiler.log")"
+    if [[ ! -x "$CLANG" || ! -f "$RUNTIME" ]]; then
+        echo "  no runtime object to link: $program was not run"
+        return
+    fi
+    "$CLANG" -o "$WORK/program" "$WORK/$program.$compiler.o" "$RUNTIME" || fail "$compiler $level: $program does not link"
+    "$WORK/program" || status=$?
+    [[ "$status" == 0 ]] || fail "$compiler $level: check $status of $program is wrong"
+}
+
+for level in -O0 -O2; do
+    for program in read_as_value_run read_as_optional_run read_in_other_forms_run kept_past_branch_run kept_through_loop_run proven_sources_run; do
+        check_program stage0 "$program" "$level"
+        check_program stage1 "$program" "$level"
     done
+    check_program stage1 copies_kept_run "$level"
 done
 
 # The functions of FIXTURE that the checker named in LOG, in source order.
 refused_functions() {
     local fixture="$1" log="$2"
-    { grep -v 'warning:' "$log" || true; } | { grep -oE "$fixture\.elisa:[0-9]*:.*(expects|cannot assign)" || true; } | cut -d: -f2 |
+    { grep -v 'warning:' "$log" || true; } | { grep -oE "$fixture\.elisa:[0-9]*:.*(expects|cannot assign|field access requires)" || true; } | cut -d: -f2 |
         awk 'NR == FNR { refused[$1] = 1; next }
              /^def / { name = $2; sub(/\(.*/, "", name) }
              FNR in refused && !(name in shown) { shown[name] = 1; print name }' - "$FIXTURES/$fixture.elisa"
@@ -83,8 +92,12 @@ check_refused() {
 
 check_refused stage0 unproven_refused
 check_refused stage1 unproven_refused
+check_refused stage0 unproven_sources_refused
+check_refused stage1 unproven_sources_refused
 check_refused stage1 changed_field_refused
 check_refused stage1 changed_in_loop_refused
+check_refused stage1 changed_reference_refused
+check_refused stage1 changed_value_refused
 
 # The checker leaves these to the backend, which declines each function but `main`.
 for fixture in changed_in_value_loop_refused changed_before_branch_refused changed_in_branch_refused; do
