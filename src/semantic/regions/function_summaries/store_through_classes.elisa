@@ -205,6 +205,9 @@ extend Semantic:
                                     method_arguments.extend(arguments)
                                     sts_unify_call_pairs(method, method_arguments, summary, classes)
                                     return
+                                # `Shape.Circle(center, radius)` builds a value and stores
+                                # nothing; whatever receives it collects the payload names.
+                                return if not has_unreadable_binder and sts_is_enum_constructor(callee, function_owner, reference_sites, table)
                             _:
                                 pass
                         call_names: mutable darray[sview] = []
@@ -245,9 +248,13 @@ extend Semantic:
                     Expr.Construct(_, fields, _):
                         for field in fields |classes, reference_sites|:
                             sts_unify_calls(field.value, summary, has_unreadable_binder, function_owner, reference_sites, table, classes)
-                    # A query or comprehension that only reads calls nothing, so nothing in
-                    # it stores: `any i in 0..<n where left[i] != right[i]`.
-                    Expr.Comprehension(iterable: iterable, condition: condition, body: body, _) if sts_only_reads(iterable) and sts_only_reads(condition) and sts_only_reads(body):
+                    # Nor does building an array.
+                    Expr.Array(elements, _):
+                        for element in elements |classes, reference_sites|:
+                            sts_unify_calls(element, summary, has_unreadable_binder, function_owner, reference_sites, table, classes)
+                    # Nothing in a query or comprehension that only reads is stored:
+                    # `any i in 0..<n where left[i] != right[i]`.
+                    Expr.Comprehension(_, _, _, _, _, _) if sts_only_reads(expression, summary, has_unreadable_binder, function_owner, reference_sites, table):
                         pass
                     _:
                         # Anything this walk does not open (a lambda, a block or match value)
@@ -256,25 +263,62 @@ extend Semantic:
                         sts_collect_names(expression, hidden_names)
                         sts_unify_all(classes, hidden_names)
 
-        # Whether EXPRESSION only reads: names, fields, elements, operators and queries
-        # over them. It calls nothing, so it stores nothing wherever it stands.
-        def sts_only_reads(expression: Ast::Expr) -> bool:
-            can Abort.Panic:
+        # Whether EXPRESSION only reads: names, fields, elements, operators, queries over them,
+        # and calls of functions that take nothing they may write to.
+        def sts_only_reads(expression: Ast::Expr, summary: StoreThroughSummary&, has_unreadable_binder: bool, function_owner: DeclId, reference_sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 match expression:
                     Expr.Absent:
                         return true
                     Expr.IntLit(_, _) | Expr.FloatLit(_, _) | Expr.BoolLit(_, _) | Expr.CharLit(_, _) | Expr.StringLit(_, _) | Expr.Ident(_, _):
                         return true
                     Expr.Field(inner, _, _) | Expr.Unary(_, inner, _):
-                        return sts_only_reads(inner)
+                        return sts_only_reads(inner, summary, has_unreadable_binder, function_owner, reference_sites, table)
                     Expr.Paren(inner, _):
-                        return sts_only_reads(inner)
+                        return sts_only_reads(inner, summary, has_unreadable_binder, function_owner, reference_sites, table)
                     Expr.Index(left, right, _) | Expr.Binary(left, _, right, _):
-                        return sts_only_reads(left) and sts_only_reads(right)
+                        return sts_only_reads(left, summary, has_unreadable_binder, function_owner, reference_sites, table) and sts_only_reads(right, summary, has_unreadable_binder, function_owner, reference_sites, table)
                     Expr.Comprehension(iterable: iterable, condition: condition, body: body, _):
-                        return sts_only_reads(iterable) and sts_only_reads(condition) and sts_only_reads(body)
+                        return sts_only_reads(iterable, summary, has_unreadable_binder, function_owner, reference_sites, table) and sts_only_reads(condition, summary, has_unreadable_binder, function_owner, reference_sites, table) and sts_only_reads(body, summary, has_unreadable_binder, function_owner, reference_sites, table)
+                    Expr.Call(callee, arguments, _, _):
+                        return false if not sts_calls_reader(callee, arguments.count, summary, has_unreadable_binder, function_owner, reference_sites, table)
+                        for argument in arguments |reference_sites|:
+                            return false if not sts_only_reads(argument, summary, has_unreadable_binder, function_owner, reference_sites, table)
+                        return true
                     _:
                         return false
+
+        # Whether CALLEE, `f` or `M::f`, surely is a declared function none of whose parameters
+        # may be written through.
+        def sts_calls_reader(callee: Ast::Expr, argument_count: usize, summary: StoreThroughSummary&, has_unreadable_binder: bool, function_owner: DeclId, reference_sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return false if has_unreadable_binder
+                name: sview = match callee:
+                    Expr.Ident(called, _) | Expr.Scope(_, called, _): called
+                    _: ""
+                return false if name == "" or not sts_is_declared(summary, name)
+                if callee is Expr.Ident(_, position):
+                    return false if borrow_reference_site_is_local(reference_sites, function_owner, position, table)
+                not sts_has_writable(summary, sts_called_name(callee, argument_count, declaring_module(function_owner, table), summary, table))
+
+        # Whether CALLEE is `Enum.Variant` or `M::Enum.Variant` and no local has the name it
+        # starts with.
+        def sts_is_enum_constructor(callee: Ast::Expr, function_owner: DeclId, reference_sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                if callee is Expr.Field(owner, variant, _):
+                    names: mutable darray[sview] = []
+                    separators: mutable darray[bool] = []
+                    return false if not type_path_collect(owner, names, separators) or names.count == 0
+                    return false if any separator in separators where separator
+                    return names_enum_variant(names, variant, table) and not sts_path_starts_locally(owner, function_owner, reference_sites, table)
+                false
+
+        def sts_path_starts_locally(path: Ast::Expr, function_owner: DeclId, reference_sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                match path:
+                    Expr.Ident(_, position): borrow_reference_site_is_local(reference_sites, function_owner, position, table)
+                    Expr.Scope(outer, _, _) | Expr.Paren(outer, _): sts_path_starts_locally(outer, function_owner, reference_sites, table)
+                    _: true
 
         # `buffer.push(value)` or `buffer.extend(values)` on a binding whose contents hold no
         # reference (`text: mutable darray[u8]&`, a by-value `dstr`): the builtin copies the

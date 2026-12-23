@@ -77,6 +77,22 @@ Each fix restores the invariant at one decision point:
 `-O2` and compares the exit code with stage0's. The pre-fix binary fails 9 of
 the gate's checks.
 
+## Raised errors
+
+A function whose errors can refer to memory takes one more region from its
+caller, after the others, for those errors alone
+(`error_set_payload_needs_arena`). Errors with only numbers, texts or structs of
+numbers need none. `raise` first works out the values, then copies what they
+refer to into that region, and only then runs the deferred blocks and frees the
+function's regions. `try` copies an error that it passes on in the same way.
+Everything else the function builds goes where it would go without the error,
+so a loop of calls does not pile up their temporaries.
+
+A dictionary, a view, and an enum that holds memory have no copy
+(`raised_payload_is_copied`). A function that can raise one builds all its
+values in the caller's region: they are right, and they stay until that region
+ends. `raised_payload_smoke.sh` runs both kinds and measures the memory.
+
 ## Module globals: generational re-homing
 
 A function with no caller-threaded arena allocates in a scratch arena that is
