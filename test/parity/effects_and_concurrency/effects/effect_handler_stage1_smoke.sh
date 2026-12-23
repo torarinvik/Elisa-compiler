@@ -505,7 +505,7 @@ run_negative "helper_view_store.neg.elisa" 'store into longer-lived storage thro
 run_negative "helper_distinct_owners.neg.elisa" 'effectful helper "sample" requires an installed handler for abstract effect "Reading"'
 run_negative "local_handler_scope.neg.elisa" 'effectful helper "evaluate" requires an installed handler for abstract effect "Feedback"'
 run_negative "helper_mixed_unhandled.neg.elisa" 'effectful helper "emit_tick" requires an installed handler for abstract effect "Tick"'
-run_interpret_warning "deep_permission_alias_uncovered.warn.elisa" 'requires can[Deep00]'
+run_interpret_warning "deep_permission_alias_uncovered.warn.elisa" 'requires can[Local] and has no explicit local effect grant; add can Local.Read'
 run_negative "helper_generic_specialization_mismatch.neg.elisa" 'abstract effect specialization mismatch'
 run_negative "helper_clone_private.neg.elisa" 'is private'
 run_positive "global_authority_same_target_aliases.elisa"
