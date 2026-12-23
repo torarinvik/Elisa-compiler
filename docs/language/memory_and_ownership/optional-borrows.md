@@ -78,6 +78,11 @@ def size_or_one(held: i64&?) -> i64:
     size + held + double(held)   # `double` takes an i64
 ```
 
+An optional value (`i64?`, `Fault?`) is compared with `null` alone before a test, since it may hold
+nothing: `fault() == Fault.Plain` is refused, and so is a comparison of two of them. Write
+`if fault() is found:` and compare `found`. Two optional borrows may be compared; they are equal where
+they lead to the same place, or are both null.
+
 `found = held` gives `found` the type of the value, here `i64&`. The same holds for an optional
 value (`i64?`, `Pair?`), and for a field: `if holder.held != null:` narrows `holder.held`. A copy
 (`other: i64&? = held`) has the same value as the original, so a test of either narrows both,
