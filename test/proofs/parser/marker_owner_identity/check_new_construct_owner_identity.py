@@ -61,7 +61,7 @@ packed = compact(PACKED)
 if 'packed_new_construct_at(table,target_pos)' not in packed or \
         'table.new_construct_lines[index]==target_pos.line' not in packed or \
         'table.new_construct_offsets[index]==target_pos.offset' not in packed or \
-        'check_packed_constructor_path(owner,shown_owner,variant,line,owners,signature_names,table)' not in packed:
+        'check_packed_constructor_path(owner,shown_owner,variant,line,owners,table)' not in packed:
     raise SystemExit("packed-constructor exemption must pass and match the exact call position")
 
 local_view = compact(LOCAL_VIEW)
