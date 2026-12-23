@@ -114,8 +114,11 @@ if [[ -s "$OUT" && -f "$STAMP" && "${ELISA_RUNTIME_FORCE:-0}" != 1 ]]; then
 fi
 TMP="$OUT.$$.tmp"
 RUNTIME_TMP="$OUT.runtime.$$.tmp"
-HOOK_SOURCE="$OUT.hooks.$$.c"
-HOOK_OBJECT="$OUT.hooks.$$.o"
+HOOK_DIRECTORY="$OUT.hooks.$$"
+# A C object names its source file in its symbol table, and so does every program linked with
+# it. A fixed file name keeps two builds of the same sources identical byte for byte.
+HOOK_SOURCE="$HOOK_DIRECTORY/profiler_hook_fallbacks.c"
+HOOK_OBJECT="$HOOK_DIRECTORY/profiler_hook_fallbacks.o"
 STAMP_TMP="$STAMP.$$.tmp"
 RECHECK_TMP="$OUT.recheck.$$.tmp"
 HOOK_PID=""
@@ -128,9 +131,11 @@ cleanup_runtime_build() {
       wait "$pid" 2>/dev/null || true
     fi
   done
-  rm -f "$TMP" "$RUNTIME_TMP" "$HOOK_SOURCE" "$HOOK_OBJECT" "$STAMP_TMP" "$RECHECK_TMP"
+  rm -f "$TMP" "$RUNTIME_TMP" "$STAMP_TMP" "$RECHECK_TMP"
+  rm -rf "$HOOK_DIRECTORY"
 }
 trap cleanup_runtime_build EXIT
+mkdir -p "$HOOK_DIRECTORY"
 # Prepare the C hook object independently of the Elisa runtime compilation.
 (
   # --host-callbacks: the object must link STANDALONE (`clang prog.o elisacore_runtime.o`),
