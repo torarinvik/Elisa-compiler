@@ -104,7 +104,8 @@ A fold is the loop a programmer would write, and costs the same. Two shapes get 
   `if`, `while` or head binding, is compiled into eight independent lanes that the
   optimizer turns into vector instructions. Lanes of integers add in the type of the
   accumulator, so a sum that it does not hold ends the program. Lanes of floats add in `f64`,
-  and the total is rounded once to an accumulator of a smaller type. Over a source without
+  and the total is rounded once to an accumulator of a smaller type; arrays too short for the
+  lanes are added the same way. A fold in any other shape adds in its accumulator's type. Over a source without
   positions, such as a set or a type that joined `Iterable[T]`, the same fold runs as the plain
   loop.
   Eight lanes add floats in another order than they are written in, so the last bits of a
