@@ -214,9 +214,10 @@ nothing of the effect.
 
 Each request is a direct call: the compiler makes a copy of a clause, as of a
 helper, for the handlers around each place that installs its handler. Therefore
-a function may not call itself for an effect that it handles inside its own
-installation of that effect. Each round would add one more handler, and the call
-is refused as one without a handler.
+a function may not call itself inside its own installation of a handler that asks
+for the same effect again. Each round would add one more handler, and the call is
+refused as one without a handler. Outside of that block it may call itself, and
+inside too where the handler asks for nothing.
 
 Checked by `test/parity/effects_and_concurrency/effects/handler_outer_effect_smoke.sh`.
 
