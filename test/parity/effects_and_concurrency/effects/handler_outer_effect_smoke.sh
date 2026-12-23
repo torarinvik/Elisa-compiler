@@ -138,6 +138,7 @@ done
 cp "$REPO_ROOT"/test/fixtures/effects/handler_forwarding/*.neg.elisa "$work"
 expect_rejection no_outer_handler.neg 'the clause "value" of an installed handler performs abstract effect "Ask", which requires an installed handler around it'
 expect_rejection recursive_installation.neg 'effectful helper "down" requires an installed handler for abstract effect "Ask"'
+expect_rejection permission_without_installer.neg 'requires can[Global] and has no explicit local effect grant'
 
 [ "$failures" -eq 0 ] || { echo "handler outer effect smoke: $failures failure(s)" >&2; exit 1; }
 echo "handler outer effect smoke OK"

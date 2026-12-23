@@ -183,6 +183,31 @@ def counted(count: mutable view[i32]) -> i32 can[Asked]:
         return Asked.number(1) + Asked.number(2)
 ```
 
+What a clause needs a permission for, such as `Global.Read` or one of the
+program's own, concerns the function that installs the handler. That function
+names the permission in its row, or grants it at the call. The functions between
+the installation and the request name the effect alone. Stage0 asks each of them
+for a grant as well.
+
+```elisa
+extern getenv(name: cstr) -> cstr can[Global.Read]
+
+effect Serving:
+    def serve(left: i64) -> i64
+
+handler static Reading() for Serving:
+    def serve(left: i64) -> i64:
+        _ = getenv("PATH") can Global.Read
+        left
+
+def asked(left: i64) -> i64 can[Serving]:
+    Serving.serve(left)
+
+def main() -> i32 can[Global.Read]:
+    can Serving with Reading():
+        return (asked(1) - 1).i32()
+```
+
 A function that serves an effect inside does not have it in its type. So
 a pointer to it can be kept in a field, or handed to a function that knows
 nothing of the effect.
