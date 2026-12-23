@@ -1,0 +1,122 @@
+# Stage1 backend — COMPARISON of whole numbers. The answer is that of the two values, whatever
+# their types and whichever is written first. Giving one the type of the other would lose the
+# sign of a negative number or the upper half of a wide one: -1 is the largest `u64`, so
+# `length > -1` would be false. Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # A whole number beside its type. IS_LENGTH: how many elements something in memory has,
+        # which a signed number of the same width always holds.
+        struct ComparedInteger:
+            value: LLVMValueRef
+            value_type: ValueType
+            is_length: bool = false
+
+        # `LEFT operator RIGHT`. Both are compared in the type that `common_integer_type` gives.
+        # Where that is unsigned and one of them may be negative, its sign is tested first, since
+        # a negative number is below every unsigned one.
+        def emit_integer_comparison(operator: TokenKind, left: ComparedInteger, right: ComparedInteger, local_scope: Scope&, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            common: ValueType = common_integer_type(left, right)
+            left_value: LLVMValueRef = get emit_conversion(left.value, left.value_type, common, structs, ctx, builder) else return null
+            right_value: LLVMValueRef = get emit_conversion(right.value, right.value_type, common, structs, ctx, builder) else return null
+            predicate: i32 = int_predicate_of(operator)
+            compared: LLVMValueRef = LLVMBuildICmp(builder, unsigned_predicate_of(predicate) if common.kind == TypeKind.Unsigned else predicate, left_value, right_value, "cmp")
+            return compared if common.kind == TypeKind.Signed
+            return for_any_sign(compared, left.value, operator in {TokenKind.BangEq, TokenKind.Lt, TokenKind.LtEq}, builder) if may_be_negative(left, local_scope)
+            return for_any_sign(compared, right.value, operator in {TokenKind.BangEq, TokenKind.Gt, TokenKind.GtEq}, builder) if may_be_negative(right, local_scope)
+            compared
+
+        # COMPARED, or ANSWER where the signed NUMBER is negative.
+        def for_any_sign(compared: LLVMValueRef, number: LLVMValueRef, answer: bool, builder: LLVMBuilderRef) -> LLVMValueRef:
+            zero: LLVMValueRef = llvm_constant_integer(LLVMTypeOf(number), 0, 0)
+            return LLVMBuildOr(builder, LLVMBuildICmp(builder, LLVMIntPredicate::SLT, number, zero, "cmp.negative"), compared, "cmp.any_sign") if answer
+            LLVMBuildAnd(builder, LLVMBuildICmp(builder, LLVMIntPredicate::SGE, number, zero, "cmp.not_negative"), compared, "cmp.any_sign")
+
+        # The type in which LEFT and RIGHT are compared: the wider of their types, and of two
+        # equally wide ones the unsigned. A signed type of that width does as well, and needs no
+        # test of a sign, where it holds the unsigned number.
+        def common_integer_type(left: ComparedInteger, right: ComparedInteger) -> ValueType:
+            left_is_wider: bool = left.value_type.bits > right.value_type.bits or (left.value_type.bits == right.value_type.bits and left.value_type.kind == TypeKind.Unsigned)
+            wider: ComparedInteger = left if left_is_wider else right
+            narrower: ComparedInteger = right if left_is_wider else left
+            return ValueType{kind: TypeKind.Signed, bits: wider.value_type.bits} if wider.value_type.kind == TypeKind.Unsigned and narrower.value_type.kind == TypeKind.Signed and is_held_by_signed(wider)
+            copied_type(wider.value_type)
+
+        # Whether a signed type as wide as that of the unsigned NUMBER holds it too.
+        def is_held_by_signed(number: ComparedInteger) -> bool:
+            number.is_length or is_zero_or_more(number.value)
+
+        def may_be_negative(number: ComparedInteger, local_scope: Scope&) -> bool can[Abort.Panic]:
+            number.value_type.kind == TypeKind.Signed and not is_counted_upward(number.value, local_scope)
+
+        # Whether VALUE is zero or more when it is read as a signed number: a constant that is, or
+        # a number of a narrower unsigned type.
+        def is_zero_or_more(value: LLVMValueRef) -> bool:
+            is_llvm_instruction_with_opcode(value, LLVMOpcode::ZEXT) or (LLVMIsAConstantInt(value) != null and LLVMConstIntGetSExtValue(value) >= 0)
+
+        # The same for a value that may also be a loop variable (declare_loop_variable).
+        def is_counted_upward(value: LLVMValueRef, local_scope: Scope&) -> bool can[Abort.Panic]:
+            return true if is_zero_or_more(value)
+            return false if not is_llvm_instruction_with_opcode(value, LLVMOpcode::LOAD)
+            slot: LLVMValueRef = LLVMGetOperand(value, 0)
+            any known in local_scope.slots_never_negative where known == slot
+
+        # Declares the loop variable NAME, whose values are all LEAST or more. Nothing else can be
+        # assigned to it, so it is never negative where LEAST is not.
+        def declare_loop_variable(local_scope: mutable Scope&, name: sview @source, slot: LLVMValueRef, value_type: ValueType, least: LLVMValueRef) -> void can[Abort.Panic, Memory.Allocate]:
+            declare_local(local_scope, name, slot, value_type)
+            local_scope.slots_never_negative.push(slot) if value_type.kind == TypeKind.Signed and is_counted_upward(least, local_scope)
+
+        # The type in which OPERAND, whose own type is OWN, is compared with a number of the type
+        # OTHER. A literal has no type of its own and takes the other one, except where that
+        # cannot hold it: a negative literal beside an unsigned number, and one past the largest
+        # `i64` beside a signed number.
+        def compared_operand_type(operand: Expr, own: ValueType, other: ValueType) -> ValueType can[Abort.Panic]:
+            return copied_type(own) if own.kind != TypeKind.Unmodeled or not is_integer_type(other)
+            match paren_stripped_expression(operand):
+                # A literal past the largest `i64` is held as its bits, below zero.
+                Expr.IntLit(value, _):
+                    return ValueType{kind: TypeKind.Unsigned, bits: 64} if value < 0 and other.kind == TypeKind.Signed
+                Expr.Unary(TokenKind.Minus, _, _):
+                    return ValueType{kind: TypeKind.Signed, bits: 64} if other.kind == TypeKind.Unsigned
+                _:
+                    pass
+            copied_type(other)
+
+        # Whether LEFT and RIGHT are two different types of whole numbers.
+        def are_different_integers(left: ValueType, right: ValueType) -> bool:
+            is_integer_type(left) and is_integer_type(right) and (left.kind != right.kind or left.bits != right.bits)
+
+        # Whether OPERAND is the length of something in memory: `values.count` or `text.len`.
+        def is_length_in_memory(operand: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if paren_stripped_expression(operand) is Expr.Field(measured, member, _):
+                return false if member != "count" and member != "len"
+                own: ValueType = expression_type(measured, local_scope, fns, structs, generics)
+                measured_type: ValueType = ref_target_of(own, structs) if own.kind == TypeKind.Ref else own
+                return measured_type.kind in {TypeKind.Array, TypeKind.DArray, TypeKind.View, TypeKind.SView}
+            false
+
+        # The whole number OPERAND of the type VALUE_TYPE, computed for a comparison.
+        def emit_compared_integer(operand: Expr, value_type: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> ComparedInteger? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            is_length: bool = value_type.kind == TypeKind.Unsigned and is_length_in_memory(operand, local_scope, fns, structs, generics)
+            if (emit_expression(operand, value_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is value:
+                return ComparedInteger{value: value, value_type: copied_type(value_type), is_length: is_length}
+            null
+
+        # `LEFT operator RIGHT` for expressions of the types LEFT_TYPE and RIGHT_TYPE.
+        def emit_comparison_of_integers(operator: TokenKind, left: Expr, left_type: ValueType, right: Expr, right_type: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            left_number: ComparedInteger = get (emit_compared_integer(left, left_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            right_number: ComparedInteger = get (emit_compared_integer(right, right_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            emit_integer_comparison(operator, left_number, right_number, local_scope, structs, ctx, builder)
+
+        # `LEFT operator RIGHT` where LEFT is a number that has been computed: a bound of a range
+        # or a member of a list that it is looked for in. Whole numbers of other types keep
+        # theirs, and any other RIGHT is converted to the type of LEFT.
+        def emit_comparison_with_value(operator: TokenKind, left: ComparedInteger, right: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            own: ValueType = operand_value_type(right, local_scope, fns, structs, generics)
+            right_type: ValueType = compared_operand_type(right, ref_target_of(own, structs) if own.kind == TypeKind.Ref else own, left.value_type)
+            if are_different_integers(left.value_type, right_type):
+                right_number: ComparedInteger = get (emit_compared_integer(right, right_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+                return emit_integer_comparison(operator, left, right_number, local_scope, structs, ctx, builder)
+            converted: LLVMValueRef = get (emit_expression_coerced(right, left.value_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            emit_binary(operator, left.value, converted, left.value_type, structs, runtime.fast_math, runtime.strict_fp, runtime.overflow_wrap, m, ctx, builder)
