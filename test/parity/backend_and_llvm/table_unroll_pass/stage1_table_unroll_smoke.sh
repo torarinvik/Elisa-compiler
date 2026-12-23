@@ -6,9 +6,11 @@ source "$ROOT/scripts/platform.sh"
 TIMEOUT=$(command -v gtimeout || command -v timeout)
 run() { "$TIMEOUT" -k 1s 29s "$@"; }
 major=$("$LLVM_CONFIG" --version | cut -d. -f1)
-[[ "$major" == 23 && "$ELISA_HOST_OS" == Darwin ]] || { echo 'table unroll probes require qualified Darwin and LLVM 23'; exit 0; }
+[[ "$major" == 23 ]] || { echo "table unroll probes SKIP: the pass is for LLVM 23, not $major"; exit 0; }
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 run bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
+STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
+run bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0"
 run bash "$ROOT/scripts/build_runtime_object.sh"
 T=$(mktemp -d "${TMPDIR:-/tmp}/stage1-table-unroll.XXXXXX")
 trap 'rm -rf "$T"' EXIT
@@ -19,10 +21,17 @@ cp "$ROOT/test/parity/backend_and_llvm/table_unroll_pass/stage1_table_unroll_noo
 run python3 "$ROOT/test/parity/backend_and_llvm/table_unroll_pass/stage1_table_unroll_fixture_gen.py" "$T/test/parity"
 cd "$T"
 run python3 "$ROOT/test/parity/backend_and_llvm/table_unroll_pass/stage1_table_unroll_clean_fixture.py"
-run "$STAGE1" -O0 -emit obj -o "$T/probe.o" "$ROOT/test/parity/backend_and_llvm/table_unroll_pass/stage1_table_unroll_probe.elisa"
-run "${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}" "$T/probe.o" "${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}" -L"$ELISA_LLVM_LIBDIR" $ELISA_LLVM_LIBS $ELISA_LINK_EXE_FLAGS -Wl,-rpath,"$ELISA_LLVM_LIBDIR" -o "$T/probe"
-run "$T/probe"
-run "$ELISA_LLVM_BIN_DIR/llvm-dis" "$T/test/parity/stage1_table_unroll_output.bc" -o "$T/output.ll"
+# Stage0 builds the compiler that runs the pass, so the pass must also work as Stage0 compiles it.
+for stage in stage0 stage1; do
+  compiler="$STAGE1"
+  [[ "$stage" != stage0 ]] || compiler="$STAGE0"
+  run "$compiler" -O0 -emit obj -o "$T/probe.o" "$ROOT/test/parity/backend_and_llvm/table_unroll_pass/stage1_table_unroll_probe.elisa"
+  run "${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}" "$T/probe.o" "${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}" -L"$ELISA_LLVM_LIBDIR" $ELISA_LLVM_LIBS $ELISA_LINK_EXE_FLAGS -Wl,-rpath,"$ELISA_LLVM_LIBDIR" -o "$T/probe"
+  run "$T/probe"
+  run "$ELISA_LLVM_BIN_DIR/llvm-dis" "$T/test/parity/stage1_table_unroll_output.bc" -o "$T/$stage.ll"
+done
+cmp "$T/stage0.ll" "$T/stage1.ll"
+mv "$T/stage1.ll" "$T/output.ll"
 run "$ELISA_LLVM_BIN_DIR/llvm-as" "$T/test/parity/stage1_table_unroll_fixture.ll" -o "$T/input.bc"
 run "$ELISA_LLVM_BIN_DIR/llvm-dis" "$T/input.bc" -o "$T/input.ll"
 run python3 - "$T/output.ll" "$T/input.ll" <<'PY'
