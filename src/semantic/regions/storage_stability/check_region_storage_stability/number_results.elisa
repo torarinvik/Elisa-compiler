@@ -1,0 +1,127 @@
+# The locals of a function that hold a number: the ones declared as one, and the ones declared
+# without a type that a call gives a number. `observed = read_cell(&shared)` holds an `i64` where
+# `shared` is a `Cell[i64]` and the function returns the `T` of the cell it takes. Such a local is
+# a copy and holds no view, whatever the summary of a generic `-> T` function says.
+
+extend Semantic:
+    private:
+        # A local that `NAME = VALUE` declares. VALUE is Absent where the local belongs to a
+        # block that gives a value, whose locals are not followed.
+        struct UntypedLocal:
+            name: sview @source
+            value: Ast::Expr
+
+        # Adds a row ("[number]", LOCAL) for each name of which every declaration is a number.
+        # DECLARED_NAMES has the parameters, the locals with a type and the names that loops and
+        # blocks bind; LOCAL_NAMES has the first two, with their types.
+        def storage_view_mark_numbers(body: darray[Ast::Stmt]&, declared_names: darray[sview @source]&, caller_module: sview @source, local_names: darray[sview @source]&, local_types: darray[Ast::Expr]&, alias_names: mutable darray[sview @source]&, alias_sources: mutable darray[sview @source]&, alias_is_view: mutable darray[bool]&, table: mutable SymbolTable&) -> void:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                untyped: mutable darray[UntypedLocal] = []
+                storage_view_collect_untyped(body, true, untyped)
+                numbers: mutable darray[sview @source] = [local_names[index] for index in 0..<local_names.count if storage_view_value_is_number(local_types[index])]
+                for local in untyped |numbers, table|:
+                    numbers.push(local.name) if storage_view_gives_number(local.value, caller_module, untyped, local_names, local_types, table)
+                for position in 0..<numbers.count |alias_names, alias_sources, alias_is_view|:
+                    name: sview @source = numbers[position]
+                    continue if any earlier in numbers[0:position] where earlier == name
+                    continue if storage_view_name_count(numbers, name) != storage_view_name_count(declared_names, name) + storage_view_untyped_count(untyped, name)
+                    alias_names.push("[number]")
+                    alias_sources.push(name)
+                    alias_is_view.push(false)
+
+        def storage_view_collect_untyped(statements: darray[Ast::Stmt]&, is_followed: bool, untyped: mutable darray[UntypedLocal]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |untyped|:
+                    match statement:
+                        Stmt.Assign(target, TokenKind.Assign, value, _):
+                            name: sview @source = ident_name_of(target)
+                            untyped.push(UntypedLocal{name: name, value: value if is_followed else Ast::Expr.Absent}) if name != ""
+                            storage_view_collect_untyped_inside(value, untyped)
+                        Stmt.VarDecl(_, _, value, _) | Stmt.Expr(value, _):
+                            storage_view_collect_untyped_inside(value, untyped)
+                        Stmt.If(_, then_body, else_body, _):
+                            storage_view_collect_untyped(then_body, is_followed, untyped)
+                            storage_view_collect_untyped(else_body, is_followed, untyped)
+                        Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _) | Stmt.Block(_, _, _, body, _):
+                            storage_view_collect_untyped(body, is_followed, untyped)
+                        Stmt.Match(_, arms, _):
+                            for arm in arms |untyped|:
+                                storage_view_collect_untyped(arm.body, is_followed, untyped)
+                        _:
+                            pass
+
+        def storage_view_collect_untyped_inside(value: Ast::Expr, untyped: mutable darray[UntypedLocal]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if value is Expr.Block(statements, _, _, _):
+                    storage_view_collect_untyped(statements, false, untyped)
+
+        def storage_view_untyped_count(untyped: darray[UntypedLocal]&, name: sview) -> usize:
+            can Abort.Panic:
+                for local in untyped |count: usize = 0| -> count:
+                    count <- count + 1 if local.name == name
+
+        def storage_view_name_count(names: darray[sview @source]&, name: sview) -> usize:
+            can Abort.Panic:
+                for candidate in names |count: usize = 0| -> count:
+                    count <- count + 1 if candidate == name
+
+        # Whether a value of this type is a number that cannot carry an address.
+        def storage_view_value_is_number(type_expression: Ast::Expr) -> bool:
+            can Abort.Panic:
+                return match type_expression:
+                    Expr.Paren(inner, _) | Expr.Unary(TokenKind.Mutable, inner, _): storage_view_value_is_number(inner)
+                    _: storage_view_type_is_scalar_copy(type_expression)
+
+        def storage_view_gives_number(value: Ast::Expr, caller_module: sview @source, untyped: darray[UntypedLocal]&, local_names: darray[sview @source]&, local_types: darray[Ast::Expr]&, table: mutable SymbolTable&) -> bool:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        return storage_view_gives_number(inner, caller_module, untyped, local_names, local_types, table)
+                    Expr.Call(callee, arguments, argument_names, _):
+                        head: Ast::Expr = called_function_head(callee)
+                        return false if head is Expr.Field(_, _, _) or callee_is_lexical_binding(head, table)
+                        called: CalledFunctions = called_functions(head, arguments.count, caller_module, table)
+                        row: u32 = first_called_function(called, table)
+                        # The parameters are found by the function's name alone.
+                        return false if row == SYMBOL_INDEX_ROW_NONE or direct_function_count(table, called.name) != 1
+                        return storage_view_type_name_is_number(interned_name(storage_view_call_result(row, arguments, argument_names, untyped, local_names, local_types, table), table))
+                    _:
+                        return false
+
+        # The type that the function at ROW returns for ARGUMENTS, and 0 where it is a type
+        # parameter that they do not settle.
+        def storage_view_call_result(row: u32, arguments: darray[Ast::Expr]&, argument_names: darray[sview]&, untyped: darray[UntypedLocal]&, local_names: darray[sview @source]&, local_types: darray[Ast::Expr]&, table: mutable SymbolTable&) -> u32:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                function: Symbol = table.symbols[row.usize()]
+                returned: u32 = function.return_type_id
+                return returned if not type_id_contains_function_generic(returned, function.line, function.offset, table)
+                parameters: mutable darray[u32] = []
+                chosen: mutable darray[u32] = []
+                positional: mutable u32 = 0
+                for index in 0..<arguments.count |parameters, chosen, positional, table|:
+                    label: sview = argument_names[index] if index < argument_names.count else ""
+                    parameter: u32 = function_param_row_for_call(table, function.name, positional, label)
+                    positional <- positional + 1 if label == ""
+                    continue if parameter == GENERIC_CALL_NO_ROW
+                    formal: u32 = referenced_row(table.function_param_type_id[parameter.usize()], table)
+                    actual: u32 = referenced_row(storage_view_argument_type(arguments[index], untyped, local_names, local_types, table), table)
+                    return 0 if not collect_call_type_substitutions(formal, actual, function.line, function.offset, parameters, chosen, table)
+                for index in 0..<parameters.count:
+                    return chosen[index] if parameters[index] == returned
+                return 0
+
+        # The type of ARGUMENT where it is a global or a local declared once with a type, or
+        # the address of one; else 0.
+        def storage_view_argument_type(argument: Ast::Expr, untyped: darray[UntypedLocal]&, local_names: darray[sview @source]&, local_types: darray[Ast::Expr]&, table: mutable SymbolTable&) -> u32:
+            can Global{Read,Write}, Memory.Allocate, Abort.Panic:
+                match argument:
+                    Expr.Paren(inner, _) | Expr.Unary(TokenKind.Ampersand, inner, _) | Expr.Unary(TokenKind.Mutable, inner, _):
+                        return storage_view_argument_type(inner, untyped, local_names, local_types, table)
+                    Expr.Ident(name, _):
+                        return 0 if storage_view_untyped_count(untyped, name) > 0
+                        written: darray[Ast::Expr] = [local_types[index] for index in 0..<local_names.count if local_names[index] == name]
+                        return global_type_id_of(name, table) if written.count == 0
+                        return annotation_type_id(written[0], table) if written.count == 1
+                        return 0
+                    _:
+                        return 0

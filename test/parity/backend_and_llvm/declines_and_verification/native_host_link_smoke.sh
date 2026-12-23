@@ -28,6 +28,17 @@ if grep -Eq 'unable to disambiguate|linker command failed|unknown argument' "$WO
     echo 'native host linking emitted a linker failure' >&2
     exit 1
 fi
+# A program that calls the runtime runs from any directory without ELISA_RUNTIME_OBJ: each mode
+# finds the runtime object beside the compiler's standard library.
+cat > "$WORK/calls_runtime.elisa" <<'ELISA'
+def main() -> i64:
+    values: mutable darray[i64] = []
+    for value in 0..<8 |values|:
+        values.push(value)
+    values.count.i64() + 15
+ELISA
+( cd "$WORK" && env -u ELISA_RUNTIME_OBJ -u ELISA_STAGE1_RUNTIME_OBJ "$BIN" -emit interpret calls_runtime.elisa ) >"$WORK/runtime-interpret.out" 2>"$WORK/runtime-interpret.err"
+grep -Eq '\[ result[[:space:]]*\][[:space:]]*23' "$WORK/runtime-interpret.out"
 # A real override must be invoked in every mode, including a space in its path.
 export ELISA_NATIVE_LINK_REAL_CLANG="${ELISA_CLANG:-$(command -v clang)}"
 export ELISA_NATIVE_LINK_MARKER="$WORK/selected-driver.marker"

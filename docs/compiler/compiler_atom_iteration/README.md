@@ -69,8 +69,8 @@ reference regression can run without a compiler using
 `python3 test/parity/semantic_analysis/compiler_atom_checks/compiler_atom_slice_smoke.py`.
 
 `scalar_pin_width_match` checks that pinned locals are loaded at their declared
-width before conversion to the scrutinee width. Native cases cover unsigned
-extension, signed extension, truncation, and pinned OR alternatives; the integration
+width before they are compared. Native cases cover unsigned extension, signed
+extension, a pin wider than the scrutinee, and pinned OR alternatives; the integration
 script also checks the corresponding LLVM conversions. Strict stage0 checking and
 current-source native execution passed on 2026-10-21.
 

@@ -2,7 +2,7 @@
  *
  * LLVMParseCommandLineOptions sets an option but cannot tell whether one was already
  * given, and the C API cannot register a machine scheduler. The scheduler that runs
- * functions marked `elisa.ordered.ilp` under ILP scheduling (Linux AArch64, LLVM 23)
+ * functions marked `elisa.ordered.ilp` under ILP scheduling (LLVM 23)
  * is registered by this library when it is linked. */
 #ifndef ELISA_LLVM_CODEGEN_OPTIONS_H
 #define ELISA_LLVM_CODEGEN_OPTIONS_H

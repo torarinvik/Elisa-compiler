@@ -1,0 +1,257 @@
+# Stage1 backend — storing into a slice: `target[low:high] <- source` and the values of a
+# comprehension or a list (parser/ast/slice_stores.elisa has the statement's shape).
+#
+# Every sequence is evaluated first, once, then the slice. Their lengths are compared once,
+# and a difference stops the program as an index past the end does. After that a copy moves all
+# elements at once, so that overlapping places come out right, and the loops of a comprehension
+# store without another check. Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # The slice being stored into, as a local. No name in a program holds a NUL.
+        const SLICE_STORE_VIEW: sview = "__slice_store_view\0internal"
+
+        # Makes the slice TARGET a local with that name.
+        def declare_slice_store_view(target: EvaluatedSlice, local_scope: mutable Scope&, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate]:
+            view_slot: LLVMValueRef = build_entry_alloca(builder, LLVMTypeOf(target.view), "slice.store.view")
+            _ = LLVMBuildStore(builder, target.view, view_slot)
+            declare_local(local_scope, SLICE_STORE_VIEW, view_slot, target.view_type)
+
+        # The slice a statement stores into, once evaluated: a view, its element type, where
+        # the elements start and how many there are.
+        struct EvaluatedSlice:
+            view: LLVMValueRef
+            view_type: ValueType
+            element: ValueType
+            data: LLVMValueRef
+            length: LLVMValueRef
+
+        # What the loops of a slice store go over, evaluated before them: what each loop goes
+        # over then, and how often it runs.
+        struct EvaluatedSequences:
+            iterables: mutable darray[Expr] = []
+            counts: mutable darray[LLVMValueRef] = []
+
+        def emit_slice_store(store: SliceStores::SliceStore, statement: Stmt, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            mark: usize = scope_mark(local_scope)
+            status: EmitStatus = match statement:
+                Stmt.Block(_, clause, _, body, _) if store.form == SliceStores::VALUES:
+                    emit_slice_values(store, body, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                Stmt.Block(_, clause, _, body, _) if store.form == SliceStores::COPY:
+                    emit_slice_copy(store, body[body.count - 1], local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                Stmt.Block(_, clause, _, body, _) if store.form == SliceStores::FILL:
+                    emit_slice_fill(store, clause, body[body.count - 1], return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                Stmt.Block(_, clause, _, body, _) if store.form == SliceStores::AMOUNT:
+                    emit_slice_amount(store, clause, body[body.count - 1], return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                _:
+                    EmitStatus.Declined
+            scope_restore(local_scope, mark)
+            decline_with_reason(store.pos.line, "a store into this slice", structs) if status == EmitStatus.Declined
+            status
+
+        # The slice STORE writes, or null where it has no elements that may be copied.
+        def evaluated_slice(store: SliceStores::SliceStore, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EvaluatedSlice? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            whole: Expr = Expr.Slice(store.target, Expr.Absent, Expr.Absent, store.pos)
+            view_type: ValueType = expression_type(whole, local_scope, fns, structs, generics)
+            return null if view_type.kind != TypeKind.View
+            element: ValueType = view_element_of(view_type, structs)
+            return null if element.kind == TypeKind.Unmodeled or value_type_owns_region_storage(element, structs, 0)
+            if (emit_expression(whole, view_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is view:
+                data: LLVMValueRef = LLVMBuildExtractValue(builder, view, 0, "slice.store.data")
+                count: LLVMValueRef = LLVMBuildExtractValue(builder, view, 1, "slice.store.count")
+                length: LLVMValueRef = darray_size_value_i64(count, ctx, builder, "slice.store.length")
+                every: EvaluatedSlice = EvaluatedSlice{view: view, view_type: view_type, element: element, data: data, length: length}
+                return every if store.low is Expr.Absent and store.high is Expr.Absent
+                bound_type: ValueType = ValueType{kind: TypeKind.Signed, bits: 64}
+                low: Expr = Expr.IntLit(0, store.pos) if store.low is Expr.Absent else store.low
+                if (emit_expression(low, bound_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is start:
+                    return emit_cut_slice(every, start, length, structs, ctx, builder) if store.high is Expr.Absent
+                    if (emit_expression(store.high, bound_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is end:
+                        return emit_cut_slice(every, start, end, structs, ctx, builder)
+            null
+
+        # The elements of WHOLE from START to END, cut to its length as every slice is. Bounds
+        # that need no cutting take a path of their own: there the length is END - START, which
+        # the comparison with the number of values mostly settles without computing anything.
+        def emit_cut_slice(whole: EvaluatedSlice, start: LLVMValueRef, end: LLVMValueRef, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EvaluatedSlice can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            wide: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            inside_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "slice.store.inside")
+            cut_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "slice.store.cut")
+            sliced_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "slice.store.sliced")
+            start_slot: LLVMValueRef = build_entry_alloca(builder, wide, "slice.store.start")
+            length_slot: LLVMValueRef = build_entry_alloca(builder, wide, "slice.store.elements")
+            ordered: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::ULE, start, end, "slice.store.ordered")
+            within: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::ULE, end, whole.length, "slice.store.within")
+            branch: LLVMValueRef = LLVMBuildCondBr(builder, LLVMBuildAnd(builder, ordered, within, "slice.store.bounds.hold"), inside_block, cut_block)
+            apply_branch_hint(branch, "likely", ctx)
+            LLVMPositionBuilderAtEnd(builder, inside_block)
+            _ = LLVMBuildStore(builder, start, start_slot)
+            _ = LLVMBuildStore(builder, LLVMBuildSub(builder, end, start, "slice.store.span"), length_slot)
+            _ = LLVMBuildBr(builder, sliced_block)
+            LLVMPositionBuilderAtEnd(builder, cut_block)
+            cut_start: LLVMValueRef = emit_slice_clamp_start(start, whole.length, ctx, builder)
+            _ = LLVMBuildStore(builder, cut_start, start_slot)
+            _ = LLVMBuildStore(builder, emit_slice_clamp_count(cut_start, end, whole.length, ctx, builder), length_slot)
+            _ = LLVMBuildBr(builder, sliced_block)
+            LLVMPositionBuilderAtEnd(builder, sliced_block)
+            indices: mutable darray[LLVMValueRef] = [LLVMBuildLoad2(builder, wide, start_slot, "slice.store.first")]
+            indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+            data: LLVMValueRef = LLVMBuildGEP2(builder, llvm_type_of(whole.element, structs, ctx), whole.data, indices_pointer, 1, "slice.store.first.place")
+            length: LLVMValueRef = LLVMBuildLoad2(builder, wide, length_slot, "slice.store.length")
+            count: LLVMValueRef = darray_size_value_target(length, ctx, builder, "slice.store.count", structs.target.target_pointer_bits)
+            view: LLVMValueRef = LLVMBuildInsertValue(builder, LLVMBuildInsertValue(builder, whole.view, data, 0, "slice.store.view.data"), count, 1, "slice.store.view.count")
+            EvaluatedSlice{view: view, view_type: whole.view_type, element: whole.element, data: data, length: length}
+
+        # Stops the program where VALID does not hold.
+        def emit_slice_store_guard(valid: LLVMValueRef, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Unsafe.PointerCast]:
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            equal_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "slice.store.ok")
+            differ_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "slice.store.lengths.differ")
+            _ = LLVMBuildCondBr(builder, valid, equal_block, differ_block)
+            LLVMPositionBuilderAtEnd(builder, differ_block)
+            emit_trap_unreachable(m, ctx, builder)
+            LLVMPositionBuilderAtEnd(builder, equal_block)
+
+        # `target[low:high] <- source`, where COPIED is the loop over the source.
+        def emit_slice_copy(store: SliceStores::SliceStore, copied: Stmt, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            source: Expr = match copied:
+                Stmt.For(_, _, iterable, _, _): iterable
+                _: Expr.Invalid
+            source_type: ValueType = sequence_view_type(source, local_scope, fns, structs, generics)
+            if (emit_sequence_view(source, source_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is source_view:
+                if (evaluated_slice(store, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is target:
+                    held: ValueType = sequence_element_type(source_type, structs)
+                    element_llvm: LLVMTypeRef = llvm_type_of(target.element, structs, ctx)
+                    return EmitStatus.Declined if held.kind != target.element.kind or held.bits != target.element.bits or llvm_type_of(held, structs, ctx) != element_llvm
+                    source_data: LLVMValueRef = LLVMBuildExtractValue(builder, source_view, 0, "slice.store.source")
+                    source_length: LLVMValueRef = darray_size_value_i64(LLVMBuildExtractValue(builder, source_view, 1, "slice.store.source.count"), ctx, builder, "slice.store.source.length")
+                    emit_slice_store_guard(LLVMBuildICmp(builder, LLVMIntPredicate::EQ, source_length, target.length, "slice.store.same.length"), m, ctx, builder)
+                    alignment: u32 = LLVMABIAlignmentOfType(structs.target.target_data, element_llvm)
+                    element_size: u64 = LLVMABISizeOfType(structs.target.target_data, element_llvm)
+                    byte_count: LLVMValueRef = LLVMBuildMul(builder, target.length, llvm_constant_integer(LLVMInt64TypeInContext(ctx), element_size, 0), "slice.store.bytes")
+                    emit_element_copy(target.data, source_data, byte_count, element_size, alignment, ctx, builder)
+                    return EmitStatus.Open
+            EmitStatus.Declined
+
+        # `target[low:high] <- [first, second]`: every value is computed before one is stored,
+        # so that `pair[:] <- [pair[1], pair[0]]` exchanges two elements. STATEMENTS are the
+        # slice and one assignment for each value.
+        def emit_slice_values(store: SliceStores::SliceStore, statements: darray[Stmt]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            slice: Expr = Expr.Slice(store.target, store.low, store.high, store.pos)
+            element: ValueType = view_element_of(expression_type(slice, local_scope, fns, structs, generics), structs)
+            return EmitStatus.Declined if element.kind == TypeKind.Unmodeled
+            operator: mutable TokenKind = TokenKind.LArrow
+            values: mutable darray[LLVMValueRef] = []
+            for index in 1..<statements.count |operator, values, local_scope, structs, generics|:
+                if statements[index] is Stmt.Assign(_, written_operator, value, _):
+                    operator <- written_operator
+                    computed: LLVMValueRef? = emit_expression_coerced(value, element, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    if computed is present:
+                        values.push(present)
+                    else:
+                        return EmitStatus.Declined
+            if (evaluated_slice(store, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is target:
+                count: LLVMValueRef = llvm_constant_integer(LLVMInt64TypeInContext(ctx), values.count.u64(), 0)
+                emit_slice_store_guard(LLVMBuildICmp(builder, LLVMIntPredicate::EQ, count, target.length, "slice.store.same.length"), m, ctx, builder)
+                for index in 0..<values.count |structs|:
+                    return EmitStatus.Declined if not emit_slice_value(target, index, operator, values[index], structs, runtime, m, ctx, builder)
+                return EmitStatus.Open
+            EmitStatus.Declined
+
+        # Stores VALUE in element INDEX of TARGET, or combines the two where OPERATOR does.
+        def emit_slice_value(target: EvaluatedSlice, index: usize, operator: TokenKind, value: LLVMValueRef, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            element_llvm: LLVMTypeRef = llvm_type_of(target.element, structs, ctx)
+            indices: mutable darray[LLVMValueRef] = [llvm_constant_integer(LLVMInt64TypeInContext(ctx), index.u64(), 0)]
+            indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+            place: LLVMValueRef = LLVMBuildGEP2(builder, element_llvm, target.data, indices_pointer, 1, "slice.store.place")
+            if operator == TokenKind.LArrow:
+                _ = LLVMBuildStore(builder, value, place)
+                return true
+            return false if target.element.kind == TypeKind.Struct
+            held: LLVMValueRef = LLVMBuildLoad2(builder, element_llvm, place, "slice.store.held")
+            if emit_binary(compound_operator_of(operator), held, value, target.element, structs, runtime.fast_math, runtime.strict_fp, runtime.overflow_wrap, m, ctx, builder) is combined:
+                _ = LLVMBuildStore(builder, combined, place)
+                return true
+            false
+
+        # `target[low:high] <- [value for name in source]`, where FILL is the loops around the
+        # store and CLAUSE the names of the block.
+        def emit_slice_fill(store: SliceStores::SliceStore, clause: darray[sview @source] @source, fill: Stmt, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            sequences: mutable EvaluatedSequences = EvaluatedSequences{}
+            return EmitStatus.Declined if not (evaluate_sequences(fill, clause, &sequences, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+            moves: bool = slice_may_move(store, fill, local_scope, fns, structs, generics)
+            if (evaluated_slice(store, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is target:
+                emit_slice_store_guard(emit_same_count(sequences.counts, target.length, ctx, builder), m, ctx, builder)
+                declare_slice_store_view(target, local_scope, builder)
+                index_type: ValueType = ValueType{kind: TypeKind.Unsigned, bits: structs.target.target_pointer_bits}
+                first: Expr = Expr.IntLit(0, store.pos) if not moves or store.low is Expr.Absent else store.low
+                first_index: LLVMValueRef? = emit_expression_coerced(first, index_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                if first_index is start:
+                    index_slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(index_type, structs, ctx), "slice.store.index")
+                    _ = LLVMBuildStore(builder, start, index_slot)
+                    declare_local(local_scope, store.position_name, index_slot, index_type)
+                    place: Expr = store.target if moves else Expr.Ident(SLICE_STORE_VIEW, store.pos)
+                    filled: Stmt = slice_store_loops(fill, sequences.iterables, 0, place)
+                    return emit_statement(filled, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            EmitStatus.Declined
+
+        # `target[low:high] /= value`, where CHANGED is the assignment for one element and CLAUSE
+        # the names of the block. The value is computed once, before the first store, as the
+        # operand such an assignment takes. Each element is then changed by that assignment.
+        def emit_slice_amount(store: SliceStores::SliceStore, clause: darray[sview @source] @source, changed: Stmt, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if changed is Stmt.Assign(_, operator, value, pos):
+                name: sview = clause[SliceStores::FIRST_SEQUENCE_NAME]
+                element: ValueType = view_element_of(expression_type(Expr.Slice(store.target, store.low, store.high, store.pos), local_scope, fns, structs, generics), structs)
+                # A struct's operator says itself what it takes; a number is combined with its like.
+                amount_type: ValueType = expression_type(value, local_scope, fns, structs, generics) if element.kind == TypeKind.Struct else element
+                # A literal has the type of the place it is given for, here the operator's parameter.
+                is_literal: bool = amount_type.kind == TypeKind.Unmodeled and expression_is_bare_numeric_literal(value)
+                if not is_literal:
+                    allow_literal_operand(value, compound_operator_of(operator), structs)
+                    if (emit_expression(value, amount_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is computed:
+                        return EmitStatus.Declined if amount_type.kind == TypeKind.Unmodeled
+                        declare_evaluated(name, computed, amount_type, local_scope, builder)
+                    else:
+                        return EmitStatus.Declined
+                if (evaluated_slice(store, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is target:
+                    declare_slice_store_view(target, local_scope, builder)
+                    stored: Expr = Expr.Ident(SLICE_STORE_VIEW, pos)
+                    place: Expr = Expr.Index(stored, Expr.Ident(store.position_name, pos), pos)
+                    amount: Expr = value if is_literal else Expr.Ident(name, pos)
+                    change: darray[Stmt] @source = [Stmt.Assign(place, operator, amount, pos)]
+                    positions: darray[sview @source] @source = [store.position_name]
+                    every: Expr = Expr.Binary(Expr.IntLit(0, pos), TokenKind.RangeLt, Expr.Field(stored, "len", pos), pos)
+                    return emit_statement(Stmt.For("", positions, every, change, pos), return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            EmitStatus.Declined
+
+        # FILL with its loops going over ITERABLES, from LEVEL on, and its store into PLACE.
+        def slice_store_loops(fill: Stmt, iterables: darray[Expr]&, level: usize, place: Expr) -> Stmt can[Abort.Panic, Memory.Allocate]:
+            match fill:
+                Stmt.For(binding, variables, _, body, pos):
+                    inner: darray[Stmt] @source = [slice_store_loops(statement, iterables, level + 1, place) for statement in body]
+                    Stmt.For(binding, variables, iterables[level], inner, pos)
+                Stmt.Assign(Expr.Index(_, index, index_pos), operator, value, pos):
+                    Stmt.Assign(Expr.Index(place, index, index_pos), operator, value, pos)
+                _:
+                    fill
+
+        # Whether COUNTS multiplied give LENGTH. The product may be too large for a number, so
+        # LENGTH is divided by one count after the other instead.
+        def emit_same_count(counts: darray[LLVMValueRef]&, length: LLVMValueRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate]:
+            return LLVMBuildICmp(builder, LLVMIntPredicate::EQ, counts[0], length, "slice.store.same.count") if counts.count == 1
+            zero: LLVMValueRef = llvm_constant_integer(LLVMInt64TypeInContext(ctx), 0, 0)
+            one: LLVMValueRef = llvm_constant_integer(LLVMInt64TypeInContext(ctx), 1, 0)
+            divided: (rest: LLVMValueRef, exact: LLVMValueRef, empty: LLVMValueRef) = for count in counts |rest = length, exact = llvm_constant_integer(LLVMInt1TypeInContext(ctx), 1, 0), empty = llvm_constant_integer(LLVMInt1TypeInContext(ctx), 0, 0)| -> rest, exact, empty:
+                is_empty: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, count, zero, "slice.store.count.empty")
+                divisor: LLVMValueRef = LLVMBuildSelect(builder, is_empty, one, count, "slice.store.count.divisor")
+                quotient: LLVMValueRef = LLVMBuildUDiv(builder, rest, divisor, "slice.store.count.rest")
+                divides: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, LLVMBuildMul(builder, quotient, divisor, "slice.store.count.whole"), rest, "slice.store.count.divides")
+                rest <- quotient
+                exact <- LLVMBuildAnd(builder, exact, divides, "slice.store.count.exact")
+                empty <- LLVMBuildOr(builder, empty, is_empty, "slice.store.none")
+            filled: LLVMValueRef = LLVMBuildAnd(builder, divided.exact, LLVMBuildICmp(builder, LLVMIntPredicate::EQ, divided.rest, one, "slice.store.count.used"), "slice.store.count.product")
+            LLVMBuildSelect(builder, divided.empty, LLVMBuildICmp(builder, LLVMIntPredicate::EQ, length, zero, "slice.store.empty"), filled, "slice.store.same.count")
+
+include "./codegen_slice_store_sequences.elisa"
+include "./codegen_element_copy.elisa"

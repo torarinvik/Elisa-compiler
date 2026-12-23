@@ -64,8 +64,8 @@ if entrypoint.count("file.generic_param_owner_offsets") != 2:
 if 'python3 "$ROOT/test/proofs/semantic_regions/region_annotations_and_owners/check_view_return_generic_owner_identity.py"' not in smoke:
     raise SystemExit("owned storage smoke must run the view-return generic owner proof")
 if not all(fragment in atom for fragment in (
-    'view_generic_names: darray[sview @source] = ["Widget"]',
-    "view_generic_offsets: darray[u32] = [100]",
+    'view_generic_names: darray[sview @source] @source = ["Widget"]',
+    "view_generic_offsets: darray[u32] @source = [100]",
     "view_generic_pos: Ast::Pos = Ast::Pos{line: 0",
     "view_concrete_pos: Ast::Pos = Ast::Pos{line: 0",
     "vro_generics_of(view_generic_pos.line, view_generic_pos.offset,",

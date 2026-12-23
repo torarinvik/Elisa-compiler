@@ -50,6 +50,12 @@ fi
 LINK_OBJECTS=("$WORK/region_owner_lookup.o")
 if [[ -n "${ELISA_STAGE1_BIN:-}" ]]; then
     LINK_OBJECTS+=("$RUNTIME_OBJ")
+elif [[ "$(uname -s)" == Linux ]]; then
+    # Stage0 keeps the whole backend in the object, and a link on Linux wants every function
+    # that it calls defined, the C++ side of the backend's LLVM interface among them.
+    bash "$ROOT/scripts/build_stage1_llvm_bridge.sh" "$WORK/llvm_bridge.o"
+    LINK_OBJECTS+=("$WORK/llvm_bridge.o")
+    ELISA_LLVM_LIBS="$ELISA_LLVM_LIBS -lstdc++"
 fi
 "$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/region_owner_lookup" \
     "${LINK_OBJECTS[@]}" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" \

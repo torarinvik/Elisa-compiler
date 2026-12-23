@@ -83,3 +83,14 @@ Host clang does the link; the smoke builds and RUNS one.
 
 `scripts/build_runtime_object.sh` still invokes stage0. Switching it would make the
 from-scratch path depend on a seeded stage1 — a bootstrap-policy decision, not a parity fix.
+
+## Features that the compiler's own sources leave out
+
+Stage0 builds the first Stage1, so `src/` and every library file that it includes use only
+what Stage0 reads. [Stores into a slice](../language/memory_and_ownership/slice-stores.md)
+are not part of that: there, write the loop. The library files concerned are `arena*.elisa`,
+`collections*.elisa`, `elisacore_concurrency_*.elisa`, `elisacore_runtime*.elisa`,
+`stores*.elisa`, `debug_referee.elisa`, `deque.elisa`, `effects.elisa`,
+`elisacore_fnv1a_spec.elisa`, `heap.elisa`, `operators.elisa`,
+`platform/windows_posix.elisa`, `profiler_hooks.elisa`, `runtime.elisa` and `test.elisa`.
+All others may use them.

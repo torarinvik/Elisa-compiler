@@ -38,7 +38,7 @@ The `elisac` command: its options, includes, diagnostics output, linking and the
 | Folder | Files | Responsible for |
 |---|---|---|
 | `ast_summary` | 11 | `-emit ast`: the one-line-per-declaration summary of the syntax tree that the parity tests compare with stage0, plus the token-kind sets it shares with the documentation emitter. |
-| `formatter` | 11 | `-emit fmt` and `-emit lowered`: turning the syntax tree back into canonical source text, with separate parts for declarations, statements, expressions, the imports each module or `static if` branch holds, and source-line probes. |
+| `formatter` | 12 | `-emit fmt` and `-emit lowered`: turning the syntax tree back into canonical source text, with separate parts for declarations, statements, expressions, the imports each module or `static if` branch holds, and source-line probes. |
 | `frontend_ir` | 11 | Reading and writing stage0's frontend IR bundle (`.elisair`, format v2): the reader with its bounds checks, and the writer for declarations, externs, statements, expressions, patterns and type positions. |
 | `frontend_ir/schema` | 13 | The fixed node, field and type IDs of frontend IR v2: the generated type table and the small, proof-checked encoding tables the writer uses for declarations, statements, expressions and patterns. |
 | `interface_and_unsafe_reports` | 11 | `-emit iface`, `-emit header`, `-emit c-bind-check`, `-emit c-archive` and `-emit unsafe`: a unit's public interface, its C header, binding check and archive bundle, and the audit of the unsafe capabilities it uses. |
@@ -126,6 +126,7 @@ Name resolution and every semantic check. `semantic.elisa` is the hub, and the e
 | `type_checks/fields_and_indexing` | 11 | Field access, indexing and struct construction on values whose type cannot support them. |
 | `type_checks/integer_ranges` | 16 | Integer constants that do not fit their type: literal and cast overflow, impossible comparisons, negative indexes and const-enum value ranges. |
 | `type_checks/operators` | 19 | Operator operands of the wrong type, and constant operands that make an operation invalid such as division by zero or out-of-range shifts. |
+| `type_checks/slice_stores` | 5 | Stores into a slice, `target[low:high] <- source`: what may be stored, equal lengths, and values that read elements already replaced. |
 | `type_checks/void_and_zeroed_values` | 15 | Values that can never be used: a void result in a value position, and a `zeroed` value where zero is not a valid value of the type. |
 
 ## `src/backend`
@@ -153,7 +154,7 @@ Lowers checked programs to LLVM IR. `codegen.elisa` is the hub; files left at th
 | `name_resolution` | 12 | Resolving a name to what it denotes: overload selection, name and annotation lookup indexes, module-qualified owners, and selective imports. |
 | `pattern_matching` | 17 | Match statements and match expressions, `is` pattern tests, the facts and tests a match arm needs, and the rewrites that desugar enum shorthand patterns. |
 | `statements` | 7 | Statement emission for prefix blocks, expression statements, contracts and their runtime guards; assignments and locals, and control flow, live in subfolders. |
-| `statements/assignments_and_locals` | 11 | Assignment statements, local variable declarations and `return`. |
+| `statements/assignments_and_locals` | 15 | Assignment statements, stores into a slice, local variable declarations and `return`. |
 | `statements/control_flow` | 9 | Branching and loops: `if`/`elif`/`else` and `while` with their null-narrowing proofs, the shapes of `for` loops (user types that joined `Seq[T]` or `Iterable[T]` among them), unrolled range loops, and loop values bound to a local. |
 | `target_machine` | 12 | The target machine and what is written from it: target setup, LLVM options, the optimisation pipeline with its late IR rewrites (zero forwarding, remainder reduction, table unrolling, aggregate copies), GPU differences, and parallel object emission. |
 | `types` | 13 | Turning type annotations into the backend's value types and LLVM types, plus the sizes, strides and small proved representation policies those types need. |
