@@ -5,9 +5,11 @@ NAMES+=(
     control_flow/value_blocks/absent_catch_arm
     error_handling/catch_and_propagation/raise_alternative_dropped
     references/null_arguments/several_nulls
+    regions/destroy_statements/destroy_of_a_plain_value
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
     'is a value here and is never raised'
     'refers to overlapping memory'
+    '`destroy` takes a region or a value that owns one; "drawing" has type Drawing'
 )
