@@ -90,3 +90,21 @@ parameter an argument goes to. It does not choose between functions.
 
 To keep both, give them different names, such as `load_code` and `load_value`, or make their
 parameter types differ.
+
+## Labels
+
+An argument may be written with the name of its parameter. Labelled arguments come after those
+without a label, in any order, and may leave out a parameter that has a default:
+
+```elisa
+def filled(box: Box&, count: i64, value: f64 = 2.5) -> f64: ...
+
+filled(box, value: 1.5, count: 3)
+box.filled(value: 1.5, count: 3)    # the same call
+box.filled(count: 3)                # value is 2.5
+```
+
+This holds for plain and generic functions alike. A label that names no parameter, a parameter
+given twice, one without a default that is left out, and an argument without a label after a
+labelled one are refused. The methods every array has, such as `push` and `extend`, take no
+labels.
