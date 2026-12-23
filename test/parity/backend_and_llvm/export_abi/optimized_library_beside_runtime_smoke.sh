@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # An optimized library that includes the standard library links beside the runtime object:
 # its std functions and globals stay private, so only its exports are global. The std's
 # globals used to stay external in every library, as if each were the runtime object, and
@@ -43,7 +44,7 @@ for optimization in 1 2; do
     "$STAGE1" -emit obj "-O$optimization" -o "$WORK/library.o" "$WORK/library.elisa" >"$WORK/compile.log" 2>&1 || {
         echo "optimized library smoke FAIL: compile at O$optimization" >&2; cat "$WORK/compile.log" >&2; exit 1
     }
-    "${ELISA_CLANG:-clang}" -o "$WORK/caller" "$WORK/caller.c" "$WORK/library.o" "$RUNTIME_OBJ" -lm >"$WORK/link.log" 2>&1 || {
+    "${ELISA_CLANG:-clang}" $ELISA_LINK_EXE_FLAGS -o "$WORK/caller" "$WORK/caller.c" "$WORK/library.o" "$RUNTIME_OBJ" -lm >"$WORK/link.log" 2>&1 || {
         echo "optimized library smoke FAIL: link beside the runtime object at O$optimization" >&2; cat "$WORK/link.log" >&2; exit 1
     }
     set +e
@@ -51,7 +52,7 @@ for optimization in 1 2; do
     status=$?
     set -e
     [[ "$status" == 7 ]] || { echo "optimized library smoke FAIL: caller exited $status at O$optimization, expected 7" >&2; exit 1; }
-    "${ELISA_CLANG:-clang}" -o "$WORK/alone" "$WORK/caller.c" "$WORK/library.o" -lm >"$WORK/link.log" 2>&1 || {
+    "${ELISA_CLANG:-clang}" $ELISA_LINK_EXE_FLAGS -o "$WORK/alone" "$WORK/caller.c" "$WORK/library.o" -lm >"$WORK/link.log" 2>&1 || {
         echo "optimized library smoke FAIL: link without the runtime object at O$optimization" >&2; cat "$WORK/link.log" >&2; exit 1
     }
     set +e

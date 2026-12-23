@@ -15,6 +15,7 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-runtime-sview.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
+source "$ROOT/test/parity/shared/stage0_programs.sh"
 ulimit -c 0 || true
 SOURCE="$ROOT/test/parity/fixtures/runtime_safety/runtime_string_view_invalid_length.elisa"
 
@@ -40,7 +41,7 @@ compile_case() {
             cat "$log" >&2
             exit 1
         fi
-        if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$stem" "$archive" >"$log" 2>&1; then
+        if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS $ELISA_STAGE0_ARCHIVE_FLAGS -o "$stem" "$archive" >"$log" 2>&1; then
             echo "runtime string view smoke: failed to link stage0 at O$optimization" >&2
             cat "$log" >&2
             exit 1
@@ -147,7 +148,7 @@ check_postfix_sview_cast() {
             cat "$log" >&2
             exit 1
         }
-        clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$output" "$output.a" >"$log" 2>&1 || {
+        clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS $ELISA_STAGE0_ARCHIVE_FLAGS -o "$output" "$output.a" >"$log" 2>&1 || {
             echo "runtime string view smoke: failed to link valid optional-cstr view for $stage" >&2
             cat "$log" >&2
             exit 1
@@ -225,7 +226,7 @@ check_region_lifetime() {
             cat "$good_log" >&2
             exit 1
         }
-        clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$good_out" "$good_out.a" >"$good_log" 2>&1 || {
+        clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS $ELISA_STAGE0_ARCHIVE_FLAGS -o "$good_out" "$good_out.a" >"$good_log" 2>&1 || {
             echo "runtime string view smoke: failed to link the safe $stage lifetime case" >&2
             cat "$good_log" >&2
             exit 1

@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 REPO_ROOT="$ROOT"
 export ELISA_CORE REPO_ROOT
@@ -24,7 +25,7 @@ compile_and_run() {
     local llvm="$WORK/$name.ll"
 
     "$compiler" -emit llvm -O0 -o "$llvm" "$SOURCE" >/dev/null 2>&1
-    ! rg -q '!elisa\.declined' "$llvm"
+    must_fail rg -q '!elisa\.declined' "$llvm"
     rg -q 'define .*@consume\(' "$llvm"
     rg -q 'alloca %Box' "$llvm"
     rg -q 'phi i64|alloca i64' "$llvm"
@@ -35,7 +36,7 @@ compile_and_run() {
     "$executable"
     local result=$?
     set -e
-    [[ "$result" -eq 49 ]]
+    [[ "$result" -eq 49 ]] || failed_here
 }
 
 compile_and_run stage0 "$STAGE0"

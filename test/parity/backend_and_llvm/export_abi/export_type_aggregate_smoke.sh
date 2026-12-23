@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
@@ -16,6 +17,6 @@ rg -q 'define i32 @fill_export_record\(ptr' "$WORK/stage0.ll"
 rg -q 'define i32 @fill_export_record\(ptr' "$WORK/stage1.ll"
 rg -q 'define i32 @fill_export_record_public\(ptr' "$WORK/stage0.ll"
 rg -q 'define i32 @fill_export_record_public\(ptr' "$WORK/stage1.ll"
-! rg -q '!elisa\.declined' "$WORK/stage1.ll"
+must_fail rg -q '!elisa\.declined' "$WORK/stage1.ll"
 
 echo "export type aggregate parity OK"

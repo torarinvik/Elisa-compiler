@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 POSITIVE="$ROOT/test/repro/modules_and_visibility/module_namespacing/refined_alias_return_after_raise.elisa"
@@ -19,11 +20,11 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 
 "$STAGE0" -emit llvm -O0 -o "$WORK/stage0-positive.ll" "$POSITIVE"
 "$STAGE1" -emit llvm -O0 -o "$WORK/stage1-positive.ll" "$POSITIVE"
-! rg -q '!elisa\.declined' "$WORK/stage1-positive.ll"
+must_fail rg -q '!elisa\.declined' "$WORK/stage1-positive.ll"
 
 "$STAGE0" -emit llvm -O0 -o "$WORK/stage0-backend.ll" "$BACKEND"
 "$STAGE1" -emit llvm -O0 -o "$WORK/stage1-backend.ll" "$BACKEND"
-! rg -q '!elisa\.declined' "$WORK/stage1-backend.ll"
+must_fail rg -q '!elisa\.declined' "$WORK/stage1-backend.ll"
 
 for compiler in "$STAGE0" "$STAGE1"; do
     log="$WORK/negative-$(basename "$compiler").log"

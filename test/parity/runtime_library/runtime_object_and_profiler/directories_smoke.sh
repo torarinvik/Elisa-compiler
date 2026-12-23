@@ -4,6 +4,7 @@
 # missing directory reported as an error) and making others beside it, and compile it for each other target it supports.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/scripts/platform.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 # The system's own nm need not read the objects of other systems.

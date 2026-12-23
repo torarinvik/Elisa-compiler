@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 ELISACORE_BIN="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$ELISACORE_BIN" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
@@ -95,5 +96,5 @@ C
 cc -Wall -Werror -o "$WORK/flags" "$WORK/flags.c" "$WORK/flags.o" "$ROOT/build/runtime/elisacore_runtime.o" "$ROOT/test/parity/profile_hooks.c"
 "$WORK/flags"
 c++ -x c++ -fsyntax-only "$WORK/flags.h"
-! grep -q stdbool "$WORK/generated.h"
+must_fail grep -q stdbool "$WORK/generated.h"
 echo "backend header smoke OK (byte-identical to stage0; bool checked from C)"

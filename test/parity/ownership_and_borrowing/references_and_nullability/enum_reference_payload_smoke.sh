@@ -3,6 +3,7 @@
 # Reference payloads must preserve nullability, pointer values, and blob extents.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 RUNTIME="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
@@ -241,12 +242,12 @@ for compiler in "${compilers[@]}"; do
     for level in 0 2; do
         for fixture in copied-payload implicit-live; do
             "$compiler" -emit obj "-O$level" -o "$WORK/$fixture.o" "$WORK/$fixture.elisa"
-            "${ELISA_CLANG:-clang}" -fno-builtin -o "$WORK/$fixture" "$WORK/$fixture.o" "$RUNTIME" "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c"
+            "${ELISA_CLANG:-clang}" $ELISA_LINK_EXE_FLAGS -fno-builtin -o "$WORK/$fixture" "$WORK/$fixture.o" "$RUNTIME" "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c"
             "$WORK/$fixture"
         done
         for repro in zeroed_enum_nullable_payload enum_reference_payload_roundtrip; do
             "$compiler" -emit obj "-O$level" -o "$WORK/valid.o" "$ROOT/test/repro/zeroed_initialization/enum_representation/$repro.elisa"
-            "${ELISA_CLANG:-clang}" -fno-builtin -o "$WORK/valid" "$WORK/valid.o" "$RUNTIME" "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c"
+            "${ELISA_CLANG:-clang}" $ELISA_LINK_EXE_FLAGS -fno-builtin -o "$WORK/valid" "$WORK/valid.o" "$RUNTIME" "$ROOT/scripts/pymodule_runtime_fallback.c" "$ROOT/test/parity/profile_hooks.c"
             set +e
             "$WORK/valid"
             status=$?
@@ -266,14 +267,14 @@ for compiler in "${compilers[@]}"; do
             echo "$compiler accepted a temporary value in a reference payload at O$level" >&2
             exit 1
         fi
-        [[ ! -e "$WORK/temporary.o" ]]
+        [[ ! -e "$WORK/temporary.o" ]] || failed_here
         rg -q 'enum constructor argument.*expects' "$WORK/temporary.log" || { cat "$WORK/temporary.log" >&2; exit 1; }
         for form in "${borrow_forms[@]}"; do
             if "$compiler" -emit obj "-O$level" -o "$WORK/escape.o" "$WORK/borrow-$form.elisa" > "$WORK/escape.log" 2>&1; then
                 echo "$compiler accepted a $form enum payload borrowing function-local storage" >&2
                 exit 1
             fi
-            [[ ! -e "$WORK/escape.o" ]]
+            [[ ! -e "$WORK/escape.o" ]] || failed_here
             rg -q 'function-local storage' "$WORK/escape.log" || { cat "$WORK/escape.log" >&2; exit 1; }
         done
         for fixture in borrowed-contents inline-view; do
@@ -281,7 +282,7 @@ for compiler in "${compilers[@]}"; do
                 echo "$compiler accepted an escaping borrow in $fixture at O$level" >&2
                 exit 1
             fi
-            [[ ! -e "$WORK/escape.o" ]]
+            [[ ! -e "$WORK/escape.o" ]] || failed_here
             rg -q 'function-local storage|region dependency facts include an inferred local region' "$WORK/escape.log" || { cat "$WORK/escape.log" >&2; exit 1; }
         done
     done

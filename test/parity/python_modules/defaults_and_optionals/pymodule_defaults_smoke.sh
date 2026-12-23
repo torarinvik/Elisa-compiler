@@ -17,7 +17,7 @@ fi
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/defaults.cpython-314-darwin.so" \
+    -o "$WORK/defaults.so" \
     "$ROOT/test/repro/python_modules/default_values/pymodule_defaults.elisa" >/dev/null
 
 cd "$WORK"
@@ -107,7 +107,7 @@ grep -Fq '18446744073709551615ULL' "$WORK/defaults.c"
 if "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.maxsize > 2**32 else 1)'; then
     PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
         bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-        -o "$WORK/defaults_usize_max.cpython-314-darwin.so" \
+        -o "$WORK/defaults_usize_max.so" \
         "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_usize_max.elisa" >/dev/null
 
     PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
@@ -122,7 +122,7 @@ fi
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/defaults_unsupported.cpython-314-darwin.so" \
+    -o "$WORK/defaults_unsupported.so" \
     "$ROOT/test/repro/python_modules/default_values/pymodule_defaults_unsupported.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

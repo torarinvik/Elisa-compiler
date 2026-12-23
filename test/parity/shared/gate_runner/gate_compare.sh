@@ -36,7 +36,7 @@ normalize_log() {
 }
 file_name_of() { printf '%s' "$1" | tr -c 'A-Za-z0-9_.-' '_'; }
 
-new_failures=0 fixed=0 changed=0 same=0 recorded=0
+new_failures=0 now_skipped=0 fixed=0 changed=0 same=0 recorded=0
 report=""
 while IFS=$'\t' read -r status name; do
   file="$(file_name_of "$name")"
@@ -50,9 +50,12 @@ while IFS=$'\t' read -r status name; do
     continue
   fi
   before="$(<"$baseline/$file.status")"
-  if [[ "$before" == ok && "$status" == FAIL ]]; then
+  if [[ "$before" != FAIL && "$status" == FAIL ]]; then
     new_failures=$((new_failures + 1))
     report+="  NEW FAILURE  $name"$'\n'"$(sed -n '1,12s/^/      /p' "$current")"$'\n'
+  elif [[ "$before" != SKIP && "$status" == SKIP ]]; then
+    now_skipped=$((now_skipped + 1))
+    report+="  NOW SKIPPED  $name"$'\n'
   elif [[ "$before" == FAIL && "$status" == ok ]]; then
     fixed=$((fixed + 1))
     report+="  fixed        $name"$'\n'
@@ -73,13 +76,13 @@ while IFS=$'\t' read -r status name; do
   else
     rm -f "$current"
   fi
-done < <(sed -n -E 's/^  (ok|FAIL) +[0-9]+s  (.*)$/\1\t\2/p' "$run_output" |
+done < <(sed -n -E 's/^  (ok|FAIL|SKIP) +[0-9]+s  (.*)$/\1\t\2/p' "$run_output" |
          sed -E 's/ \(cached( failure)?\)$//')
 
 echo "----------------------------------------"
 echo "compared with the baseline in $baseline:"
 printf '%s' "$report"
-echo "  $new_failures new failures, $changed failing checks with new lines, $fixed fixed," \
+echo "  $new_failures new failures, $changed failing checks with new lines, $now_skipped now skipped, $fixed fixed," \
      "$same failing as before, $recorded recorded as baseline"
 [[ "$accept" == 1 ]] && echo "  this run is now the baseline"
-[[ $((new_failures + changed)) -eq 0 ]]
+[[ $((new_failures + changed + now_skipped)) -eq 0 ]]

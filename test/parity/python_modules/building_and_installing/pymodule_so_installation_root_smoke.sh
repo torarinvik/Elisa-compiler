@@ -34,7 +34,7 @@ build_at() (
     env -u ELISA_STAGE1_ROOT -u ELISA_STAGE1_SELF -u ELISA_RUNTIME_OBJ \
         PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
         ELISA_PYMODULE_AUTO_RUNTIME=0 \
-        ./elisac-stage1 -emit pymodule-so -o "$1/bytesprobe.cpython-314-darwin.so" "$SOURCE" >/dev/null
+        ./elisac-stage1 -emit pymodule-so -o "$1/bytesprobe.so" "$SOURCE" >/dev/null
 )
 build_at "$WORK/first" &
 first=$!
@@ -45,7 +45,7 @@ wait "$first" || status=$?
 wait "$second" || status=$?
 test "$status" -eq 0
 test "$(cat "$SOURCE.o")" = "existing object"
-test -f "$WORK/second/bytesprobe.cpython-314-darwin.so"
+test -f "$WORK/second/bytesprobe.so"
 
 PYTHONPATH="$WORK/first" "$PYTHON_BIN" -P - <<'PY'
 import bytesprobe

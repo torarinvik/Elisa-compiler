@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
@@ -19,7 +20,7 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 "$STAGE1" -emit llvm -O0 -o "$WORK/stage1.ll" "$FIXTURE" >/dev/null 2>&1
 
 for output in "$WORK/stage0.ll" "$WORK/stage1.ll"; do
-    ! rg -q '!elisa\.declined' "$output"
+    must_fail rg -q '!elisa\.declined' "$output"
     rg -q 'define .*RenderHost.*checked' "$output"
     rg -q 'define .*WasmBrowser.*append' "$output"
     rg -q 'call i32 .*RenderHost.*checked' "$output"
@@ -35,7 +36,7 @@ for fixture in try_generic_region_error_return try_json_handle_region_error_retu
         if [[ "$stage" == stage1 ]]; then compiler="$STAGE1"; fi
         output="$WORK/$stage-$fixture.ll"
         "$compiler" -emit llvm -O0 -o "$output" "$source" >"$WORK/$stage-$fixture.log" 2>&1
-        ! rg -q '!elisa\.declined' "$output"
+        must_fail rg -q '!elisa\.declined' "$output"
     done
 done
 

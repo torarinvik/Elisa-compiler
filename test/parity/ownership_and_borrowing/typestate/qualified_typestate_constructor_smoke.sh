@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 source "$ROOT/test/parity/shared/run_timeout.sh"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
@@ -17,8 +18,8 @@ elisa_run_timeout 30 "$STAGE1" -emit llvm -o "$WORK/positive.ll" \
     cat "$WORK/positive.log" >&2
     exit 1
 }
-[[ -s "$WORK/positive.ll" ]]
-! rg -q '!elisa\.declined' "$WORK/positive.ll"
+[[ -s "$WORK/positive.ll" ]] || failed_here
+must_fail rg -q '!elisa\.declined' "$WORK/positive.ll"
 for optimization in 0 2; do
     elisa_run_timeout 30 env DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
         "$STAGE1" -emit exe "-O$optimization" -o "$WORK/native" \

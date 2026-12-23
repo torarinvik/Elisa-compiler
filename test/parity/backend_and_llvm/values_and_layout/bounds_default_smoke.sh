@@ -10,18 +10,13 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$REPO_ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$HOME/.elisac/elisac-stage0}"
 STAGE1="$REPO_ROOT/bin/elisac-stage1"
 RUNTIME="$REPO_ROOT/build/runtime/elisacore_runtime.o"
 [[ -x "$STAGE0" ]] || { echo "bounds smoke: no stage0 at $STAGE0" >&2; exit 2; }
 [[ -x "$STAGE1" ]] || { echo "bounds smoke: no stage1 product at $STAGE1" >&2; exit 2; }
 [[ -f "$RUNTIME" ]] || { echo "bounds smoke: no runtime object at $RUNTIME" >&2; exit 2; }
-# llvm.trap is ud2 on x86-64 (SIGILL) and brk on AArch64 (SIGTRAP); the shell reports a
-# signal as 128 + its number.
-case "$ELISA_HOST_ARCH" in
-    x86_64) TRAP_STATUS=132 ;;
-    *) TRAP_STATUS=133 ;;
-esac
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -70,8 +65,8 @@ check() {   # $1 = compiler label, $2 = compiler, $3 = opt level
         echo "bounds smoke FAILED: $label $opt: in-bounds store exited $in_status, want 0" >&2
         failed=$((failed + 1))
     fi
-    if [[ "$out_status" -ne "$TRAP_STATUS" ]]; then
-        echo "bounds smoke FAILED: $label $opt: out-of-bounds store exited $out_status, want $TRAP_STATUS (trap)" >&2
+    if [[ "$out_status" -ne "$ELISA_TRAP_STATUS" ]]; then
+        echo "bounds smoke FAILED: $label $opt: out-of-bounds store exited $out_status, want $ELISA_TRAP_STATUS (trap)" >&2
         failed=$((failed + 1))
     fi
     local ll="$WORK/${label}_${opt}.ll"

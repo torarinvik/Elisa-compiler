@@ -22,7 +22,7 @@ fi
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/view_struct_aggregate.cpython-314-darwin.so" \
+    -o "$WORK/view_struct_aggregate.so" \
     "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_view_struct_aggregate.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

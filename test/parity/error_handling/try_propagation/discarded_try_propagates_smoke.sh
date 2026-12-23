@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # A discarded `try` result is unused, but its error must still propagate.
 set -euo pipefail
 
@@ -13,7 +14,7 @@ bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 
 "$STAGE0" -emit obj -O0 -o "$WORK/stage0.o" "$FIXTURE"
-cc "$WORK/stage0.o" -o "$WORK/stage0"
+cc $ELISA_LINK_EXE_FLAGS "$WORK/stage0.o" -o "$WORK/stage0"
 "$STAGE1" -emit exe -O0 -o "$WORK/stage1" "$FIXTURE"
 
 "$WORK/stage0"

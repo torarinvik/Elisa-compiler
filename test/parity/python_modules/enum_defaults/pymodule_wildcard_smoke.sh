@@ -17,7 +17,7 @@ fi
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/wildcard.cpython-314-darwin.so" \
+    -o "$WORK/wildcard.so" \
     "$ROOT/test/repro/python_modules/exports_and_names/pymodule_wildcard.elisa" >/dev/null
 
 PYTHON_BIN="$PYTHON_BIN" bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
