@@ -14,7 +14,7 @@ def main() -> i64:
     return load(1) + load("one")    # load(i64), then load(sview)
 ```
 
-## Integers that fit several parameters
+## Numbers that fit several parameters
 
 An argument goes to the parameter of its own type where there is one. Otherwise:
 
@@ -23,8 +23,10 @@ An argument goes to the parameter of its own type where there is one. Otherwise:
 - An argument that has a type of its own decides before a literal does. With a `rate: f32`,
   `larger(1, rate)` goes to `larger(f32, f32)` rather than `larger(usize, usize)`. Elisa-core
   takes the function for the first argument, and drops the fraction of `rate`.
-- A variable of a narrower type goes to the narrowest wider parameter of its own signedness, so
-  no value is lost.
+- A number of no parameter's type goes to the closest parameter that holds each of its values:
+  first the narrowest wider one of its own form, then a wider integer with a sign for one without,
+  then a float. An `i32` goes to an `i64` before an `f64`, and never to a `u64` or an `f32`.
+  Elisa-core looks at the first argument only, and cuts the others to the function it finds.
 
 ```elisa
 def width(count: i64) -> i64:
@@ -38,7 +40,9 @@ def main() -> i64:
     return width(-3) + width(small)    # width(i64), then width(u64)
 ```
 
-The compiler refuses a call that still fits two functions equally well. A call that fits none
+The compiler refuses a call that still fits two functions equally well, and one whose numbers
+every function would change, such as an `f32` beside a `usize` for `larger(usize, usize)` and
+`larger(f32, f32)`. Convert the number to the type that is meant. A call that fits none
 of them is refused too: the message names the arguments that the closest function does not
 take, and a second one lists how the functions of that name are declared.
 

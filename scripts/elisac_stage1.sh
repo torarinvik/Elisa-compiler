@@ -159,7 +159,12 @@ if [[ "${1:-}" == "--seed" && "${ELISA_STAGE1_SEED_TIMEOUT_WRAPPED:-0}" != "1" &
   # A seed stops at each checkpoint Stage0 saves (status 75), at the latest when its slice
   # ends: five seconds after edits, the whole hour from cold caches. Resume it from the
   # checkpoint until it finishes or the hour is spent, so a seed after edits that misses
-  # five seconds says so and goes on instead of handing the resume to its caller.
+  # five seconds says so and goes on instead of handing the resume to its caller. When a run
+  # comes no further than the one before it, the next one does not stop.
+  . "$ROOT/scripts/stage1_build_support/stage0_progress.sh"
+  export ELISA_STAGE1_SEED_PROGRESS="$(mktemp "${TMPDIR:-/tmp}/elisac-stage1-progress.XXXXXX")"
+  trap 'rm -f "$ELISA_STAGE1_SEED_PROGRESS"' EXIT
+  seed_reached=""
   seed_budget=3600
   seed_started="$SECONDS"
   seed_status=75
@@ -178,6 +183,15 @@ if [[ "${1:-}" == "--seed" && "${ELISA_STAGE1_SEED_TIMEOUT_WRAPPED:-0}" != "1" &
       seed_slow_announced=1
     elif [[ "$seed_status" == 75 ]]; then
       echo "seed: resuming the seed from its saved checkpoint" >&2
+    fi
+    if [[ "$seed_status" == 75 ]]; then
+      seed_progress="$(<"$ELISA_STAGE1_SEED_PROGRESS")"
+      if ! stage0_got_further "$seed_reached" "$seed_progress"; then
+        echo "seed: Stage0 stopped where it had stopped before; the next run goes on to the end" >&2
+        export ELISACORE_ANALYSIS_BOOTSTRAP=0
+        seed_deadline="$seed_budget"
+      fi
+      seed_reached="${seed_progress:-$seed_reached}"
     fi
   done
   exit "$seed_status"

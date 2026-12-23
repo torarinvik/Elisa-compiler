@@ -114,6 +114,16 @@ for level in 0 2; do
     runs "$work/protocol" "a protocol's functions of another object at -O$level"
 done
 
+# In a module such a function belongs to its object, like those made for an effect, so two
+# objects that include one module can be linked with each other.
+"$clang" -c -o "$work/module_program.o" "$fixtures/protocol_module.c"
+for unit in first second; do
+    compile "$work/module_$unit.o" obj 2 "$fixtures/protocol_module_$unit.elisa"
+done
+# shellcheck disable=SC2086
+"$clang" -o "$work/module" "$work/module_program.o" "$work/module_first.o" "$work/module_second.o" "$runtime" ${ELISA_LINK_EXE_FLAGS:-}
+runs "$work/module" 'two objects that include one module with a protocol'
+
 # A C symbol that the unit defines with one signature and declares with another is refused.
 cat > "$work/conflict.elisa" <<'SOURCE'
 @link_name("shared_number")

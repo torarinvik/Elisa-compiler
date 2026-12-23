@@ -81,7 +81,7 @@ compiler area its fixtures exercise.
 | `loops_and_comprehensions/loop_value_pairs/` | Loop values bound to a local, paired with the mutable-accumulator form. |
 | `ownership/borrow_exclusivity/` | Audit probes for two borrows of one place, in four topic folders. |
 | `ownership/lmut_field/` | `place.field <- f(place.field)` with an `lmut` parameter. |
-| `ownership/never_leak/` | The `-Wnever-leak` lint and its expected reports. |
+| `ownership/never_leak/` | The `-Wnever-leak` lint, its expected reports, and a program to which each suggested rewrite is applied. |
 | `ownership/value_threading/` | The value-threading lint and its expected report. |
 | `ownership/value_threading_pairs/` | `x <- f(x)` and the `mutable T&` form, which must compile alike. |
 | `semantic/adversarial_escape/` | One escape or use-after-free per file, in topic folders; `.neg` must be rejected. |
