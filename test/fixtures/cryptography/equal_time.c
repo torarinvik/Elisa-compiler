@@ -10,7 +10,7 @@
 
 typedef void operation(const unsigned char *secret, size_t secret_length, unsigned char *result, size_t result_length);
 
-operation equal_time_words_chosen, equal_time_entry_read, equal_time_kept_and_wiped, equal_time_codes_made;
+operation equal_time_words_chosen, equal_time_entry_read, equal_time_kept_and_wiped, equal_time_codes_made, equal_time_message_signed;
 operation equal_time_branch_on_secret, equal_time_place_from_secret;
 typedef bool comparison(const unsigned char *secret, size_t secret_length);
 comparison equal_time_rows_compared, equal_time_codes_checked;
@@ -37,6 +37,7 @@ static const struct {
     {"kept and wiped", equal_time_kept_and_wiped, 48, 48, false},
     {"HMAC made", equal_time_codes_made, 200, 96, false},
     {"HMAC checked", codes_checked, 64, 1, false},
+    {"key made, message signed", equal_time_message_signed, 200, 96, false},
     {"control: branch on a secret", equal_time_branch_on_secret, 2, 1, true},
     {"control: place from a secret", equal_time_place_from_secret, 1, 8, true},
 };

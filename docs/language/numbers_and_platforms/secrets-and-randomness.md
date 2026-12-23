@@ -81,9 +81,10 @@ For simulations and shuffles that must come out the same again, use the generato
 
 `test/parity/runtime_library/cryptography/secrets_smoke.sh` checks on every run:
 
-- on the machine code for arm64 and x86-64 at `-O2`, that `select`, `same` and a table read by a
-  secret place have no conditional branch;
-- under valgrind on x86-64, at `-O0` and `-O2`, that no branch and no address depends on a secret;
+- on the machine code for arm64 and x86-64 at `-O2`, that `select`, `same`, a table read by a
+  secret place and the field arithmetic of signing have no conditional branch;
+- under valgrind on x86-64, at `-O0` and `-O2`, that no branch and no address depends on a secret,
+  in HMAC and in making a key and signing too;
 - that no eight bytes of a wiped secret are left in its memory, nor on the stack after
   `clear_stack`, at `-O0` and `-O2`;
 - that the programs under `test/fixtures/cryptography/refused` do not compile.
@@ -91,6 +92,9 @@ For simulations and shuffles that must come out the same again, use the generato
 Each of these has a counterexample that must fail. They hold for the compiled code that was
 checked. Another processor or another version of LLVM needs them run again. Multiplication takes
 the same time for all numbers on current arm64 and x86-64 processors, and not on some small ones.
+On arm64 only those inner functions are checked, not whole signatures. Some processors, Apple's
+among them, also fetch ahead what looks like an address in memory, which can show data to another
+program on the same machine; nothing here switches that off.
 Values are checked by `test/differential/cases/cryptography`.
 
 `system_random_smoke.sh` beside it puts a stand-in in the place of the system's call, which is

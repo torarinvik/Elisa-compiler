@@ -81,9 +81,8 @@ def trusted(key: view[u8], message: view[u8], signature: view[u8]) -> bool can[A
     Ed25519::verified(key, message, signature)
 ```
 
-A key is 32 bytes and a signature 64; any other length is refused like a wrong signature. The
-module only verifies. It makes no keys and no signatures, and it must not be given secret data,
-because the time it takes depends on its operands.
+A key is 32 bytes and a signature 64; any other length is refused like a wrong signature. Do not
+give `verified` secret data, because the time it takes depends on its operands.
 
 The decision is that of OpenSSL: RFC 8032's equation without the cofactor, compared byte for
 byte, with an S that is not below the group's order refused. Like OpenSSL, and unlike the
@@ -92,11 +91,46 @@ bit where x is zero. Only keys of small order can have a valid signature in such
 can sign for a key of small order, in its prescribed form too, so do not trust a key only
 because a signature verifies under it.
 
+## Signing
+
+`std:cryptography/ed25519.elisa` adds the keys and signatures of RFC 8032 to the same module:
+
+```elisa
+include "std:cryptography/ed25519.elisa"
+
+struct Signed:
+    public: u8[32]
+    signature: u8[64]
+
+def signed_once(message: view[u8]) -> Signed error[RandomnessError] can[Randomness.Draw, Abort.Panic, Memory.Allocate, Memory.Release]:
+    key: Ed25519::SigningKey = try Ed25519::fresh_key()
+    result: Signed = Signed{public: Ed25519::public_key(&key), signature: Ed25519::signed(&key, message)}
+    Ed25519::wipe(move key)
+    result
+```
+
+- To keep a key, store the 32 bytes of `exposed_seed(&key)` where nobody else can read them, and
+  make the key again with `key_from_seed`. Whoever has these bytes can sign.
+- A `SigningKey` is a [secret](secrets-and-randomness.md): the compiler insists on `wipe`. The
+  bytes given to `key_from_seed` are copied and remain yours to clear.
+- The same key and message always give the same signature. No random number is drawn for it, so
+  none can be a bad one.
+- `signed` takes no public key. Signing with one that belongs to another key would give the secret
+  away, and here the key has its own, worked out from the seed.
+- A signature shows who signed, not when or for what. If the same bytes could mean something
+  elsewhere, put the purpose and a number or a time into the message.
+
+Do not use it to hide a message, or where someone holds the device and can disturb its power or
+measure it: a signature made while the processor is made to err can give the key away.
+
 ## What is checked
 
 The cases in `test/differential/cases/hashes_and_signatures` and `cryptography` are published ones
-and ones at the edges; for HMAC those of RFC 4231. Before it was added, HMAC gave the same
-answers as OpenSSL, through the Python package `cryptography`, in 120,000 random cases for each
-function. That its time depends only on lengths, and that nothing of the key stays in memory, is
-checked as [the page on secrets](secrets-and-randomness.md) describes. Nobody independent has
-audited these modules.
+and ones at the edges; for HMAC those of RFC 4231, for signing those of RFC 8032. Every entry of
+the table that signing multiplies with is worked out again from the base point. Before they were
+added, HMAC and signing gave the same answers as OpenSSL, through the Python package
+`cryptography`, in 120,000 random cases for each function. The bounds that keep the arithmetic
+inside 64 bits are argued in the source and held in 20,000 random cases in which they were
+checked; they are not proven by machine. That the time depends only on lengths, and that nothing
+of the key stays in memory, is checked as [the page on secrets](secrets-and-randomness.md)
+describes. Nobody independent has audited these modules.
