@@ -44,7 +44,23 @@ cat >"$WORK/refused_addresses.expected" <<'TEXT'
 10:5-10: return type expects u8&, got u8
 13:5-10: return type expects u8&, got u8
 TEXT
-REFUSED=(refused refused_addresses)
+# An enum, a const enum or an error is no number, truth value or string: its tag was read as one.
+cat >"$WORK/refused_enums.expected" <<'TEXT'
+22:14-15: argument 1 to "take" expects i64, got High
+24:15-16: argument 1 to "take" expects i64, got Color
+26:16-17: argument 1 to "truth" expects bool, got Color
+30:24-25: struct literal field "amount" expects i64, got High
+32:5-9: return type expects i64?, got High
+34:5-10: return type expects i64, got Color&
+37:5-11: cannot assign Color to i64
+41:23-24: darray push expects i64, got Color
+46:12-17: return type expects i64, got Color
+48:5-10: return type expects u8, got Color
+56:5-9: return type expects sview, got High
+58:5-10: return type expects i64, got Shape
+60:5-11: return type expects bool, got High
+TEXT
+REFUSED=(refused refused_addresses refused_enums)
 ACCEPTED=(accepted accepted_byte_addresses accepted_shared_fields accepted_broader_functions)
 
 # Runs COMPILER's analysis of the fixture NAME, keeping what it prints.

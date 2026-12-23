@@ -79,6 +79,17 @@ refused dropped_else '`else High.Gone` is a value here and is never raised' <<'E
 def high(value: i32) -> void error[High]:
     raise High.Shape if value == 1 else High.Gone
 ELISA
+# Where a number is returned, the tag of the error was returned as the result.
+refused returned_else '`else High.Gone` is a value here and is never raised' <<'ELISA'
+def high(value: i32) -> i32 error[High]:
+    raise High.Shape if value == 1 else High.Gone
+ELISA
+refused returned_else_of_an_arm '`else High.Gone` is a value here and is never raised' <<'ELISA'
+def high(value: i32) -> i32 error[High]:
+    catch low(value):
+        _: 5
+        error reason: raise High.Shape if reason == Low.Shape else High.Gone
+ELISA
 refused prefixed_case 'expected :, got .' <<'ELISA'
 def high(value: i32) -> void error[High]:
     catch low(value):
