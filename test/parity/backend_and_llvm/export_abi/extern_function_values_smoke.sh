@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# A C function used as a value on x86. A C compiler may start it at an odd address, where the
-# low bit of the value would mark it as a closure, so on x86 the value must be the address of
-# a forwarding function. Direct calls, and all other targets, use the C function itself.
-# Functions whose effects LLVM knows, such as floor, must give their results as values too.
+# A C function used as a value. A C compiler may start an x86 function at any address, an odd
+# one included, and none may make it look like a closure. On 32-bit x86, where the low bit marks
+# a closure, the value must be the address of a forwarding function. Direct calls, and all other
+# targets, use the C function itself. Functions whose effects LLVM knows, such as floor, must
+# give their results as values too.
 #
 # Usage: test/parity/backend_and_llvm/export_abi/extern_function_values_smoke.sh
 #   ELISA_STAGE1_BIN overrides the compiler.
@@ -14,6 +15,7 @@ STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 FIXTURE="$ROOT/test/fixtures/function_value_tags/extern_functions.elisa"
 C_FUNCTIONS="${FIXTURE%.elisa}.c"
 LIBRARY_FIXTURE="${FIXTURE%/*}/library_functions.elisa"
+ODD_FIXTURE="${FIXTURE%/*}/odd_addresses.elisa"
 FORWARDER='@__elisa_extern_value\.'
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-extern-values.XXXXXX")"
@@ -29,8 +31,8 @@ emit() {
   return 1
 }
 
-for triple in x86_64-unknown-linux-gnu x86_64-apple-macosx14.0.0 i686-unknown-linux-gnu; do
-  emit llvm "$triple" O0 "$WORK/values.ll" || continue
+triple=i686-unknown-linux-gnu
+if emit llvm "$triple" O0 "$WORK/values.ll"; then
   for name in c_add_one c_add_many c_triple c_triple_wide c_add_floats c_weigh c_ramp; do
     defined="$(grep -cE "^define linkonce [^@]+ ${FORWARDER}$name\(\.\.\.\) .*align 2 " "$WORK/values.ll" || true)"
     [[ "$defined" -eq 1 ]] || fail "$defined aligned forwarders of $name for $triple, want 1"
@@ -38,11 +40,30 @@ for triple in x86_64-unknown-linux-gnu x86_64-apple-macosx14.0.0 i686-unknown-li
   done
   grep -q 'call i32 @c_add_one(i32 1)' "$WORK/values.ll" || fail "a direct call does not reach c_add_one itself for $triple"
   ! grep -q "${FORWARDER}c_odd_addresses" "$WORK/values.ll" || fail "a function that is only called has a forwarder for $triple"
-done
-for triple in aarch64-unknown-linux-gnu arm64-apple-macosx14.0.0; do
+fi
+for triple in x86_64-unknown-linux-gnu x86_64-apple-macosx14.0.0 x86_64-w64-windows-gnu aarch64-unknown-linux-gnu arm64-apple-macosx14.0.0; do
   emit llvm "$triple" O0 "$WORK/values.ll" || continue
   ! grep -q "$FORWARDER" "$WORK/values.ll" || fail "an extern function is forwarded needlessly for $triple"
 done
+
+# Functions at odd addresses, and closures, on every way between Elisa and C.
+# run_odd_addresses TRIPLE CLANG_FLAGS...
+run_odd_addresses() {
+  local triple="$1" level status
+  for level in O0 O2; do
+    emit obj "$triple" "$level" "$WORK/odd.o" "$ODD_FIXTURE" || continue
+    if ! clang "${@:2}" -o "$WORK/odd" "${ODD_FIXTURE%.elisa}.c" "$WORK/odd.o" >"$WORK/out.txt" 2>&1; then
+      fail "the functions at odd addresses do not link for $triple at $level: $(head -1 "$WORK/out.txt")"
+      continue
+    fi
+    status=0
+    elisa_run_timeout 10 "$WORK/odd" || status=$?
+    [[ "$status" -eq 0 ]] || fail "a function at an odd address or a closure goes wrong for $triple at $level (exit $status)"
+  done
+}
+if [[ "$ELISA_HOST_OS" == Darwin && "$(uname -m)" == arm64 ]]; then
+  run_odd_addresses arm64-apple-macosx14.0.0 -arch arm64 -mmacosx-version-min=14.0
+fi
 
 # Run the program where x86 code runs: on an x86 host, or on a Mac with Rosetta.
 triple=""
@@ -55,6 +76,7 @@ elif [[ "$ELISA_HOST_OS" == Linux && "$(uname -m)" == x86_64 ]]; then
   target_flags=(-no-pie)
 fi
 if [[ -n "$triple" ]]; then
+  run_odd_addresses "$triple" "${target_flags[@]}"
   for level in O0 O2; do
     emit obj "$triple" "$level" "$WORK/values.o" || continue
     if ! clang "${target_flags[@]}" -Oz -o "$WORK/values" "$C_FUNCTIONS" "$WORK/values.o" >"$WORK/out.txt" 2>&1; then

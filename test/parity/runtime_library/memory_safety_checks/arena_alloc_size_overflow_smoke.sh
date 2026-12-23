@@ -16,6 +16,8 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-arena-size-overflow.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 source "$ROOT/test/parity/shared/stage0_programs.sh"
+source "$ROOT/test/parity/shared/native_optional_hook_objects.sh"
+elisa_native_optional_hook_objects "$WORK" "$ROOT"
 ulimit -c 0 || true
 
 compile_case() {
@@ -36,10 +38,9 @@ compile_case() {
             cat "$log" >&2
             exit 1
         fi
-        # The O0 c-archive also contains unused runtime entry points such as va_copy
-        # that are supplied only when those features are used. Dead-strip unreachable
-        # sections so this isolated allocator fixture need not stub unrelated varargs.
-        if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS $ELISA_STAGE0_ARCHIVE_FLAGS -o "$stem" "$archive" >"$log" 2>&1; then
+        # The O0 c-archive also contains unused runtime entry points that call va_copy and
+        # va_end, which a linker for ELF wants defined even where it drops the callers.
+        if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS $ELISA_STAGE0_ARCHIVE_FLAGS -o "$stem" "$archive" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" >"$log" 2>&1; then
             echo "arena allocation overflow smoke: failed to link stage0 $case_name at O$optimization" >&2
             cat "$log" >&2
             exit 1
