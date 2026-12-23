@@ -22,8 +22,8 @@ extend Semantic:
         struct SharedStorageFacts:
             lending_functions: mutable darray[sview]
             lending_slots: mutable darray[usize]
-            array_owners: mutable darray[sview]
-            array_fields: mutable darray[sview]
+            array_owners: mutable darray[sview @source] @source
+            array_fields: mutable darray[sview @source] @source
 
         def sst_is_array(type_expression: Ast::Expr) -> bool:
             can Abort.Panic:
@@ -69,9 +69,9 @@ extend Semantic:
 
         # The arrays that a value of this type holds: "" for a `darray` itself, else the fields of
         # a struct that are arrays.
-        def sst_shared_fields(type_expression: Ast::Expr, facts: SharedStorageFacts&) -> darray[sview]:
+        def sst_shared_fields(type_expression: Ast::Expr, facts: SharedStorageFacts&) -> darray[sview @source]:
             can Memory.Allocate, Abort.Panic:
-                return [sview("", 0, 0)] if sst_is_array(type_expression)
+                return [""] if sst_is_array(type_expression)
                 owner: sview = sst_array_owner(type_expression, facts)
                 [facts.array_fields[row] for row in 0..<facts.array_owners.count if owner != "" and facts.array_owners[row] == owner]
 
@@ -157,19 +157,19 @@ extend Semantic:
                         _:
                             pass
 
-        # Where BODY takes PARAM over into a `mutable` local whose storage it then writes, or
-        # a zero position. A local that is given another array first does not write PARAM's.
-        def sst_taken_over(param: Ast::ParamDecl, body: darray[Ast::Stmt], facts: SharedStorageFacts&) -> Ast::Pos:
+        # The index in BODY of the statement that takes PARAM over into a `mutable` local whose
+        # storage BODY then writes, or -1. A local that is given another array does not write
+        # PARAM's.
+        def sst_taken_over(param: Ast::ParamDecl, body: darray[Ast::Stmt], facts: SharedStorageFacts&) -> i64:
             can Memory.Allocate, Abort.Panic:
-                none: Ast::Pos = Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
-                fields: darray[sview] = sst_shared_fields(param.type_expression, facts)
-                for statement in body:
+                fields: darray[sview @source] = sst_shared_fields(param.type_expression, facts)
+                for index, statement in body.enumerate():
                     match statement:
-                        Stmt.VarDecl(local, Expr.Unary(TokenKind.Mutable, _, _), Expr.Ident(source, _), at):
-                            return at if source == param.name and any field in fields where sst_writes(body, local, field, facts) and not sst_is_refilled(body, local, field)
+                        Stmt.VarDecl(local, Expr.Unary(TokenKind.Mutable, _, _), Expr.Ident(source, _), _):
+                            return index if source == param.name and any field in fields where sst_writes(body, local, field, facts) and not sst_is_refilled(body, local, field)
                         _:
                             pass
-                return none
+                return -1
 
         def sst_operator_method(name: sview) -> bool:
             can Abort.Panic:
@@ -187,8 +187,9 @@ extend Semantic:
                         Decl.Func(name: name, params: params, body: body, pos: at, _):
                             continue if not sst_operator_method(name)
                             for param in params |table|:
-                                taken_at: Ast::Pos = at if param.value_thread else sst_taken_over(param, body, facts)
-                                table <- vtc_report(Diagnostic{kind: DiagnosticKind.OperatorWritesOperand, name: param.name, pos: taken_at, line: taken_at.line, actual: name, expected: ""}, table) if taken_at.line != 0
+                                taken: i64 = -1 if param.value_thread else sst_taken_over(param, body, facts)
+                                taken_at: Ast::Pos = Ast::stmt_pos(body[taken.usize()]) if taken >= 0 else at
+                                table <- vtc_report(Diagnostic{kind: DiagnosticKind.OperatorWritesOperand, name: param.name, pos: taken_at, line: taken_at.line, actual: name, expected: ""}, table) if param.value_thread or taken >= 0
                         Decl.Module(_, module_body, _) | Decl.Scoped(module_body, _):
                             table <- sst_check_operators(module_body, facts, table) can Global{Read,Write}
                         _:
@@ -205,20 +206,17 @@ extend Semantic:
                             for slot in 0..<params.count |writers|:
                                 param: Ast::ParamDecl = params[slot]
                                 continue if param.value_thread
-                                taken_at: Ast::Pos = sst_taken_over(param, body, facts)
-                                writers.push(Ast::ValueThreadFn{name: name, arity: params.count, slot: slot, tuple_slot: -2, param_name: param.name, param_type: param.type_expression, pos: taken_at, effect_sites: []}) if taken_at.line != 0
+                                taken: i64 = sst_taken_over(param, body, facts)
+                                writers.push(Ast::ValueThreadFn{name: name, arity: params.count, slot: slot, tuple_slot: -2, param_name: param.name, param_type: param.type_expression, pos: Ast::stmt_pos(body[taken.usize()]), effect_sites: []}) if taken >= 0
                         Decl.Module(_, module_body, _) | Decl.Scoped(module_body, _):
                             sst_collect_writers(module_body, facts, writers)
                         _:
                             pass
 
-        # The functions of FILE whose calls move an argument: the threaded ones, and those
-        # that write the storage of a by-value parameter and have a name of their own.
-        def sst_moving_functions(file: Ast::File&, threaded: darray[Ast::ValueThreadFn]& @source, facts: SharedStorageFacts&, table: lmut SymbolTable) -> darray[Ast::ValueThreadFn] @source:
+        # The functions of FILE whose calls move an argument: the THREADED ones, and those of
+        # WRITERS, which write the storage of a by-value parameter, that have a name of their own.
+        def sst_moving_functions(file: Ast::File&, threaded: darray[Ast::ValueThreadFn]& @source, writers: darray[Ast::ValueThreadFn]& @source) -> darray[Ast::ValueThreadFn] @source:
             can Memory.Allocate, Abort.Panic:
-                writers: mutable darray[Ast::ValueThreadFn] @source = []
-                table <- sst_check_operators(file.top_decls, facts, table) can Global{Read,Write}
-                sst_collect_writers(file.top_decls, facts, &writers)
                 moving: mutable darray[Ast::ValueThreadFn] @source = [function for function in threaded]
                 return moving if writers.count == 0
                 names: mutable darray[sview] = []
