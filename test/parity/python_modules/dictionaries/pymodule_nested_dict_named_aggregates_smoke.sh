@@ -49,7 +49,7 @@ grep -Fq 'def roundtrip_catalog(catalog: Catalog | CatalogInput) -> Catalog: ...
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/nested_dict_named_aggregates.cpython-314-darwin.so" "$SOURCE" >/dev/null
+    -o "$WORK/nested_dict_named_aggregates.so" "$SOURCE" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import nested_dict_named_aggregates as module

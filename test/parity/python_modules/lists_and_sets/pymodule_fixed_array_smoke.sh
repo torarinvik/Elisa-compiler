@@ -41,7 +41,7 @@ grep -Fq 'def sum_darray_ref(xs: Sequence[int]) -> int: ...' "$WORK/fixed_array_
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/fixed_array_refs.cpython-314-darwin.so" \
+    -o "$WORK/fixed_array_refs.so" \
     "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_refs.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
@@ -89,7 +89,7 @@ grep -Fq 'def make_fixed_from(seed: int) -> list[int]: ...' "$WORK/fixed_array_r
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/fixed_array_returns.cpython-314-darwin.so" \
+    -o "$WORK/fixed_array_returns.so" \
     "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_fixed_array_returns.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

@@ -30,7 +30,7 @@ assert "return_buffer" not in functions["total"]
 PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
-    bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so -o "$WORK/lending.cpython-314-darwin.so" "$FIXTURE" >/dev/null
+    bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so -o "$WORK/lending.so" "$FIXTURE" >/dev/null
 grep -Fq "def samples(signal: Signal) -> memoryview: ..." "$WORK/lending.pyi"
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
