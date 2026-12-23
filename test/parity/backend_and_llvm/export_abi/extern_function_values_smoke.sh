@@ -2,6 +2,7 @@
 # A C function used as a value on x86. A C compiler may start it at an odd address, where the
 # low bit of the value would mark it as a closure, so on x86 the value must be the address of
 # a forwarding function. Direct calls, and all other targets, use the C function itself.
+# Functions whose effects LLVM knows, such as floor, must give their results as values too.
 #
 # Usage: test/parity/backend_and_llvm/export_abi/extern_function_values_smoke.sh
 #   ELISA_STAGE1_BIN overrides the compiler.
@@ -12,6 +13,7 @@ source "$ROOT/test/parity/shared/run_timeout.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 FIXTURE="$ROOT/test/fixtures/function_value_tags/extern_functions.elisa"
 C_FUNCTIONS="${FIXTURE%.elisa}.c"
+LIBRARY_FIXTURE="${FIXTURE%/*}/library_functions.elisa"
 FORWARDER='@__elisa_extern_value\.'
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-extern-values.XXXXXX")"
@@ -20,9 +22,9 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 failures=0
 fail() { echo "FAIL $1" >&2; failures=$((failures + 1)); }
 
-# emit KIND TRIPLE LEVEL OUTPUT
+# emit KIND TRIPLE LEVEL OUTPUT [SOURCE]
 emit() {
-  "$STAGE1" -emit "$1" -target-triple "$2" "-$3" -o "$4" "$FIXTURE" >"$WORK/out.txt" 2>&1 && return
+  "$STAGE1" -emit "$1" -target-triple "$2" "-$3" -o "$4" "${5:-$FIXTURE}" >"$WORK/out.txt" 2>&1 && return
   fail "no $1 for $2 at $3: $(grep -v 'warning:' "$WORK/out.txt" | head -1 || true)"
   return 1
 }
@@ -30,7 +32,7 @@ emit() {
 for triple in x86_64-unknown-linux-gnu x86_64-apple-macosx14.0.0 i686-unknown-linux-gnu; do
   emit llvm "$triple" O0 "$WORK/values.ll" || continue
   for name in c_add_one c_add_many c_triple c_triple_wide c_add_floats c_weigh c_ramp; do
-    defined="$(grep -c "^define linkonce void ${FORWARDER}$name(\.\.\.) .*align 2 " "$WORK/values.ll" || true)"
+    defined="$(grep -cE "^define linkonce [^@]+ ${FORWARDER}$name\(\.\.\.\) .*align 2 " "$WORK/values.ll" || true)"
     [[ "$defined" -eq 1 ]] || fail "$defined aligned forwarders of $name for $triple, want 1"
     ! grep -q "ptr @$name\b" "$WORK/values.ll" || fail "the address of $name itself is still used for $triple"
   done
@@ -62,6 +64,16 @@ if [[ -n "$triple" ]]; then
     status=0
     elisa_run_timeout 10 "$WORK/values" || status=$?
     [[ "$status" -eq 0 ]] || fail "wrong result at $level (exit $status)"
+  done
+  for level in O0 O1 O2 O3; do
+    emit obj "$triple" "$level" "$WORK/library.o" "$LIBRARY_FIXTURE" || continue
+    if ! clang "${target_flags[@]}" -o "$WORK/library" "$WORK/library.o" -lm >"$WORK/out.txt" 2>&1; then
+      fail "the C library's functions do not link at $level: $(head -1 "$WORK/out.txt")"
+      continue
+    fi
+    status=0
+    elisa_run_timeout 10 "$WORK/library" || status=$?
+    [[ "$status" -eq 0 ]] || fail "a function of the C library gives a wrong result as a value at $level (exit $status)"
   done
 else
   echo 'note: this host runs no x86 programs; only the emitted code was checked'

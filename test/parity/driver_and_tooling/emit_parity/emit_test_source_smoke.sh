@@ -16,6 +16,7 @@ REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 export ELISA_CORE REPO_ROOT
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
+source "$REPO_ROOT/test/parity/shared/stage0_programs.sh"
 
 WORK="$(mktemp -d)" || exit 1
 WORK="$(cd -- "$WORK" && pwd -P)" || exit 1
@@ -53,7 +54,7 @@ ln -s "$WORK/one" "$WORK/linked"
 # $WORK/report.
 run_tests() {
     if [[ "$COMPILER" == stage0 ]]; then
-        ELISACORE_RETAINED_SERVER= "$ELISACORE_BIN" -emit test "$@" "$WORK/root.elisa" >"$WORK/report" 2>"$WORK/stderr"
+        ELISACORE_RETAINED_SERVER= with_stage0_panic_text "$ELISACORE_BIN" -emit test "$@" "$WORK/root.elisa" >"$WORK/report" 2>"$WORK/stderr"
     else
         bash "$REPO_ROOT/scripts/elisac_stage1.sh" -emit test "$@" "$WORK/root.elisa" >"$WORK/report" 2>"$WORK/stderr"
     fi
