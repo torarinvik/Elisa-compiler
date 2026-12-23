@@ -14,7 +14,8 @@ value fixes it.
 
 The source is anything a `for` can walk, which is every type that satisfies `Iterable[T]`
 (see [the sequence protocols](sequence-protocols.md)): a dynamic or fixed-size array, a view,
-a string, a range, a set, a dict, `rev(source)`, `source.enumerate()`, and a user type that
+a string, a range, a set, a dict, `rev(source)`, `source.enumerate()`,
+[`first.zip(second)`](sequence-protocols.md#several-arrays-at-once), and a user type that
 joined `Seq[T]` or `Iterable[T]`.
 
 ## The clauses

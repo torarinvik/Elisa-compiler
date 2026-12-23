@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What exported functions leave in a class value stays there for the calls after them: a
 # container that grows, a new container stored in a field, and two values grown by one call.
-# What such a call gives back, a record or a view of what it built, reaches Python whole.
+# What such a call gives back, a record or an array that it built, reaches Python whole.
 # Freed memory is overwritten, so a value left in the memory of one call is not found again.
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 set -euo pipefail
@@ -42,7 +42,7 @@ assert region_growth.value_total(first) == region_growth.value_total(second) == 
 del first
 assert region_growth.value_total(second) == 5 * 499500
 
-# Records and views that a call builds beside the value it changes.
+# Records and arrays that a call builds beside the value it changes.
 table = region_growth.table()
 for round_number in range(1, 101):
     assert region_growth.sizes(table, 2000) == {"count": round_number, "total": 0}

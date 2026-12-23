@@ -51,7 +51,7 @@ ordered = (
 )
 if any(part not in body for part in ordered) or [body.index(part) for part in ordered] != sorted(body.index(part) for part in ordered):
     raise SystemExit("partial integer eightbyte must use remaining bytes and cap each slot at eight bytes")
-argument_body = compact(section(source_text, "cabi_classify_arg"))
+argument_body = compact(section(source_text, "cabi_classify_arg_llvm"))
 if "whileeb*8<size|eb,x86_parts,x86_offsets,leaves,size,ctx|:" not in argument_body or "cabi_x86_eightbyte(leaves,size,eb,ctx,eb_found)" not in argument_body:
     raise SystemExit("integer width helper must be called once for each in-range eightbyte")
 if args.source_only:

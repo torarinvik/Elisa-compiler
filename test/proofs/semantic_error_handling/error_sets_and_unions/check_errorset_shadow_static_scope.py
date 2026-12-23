@@ -41,7 +41,7 @@ if not all(fragment in positions for fragment in (
 if "esh_function_position_counts(declarations, target_line, target_offset, \"\", file, table)" not in metadata:
     raise SystemExit("ErrorSet parameter metadata lookup must use the active-scope function index")
 if not all(fragment in checker for fragment in (
-        "pma_active_import_annotations(file, table)",
+        "annotations: darray[Ast::EnumAnnotation] = table.active_annotations",
         "esh_func_metadata_at_position(file.top_decls, annotation.line, annotation.offset, file, table)")):
     raise SystemExit("ErrorSet shadow diagnostics must retain active-import filtering and locate parameters in active scopes")
 

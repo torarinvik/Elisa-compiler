@@ -1,20 +1,23 @@
-# Stage1 backend — the C ABI at an EXPORT BOUNDARY, per target: flatten an aggregate to its
-# leaves, classify each argument and the return into register or memory, and materialise the
-# spill slots that follow. Mirror of stage0's classifier.
+# Stage1 backend — how the C ABI of each target passes and returns one struct: flatten it to its
+# leaves and classify it into registers or memory. codegen_c_signature.elisa puts these answers
+# together for a whole function. Mirror of stage0's classifier.
 # Part of `module Backend` (see codegen.elisa).
 
 extend Backend:
     private:
 
 
-        # ---- The C ABI at an export boundary, per target. Mirror of stage0's
-        # llvm_export_cabi.go, pinned against clang for the same struct shapes:
+        # ---- The C ABI per target. Mirror of stage0's llvm_export_cabi.go, pinned against
+        # clang for the same struct shapes:
         #   arm64  HFA (1..4 leaves of one float type): [N x float] in, the struct
         #          out; other aggregates <= 8 bytes i64 in / iN out at exact width;
         #          9..16 [2 x i64]; > 16 a pointer to a caller copy in, sret out.
         #   x86-64 <= 16: each eightbyte INTEGER (iN of the bytes used) or SSE
         #          (float, <2 x float>, double); two eightbytes = two params / {a,b}.
-        #          > 16: byval / sret.
+        #          > 16, or a field that is not aligned: byval / sret.
+        #   x86-32 every aggregate on the stack (byval) in, sret out.
+        #   Windows x86-64  1, 2, 4 or 8 bytes: an integer of that size, floating point
+        #          fields too; any other size a pointer to a caller copy in, sret out.
         #   wasm32 a lone scalar leaf is that scalar; else byval / sret.
         #   nvptx  every aggregate byval, so a kernel's parameter space holds the
         #          struct itself and the host passes its bytes unchanged.
@@ -24,6 +27,17 @@ extend Backend:
         # targets never flatten, so an aggregate holding an f16 crosses them like any other;
         # on a CPU or WebAssembly an f16 leaf has no modelled C ABI and the export is declined
         # (cabi_half_unmodelled), as stage0 refuses it.
+        const enum CabiTarget of u8:
+            ARM64
+            X86_64
+            WASM32
+            NVIDIA_GPU
+            AMD_GPU
+            WINDOWS_X86_64
+            X86_32
+
+
+
         struct CabiLeaf:
             offset: u64
             size: u64
@@ -49,16 +63,22 @@ extend Backend:
 
 
 
-        def cabi_target_from_environment() -> i32 can[Abort.Panic, Unsafe.PointerCast]:
-            return 2 if target_triple_is_wasm()
-            return 3 if target_triple_is_nvidia_gpu()
-            return 4 if target_triple_is_amd_gpu()
-            return 1 if getenv("ELISA_STAGE1_X86_64") is x86_target
-            return 0
+        def cabi_target_from_environment(target_pointer_bits: u32) -> CabiTarget can[Abort.Panic, Unsafe.PointerCast]:
+            return CabiTarget.WASM32 if target_triple_is_wasm()
+            return CabiTarget.NVIDIA_GPU if target_triple_is_nvidia_gpu()
+            return CabiTarget.AMD_GPU if target_triple_is_amd_gpu()
+            return CabiTarget.ARM64 if not target_triple_is_x86()
+            return CabiTarget.WINDOWS_X86_64 if target_is_windows()
+            CabiTarget.X86_64 if target_pointer_bits == 64 else CabiTarget.X86_32
 
 
-        def cabi_target(structs: StructTable&) -> i32:
+        def cabi_target(structs: StructTable&) -> CabiTarget:
             return structs.target.cabi_classification_target
+
+
+
+        def cabi_target_is_gpu(structs: StructTable&) -> bool:
+            cabi_target(structs) in {CabiTarget.NVIDIA_GPU, CabiTarget.AMD_GPU}
 
 
 
@@ -140,29 +160,40 @@ extend Backend:
 
 
 
-        def cabi_classify_arg(value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> CabiArgPlan can[Abort.Panic, Memory.Allocate]:
-            llvm_value: LLVMTypeRef = llvm_type_of(value_type, structs, ctx)
+        # A Windows x86-64 struct that travels as an integer of its own size.
+        def cabi_windows_packs(size: u64) -> bool:
+            size in {1, 2, 4, 8}
+
+
+
+        # Whether every leaf lies at a multiple of its size. x86-64 passes a struct with one that
+        # does not in memory.
+        def cabi_leaves_are_aligned(leaves: darray[CabiLeaf]&) -> bool can[Abort.Panic]:
+            not any leaf in leaves where leaf.size > 0 and leaf.offset % leaf.size != 0
+
+
+
+        def cabi_classify_arg_llvm(llvm_value: LLVMTypeRef, arg_is_aggregate: bool, structs: mutable StructTable&, ctx: LLVMContextRef) -> CabiArgPlan can[Abort.Panic, Memory.Allocate]:
             scalar_parts: darray[LLVMTypeRef] = [llvm_value]
             scalar_offsets: darray[u64] = [0]
-            arg_is_aggregate: bool = cabi_is_aggregate(value_type)
             return CabiArgPlan{direct: true, byval: false, aggregate: false, parts: scalar_parts, offsets: scalar_offsets, value_type: llvm_value} if not arg_is_aggregate
             size: u64 = LLVMABISizeOfType(structs.target.target_data, llvm_value)
             return CabiArgPlan{direct: true, byval: false, aggregate: true, parts: scalar_parts, offsets: scalar_offsets, value_type: llvm_value} if size == 0
             no_parts: darray[LLVMTypeRef] = []
             no_offsets: darray[u64] = []
-            target: i32 = cabi_target(structs)
-            return CabiArgPlan{direct: false, byval: true, aggregate: true, parts: no_parts, offsets: no_offsets, value_type: llvm_value} if target == 3
-            return CabiArgPlan{direct: true, byval: false, aggregate: true, parts: scalar_parts, offsets: scalar_offsets, value_type: llvm_value} if target == 4
+            target: CabiTarget = cabi_target(structs)
+            return CabiArgPlan{direct: false, byval: true, aggregate: true, parts: no_parts, offsets: no_offsets, value_type: llvm_value} if target in {CabiTarget.NVIDIA_GPU, CabiTarget.X86_32}
+            return CabiArgPlan{direct: true, byval: false, aggregate: true, parts: scalar_parts, offsets: scalar_offsets, value_type: llvm_value} if target == CabiTarget.AMD_GPU
             leaves: mutable darray[CabiLeaf] = []
             flat_ok: bool = cabi_flatten(llvm_value, 0, leaves, structs)
             return CabiArgPlan{direct: false, byval: true, aggregate: true, parts: no_parts, offsets: no_offsets, value_type: llvm_value} if flat_ok == false
-            if target == 2:
+            if target == CabiTarget.WASM32:
                 if leaves.count == 1:
                     wasm_parts: darray[LLVMTypeRef] = [cabi_leaf_type(leaves[0], ctx)]
                     wasm_offsets: darray[u64] = [leaves[0].offset]
                     return CabiArgPlan{direct: true, byval: false, aggregate: true, parts: wasm_parts, offsets: wasm_offsets, value_type: llvm_value}
                 return CabiArgPlan{direct: false, byval: true, aggregate: true, parts: no_parts, offsets: no_offsets, value_type: llvm_value}
-            if target == 0:
+            if target == CabiTarget.ARM64:
                 hfa: usize = cabi_hfa_count(leaves)
                 if hfa > 0:
                     hfa_parts: darray[LLVMTypeRef] = [LLVMArrayType(cabi_leaf_type(leaves[0], ctx), hfa.u32())]
@@ -174,8 +205,12 @@ extend Backend:
                     pair_parts: darray[LLVMTypeRef] = [LLVMArrayType(LLVMInt64TypeInContext(ctx), 2)]
                     return CabiArgPlan{direct: true, byval: false, aggregate: true, parts: pair_parts, offsets: scalar_offsets, value_type: llvm_value}
                 return CabiArgPlan{direct: false, byval: false, aggregate: true, parts: no_parts, offsets: no_offsets, value_type: llvm_value}
+            if target == CabiTarget.WINDOWS_X86_64:
+                packed_parts: darray[LLVMTypeRef] = [LLVMIntTypeInContext(ctx, (size * 8).u32())]
+                return CabiArgPlan{direct: true, byval: false, aggregate: true, parts: packed_parts, offsets: scalar_offsets, value_type: llvm_value} if cabi_windows_packs(size)
+                return CabiArgPlan{direct: false, byval: false, aggregate: true, parts: no_parts, offsets: no_offsets, value_type: llvm_value}
             # x86-64 SysV
-            return CabiArgPlan{direct: false, byval: true, aggregate: true, parts: no_parts, offsets: no_offsets, value_type: llvm_value} if size > 16
+            return CabiArgPlan{direct: false, byval: true, aggregate: true, parts: no_parts, offsets: no_offsets, value_type: llvm_value} if size > 16 or not cabi_leaves_are_aligned(leaves)
             x86_parts: mutable darray[LLVMTypeRef] = []
             x86_offsets: mutable darray[u64] = []
             eb: mutable u64 = 0
@@ -200,16 +235,20 @@ extend Backend:
             leaves: mutable darray[CabiLeaf] = []
             flat_ok: bool = cabi_flatten(llvm_value, 0, leaves, structs)
             return CabiRetPlan{direct: false, sret: true, ret_type: llvm_value, value_type: llvm_value} if flat_ok == false
-            target: i32 = cabi_target(structs)
-            if target == 2:
+            target: CabiTarget = cabi_target(structs)
+            return CabiRetPlan{direct: false, sret: true, ret_type: llvm_value, value_type: llvm_value} if target == CabiTarget.X86_32
+            if target == CabiTarget.WINDOWS_X86_64:
+                return CabiRetPlan{direct: true, sret: false, ret_type: LLVMIntTypeInContext(ctx, (size * 8).u32()), value_type: llvm_value} if cabi_windows_packs(size)
+                return CabiRetPlan{direct: false, sret: true, ret_type: llvm_value, value_type: llvm_value}
+            if target == CabiTarget.WASM32:
                 return CabiRetPlan{direct: true, sret: false, ret_type: cabi_leaf_type(leaves[0], ctx), value_type: llvm_value} if leaves.count == 1
                 return CabiRetPlan{direct: false, sret: true, ret_type: llvm_value, value_type: llvm_value}
-            if target == 0:
+            if target == CabiTarget.ARM64:
                 return CabiRetPlan{direct: true, sret: false, ret_type: llvm_value, value_type: llvm_value} if cabi_hfa_count(leaves) > 0
                 return CabiRetPlan{direct: true, sret: false, ret_type: LLVMIntTypeInContext(ctx, (size * 8).u32()), value_type: llvm_value} if size <= 8
                 return CabiRetPlan{direct: true, sret: false, ret_type: LLVMArrayType(LLVMInt64TypeInContext(ctx), 2), value_type: llvm_value} if size <= 16
                 return CabiRetPlan{direct: false, sret: true, ret_type: llvm_value, value_type: llvm_value}
-            return CabiRetPlan{direct: false, sret: true, ret_type: llvm_value, value_type: llvm_value} if size > 16
+            return CabiRetPlan{direct: false, sret: true, ret_type: llvm_value, value_type: llvm_value} if size > 16 or not cabi_leaves_are_aligned(leaves)
             ret_parts: mutable darray[LLVMTypeRef] = []
             ret_eb: mutable u64 = 0
             while ret_eb * 8 < size |ret_eb, ret_parts, leaves, size, ctx|:
@@ -221,106 +260,3 @@ extend Backend:
             return CabiRetPlan{direct: true, sret: false, ret_type: ret_parts[0], value_type: llvm_value} if ret_parts.count == 1
             ret_parts_pointer: void& = (&ret_parts[0]).cast[void&] can Unsafe.PointerCast
             return CabiRetPlan{direct: true, sret: false, ret_type: LLVMStructTypeInContext(ctx, ret_parts_pointer, ret_parts.count.u32(), 0), value_type: llvm_value}
-
-
-
-        def cabi_classify_ret(value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> CabiRetPlan can[Abort.Panic, Memory.Allocate]:
-            return cabi_classify_ret_llvm(llvm_type_of(value_type, structs, ctx), cabi_is_aggregate(value_type), structs, ctx)
-
-
-
-        # Whether an exported aggregate of `value_type` holds an f16 on a target whose C ABI
-        # for `_Float16` in an aggregate is not modelled: every target but the GPUs.
-        def cabi_half_unmodelled(value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> bool can[Abort.Panic, Memory.Allocate]:
-            return false if not cabi_is_aggregate(value_type)
-            target: i32 = cabi_target(structs)
-            return false if target == 3 or target == 4
-            cabi_holds_half(llvm_type_of(value_type, structs, ctx))
-
-
-
-        # Names the export `name` among the backend's declines where `value_type`, an aggregate
-        # it takes or returns, holds an f16 whose C ABI this target does not model, so the
-        # driver refuses the unit by name and writes no artifact.
-        def decline_half_export(name: sview, value_type: ValueType, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            return if not cabi_half_unmodelled(value_type, structs, ctx)
-            reason: mutable darray[u8] = []
-            reason.extend(name)
-            reason.extend(" (an aggregate holding an f16 has no C ABI here outside a GPU kernel)")
-            reason_view: sview = bytes_view_range(reason, 0, reason.count)
-            record_declined_function(reason_view, m, ctx) if not declined_name_recorded(reason_view, m)
-
-
-
-        # Whether the lowered type `ty` is or holds an LLVM `half`.
-        def cabi_holds_half(ty: LLVMTypeRef) -> bool can[Abort.Panic]:
-            kind: u32 = LLVMGetTypeKind(ty)
-            return true if kind == 1
-            return cabi_holds_half(LLVMGetElementType(ty)) if kind == 11
-            return false if kind != 10
-            for element_index in 0..<LLVMCountStructElementTypes(ty).usize():
-                return true if cabi_holds_half(LLVMStructGetTypeAtIndex(ty, element_index.u32()))
-            false
-
-
-
-        # Call a named extern error function and restore its C status to Elisa's internal
-        # error-set aggregate. C classifies the aggregate return independently of Elisa's
-        # internal representation: small statuses may return in registers, while larger
-        # statuses use a hidden sret pointer. Normalize register results through a
-        # target-aligned slot; for sret, pass an aligned internal status slot as the leading
-        # argument and attach the typed sret attribute. Unclassified or incompatible
-        # direct-return shapes decline before a call is formed.
-        def emit_error_status_call(target: LLVMValueRef, arguments: darray[LLVMValueRef]&, family: sview, is_extern: bool, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            if is_extern and error_set_has_payload(structs, family):
-                internal_type: LLVMTypeRef = error_set_llvm_type(structs, family, ctx)
-                return_plan: CabiRetPlan = cabi_classify_ret_llvm(internal_type, true, structs, ctx)
-                if return_plan.sret:
-                    status_slot: LLVMValueRef = build_entry_alloca(builder, internal_type, "error.abi.sret")
-                    status_alignment: u32 = LLVMABIAlignmentOfType(structs.target.target_data, internal_type)
-                    LLVMSetAlignment(status_slot, status_alignment)
-                    sret_arguments: mutable darray[LLVMValueRef] = [status_slot]
-                    sret_arguments.extend(arguments)
-                    sret_argument_pointer: void& = (&sret_arguments[0]).cast[void&] can Unsafe.PointerCast
-                    sret_call: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(target), target, sret_argument_pointer, sret_arguments.count.u32(), "")
-                    add_call_type_attribute(sret_call, 1, "sret", internal_type, ctx)
-                    sret_result: LLVMValueRef = LLVMBuildLoad2(builder, internal_type, status_slot, "error.abi.status")
-                    LLVMSetAlignment(sret_result, status_alignment)
-                    return sret_result
-                return null if not return_plan.direct
-                raw_return_type: LLVMTypeRef = return_plan.ret_type
-                return null if LLVMABISizeOfType(structs.target.target_data, raw_return_type) != LLVMABISizeOfType(structs.target.target_data, internal_type)
-                raw_alignment: u32 = LLVMABIAlignmentOfType(structs.target.target_data, raw_return_type)
-                internal_alignment: u32 = LLVMABIAlignmentOfType(structs.target.target_data, internal_type)
-                transfer_alignment: u32 = raw_alignment if raw_alignment > internal_alignment else internal_alignment
-                argument_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
-                raw_result: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(target), target, argument_pointer, arguments.count.u32(), "error.abi.raw")
-                return raw_result if LLVMTypeOf(raw_result) == internal_type
-                transfer_slot: LLVMValueRef = build_entry_alloca(builder, raw_return_type, "error.abi.transfer")
-                LLVMSetAlignment(transfer_slot, transfer_alignment)
-                _ = LLVMBuildStore(builder, raw_result, transfer_slot)
-                normalized: LLVMValueRef = LLVMBuildLoad2(builder, internal_type, transfer_slot, "error.abi.status")
-                LLVMSetAlignment(normalized, transfer_alignment)
-                return normalized
-            ordinary_fn_type: LLVMTypeRef = LLVMGlobalGetValueType(target)
-            if arguments.count == 0:
-                return LLVMBuildCall2(builder, ordinary_fn_type, target, null, 0, "error.status")
-            ordinary_argument_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
-            return LLVMBuildCall2(builder, ordinary_fn_type, target, ordinary_argument_pointer, arguments.count.u32(), "error.status")
-
-
-
-        # An 8-byte-aligned spill slot covering `bytes`, as an i64 array.
-        def cabi_slot(bytes: u64, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic]:
-            words: u64 = (bytes + 7) / 8
-            slot: LLVMValueRef = build_entry_alloca(builder, LLVMArrayType(LLVMInt64TypeInContext(ctx), (words if words > 0 else 1).u32()), "export.abi.slot")
-            LLVMSetAlignment(slot, 8)
-            return slot
-
-
-
-        def cabi_ptr_at(base: LLVMValueRef, offset: u64, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Unsafe.PointerCast]:
-            return base if offset == 0
-            index_values: mutable darray[LLVMValueRef] = [llvm_constant_integer(LLVMInt64TypeInContext(ctx), offset, 0)]
-            index_pointer: void& = (&index_values[0]).cast[void&] can Unsafe.PointerCast
-            return LLVMBuildGEP2(builder, LLVMInt8TypeInContext(ctx), base, index_pointer, 1, "export.abi.part")

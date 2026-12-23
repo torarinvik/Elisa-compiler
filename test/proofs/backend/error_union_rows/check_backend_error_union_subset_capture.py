@@ -27,7 +27,7 @@ if "error_union_expectedisunion_expected" not in body[:argument_emission] or \
         "direct_error_expected_family<-resolved_error_family(error_union_family_of(union_expected,structs),structs)" not in body[:argument_emission]:
     raise SystemExit("expected family must be resolved from the requested ErrorUnion before marshalling")
 status_call = body.index("emit_error_status_call(target,argument_values,direct_error_family")
-call_attributes = body.index('add_call_type_attribute(call_result,direct_call_hidden+c_plan_position_of(fns,c_plan,direct_param_index).u32()+1,"byval"')
+call_attributes = body.index('add_call_type_attribute(call_result,1,"sret"')
 remap = body.index("remap_error_status(call_result,direct_error_family,direct_error_expected_family,structs,ctx,builder)")
 union_build = body.index('LLVMBuildInsertValue(builder,union_value,union_status,0,"error.union.status")')
 if not status_call < call_attributes < remap < union_build:

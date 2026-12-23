@@ -1,0 +1,120 @@
+# A `const` array or struct lies in memory that the program may only read, and a view or a
+# reference made of it points there. So no part of one is written: not an element, a field or a
+# slice, not in `for mutable`, and no `mutable T&` points into it. Such a write stops the program.
+#
+# A local of the same name hides the constant. What a constant refers to is not a part of it: a
+# `mutable T&` that a constant struct holds is written through as any other.
+
+extend Semantic:
+    private:
+        # The constant that a place is a part of, "" for any other place, and the type of the place.
+        struct ConstantPlace:
+            constant: sview @source
+            type_id: u32
+
+        def no_constant_place() -> ConstantPlace:
+            ConstantPlace{constant: "", type_id: 0}
+
+        # The constant NAME that EXPRESSION, its name or its path, means.
+        def declared_constant(expression: Ast::Expr, name: sview @source, table: SymbolTable&) -> ConstantPlace:
+            can Memory.Allocate, Abort.Panic:
+                head: u32 = get table.immutable_const_name_heads.get(name_hash(name)) else return no_constant_place()
+                row: u32 = binding_nominal_declaration(expression, table.current_module, table, true)
+                return no_constant_place() if row == SYMBOL_INDEX_ROW_NONE
+                is_constant: bool = while cursor != SYMBOL_INDEX_ROW_NONE and not found |cursor: u32 = head, found: bool = false| -> found:
+                    found <- table.immutable_const_rows[cursor.usize()] == row
+                    cursor <- table.immutable_const_name_next[cursor.usize()]
+                ConstantPlace{constant: name, type_id: table.symbols[row.usize()].return_type_id} if is_constant else no_constant_place()
+
+        # The part of the constant HOLDER that has the type TYPE_ID, unless it refers elsewhere.
+        def part_of_constant(holder: ConstantPlace, type_id: u32, table: SymbolTable&) -> ConstantPlace:
+            can Abort.Panic:
+                no_constant_place() if interned_kind(type_id, table) == SemTypeKind.Ref else ConstantPlace{constant: holder.constant, type_id: type_id}
+
+        def element_of_constant(holder: ConstantPlace, table: SymbolTable&) -> ConstantPlace:
+            can Abort.Panic:
+                part_of_constant(holder, indexed_element_type_id(holder.type_id, table), table) if is_fixed_array_row(holder.type_id, table) else no_constant_place()
+
+        def constant_place(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> ConstantPlace:
+            can Memory.Allocate, Abort.Panic:
+                match place:
+                    Expr.Paren(inner, _) | Expr.Slice(inner, _, _, _):
+                        constant_place(inner, locals, table)
+                    Expr.Ident(name, _):
+                        declared_constant(place, name, table) if view_argument_local_index(locals, name) < 0 else no_constant_place()
+                    Expr.Scope(_, name, _):
+                        declared_constant(place, name, table)
+                    Expr.Index(array, _, _):
+                        element_of_constant(constant_place(array, locals, table), table)
+                    Expr.IndexN(array, indexes, _):
+                        (element_of_constant(held, table) for _ in indexes with held: ConstantPlace = constant_place(array, locals, table))
+                    Expr.Field(object, field, _):
+                        holder: ConstantPlace = constant_place(object, locals, table)
+                        return no_constant_place() if holder.constant == "" or interned_kind(holder.type_id, table) != SemTypeKind.Named
+                        part_of_constant(holder, field_type_id_read(object, interned_name(holder.type_id, table), field, table), table)
+                    _:
+                        no_constant_place()
+
+        # Refuses PLACE, which is written or, where LENT, given as a `mutable T&`, if it is a
+        # constant or a part of one.
+        def refuse_constant_place(place: Ast::Expr, lent: bool, locals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                held: ConstantPlace = constant_place(place, locals, table)
+                if held.constant != "":
+                    position: Ast::Pos = nl_expr_start(place)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ConstantWrite, name: held.constant, pos: position, line: position.line, expected: "", actual: "", state_code: 1 if lent else 0})
+
+        # Refuses TARGET of an assignment. A constant's bare name is refused where names are resolved.
+        def refuse_constant_target(target: Ast::Expr, locals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table <- refuse_constant_place(target, false, locals, table) if not (target is Expr.Ident(_, _))
+
+        # Refuses VALUE, given as a `mutable T&`, where it is a part of a constant, written with
+        # `&` or not. A constant's bare name is refused by its type.
+        def refuse_constant_reference(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Unary(TokenKind.Ampersand, inner, _):
+                        table <- refuse_constant_reference(inner, locals, table)
+                    Expr.If(_, then_value, else_value, _):
+                        table <- refuse_constant_reference(then_value, locals, table)
+                        table <- refuse_constant_reference(else_value, locals, table)
+                    Expr.Ident(_, _):
+                        pass
+                    _:
+                        table <- refuse_constant_place(value, true, locals, table)
+
+        # What STATEMENT itself writes or lends; the statements within it come by themselves.
+        def check_constant_statement(statement: Ast::Stmt, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match statement:
+                    Stmt.Assign(Expr.Array(targets, _), _, _, _):
+                        for target in targets |table|:
+                            table <- refuse_constant_target(target, locals, table)
+                    Stmt.Assign(target, _, value, _):
+                        table <- refuse_constant_target(target, locals, table)
+                        # A place that holds a `mutable T&` is given another one.
+                        rebinds: bool = is_written_address(value) and (is_writable_path(target, locals, globals, table) can Global{Read,Write})
+                        table <- refuse_constant_reference(value, locals, table) if rebinds
+                    Stmt.VarDecl(_, type_expression, value, _):
+                        lends: bool = type_contains_ref(type_expression) and (type_is_mutable(type_expression) or type_is_lmut(type_expression))
+                        table <- refuse_constant_reference(value, locals, table) if lends
+                    Stmt.For(bind, _, iterable, _, _):
+                        table <- refuse_constant_place(iterable, false, locals, table) if bind == "mutable"
+                    _:
+                        pass
+
+        # The arguments that a call of the function in the row CALLED lends to a `mutable T&`, and
+        # the receiver, which a method call lends to the first of its parameters.
+        def check_constant_arguments(called: (row: u32, receivers: usize), callee: Ast::Expr, arguments: darray[Ast::Expr]&, argument_names: darray[sview]&, locals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if callee is Expr.Field(receiver, _, _) and called.receivers == 1:
+                    table <- refuse_constant_reference(receiver, locals, table) if takes_mutable_reference(called_parameter(called.row, 0, "", table), table)
+                for index, argument in arguments.enumerate() |table|:
+                    label: sview = argument_names[index] if index < argument_names.count else ""
+                    parameter: CalledParameter = called_parameter(called.row, index + called.receivers, label, table)
+                    table <- refuse_constant_reference(argument, locals, table) if takes_mutable_reference(parameter, table)
+
+        def takes_mutable_reference(parameter: CalledParameter, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                parameter.row != SYMBOL_INDEX_ROW_NONE and table.function_param_mutable_ref[parameter.row.usize()]

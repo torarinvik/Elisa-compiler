@@ -120,7 +120,7 @@ if not all(fragment in callable_walk for fragment in (
         "check_error_union_unhandled_decls(module_body, all_declarations, annotations, file, extern_params, nested_module")):
     raise SystemExit("ErrorUnion module recursion must preserve canonical AST module paths")
 if not all(fragment in entrypoint for fragment in (
-        "pma_active_import_annotations(file, table)",
+        "annotations: darray[Ast::EnumAnnotation] = table.active_annotations",
         "check_error_union_unhandled_decls(file.top_decls, file.top_decls, annotations, file")):
     raise SystemExit("error-union call lookup must consume branch-filtered imports and file context")
 if not all(fragment in forwarded_call for fragment in (

@@ -6,9 +6,11 @@
 #   stored.elisa          every form, into every place that has elements
 #   against_loops.elisa   random lengths, offsets and overlaps, compared with plain loops
 #   amounts.elisa         compound stores of one value, computed once, for every element
+#   zipped.elisa          several arrays at once, `first.zip(second)`, and stores of a value for each
 #   lengths_differ.elisa  lengths that differ when the program runs stop it
 #   refused_forms.elisa   what is refused before the types are known, with the message for each
 #   refused.elisa         what is refused for its types, with the message for each
+#   refused_zip_forms.elisa, refused_zips.elisa   the same two kinds for `zip`
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -36,12 +38,12 @@ run_program() {
 }
 
 for optimization in -O0 -O2; do
-    for program in stored against_loops amounts; do
+    for program in stored against_loops amounts zipped; do
         status=0
         run_program "$FIXTURES/$program.elisa" "$optimization" || status=$?
         [[ "$status" == 0 ]] || fail "$program at $optimization returned $status, not 0"
     done
-    for form in 0 1 2 3 4 5 6; do
+    for form in 0 1 2 3 4 5 6 7 8 9; do
         sed "s/^const FORM: i64 = 0$/const FORM: i64 = $form/" "$FIXTURES/lengths_differ.elisa" >"$WORK/lengths_differ_$form.elisa"
         status=0
         { run_program "$WORK/lengths_differ_$form.elisa" "$optimization"; } 2>"$WORK/shell.log" || status=$?
@@ -54,7 +56,7 @@ for optimization in -O0 -O2; do
 done
 echo "  slice stores write what the loops they stand for write, and stop where the lengths differ"
 
-for refused in refused_forms refused; do
+for refused in refused_forms refused refused_zip_forms refused_zips; do
     status=0
     "$STAGE1" -emit check "$FIXTURES/$refused.elisa" >"$WORK/$refused.log" 2>&1 || status=$?
     [[ "$status" != 0 ]] || fail "$refused.elisa was accepted"

@@ -46,6 +46,13 @@ fi
 
 BASELINE_BLOCKIFS=2233
 blockifs=$(printf '%s\n' "$out" | grep -c 'block `if`' || true)
+# The lint makes Stage0 exit with an error where it finds a place, so an error without one is a
+# program refused before the lint ran.
+if [[ "$status" -ne 0 && "$blockifs" -eq 0 ]]; then
+	echo "flow-strict census INCONCLUSIVE: Stage0 refused parse_report (exit $status):"
+	printf '%s\n' "$out" | head -3 | sed 's/^/  /'
+	exit 1
+fi
 if [[ "$blockifs" -le "$BASELINE_BLOCKIFS" ]]; then
 	echo "flow-strict census OK: $blockifs block-\`if\` site(s) (<= baseline $BASELINE_BLOCKIFS); docs/125 zero target still tracked separately"
 	exit 0

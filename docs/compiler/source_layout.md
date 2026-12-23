@@ -100,7 +100,7 @@ Name resolution and every semantic check. `semantic.elisa` is the hub, and the e
 | `ownership/aliasing` | 10 | Aliasing rules for mutable references: a `mutable T&` or `lmut` argument must not alias another argument of the same call or a borrowed local. |
 | `ownership/binding_flow` | 8 | The binding facts recorded during resolution (capabilities, moves, named-state identity) and the ownership flow lattice that tracks whether each binding is live or consumed along every path. |
 | `ownership/borrows` | 8 | Borrows that outlive or overlap their owner: a borrow used after its owner moved, interior references used after the owner is consumed, re-borrows of references, and nullable-reference flow. |
-| `ownership/references` | 14 | Reference capability rules (a plain `T&` is read-only): which writes, copies, conditions and arguments a reference binding allows. |
+| `ownership/references` | 15 | Reference capability rules (a plain `T&` is read-only, and no part of a constant is written): which writes, copies, conditions and arguments a reference binding allows. |
 | `ownership/typestate` | 14 | Typestate and protocol states: a value's state must match what a call, field or scope exit expects, and only allowed transitions may change it. |
 | `ownership/value_threading` | 9 | Value threading and `lmut` parameters: a threaded value must be passed as a place, handed back by the callee, and not used after it was moved into the call. |
 | `regions` | 0 | Memory regions and views: a value or view must never outlive the region or buffer it points into. |

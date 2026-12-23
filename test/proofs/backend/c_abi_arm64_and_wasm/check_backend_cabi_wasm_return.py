@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 CLASSIFIER = ROOT / "src/backend/foreign_interface/codegen_c_abi.elisa"
-WRAPPER = ROOT / "src/backend/foreign_interface/codegen_export_wrappers.elisa"
+CALLS = ROOT / "src/backend/foreign_interface/c_calls/codegen_c_calls.elisa"
 POSITIVE = HERE / "backend_cabi_wasm_return.elisa"
 NEGATIVE = HERE / "backend_cabi_wasm_return_rejected.elisa"
 POSITIVE_HASHES = {
@@ -51,8 +51,8 @@ ordered = (
     "returnCabiRetPlan{direct:true,sret:false,ret_type:llvm_value,value_type:llvm_value}ifsize==0",
     "flat_ok:bool=cabi_flatten(llvm_value,0,leaves,structs)",
     "returnCabiRetPlan{direct:false,sret:true,ret_type:llvm_value,value_type:llvm_value}ifflat_ok==false",
-    "target:i32=cabi_target(structs)",
-    "iftarget==2:",
+    "target:CabiTarget=cabi_target(structs)",
+    "iftarget==CabiTarget.WASM32:",
     "returnCabiRetPlan{direct:true,sret:false,ret_type:cabi_leaf_type(leaves[0],ctx),value_type:llvm_value}ifleaves.count==1",
 )
 if any(part not in classifier for part in ordered) or [classifier.index(part) for part in ordered] != sorted(classifier.index(part) for part in ordered):
@@ -60,23 +60,20 @@ if any(part not in classifier for part in ordered) or [classifier.index(part) fo
 wasm_sret = "returnCabiRetPlan{direct:false,sret:true,ret_type:llvm_value,value_type:llvm_value}"
 if classifier.rfind(wasm_sret) <= classifier.index(ordered[-1]):
     raise SystemExit("wasm aggregate returns with multiple leaves must use sret")
-wrapper = compact(section(WRAPPER.read_text(), "emit_export_wrapper_to"))
-wrapper_steps = (
-    "llvm_param_cursor:mutableu32=1ifexport_ret_plan.sretelse0",
-    "elifexport_ret_plan.sret:",
-    "LLVMBuildStore(builder,call_result,LLVMGetParam(fn,0))",
-    "LLVMBuildRetVoid(builder)",
-)
-sret_branch = wrapper[wrapper.find("elifexport_ret_plan.sret:"):]
-if any(part not in sret_branch for part in wrapper_steps[1:]) or [sret_branch.index(part) for part in wrapper_steps[1:]] != sorted(sret_branch.index(part) for part in wrapper_steps[1:]) or wrapper_steps[0] not in wrapper:
-    raise SystemExit("export sret wrapper must reserve the leading pointer, store result there, and return void")
+leaving = compact(section(CALLS.read_text(), "return_to_c"))
+sret_branch = leaving[leaving.find("elifplan.sret:"):]
+sret_steps = ("LLVMBuildStore(builder,value,LLVMGetParam(function,0))", "LLVMBuildRetVoid(builder)")
+if any(part not in sret_branch for part in sret_steps) or [sret_branch.index(part) for part in sret_steps] != sorted(sret_branch.index(part) for part in sret_steps):
+    raise SystemExit("a wrapper must store an sret result through the leading pointer and return void")
+if "parameter:u32=1ifsignature.result_plan.sretelse0" not in compact(section(CALLS.read_text(), "values_from_c")):
+    raise SystemExit("a wrapper must read its arguments after the leading sret pointer")
 if args.source_only:
     print(f"source_bound=True positive={len(POSITIVE_HASHES)} false_controls={len(NEGATIVE_HASHES)}")
     raise SystemExit(0)
 product = require_current_product(BIN, PROVER)
 if product.get("compile_mode") != "strict":
     raise SystemExit("wasm C ABI return proof requires strict Elisa-Proof build")
-inputs = list(dict.fromkeys([BIN, BIN.with_name(BIN.name + ".manifest.json"), BIN.with_name(BIN.name + ".manifest.json.sha256"), PROVER / "ELISA_COMPILER_REV", Path(__file__), SHARED_HELPERS / "proof_product_gate.py", CLASSIFIER, WRAPPER, POSITIVE, NEGATIVE, *source_include_closure([POSITIVE, NEGATIVE])]))
+inputs = list(dict.fromkeys([BIN, BIN.with_name(BIN.name + ".manifest.json"), BIN.with_name(BIN.name + ".manifest.json.sha256"), PROVER / "ELISA_COMPILER_REV", Path(__file__), SHARED_HELPERS / "proof_product_gate.py", CLASSIFIER, CALLS, POSITIVE, NEGATIVE, *source_include_closure([POSITIVE, NEGATIVE])]))
 before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}
 def run(path: Path):
     result = subprocess.run([str(BIN), "--json", str(path)], capture_output=True, text=True, timeout=60)
