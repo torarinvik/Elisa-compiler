@@ -26,7 +26,7 @@ can also seed Global-authority inference after fresh target resolution.
 Global-permission axes project direct facts for flat fact-bearing bodies without
 local bindings. Collection still appends every function slot, then closes the
 call graph and publishes rows. Panic coverage
-still builds its annotation and concrete-wrapper indexes and traverses the
+still builds its annotation indexes and traverses the
 declaration tree. Local reference writes, nested blocks, parenthesized
 expressions, duplicate anchors, and unsupported syntax stay cold. Global-authority
 replay also stays cold for the whole unit when inline-grant annotations are present.

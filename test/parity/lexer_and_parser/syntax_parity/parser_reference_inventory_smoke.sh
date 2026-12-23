@@ -72,9 +72,12 @@ printf '%s\n' \
 #                                                  array_fills/comprehension_bound_call_result.elisa
 #   TestArenaTypeIsRefusedInUserSource, TestArenaTypeIsAllowedInStandardLibrarySource
 #                                                  std_internals_refused_smoke.sh
+#   TestEnumValueConversionSurvivesPrefixReplay    the diagnostics fixture
+#                                                  constants_and_constructors/const_enum_from_value.neg.elisa
 printf '%s\n' \
     TestArenaTypeIsAllowedInStandardLibrarySource \
     TestArenaTypeIsRefusedInUserSource \
+    TestEnumValueConversionSurvivesPrefixReplay \
     TestOptionalBorrowWrongSuffixOrderNamesTheFix \
     TestParenthesizedConditionalBeforeComprehensionFilter \
     > "$WORK/unrecorded_parser_tests.txt"
@@ -87,4 +90,6 @@ fi
 
 recorded_test_count="$(wc -l < "$WORK/recorded.txt" | tr -d ' ')"
 case_count="$(wc -l < "$ORACLE" | tr -d ' ')"
-echo "parser reference inventory OK: $recorded_test_count/$test_count parsing tests recorded as $case_count cases across $source_count Go files (24 non-source-parser tests, 2 recorder-bypassing parser tests)" >&2
+non_parser_count="$(wc -l < "$WORK/non_parser_tests.txt" | tr -d ' ')"
+bypassing_count="$(wc -l < "$WORK/unrecorded_parser_tests.txt" | tr -d ' ')"
+echo "parser reference inventory OK: $recorded_test_count/$test_count parsing tests recorded as $case_count cases across $source_count Go files ($non_parser_count non-source-parser tests, $bypassing_count recorder-bypassing parser tests)" >&2

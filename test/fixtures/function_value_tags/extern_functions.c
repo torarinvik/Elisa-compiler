@@ -6,7 +6,8 @@ struct ramp { int64_t steps[9]; };
 
 int c_add_one(int value) { return value + 1; }
 int c_add_many(int value) { return value + 100000; }
-int64_t c_triple(int64_t value) { return value * 3; }
+int c_triple(int value) { return value * 3; }
+int64_t c_triple_wide(int64_t value) { return value * 3; }
 double c_add_floats(double left, double right) { return left + right; }
 
 int64_t c_weigh(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h) {
@@ -23,8 +24,9 @@ struct ramp c_ramp(int64_t start) {
    from assuming the answer. */
 int c_odd_addresses(void) {
   volatile uintptr_t addresses[] = {(uintptr_t)c_add_one, (uintptr_t)c_add_many, (uintptr_t)c_triple,
-                                    (uintptr_t)c_add_floats, (uintptr_t)c_weigh, (uintptr_t)c_ramp};
+                                    (uintptr_t)c_triple_wide, (uintptr_t)c_add_floats, (uintptr_t)c_weigh,
+                                    (uintptr_t)c_ramp};
   int odd = 0;
-  for (int i = 0; i < 6; i++) odd += (int)(addresses[i] & 1);
+  for (int i = 0; i < 7; i++) odd += (int)(addresses[i] & 1);
   return odd;
 }

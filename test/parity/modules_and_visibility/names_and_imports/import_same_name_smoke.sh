@@ -21,9 +21,10 @@ RUNTIME="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-same-name-import.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
-# PROGRAM exits with EXPECTED whichever compiler builds it.
+# PROGRAM exits with EXPECTED whichever compiler builds it, or with STAGE0_EXPECTED where Stage0
+# is known to give another answer.
 expect_exit() {
-  local program="$1" expected="$2" source="${3:-$SOURCES}/$1.elisa" optimization stage0_rc stage1_rc
+  local program="$1" expected="$2" source="${3:-$SOURCES}/$1.elisa" stage0_expected="${4:-$2}" optimization stage0_rc stage1_rc
   for optimization in O0 O2; do
       "$STAGE0" -emit obj "-$optimization" -o "$WORK/stage0-$optimization.o" "$source" >/dev/null
       clang $ELISA_LD_ALLOW_UNDEFINED $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS \
@@ -38,7 +39,7 @@ expect_exit() {
       "$WORK/stage1-$optimization"
       stage1_rc=$?
       set -e
-      [[ "$stage0_rc" -eq "$expected" ]] || { echo "same-name import smoke FAIL ($program $optimization): stage0 returned $stage0_rc, expected $expected" >&2; exit 1; }
+      [[ "$stage0_rc" -eq "$stage0_expected" ]] || { echo "same-name import smoke FAIL ($program $optimization): stage0 returned $stage0_rc, expected $stage0_expected" >&2; exit 1; }
       [[ "$stage1_rc" -eq "$expected" ]] || { echo "same-name import smoke FAIL ($program $optimization): stage1 returned $stage1_rc, expected $expected" >&2; exit 1; }
   done
 }
@@ -46,7 +47,10 @@ expect_exit() {
 expect_exit selective_import_same_name 12
 expect_exit wildcard_import_same_name 10
 expect_exit generic_call_import_same_name 16
-expect_exit method_call_import_same_name 17
+expect_exit method_call_import_same_name 16
+# Stage0 has no exception for the module's own generic function (docs/language/types_and_control_flow/
+# imports.md, "Method calls"): its method call reaches the top level's plain one, which adds 100.
+expect_exit method_call_own_module_first 2 "$SOURCES" 101
 expect_exit caught_import_same_name 34 "$ROOT/test/repro/modules_and_visibility/imports_and_aliases"
 
 # Both compilers refuse PROGRAM, and what each prints matches PATTERN.

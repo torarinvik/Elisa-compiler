@@ -19,12 +19,19 @@ extend Semantic:
                     return annotation_args[decorator.arg_start.usize()] if decorator.name == "link_name" and decorator.arg_count > 0 and decorator.arg_start.usize() < annotation_args.count
                 return sview("", 0, 0)
 
+        # How many aliases of aliases are followed. Aliases that name each other in a circle are
+        # refused elsewhere.
+        const NATIVE_ALIAS_DEPTH: usize = 32
+
         # The types whose native form is not their own name: each const enum with the bare name
-        # of its storage type, and each opaque extern type, which the native side holds by pointer.
+        # of its storage type, each opaque extern type, which the native side holds by pointer,
+        # and each alias with the type it names.
         struct NativeTypeNames:
             enums: mutable darray[sview] = []
             storages: mutable darray[sview] = []
             opaque: mutable darray[sview] = []
+            aliases: darray[sview] = []
+            alias_targets: darray[Ast::Expr] = []
 
         def collect_native_type_names(declarations: darray[Ast::Decl], names: mutable NativeTypeNames&) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -46,18 +53,39 @@ extend Semantic:
         # A type as the native side receives it. Every reference, cstr and opaque extern type is
         # one native pointer, and stays one when optional, since null is its absent value; a const
         # enum is its storage type. Effects and contracts never cross the boundary, so they are no
-        # part of a native signature. TYPE_NAME is the head of the type, without `&` or `?`; an
-        # optional that is not a pointer differs from its value type, which `native_optional` tells.
+        # part of a native signature. TYPE_NAME is the head of the type, without `&` or `?`.
         def extern_native_type(type_name: sview, is_reference: bool, names: NativeTypeNames&) -> sview:
             can Abort.Panic:
                 return "pointer" if is_reference or type_name == "cstr"
                 return "pointer" if any opaque in names.opaque where opaque == type_name
                 enum_storage_or_name(type_name, names)
 
-        # Whether an optional TYPE_NAME reaches the native side as an optional value, not a pointer.
-        def native_optional(type_name: sview, is_reference: bool, optional: bool, names: NativeTypeNames&) -> bool:
+        # The head of a type that an alias names: `fn` for a function.
+        def alias_target_head(target: Ast::Expr) -> sview:
             can Abort.Panic:
-                optional and extern_native_type(type_name, is_reference, names) != "pointer"
+                match target:
+                    Expr.Lambda(_, _, _): "fn"
+                    Expr.Paren(inner, _) | Expr.Refinement(inner, _, _) | Expr.Unary(TokenKind.Question, inner, _): alias_target_head(inner)
+                    _: bare_type_name_through_ref(target)
+
+        # What the native side receives for a TYPE_NAME that is written with a `&` or a `?` where
+        # IS_REFERENCE and OPTIONAL say so, after LEVELS aliases. An optional pointer is a
+        # pointer. A name that several aliases share stands for itself.
+        def native_form(type_name: sview, is_reference: bool, optional: bool, names: NativeTypeNames&, levels: usize) -> (name: sview, optional: bool):
+            can Memory.Allocate, Abort.Panic:
+                named: usize = count alias in names.aliases where alias == type_name
+                if named == 1 and levels < NATIVE_ALIAS_DEPTH:
+                    for index, alias in names.aliases[0:names.aliases.count].enumerate() |names|:
+                        continue if alias != type_name
+                        target: Ast::Expr = names.alias_targets[index]
+                        return native_form(alias_target_head(target), is_reference or type_contains_ref(target), optional or OptionalProofs::is_optional_type(target), names, levels + 1)
+                native: sview = extern_native_type(type_name, is_reference, names)
+                (native, optional and native != "pointer")
+
+        # Whether two types, each a head with its `&` and `?`, reach the native side as different ones.
+        def native_forms_differ(first: (name: sview, optional: bool), second: (name: sview, optional: bool)) -> bool:
+            can Abort.Panic:
+                first.name != second.name or first.optional != second.optional
 
         # The storage type of the const enum TYPE_NAME, or TYPE_NAME where it names none.
         def enum_storage_or_name(type_name: sview, names: NativeTypeNames&) -> sview:
@@ -92,8 +120,7 @@ extend Semantic:
             can Abort.Panic:
                 first_head: sview = "void" if first.return_head == "" else first.return_head
                 second_head: sview = "void" if second.return_head == "" else second.return_head
-                return true if extern_native_type(first_head, first.return_pointer, names) != extern_native_type(second_head, second.return_pointer, names)
-                native_optional(first_head, first.return_pointer, first.return_optional, names) != native_optional(second_head, second.return_pointer, second.return_optional, names)
+                native_forms_differ(native_form(first_head, first.return_pointer, first.return_optional, names, 0), native_form(second_head, second.return_pointer, second.return_optional, names, 0))
 
         # Whether the parameters in SLOT_I and SLOT_J reach the native side as different types.
         def parameters_differ(extern_params: darray[Ast::ExternParam]&, slot_i: usize, slot_j: usize, names: NativeTypeNames&) -> bool:
@@ -101,8 +128,7 @@ extend Semantic:
                 return false if slot_i >= extern_params.count or slot_j >= extern_params.count
                 first: Ast::ExternParam = extern_params[slot_i]
                 second: Ast::ExternParam = extern_params[slot_j]
-                return true if extern_native_type(first.type_name, first.is_ref, names) != extern_native_type(second.type_name, second.is_ref, names)
-                native_optional(first.type_name, first.is_ref, first.optional, names) != native_optional(second.type_name, second.is_ref, second.optional, names)
+                native_forms_differ(native_form(first.type_name, first.is_ref, first.optional, names, 0), native_form(second.type_name, second.is_ref, second.optional, names, 0))
 
         # Whether FIRST and SECOND, known to share a native symbol, have DIFFERING native
         # signatures. Params are the `extern_params` slices at each param_start.
@@ -198,7 +224,7 @@ extend Semantic:
                 enclosing: mutable darray[u32] = []
                 branches: mutable darray[u32] = []
                 collect_native_externs(file.top_decls, true, "", file, table, enclosing, 0, branches, parameters, externs)
-                names: mutable NativeTypeNames = NativeTypeNames{}
+                names: mutable NativeTypeNames = NativeTypeNames{aliases: [alias for alias in file.alias_names], alias_targets: [target for target in file.alias_targets]}
                 collect_native_type_names(file.top_decls, &names)
                 for index, current in externs.enumerate() |table| -> table:
                     conflict: bool = any earlier in externs[0:index] where earlier.symbol == current.symbol and not (earlier.is_definition and current.is_definition) and not in_exclusive_branches(&earlier, &current, &branches, file) and extern_signatures_differ(&earlier, &current, &parameters, &names)

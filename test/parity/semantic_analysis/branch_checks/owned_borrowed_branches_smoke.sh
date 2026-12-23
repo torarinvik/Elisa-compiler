@@ -11,8 +11,9 @@
 #
 # An optional may stand beside a value. The conditional is then an optional
 # (value_beside_optional_run.elisa), or, where a null test has shown the optional to hold a
-# value, that value (proven_optional_run.elisa, narrowed_reference_run.elisa). Neither compiler
-# may make a program of an optional that nothing shows to hold one (unproven_optional_refused.elisa).
+# value, that value (proven_optional_run.elisa, narrowed_reference_run.elisa,
+# narrowed_collection_run.elisa). Neither compiler may make a program of an optional that nothing
+# shows to hold one (unproven_optional_refused.elisa).
 #
 # The same holds for a value given to one place: a function declared to return a `Pair&` that
 # returned a `Pair` handed out the address of storage it had left, and a `get` took a fallback
@@ -88,9 +89,10 @@ expect_return() {
 }
 
 expect_return agreeing_branches_run 28
-expect_return matching_place_run 76
+expect_return matching_place_run 87
 expect_return float_beside_integer_run 0
 expect_return narrowed_reference_run 9
+expect_return narrowed_collection_run 36
 expect_return value_beside_optional_run 0
 expect_return proven_optional_run 0
 

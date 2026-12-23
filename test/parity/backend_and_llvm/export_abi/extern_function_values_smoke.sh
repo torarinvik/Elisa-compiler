@@ -29,7 +29,7 @@ emit() {
 
 for triple in x86_64-unknown-linux-gnu x86_64-apple-macosx14.0.0 i686-unknown-linux-gnu; do
   emit llvm "$triple" O0 "$WORK/values.ll" || continue
-  for name in c_add_one c_add_many c_triple c_add_floats c_weigh c_ramp; do
+  for name in c_add_one c_add_many c_triple c_triple_wide c_add_floats c_weigh c_ramp; do
     defined="$(grep -c "^define linkonce void ${FORWARDER}$name(\.\.\.) .*align 2 " "$WORK/values.ll" || true)"
     [[ "$defined" -eq 1 ]] || fail "$defined aligned forwarders of $name for $triple, want 1"
     ! grep -q "ptr @$name\b" "$WORK/values.ll" || fail "the address of $name itself is still used for $triple"

@@ -56,8 +56,10 @@ def check_global_authority_source(
     if "effect_row_offsets:darray[u32]&" not in row_publish or \
             "table.effect_canonical_row_offset" not in row_publish:
         raise SystemExit("canonical effect rows do not publish their source offsets")
-    generic_rows = compact(function_section(authority_text, "ga_generic_call_rows_at"))
-    if "table.effect_canonical_row_offset[row]" not in generic_rows:
+    ungranted_rows = compact(function_section(authority_text, "ga_ungranted_rows"))
+    call_rows = compact(function_section(authority_text, "ga_generic_call_rows_at"))
+    if "table.effect_canonical_row_offset[row]" not in ungranted_rows or \
+            "ga_ungranted_rows(slot,at,state,table)" not in call_rows:
         raise SystemExit("call-site effect coverage does not use each normalized row's source offset")
     refs_at = compact(function_section(authority_text, "ga_refs_cover_at"))
     if "offsets[index]" not in refs_at or "ga_ref_covers(grants[index],required" not in refs_at:

@@ -189,7 +189,7 @@ if not all(fragment in outside_checker for fragment in (
     "required_effects <- extern_effect_index_refs(selected_module.module, callee_name, table)",
     "function_effect_refs(table, callee_name, resolved.module, true)",
     "function_effect_refs(table, callee_name, selected_module.module, true)",
-    "function_has_effect(table, callee_name, selected_function_module, true)",
+    "function_has_effect(table, callee_name, selected_owner, true)",
     'target.qualifier == "" and names_contains(bound_names, callee_name)',
 )):
     raise SystemExit("outside-grant call checks must use exact extern rows and shadow only bare callees")
@@ -198,10 +198,10 @@ if not all(fragment in postfix_checker for fragment in (
     "extern_call_target(expression, table)",
     "first_uncovered_extern_ref",
     "extern_module_owner_is_extern_only",
-    "selected_regular_module <- resolved.module",
-    "selected_regular_module <- selected_module.module",
-    "first_uncovered_declared_ref(table, grant_callee, selected_regular_module, true",
-    "function_first_declared_effect_ref(table, grant_callee, selected_regular_module, true)",
+    "selected_owner <- resolved.module",
+    "selected_owner <- selected_module.module",
+    "first_uncovered_declared_ref(table, grant_callee, selected_owner, true",
+    "function_first_declared_effect_ref(table, grant_callee, selected_owner, true)",
     'grant_target.qualifier == "" and names_contains(bound_names, grant_callee)',
 )):
     raise SystemExit("postfix-grant checks must use exact selected-module declared rows and fail closed on unresolved names")
@@ -209,15 +209,15 @@ block_checker = function_text(coverage_checker, "cov_check_call")
 if not all(fragment in block_checker for fragment in (
     "extern_qualified_module(target.qualifier, caller_module, requester, table)",
     "extern_bare_module_for_call(callee, caller_module, requester, table)",
-    "cov_extern_call_uncovered_ref",
+    "cov_extern_call_uncovered_refs",
     "extern_module_owner_is_extern_only",
     "extern_regular_function_owner_is_unique(resolved.module, callee, table)",
-    "cov_call_uncovered_ref(table, coverage_annotations, resolved.module, callee, granted)",
+    "cov_call_uncovered_refs(table, coverage_annotations, resolved.module, callee, granted)",
     'target.qualifier == "" and names_contains(bound_names, callee)',
     "return if extern_effect_index_has_declaration(resolved.module, callee, table)",
 )):
     raise SystemExit("block-grant checks must use selected module rows and preserve bare-name fail-closed behavior")
-if "function_effect_refs(table, callee, module, true)" not in function_text(coverage_checker, "cov_call_uncovered_ref"):
+if "function_effect_refs(table, callee, module, true)" not in function_text(coverage_checker, "cov_call_uncovered_refs"):
     raise SystemExit("direct block coverage must filter declared and inferred regular-function rows by resolved module")
 
 block_gap = function_text(checker, "register_block_grant_gaps")
