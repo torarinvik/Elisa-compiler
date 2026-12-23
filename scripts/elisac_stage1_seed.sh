@@ -51,7 +51,7 @@ stop_seed_memory_watch() {
 
 seed_build() {
   local seed_lock seed_lock_pid global_seed_lock global_seed_lock_pid seed_max_rss_kb seed_rss_poll_seconds seed_opt_level seed_output seed_object seed_object_output seed_profile_hook_source seed_runtime_obj seed_bootstrap_kind seed_runtime_sha256_expected seed_runtime_sha256_actual seed_retained_server
-  local seed_heap_limit seed_hook_mode seed_object_snapshot seed_early_link_messages seed_llvm_libdir seed_cxx_lib
+  local seed_heap_limit seed_heap_kb seed_default_max_rss_kb seed_hook_mode seed_object_snapshot seed_early_link_messages seed_llvm_libdir seed_cxx_lib
   local -a seed_link_flags seed_link_extra_objects seed_rpath
   # The EXIT trap runs outside this function's local scope. Keep the lock
   # path available to it and create its parent in a fresh checkout.
@@ -327,10 +327,12 @@ seed_build() {
   # above now serializes seeds, so one seed may use more. The compiler outgrew 4 GiB: seeds of
   # main (2026-10-03) peak near it and were killed by the guard at 420 s. It then outgrew 6 GiB:
   # seeds of main (2026-11-01) were stopped at 6.07 GiB and, in a resumed analysis pass, at
-  # 8.0 GiB, and complete under 10 GiB. 12 GiB
-  # stopped a seed with many workers on Linux x86-64 (2026-12-23), so a seed may use what a
-  # Stage1 compile may (process_rss.sh). Raise ELISA_STAGE1_SEED_MAX_RSS_KB on large hosts.
-  seed_max_rss_kb="${ELISA_STAGE1_SEED_MAX_RSS_KB:-$PROCESS_STAGE1_MAX_RSS_KB}"
+  # 8.0 GiB, and complete under 10 GiB. A seed may use what a
+  # Stage1 compile may (process_rss.sh), and 20 GiB with several workers, which passed 12 GiB on
+  # Linux x86-64 (2026-12-23). Raise ELISA_STAGE1_SEED_MAX_RSS_KB further on large hosts.
+  seed_default_max_rss_kb="$PROCESS_STAGE1_MAX_RSS_KB"
+  [[ "${ELISA_PARALLEL_BODIES:-1}" == 1 ]] || seed_default_max_rss_kb=20971520
+  seed_max_rss_kb="${ELISA_STAGE1_SEED_MAX_RSS_KB:-$seed_default_max_rss_kb}"
   # Stage0's own heap limit is a share of the installed memory, 14.4 GiB of 24, which lets it
   # grow past the guard. 8 GiB leave room for LLVM: main (2026-12-17) peaks at 9.3 GB instead of
   # 11.5 GB, and its analysis takes the same 90 s. A lower guard lowers the limit to two thirds
