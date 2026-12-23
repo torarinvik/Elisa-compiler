@@ -11,7 +11,7 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1" || exit $?
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-enum-values.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
-for name in recursive_enum_values enum_equality; do
+for name in recursive_enum_values recursive_enum_functions enum_equality; do
     for level in -O0 -O2; do
         source="$ROOT/test/repro/enums_and_constants/packed_and_payload_enums/$name.elisa"
         if ! "$STAGE1" "$level" -emit exe -o "$WORK/$name" "$source" > "$WORK/output" 2>&1; then

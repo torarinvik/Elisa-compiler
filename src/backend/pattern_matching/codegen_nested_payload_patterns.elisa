@@ -1,0 +1,67 @@
+# Stage1 backend — a pattern of an ordinary enum inside a pattern of a recursive or packed one:
+# `Shape.Number(Count.Whole(number))`. The inner value is stored inline, `{tag, payload}`, so it is
+# tested where it is, without a store.
+
+extend Backend:
+    private:
+        def bind_nested_field(name: sview @source, value: LLVMValueRef, value_type: ValueType, local_scope: mutable Scope&, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name_storage: mutable darray[u8] = []
+            slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(value_type, structs, ctx), sview_to_cstr(name, name_storage))
+            _ = LLVMBuildStore(builder, value, slot)
+            declare_local(local_scope, name, slot, value_type)
+
+        # Goes on in a new block where HIT holds, and to NEXT_BLOCK where it does not.
+        def continue_where(hit: LLVMValueRef, next_block: LLVMBasicBlockRef, function: LLVMValueRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic]:
+            matched: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "nested.matched")
+            _ = LLVMBuildCondBr(builder, hit, matched, next_block)
+            LLVMPositionBuilderAtEnd(builder, matched)
+
+        # Tests VALUE, a field of a matched variant, against PATTERN and binds the names in it.
+        # False declines.
+        def emit_nested_field_test(pattern: Pattern, value: LLVMValueRef, value_type: ValueType, next_block: LLVMBasicBlockRef, function: LLVMValueRef, local_scope: mutable Scope&, structs: mutable StructTable&, m: LLVMModuleRef, runtime: Runtime&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match pattern:
+                Pattern.Wildcard: true
+                Pattern.Binding(name):
+                    bind_nested_field(name, value, value_type, local_scope, structs, ctx, builder)
+                    true
+                Pattern.Variant(path, fields):
+                    emit_packed_variant_subpattern_test(path, fields, value, value_type, next_block, function, local_scope, structs, m, runtime, ctx, builder)
+                _:
+                    hit: LLVMValueRef = get payload_pattern_hit(pattern, value, value_type, structs, runtime, ctx, builder) else return false
+                    continue_where(hit, next_block, function, ctx, builder)
+                    true
+
+        # The place among the fields of the variant at SLOT that the PATTERN at POSITION is for, and
+        # the pattern without its label. Below zero where no field has that label.
+        def labelled_field(pattern: Pattern, position: usize, slot: usize, structs: StructTable&) -> (place: i64, pattern: Pattern) can[Abort.Panic]:
+            match pattern:
+                Pattern.Field(label, inner) if label != "" and inner.count == 1:
+                    first: usize = structs.payload_enums.penum_field_type_start[slot]
+                    place: i64 = for field in 0..<structs.payload_enums.penum_field_type_count[slot] |found: i64 = -1| -> found:
+                        found <- field.i64() if structs.payload_enums.penum_field_flat_names[first + field] == label
+                    (place, inner[0])
+                _: (position.i64(), pattern)
+
+        # Tests VALUE, of the enum VALUE_TYPE, against `PATH(FIELDS)` and binds the names in it.
+        # False declines.
+        def emit_payload_subpattern_test(path: sview @source, fields: darray[Pattern]&, value: LLVMValueRef, value_type: ValueType, next_block: LLVMBasicBlockRef, function: LLVMValueRef, local_scope: mutable Scope&, structs: mutable StructTable&, m: LLVMModuleRef, runtime: Runtime&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            tag: i64 = penum_variant_offset_in_family(path, value_type.bits.i64(), structs)
+            return false if tag < 0
+            slot: usize = structs.payload_enums.penum_variant_start[value_type.bits.usize()] + tag.usize()
+            count: usize = structs.payload_enums.penum_field_type_count[slot]
+            return false if fields.count > count
+            stored_tag: LLVMValueRef = LLVMBuildExtractValue(builder, value, 0, "nested.tag")
+            wanted_tag: LLVMValueRef = llvm_constant_integer(LLVMInt32TypeInContext(ctx), tag.u64(), 0)
+            continue_where(LLVMBuildICmp(builder, LLVMIntPredicate::EQ, stored_tag, wanted_tag, "nested.hit"), next_block, function, ctx, builder)
+            return true if fields.count == 0
+            whole: LLVMTypeRef = llvm_type_of(value_type, structs, ctx)
+            kept: LLVMValueRef = build_entry_alloca(builder, whole, "nested.value")
+            _ = LLVMBuildStore(builder, value, kept)
+            payload: LLVMValueRef = LLVMBuildLoad2(builder, penum_field_tuple_type(slot, structs, ctx), LLVMBuildStructGEP2(builder, whole, kept, 1, "nested.payload.pointer"), "nested.payload")
+            for position in 0..<fields.count:
+                field: (place: i64, pattern: Pattern) = labelled_field(fields[position], position, slot, structs)
+                return false if field.place < 0
+                field_type: ValueType = copied_type(structs.payload_enums.penum_field_types[structs.payload_enums.penum_field_type_start[slot] + field.place.usize()])
+                field_value: LLVMValueRef = LLVMBuildExtractValue(builder, payload, field.place.u32(), "nested.field")
+                return false if not emit_nested_field_test(field.pattern, field_value, field_type, next_block, function, local_scope, structs, m, runtime, ctx, builder)
+            true
