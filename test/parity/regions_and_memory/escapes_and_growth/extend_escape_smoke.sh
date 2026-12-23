@@ -14,7 +14,8 @@
 # the program has a view as a field of its own. A library function named `push`, `extend` or `clone`
 # for a type of its own changes none of this, and neither does a struct with a view that nothing
 # uses: a call this check cannot follow stores a view only where the type of what it is given has
-# room for one.
+# room for one. What a call gives back is judged part by part: a value threaded through it as
+# `lmut` holds what the function stores there, and each result what the function returns there.
 #
 # Usage: test/parity/regions_and_memory/escapes_and_growth/extend_escape_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -46,7 +47,7 @@ expect_rejection() {
   actual:   $actual"
 }
 
-for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers accept_bound_bytes accept_pushed_call accept_threaded_bytes accept_namesakes accept_local_elements accept_stored_views accept_unused_holder; do
+for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers accept_bound_bytes accept_pushed_call accept_threaded_bytes accept_namesakes accept_local_elements accept_stored_views accept_bound_results accept_unused_holder; do
   expect_run "$fixture"
 done
 expect_rejection reject_local_rows 'reject_local_rows.elisa:9:23-27: value in region "<inferred>" is stored into longer-lived region "<region of buffer>"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "<region of buffer>" (or a region that outlives "<region of buffer>") before storing'
@@ -70,6 +71,12 @@ reject_stored_views.elisa:39:43-44: $through_argument
 reject_stored_views.elisa:45:36-37: $through_argument
 reject_stored_views.elisa:46:21-22: $through_argument
 reject_stored_views.elisa:50:41-42: $through_argument"
+expect_rejection reject_bound_results "reject_bound_results.elisa:61:68-69: $through_argument
+reject_bound_results.elisa:62:72-73: $through_argument
+reject_bound_results.elisa:63:70-71: $through_argument
+reject_bound_results.elisa:64:67-68: $through_argument
+reject_bound_results.elisa:65:81-82: $through_argument
+reject_bound_results.elisa:66:85-86: $through_argument"
 expect_rejection reject_called_holders "reject_called_holders.elisa:17:31-32: $through_argument
 reject_called_holders.elisa:21:41-42: $through_argument
 reject_called_holders.elisa:26:21-22: value in region \"<inferred>\" is stored into longer-lived region \"<region of names>\"; region \"<inferred>\" is freed first, leaving a dangling reference. Copy it into region \"<region of names>\" (or a region that outlives \"<region of names>\") before storing"

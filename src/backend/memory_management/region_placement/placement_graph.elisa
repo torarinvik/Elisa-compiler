@@ -1,0 +1,263 @@
+# Which region each value of a function is built in: the graph of who keeps whose storage.
+#
+# A function may be handed several regions. Its result belongs in the region its caller gives
+# for the result, a container it fills belongs in the region that container grows in, and a
+# value stored in a field of a region's owner belongs in that owner's region. These end at
+# different times, so a value has to be built where it is kept.
+#
+# The nodes of the graph are places that hold storage. An edge from one to another says that
+# the second keeps storage of the first: `rows.push(row)` gives an edge from `row` to `rows`.
+# The region of some nodes is given from outside; a local, and what one statement allocates,
+# may be built anywhere. Each of the latter gets the region of a given node that keeps it
+# (placement_solution.elisa).
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        const enum PlacementKind of u8:
+            # What the function returns.
+            Result
+            # Storage the caller passed in through a parameter.
+            Parameter
+            # What a reference given by a call leads to: storage outside this body, whose owner
+            # has no other name here.
+            Lent
+            # What lives in a region that another node owns.
+            Owned
+            # A local, or the function's own copy of a parameter passed by value.
+            Local
+            # What one statement allocates.
+            Statement
+            # A region this body opens, which a struct literal may take over. What the literal
+            # keeps in it is an Owned node with this one as its owner.
+            Region
+
+        struct PlacementNode:
+            # The local or parameter, or the owner's field that holds an Owned node's region.
+            name: sview @source = ""
+            # The node whose value owns an Owned node's region, or -1.
+            owner: i64 = -1
+            # The position of the parameter, or -1.
+            parameter: i64 = -1
+            # How many `region` blocks are open around it.
+            depth: usize = 0
+            offset: u32 = 0
+            line: u32 = 0
+            last_use: mutable u32 = 0
+            # The Region that values are built in here unless they belong elsewhere, or -1.
+            ambient: i64 = -1
+            # Where the first and the last literal that take a Region over end, or 0.
+            first_taken: mutable u32 = 0
+            last_taken: mutable u32 = 0
+            kind: PlacementKind
+            # False for a parameter whose region this function is not handed.
+            has_region: bool = true
+            # Whether a reference was given another referent after its declaration.
+            rebound: mutable bool = false
+            # Whether this body allocates the storage, as far as that is known.
+            allocates: mutable bool = false
+
+        struct PlacementEdge:
+            source: usize
+            target: usize
+
+        # A name that stands for storage of another node: a reference, or what a pattern or a
+        # loop binds.
+        struct PlacementAlias:
+            name: usize
+            referent: usize
+
+        # Where a value that owns a region ends: destroyed, moved into a call, or left with its
+        # scope. In a loop it has also ended before all that the next iteration does.
+        struct PlacementEnd:
+            node: usize
+            offset: u32
+            line: u32
+            moved: bool
+
+        # Expressions and statements one walk may visit before it gives up.
+        const PLACEMENT_BUDGET: usize = 400000
+
+        struct PlacementGraph:
+            nodes: mutable darray[PlacementNode] = []
+            edges: mutable darray[PlacementEdge] = []
+            aliases: mutable darray[PlacementAlias] = []
+            ends: mutable darray[PlacementEnd] = []
+
+        # A type that names a type parameter is not modeled, but whether it is a reference shows
+        # in how it is written.
+        struct PlacementParameter:
+            name: sview @source
+            value_type: ValueType
+            is_reference: bool
+            # Whether the function is handed the region that the parameter's storage is in.
+            has_region: mutable bool = true
+
+        struct PlacementWalk:
+            graph: mutable PlacementGraph
+            # Names and types only, and beside each name its node, or -1 for one that holds no
+            # storage or says itself where it lives.
+            scope: mutable Scope
+            scope_nodes: mutable darray[i64] = []
+            # The statement being walked.
+            offset: mutable u32 = 0
+            line: mutable u32 = 0
+            depth: mutable usize = 0
+            ambient: mutable i64 = -1
+            # The last offset walked so far, and where each loop around the statement starts.
+            reached: mutable u32 = 0
+            loops: mutable darray[u32] = []
+            # Whether a reference was given another referent after its declaration.
+            rebinds: mutable bool = false
+            # Whether what the function returns can hold storage.
+            returns_storage: mutable bool = true
+            budget: mutable usize = PLACEMENT_BUDGET
+            # The nodes that the lambda being walked mentions among the first `outer_names`.
+            captured: mutable darray[usize] = []
+            outer_names: mutable usize = 0
+            # The types of the parts of the last tuple that a block gave.
+            part_types: mutable darray[ValueType] = []
+
+        # The node with this identity, added when it is new. A second walk of the same body
+        # finds the nodes of the first.
+        def placement_intern(wanted: PlacementNode, graph: mutable PlacementGraph&) -> usize can[Abort.Panic, Memory.Allocate]:
+            remaining: mutable usize = graph.nodes.count
+            while remaining > 0 |remaining, wanted, graph|:
+                remaining <- remaining - 1
+                known: PlacementNode& = &graph.nodes[remaining]
+                return remaining if known.offset == wanted.offset and known.kind == wanted.kind and known.owner == wanted.owner and known.parameter == wanted.parameter and known.name == wanted.name
+            graph.nodes.push(wanted)
+            graph.nodes.count - 1
+
+        def placement_connect(sources: darray[usize]&, targets: darray[usize]&, graph: mutable PlacementGraph&) -> void can[Abort.Panic, Memory.Allocate]:
+            for source in sources |graph|:
+                for target in targets |graph|:
+                    graph.edges.push(PlacementEdge{source: source, target: target}) if source != target
+
+        # What the current statement allocates.
+        def placement_fresh(walk: mutable PlacementWalk&) -> usize can[Abort.Panic, Memory.Allocate]:
+            placement_intern(PlacementNode{kind: PlacementKind.Statement, offset: walk.offset, line: walk.line, depth: walk.depth, ambient: walk.ambient}, &walk.graph)
+
+        def placement_result(graph: mutable PlacementGraph&) -> usize can[Abort.Panic, Memory.Allocate]:
+            placement_intern(PlacementNode{kind: PlacementKind.Result}, graph)
+
+        # What the reference that CALL gives leads to.
+        def placement_lent(call: Expr, walk: mutable PlacementWalk&) -> usize can[Abort.Panic, Memory.Allocate]:
+            placement_intern(PlacementNode{kind: PlacementKind.Lent, offset: growth_call_offset(call), line: walk.line, has_region: false}, &walk.graph)
+
+        # The nodes NODE stands for: its referents, or itself.
+        def placement_referents(node: usize, graph: PlacementGraph&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            referents: darray[usize] = [alias.referent for alias in graph.aliases if alias.name == node]
+            referents if referents.count > 0 else [node]
+
+        # Whether storage can travel in a value of this type. Views are left to the analyzer,
+        # which ties each to what it looks at. An unmodeled type may carry anything.
+        def placement_type_carries(value_type: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match value_type.kind:
+                TypeKind.Unmodeled: true
+                # A function value holds what it captured.
+                TypeKind.Fn: true
+                TypeKind.Ref: placement_type_carries(ref_target_of(value_type, structs), structs)
+                TypeKind.Optional: placement_type_carries(optional_payload_of(value_type, structs), structs)
+                _: value_type_returns_caller_region(value_type, structs)
+
+        def placement_type_is_reference(value_type: ValueType, structs: StructTable&) -> bool can[Abort.Panic]:
+            value_type.kind == TypeKind.Ref or (value_type.kind == TypeKind.Optional and optional_payload_of(value_type, structs).kind == TypeKind.Ref)
+
+        # The value a reference, an optional or an optional reference leads to.
+        def placement_type_behind(value_type: ValueType, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            payload: ValueType = optional_payload_of(value_type, structs) if value_type.kind == TypeKind.Optional else copied_type(value_type)
+            ref_target_of(payload, structs) if payload.kind == TypeKind.Ref else payload
+
+        # Whether a value of this type, or an element of it, owns a region.
+        def placement_type_has_owner(value_type: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            behind: ValueType = placement_type_behind(value_type, structs)
+            match behind.kind:
+                TypeKind.Array: placement_type_has_owner(array_element_of(behind, structs), structs)
+                TypeKind.DArray: placement_type_has_owner(darray_element_of(behind, structs), structs)
+                _: aggregate_owns_region(behind, structs)
+
+        # The field that holds the region FIELD of a struct lives in, "" when it lives where
+        # the struct does.
+        def placement_region_of_field(value_type: ValueType, field: sview, structs: mutable StructTable&) -> sview @source can[Abort.Panic]:
+            return "" if field == "" or structs.annotations.region_borne_fields.count == 0
+            owner_type: ValueType = placement_type_behind(value_type, structs)
+            return "" if owner_type.kind != TypeKind.Struct or owner_type.bits.usize() >= structs.records.names.count
+            owner: sview = structs.records.names[owner_type.bits.usize()]
+            for row in structs.annotations.region_borne_fields |region: sview @source = ""| -> region:
+                region <- row.region if row.owner == owner and row.field == field else region
+
+        def placement_owned(owner: usize, region: sview @source, graph: mutable PlacementGraph&) -> usize can[Abort.Panic, Memory.Allocate]:
+            placement_intern(PlacementNode{kind: PlacementKind.Owned, name: region, owner: owner.i64()}, graph)
+
+        # Whether NODE is the storage of a region that this body opens.
+        def placement_is_opened(node: usize, graph: PlacementGraph&) -> bool can[Abort.Panic]:
+            graph.nodes[node].kind == PlacementKind.Owned and graph.nodes[graph.nodes[node].owner.usize()].kind == PlacementKind.Region
+
+        # Declare the region NAME that the current statement opens.
+        def placement_open_region(name: sview @source, walk: mutable PlacementWalk&) -> void can[Abort.Panic, Memory.Allocate]:
+            opened: usize = placement_intern(PlacementNode{kind: PlacementKind.Region, name: name, offset: walk.offset, line: walk.line, depth: walk.depth}, &walk.graph)
+            placement_declare(name, unmodeled_type(), opened.i64(), walk)
+            walk.ambient <- opened.i64()
+
+        # The nodes whose storage the place EXPRESSION names is part of.
+        def placement_place(expression: Expr, walk: mutable PlacementWalk&, structs: mutable StructTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            index: i64 = lookup_index(&walk.scope, region_growth_root(expression))
+            return [] if index < 0 or walk.scope_nodes[index.usize()] < 0
+            bases: darray[usize] = placement_referents(walk.scope_nodes[index.usize()].usize(), &walk.graph)
+            region: sview @source = placement_region_of_field(walk.scope.types[index.usize()], growth_first_field(expression), structs)
+            return bases if region == ""
+            [placement_owned(base, region, &walk.graph) for base in bases]
+
+        def placement_declare(name: sview @source, value_type: ValueType, node: i64, walk: mutable PlacementWalk&) -> void can[Abort.Panic, Memory.Allocate]:
+            walk.scope.names.push(name)
+            walk.scope.types.push(value_type)
+            walk.scope_nodes.push(node)
+
+        # Forget the names declared since MARK. The values among them that own a region end here.
+        def placement_leave_scope(mark: usize, walk: mutable PlacementWalk&, structs: StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            if structs.annotations.region_borne_fields.count > 0:
+                for row in mark..<walk.scope.names.count |walk, structs|:
+                    continue if walk.scope_nodes[row] < 0 or not aggregate_owns_region(walk.scope.types[row], structs)
+                    placement_end_node(walk.scope_nodes[row].usize(), walk.reached, false, walk)
+            walk.scope.names <- walk.scope.names.truncate(mark)
+            walk.scope.types <- walk.scope.types.truncate(mark)
+            walk.scope_nodes <- walk.scope_nodes.truncate(mark)
+
+        # The value of NODE ends at OFFSET, and a region it owns ends with it.
+        def placement_end_node(node: usize, offset: u32, moved: bool, walk: mutable PlacementWalk&) -> void can[Abort.Panic, Memory.Allocate]:
+            walk.graph.ends.push(PlacementEnd{node: node, offset: offset, line: walk.line, moved: moved})
+            for start in walk.loops |walk, node, moved|:
+                walk.graph.ends.push(PlacementEnd{node: node, offset: start, line: walk.line, moved: moved})
+
+        # Declare NAME, which stands for storage of the nodes in VALUES.
+        def placement_bind(name: sview @source, value_type: ValueType, values: darray[usize]&, offset: u32, walk: mutable PlacementWalk&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            return if name == "" or name == "_"
+            if values.count == 0 or not placement_type_carries(value_type, structs):
+                placement_declare(name, value_type, -1, walk)
+                return
+            node: usize = placement_intern(PlacementNode{kind: PlacementKind.Local, name: name, offset: offset, line: walk.line, depth: walk.depth, ambient: walk.ambient}, &walk.graph)
+            placement_add_referents(node, values, walk)
+            placement_declare(name, value_type, node.i64(), walk)
+
+        def placement_add_referents(node: usize, values: darray[usize]&, walk: mutable PlacementWalk&) -> void can[Abort.Panic, Memory.Allocate]:
+            for value in values |walk|:
+                continue if value == node or (any alias in walk.graph.aliases where alias.name == node and alias.referent == value)
+                walk.graph.aliases.push(PlacementAlias{name: node, referent: value})
+
+        # Every name PATTERN binds stands for a part of the matched value.
+        def placement_bind_pattern(pattern: Ast::Pattern, values: darray[usize]&, offset: u32, walk: mutable PlacementWalk&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            match pattern:
+                Pattern.Binding(name) | Pattern.Rest(name):
+                    placement_bind(name, unmodeled_type(), values, offset, walk, structs)
+                Pattern.TypeBind(_, binder):
+                    placement_bind(binder, unmodeled_type(), values, offset, walk, structs)
+                Pattern.Variant(_, parts) | Pattern.Struct(_, parts) | Pattern.Field(_, parts) | Pattern.Tuple(parts) | Pattern.Or(parts):
+                    for part in parts |values, offset, walk, structs|:
+                        placement_bind_pattern(part, values, offset, walk, structs)
+                Pattern.As(name, parts):
+                    placement_bind(name, unmodeled_type(), values, offset, walk, structs)
+                    for part in parts |values, offset, walk, structs|:
+                        placement_bind_pattern(part, values, offset, walk, structs)
+                _:
+                    pass

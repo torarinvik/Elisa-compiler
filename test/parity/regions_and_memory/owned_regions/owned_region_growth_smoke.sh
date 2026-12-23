@@ -138,9 +138,9 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     0 if clean else 8
 PROGRAM
 
-# A callee builds its result in the region of the first container it grows. When that region
-# ends with the calling function, the result would be freed with it, so the call is refused.
-refused result_of_local_owner 'returns storage that would live in the owner it grows' <<'PROGRAM'
+# A callee that grows a container of an owner builds its result in the region its caller gives
+# for the result, so the result outlives an owner that ends with the calling function.
+runs result_of_local_owner <<'PROGRAM'
 error Bad:
     Worse
 
@@ -160,6 +160,12 @@ def listed(values: mutable darray[i64]&, count: i64) -> darray[i64] error[Bad] c
 def result() -> darray[i64] error[Bad] can[Memory.Allocate, Abort.Panic]:
     holder: mutable Holder = opened()
     try listed(&holder.numbers, 100)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    kept: darray[i64] = try result() else []
+    scratch: darray[i64] = [-7 for _ in 0..<30000]
+    return 2 if scratch[5] != -7
+    0 if kept.count == 100 and (all index in 0..<100 where kept[index] == index.i64()) else 1
 PROGRAM
 
 # What a function leaves in the fields of a value that owns a region is built in that region,
@@ -248,19 +254,6 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
         return 9 if not scribble()
         return (way + 1).i32() if not whole(handle)
     0
-PROGRAM
-
-# Two owners have no region in common, so a body that leaves storage in both is refused.
-refused stored_in_two_holders 'may alias storage in different caller regions' <<'PROGRAM'
-struct Holder:
-    memory: owned region
-    values: mutable darray[i64] @memory
-
-def both(first: mutable Holder&, second: mutable Holder&) -> void can[Memory.Allocate, Abort.Panic]:
-    left: darray[i64] = [index for index in 0..<100]
-    right: darray[i64] = [index for index in 0..<100]
-    first.values <- left
-    second.values <- right
 PROGRAM
 
 # A C export gives its target a region for each container the target grows. The region ends

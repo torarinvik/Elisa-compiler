@@ -1,0 +1,273 @@
+# The storage a value may hold, for the graph of placement_graph.elisa: walking an expression
+# gives the nodes whose storage its value keeps, and adds an edge for whatever a call in it
+# stores in one of its arguments.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Walk EXPRESSION for what its calls store, whatever its value is used for.
+        def placement_visit(expression: Expr, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            _ = placement_values(expression, walk, fns, structs, generics)
+
+        def placement_visit_all(expressions: darray[Expr]&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for expression in expressions |walk, fns, structs, generics|:
+                placement_visit(expression, walk, fns, structs, generics)
+
+        def placement_type_of(expression: Expr, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            expression_type(expression, &walk.scope, fns, structs, generics)
+
+        def placement_carries(expression: Expr, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            placement_type_carries(placement_type_of(expression, walk, fns, structs, generics), structs)
+
+        def placement_joined(first: darray[usize], second: darray[usize]) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            [held for part in [first, second] for held in part]
+
+        # HELD, and what the statement being walked allocates.
+        def placement_with_fresh(held: darray[usize], walk: mutable PlacementWalk&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            allocated: darray[usize] = [placement_fresh(walk)]
+            placement_mark_allocating(allocated, &walk.graph)
+            placement_joined(held, allocated)
+
+        # What the values of all EXPRESSIONS together hold.
+        def placement_union(expressions: darray[Expr]&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for expression in expressions |walk, structs, generics, held: darray[usize] = []| -> held:
+                value: darray[usize] = placement_values(expression, walk, fns, structs, generics)
+                held.extend(value)
+
+        # A literal container: what its elements hold, and the storage it allocates itself.
+        def placement_container(elements: darray[Expr]&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            held: darray[usize] = placement_union(elements, walk, fns, structs, generics)
+            placement_with_fresh(held, walk) if elements.count > 0 else held
+
+        def placement_mention(name: sview, offset: u32, walk: mutable PlacementWalk&) -> void can[Abort.Panic]:
+            walk.reached <- offset if offset > walk.reached
+            index: i64 = lookup_index(&walk.scope, name)
+            return if index < 0 or walk.scope_nodes[index.usize()] < 0
+            node: usize = walk.scope_nodes[index.usize()].usize()
+            walk.captured.push(node) if index.usize() < walk.outer_names
+            walk.graph.nodes[node].last_use <- offset if offset > walk.graph.nodes[node].last_use
+            # To use a reference is to use what it refers to.
+            for referent in placement_referents(node, &walk.graph) |walk, offset|:
+                walk.graph.nodes[referent].last_use <- offset if offset > walk.graph.nodes[referent].last_use
+
+        # A part reached through a name or a call: `holder.rows[0].items`, `holder_at(index).rows`.
+        def placement_part(expression: Expr, inner: Expr, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            held: darray[usize] = placement_values(inner, walk, fns, structs, generics)
+            return [] if not placement_carries(expression, walk, fns, structs, generics)
+            return placement_place(expression, walk, structs) if region_growth_root(expression) != ""
+            field: sview = match expression:
+                Expr.Field(_, name, _): name
+                _: ""
+            region: sview @source = placement_region_of_field(placement_type_of(inner, walk, fns, structs, generics), field, structs)
+            return held if region == ""
+            [placement_owned(owner, region, &walk.graph) for owner in held]
+
+        # A lambda holds what its body mentions of this function, whatever it does with it.
+        def placement_lambda(parameters: darray[sview @source]&, body: darray[Stmt]&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            mark: usize = walk.scope.names.count
+            first: usize = walk.captured.count
+            outer_names: usize = walk.outer_names
+            returns_storage: bool = walk.returns_storage
+            walk.outer_names <- mark
+            walk.returns_storage <- false
+            for parameter in parameters |walk|:
+                placement_declare(parameter, unmodeled_type(), -1, walk)
+            placement_statements(body, walk, fns, structs, generics)
+            placement_leave_scope(mark, walk, structs)
+            walk.outer_names <- outer_names
+            walk.returns_storage <- returns_storage
+            captured: darray[usize] = [walk.captured[row] for row in first..<walk.captured.count]
+            placement_with_fresh(captured, walk)
+
+        # The value of the arms of a `match` or `catch` on something that holds HELD.
+        def placement_arms(arms: darray[MatchArm]&, held: darray[usize]&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for arm in arms |walk, structs, generics, yielded: darray[usize] = []| -> yielded:
+                mark: usize = walk.scope.names.count
+                placement_bind_pattern(arm.pattern, held, arm.pos.offset, walk, structs)
+                placement_visit(arm.guard, walk, fns, structs, generics)
+                value: darray[usize] = placement_body_value(arm.body, walk, fns, structs, generics)
+                placement_leave_scope(mark, walk, structs)
+                yielded.extend(value)
+
+        # Walk BODY and give what its last expression holds, the value a block yields.
+        def placement_body_value(body: darray[Stmt]&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return [] if body.count == 0
+            leading: darray[Stmt] = [body[row] for row in 0..<body.count - 1]
+            placement_statements(leading, walk, fns, structs, generics)
+            if body[body.count - 1] is Stmt.Expr(value, _):
+                return placement_values(value, walk, fns, structs, generics)
+            placement_statement(body[body.count - 1], walk, fns, structs, generics)
+            []
+
+        # `source is pattern`: what the pattern binds stands for a part of the source.
+        def placement_test(source: Expr, pattern: Expr, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            held: darray[usize] = placement_values(source, walk, fns, structs, generics)
+            match pattern:
+                Expr.Ident(name, position):
+                    source_type: ValueType = placement_type_of(source, walk, fns, structs, generics)
+                    bound: ValueType = optional_payload_of(source_type, structs) if source_type.kind == TypeKind.Optional else source_type
+                    placement_bind(name, bound, held, position.offset, walk, structs)
+                Expr.Call(_, parts, _, _) | Expr.Tuple(parts, _):
+                    for part in parts |held, walk, structs|:
+                        if part is Expr.Ident(name, position):
+                            placement_bind(name, unmodeled_type(), held, position.offset, walk, structs)
+                Expr.Construct(_, fields, _):
+                    for field in fields |held, walk, structs|:
+                        if field.value is Expr.Ident(name, position):
+                            placement_bind(name, unmodeled_type(), held, position.offset, walk, structs)
+                _:
+                    pass
+
+        # Bind the variables of a loop or comprehension over ITERABLE.
+        def placement_iterate(variables: darray[sview @source]&, iterable: Expr, offset: u32, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            held: darray[usize] = placement_values(iterable, walk, fns, structs, generics)
+            source_type: ValueType = placement_type_behind(placement_type_of(iterable, walk, fns, structs, generics), structs)
+            element: ValueType = darray_element_of(source_type, structs) if source_type.kind == TypeKind.DArray and variables.count == 1 else unmodeled_type()
+            for variable in variables |held, element, offset, walk, structs|:
+                placement_bind(variable, element, held, offset, walk, structs)
+
+        # The region of this body that a literal with FIELDS moves into its field REGION_FIELD,
+        # or -1.
+        def placement_region_taken(region_field: sview, fields: darray[Ast::FieldInit]&, walk: mutable PlacementWalk&) -> i64 can[Abort.Panic]:
+            for field in fields |walk, taken: i64 = -1| -> taken:
+                continue if region_field == "" or field.name != region_field
+                if field.value is Expr.Move(moved, _):
+                    index: i64 = lookup_index(&walk.scope, region_growth_root(moved))
+                    continue if index < 0 or walk.scope_nodes[index.usize()] < 0
+                    node: i64 = walk.scope_nodes[index.usize()]
+                    taken <- node if walk.graph.nodes[node.usize()].kind == PlacementKind.Region
+
+        # Whether a value of VALUE_TYPE is numbers through and through, and so holds no storage.
+        def placement_type_is_numbers(value_type: ValueType, structs: StructTable&) -> bool can[Abort.Panic]:
+            match value_type.kind:
+                TypeKind.Array: placement_type_is_numbers(structs.interned_types.array_elements[value_type.bits.usize()], structs)
+                TypeKind.Optional: placement_type_is_numbers(optional_payload_of(value_type, structs), structs)
+                _: value_type_is_region_free(value_type, structs)
+
+        # Whether FIELD of a literal of LITERAL_TYPE is such a value. What is written there does
+        # not always tell: `[1, 2]` is a fixed array only because of the field.
+        def placement_field_is_numbers(literal_type: ValueType, field: sview, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            return false if literal_type.kind != TypeKind.Struct or literal_type.bits.usize() >= structs.records.names.count
+            slot: usize = literal_type.bits.usize()
+            position: i64 = field_index_of(structs, slot, field)
+            position >= 0 and placement_type_is_numbers(copied_type(structs.records.field_types[structs.records.field_start[slot] + position.usize()]), structs)
+
+        # A struct literal holds what its fields hold. When it takes over a region of this body,
+        # what the fields that live there keep belongs in that region, and the literal holds
+        # the region.
+        def placement_literal(expression: Expr, fields: darray[Ast::FieldInit]&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            literal_type: ValueType = placement_type_of(expression, walk, fns, structs, generics)
+            regions: mutable darray[usize] = []
+            held: mutable darray[usize] = []
+            for field in fields |regions, held, walk, structs, generics|:
+                value: darray[usize] = placement_values(field.value, walk, fns, structs, generics)
+                continue if value.count > 0 and placement_field_is_numbers(literal_type, field.name, structs)
+                region_field: sview @source = placement_region_of_field(literal_type, field.name, structs)
+                taken: i64 = placement_region_taken(region_field, fields, walk)
+                if taken < 0:
+                    held.extend(value)
+                    continue
+                storage: darray[usize] = [placement_owned(taken.usize(), "", &walk.graph)]
+                placement_connect(value, storage, &walk.graph)
+                regions.push(taken.usize())
+            for region in regions |walk|:
+                walk.graph.nodes[region].first_taken <- walk.reached if walk.graph.nodes[region].first_taken == 0
+                walk.graph.nodes[region].last_taken <- walk.reached
+            held
+
+        # Walk EXPRESSION and give the nodes whose storage its value may hold.
+        def placement_values(expression: Expr, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return [] if walk.budget == 0
+            walk.budget <- walk.budget - 1
+            match expression:
+                Expr.Ident(name, position):
+                    placement_mention(name, position.offset, walk)
+                    placement_place(expression, walk, structs)
+                Expr.Field(object, _, _):
+                    placement_part(expression, object, walk, fns, structs, generics)
+                Expr.Index(object, index, _):
+                    placement_visit(index, walk, fns, structs, generics)
+                    placement_part(expression, object, walk, fns, structs, generics)
+                Expr.IndexN(object, indexes, _):
+                    placement_visit_all(indexes, walk, fns, structs, generics)
+                    placement_part(expression, object, walk, fns, structs, generics)
+                Expr.Slice(object, low, high, _):
+                    placement_visit(low, walk, fns, structs, generics)
+                    placement_visit(high, walk, fns, structs, generics)
+                    placement_part(expression, object, walk, fns, structs, generics)
+                Expr.Paren(inner, _) | Expr.Move(inner, _):
+                    placement_values(inner, walk, fns, structs, generics)
+                # An operator of a type builds a new value; `-1`, `&place` and the like do not.
+                Expr.Unary(operator, inner, _):
+                    held: darray[usize] = placement_values(inner, walk, fns, structs, generics)
+                    return held if held.count == 0 or (operator != TokenKind.Minus and operator != TokenKind.Tilde) or not placement_carries(expression, walk, fns, structs, generics)
+                    placement_with_fresh(held, walk)
+                Expr.Binary(left, operator, right, _):
+                    if operator == TokenKind.Is:
+                        placement_test(left, right, walk, fns, structs, generics)
+                        return []
+                    operands: darray[Expr] = [left, right]
+                    held: darray[usize] = placement_union(operands, walk, fns, structs, generics)
+                    return [] if held.count == 0 or not placement_carries(expression, walk, fns, structs, generics)
+                    placement_with_fresh(held, walk)
+                Expr.If(condition, then_value, else_value, _):
+                    placement_visit(condition, walk, fns, structs, generics)
+                    branches: darray[Expr] = [then_value, else_value]
+                    placement_union(branches, walk, fns, structs, generics)
+                Expr.Refinement(fallback, guarded, _):
+                    alternatives: darray[Expr] = [fallback, guarded]
+                    placement_union(alternatives, walk, fns, structs, generics)
+                Expr.Array(elements, _) | Expr.SetLit(elements, _):
+                    placement_container(elements, walk, fns, structs, generics)
+                Expr.Tuple(elements, _):
+                    placement_union(elements, walk, fns, structs, generics)
+                Expr.DictLit(entries, _):
+                    parts: darray[Expr] = [part for entry in entries for part in [entry.key, entry.value]]
+                    placement_container(parts, walk, fns, structs, generics)
+                Expr.Construct(_, fields, _):
+                    placement_literal(expression, fields, walk, fns, structs, generics)
+                Expr.RecordUpdate(base, fields, _):
+                    values: darray[Expr] = [field.value for field in fields]
+                    kept: darray[usize] = placement_values(base, walk, fns, structs, generics)
+                    replaced: darray[usize] = placement_union(values, walk, fns, structs, generics)
+                    placement_joined(kept, replaced)
+                Expr.Match(scrutinee, arms, _):
+                    held: darray[usize] = placement_values(scrutinee, walk, fns, structs, generics)
+                    placement_arms(arms, held, walk, fns, structs, generics)
+                Expr.Catch(guarded, arms, _):
+                    held: darray[usize] = placement_values(guarded, walk, fns, structs, generics)
+                    handled: darray[usize] = placement_arms(arms, held, walk, fns, structs, generics)
+                    placement_joined(held, handled)
+                Expr.GetElse(guarded, recovery, _):
+                    kept: darray[usize] = placement_values(guarded, walk, fns, structs, generics)
+                    recovered: darray[usize] = placement_body_value(recovery, walk, fns, structs, generics)
+                    placement_joined(kept, recovered)
+                Expr.Comprehension(variable, iterable, condition, body, position, _):
+                    mark: usize = walk.scope.names.count
+                    walk.loops.push(position.offset)
+                    variables: darray[sview @source] = [variable]
+                    placement_iterate(variables, iterable, position.offset, walk, fns, structs, generics)
+                    placement_visit(condition, walk, fns, structs, generics)
+                    held: darray[usize] = placement_values(body, walk, fns, structs, generics)
+                    placement_leave_scope(mark, walk, structs)
+                    _ = walk.loops.pop()
+                    placement_with_fresh(held, walk)
+                Expr.Block(statements, value, _, _):
+                    mark: usize = walk.scope.names.count
+                    placement_statements(statements, walk, fns, structs, generics)
+                    held: darray[usize] = placement_values(value, walk, fns, structs, generics)
+                    walk.part_types <- placement_written_types(value, walk, fns, structs, generics)
+                    placement_leave_scope(mark, walk, structs)
+                    held
+                Expr.Lambda(parameters, body, _):
+                    placement_lambda(parameters, body, walk, fns, structs, generics)
+                # The storage of `new[region] value` is the named region's.
+                Expr.RegionNew(operand, _, _):
+                    placement_visit(operand, walk, fns, structs, generics)
+                    []
+                Expr.StaticEffectCall(_, _, _, _, _, _):
+                    candidates: darray[Expr] = region_static_effect_candidate_calls(expression)
+                    placement_union(candidates, walk, fns, structs, generics)
+                Expr.Call(callee, arguments, labels, _):
+                    placement_call(expression, callee, arguments, labels, walk, fns, structs, generics)
+                _: []

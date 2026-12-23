@@ -1,0 +1,58 @@
+# Which parameters need their caller's region because of what a function stores.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # The parameters and the local references met so far, for the types of the places that
+        # a store names.
+        def region_store_scope(params: darray[ParamDecl]&, structs: mutable StructTable&) -> Scope can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            names: mutable darray[sview @source] = [param.name for param in params]
+            types: mutable darray[ValueType] = [annotation_value_type(param.type_expression, structs) for param in params]
+            for index in 0..<structs.regions.references.names.count |names, types, structs|:
+                names.push(structs.regions.references.names[index])
+                types.push(copied_type(structs.regions.references.types[index]))
+            Scope{names: names, types: types, slots: [], pool_names: [], group_names: [], deferred: []}
+
+        # The values of `first, second` and `(first, second)`, as an assignment to several places
+        # writes them, or none for another expression.
+        def written_parts(value: Expr) -> darray[Expr] can[Abort.Panic, Memory.Allocate]:
+            match value:
+                Expr.Paren(inner, _): written_parts(inner)
+                Expr.Array(parts, _) | Expr.Tuple(parts, _): parts.clone()
+                _: []
+
+        # STORING freshly built region storage into a parameter's place (`rows[0] <- fresh`,
+        # `p.items <- built`, `p.desk <- start()` for a struct holding darrays) escapes it to the
+        # caller just as growth does: without the caller's arena `fresh` died with this function's
+        # (use-after-free; stage0 threads the region, paramFieldAssignedFreshContainer).
+        def region_scan_store(target: Expr, operator: TokenKind, value: Expr, params: darray[ParamDecl]&, flags: mutable darray[bool]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match target:
+                # Replacing a growable output reference needs its caller arena.
+                # A scalar member write is not growth of the containing struct.
+                Expr.Ident(assigned, _):
+                    # `place = &table.row` declares a name, and replaces nothing.
+                    declares: bool = operator == TokenKind.Assign and not (any param in params where param.name == assigned)
+                    region_mark_root(assigned, params, flags, structs) if not declares and not structs.memory.region_scan_inference_only
+                Expr.Array(targets, _):
+                    # `first, second = value` declares the names.
+                    return if operator == TokenKind.Assign
+                    written: darray[Expr] = written_parts(value)
+                    paired: bool = written.count == targets.count
+                    branches: darray[Expr] = [] if paired else Ast::yielded_values(value)
+                    for branch in branches |target, operator, params, flags, structs|:
+                        region_scan_store(target, operator, branch, params, flags, structs)
+                    return if branches.count > 0
+                    for index in 0..<targets.count |targets, written, paired, operator, value, params, flags, structs|:
+                        region_scan_store(targets[index], operator, written[index] if paired else value, params, flags, structs)
+                _:
+                    return if structs.memory.region_scan_inference_only and not (target is Expr.Field(_, _, _))
+                    store_scope: mutable Scope = region_store_scope(params, structs)
+                    is_operator_update: bool = struct_operator_method(compound_operator_of(operator)) != "" and region_store_target_owns_storage(target, store_scope, structs)
+                    # The type of a reference like `place = &table.row` is not known yet.
+                    typed: bool = structs.memory.region_scan_skips_in_blocks or lookup_index(store_scope, region_growth_root(target)) >= 0
+                    fresh: bool = region_store_keeps_fresh_storage(target, value, params, store_scope, structs) if typed else (any held in region_held_values(value) where region_store_value_allocates(held, params))
+                    if is_operator_update or fresh:
+                        for position in region_parameters_behind(target, params, structs) |flags|:
+                            flags[position] <- true
+                    elif structs.regions.kept.recording:
+                        region_record_kept(target, value, params, structs)

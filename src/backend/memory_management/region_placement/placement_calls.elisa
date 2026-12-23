@@ -1,0 +1,194 @@
+# What a call keeps: which arguments end up in its result or in another argument
+# (placement_contracts.elisa), for the graph of placement_graph.elisa.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # The arguments of a call, the receiver of a method first, and what each one holds.
+        struct PlacementCall:
+            arguments: darray[Expr]
+            labels: darray[sview @source]
+            held: mutable darray[usize] = []
+            held_start: mutable darray[usize] = [0]
+            # What the arguments hold that own regions, `holder` or `&holder`.
+            owners: mutable darray[usize] = []
+
+        def placement_held(call: PlacementCall&, position: usize) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            [call.held[row] for row in call.held_start[position]..<call.held_start[position + 1]]
+
+        # A value that owns a region and is given away ends with the call, for all this body
+        # knows.
+        def placement_end_argument(argument: Expr, walk: mutable PlacementWalk&, structs: StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            return if structs.annotations.region_borne_fields.count == 0
+            if argument is Expr.Move(Expr.Ident(name, position), _):
+                placement_end_value(name, position.offset, true, walk) if aggregate_owns_region(lookup_type(&walk.scope, name), structs)
+
+        def placement_call_of(arguments: darray[Expr], labels: darray[sview @source], walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> PlacementCall can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            call: mutable PlacementCall = PlacementCall{arguments: arguments, labels: labels}
+            for argument in arguments |call, walk, fns, structs, generics|:
+                held: darray[usize] = placement_values(argument, walk, fns, structs, generics)
+                call.held.extend(held)
+                call.held_start.push(call.held.count)
+                call.owners.extend(held) if growth_first_field(argument) == "" and placement_type_has_owner(lookup_type(&walk.scope, region_growth_root(argument)), structs)
+                placement_end_argument(argument, walk, structs)
+            call
+
+        # The argument for the parameter at POSITION of a function whose parameters have these
+        # NAMES, or -1 when it is left to its default.
+        def placement_argument_at(call: PlacementCall&, names: darray[sview @source]&, position: usize) -> i64 can[Abort.Panic, Memory.Allocate]:
+            return position.i64() if position < call.arguments.count and not (any label in call.labels where label != "")
+            named_argument_index(call.labels, names, 0, names.count, 0, position)
+
+        # The nodes of one side of a contract in this call.
+        def placement_contract_side(position: i64, region: sview @source, names: darray[sview @source]&, call: PlacementCall&, walk: mutable PlacementWalk&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            argument: i64 = placement_argument_at(call, names, position.usize())
+            return [] if argument < 0 or argument.usize() >= call.arguments.count
+            held: darray[usize] = placement_held(call, argument.usize())
+            return held if region == ""
+            [placement_owned(node, region, &walk.graph) for node in held]
+
+        # Apply what is known of the callee with KEY to the call at EXPRESSION, and give what its
+        # result holds.
+        def placement_apply_contract(expression: Expr, key: usize, names: darray[sview @source]&, call: PlacementCall&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            placement_require_contract(key, fns, structs, generics)
+            result: mutable darray[usize] = []
+            for kept in placement_contract_rows(key, structs) |expression, result, names, call, walk|:
+                if kept.source == PLACEMENT_ALLOCATED:
+                    result.extend(placement_with_fresh([], walk))
+                    continue
+                sources: darray[usize] = placement_contract_side(kept.source, kept.source_region, names, call, walk)
+                if kept.sink == PLACEMENT_UNNAMED:
+                    unnamed: darray[usize] = [placement_lent(expression, walk)] if sources.count > 0 else []
+                    placement_connect(sources, unnamed, &walk.graph)
+                elif kept.sink < 0:
+                    result.extend(sources)
+                else:
+                    sinks: darray[usize] = placement_contract_side(kept.sink, kept.sink_region, names, call, walk)
+                    placement_connect(sources, sinks, &walk.graph)
+            result
+
+        def placement_takes_address(argument: Expr) -> bool:
+            match argument:
+                Expr.Unary(operator, _, _): operator == TokenKind.Ampersand
+                _: false
+
+        # What the function values, casts and constructors the tables do not know keep: any
+        # argument may be in the result, and what one can hold may be left in it.
+        def placement_unknown_call(calls_value: bool, call: PlacementCall&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return call.held.clone() if not calls_value
+            types: darray[ValueType] = [placement_type_of(argument, walk, fns, structs, generics) for argument in call.arguments]
+            for sink in 0..<call.arguments.count |call, types, walk, structs|:
+                continue if types[sink].kind != TypeKind.Ref and not placement_takes_address(call.arguments[sink])
+                sinks: darray[usize] = placement_held(call, sink)
+                for source in 0..<call.arguments.count |sink, sinks, call, types, walk, structs|:
+                    continue if source == sink or not iteration_type_absorbs(iteration_place_type(types[sink], structs), types[source], structs)
+                    sources: darray[usize] = placement_held(call, source)
+                    placement_connect(sources, sinks, &walk.graph)
+            call.held.clone()
+
+        # The regions of this body that a call is given. What the result, when it CARRIES storage,
+        # or an argument that owns regions may have taken over ends with that value; otherwise
+        # the region ends here.
+        def placement_given_regions(carries: bool, call: PlacementCall&, walk: mutable PlacementWalk&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            regions: darray[usize] = [held for held in call.held if walk.graph.nodes[held].kind == PlacementKind.Region]
+            placement_connect(regions, call.owners, &walk.graph)
+            reached: u32 = walk.reached
+            for region in regions |walk|:
+                _ = placement_owned(region, "", &walk.graph)
+                walk.graph.nodes[region].last_taken <- reached
+                placement_end_node(region, reached, true, walk) if not carries and call.owners.count == 0
+            regions
+
+        # Whether a call of CALLEE can reach a function that module OWNER declares. A method, or
+        # a name that no visible module declares, can reach every function of its name.
+        def placement_reaches(callee: Expr, owner: sview, fns: FnTable&, structs: StructTable&, generics: GenericTable&) -> bool can[Abort.Panic]:
+            match callee:
+                Expr.Ident(name, _):
+                    visible: VisibleCall = visible_call(fns, generics, structs, name)
+                    return true if visible.ambiguous or not visible_call_found(visible)
+                    visible_call_owner(fns, generics, visible) == owner
+                Expr.Scope(module_path, _, _): enum_scope_path_rank(owner, module_path, structs) >= 0
+                Expr.Index(applied, _, _): placement_reaches(applied, owner, fns, structs, generics)
+                Expr.IndexN(applied, _, _): placement_reaches(applied, owner, fns, structs, generics)
+                _: true
+
+        # Whether CALLEE says its module, so that it is no value of the body.
+        def placement_names_module(callee: Expr) -> bool can[Abort.Panic]:
+            match callee:
+                Expr.Scope(_, _, _): true
+                Expr.Index(applied, _, _): placement_names_module(applied)
+                Expr.IndexN(applied, _, _): placement_names_module(applied)
+                _: false
+
+        def placement_parameter_names(key: usize, fns: FnTable&, generics: GenericTable&) -> darray[sview @source] can[Abort.Panic, Memory.Allocate]:
+            row: usize = key / 2
+            return [fns.param_names[fns.param_start[row] + position] for position in 0..<fns.param_count[row]] if key % 2 == 0
+            match generics.decls[row]:
+                Decl.Func(_, params, _, _, _, _, _): [parameter.name for parameter in params]
+                _: []
+
+        # The contract keys of the functions that a call of CALLEE with COUNT arguments may
+        # reach. Functions of other modules count only where the call does not tell its module.
+        def placement_called_functions(callee: Expr, count: usize, fns: FnTable&, structs: StructTable&, generics: GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            name: sview = region_callee_name(callee)
+            row: mutable i64 = first_function_named(fns, name)
+            functions: darray[usize] = while row >= 0 |row, keys: mutable darray[usize] = []| -> keys:
+                keys.push(row.usize() * 2) if fns.param_count[row.usize()] >= count
+                row <- next_function_named(fns, name, row)
+            slot: mutable i64 = name_chain_first(generics.name_buckets, generics.name_next, generics.names, name)
+            templates: darray[usize] = while slot >= 0 |slot, keys: mutable darray[usize] = []| -> keys:
+                keys.push(slot.usize() * 2 + 1) if generics.decls[slot.usize()] is Decl.Func(_, params, _, _, _, _, _) and params.count >= count
+                slot <- name_chain_next(generics.name_buckets, generics.name_next, generics.names, name, slot)
+            named: darray[usize] = placement_joined(functions, templates)
+            return named if named.count < 2
+            reached: darray[usize] = [key for key in named if placement_reaches(callee, fns.owners[key / 2] if key % 2 == 0 else generics.owners[key / 2], fns, structs, generics)]
+            reached if reached.count > 0 else named
+
+        # A method of a built-in container that leaves its arguments in the container.
+        def placement_storing_method(method: sview) -> bool:
+            region_growth_method(method) or method == "set"
+
+        def placement_call(expression: Expr, callee: Expr, arguments: darray[Expr]&, labels: darray[sview @source]&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            name: sview = region_callee_name(callee)
+            receiver: Expr = match callee:
+                Expr.Field(object, _, _): object
+                _: Expr.Absent
+            is_method: bool = not (receiver is Expr.Absent)
+            passed: mutable darray[Expr] = [receiver] if is_method else []
+            passed.extend(arguments)
+            passed_labels: mutable darray[sview @source] = [""] if is_method else []
+            passed_labels.extend([labels[row] if row < labels.count else "" for row in 0..<arguments.count])
+            call: PlacementCall = placement_call_of(passed, passed_labels, walk, fns, structs, generics)
+            carries: bool = placement_carries(expression, walk, fns, structs, generics)
+            result: mutable darray[usize] = []
+            given: darray[usize] = placement_given_regions(carries, call, walk)
+            result.extend(given)
+            called_functions: darray[usize] = placement_called_functions(callee, call.arguments.count, fns, structs, generics)
+            known: bool = called_functions.count > 0
+            for key in called_functions |expression, call, walk, fns, structs, generics, result|:
+                names: darray[sview @source] = placement_parameter_names(key, fns, generics)
+                kept: darray[usize] = placement_apply_contract(expression, key, names, call, walk, fns, structs, generics)
+                result.extend(kept)
+            if is_method and placement_storing_method(name) and (not known or placement_type_behind(placement_type_of(receiver, walk, fns, structs, generics), structs).kind != TypeKind.Struct):
+                container: darray[usize] = placement_held(&call, 0)
+                placement_mark_allocating(container, &walk.graph)
+                for position in 1..<call.arguments.count |call, container, walk|:
+                    stored: darray[usize] = placement_held(&call, position)
+                    placement_connect(stored, container, &walk.graph)
+                return container if not known
+            calls_value: bool = lookup_index(&walk.scope, name) >= 0 and not is_method and not placement_names_module(callee)
+            if (calls_value or not known) and not (is_method and name == "clone"):
+                kept: darray[usize] = placement_unknown_call(calls_value, call, walk, fns, structs, generics)
+                result.extend(kept)
+            if calls_value:
+                called: darray[usize] = placement_values(callee, walk, fns, structs, generics)
+                result.extend(called)
+            return [] if not carries
+            result.extend(placement_with_fresh([], walk)) if calls_value or (is_method and not known and name == "clone")
+            # A reference that comes from none of the arguments.
+            if result.count == 0 and placement_type_is_reference(placement_type_of(expression, walk, fns, structs, generics), structs):
+                lent: usize = placement_lent(expression, walk)
+                return [lent]
+            allocated: usize = placement_fresh(walk)
+            result.push(allocated)
+            result

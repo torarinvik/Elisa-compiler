@@ -40,6 +40,43 @@ extend Backend:
                     pass
             return false
 
+        # The field at POINTER as a value of the EXPECTED type: its address where a reference is
+        # wanted, what it refers to where the referent is wanted.
+        def emit_field_read(pointer: LLVMValueRef, field_type: ValueType, expected: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            # An OPTIONAL-REF field read where a plain ref is expected UNWRAPS the
+            # payload pointer (field 1) — `mut_items_from_data(dst.data)` passes the
+            # `void&?` field as a `void&`. Without this the whole {i1,ptr} is handed
+            # over as the pointer (garbage → segfault).
+            if field_type.kind == TypeKind.Optional and expected.kind == TypeKind.Ref:
+                field_optional_payload: ValueType = optional_payload_of(field_type, structs)
+                if field_optional_payload.kind == TypeKind.Ref:
+                    field_optional_llvm: LLVMTypeRef = llvm_type_of(field_type, structs, ctx)
+                    field_optional_loaded: LLVMValueRef = LLVMBuildLoad2(builder, field_optional_llvm, pointer, "field.unwrap.load")
+                    return optional_payload_value_of(field_optional_loaded, field_type, structs, ctx, builder)
+            # Optional callbacks are pointer-niche optionals. Once flow analysis has
+            # proved this exact field non-null, its loaded representation is the Fn
+            # pointer itself and can be used directly by the indirect-call emitter.
+            if field_type.kind == TypeKind.Optional and expected.kind == TypeKind.Fn:
+                field_optional_fn: ValueType = optional_payload_of(field_type, structs)
+                if field_optional_fn.kind == TypeKind.Fn:
+                    return LLVMBuildLoad2(builder, llvm_type_of(field_type, structs, ctx), pointer, "field.unwrap.fn")
+            # A field passed where a REF is expected (`arena_dict_put(a, map.by_key,
+            # …)` with a `mutable dict&` param): pass the field's ADDRESS, not its
+            # loaded value — stage0 auto-addresses an lvalue arg for a ref param.
+            # Without this the whole struct is passed by value and the callee reads
+            # its bytes as a pointer (garbage → segfault). Mirrors the Ident case.
+            if expected.kind == TypeKind.Ref and field_type.kind != TypeKind.Ref and field_type.kind != TypeKind.Optional:
+                return pointer
+            # A `T&` field read where a `T` is expected (`first + c.f`, or a
+            # `darray[T]&` field passed to a `darray[T]` parameter) loads through
+            # the ref, as stage0 does; the bare pointer used to reach the callee or
+            # the arithmetic intrinsic and fail verification.
+            field_value: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(field_type, structs, ctx), pointer, "field")
+            if field_type.kind == TypeKind.Ref and expected.kind != TypeKind.Ref:
+                field_target: ValueType = ref_target_of(field_type, structs)
+                if field_target.kind != TypeKind.Unmodeled and value_type_identity_equal(field_target, expected):
+                    return LLVMBuildLoad2(builder, llvm_type_of(field_target, structs, ctx), field_value, "field.deref")
+            return element_ref_auto_deref(field_value, field_type, expected, structs, ctx, builder)
 
         def emit_expression_calls(expression: Expr, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, handled: mutable bool&) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             handled <- true
@@ -192,7 +229,7 @@ extend Backend:
                             rvalue_field_type: ValueType = structs.records.field_types[structs.records.field_start[struct_slot] + position.usize()]
                             rvalue_struct_llvm: LLVMTypeRef = llvm_type_of(object_type, structs, ctx)
                             rvalue_field_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, rvalue_struct_llvm, object_rvalue_pointer, position.u32(), "field.rvalue.ptr")
-                            return LLVMBuildLoad2(builder, llvm_type_of(rvalue_field_type, structs, ctx), rvalue_field_pointer, "field.rvalue")
+                            return emit_field_read(rvalue_field_pointer, rvalue_field_type, expected, structs, ctx, builder)
                         return null
                     if (struct_chain_address(field_object, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is object_address:
                         field_type: ValueType = structs.records.field_types[structs.records.field_start[struct_slot] + position.usize()]
@@ -224,40 +261,7 @@ extend Backend:
                                 object_opt_value: LLVMValueRef = LLVMBuildLoad2(builder, object_opt_llvm, object_address, "field.recv.opt")
                                 object_base <- optional_payload_value_of(object_opt_value, object_declared, structs, ctx, builder)
                         pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, struct_llvm, object_base, position.u32(), "field.ptr")
-                        # An OPTIONAL-REF field read where a plain ref is expected UNWRAPS the
-                        # payload pointer (field 1) — `mut_items_from_data(dst.data)` passes the
-                        # `void&?` field as a `void&`. Without this the whole {i1,ptr} is handed
-                        # over as the pointer (garbage → segfault).
-                        if field_type.kind == TypeKind.Optional and expected.kind == TypeKind.Ref:
-                            field_optional_payload: ValueType = optional_payload_of(field_type, structs)
-                            if field_optional_payload.kind == TypeKind.Ref:
-                                field_optional_llvm: LLVMTypeRef = llvm_type_of(field_type, structs, ctx)
-                                field_optional_loaded: LLVMValueRef = LLVMBuildLoad2(builder, field_optional_llvm, pointer, "field.unwrap.load")
-                                return optional_payload_value_of(field_optional_loaded, field_type, structs, ctx, builder)
-                        # Optional callbacks are pointer-niche optionals. Once flow analysis has
-                        # proved this exact field non-null, its loaded representation is the Fn
-                        # pointer itself and can be used directly by the indirect-call emitter.
-                        if field_type.kind == TypeKind.Optional and expected.kind == TypeKind.Fn:
-                            field_optional_fn: ValueType = optional_payload_of(field_type, structs)
-                            if field_optional_fn.kind == TypeKind.Fn:
-                                return LLVMBuildLoad2(builder, llvm_type_of(field_type, structs, ctx), pointer, "field.unwrap.fn")
-                        # A field passed where a REF is expected (`arena_dict_put(a, map.by_key,
-                        # …)` with a `mutable dict&` param): pass the field's ADDRESS, not its
-                        # loaded value — stage0 auto-addresses an lvalue arg for a ref param.
-                        # Without this the whole struct is passed by value and the callee reads
-                        # its bytes as a pointer (garbage → segfault). Mirrors the Ident case.
-                        if expected.kind == TypeKind.Ref and field_type.kind != TypeKind.Ref and field_type.kind != TypeKind.Optional:
-                            return pointer
-                        # A `T&` field read where a `T` is expected (`first + c.f`, or a
-                        # `darray[T]&` field passed to a `darray[T]` parameter) loads through
-                        # the ref, as stage0 does; the bare pointer used to reach the callee or
-                        # the arithmetic intrinsic and fail verification.
-                        field_value: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(field_type, structs, ctx), pointer, "field")
-                        if field_type.kind == TypeKind.Ref and expected.kind != TypeKind.Ref:
-                            field_target: ValueType = ref_target_of(field_type, structs)
-                            if field_target.kind != TypeKind.Unmodeled and value_type_identity_equal(field_target, expected):
-                                return LLVMBuildLoad2(builder, llvm_type_of(field_target, structs, ctx), field_value, "field.deref")
-                        return element_ref_auto_deref(field_value, field_type, expected, structs, ctx, builder)
+                        return emit_field_read(pointer, field_type, expected, structs, ctx, builder)
                     return null
                 # A struct-valued receiver with no address -- a call result (`mk().x`) or any
                 # temporary. Emit it as a value, SPILL to a temp, then GEP the field.
