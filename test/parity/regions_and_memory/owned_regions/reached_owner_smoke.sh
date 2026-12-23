@@ -172,6 +172,47 @@ def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.Point
     0 if filled_at(placed()) else 1
 PROGRAM
 
+# Numbers hold no storage, however they are written, so an owner with some may go anywhere.
+runs numbers_beside_owner <<'PROGRAM'
+extern calloc(count: usize, size: usize) -> uintptr
+
+struct Budget:
+    memory: owned region
+    spent: mutable darray[i64] @memory
+    asked: mutable i64
+    mask: i64
+    weight: f64
+    ends: i64[2]
+    last: i64?
+
+def budget_at(address: uintptr) -> mutable Budget& can[Unsafe.PointerCast]:
+    address.cast[mutable Budget&] can Unsafe.PointerCast
+
+def begun(first: bool) -> Budget error[Bad] can[Memory.Allocate, Abort.Panic]:
+    raise Bad.Worse if not first
+    region memory(4096)
+    Budget{memory: move memory, spent: counted(100), asked: -1 if first else 0, mask: ~1, weight: -1.5, ends: [-1, 2], last: -1}
+
+def kept(budget: Budget) -> uintptr can[Abort.Panic, Unsafe.PointerCast]:
+    address: uintptr = calloc(1, size_of(Budget))
+    _ =
+        place: mutable Budget& = budget_at(address)
+        place[0] <- move budget
+    address
+
+def opened_budget() -> uintptr can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    catch begun(true):
+        budget: kept(move budget)
+        error _: 0
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    address: uintptr = opened_budget()
+    return 1 if address == 0 or not scribble()
+    budget: Budget& = budget_at(address)
+    return 2 if budget.asked != -1 or budget.mask != -2 or budget.ends[0] != -1
+    0 if good(&budget.spent) else 3
+PROGRAM
+
 # The value is built before the call gives the reference to its owner.
 with_owner_outside <<'PROGRAM' | refused owner_without_name 'declare the owner or a reference to it first'
 def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.Alias, Global{Read,Write}]:
