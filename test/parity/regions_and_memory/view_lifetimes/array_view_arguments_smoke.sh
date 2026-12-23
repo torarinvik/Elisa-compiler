@@ -37,6 +37,7 @@ STAGE1="$ROOT/scripts/elisac_stage1.sh"
 ELISACORE_BIN="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 FIXTURES="$ROOT/test/parity/fixtures/view_arguments"
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
+source "$ROOT/test/parity/shared/native_optional_hook_objects.sh"
 RUNTIME="$ROOT/build/runtime/elisacore_runtime.o"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/array-view-arguments.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -100,8 +101,7 @@ expect_sliced_run() {
 
 # Both compilers must accept FIXTURE, a program that includes the standard library, and it must
 # return EXPECTED when a runtime object is there to link it with. Stage0's object carries the
-# library's runtime itself, so it links with the profiler hooks' fallbacks only, as the
-# differential suite links it; Stage1's links with the runtime object. WHAT names the slices.
+# library's runtime itself, so it links with the fallbacks of the optional hooks only; Stage1's links with the runtime object. WHAT names the slices.
 expect_sliced_run_with_std() {
     local fixture="$1" expected="$2" what="$3" compiler status
     for compiler in stage0 stage1; do
@@ -111,9 +111,8 @@ expect_sliced_run_with_std() {
         }
     done
     if [[ -x "$CLANG" && -f "$RUNTIME" ]]; then
-        bash "$ROOT/scripts/write_profiler_hook_fallbacks.sh" >"$WORK/profiler_hooks.c"
-        "$CLANG" -c -o "$WORK/profiler_hooks.o" "$WORK/profiler_hooks.c" || fail "the profiler hook fallbacks do not build"
-        "$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$fixture.stage0" "$WORK/$fixture.stage0.o" "$WORK/profiler_hooks.o" || fail "stage0: $fixture does not link"
+        elisa_native_optional_hook_objects "$WORK" "$ROOT" || fail "the fallbacks of the optional hooks do not build"
+        "$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$fixture.stage0" "$WORK/$fixture.stage0.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" || fail "stage0: $fixture does not link"
         "$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$fixture.stage1" "$WORK/$fixture.stage1.o" "$RUNTIME" || fail "stage1: $fixture does not link"
         for compiler in stage0 stage1; do
             status=0

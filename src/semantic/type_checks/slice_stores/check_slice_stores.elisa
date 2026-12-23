@@ -1,0 +1,134 @@
+"""
+Checks each store into a slice (parser/ast/slice_stores.elisa):
+
+    output[0:3] <- [1, 2]                                the slice has 3 elements, the list 2
+    output[:] <- 0                                       one value, not a list
+    rows[:] <- others                                    elements that hold memory of their own
+    values[1:] <- [value for value in values[:n - 1]]    values read after they were replaced
+
+The store is a block of ordinary assignments to elements, so the checks of an assignment, of
+effects and of regions have judged it as that. view_argument_walk.elisa reaches this check
+through `check_statement_types`, with the names in scope.
+"""
+extend Semantic:
+    private:
+        # Why a slice store is refused. The ordinal is the refusal's `state_code`.
+        const enum SliceStoreRefusal of u8:
+            # `actual` is what is sliced, no array and no view.
+            NotAnArray
+            # `actual` is one value, given for every element.
+            OneValue
+            # `actual` is given for the elements and has none in order.
+            NotASequence
+            # The elements are of the type `expected`, the values of the type `actual`; `name` is
+            # the conversion between them where both are numbers.
+            OtherElements
+            # `actual`, which holds several values, is combined with each element.
+            NotAnAmount
+            # `actual` elements hold memory of their own.
+            OwnedElements
+            # The slice has `expected_count` elements, there are `actual_count` values.
+            OtherLength
+            # A value reads an element of `name` that may have been replaced by then.
+            ReadsStored
+
+        def refuse_slice_store(refusal: SliceStoreRefusal, expected: u32, actual: u32, pos: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                expected_spelling: sview @source = assignment_type_at(expected, table).spelling
+                actual_spelling: sview @source = assignment_type_at(actual, table).spelling
+                are_numbers: bool = assignment_type_kind(expected, table) == AssignmentTypeKind.Number and assignment_type_kind(actual, table) == AssignmentTypeKind.Number
+                conversion: sview @source = expected_spelling if are_numbers and refusal == SliceStoreRefusal.OtherElements else ""
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.SliceStore, name: conversion, pos: pos, line: pos.line, expected: expected_spelling, actual: actual_spelling, state_code: refusal.u32()})
+
+        # Whether the type TYPE_ID is one value rather than several in order: a number, a
+        # struct, or an element itself, as a row is of a list of rows.
+        def is_one_value(type_id: u32, element: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                kind: AssignmentTypeKind = assignment_type_kind(referenced_assignment_type(type_id, table), table)
+                return true if kind in {AssignmentTypeKind.Number, AssignmentTypeKind.Boolean, AssignmentTypeKind.Structure, AssignmentTypeKind.Enumeration, AssignmentTypeKind.ConstEnumeration, AssignmentTypeKind.Tuple, AssignmentTypeKind.Null}
+                element != 0 and type_id != 0 and not are_distinct_assignment_types(type_id, element, table)
+
+        # Whether the type TYPE_ID, or what it refers to, holds elements one after the other.
+        def has_ordered_elements(type_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                described: AssignmentType = assignment_type_at(referenced_assignment_type(type_id, table), table)
+                is_sequence_kind(described.kind) and described.name not in {"dict", "set"}
+
+        # Checks the sequence COPIED into elements of the type ELEMENT; false when it is refused.
+        def check_copied_sequence(copied: Ast::Expr, element: u32, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                source: u32 = assignment_value_type(copied, locals, globals, table) can Global{Read,Write}
+                return true if source == 0
+                pos: Ast::Pos = given_value_pos(copied)
+                # The type of a literal is that of its first byte.
+                is_text: bool = copied is Ast::Expr.StringLit(_, _)
+                if not is_text and is_one_value(source, element, table):
+                    table <- refuse_slice_store(SliceStoreRefusal.OneValue, element, source, pos, table)
+                    return false
+                held: u32 = number_assignment_type("char", table) if is_text else stored_element_type(source, table)
+                if held == 0:
+                    # The elements of a generic array or of bytes that may be text are not known.
+                    return true if has_ordered_elements(source, table)
+                    table <- refuse_slice_store(SliceStoreRefusal.NotASequence, element, source, pos, table)
+                    return false
+                return true if element == 0 or are_stored_alike(element, held, table)
+                table <- refuse_slice_store(SliceStoreRefusal.OtherElements, element, held, pos, table)
+                false
+
+        # Checks what the loops FILL of a comprehension go over; false when one is refused.
+        def check_filled_sequences(fill: Ast::Stmt, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if fill is Ast::Stmt.For(_, _, iterable, body, _):
+                    source: u32 = assignment_value_type(iterable, locals, globals, table) can Global{Read,Write}
+                    described: AssignmentType = assignment_type_at(referenced_assignment_type(source, table), table)
+                    has_no_order: bool = described.kind in {AssignmentTypeKind.Structure, AssignmentTypeKind.Optional} or (described.kind == AssignmentTypeKind.Collection and described.name != "darray")
+                    if has_no_order:
+                        table <- refuse_slice_store(SliceStoreRefusal.NotASequence, 0, source, given_value_pos(iterable), table)
+                        return false
+                    rebind inner: bool, table = check_filled_sequences(body[0], locals, globals, table) can Global{Read,Write}
+                    return inner
+                true
+
+        # Checks the slice store STORE, whose block holds STATEMENTS.
+        def check_slice_store(store: SliceStores::SliceStore, statements: darray[Ast::Stmt] @source, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                collection: u32 = assignment_value_type(store.target, locals, globals, table) can Global{Read,Write}
+                element: u32 = stored_element_type(collection, table)
+                is_known: bool = assignment_type_kind(referenced_assignment_type(collection, table), table) != AssignmentTypeKind.Unknown
+                if is_known and not has_ordered_elements(collection, table):
+                    table <- refuse_slice_store(SliceStoreRefusal.NotAnArray, 0, collection, store.pos, table)
+                    return
+                last: Ast::Stmt = statements[statements.count - 1]
+                if store.form == SliceStores::ONE_VALUE:
+                    if last is Ast::Stmt.Expr(value, _):
+                        given: u32 = assignment_value_type(value, locals, globals, table) can Global{Read,Write}
+                        table <- refuse_slice_store(SliceStoreRefusal.OneValue, element, given, given_value_pos(value), table)
+                    return
+                if last is Ast::Stmt.Assign(_, _, amount, _) and store.form == SliceStores::AMOUNT:
+                    combined: u32 = assignment_value_type(amount, locals, globals, table) can Global{Read,Write}
+                    if has_ordered_elements(combined, table):
+                        table <- refuse_slice_store(SliceStoreRefusal.NotAnAmount, element, combined, given_value_pos(amount), table)
+                        return
+                if last is Ast::Stmt.For(_, _, iterable, _, _):
+                    if store.form == SliceStores::COPY:
+                        rebind copies: bool, table = check_copied_sequence(iterable, element, locals, globals, table) can Global{Read,Write}
+                        return if not copies
+                    else:
+                        rebind fills: bool, table = check_filled_sequences(last, locals, globals, table) can Global{Read,Write}
+                        return if not fills
+                if owns_its_memory(element, table):
+                    table <- refuse_slice_store(SliceStoreRefusal.OwnedElements, 0, element, store.pos, table)
+                    return
+                return if store.form == SliceStores::AMOUNT
+                table <- check_slice_store_length(store, statements, locals, globals, table) can Global{Read,Write}
+                if store.form == SliceStores::FILL and fill_reads_stored(last, store.target, store.low, false, locals, table):
+                    name: sview @source = affine_place_text(store.target, table)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.SliceStore, name: name, pos: store.pos, line: store.pos.line, expected: "", actual: "", state_code: SliceStoreRefusal.ReadsStored.u32()})
+
+        # Refuses STORE when the slice and the values have lengths that are known and differ.
+        def check_slice_store_length(store: SliceStores::SliceStore, statements: darray[Ast::Stmt] @source, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                stored: (known: bool, value: i64) = slice_length(store.target, store.low, store.high, locals, globals, table) can Global{Read,Write}
+                given: (known: bool, value: i64) = known_integer(statements.count.i64() - 1) if store.form == SliceStores::VALUES else (stored_value_count(statements[statements.count - 1], locals, globals, table) can Global{Read,Write})
+                return if not stored.known or not given.known or stored.value == given.value
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.SliceStore, name: "", pos: store.pos, line: store.pos.line, expected: "", actual: "", state_code: SliceStoreRefusal.OtherLength.u32(), expected_count: stored.value.u32(), actual_count: given.value.u32()})

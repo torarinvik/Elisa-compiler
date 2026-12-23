@@ -35,8 +35,8 @@ normalize() {
 
 # Stage0 messages that Stage1 does not print, each as `FIXTURE: MESSAGE`. An entry holds for its
 # own fixture alone and is ASSERTED, not skipped: once Stage0 stops printing the message there, or
-# Stage1 starts to, the entry fails the check until it is removed. List a message only where
-# Stage0 is wrong; where Stage1 is, fix Stage1.
+# Stage1 starts to, the entry fails the check until it is removed. List a message only
+# where Stage0 is wrong or says one fault twice; where Stage1 is wrong, fix Stage1.
 KNOWN_DIVERGENCES=(
     # `return w` copies the i64 that `w` refers to, so nothing borrowed leaves the function. Stage0
     # accepts the same line in the first fixture's next function, where `w` is assigned again.
@@ -44,6 +44,55 @@ KNOWN_DIVERGENCES=(
     'storage_dependency_whole_assignment.pos.elisa: value tied to region parameter "__rg_xs" cannot be returned with a region-less type (its lifetime is the caller'"'"'s "__rg_xs" region); annotate the return type with `@__rg_xs` (e.g. `-> view[u8] @__rg_xs`) so the borrow stays tied to the caller'"'"'s region'
     # The program writes no suffix: Stage0 means the literal it puts in itself for `count`.
     'range_comprehension_shapes.neg.elisa: warning: numeric literal suffix "usize" is discouraged; let the literal type be inferred from context or use an explicit cast'
+    # Both refuse the return. Stage0 says of the value beside it that it was allocated in the region
+    # that ends there; Stage1 names the region once.
+    'local_field_view_nonambient_return.pos.elisa: value allocated in region "scratch" escapes via return; the region is freed at scope exit. Copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region first'
+    'matched_storage_returns.pos.elisa: value allocated in region "scratch" escapes via return; the region is freed at scope exit. Copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region first'
+    'region_aggregate_return_escape.pos.elisa: value allocated in region "scratch" escapes via return; the region is freed at scope exit. Copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region first'
+    'region_branch_field_return_escape.pos.elisa: value allocated in region "scratch" escapes via return; the region is freed at scope exit. Copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region first'
+    'region_branch_tainted_aggregate_return.pos.elisa: value allocated in region "scratch" escapes via return; the region is freed at scope exit. Copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region first'
+    'region_field_return_escape.pos.elisa: value allocated in region "scratch" escapes via return; the region is freed at scope exit. Copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region first'
+    'region_fixed_array_element_return_escape.pos.elisa: value allocated in region "scratch" escapes via return; the region is freed at scope exit. Copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region first'
+    'region_index_return_escape.pos.elisa: value allocated in region "scratch" escapes via return; the region is freed at scope exit. Copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region first'
+    'region_return_dependency.pos.elisa: value allocated in region "r" escapes via return; the region is freed at scope exit. Copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region first'
+    'view_return_escape_struct_field.pos.elisa: value escapes its inferred region via return; the region is freed at scope exit. Give it an explicit lifetime — copy it into a caller-provided region param (def f[@r] ... -> ... @r) or a longer-lived region'
+    # Both refuse the array of the inner region for its type or for its elements. Stage0 adds the
+    # store that the same line makes.
+    'region_param_container_return_inferred_new.pos.elisa: value in region "<inferred>" is stored into longer-lived region "r"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "r" (or a region that outlives "r") before storing'
+    'region_param_container_return_inner_new.pos.elisa: value in region "inner" is stored into longer-lived region "r"; region "inner" is freed first, leaving a dangling reference. Copy it into region "r" (or a region that outlives "r") before storing'
+    'region_param_container_return_reference_element.pos.elisa: value in region "inner" is stored into longer-lived region "r"; region "inner" is freed first, leaving a dangling reference. Copy it into region "r" (or a region that outlives "r") before storing'
+    # Both refuse the store. Stage0 reports it a second time in other words.
+    'constructor_named_receiver.pos.elisa: call may store a value in region "<inferred>" into longer-lived storage through argument 1; region "<inferred>" is freed first, leaving a dangling reference. Copy it into the target'"'"'s region (or a region that outlives it) before the call'
+    'threaded_receiver_view.pos.elisa: call may store a value in region "<inferred>" into longer-lived storage through argument 1; region "<inferred>" is freed first, leaving a dangling reference. Copy it into the target'"'"'s region (or a region that outlives it) before the call'
+    'threaded_receiver_view.pos.elisa: darray push stores a reference to function-local storage into longer-lived storage; it dangles once the function returns. Store the value or owner by value, or clone it into a longer-lived region'
+    # Both refuse the use after the arena was freed. Stage0 names the call that freed it and each
+    # step of the path to the value, Stage1 the region that ended and the value that holds it.
+    'arena_freed_under_value.pos.elisa: value "box" cannot be used: region dependency facts were invalidated by call to "arena_free", which may reset arena "alloc"'
+    'arena_freed_under_value.pos.elisa: value "box.text" cannot be used: region dependency facts were invalidated by call to "arena_free", which may reset arena "alloc"'
+    'arena_freed_under_value.pos.elisa: value "crate" cannot be used: region dependency facts were invalidated by call to "arena_free", which may reset arena "alloc"'
+    'arena_freed_under_value.pos.elisa: value "crate.box" cannot be used: region dependency facts were invalidated by call to "arena_free", which may reset arena "alloc"'
+    'arena_freed_under_value.pos.elisa: value "crate.box.text" cannot be used: region dependency facts were invalidated by call to "arena_free", which may reset arena "alloc"'
+    'arena_freed_under_value.pos.elisa: value "pair" cannot be used: region dependency facts were invalidated by call to "arena_free", which may reset arena "alloc"'
+    'arena_freed_under_value.pos.elisa: value "pair.text" cannot be used: region dependency facts were invalidated by call to "arena_free", which may reset arena "alloc"'
+    'function_field_frees_arena.pos.elisa: value "values" cannot be used: region dependency facts were invalidated by call to "wipe", which may reset arena "alloc"'
+    'copied_before_destroy.pos.elisa: reference "other" cannot be used: region dependency facts were invalidated by destroy of region "scratch"'
+    # The literal has no region, which both refuse. That the region of `tally` is then unknown
+    # follows from it.
+    'array_argument_region.pos.elisa: cannot infer the region of parameter "tally" for call to "record"'
+    # The second module of the name is refused by both; what it declares again is no fault of its own.
+    'module_in_two_static_branches.pos.elisa: duplicate declaration "Sizes.size" (already defined as func)'
+    # Stage0 reads the check of the refined field as the precondition of a call.
+    'same_named_structs.pos.elisa: precondition of "where refinement on field \"level\" of Desk" could not be proven statically at this call'
+    # `mutable` belongs to the name `data`, not to the type of the view that a slice of it gives.
+    'slice_argument_ref_param.neg.elisa: argument 1 to "first" expects i64&, got mutable view[i64]'
+    # `held` was moved into the match, which both refuse; Stage1 says so as for any other move.
+    'matched_payloads.pos.elisa: value containing linear handles "held" cannot be used: usage facts were consumed by match over affine enum'
+    # Stage0 does not know the interface `Ord` without an include, and reads its type parameter as a
+    # type without an order.
+    'generic_bound_constant_named_like_struct.neg.elisa: unknown interface "Ord"'
+    'generic_bound_constant_named_like_struct.neg.elisa: comparison requires numeric operands'
+    'generic_bound_constant_named_like_struct.pos.elisa: unknown interface "Ord"'
+    'generic_bound_constant_named_like_struct.pos.elisa: comparison requires numeric operands'
 )
 known_hit=()
 

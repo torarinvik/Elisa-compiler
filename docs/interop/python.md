@@ -77,6 +77,10 @@ Supported scalar, text, nested-record and array fields use the ordinary record
 converters. Arrays become independently owned lists, including nested rows;
 text becomes `str`, and Python object fields retain their references. Conversion
 finishes before temporary native arenas and input owners are released.
+The module holds the structs that its exports reach: those of parameters and
+results, of errors' payloads, and of the fields and elements of these. Python
+knows each by its bare name, so two reached structs may not share one; a struct
+that no export reaches may have any name.
 A function returning `Result error[Failure]` produces the same record on
 success and raises the generated `Failure` exception on error. The wrapper
 checks the status before reading any fields of the success record. The
@@ -86,7 +90,16 @@ declaration plus one. The class's `variants` holds the family's variant
 names in declaration order, so `Failure.variants[code - 1]` names a code an
 Elisa function returned as a value; `ElisaError.variants` is empty. For an
 error family with one payload field and fieldless variants, exceptions for
-the fieldless variants have `payload = None`. Optional results use `None`
+the fieldless variants have `payload = None`. A function may raise several
+enums, `error[First, Second]`, or some variants of one, `error[First.Missing]`;
+Python then gets the exception of the enum that declares the error, also
+where the set names it by an alias, and `code` counts in that enum. A
+variant that carries a value can be raised only by a function whose
+`error[...]` names its enum alone and whole: the generator refuses the
+others and names the variant. An exception has the name of its enum. Where
+the functions of one module raise enums of the same name from several Elisa
+modules, each gets its module in front: `Reader::Failure` is then
+`Reader_Failure`. Optional results use `None`
 for successful absence. Nullable record
 inputs and nullable record-valued fields are not yet supported.
 
@@ -252,8 +265,15 @@ field that keeps other storage is refused at export: a view, text, a
 `py::Object`, a callable, or a container that would grow in a call's
 temporary arena.
 
+A function may build its result, or the value of its error, in memory of the
+call. The wrapper lends that memory as a last argument, copies the result or
+the error into Python objects, and frees it. The compiler records for each
+export how many arguments the wrapper passes, builds the library's function by
+that record, and refuses the unit if the two differ.
+
 The wrapper gives every buffer and converted container back when its call
-returns. A function that takes a class by `mutable` reference therefore takes
+returns, once the result is a Python object: a record, text or view that the
+function built is copied first. A function that takes a class by `mutable` reference therefore takes
 no other argument whose memory the class could keep: a view, text or record of
 views when the class holds any of those, a list, dictionary or set when the
 class holds a growable container. Such an export is refused. Pass what the

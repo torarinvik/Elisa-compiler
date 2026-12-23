@@ -64,21 +64,35 @@ extend Backend:
 
 
 
-        # The host byte size of an INLINE-storage `@c_opaque(header, ctype)` extern type, or -1
-        # if it has no @c_opaque or names a ctype whose size this backend does not know. A bare
-        # `@c_opaque` extern is otherwise modeled as an 8-byte pointer HANDLE, which is WRONG for
-        # a value you allocate inline and pass by address (`m: PthreadMutexT = zeroed; ...(&m)`):
-        # the C fn writes the FULL struct, so an 8-byte slot corrupts memory and, embedded in a
-        # struct, silently races. stage1 targets only the host triple (cf register_target_consts),
-        # so a host size table is exact. ctype is the SECOND @c_opaque arg (arg 0 = header).
-        # macOS-arm64 sizeof, cross-checked by the C sizeof probe in thread_real_smoke.
-        def c_opaque_host_size(decorators: darray[Ast::Annotation]&, annotation_args: darray[sview]&) -> i64 can[Abort.Panic]:
+        # Which of C's thread types a `@c_opaque(header, ctype)` extern declares. A program holds
+        # these itself and passes their address, so the storage must be what C expects. Any other
+        # opaque type is a handle of 8 bytes that C allocates.
+        def c_thread_type(decorators: darray[Ast::Annotation]&, annotation_args: darray[sview]&) -> CThreadLayouts::ThreadType can[Abort.Panic]:
             for decorator in decorators |annotation_args|:
                 if decorator.name == "c_opaque" and decorator.arg_count >= 2 and decorator.arg_start.usize() + 1 < annotation_args.count:
-                    ctype: sview = annotation_args[decorator.arg_start.usize() + 1]
-                    known_size: i64 = BackendOpaqueTypeSize::c_opaque_host_size_for_type(ctype)
-                    return known_size if known_size >= 0
-            return -1
+                    return CThreadLayouts::thread_type_named(annotation_args[decorator.arg_start.usize() + 1])
+            CThreadLayouts::ThreadType.Other
+
+        def target_predicate(name: sview, structs: StructTable&) -> bool can[Abort.Panic]:
+            index: i64 = const_index_of_in(structs, "", name)
+            index >= 0 and structs.constants.const_values[index.usize()] == 1
+
+        def target_thread_platform(structs: StructTable&) -> CThreadLayouts::ThreadPlatform can[Abort.Panic, Unsafe.PointerCast]:
+            is_apple: bool = target_predicate("ELISA_TARGET_OS_MACOS", structs)
+            is_linux: bool = target_predicate("ELISA_TARGET_OS_LINUX", structs)
+            is_x86_64: bool = target_predicate("ELISA_TARGET_ARCH_X86_64", structs)
+            is_arm64: bool = target_predicate("ELISA_TARGET_ARCH_ARM64", structs)
+            if getenv("ELISA_STAGE1_TRIPLE") is requested_triple:
+                triple: cstr = requested_triple.cast[cstr]
+                return CThreadLayouts::thread_platform(is_apple, is_linux, is_x86_64, is_arm64, sview(triple, 0, triple.len))
+            CThreadLayouts::thread_platform(is_apple, is_linux, is_x86_64, is_arm64, "")
+
+        # The type a value of a thread type is laid out as. Where the target's layout is not known
+        # it is `void`, which only a reference can name; the analysis has refused every value.
+        def thread_type_storage(thread_type: CThreadLayouts::ThreadType, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            storage: CThreadLayouts::CTypeStorage = CThreadLayouts::storage_of(thread_type, target_thread_platform(structs))
+            return ValueType{kind: TypeKind.Void, bits: 0} if storage.units == 0
+            intern_array_type(ValueType{kind: TypeKind.Unsigned, bits: storage.unit_bits}, storage.units, structs)
 
 
 
@@ -94,7 +108,7 @@ extend Backend:
 
 
 
-        # EARLY pass: register the `[size x i8]` alias for every inline-storage `@c_opaque` extern
+        # EARLY pass: register the storage of every thread type, a `@c_opaque` extern held inline,
         # BEFORE struct bodies resolve (set_struct_bodies_from_metadata), so a struct FIELD of the
         # opaque type gets its real size, not the 8-byte handle. Without this the alias is only
         # registered in the later declaration pass — after fields are sized — and a struct-embedded
@@ -106,8 +120,8 @@ extend Backend:
                     return if:
                         callable or arity != 0 or return_type_name != ""
                         alias_index_of(structs, extern_name) >= 0
-                    opaque_size: i64 = c_opaque_host_size(decorators, annotation_args)
-                    if opaque_size <= 0:
+                    thread_type: CThreadLayouts::ThreadType = c_thread_type(decorators, annotation_args)
+                    if thread_type == CThreadLayouts::ThreadType.Other:
                         # A bare `extern Val` is an opaque pointer handle. Register its CStr
                         # bits-1 alias HERE too, before struct bodies are sized: otherwise a
                         # struct field `darray[Val]` sizes against an unknown element and every
@@ -121,7 +135,7 @@ extend Backend:
                         return
                     structs.aliases.alias_names <- structs.aliases.alias_names.push(extern_name)
                     structs.aliases.alias_owners <- structs.aliases.alias_owners.push(owner)
-                    structs.aliases.alias_types <- structs.aliases.alias_types.push(intern_array_type(ValueType{kind: TypeKind.Unsigned, bits: 8}, opaque_size.u32(), structs))
+                    structs.aliases.alias_types <- structs.aliases.alias_types.push(thread_type_storage(thread_type, structs))
 
 
 
@@ -288,11 +302,12 @@ extend Backend:
         names no type by itself; the parser recorded the rest beside it. Unmodeled for
         any other head.
         """
-        def extern_compound_return_type(head: sview, extern_name: sview, position: Ast::Pos, annotations: darray[Ast::EnumAnnotation]&, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
+        def extern_compound_return_type(head: sview, extern_name: sview, position: Ast::Pos, annotations: darray[Ast::EnumAnnotation]&, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return (extern_function_return_type(extern_name, position, annotations, structs) can Global{Read,Write}) if head == "fn"
             return unmodeled_type() if head != "darray" and head != "view"
             element_name: sview = extern_return_darray_element_of(annotations, position.line, position.offset)
-            element_type: ValueType = scalar_type_of_name(element_name, structs.target.target_pointer_bits)
+            is_package: bool = Ast::is_dynamic_protocol(element_name)
+            element_type: ValueType = dynamic_package_type(element_name, Ast::extern_dynamic_bindings(position, annotations), structs) if is_package else scalar_type_of_name(element_name, structs.target.target_pointer_bits)
             return unmodeled_type() if element_type.kind == TypeKind.Unmodeled
             intern_view_type(element_type, structs) if head == "view" else intern_darray_type(element_type, structs)
 
@@ -351,6 +366,7 @@ extend Backend:
 
         # What an extern's `view` or `darray` parameter holds: `Pairs::Pair` of `view[Pairs::Pair]` where it is written with a path, or else its name alone.
         def extern_parameter_element_type(parameter: ExternParam, annotations: darray[Ast::EnumAnnotation]&, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return dynamic_package_type(parameter.element_type_name, Ast::extern_dynamic_bindings(parameter.pos, annotations), structs) if Ast::is_dynamic_protocol(parameter.element_type_name)
             qualified: ValueType = type_at_module_path(parameter.element_module, parameter.element_type_name, parameter.pos, structs)
             return qualified if qualified.kind != TypeKind.Unmodeled
             (extern_element_value_type(parameter.element_type_name, annotations, structs) can Global{Read,Write})

@@ -1,4 +1,4 @@
-# Keys and encryption: `X25519`, `HkdfSha256`
+# Keys and encryption: `X25519`, `HkdfSha256`, `XChaCha20Poly1305`
 
 Nobody independent has audited these modules. What is checked about them stands at the end.
 
@@ -58,12 +58,78 @@ def session_key(own: X25519::SecretKey&, other: view[u8]) -> u8[32] error[KeyAgr
 - `agreed` refuses the few public keys that would give everybody the same secret. Take it as an
   attack and end the conversation.
 
+## Hiding a message
+
+A cipher here does two things at once: nobody without the key can read the message, and nobody can
+change it unnoticed. When in doubt, take `XChaCha20Poly1305`:
+
+```elisa
+include "std:cryptography/xchacha20_poly1305.elisa"
+
+error StorageError:
+    Damaged
+
+def locked(key: view[u8], name: view[u8], text: view[u8], output: mutable view[u8]) -> void error[RandomnessError] can[Randomness.Draw, Abort.Panic]:
+    try XChaCha20Poly1305::seal(key, name, text, output)
+
+def unlocked(key: view[u8], name: view[u8], sealed: view[u8], output: mutable view[u8]) -> usize error[StorageError] can[Abort.Panic]:
+    count: usize = get XChaCha20Poly1305::open(key, name, sealed, output) else raise StorageError.Damaged
+    count
+```
+
+- The key is 32 random bytes, from [`SystemRandom`](secrets-and-randomness.md) or from HKDF.
+- `output` of `seal` is `ADDED_BYTES`, 40, longer than the message. That of `open` may be as long
+  as what is opened, and the answer tells how much of it is the message.
+- `open` gives nothing until it knows that all of it is genuine. A refusal leaves `output` as it was.
+- The second argument is not hidden but protected. Say there what the message belongs to, such as
+  the name of a file: moved elsewhere, it does not open.
+- The length of a message shows. So does that a message is repeated or an old one is put back.
+
+### The nonce
+
+Every message under one key needs a nonce, a number of its own. It need not be secret. If one key
+seals two messages under one nonce, both ciphers here break: whoever sees the two learns how they
+differ, which often tells both, and can forge messages from then on.
+
+| Form | Who chooses the nonce |
+| --- | --- |
+| `XChaCha20Poly1305::seal` | The function draws 24 random bytes for each message and puts them before it. So many are possible that none comes twice. |
+| `ChaCha20Poly1305::send` | The `Sender` counts its messages. It takes its key over, so that no other counter can start with it. |
+| `seal_with_nonce` of either | You. Only for a protocol that prescribes the nonce, and never twice with one key. |
+
+12 bytes are too few to draw at random for many messages, so do not do that with
+`ChaCha20Poly1305::seal_with_nonce`.
+
+### A conversation
+
+For messages in order, between two sides that have just agreed on keys, a counter also shows when
+one is left out, repeated or put elsewhere. `std:cryptography/chacha20_poly1305.elisa`:
+
+```elisa
+include "std:cryptography/chacha20_poly1305.elisa"
+
+def carried(key_of_sender: Secrets::Bytes, key_of_receiver: Secrets::Bytes, message: u8[8]) -> bool can[Abort.Panic, Memory.Release]:
+    sender: mutable ChaCha20Poly1305::Sender = ChaCha20Poly1305::begin_sending(move key_of_sender)
+    receiver: mutable ChaCha20Poly1305::Receiver = ChaCha20Poly1305::begin_receiving(move key_of_receiver)
+    sealed: mutable u8[24] = []
+    _ = get ChaCha20Poly1305::send(&sender, "", message[:], sealed[:]) else panic("no numbers left")
+    opened: mutable u8[8] = []
+    count: usize = get ChaCha20Poly1305::receive(&receiver, "", sealed[:], opened[:]) else 0
+    ChaCha20Poly1305::end_sending(move sender)
+    ChaCha20Poly1305::end_receiving(move receiver)
+    count == 8
+```
+
+Give each direction of each conversation a key of its own, from HKDF, and never store it: a
+sender made again from a stored key would count from nought again.
+
 ## What is checked
 
-The cases in `test/differential/cases/cryptography` are those of RFC 5869 and RFC 7748, and others
-at the edges on which two implementations agree: every public key of small order, keys that are
-not reduced, and HKDF's inputs with SHA-512. Before they were added, the functions here gave the
-same answers as OpenSSL, through the Python package `cryptography`, in 120,000 random cases each.
-That their time depends only on lengths, and that no secret stays in memory, is checked as
-[the page on secrets](secrets-and-randomness.md) describes. One thing shows in the time of
-`agreed`: whether it refused the other key, which its caller learns anyway.
+The cases in `test/differential/cases/cryptography` are those of RFC 5869, RFC 7748, RFC 8439 and
+the draft of XChaCha20, and others at the edges on which two implementations agree: every public
+key of small order, keys that are not reduced, and HKDF's inputs with SHA-512. Before they were
+added, the functions here gave the same answers as OpenSSL, through the Python package
+`cryptography`, in 120,000 random cases each. That their time depends only on lengths, and that no
+secret stays in memory, is checked as [the page on secrets](secrets-and-randomness.md) describes.
+Two things show in the time, both of which a caller learns anyway: whether `agreed` refused the
+other key, and whether a message was genuine.

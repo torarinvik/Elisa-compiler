@@ -9,6 +9,9 @@
 #
 # try_arguments: Stage1 used to refuse two `try` arguments of one call, to evaluate a single one
 # before the arguments in front of it, and to unwrap an outcome that was passed on without `try`.
+#
+# match_of_try: Stage1 used to read the statement `match try f():` as `catch f():`, so that its first
+# arm ran for every value, and to call `f` again for each struct pattern after the first.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -26,7 +29,7 @@ fail() { echo "try in expressions smoke FAIL: $1" >&2; exit 1; }
 [[ -x "$ELISACORE_BIN" ]] || fail "stage0 unavailable at $ELISACORE_BIN"
 [[ -x "$CLANG" && -f "$RUNTIME" ]] || fail "no clang or no runtime object to link with"
 
-for program in get_of_try try_arguments; do
+for program in get_of_try try_arguments match_of_try; do
     for level in -O0 -O2; do
         for compiler in "$ELISACORE_BIN" "$ROOT/scripts/elisac_stage1.sh"; do
             "$compiler" -emit obj "$level" -o "$WORK/program.o" "$FIXTURES/$program.elisa" > "$WORK/log" 2>&1 ||

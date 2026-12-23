@@ -3,7 +3,7 @@
 
 #include <llvm/Config/llvm-config.h>
 #include <llvm/Support/CommandLine.h>
-#if LLVM_VERSION_MAJOR == 23 && defined(__linux__) && defined(__aarch64__)
+#if LLVM_VERSION_MAJOR == 23
 #include <llvm/CodeGen/MachineFunction.h>
 #include <llvm/CodeGen/MachineScheduler.h>
 #include <llvm/IR/Function.h>
@@ -36,7 +36,7 @@ extern "C" int ElisaLLVMOptionOccurrences(const char *name) {
 }
 
 extern "C" int ElisaLLVMSelectiveSchedulerRegistered(void) {
-#if LLVM_VERSION_MAJOR == 23 && defined(__linux__) && defined(__aarch64__)
+#if LLVM_VERSION_MAJOR == 23
   return 1;
 #else
   return 0;

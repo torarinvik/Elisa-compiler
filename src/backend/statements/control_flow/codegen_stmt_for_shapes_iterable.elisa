@@ -79,7 +79,7 @@ extend Backend:
                                 sd_local: mutable LLVMValueRef = sd_field_ptr if for_bind == "mutable" else build_entry_alloca(builder, sd_field_llvm, sview_to_cstr(for_variables[sd_bind], sd_storage))
                                 if for_bind != "mutable":
                                     _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, sd_field_llvm, sd_field_ptr, "sd.field"), sd_local)
-                                declare_local(local_scope, for_variables[sd_bind], sd_local, sd_field_type)
+                                declare_value(local_scope, for_variables[sd_bind], sd_local, sd_field_type, structs, ctx, builder)
                         return EmitStatus.Declined if sd_declined
                         loops.exits <- loops.exits.push(sd_exit)
                         loops.defer_marks <- loops.defer_marks.push(local_scope.deferred.count)
@@ -201,11 +201,12 @@ extend Backend:
                             element_pointer <- LLVMBuildGEP2(builder, llvm_type_of(element_type, structs, ctx), items_value, indices_pointer, 1, "for.darray.elem.ptr")
                         if for_bind == "mutable":
                             element_slot <- element_pointer
-                            declare_local(local_scope, for_variable, element_slot, element_type)
+                            declare_value(local_scope, for_variable, element_slot, element_type, structs, ctx, builder)
                         else:
                             darray_element_value: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(element_type, structs, ctx), element_pointer, "for.darray.elem")
                             tag_disjoint_darray_access(darray_element_value, darray_disjoint_param_index, runtime, ctx) if pointer_walk
                             _ = LLVMBuildStore(builder, darray_element_value, element_slot)
+                            record_holder_regions(for_variable, element_slot, element_type, local_scope, structs, ctx, builder)
                         # The binder's drop sits at the loop's defer mark, so `break` and
                         # `continue` unwind it with the body's own actions.
                         binder_mark: usize = local_scope.deferred.count
@@ -281,9 +282,10 @@ extend Backend:
                     view_element_pointer: LLVMValueRef = LLVMBuildGEP2(builder, view_element_llvm, view_data, view_indices_pointer, 1, "for.view.elem.ptr")
                     if for_bind == "mutable":
                         view_element_slot <- view_element_pointer
-                        declare_local(local_scope, for_variable, view_element_slot, view_element_type)
+                        declare_value(local_scope, for_variable, view_element_slot, view_element_type, structs, ctx, builder)
                     else:
                         _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, view_element_llvm, view_element_pointer, "for.view.elem"), view_element_slot)
+                        record_holder_regions(for_variable, view_element_slot, view_element_type, local_scope, structs, ctx, builder)
                     loops.exits <- loops.exits.push(view_exit_block)
                     loops.defer_marks <- loops.defer_marks.push(local_scope.deferred.count)
                     loops.continues <- loops.continues.push(view_step_block)
@@ -354,162 +356,144 @@ extend Backend:
                     # counts in the referenced integer type; the bound is loaded below.
                     loop_type: ValueType = ref_target_of(resolved_loop_type, structs) if resolved_loop_type.kind == TypeKind.Ref and is_integer_type(ref_target_of(resolved_loop_type, structs)) else resolved_loop_type
                     return EmitStatus.Declined if not is_integer_type(loop_type)
-                    low_opt: LLVMValueRef? = emit_expression(step_low, loop_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
-                    high_opt: LLVMValueRef? = emit_expression(step_high, loop_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
-                    if low_opt is low_value:
-                        if high_opt is high_value:
-                            loop_llvm_type: LLVMTypeRef = llvm_type_of(loop_type, structs, ctx)
-                            loop_low: mutable LLVMValueRef = low_value
-                            loop_high: mutable LLVMValueRef = high_value
-                            # Some field/header reads return their ABI width directly even
-                            # when a range's common semantic type is wider. The condition
-                            # must compare values of ONE LLVM type; on wasm32, for example,
-                            # a usize-backed header field is i32 while another bound may be
-                            # represented as i64. Coerce each bound from its resolved source
-                            # type before building the comparison rather than emitting
-                            # ill-typed `icmp i64 ..., i32 ...` IR.
-                            if LLVMTypeOf(loop_low) != loop_llvm_type:
-                                low_source_type: ValueType = resolve_type(step_low, loop_type, local_scope, fns, structs, generics)
-                                if emit_conversion(loop_low, low_source_type, loop_type, structs, ctx, builder) is converted_low:
-                                    loop_low <- converted_low
-                                else:
-                                    return EmitStatus.Declined
-                            if LLVMTypeOf(loop_high) != loop_llvm_type:
-                                high_source_type: ValueType = resolve_type(step_high, loop_type, local_scope, fns, structs, generics)
-                                if emit_conversion(loop_high, high_source_type, loop_type, structs, ctx, builder) is converted_high:
-                                    loop_high <- converted_high
-                                else:
-                                    return EmitStatus.Declined
-                            # The range is evaluated in the surrounding scope, before its binder
-                            # exists. Evaluate its stride there too and keep it for the whole loop:
-                            # that matches the range's one-time bound evaluation and keeps a
-                            # same-named loop binder from shadowing a name the stride uses.
-                            increment: mutable LLVMValueRef = llvm_constant_integer(loop_llvm_type, 1, 0)
-                            if have_step:
-                                if (emit_expression(step_expr, loop_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is step_value:
-                                    if LLVMTypeOf(step_value) != loop_llvm_type:
-                                        step_source_type: ValueType = resolve_type(step_expr, loop_type, local_scope, fns, structs, generics)
-                                        if emit_conversion(step_value, step_source_type, loop_type, structs, ctx, builder) is converted_step:
-                                            increment <- converted_step
-                                        else:
-                                            return EmitStatus.Declined
-                                    else:
-                                        increment <- step_value
-                                else:
-                                    return EmitStatus.Declined
-                            # Stage0 treats a signed stride as a magnitude and skips the
-                            # loop when that magnitude is zero. Preserve the same behavior
-                            # for dynamically computed strides, not only literal-zero checks.
-                            if have_step and loop_type.kind == TypeKind.Signed:
-                                step_is_negative: LLVMValueRef = LLVMBuildICmp(builder, 40, increment, llvm_constant_integer(loop_llvm_type, 0, 0), "for.step.negative")
-                                increment <- LLVMBuildSelect(builder, step_is_negative, LLVMBuildNeg(builder, increment, "for.step.negated"), increment, "for.step.magnitude")
-                            mirror: LLVMValueRef = mirrored_range_sum(loop_low, loop_high, increment, have_step, inclusive, descending, loop_llvm_type, builder) if for_reversed else loop_low
-                            name_storage: mutable darray[u8] = []
-                            # `_` is a discard binder — still need a counter slot, just no name.
-                            counter_slot: LLVMValueRef = build_entry_alloca(builder, loop_llvm_type, "for.counter")
-                            _ = LLVMBuildStore(builder, loop_low, counter_slot)
-                            # A proven one-push `0..<N` fill can address each element with
-                            # this same induction slot. Bind only cursors created for this
-                            # Stmt.For; nested/outer fills retain their own loop state.
-                            direct_cursor_index: mutable usize = fast_push_cursor_mark
-                            while direct_cursor_index < structs.memory.memory_fast_push_cursors.count |direct_cursor_index, structs, ctx|:
-                                direct_cursor: mutable FastPushCursor = structs.memory.memory_fast_push_cursors[direct_cursor_index]
-                                if for_bind == "" and direct_cursor.direct_index_candidate:
-                                    # Reserve may have moved the backing allocation, so this
-                                    # pointer is based on the post-reserve load captured by
-                                    # pre-reserve. Bias it once by the original count; pushes
-                                    # can then address `biased_items[range_index]` without
-                                    # adding the base count on every trip.
-                                    direct_base_indices: mutable darray[LLVMValueRef] = [direct_cursor.base_count]
-                                    direct_base_indices_pointer: void& = (&direct_base_indices[0]).cast[void&] can Unsafe.PointerCast
-                                    direct_cursor.direct_items <- LLVMBuildGEP2(builder, direct_cursor.element_llvm_type, direct_cursor.items, direct_base_indices_pointer, 1, "fill.items.base")
-                                    direct_cursor.range_counter_slot <- counter_slot
-                                    direct_cursor.range_counter_bits <- loop_type.bits
-                                    direct_cursor.range_counter_signed <- loop_type.kind == TypeKind.Signed
-                                    direct_cursor.direct_index_bound <- true
-                                    structs.memory.memory_fast_push_cursors[direct_cursor_index] <- direct_cursor
-                                direct_cursor_index <- direct_cursor_index + 1.usize()
-                            binder_used_in_body: mutable bool = false
-                            if for_variable != "_":
-                                binder_used_in_body <- submit_group_range_binder_may_be_mentioned(for_body, 0.usize(), for_body.count, for_variable)
-                            binder_slot: mutable LLVMValueRef? = null
-                            # An unused binder needs no local slot or per-iteration copy. The
-                            # fail-closed walk checks direct writes, address-taking, and
-                            # captures; nonempty nested scopes and unknown nodes count as
-                            # possible uses. Block-clause references also retain the slot.
-                            if for_variable != "_" and binder_used_in_body:
-                                binder_name: cstr = sview_to_cstr(for_variable, name_storage)
-                                binder_slot <- build_entry_alloca(builder, loop_llvm_type, binder_name)
-                                if binder_slot is declared_binder_slot:
-                                    declare_loop_variable(local_scope, for_variable, declared_binder_slot, loop_type, loop_high if descending else loop_low)
-
-                            unrolls_in_full: bool = not have_step and range_loop_unrolls_in_full(for_variable, loop_low, loop_high, inclusive, descending, for_body, local_scope)
-                            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
-                            head_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "for.head")
-                            body_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "for.body")
-                            step_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "for.step")
-                            exit_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "for.exit")
-
-                            output_mark: usize = local_scope.protocol_outputs.count
-                            reserve_protocol_outputs(for_body, local_scope, structs, ctx, builder)
-                            if have_step:
-                                step_is_nonzero: LLVMValueRef = LLVMBuildICmp(builder, 33, increment, llvm_constant_integer(loop_llvm_type, 0, 0), "for.step.nonzero")
-                                _ = LLVMBuildCondBr(builder, step_is_nonzero, head_block, exit_block)
+                    bounds: RangeBounds = get (emit_range_bounds(step_low, step_operator, step_high, step_expr, loop_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return EmitStatus.Declined
+                    loop_llvm_type: LLVMTypeRef = llvm_type_of(loop_type, structs, ctx)
+                    loop_low: mutable LLVMValueRef = bounds.first
+                    loop_high: mutable LLVMValueRef = bounds.last
+                    # Some field/header reads return their ABI width directly even
+                    # when a range's common semantic type is wider. The condition
+                    # must compare values of ONE LLVM type; on wasm32, for example,
+                    # a usize-backed header field is i32 while another bound may be
+                    # represented as i64. Coerce each bound from its resolved source
+                    # type before building the comparison rather than emitting
+                    # ill-typed `icmp i64 ..., i32 ...` IR.
+                    if LLVMTypeOf(loop_low) != loop_llvm_type:
+                        low_source_type: ValueType = resolve_type(step_low, loop_type, local_scope, fns, structs, generics)
+                        if emit_conversion(loop_low, low_source_type, loop_type, structs, ctx, builder) is converted_low:
+                            loop_low <- converted_low
+                        else:
+                            return EmitStatus.Declined
+                    if LLVMTypeOf(loop_high) != loop_llvm_type:
+                        high_source_type: ValueType = resolve_type(step_high, loop_type, local_scope, fns, structs, generics)
+                        if emit_conversion(loop_high, high_source_type, loop_type, structs, ctx, builder) is converted_high:
+                            loop_high <- converted_high
+                        else:
+                            return EmitStatus.Declined
+                    # The range and its stride are evaluated in the surrounding scope, before the
+                    # binder exists, and once for the whole loop. A same-named binder cannot shadow a
+                    # name that they use.
+                    increment: LLVMValueRef = bounds.step
+                    has_last: bool = inclusive or bounds.form == RangeForm.ThroughLast
+                    mirror: LLVMValueRef = mirrored_range_sum(loop_low, loop_high, increment, have_step, has_last and bounds.form != RangeForm.UntilEqual, descending, loop_llvm_type, builder) if for_reversed else loop_low
+                    name_storage: mutable darray[u8] = []
+                    # `_` is a discard binder — still need a counter slot, just no name.
+                    counter_slot: LLVMValueRef = build_entry_alloca(builder, loop_llvm_type, "for.counter")
+                    _ = LLVMBuildStore(builder, loop_low, counter_slot)
+                    # A proven one-push `0..<N` fill can address each element with
+                    # this same induction slot. Bind only cursors created for this
+                    # Stmt.For; nested/outer fills retain their own loop state.
+                    direct_cursor_index: mutable usize = fast_push_cursor_mark
+                    while direct_cursor_index < structs.memory.memory_fast_push_cursors.count |direct_cursor_index, structs, ctx|:
+                        direct_cursor: mutable FastPushCursor = structs.memory.memory_fast_push_cursors[direct_cursor_index]
+                        if for_bind == "" and direct_cursor.direct_index_candidate:
+                            # Reserve may have moved the backing allocation, so this
+                            # pointer is based on the post-reserve load captured by
+                            # pre-reserve. Bias it once by the original count; pushes
+                            # can then address `biased_items[range_index]` without
+                            # adding the base count on every trip.
+                            direct_base_indices: mutable darray[LLVMValueRef] = [direct_cursor.base_count]
+                            direct_base_indices_pointer: void& = (&direct_base_indices[0]).cast[void&] can Unsafe.PointerCast
+                            direct_cursor.direct_items <- LLVMBuildGEP2(builder, direct_cursor.element_llvm_type, direct_cursor.items, direct_base_indices_pointer, 1, "fill.items.base")
+                            direct_cursor.range_counter_slot <- counter_slot
+                            direct_cursor.range_counter_bits <- loop_type.bits
+                            direct_cursor.range_counter_signed <- loop_type.kind == TypeKind.Signed
+                            direct_cursor.direct_index_bound <- true
+                            structs.memory.memory_fast_push_cursors[direct_cursor_index] <- direct_cursor
+                        direct_cursor_index <- direct_cursor_index + 1.usize()
+                    binder_used_in_body: mutable bool = false
+                    if for_variable != "_":
+                        binder_used_in_body <- submit_group_range_binder_may_be_mentioned(for_body, 0.usize(), for_body.count, for_variable)
+                    binder_slot: mutable LLVMValueRef? = null
+                    # An unused binder needs no local slot or per-iteration copy. The
+                    # fail-closed walk checks direct writes, address-taking, and
+                    # captures; nonempty nested scopes and unknown nodes count as
+                    # possible uses. Block-clause references also retain the slot.
+                    if for_variable != "_" and binder_used_in_body:
+                        binder_name: cstr = sview_to_cstr(for_variable, name_storage)
+                        binder_slot <- build_entry_alloca(builder, loop_llvm_type, binder_name)
+                        if binder_slot is declared_binder_slot:
+                            if descending and bounds.form != RangeForm.AsWritten:
+                                # The last bound may be cut, and says nothing of the least value.
+                                declare_local(local_scope, for_variable, declared_binder_slot, loop_type)
                             else:
-                                _ = LLVMBuildBr(builder, head_block)
-                            LLVMPositionBuilderAtEnd(builder, head_block)
-                            counter: LLVMValueRef = LLVMBuildLoad2(builder, loop_llvm_type, counter_slot, "for.i")
-                            # Ascending: 41 = SLE (`..=`), 40 = SLT (`..<`).
-                            # Descending `a..>b`: SGT (38) / UGT (34) — stage0 icmp sgt.
-                            signed_predicate: mutable i32 = 41 if inclusive else 40
-                            signed_predicate <- 38 if descending else signed_predicate
-                            predicate: i32 = unsigned_predicate_of(signed_predicate) if loop_type.kind == TypeKind.Unsigned else signed_predicate
-                            keep_going: LLVMValueRef = LLVMBuildICmp(builder, predicate, counter, loop_high, "for.cmp")
-                            _ = LLVMBuildCondBr(builder, keep_going, body_block, exit_block)
+                                declare_loop_variable(local_scope, for_variable, declared_binder_slot, loop_type, loop_high if descending else loop_low)
 
-                            LLVMPositionBuilderAtEnd(builder, body_block)
-                            # The visible binder is a fresh value for each iteration, not
-                            # the induction state. Assignments to it have no effect on which
-                            # value the range visits next.
-                            if binder_slot is iteration_slot:
-                                _ = LLVMBuildStore(builder, LLVMBuildSub(builder, mirror, counter, "for.mirrored") if for_reversed else counter, iteration_slot)
-                            loops.exits <- loops.exits.push(exit_block)
-                            loops.defer_marks <- loops.defer_marks.push(local_scope.deferred.count)
-                            loops.continues <- loops.continues.push(step_block)
-                            body_status: EmitStatus = emit_loop_statements_scoped(for_body, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
-                            local_scope.protocol_outputs <- local_scope.protocol_outputs.truncate(output_mark)
-                            scope_restore(local_scope, for_scope_mark)
-                            _ = loops.exits.pop()
-                            _ = loops.defer_marks.pop()
-                            _ = loops.continues.pop()
-                            return EmitStatus.Declined if body_status == EmitStatus.Declined
-                            branch_if_open(body_status, builder, step_block)
+                    unrolls_in_full: bool = bounds.form == RangeForm.AsWritten and not have_step and range_loop_unrolls_in_full(for_variable, loop_low, loop_high, inclusive, descending, for_body, local_scope)
+                    function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+                    head_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "for.head")
+                    body_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "for.body")
+                    step_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "for.step")
+                    exit_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "for.exit")
 
-                            LLVMPositionBuilderAtEnd(builder, step_block)
-                            cur: LLVMValueRef = LLVMBuildLoad2(builder, loop_llvm_type, counter_slot, "for.cur")
-                            if have_step or inclusive:
-                                # An overflowing next value lies beyond the finite range type;
-                                # finish after the current iteration instead of wrapping the
-                                # induction counter back into the loop's comparison interval.
-                                stepped: LLVMValueRef = LLVMBuildSub(builder, cur, increment, "for.next") if descending else LLVMBuildAdd(builder, cur, increment, "for.next")
-                                overflow_predicate: mutable i32 = 38 if descending else 40
-                                if loop_type.kind == TypeKind.Unsigned:
-                                    overflow_predicate <- 34 if descending else 36
-                                next_overflow: LLVMValueRef = LLVMBuildICmp(builder, overflow_predicate, stepped, cur, "for.next.overflow")
-                                commit_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "for.step.commit")
-                                _ = LLVMBuildCondBr(builder, next_overflow, exit_block, commit_block)
-                                LLVMPositionBuilderAtEnd(builder, commit_block)
-                                _ = LLVMBuildStore(builder, stepped, counter_slot)
-                                interleave_commit_latch: LLVMValueRef = LLVMBuildBr(builder, head_block)
-                                tag_range_loop(interleave_commit_latch, for_interleave_count, unrolls_in_full, ctx)
-                            else:
-                                stepped_default: LLVMValueRef = LLVMBuildSub(builder, cur, increment, "for.next") if descending else LLVMBuildAdd(builder, cur, increment, "for.next")
-                                _ = LLVMBuildStore(builder, stepped_default, counter_slot)
-                                interleave_step_latch: LLVMValueRef = LLVMBuildBr(builder, head_block)
-                                tag_range_loop(interleave_step_latch, for_interleave_count, unrolls_in_full, ctx)
+                    output_mark: usize = local_scope.protocol_outputs.count
+                    reserve_protocol_outputs(for_body, local_scope, structs, ctx, builder)
+                    if have_step:
+                        step_is_nonzero: LLVMValueRef = LLVMBuildICmp(builder, 33, increment, llvm_constant_integer(loop_llvm_type, 0, 0), "for.step.nonzero")
+                        _ = LLVMBuildCondBr(builder, step_is_nonzero, head_block, exit_block)
+                    elif bounds.has_rounds is has_rounds:
+                        # The first round is not judged by the counter, which may equal the bound.
+                        _ = LLVMBuildCondBr(builder, has_rounds, body_block, exit_block)
+                    else:
+                        _ = LLVMBuildBr(builder, head_block)
+                    LLVMPositionBuilderAtEnd(builder, head_block)
+                    counter: LLVMValueRef = LLVMBuildLoad2(builder, loop_llvm_type, counter_slot, "for.i")
+                    keep_going: LLVMValueRef = LLVMBuildICmp(builder, range_predicate(bounds.form, step_operator, loop_type), counter, loop_high, "for.cmp")
+                    _ = LLVMBuildCondBr(builder, keep_going, body_block, exit_block)
 
-                            LLVMPositionBuilderAtEnd(builder, exit_block)
-                            return EmitStatus.Open
+                    LLVMPositionBuilderAtEnd(builder, body_block)
+                    # The visible binder is a fresh value for each iteration, not
+                    # the induction state. Assignments to it have no effect on which
+                    # value the range visits next.
+                    if binder_slot is iteration_slot:
+                        current: LLVMValueRef = counter if bounds.has_rounds == null else LLVMBuildLoad2(builder, loop_llvm_type, counter_slot, "for.i.entered")
+                        _ = LLVMBuildStore(builder, LLVMBuildSub(builder, mirror, current, "for.mirrored") if for_reversed else current, iteration_slot)
+                    loops.exits <- loops.exits.push(exit_block)
+                    loops.defer_marks <- loops.defer_marks.push(local_scope.deferred.count)
+                    loops.continues <- loops.continues.push(step_block)
+                    body_status: EmitStatus = emit_loop_statements_scoped(for_body, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    local_scope.protocol_outputs <- local_scope.protocol_outputs.truncate(output_mark)
+                    scope_restore(local_scope, for_scope_mark)
+                    _ = loops.exits.pop()
+                    _ = loops.defer_marks.pop()
+                    _ = loops.continues.pop()
+                    return EmitStatus.Declined if body_status == EmitStatus.Declined
+                    branch_if_open(body_status, builder, step_block)
+
+                    LLVMPositionBuilderAtEnd(builder, step_block)
+                    cur: LLVMValueRef = LLVMBuildLoad2(builder, loop_llvm_type, counter_slot, "for.cur")
+                    if have_step or (inclusive and bounds.form == RangeForm.AsWritten):
+                        # An overflowing next value lies beyond the finite range type;
+                        # finish after the current iteration instead of wrapping the
+                        # induction counter back into the loop's comparison interval.
+                        stepped: LLVMValueRef = LLVMBuildSub(builder, cur, increment, "for.next") if descending else LLVMBuildAdd(builder, cur, increment, "for.next")
+                        overflow_predicate: mutable i32 = 38 if descending else 40
+                        if loop_type.kind == TypeKind.Unsigned:
+                            overflow_predicate <- 34 if descending else 36
+                        next_overflow: LLVMValueRef = LLVMBuildICmp(builder, overflow_predicate, stepped, cur, "for.next.overflow")
+                        commit_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "for.step.commit")
+                        _ = LLVMBuildCondBr(builder, next_overflow, exit_block, commit_block)
+                        LLVMPositionBuilderAtEnd(builder, commit_block)
+                        _ = LLVMBuildStore(builder, stepped, counter_slot)
+                        interleave_commit_latch: LLVMValueRef = LLVMBuildBr(builder, head_block)
+                        tag_range_loop(interleave_commit_latch, for_interleave_count, unrolls_in_full, ctx)
+                    else:
+                        stepped_default: LLVMValueRef = LLVMBuildSub(builder, cur, increment, "for.next") if descending else LLVMBuildAdd(builder, cur, increment, "for.next")
+                        _ = LLVMBuildStore(builder, stepped_default, counter_slot)
+                        interleave_step_latch: LLVMValueRef = LLVMBuildBr(builder, head_block)
+                        tag_range_loop(interleave_step_latch, for_interleave_count, unrolls_in_full, ctx)
+
+                    LLVMPositionBuilderAtEnd(builder, exit_block)
+                    return EmitStatus.Open
                 _:
                     pass
             matched <- false

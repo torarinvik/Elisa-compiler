@@ -4,6 +4,10 @@ Stage1 runs its own LLVM IR passes after LLVM's pipeline, on the target-machine 
 Every pass is written in Elisa and calls the LLVM C API directly. Where LLVM has no C entry point for something a pass needs, a small C shim provides
 one.
 
+Every choice of a pass or an LLVM option follows the module's target, never the system that the compiler was built for, so that a compiler
+on any system writes the same object for one target. Stage0 chooses by its own system; the two differ on purpose in a cross build.
+`test/parity/backend_and_llvm/cross_targets/cross_target_objects_smoke.sh` compares the objects.
+
 ## Layout
 
 | Directory | What it holds |
