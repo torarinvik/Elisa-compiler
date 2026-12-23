@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/stage0_programs.sh"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
 RUNTIME="$ROOT/build/runtime/elisacore_runtime.o"
@@ -48,7 +49,7 @@ reject_invalid_reference_as_value() {
 }
 
 run_valid_case() {
-    local source="$1" name="$2" opt="$3" stage compiler
+    local source="$1" name="$2" opt="$3" stage compiler archive_flags
     for stage in stage0 stage1; do
         compiler="$STAGE0"
         if [[ "$stage" == "stage1" ]]; then compiler="$STAGE1"; fi
@@ -57,13 +58,9 @@ run_valid_case() {
         else
             bash "$compiler" -emit obj "-$opt" -o "$WORK/$name-$stage-$opt.o" "$source" >"$WORK/$name-$stage-$opt.log" 2>&1
         fi
-        if [[ "$stage" == "stage0" ]]; then
-            if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name-$stage-$opt" "$WORK/$name-$stage-$opt.o" >>"$WORK/$name-$stage-$opt.log" 2>&1; then
-                clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name-$stage-$opt" "$WORK/$name-$stage-$opt.o" "$RUNTIME" >>"$WORK/$name-$stage-$opt.log" 2>&1
-            fi
-        else
-            clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name-$stage-$opt" "$WORK/$name-$stage-$opt.o" "$RUNTIME" >>"$WORK/$name-$stage-$opt.log" 2>&1
-        fi
+        archive_flags=""
+        [[ "$stage" != stage0 ]] || archive_flags="$ELISA_STAGE0_ARCHIVE_FLAGS"
+        clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS $archive_flags -o "$WORK/$name-$stage-$opt" "$WORK/$name-$stage-$opt.o" "$RUNTIME" >>"$WORK/$name-$stage-$opt.log" 2>&1
         "$WORK/$name-$stage-$opt"
     done
 }

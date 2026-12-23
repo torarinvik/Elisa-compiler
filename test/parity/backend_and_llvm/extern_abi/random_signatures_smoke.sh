@@ -32,9 +32,11 @@ for ((first = 0; first < SIGNATURES; first += EACH)); do
             grep -v 'warning:' "$program/build.log" | head -20 >&2
             fail "signatures from $first with seed $SEED do not compile at $level"
         }
-        "$program/calls$level" >"$program/run.log" 2>&1 || {
+        status=0
+        "$program/calls$level" >"$program/run.log" 2>&1 || status=$?
+        [[ "$status" == 0 ]] || {
             head -40 "$program/run.log" >&2
-            fail "signatures from $first with seed $SEED at $level: status $?"
+            fail "signatures from $first with seed $SEED at $level: status $status"
         }
     done
 done

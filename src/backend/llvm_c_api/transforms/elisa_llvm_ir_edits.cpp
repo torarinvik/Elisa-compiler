@@ -232,4 +232,8 @@ void ElisaLLVMInsertUnresolvedDebugLabelBefore(LLVMValueRef instruction) {
   Before->getParent()->insertDbgRecordBefore(Record, Before->getIterator());
 }
 
+void ElisaLLVMSetDSOLocal(LLVMValueRef symbol) {
+  cast<GlobalValue>(unwrap(symbol))->setDSOLocal(true);
+}
+
 } // extern "C"

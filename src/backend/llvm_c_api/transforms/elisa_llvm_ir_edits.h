@@ -166,6 +166,10 @@ LLVMValueRef ElisaLLVMEmitGEPOffset(LLVMBuilderRef builder, LLVMValueRef gep);
  * of code that must step over records. */
 void ElisaLLVMInsertUnresolvedDebugLabelBefore(LLVMValueRef instruction);
 
+/* GlobalValue::setDSOLocal(true): SYMBOL, a function, variable or alias, resolves within the
+ * program or library that its module goes into. */
+void ElisaLLVMSetDSOLocal(LLVMValueRef symbol);
+
 #ifdef __cplusplus
 }
 #endif

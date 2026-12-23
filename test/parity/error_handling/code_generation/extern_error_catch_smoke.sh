@@ -28,7 +28,9 @@ cat >"$WORK/driver.c" <<'EOF'
 #include <stdint.h>
 
 #if defined(STAGE0)
-extern int64_t load(uint8_t flag) __asm__("___ovl__load__bool__load");
+#define SPELLED(name) #name
+#define SPELLING_OF(name) SPELLED(name)
+extern int64_t load(uint8_t flag) __asm__(SPELLING_OF(__USER_LABEL_PREFIX__) "__ovl__load__bool__load");
 #else
 extern int64_t load(uint8_t flag);
 #endif

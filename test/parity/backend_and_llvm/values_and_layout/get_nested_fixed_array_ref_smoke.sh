@@ -28,6 +28,6 @@ set -e
 [[ "$stage0_rc" -ne 0 ]] || fail "stage0 accepted an invalid u8& <- u8[16] initializer"
 [[ "$stage1_rc" -ne 0 ]] || fail "stage1 accepted an invalid u8& <- u8[16] initializer"
 grep -q 'variable "raw" expects u8&, got u8\[16\]' "$WORK/stage0.log" || fail "stage0 lost the nested-array mismatch: $(cat "$WORK/stage0.log")"
-grep -q 'variable "raw" expects non-null reference, got array' "$WORK/stage1.log" || fail "stage1 lost the nested-array mismatch: $(cat "$WORK/stage1.log")"
+grep -q 'variable "raw" expects u8&, got array' "$WORK/stage1.log" || fail "stage1 lost the nested-array mismatch: $(cat "$WORK/stage1.log")"
 
 echo "nested-fixed-array-ref smoke OK: both stages reject the nested array/reference mismatch"
