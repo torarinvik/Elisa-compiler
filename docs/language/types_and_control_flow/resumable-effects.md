@@ -41,6 +41,9 @@ the same handler may reply immediately. Stage1 implements this subset:
 
 - The installation body is one `return helper(arguments)` statement, outside
   any other installation. The answer type is the helper's return type.
+- The helper performs the handler's effect and declares no other abstract
+  effect. It may install handlers for others itself, around a call of the
+  function that performs both.
 - The helper and the functions it calls through the effect are compiled as
   LLVM switched-resume coroutines, at every optimization level. Handlers
   without a `Resume` clause keep their direct calls.

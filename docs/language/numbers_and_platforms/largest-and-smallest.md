@@ -32,10 +32,11 @@ The result has the type of the arguments:
 - A whole-number argument beside a literal with a fraction gives an `f64`, so `max(count, 0.5)`
   loses nothing.
 - Two number types give the one that holds the values of both, in either order: `i64` for a `u8`
-  and an `i64`, and the float for an integer and a float.
-- A signed and an unsigned type of the same size, such as `i64` and `u64`, have no such type.
-  The result then has the type of the first argument, and the other is converted to it. Convert
-  one of them yourself to say which you mean.
+  and an `i64`, and the float for an integer and a float. Where neither of them does, it is the
+  next wider signed type: `i64` for a `u32` and an `i8`.
+- No type holds the values of a `u64` or a `usize` and those of a signed type. The result then has
+  the type of the first argument, and the other is converted to it. Convert one of them yourself
+  to say which you mean.
 
 This is not special to these functions. Any generic function whose parameters share one type
 parameter, such as `def second[T](first: T, other: T) -> T`, takes its type in the same way.

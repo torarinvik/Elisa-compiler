@@ -13,15 +13,19 @@
 # storage is refused where it takes the operand over.
 #
 # A function writes the storage of a parameter when a `mutable` local starts as that
-# parameter and the body assigns an element of its array, or lends the local to a
-# `mutable T&` parameter. Pushing to the local is no write of the caller's elements.
+# parameter and the body assigns an element of its array, or lends the local to a function that
+# does (check_shared_lending.elisa). Pushing to the local is no write of the caller's elements,
+# unless elements were taken from its end before.
 extend Semantic:
     private:
-        # The functions with a `mutable T&` parameter, and the struct fields that are arrays:
-        # row i of each pair belongs together.
+        # The parameters of all functions, each with the row of the last one under its function's
+        # name; the struct fields that are arrays, where row i of both belongs together; and what
+        # has been found out about the arrays that functions are lent.
         struct SharedStorageFacts:
-            lending_functions: mutable darray[sview]
-            lending_slots: mutable darray[usize]
+            parameters: mutable darray[FollowedParameter] @source
+            parameter_heads: mutable dict[u64, u32] @source
+            uses: mutable darray[ArrayUse] @source
+            use_heads: mutable dict[u64, u32] @source
             array_owners: mutable darray[sview @source] @source
             array_fields: mutable darray[sview @source] @source
 
@@ -39,15 +43,18 @@ extend Semantic:
                     Expr.Unary(TokenKind.Ampersand, Expr.Unary(TokenKind.Mutable, _, _), _): true
                     _: false
 
+        def sst_passing(param: Ast::ParamDecl) -> ParameterPassing:
+            can Abort.Panic:
+                return ParameterPassing.WrittenPlace if param.value_thread or sst_is_mutable_borrow(param.type_expression)
+                ParameterPassing.ReadPlace if vtc_type_borrows(param.type_expression) else ParameterPassing.OwnHeader
+
         def sst_collect_facts(declarations: darray[Ast::Decl], facts: mutable SharedStorageFacts&) -> void:
-            can Memory.Allocate, Abort.Panic:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 for declaration in declarations |facts|:
                     match declaration:
-                        Decl.Func(name: name, params: params, _):
+                        Decl.Func(name: name, params: params, body: body, _):
                             for slot in 0..<params.count |facts|:
-                                if sst_is_mutable_borrow(params[slot].type_expression):
-                                    facts.lending_functions.push(name)
-                                    facts.lending_slots.push(slot)
+                                sst_record_parameter(FollowedParameter{function: name, slot: slot, name: params[slot].name, passing: sst_passing(params[slot]), body: body}, facts)
                         Decl.Struct(name, members, _, _, _, _, _):
                             for member in members |facts|:
                                 if sst_is_array(member.type_expression):
@@ -68,12 +75,31 @@ extend Semantic:
                 name if vtc_listed(facts.array_owners, name) else sview("", 0, 0)
 
         # The arrays that a value of this type holds: "" for a `darray` itself, else the fields of
-        # a struct that are arrays.
-        def sst_shared_fields(type_expression: Ast::Expr, facts: SharedStorageFacts&) -> darray[sview @source]:
+        # a struct or a tuple that are arrays.
+        def sst_shared_fields(type_expression: Ast::Expr, facts: SharedStorageFacts&, table: SymbolTable&) -> darray[sview @source]:
             can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(TokenKind.Mutable, inner, _) | Expr.Unary(TokenKind.Ampersand, inner, _) | Expr.Paren(inner, _):
+                        return sst_shared_fields(inner, facts, table)
+                    Expr.Tuple(elements, position):
+                        labels: darray[sview @source] = sst_tuple_labels(elements, position, table)
+                        return [labels[index] for index in 0..<elements.count if labels[index] != "" and sst_is_array(elements[index])]
+                    _:
+                        pass
                 return [""] if sst_is_array(type_expression)
                 owner: sview = sst_array_owner(type_expression, facts)
                 [facts.array_fields[row] for row in 0..<facts.array_owners.count if owner != "" and facts.array_owners[row] == owner]
+
+        # The label of each of ELEMENTS of the tuple at POSITION, "" where it has none. The parser
+        # keeps the labels beside the tree.
+        def sst_tuple_labels(elements: darray[Ast::Expr], position: Ast::Pos, table: SymbolTable&) -> darray[sview @source]:
+            can Memory.Allocate, Abort.Panic:
+                for element in elements |labels: darray[sview @source] = [], previous: u32 = position.offset| -> labels:
+                    start: u32 = nl_expr_start(element).offset
+                    label: sview @source = for row in table.tuple_label_rows |found: sview @source = ""| -> found:
+                        found <- row.name if row.offset > previous and row.offset < start
+                    labels <- labels.push(label)
+                    previous <- start
 
         # Whether PLACE is the array FIELD of LOCAL, or LOCAL itself where FIELD is "".
         def sst_is_shared_array(place: Ast::Expr, local: sview, field: sview) -> bool:
@@ -83,68 +109,13 @@ extend Semantic:
                     Expr.Field(Expr.Ident(name, _), member, _): name == local and member == field
                     _: false
 
-        # Whether PLACE is an element of that array, or a place inside one.
+        # Whether PLACE is an element or a slice of that array, or a place inside one.
         def sst_shared_element(place: Ast::Expr, local: sview, field: sview) -> bool:
             can Abort.Panic:
                 match place:
-                    Expr.Index(object, _, _): sst_is_shared_array(object, local, field) or sst_shared_element(object, local, field)
+                    Expr.Index(object, _, _) | Expr.Slice(object, _, _, _): sst_is_shared_array(object, local, field) or sst_shared_element(object, local, field)
                     Expr.Field(object, _, _) | Expr.Paren(object, _): sst_shared_element(object, local, field)
                     _: false
-
-        # Whether EXPRESSION lends LOCAL to a parameter that may write it.
-        def sst_lends(expression: Ast::Expr, local: sview, facts: SharedStorageFacts&) -> bool:
-            can Memory.Allocate, Abort.Panic:
-                match expression:
-                    Expr.Call(callee, arguments, _, _):
-                        name: sview = Ast::value_thread_callee_name(callee)
-                        first: usize = 1 if Ast::value_thread_is_method_call(callee) else 0
-                        lent: bool = any index in 0..<arguments.count where sst_lent_argument(arguments[index], local) and sst_may_write(name, index + first, facts)
-                        lent or any argument in arguments where sst_lends(argument, local, facts)
-                    Expr.Field(operand, _, _) | Expr.Paren(operand, _) | Expr.Unary(_, operand, _):
-                        sst_lends(operand, local, facts)
-                    Expr.Binary(left, _, right, _) | Expr.Index(left, right, _):
-                        sst_lends(left, local, facts) or sst_lends(right, local, facts)
-                    Expr.Block(statements, value, _, _):
-                        sst_writes(statements, local, "", facts) or sst_lends(value, local, facts)
-                    _: false
-
-        def sst_lent_argument(argument: Ast::Expr, local: sview) -> bool:
-            can Abort.Panic:
-                match argument:
-                    Expr.Unary(TokenKind.Ampersand, Expr.Ident(name, _), _): name == local
-                    _: false
-
-        def sst_may_write(function: sview, slot: usize, facts: SharedStorageFacts&) -> bool:
-            can Abort.Panic:
-                any row in 0..<facts.lending_functions.count where facts.lending_functions[row] == function and facts.lending_slots[row] == slot
-
-        # Whether STATEMENTS write the array FIELD that LOCAL shares, or LOCAL itself where that is "".
-        def sst_writes(statements: darray[Ast::Stmt], local: sview, field: sview, facts: SharedStorageFacts&) -> bool:
-            can Memory.Allocate, Abort.Panic:
-                any statement in statements where sst_statement_writes(statement, local, field, facts)
-
-        # Whether STATEMENT itself, not a statement inside it, writes the storage LOCAL shares.
-        def sst_writes_directly(statement: Ast::Stmt, local: sview, field: sview, facts: SharedStorageFacts&) -> bool:
-            can Memory.Allocate, Abort.Panic:
-                assigns: bool = match statement:
-                    Stmt.Assign(target, _, _, _): sst_shared_element(target, local, field)
-                    _: false
-                assigns or any read in vtc_statement_reads(statement) where sst_lends(read, local, facts)
-
-        def sst_statement_writes(statement: Ast::Stmt, local: sview, field: sview, facts: SharedStorageFacts&) -> bool:
-            can Memory.Allocate, Abort.Panic:
-                return true if sst_writes_directly(statement, local, field, facts)
-                match statement:
-                    Stmt.If(_, then_body, else_body, _):
-                        sst_writes(then_body, local, field, facts) or sst_writes(else_body, local, field, facts)
-                    Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _) | Stmt.Block(_, _, _, body, _):
-                        sst_writes(body, local, field, facts)
-                    Stmt.Match(_, arms, _):
-                        any arm in arms where sst_writes(arm.body, local, field, facts)
-                    _:
-                        match vtc_statement_block(statement):
-                            Expr.Block(body, value, _, _): sst_writes(body, local, field, facts) or sst_lends(value, local, facts)
-                            _: false
 
         # Whether one of STATEMENTS gives LOCAL another array for FIELD, as in
         # `joined.items <- items.clone()`.
@@ -160,13 +131,14 @@ extend Semantic:
         # The index in BODY of the statement that takes PARAM over into a `mutable` local whose
         # storage BODY then writes, or -1. A local that is given another array does not write
         # PARAM's.
-        def sst_taken_over(param: Ast::ParamDecl, body: darray[Ast::Stmt], facts: SharedStorageFacts&) -> i64:
-            can Memory.Allocate, Abort.Panic:
-                fields: darray[sview @source] = sst_shared_fields(param.type_expression, facts)
-                for index, statement in body.enumerate():
+        def sst_taken_over(param: Ast::ParamDecl, body: darray[Ast::Stmt] @source, facts: mutable SharedStorageFacts&, table: SymbolTable&) -> i64:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                fields: darray[sview @source] = [] if vtc_type_borrows(param.type_expression) else sst_shared_fields(param.type_expression, facts, table)
+                for index, statement in body.enumerate() |facts|:
                     match statement:
-                        Stmt.VarDecl(local, Expr.Unary(TokenKind.Mutable, _, _), Expr.Ident(source, _), _):
-                            return index if source == param.name and any field in fields where sst_writes(body, local, field, facts) and not sst_is_refilled(body, local, field)
+                        Stmt.VarDecl(local, Expr.Unary(TokenKind.Mutable, _, _), Expr.Ident(source, _), _) if source == param.name:
+                            for field in fields |facts|:
+                                return index if not sst_is_refilled(body, local, field) and sst_writes(body, local, field, facts)
                         _:
                             pass
                 return -1
@@ -180,14 +152,14 @@ extend Semantic:
                     _ -> false
 
         # Report the operators of DECLARATIONS that write a by-value parameter's storage.
-        def sst_check_operators(declarations: darray[Ast::Decl], facts: SharedStorageFacts&, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
-                for declaration in declarations |table|:
+        def sst_check_operators(declarations: darray[Ast::Decl], facts: mutable SharedStorageFacts&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for declaration in declarations |facts, table|:
                     match declaration:
                         Decl.Func(name: name, params: params, body: body, pos: at, _):
                             continue if not sst_operator_method(name)
-                            for param in params |table|:
-                                taken: i64 = -1 if param.value_thread else sst_taken_over(param, body, facts)
+                            for param in params |facts, table|:
+                                taken: i64 = -1 if param.value_thread else sst_taken_over(param, body, facts, table)
                                 taken_at: Ast::Pos = Ast::stmt_pos(body[taken.usize()]) if taken >= 0 else at
                                 table <- vtc_report(Diagnostic{kind: DiagnosticKind.OperatorWritesOperand, name: param.name, pos: taken_at, line: taken_at.line, actual: name, expected: ""}, table) if param.value_thread or taken >= 0
                         Decl.Module(_, module_body, _) | Decl.Scoped(module_body, _):
@@ -197,19 +169,19 @@ extend Semantic:
 
         # The other functions that write a by-value parameter's storage, in the threaded
         # functions' own form; a `tuple_slot` of -2 says that nothing is handed back.
-        def sst_collect_writers(declarations: darray[Ast::Decl], facts: SharedStorageFacts&, writers: mutable darray[Ast::ValueThreadFn]&) -> void:
-            can Memory.Allocate, Abort.Panic:
-                for declaration in declarations |writers|:
+        def sst_collect_writers(declarations: darray[Ast::Decl], facts: mutable SharedStorageFacts&, table: SymbolTable&, writers: mutable darray[Ast::ValueThreadFn]&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                for declaration in declarations |facts, writers|:
                     match declaration:
                         Decl.Func(name: name, params: params, body: body, _):
                             continue if sst_operator_method(name)
-                            for slot in 0..<params.count |writers|:
+                            for slot in 0..<params.count |facts, writers|:
                                 param: Ast::ParamDecl = params[slot]
                                 continue if param.value_thread
-                                taken: i64 = sst_taken_over(param, body, facts)
+                                taken: i64 = sst_taken_over(param, body, facts, table)
                                 writers.push(Ast::ValueThreadFn{name: name, arity: params.count, slot: slot, tuple_slot: -2, param_name: param.name, param_type: param.type_expression, pos: Ast::stmt_pos(body[taken.usize()]), effect_sites: []}) if taken >= 0
                         Decl.Module(_, module_body, _) | Decl.Scoped(module_body, _):
-                            sst_collect_writers(module_body, facts, writers)
+                            sst_collect_writers(module_body, facts, table, writers)
                         _:
                             pass
 

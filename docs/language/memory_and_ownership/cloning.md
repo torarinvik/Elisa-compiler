@@ -29,15 +29,37 @@ second[0] <- 9
 first[0]          # would read 9
 ```
 
-The compiler refuses the last line and suggests `first.clone()`. The rule is the same for the
-array in a field of a copied struct, for a write through `&second`, and in the other direction,
-where `before = values` is meant to keep what `values` was. It looks at the locals and
-parameters of one function, and leaves a name alone that is bound twice or given a new value as
-a whole. Each array field is judged by itself: `first.size` may be read, and
-`second.items <- first.items.clone()` ends the sharing of `items`. So may the length
-`first.count`, which each copy of the header holds. `second.clear()` ends nothing, because what
-is pushed afterwards goes into the elements of `first`. A fixed array such as `i64[2]` holds its
-elements itself, so its copy is a second array.
+The compiler refuses the last line and suggests `first.clone()`. The rule is the same for
+the array in a field of a copied struct, for one that is taken out of a struct or a tuple
+(`second = pair.items`) or built into one (`Series{items: first}`), for a write through
+`&second` or by a method of `second`, and in the other direction, where `before = values` is
+meant to keep what `values` was. It looks at the locals and parameters of one function, and
+leaves a name alone that is bound twice or given a new value as a whole. Each array field is
+judged by itself: `second.items <- first.items.clone()` ends the sharing of `items` alone.
+Another field, `first.size`, and the length `first.count` may always be read, since each
+copy holds them itself. A fixed array such as `i64[2]` holds its elements itself, so its
+copy is a second array.
+
+`second.clear()` does not end the sharing: the next `second.push(9)` writes the first element of
+`first`. The same holds after `truncate`, `pop` and `resize`, and where both names push, since
+either puts its element behind the ones they share. Reading `first` after such a push is refused. A push
+through one name alone leaves the elements of the other as they were.
+
+Lending a name to a function counts as what that function does to the array, by itself or in the
+functions it calls in turn. A function that only pushes to `state.names` leaves `state.rows`
+alone, so an array shared with `state.rows` may be read afterwards:
+
+```elisa
+index: mutable Index = Index{rows: source.rows, names: []}
+add_names(&index)          # pushes to index.names, reads index.rows
+source.rows[0]             # allowed
+renumber(&index)           # assigns index.rows[0]
+source.rows[0]             # refused
+```
+
+Functions are told apart by their names: where several have the name that is called, the array
+counts as written if one of them writes it. A parameter that holds a function counts as one that
+writes what it is lent with `&`.
 
 ## Constructing an owned array or string
 

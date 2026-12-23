@@ -42,6 +42,8 @@ expect_refusal() {
 }
 expect_refusal parameters_of_the_function 'export func "add_numbers" and its target "Sums::add" do not take as many parameters: 1 against 2'
 expect_refusal result_of_the_function 'export func "counted_items" and its target "counted" differ in the type they return'
+expect_refusal result_of_another_kind 'export func "add_numbers" and its target "Sums::add" differ in the type they return'
+expect_refusal result_of_another_struct 'export func "measure" and its target "measured" differ in the type they return'
 expect_refusal of_a_function_that_raises 'export func "counted_items" cannot call "counted", which may raise an error'
 expect_refusal parameter_named_like_a_keyword '`error` is a reserved keyword and cannot be used as a name'
 for accepted in "$SIGNATURES"/*.accepted.elisa; do

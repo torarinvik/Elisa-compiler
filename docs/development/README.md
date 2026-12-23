@@ -363,7 +363,8 @@ names by its earlier place directly in `test/parity/`.
 | [`ownership_and_borrowing/affine_and_linear/`](../../test/parity/ownership_and_borrowing/affine_and_linear/) | Affine and linear values, borrows and reborrows, exclusive access, and ownership through control flow. |
 | [`ownership_and_borrowing/typestate/`](../../test/parity/ownership_and_borrowing/typestate/) | Typestate and derived (state-carrying) types: constructors, record updates and the owner a name belongs to. |
 | [`ownership_and_borrowing/protocols/`](../../test/parity/ownership_and_borrowing/protocols/) | Protocols and their state graphs: declarations, parameters, transitions and state boundaries. |
-| [`ownership_and_borrowing/references_and_nullability/`](../../test/parity/ownership_and_borrowing/references_and_nullability/) | References, optional and nullable values, value threading and the never-leak checks. |
+| [`ownership_and_borrowing/references_and_nullability/`](../../test/parity/ownership_and_borrowing/references_and_nullability/) | References, optional and nullable values and value threading. |
+| [`ownership_and_borrowing/never_leak/`](../../test/parity/ownership_and_borrowing/never_leak/) | The `-Wnever-leak` lint: its findings, and its suggested rewrites, each pasted, compiled and run. |
 | [`ownership_and_borrowing/view_access/`](../../test/parity/ownership_and_borrowing/view_access/) | Views that may only read, and their refusal where a view that may write is expected. |
 | [`ownership_and_borrowing/global_authority/`](../../test/parity/ownership_and_borrowing/global_authority/) | Mutable globals and the permissions ("authority") a function needs to read or change them. |
 | [`ownership_and_borrowing/unsafe_capabilities/`](../../test/parity/ownership_and_borrowing/unsafe_capabilities/) | `unsafe` grants, casts, and the rules for calling C (`extern`) functions. |
@@ -399,7 +400,7 @@ names by its earlier place directly in `test/parity/`.
 | [`backend_and_llvm/llvm_pass_qualification/`](../../test/parity/backend_and_llvm/llvm_pass_qualification/) | The optimisation pipeline on chosen programs: copy elision, bounds checks, floating point and hashing. |
 | [`backend_and_llvm/values_and_layout/`](../../test/parity/backend_and_llvm/values_and_layout/) | How values are laid out and copied: arrays, tuples, floats, bounds checks and enum payloads. |
 | [`backend_and_llvm/payload_sizes/`](../../test/parity/backend_and_llvm/payload_sizes/) | The size of an enum whose payload is a struct, a table or another enum, wherever it is stored. |
-| [`backend_and_llvm/arithmetic/`](../../test/parity/backend_and_llvm/arithmetic/) | Arithmetic and comparison of numbers: overflow, integers of different types, half precision and operands behind references. |
+| [`backend_and_llvm/arithmetic/`](../../test/parity/backend_and_llvm/arithmetic/) | Arithmetic and comparison of numbers: overflow, integers of different types, division by zero, half precision and operands behind references. |
 | [`backend_and_llvm/cross_targets/`](../../test/parity/backend_and_llvm/cross_targets/) | The objects for one target, which are the same on every system that the compiler runs on. |
 | [`backend_and_llvm/export_abi/`](../../test/parity/backend_and_llvm/export_abi/) | Exported functions and the C headers the compiler writes for them. |
 | [`backend_and_llvm/extern_abi/`](../../test/parity/backend_and_llvm/extern_abi/) | Calls to C functions: views, enums, optional values and opaque fields. |

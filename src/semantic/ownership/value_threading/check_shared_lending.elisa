@@ -1,0 +1,299 @@
+# What a function does to an array that it is lent, by itself or inside a struct.
+#
+#     def note(state: mutable State&) -> void:
+#         state.names.push("a")               # lengthens `names` and leaves `rows` alone
+#
+#     second: mutable State = first           # shares `names` and `rows` with `first`
+#     note(&second)
+#     first.rows[0]                           # still what it was
+#
+# The body of the function that is called tells, with those of the functions that it lends the
+# place on to. A function is known by its name and the place of the parameter: where several
+# have one name, each of them may be the one that is called. A name that no function has, such as
+# a parameter that holds a function, may stand for one that writes.
+#
+# Each body is read once for each array that is asked about (ArrayUse), so asking is cheap where
+# many calls lead to the same functions.
+extend Semantic:
+    private:
+        # Whether a function gets the place itself, or a value with a header of its own.
+        enum ParameterPassing:
+            WrittenPlace
+            ReadPlace
+            OwnHeader
+
+        # The parameter `name` of FUNCTION, which has this BODY.
+        struct FollowedParameter:
+            function: sview @source
+            slot: usize
+            name: sview @source
+            passing: ParameterPassing
+            body: darray[Ast::Stmt] @source
+            # The row before with a function of the same name.
+            next: u32 = SYMBOL_INDEX_ROW_NONE
+
+        # What happens to an array: elements that it has are written, taken from its end, or
+        # added behind them.
+        struct ArrayUpdates:
+            writes: bool = false
+            shortens: bool = false
+            lengthens: bool = false
+
+        # The array FIELD of LOCAL, or LOCAL itself where that is "", in the body of the parameter
+        # at ROW. A copied header shares the elements only.
+        struct LentArray:
+            row: u32
+            local: sview @source
+            field: sview @source
+            is_copied: bool = false
+
+        # An array that was asked about, with what the body does to it itself, and the arrays that
+        # it becomes in other functions.
+        struct ArrayUse:
+            array: LentArray
+            found: mutable ArrayUpdates
+            lent: darray[LentArray] @source
+            # Whether `found` counts what the functions do that the array is lent on to.
+            is_total: mutable bool
+            # The row before under the same key.
+            next: u32
+
+        def sst_joined(left: ArrayUpdates, right: ArrayUpdates) -> ArrayUpdates:
+            ArrayUpdates{writes: left.writes or right.writes, shortens: left.shortens or right.shortens, lengthens: left.lengthens or right.lengthens}
+
+        # What UPDATES through a copied header do to the elements: one that is shortened writes
+        # them again when it grows.
+        def sst_through_copy(updates: ArrayUpdates) -> ArrayUpdates:
+            ArrayUpdates{writes: updates.writes or (updates.shortens and updates.lengthens)}
+
+        def sst_record_parameter(parameter: FollowedParameter, facts: mutable SharedStorageFacts&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                hash: u64 = name_hash(parameter.function)
+                previous: u32 = head if facts.parameter_heads.get(hash) is head else SYMBOL_INDEX_ROW_NONE
+                facts.parameter_heads <- facts.parameter_heads.put(hash, facts.parameters.count.u32())
+                facts.parameters.push(FollowedParameter{..parameter, next: previous})
+
+        # The row for BODY itself, which no call finds.
+        def sst_body_row(body: darray[Ast::Stmt] @source, facts: mutable SharedStorageFacts&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                facts.parameters.push(FollowedParameter{function: "", slot: 0, name: "", passing: ParameterPassing.WrittenPlace, body: body})
+                facts.parameters.count.u32() - 1
+
+        def sst_is_declared(function: sview, facts: SharedStorageFacts&) -> bool:
+            can Abort.Panic:
+                head: u32 = known if facts.parameter_heads.get(name_hash(function)) is known else SYMBOL_INDEX_ROW_NONE
+                head != SYMBOL_INDEX_ROW_NONE
+
+        # The rows of the parameters at SLOT, or called LABEL where that is given, of FUNCTION.
+        def sst_parameter_rows(function: sview, slot: usize, label: sview, facts: SharedStorageFacts&) -> darray[u32]:
+            can Memory.Allocate, Abort.Panic:
+                first: u32 = head if facts.parameter_heads.get(name_hash(function)) is head else SYMBOL_INDEX_ROW_NONE
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = first, rows: darray[u32] = []| -> rows:
+                    parameter: FollowedParameter = facts.parameters[row.usize()]
+                    is_meant: bool = parameter.slot == slot if label == "" else parameter.name == label
+                    rows.push(row) if parameter.function == function and is_meant
+                    row <- parameter.next
+
+        # The name of the function that CALLEE calls, also where its types are written out.
+        def sst_called_name(callee: Ast::Expr) -> sview @source:
+            can Abort.Panic:
+                match callee:
+                    Expr.Index(function, _, _) | Expr.IndexN(function, _, _) | Expr.Paren(function, _): sst_called_name(function)
+                    _: Ast::value_thread_callee_name(callee)
+
+        # Whether EXPRESSION gives the array FIELD of LOCAL, or LOCAL itself where that is "": the
+        # place, a reference to it, or a view of its elements.
+        def sst_gives(expression: Ast::Expr, local: sview, field: sview) -> bool:
+            can Abort.Panic:
+                match expression:
+                    Expr.Unary(TokenKind.Ampersand, place, _) | Expr.Unary(TokenKind.Mutable, place, _) | Expr.Paren(place, _): sst_gives(place, local, field)
+                    Expr.Slice(place, _, _, _): sst_is_shared_array(place, local, field)
+                    _: sst_is_shared_array(expression, local, field)
+
+        # Whether EXPRESSION gives an element of that array, or a place inside one.
+        def sst_gives_element(expression: Ast::Expr, local: sview, field: sview) -> bool:
+            can Abort.Panic:
+                match expression:
+                    Expr.Unary(TokenKind.Ampersand, place, _) | Expr.Unary(TokenKind.Mutable, place, _): sst_gives_element(place, local, field)
+                    _: sst_shared_element(expression, local, field)
+
+        # What a call does to ARRAY when it gives EXPRESSION for the parameter of FUNCTION at SLOT
+        # or LABEL. What becomes of a place depends on that function, so it is added to LENT.
+        def sst_argument_updates(given: Ast::Expr, function: sview, slot: usize, label: sview, array: LentArray, facts: SharedStorageFacts&, lent: mutable darray[LentArray]&) -> ArrayUpdates:
+            can Memory.Allocate, Abort.Panic:
+                is_array: bool = sst_gives(given, array.local, array.field)
+                is_holder: bool = not is_array and sst_gives(given, array.local, "")
+                return ArrayUpdates{} if not is_array and not is_holder and not sst_gives_element(given, array.local, array.field)
+                return ArrayUpdates{writes: given is Expr.Unary(operator, _, _) and operator == TokenKind.Ampersand} if not sst_is_declared(function, facts)
+                rows: darray[u32] = sst_parameter_rows(function, slot, label, facts)
+                if is_array or is_holder:
+                    for row in rows |lent|:
+                        parameter: FollowedParameter = facts.parameters[row.usize()]
+                        lent.push(LentArray{row: row, local: parameter.name, field: "" if is_array else array.field, is_copied: parameter.passing == ParameterPassing.OwnHeader})
+                    return ArrayUpdates{}
+                ArrayUpdates{writes: any row in rows where facts.parameters[row.usize()].passing == ParameterPassing.WrittenPlace}
+
+        # What METHOD of OBJECT does to ARRAY. The methods that every array has are known here; an
+        # element that is an array itself lies in the storage too.
+        def sst_receiver_updates(object: Ast::Expr, method: sview, array: LentArray, facts: SharedStorageFacts&, lent: mutable darray[LentArray]&) -> ArrayUpdates:
+            can Memory.Allocate, Abort.Panic:
+                updates: ArrayUpdates = ArrayUpdates{shortens: shc_shortens(method), lengthens: shc_lengthens(method)}
+                updated: Ast::Expr = shc_updated_array(object)
+                if updates.shortens or updates.lengthens or method == "reserve":
+                    return updates if sst_gives(updated, array.local, array.field)
+                    return ArrayUpdates{writes: true} if sst_gives_element(updated, array.local, array.field)
+                sst_argument_updates(object, method, 0, "", array, facts, lent)
+
+        # What the call of CALLEE itself does to ARRAY, without what its arguments do.
+        def sst_call_updates(callee: Ast::Expr, arguments: darray[Ast::Expr], labels: darray[sview], array: LentArray, facts: SharedStorageFacts&, lent: mutable darray[LentArray]&) -> ArrayUpdates:
+            can Memory.Allocate, Abort.Panic:
+                function: sview = sst_called_name(callee)
+                first: usize = 1 if Ast::value_thread_is_method_call(callee) else 0
+                of_receiver: ArrayUpdates = match callee:
+                    Expr.Field(object, _, _): sst_receiver_updates(object, function, array, facts, lent)
+                    _: ArrayUpdates{}
+                for index in 0..<arguments.count |updates: ArrayUpdates = of_receiver, lent| -> updates:
+                    label: sview = labels[index] if index < labels.count else ""
+                    updates <- sst_joined(updates, sst_argument_updates(arguments[index], function, index + first, label, array, facts, lent))
+
+        # The expressions that EXPRESSION is made of, without the statements inside it.
+        def sst_parts(expression: Ast::Expr) -> darray[Ast::Expr]:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Call(Expr.Field(object, _, _), arguments, _, _): [object, ...arguments]
+                    Expr.Call(_, arguments, _, _) | Expr.StaticEffectCall(_, _, _, arguments, _, _): arguments
+                    Expr.Field(operand, _, _) | Expr.Paren(operand, _) | Expr.Unary(_, operand, _) | Expr.Move(operand, _) | Expr.RegionNew(operand, _, _): [operand]
+                    Expr.Binary(left, _, right, _) | Expr.Index(left, right, _): [left, right]
+                    Expr.IndexN(object, places, _): [object, ...places]
+                    Expr.Slice(object, low, high, _): [object, low, high]
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _) | Expr.SetLit(elements, _): elements
+                    Expr.Construct(_, fields, _): [field.value for field in fields]
+                    Expr.RecordUpdate(base, fields, _): [base, ...[field.value for field in fields]]
+                    Expr.If(condition, chosen, other, _): [condition, chosen, other]
+                    Expr.Match(scrutinee, _, _) | Expr.Catch(scrutinee, _, _): [scrutinee]
+                    Expr.Comprehension(_, iterable, condition, body, _, _): [iterable, condition, body]
+                    Expr.Block(_, value, _, _): [value]
+                    _: []
+
+        # What EXPRESSION does to ARRAY.
+        def sst_expression_updates(expression: Ast::Expr, array: LentArray, facts: SharedStorageFacts&, lent: mutable darray[LentArray]&) -> ArrayUpdates:
+            can Memory.Allocate, Abort.Panic:
+                itself: ArrayUpdates = match expression:
+                    Expr.Call(callee, arguments, labels, _): sst_call_updates(callee, arguments, labels, array, facts, lent)
+                    Expr.Block(statements, _, _, _): sst_body_updates(statements, array, facts, lent)
+                    Expr.Match(_, arms, _) | Expr.Catch(_, arms, _): sst_arm_updates(arms, array, facts, lent)
+                    _: ArrayUpdates{}
+                for part in sst_parts(expression) |updates: ArrayUpdates = itself, lent| -> updates:
+                    updates <- sst_joined(updates, sst_expression_updates(part, array, facts, lent))
+
+        def sst_arm_updates(arms: darray[Ast::MatchArm], array: LentArray, facts: SharedStorageFacts&, lent: mutable darray[LentArray]&) -> ArrayUpdates:
+            can Memory.Allocate, Abort.Panic:
+                for arm in arms |updates: ArrayUpdates = ArrayUpdates{}, lent| -> updates:
+                    updates <- sst_joined(updates, sst_body_updates(arm.body, array, facts, lent))
+
+        # Adds the local NAME of type WRITTEN to LENT where it starts as ARRAY, or as the struct
+        # that holds it.
+        def sst_add_local(name: sview @source, written: Ast::Expr, value: Ast::Expr, array: LentArray, lent: mutable darray[LentArray]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                is_array: bool = sst_gives(value, array.local, array.field)
+                return if not is_array and not sst_gives(value, array.local, "")
+                lent.push(LentArray{row: array.row, local: name, field: "" if is_array else array.field, is_copied: not vtc_type_borrows(written)})
+
+        # What STATEMENT itself, not a statement inside it, does to ARRAY.
+        def sst_statement_updates(statement: Ast::Stmt, array: LentArray, facts: SharedStorageFacts&, lent: mutable darray[LentArray]&) -> ArrayUpdates:
+            can Memory.Allocate, Abort.Panic:
+                match statement:
+                    Stmt.VarDecl(name, written, value, _):
+                        sst_add_local(name, written, value, array, lent)
+                    Stmt.Assign(Expr.Ident(name, _), TokenKind.Assign, value, _):
+                        sst_add_local(name, (Ast::Expr.Absent), value, array, lent)
+                    _:
+                        pass
+                writes: bool = match statement:
+                    Stmt.Assign(target, _, _, _): sst_shared_element(target, array.local, array.field)
+                    Stmt.VarDecl(_, written, value, _): sst_is_mutable_borrow(written) and sst_gives_element(value, array.local, array.field)
+                    Stmt.For(bind, _, iterable, _, _): bind == "mutable" and sst_gives(iterable, array.local, array.field)
+                    _: false
+                for read in vtc_statement_reads(statement) |updates: ArrayUpdates = ArrayUpdates{writes: writes}, lent| -> updates:
+                    updates <- sst_joined(updates, sst_expression_updates(read, array, facts, lent))
+
+        # What STATEMENTS do to ARRAY, with the statements inside them.
+        def sst_body_updates(statements: darray[Ast::Stmt], array: LentArray, facts: SharedStorageFacts&, lent: mutable darray[LentArray]&) -> ArrayUpdates:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |updates: ArrayUpdates = ArrayUpdates{}, lent| -> updates:
+                    updates <- sst_joined(updates, sst_statement_updates(statement, array, facts, lent))
+                    inside: ArrayUpdates = match statement:
+                        Stmt.If(_, then_body, else_body, _):
+                            sst_joined(sst_body_updates(then_body, array, facts, lent), sst_body_updates(else_body, array, facts, lent))
+                        Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _) | Stmt.Block(_, _, _, body, _):
+                            sst_body_updates(body, array, facts, lent)
+                        Stmt.Match(_, arms, _):
+                            sst_arm_updates(arms, array, facts, lent)
+                        _:
+                            block: Ast::Expr = vtc_statement_block(statement)
+                            sst_expression_updates(block, array, facts, lent) if block is Expr.Block(_, _, _, _) else ArrayUpdates{}
+                    updates <- sst_joined(updates, inside)
+
+        def sst_is_same_array(left: LentArray, right: LentArray) -> bool:
+            left.row == right.row and left.local == right.local and left.field == right.field
+
+        # The row of ARRAY in `facts.uses`, where its body is read the first time it is asked for.
+        def sst_use_row(array: LentArray, facts: mutable SharedStorageFacts&) -> usize:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                key: u64 = ((name_hash(array.local) ^ array.row.u64()) * SEMANTIC_HASH_PRIME) ^ name_hash(array.field)
+                first: u32 = head if facts.use_heads.get(key) is head else SYMBOL_INDEX_ROW_NONE
+                row: mutable u32 = first
+                while row != SYMBOL_INDEX_ROW_NONE:
+                    return row.usize() if sst_is_same_array(facts.uses[row.usize()].array, array)
+                    row <- facts.uses[row.usize()].next
+                body: darray[Ast::Stmt] @source = facts.parameters[array.row.usize()].body
+                lent: mutable darray[LentArray] @source = []
+                found: ArrayUpdates = sst_body_updates(body, array, facts, &lent)
+                facts.use_heads <- facts.use_heads.put(key, facts.uses.count.u32())
+                facts.uses.push(ArrayUse{array: array, found: found, lent: lent, is_total: false, next: first})
+                facts.uses.count - 1
+
+        # What the body of ARRAY does to it, with every function it is lent on to.
+        def sst_total_updates(array: LentArray, facts: mutable SharedStorageFacts&) -> ArrayUpdates:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                root: usize = sst_use_row(array, facts)
+                return facts.uses[root].found if facts.uses[root].is_total
+                asked: mutable darray[(use: usize, is_copied: bool)] = [(use: root, is_copied: false)]
+                seen: mutable dict[u64, bool] = {}
+                seen <- seen.put(root.u64() * 2, true)
+                total: ArrayUpdates = while position < asked.count |position: usize = 0, kept: ArrayUpdates = ArrayUpdates{}, copied: ArrayUpdates = ArrayUpdates{}, asked, seen, facts| -> sst_joined(kept, sst_through_copy(copied)):
+                    current: (use: usize, is_copied: bool) = asked[position]
+                    position <- position + 1
+                    use: ArrayUse = facts.uses[current.use]
+                    found: ArrayUpdates = use.found
+                    onwards: darray[LentArray] = [] if use.is_total else use.lent
+                    kept <- sst_joined(kept, found) if not current.is_copied
+                    copied <- sst_joined(copied, found) if current.is_copied
+                    for lent in onwards |asked, seen, facts|:
+                        next: (use: usize, is_copied: bool) = (use: sst_use_row(lent, facts), is_copied: current.is_copied or lent.is_copied)
+                        key: u64 = next.use.u64() * 2 + (1 if next.is_copied else 0)
+                        was_seen: bool = earlier if seen.get(key) is earlier else false
+                        continue if was_seen
+                        seen <- seen.put(key, true)
+                        asked.push(next)
+                facts.uses[root].found <- total
+                facts.uses[root].is_total <- true
+                total
+
+        # What STATEMENT itself does to ARRAY, with the functions it calls. A local that copies the
+        # header is followed as a pair of its own (check_shared_copies.elisa).
+        def sst_updates_by(statement: Ast::Stmt, array: LentArray, facts: mutable SharedStorageFacts&) -> ArrayUpdates:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                lent: mutable darray[LentArray] = []
+                found: ArrayUpdates = sst_statement_updates(statement, array, facts, &lent)
+                for place in lent |updates: ArrayUpdates = found, facts| -> updates:
+                    continue if place.row == array.row and place.is_copied
+                    total: ArrayUpdates = sst_total_updates(place, facts)
+                    updates <- sst_joined(updates, sst_through_copy(total) if place.is_copied else total)
+
+        # Whether BODY, or a function it calls, writes the elements of the array FIELD through LOCAL,
+        # which copied the header.
+        def sst_writes(body: darray[Ast::Stmt] @source, local: sview @source, field: sview @source, facts: mutable SharedStorageFacts&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                array: LentArray = LentArray{row: sst_body_row(body, facts), local: local, field: field}
+                sst_through_copy(sst_total_updates(array, facts)).writes

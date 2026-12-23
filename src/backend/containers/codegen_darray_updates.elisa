@@ -1,5 +1,5 @@
 # Stage1 backend — the darray methods that update their receiver in place and return it:
-# `push`, `reserve`, `truncate`, `clear` and `extend`, lowered on the receiver's address, and
+# `push`, `reserve`, `resize`, `truncate`, `clear` and `extend`, lowered on the receiver's address, and
 # their use as values, which yields the updated receiver.
 # Part of `module Backend` (see codegen.elisa).
 
@@ -8,7 +8,7 @@ extend Backend:
         # The darray methods that update their receiver through its address, with the number
         # of arguments each takes.
         def darray_address_update(method: sview, argument_count: usize) -> bool:
-            (argument_count == 1 and (method == "push" or method == "reserve" or method == "truncate" or method == "extend")) or (argument_count == 0 and method == "clear")
+            (argument_count == 1 and (method == "push" or method == "reserve" or method == "resize" or method == "truncate" or method == "extend")) or (argument_count == 0 and method == "clear")
 
         # Whether VALUE, pushed to a darray of the type ARRAY_TYPE, is a sequence of its elements:
         # `boxes.push(more_boxes)` adds each of them, as `extend` does.
@@ -22,14 +22,50 @@ extend Backend:
                 _: unmodeled_type()
             held.kind != TypeKind.Unmodeled and value_type_identity_equal(held, darray_element_of(array_type, structs))
 
-        # Updates the darray at the place OBJECT in place by `push`, `reserve`, `truncate`,
-        # `clear` or `extend`, and gives its address; null when OBJECT is no addressable darray,
+        # Whether a list written out may stand for one element of the type ELEMENT_TYPE. An
+        # optional may hold a list, and a type the backend does not know may be one.
+        def may_be_a_list(element_type: ValueType) -> bool:
+            element_type.kind == TypeKind.Array or element_type.kind == TypeKind.DArray or element_type.kind == TypeKind.View or element_type.kind == TypeKind.Optional or element_type.kind == TypeKind.Unmodeled
+
+        # Whether evaluating the one of ARGUMENTS may move the place OBJECT, an array inside another
+        # container, as in `rows[0].push(added(&rows))`.
+        def argument_may_move_receiver(object: Expr, arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            arguments.count == 1 and is_place_in_a_container(object) and value_may_change(arguments[0], growth_root_name(object), local_scope, fns, structs, generics)
+
+        # Updates the darray of ARRAY_TYPE at OBJECT by METHOD once ARGUMENT, which may move it, is
+        # complete. The indices of OBJECT come first (codegen_stmt_assign_order.elisa), and the
+        # elements of a list are added one after the other.
+        def emit_update_after_its_argument(object: Expr, array_type: ValueType, method: sview, argument: Expr, line: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            mark: usize = scope_mark(local_scope)
+            place: Expr = get (hold_place(object, argument, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            lists_elements: bool = argument is Expr.Array(_, _) and not may_be_a_list(darray_element_of(array_type, structs))
+            adds_one: bool = method == "push" and not lists_elements and not is_pushed_sequence(argument, array_type, local_scope, fns, structs, generics)
+            updated: LLVMValueRef? = match argument:
+                Expr.Array(elements, _) if elements.count > 0 and not adds_one:
+                    for element in elements |added: LLVMValueRef? = null, local_scope, structs, generics| -> added:
+                        pushed: darray[Expr] = [element]
+                        added <- emit_darray_update_in_place(place, "push", pushed, line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                        return null if added == null
+                _:
+                    is_sequence: bool = method == "extend" or (method == "push" and not adds_one)
+                    size_type: ValueType = ValueType{kind: TypeKind.Unsigned, bits: structs.target.target_pointer_bits}
+                    argument_type: ValueType = operand_value_type(argument, local_scope, fns, structs, generics) if is_sequence else (darray_element_of(array_type, structs) if adds_one else size_type)
+                    held: Expr = get (hold_in_local(argument, argument_type, ".held.value", line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+                    held_arguments: darray[Expr] = [held]
+                    emit_darray_update_in_place(place, method, held_arguments, line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            scope_restore(local_scope, mark)
+            updated
+
+        # Updates the darray at the place OBJECT in place by `push`, `reserve`, `resize`,
+        # `truncate`, `clear` or `extend`, and gives its address; null when OBJECT is no addressable darray,
         # the method is another, or a part declines. `truncate(n)` shrinks to min(count, n), and
         # `clear` keeps the backing: darray elements are plain values in an arena. LINE places
         # the expressions `extend` builds.
         def emit_darray_update_in_place(object: Expr, method: sview, arguments: darray[Expr]&, line: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             update_type: ValueType = darray_type_behind_expr(object, local_scope, structs)
             return null if update_type.kind != TypeKind.DArray or not darray_address_update(method, arguments.count)
+            if argument_may_move_receiver(object, arguments, local_scope, fns, structs, generics):
+                return emit_update_after_its_argument(object, update_type, method, arguments[0], line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
             if (darray_address_of_expr(object, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is slot:
                 # Growth comes from the arena the container was DECLARED under, not the
                 # ambient one (see growth_arena_for).
@@ -44,6 +80,9 @@ extend Backend:
                 if method == "reserve":
                     if (emit_reserve_bound(arguments[0], local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is bound:
                         return slot if (emit_darray_reserve(slot, update_type, bound, structs, growth, m, ctx, builder, ReserveGrowth.Doubling) can Global{Read,Write})
+                    return null
+                if method == "resize":
+                    return slot if (emit_darray_resize(slot, update_type, arguments[0], line, local_scope, fns, structs, generics, growth, runtime, m, ctx, builder) can Global{Read,Write})
                     return null
                 pointer_bits: u32 = structs.target.target_pointer_bits
                 count_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, darray_llvm_type(structs, ctx), slot, 1, "darray.update.count.pointer")
