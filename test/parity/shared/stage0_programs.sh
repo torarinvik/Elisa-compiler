@@ -1,10 +1,11 @@
 # shellcheck shell=bash
 # How a check links and runs the programs that Stage0 makes, where they need more than Stage1's.
 
-# An archive that Stage0 writes for a module which includes the runtime's source defines the
-# runtime twice: in the module's object and in one of its own, which the link needs for a few
-# functions. The first definition is meant. macOS's linker takes it when it strips dead code,
-# with a warning; the linkers for ELF need to be told.
+# Stage0's code for a module which includes the runtime's source defines the runtime twice at the
+# link: in the module's object, and in the runtime object that it is linked with or that lies
+# beside it in Stage0's archive. The link needs the second for a few functions. The first
+# definition is meant. macOS's linker takes it when it strips dead code, with a warning; the
+# linkers for ELF need to be told.
 ELISA_STAGE0_ARCHIVE_FLAGS=""
 [[ "$(uname -s)" != Linux ]] || ELISA_STAGE0_ARCHIVE_FLAGS="-Wl,--allow-multiple-definition"
 
