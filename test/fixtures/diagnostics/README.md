@@ -16,6 +16,10 @@ For a diagnostic named `NAME`:
 Twins always sit in the same folder. File names are unique across all folders, so a name
 from a log or an older note still finds its file.
 
+A fixture that Stage0 judges wrongly says so in its first line, for example
+`# acceptance: stage1 refuses -- Stage0 misses that ...`. The driver acceptance check holds both
+compilers to it.
+
 ## Layout
 
 The first level is a compiler area, the second a topic inside it. Each area folder also holds
