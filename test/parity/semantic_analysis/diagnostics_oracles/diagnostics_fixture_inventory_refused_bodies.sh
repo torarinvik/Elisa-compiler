@@ -9,6 +9,7 @@ NAMES+=(
     error_handling/catch_and_propagation/raise_alternative_dropped
     control_flow/loop_variables/loop_variable_arguments
     declarations/fields/same_named_structs
+    operators/comparisons/enum_without_equality
     operators/comparisons/struct_without_equality
     references/null_arguments/several_nulls
     regions/destroy_statements/destroy_of_a_plain_value
@@ -21,6 +22,7 @@ EXPECTS+=(
     'is a value here and is never raised'
     'argument 2 to "longer" expects sview, got f64'
     'cannot assign to read-only view index result'
+    'enum Tree has no == operator, because it is recursive'
     'struct Place has no == operator'
     'refers to overlapping memory'
     '`destroy` takes a region or a value that owns one; "drawing" has type Drawing'
