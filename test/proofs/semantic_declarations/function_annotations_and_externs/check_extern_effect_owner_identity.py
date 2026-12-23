@@ -163,13 +163,20 @@ if not all(fragment in bare_module for fragment in (
     "errorset_import_scope(table.definite_import_annotations",
     "requester.line, requester.offset, call_offset_present",
     "or symbol.module_owner == selected",
-    "selected_direct: mutable bool = false",
-    "rank == best_rank and direct and not selected_direct",
-    "direct == selected_direct and selected != candidate_module",
+    "lexical_call_rank(candidate_module, caller_module) if direct else imported.scope_length",
+    "if not found or rank > best_rank:",
+    "elif rank == best_rank and selected != candidate_module:",
     "errorset_import_scope(table.possible_import_annotations, candidate_module, name, caller_module, requester.line, requester.offset, call_offset_present)",
-    "possible_rank > best_rank or (possible_rank == best_rank and not selected_direct)",
+    "if not found or possible_rank >= best_rank",
 )):
     raise SystemExit("bare extern calls must honor direct-over-import ties and only reject source-visible possible imports that can win")
+# An import ranks at most the caller's length, so each of these outranks every import.
+if not all(fragment in function_text(checker, "lexical_call_rank") for fragment in (
+    "2 * caller_module.len + 2",
+    "2 * caller_module.len + 1",
+    "caller_module.len + module.len + 1",
+)):
+    raise SystemExit("a module around a bare call must outrank every import")
 
 outside_checker = function_text(grant_checker, "check_ungranted_call_expression")
 if not all(fragment in outside_checker for fragment in (
