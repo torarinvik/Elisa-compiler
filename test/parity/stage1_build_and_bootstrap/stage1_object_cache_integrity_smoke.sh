@@ -3,9 +3,11 @@
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 source "$ROOT/test/parity/shared/assertions.sh"
+source "$ROOT/test/parity/shared/object_cache.sh"
 source "$ROOT/scripts/platform.sh"
 BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$BIN"
+allow_object_cache
 python3 "$ROOT/scripts/stage1_object_cache/test_stage1_object_cache.py"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-object-cache-integrity.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
