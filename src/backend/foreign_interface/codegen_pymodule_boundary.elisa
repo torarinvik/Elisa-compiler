@@ -323,21 +323,18 @@ extend Backend:
         # aggregate exception, lowered through an explicit sret/arena wrapper. Error returns are
         # adapted through the hidden error-out pointer; a single payload field gets a second
         # explicit out pointer so the CPython shim can expose it as ElisaError.payload.
-        def emit_pymodule_symbol(module_name: sview, public_name: sview, target_name: sview, fns: FnTable&, structs: mutable StructTable&, class_slots: darray[u32]&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def emit_pymodule_symbol(module_name: sview, public_name: sview, target_name: sview, passed: PymoduleCall, fns: FnTable&, structs: mutable StructTable&, class_slots: darray[u32]&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             target_index: i64 = pymodule_target_index(fns, target_name)
             return false if target_index < 0
             is_error: bool = fns.is_error[target_index.usize()]
-            error_family: sview = line_error_set_name(structs.errors.error_fn_lines, structs.errors.error_fn_offsets, structs.errors.error_fn_set_names, fns.lines[target_index.usize()], fns.offsets[target_index.usize()]) if is_error else ""
-            has_payload_error: bool = is_error and error_set_has_payload(structs, error_family)
-            payload_type: ValueType = error_set_single_payload_type(structs, error_family) if has_payload_error else ValueType{kind: TypeKind.Unmodeled, bits: 0}
-            structured_payload_error: bool = has_payload_error and payload_type.kind == TypeKind.Unmodeled
-            payload_supported: bool = error_payload_type_supported(payload_type, structs) if has_payload_error and not structured_payload_error else error_set_payload_supported(structs, error_family) if structured_payload_error else true
-            return false if has_payload_error and not payload_supported
+            errors: PymoduleErrors = pymodule_errors(target_index.usize(), fns, structs)
+            has_payload_error: bool = errors.has_payload
+            structured_payload_error: bool = errors.is_structured
+            return false if errors.has_payload and not errors.is_supported
             target_return: ValueType = fns.returns[target_index.usize()]
             has_dict_return: bool = pymodule_dict_return_type(target_return, structs)
             has_set_return: bool = pymodule_set_return_type(target_return, structs)
             has_optional_struct_return: bool = target_return.kind == TypeKind.Optional and pymodule_struct_boundary_type(optional_payload_of(target_return, structs), structs)
-            has_optional_struct_arena: bool = has_optional_struct_return and value_type_owns_region_storage(optional_payload_of(target_return, structs), structs, 0)
             has_optional_return: bool = pymodule_optional_scalar_boundary_type(target_return, structs) or has_optional_struct_return
             has_fixed_array_return: bool = pymodule_fixed_array_return_boundary_type(target_return, structs)
             scalar_return: bool = target_return.kind == TypeKind.Void or target_return.kind == TypeKind.Signed or target_return.kind == TypeKind.Unsigned or target_return.kind == TypeKind.Bool or target_return.kind == TypeKind.Float or target_return.kind == TypeKind.CStr or target_return.kind == TypeKind.SView or target_return.kind == TypeKind.View or target_return.kind == TypeKind.DArray or target_return.kind == TypeKind.PyObject or optional_is_niche(target_return, structs) or has_optional_return or has_dict_return or has_set_return or pymodule_struct_boundary_type(target_return, structs) or has_fixed_array_return
@@ -387,25 +384,22 @@ extend Backend:
             # DArray and dictionary returns use the same caller-owned sret/arena convention as
             # ordinary bridges; when combined with `error[...]`, the sret slot doubles as the
             # target's success out-parameter.
-            # The generated CPython shim only owns an arena for byte-array returns. A
-            # scalar/string target that happens to need an internal arena would otherwise grow
-            # an invisible trailing parameter here and silently disagree with its C declaration.
-            # A call that reaches an exported class keeps no result in the shim's arena: the
-            # class value's storage lives in regions the value owns. Such a call that still
-            # needs an arena for temporaries gets one from this bridge, freed when it returns.
-            shim_arena: bool = has_darray_return or has_dict_return or has_set_return or has_darray_param or has_payload_error or has_optional_struct_arena or (has_struct_return and not class_result)
+            # The wrapper lends the call memory where the result or the error may lie in it, and frees
+            # it once Python has a copy (pymodule_call_lends_memory in call_arguments.elisa), and
+            # `passed` says so. A call that gives back a number, or a class value, whose storage lies
+            # in regions that the value owns, gets the memory it needs here, freed when it returns.
             # A class call's region parameters (`def bind[@r](...)`) name the memory its class
             # object borrows. The shim passes that object's own arena as the wrapper's last
             # argument. It stands for the region, and for the caller's arena as well: what the
             # function builds in the region, or grows in the value, lives as long as the object.
             region_slots: usize = region_parameter_count(fns.lines[target_index.usize()], fns.offsets[target_index.usize()], structs) if class_call else 0.usize()
             needs_call_arena: bool = fns.needs_arena[target_index.usize()] and fns.arena_counts[target_index.usize()] > region_slots
-            object_arena_slots: usize = fns.arena_counts[target_index.usize()] - region_slots if needs_call_arena and region_slots > 0 and not shim_arena else 0.usize()
-            bridge_arena: bool = needs_call_arena and class_call and not shim_arena and region_slots == 0
-            takes_arena: bool = needs_call_arena and not bridge_arena and object_arena_slots == 0
-            return false if takes_arena and not shim_arena and not has_struct_return
+            object_arena_slots: usize = fns.arena_counts[target_index.usize()] - region_slots if needs_call_arena and region_slots > 0 and not passed.lends_memory else 0.usize()
+            bridge_arena: bool = needs_call_arena and not passed.lends_memory and region_slots == 0
+            # The object's arena follows the call's, so the wrapper names both where the shim does.
+            takes_arena: bool = passed.lends_memory
             wrapper_type: mutable LLVMTypeRef = LLVMGlobalGetValueType(fns.handles[target_index.usize()])
-            if has_struct_return or has_fixed_array_return or has_darray_return or has_dict_return or has_set_return or has_optional_return or (is_error and target_return.kind == TypeKind.View) or has_darray_param or has_struct_param or has_address_param or fns.needs_arena[target_index.usize()] or has_payload_error or region_slots > 0:
+            if has_struct_return or has_fixed_array_return or has_darray_return or has_dict_return or has_set_return or has_optional_return or (is_error and target_return.kind == TypeKind.View) or has_darray_param or has_struct_param or has_address_param or fns.needs_arena[target_index.usize()] or takes_arena or has_payload_error or region_slots > 0:
                 wrapper_params: mutable darray[LLVMTypeRef] = []
                 wrapper_params.push(LLVMPointerTypeInContext(ctx, 0)) if has_struct_return
                 wrapper_params.push(LLVMPointerTypeInContext(ctx, 0)) if has_fixed_array_return
@@ -440,6 +434,7 @@ extend Backend:
                 # slot), including the darray+sret combination.
                 wrapper_return: LLVMTypeRef = LLVMInt32TypeInContext(ctx) if is_error else LLVMVoidTypeInContext(ctx) if has_struct_return or has_fixed_array_return or has_darray_return or has_dict_return or has_set_return or has_optional_return else llvm_type_of(target_return, structs, ctx)
                 wrapper_type <- LLVMFunctionType(wrapper_return, wrapper_pointer, wrapper_params.count.u32(), 0)
+            return false if not takes_recorded_arguments(target_name, wrapper_type, passed, target_index.usize(), fns, m, ctx)
             wrapper: mutable LLVMValueRef = LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
             if LLVMGetNamedFunction(m, symbol_name) is existing_wrapper:
                 wrapper <- existing_wrapper
@@ -450,6 +445,8 @@ extend Backend:
             return true if LLVMGetFirstBasicBlock(wrapper) is existing_body
             entry: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, wrapper, "entry")
             LLVMPositionBuilderAtEnd(builder, entry)
+            wrapper_symbol: sview = symbol_storage.as_sview()[0:symbol_storage.count - 1]
+            emit_pymodule_error_names(wrapper_symbol, errors.names, m, ctx) if errors.names.count > 0
             arguments: mutable darray[LLVMValueRef] = []
             wrapper_position: mutable u32 = 0
             result_storage: mutable LLVMValueRef = LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
@@ -515,7 +512,7 @@ extend Backend:
             # The target may take several regions: one for each parameter it grows, and one for
             # its result. All of them are this call's memory. What grows in a class value does
             # not use them, because the value owns the region it lives in.
-            call_arena_slots: usize = fns.arena_counts[target_index.usize()] - region_slots if takes_arena or bridge_arena else 0.usize()
+            call_arena_slots: usize = fns.arena_counts[target_index.usize()] - region_slots if needs_call_arena and object_arena_slots == 0 else 0.usize()
             bridge_arena_slot: LLVMValueRef = build_entry_alloca_zeroed(builder, arena_llvm_type(ctx, structs.target.target_pointer_bits), "pymodule.class.arena") if bridge_arena else LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
             call_arena: LLVMValueRef = LLVMGetParam(wrapper, wrapper_position) if takes_arena else bridge_arena_slot
             for _ in 0..<call_arena_slots |arguments|:
