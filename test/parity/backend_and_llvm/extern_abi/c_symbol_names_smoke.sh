@@ -100,6 +100,20 @@ for kind in 0 2 "2 parts"; do
     done
 done
 
+# Another object of Elisa calls such a function by its name where it passes a protocol's
+# package, which no function of C does.
+for level in 0 2; do
+    for unit in provider client; do
+        compile "$work/$unit$level.o" obj "$level" "$fixtures/protocol_$unit.elisa"
+    done
+    for name in labs write; do
+        ! defines "$work/provider$level.o" "$name" || fail "$name of a protocol is visible as C's at -O$level"
+    done
+    # shellcheck disable=SC2086
+    "$clang" -o "$work/protocol" "$work/provider$level.o" "$work/client$level.o" "$runtime" ${ELISA_LINK_EXE_FLAGS:-}
+    runs "$work/protocol" "a protocol's functions of another object at -O$level"
+done
+
 # A C symbol that the unit defines with one signature and declares with another is refused.
 cat > "$work/conflict.elisa" <<'SOURCE'
 @link_name("shared_number")

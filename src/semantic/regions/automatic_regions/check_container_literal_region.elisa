@@ -138,7 +138,7 @@ extend Semantic:
 
         # Cheap gate for the call-argument walk below: only a container literal, or a
         # ternary/paren that could hold one in an arm, can need a region there. Keeps
-        # clr_param_type's linear parameter scan off every ordinary argument.
+        # the search for the called function off every ordinary argument.
         def clr_arg_may_carry_literal(argument: Ast::Expr) -> bool:
             can Memory.Allocate, Abort.Panic:
                 match argument:
@@ -185,51 +185,34 @@ extend Semantic:
                 table <- clr_literal_needs_region(argument, parameter_type, table)
 
 
-        def clr_collect_params(declarations: darray[Ast::Decl], names: mutable darray[sview]&, indices: mutable darray[u32]&, types: mutable darray[Ast::Expr]&) -> void:
+        # The type of the parameter that argument POSITION of `CALLEE(ARGUMENTS)` is for, where every
+        # function the call can run takes the same kind of container there, or Absent.
+        def clr_parameter_type(callee: Ast::Expr, arguments: darray[Ast::Expr]&, argument_names: darray[sview]&, position: usize, facts: RegionArrayFacts&, table: SymbolTable&) -> Ast::Expr:
             can Memory.Allocate, Abort.Panic:
-                for declaration in declarations |names, indices, types|:
-                    match declaration:
-                        Decl.Func(function_name, parameters, return_type, body, effects, decorators, line):
-                            while position < parameters.count |position: usize = 0|:
-                                head: sview = clr_container_head(parameters[position].type_expression)
-                                if head != "":
-                                    names.push(function_name)
-                                    indices.push(position.u32())
-                                    # The written annotation, kept so the element walk can
-                                    # compare an INNER literal against the element type.
-                                    types.push(parameters[position].type_expression)
-                                position <- position + 1
-                        Decl.Module(module_name, module_body, module_line):
-                            clr_collect_params(module_body, names, indices, types)
-                        Decl.Scoped(scoped_body, scoped_line):
-                            clr_collect_params(scoped_body, names, indices, types)
-                        _:
-                            pass
-
-        def clr_param_type(names: darray[sview]&, indices: darray[u32]&, types: darray[Ast::Expr]&, callee: sview, position: u32) -> (found: bool, type_expression: Ast::Expr):
-            can Abort.Panic:
-                while index < names.count |index: usize = 0|:
-                    return (true, types[index]) if names[index] == callee and indices[index] == position
-                    index <- index + 1
-                return (false, Ast::Expr.Absent)
+                label: sview = argument_names[position] if position < argument_names.count else ""
+                for row in called_array_functions(callee, arguments, argument_names, facts, table) |common: Ast::Expr = (Ast::Expr.Absent)| -> common:
+                    parameter_type: Ast::Expr = declared_parameter_type(facts.functions[row].declaration, position, label)
+                    head: sview = clr_container_head(parameter_type)
+                    return (Ast::Expr.Absent) if head == "" or common is not Expr.Absent and clr_container_head(common) != head
+                    common <- parameter_type
 
         # A `[x for x in ...]` comprehension allocates a darray and, like a literal, takes its
         # region from its destination (stage0 analyzeListComprehensionExprWithExpected). Only a
         # binding, an assignment, a return or a struct field supplies one; every other position
         # -- a call argument of any callee, `&` of it, a `for` iterable, a method receiver --
         # supplies none, so clr_check_expression reports the comprehension there.
-        def clr_check_comprehension_parts(comprehension: Ast::Expr, has_destination: bool, names: darray[sview]&, indices: darray[u32]&, types: darray[Ast::Expr]&, table: lmut SymbolTable) -> void:
+        def clr_check_comprehension_parts(comprehension: Ast::Expr, has_destination: bool, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 match comprehension:
                     Expr.Comprehension(variable, iterable, condition, body, comprehension_pos, scope_id):
-                        table <- clr_check_expression(iterable, names, indices, types, table)
-                        table <- clr_check_expression(condition, names, indices, types, table)
+                        table <- clr_check_expression(iterable, facts, table)
+                        table <- clr_check_expression(condition, facts, table)
                         # Only the emitted element inherits the result container's region.
                         table <-
                             if has_destination and clr_builds_container(comprehension_pos, scope_id):
-                                clr_check_destination(body, names, indices, types, table)
+                                clr_check_destination(body, facts, table)
                             else:
-                                clr_check_expression(body, names, indices, types, table)
+                                clr_check_expression(body, facts, table)
                     _:
                         pass
 
@@ -241,25 +224,21 @@ extend Semantic:
             can Abort.Panic:
                 return scope_id != Ast::query_scope_id_from_offset(comprehension_pos.offset)
 
-        # The comprehension ARGUMENT holds, unwrapped from parentheses, where it is given for a
-        # fixed-size array parameter of the one function CALLEE names, or Absent. A
-        # comprehension that fills the array needs no region, so whether this one does is
+        # The comprehension argument POSITION of `CALLEE(ARGUMENTS)` holds, unwrapped from
+        # parentheses, where a function the call can run takes a fixed-size array there, or Absent.
+        # A comprehension that fills the array needs no region, so whether this one does is
         # decided where its range is folded (type_checks/collections/array_comprehension_*.elisa), which reports it.
-        def clr_array_parameter_comprehension(callee: Ast::Expr, argument_names: darray[sview @source] @source, position: usize, argument: Ast::Expr, table: SymbolTable&) -> Ast::Expr:
+        def clr_array_parameter_comprehension(callee: Ast::Expr, arguments: darray[Ast::Expr]&, argument_names: darray[sview]&, position: usize, table: SymbolTable&) -> Ast::Expr:
             can Memory.Allocate, Abort.Panic:
+                argument: Ast::Expr = ur_unwrap_paren(arguments[position])
                 match argument:
-                    Expr.Paren(inner, _):
-                        return clr_array_parameter_comprehension(callee, argument_names, position, inner, table)
-                    Expr.Comprehension(_, _, _, _, comprehension_pos, comprehension_scope_id):
-                        return (Ast::Expr.Absent) if not clr_builds_container(comprehension_pos, comprehension_scope_id)
-                        function_name: sview @source = only_called_function(callee, table)
-                        return (Ast::Expr.Absent) if function_name == ""
-                        named: bool = position < argument_names.count and argument_names[position] != ""
-                        parameter: int = function_parameter_index(table, function_name, argument_names[position]) if named else position.int()
-                        return argument if fixed_array_parameter(function_name, parameter, table)
-                        return (Ast::Expr.Absent)
+                    Expr.Comprehension(_, _, _, _, comprehension_pos, comprehension_scope_id) if clr_builds_container(comprehension_pos, comprehension_scope_id):
+                        rows: darray[u32] = callable_declarations(callee, arguments, argument_names, table)
+                        label: sview = argument_names[position] if position < argument_names.count else ""
+                        filled: bool = any row in rows where is_fixed_array_row(called_parameter_type(row, position + receivers_of(callee), label, table), table)
+                        argument if filled else (Ast::Expr.Absent)
                     _:
-                        return (Ast::Expr.Absent)
+                        (Ast::Expr.Absent)
 
         def clr_is_extend_callee(callee: Ast::Expr) -> bool:
             can Abort.Panic:
@@ -272,13 +251,13 @@ extend Semantic:
         # A value in a destination position: a comprehension there, or one reached through the
         # shapes that pass the destination on (parentheses, conditional arms, a block's tail,
         # container elements, struct fields), is given a region and is not reported.
-        def clr_check_destination(expression: Ast::Expr, names: darray[sview]&, indices: darray[u32]&, types: darray[Ast::Expr]&, table: lmut SymbolTable) -> void:
+        def clr_check_destination(expression: Ast::Expr, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
                     Expr.Comprehension(variable, iterable, condition, body, comprehension_pos, _):
-                        table <- clr_check_comprehension_parts(expression, true, names, indices, types, table)
+                        table <- clr_check_comprehension_parts(expression, true, facts, table)
                     Expr.Paren(inner, paren_pos):
-                        table <- clr_check_destination(inner, names, indices, types, table)
+                        table <- clr_check_destination(inner, facts, table)
                     # A spread hands every element of its operand to the destination. The parser
                     # writes each later `for` clause of a comprehension as one, so
                     # `[x + y for x in xs for y in ys]` reaches here as `...[x + y for y in ys]`
@@ -286,163 +265,157 @@ extend Semantic:
                     Expr.Unary(spread_operator, spread_operand, spread_pos):
                         table <-
                             if spread_operator == TokenKind.Ellipsis:
-                                clr_check_destination(spread_operand, names, indices, types, table)
+                                clr_check_destination(spread_operand, facts, table)
                             else:
-                                clr_check_expression(expression, names, indices, types, table)
+                                clr_check_expression(expression, facts, table)
                     Expr.If(condition, then_expr, else_expr, if_pos):
-                        table <- clr_check_expression(condition, names, indices, types, table)
-                        table <- clr_check_destination(then_expr, names, indices, types, table)
-                        table <- clr_check_destination(else_expr, names, indices, types, table)
+                        table <- clr_check_expression(condition, facts, table)
+                        table <- clr_check_destination(then_expr, facts, table)
+                        table <- clr_check_destination(else_expr, facts, table)
                     Expr.Block(statements, value, captures, block_pos):
-                        table <- clr_check_statements(statements, false, names, indices, types, table)
-                        table <- clr_check_destination(value, names, indices, types, table)
+                        table <- clr_check_statements(statements, false, facts, table)
+                        table <- clr_check_destination(value, facts, table)
                     # A tuple destination (`rebind a: i64, items: darray[i64] = n, [...]`) gives
                     # each element its own target, as stage0 does.
                     Expr.Array(elements, array_pos) | Expr.SetLit(elements, array_pos) | Expr.Tuple(elements, array_pos):
                         for element in elements |table|:
-                            table <- clr_check_destination(element, names, indices, types, table)
+                            table <- clr_check_destination(element, facts, table)
                     Expr.DictLit(entries, dict_pos):
                         for entry in entries |table|:
-                            table <- clr_check_expression(entry.key, names, indices, types, table)
-                            table <- clr_check_destination(entry.value, names, indices, types, table)
+                            table <- clr_check_expression(entry.key, facts, table)
+                            table <- clr_check_destination(entry.value, facts, table)
                     Expr.Construct(type_expression, fields, construct_pos):
                         for field in fields |table|:
-                            table <- clr_check_destination(field.value, names, indices, types, table)
+                            table <- clr_check_destination(field.value, facts, table)
                     _:
-                        table <- clr_check_expression(expression, names, indices, types, table)
+                        table <- clr_check_expression(expression, facts, table)
 
-        def clr_check_expression(expression: Ast::Expr, names: darray[sview]&, indices: darray[u32]&, types: darray[Ast::Expr]&, table: lmut SymbolTable) -> void:
+        def clr_check_expression(expression: Ast::Expr, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 match expression:
                     Expr.Call(callee, arguments, argument_names, call_pos):
-                        # A plain identifier callee, or a module path naming one function:
-                        # `Wide.First(...)` and `m.push(...)` carry their destination in a
-                        # payload/element type this pass cannot see.
-                        callee_name: sview = match callee:
-                            Expr.Ident(ident_name, _): ident_name
-                            Expr.Scope(_, _, _): only_called_function(callee, table)
-                            _: sview("", 0, 0)
                         # `xs.extend([f(x) for x in ...])` appends straight into the receiver, so
                         # stage0 accepts that one comprehension argument (not `push`, not `&[...]`).
                         extends_receiver: bool = arguments.count == 1 and clr_is_extend_callee(callee)
                         while position < arguments.count |position: usize = 0, table| -> table:
                             argument: Ast::Expr = arguments[position]
-                            array_comprehension: Ast::Expr = clr_array_parameter_comprehension(callee, argument_names, position, argument, table)
+                            array_comprehension: Ast::Expr = clr_array_parameter_comprehension(callee, arguments, argument_names, position, table)
                             table <-
                                 if extends_receiver:
-                                    clr_check_destination(argument, names, indices, types, table)
+                                    clr_check_destination(argument, facts, table)
                                 elif array_comprehension is not Expr.Absent:
-                                    clr_check_comprehension_parts(array_comprehension, false, names, indices, types, table)
+                                    clr_check_comprehension_parts(array_comprehension, false, facts, table)
                                 else:
-                                    clr_check_expression(argument, names, indices, types, table)
-                            if callee_name != "" and clr_arg_may_carry_literal(argument):
-                                parameter: (found: bool, type_expression: Ast::Expr) = clr_param_type(names, indices, types, callee_name, position.u32())
-                                table <- clr_arg_literals_need_region(argument, parameter.type_expression, table) if parameter.found
+                                    clr_check_expression(argument, facts, table)
+                            # `Wide.First(...)` and `m.push(...)` carry their destination in a
+                            # payload or element type this pass cannot see.
+                            if callee is not Expr.Field and clr_arg_may_carry_literal(argument):
+                                table <- clr_arg_literals_need_region(argument, clr_parameter_type(callee, arguments, argument_names, position, facts, table), table)
                             position <- position + 1
-                        table <- clr_check_expression(callee, names, indices, types, table)
+                        table <- clr_check_expression(callee, facts, table)
                     Expr.StaticEffectCall(effect_type, operation, candidates, arguments, argument_names, effect_call_pos):
-                        table <- clr_check_expression(effect_type, names, indices, types, table)
+                        table <- clr_check_expression(effect_type, facts, table)
                         for argument in arguments |table|:
-                            table <- clr_check_expression(argument, names, indices, types, table)
+                            table <- clr_check_expression(argument, facts, table)
                     Expr.Field(object, field, field_pos):
-                        table <- clr_check_expression(object, names, indices, types, table)
+                        table <- clr_check_expression(object, facts, table)
                     Expr.Scope(base, name, scope_pos):
-                        table <- clr_check_expression(base, names, indices, types, table)
+                        table <- clr_check_expression(base, facts, table)
                     Expr.Index(object, index, index_pos):
-                        table <- clr_check_expression(object, names, indices, types, table)
-                        table <- clr_check_expression(index, names, indices, types, table)
+                        table <- clr_check_expression(object, facts, table)
+                        table <- clr_check_expression(index, facts, table)
                     Expr.Slice(object, low, high, slice_pos):
-                        table <- clr_check_expression(object, names, indices, types, table)
-                        table <- clr_check_expression(low, names, indices, types, table)
-                        table <- clr_check_expression(high, names, indices, types, table)
+                        table <- clr_check_expression(object, facts, table)
+                        table <- clr_check_expression(low, facts, table)
+                        table <- clr_check_expression(high, facts, table)
                     Expr.IndexN(object, arguments, indexn_pos):
-                        table <- clr_check_expression(object, names, indices, types, table)
+                        table <- clr_check_expression(object, facts, table)
                         for argument in arguments |table|:
-                            table <- clr_check_expression(argument, names, indices, types, table)
+                            table <- clr_check_expression(argument, facts, table)
                     Expr.Binary(left, binary_operator, right, binary_pos):
-                        table <- clr_check_expression(left, names, indices, types, table)
-                        table <- clr_check_expression(right, names, indices, types, table)
+                        table <- clr_check_expression(left, facts, table)
+                        table <- clr_check_expression(right, facts, table)
                     Expr.Unary(unary_operator, operand, unary_pos):
-                        table <- clr_check_expression(operand, names, indices, types, table)
+                        table <- clr_check_expression(operand, facts, table)
                     Expr.Move(operand, move_pos):
-                        table <- clr_check_expression(operand, names, indices, types, table)
+                        table <- clr_check_expression(operand, facts, table)
                     Expr.RegionNew(operand, region, region_new_pos):
-                        table <- clr_check_expression(operand, names, indices, types, table)
+                        table <- clr_check_expression(operand, facts, table)
                     Expr.Paren(inner, paren_pos):
-                        table <- clr_check_expression(inner, names, indices, types, table)
+                        table <- clr_check_expression(inner, facts, table)
                     Expr.Array(elements, array_pos) | Expr.Tuple(elements, array_pos) | Expr.SetLit(elements, set_pos):
                         for element in elements |table|:
-                            table <- clr_check_expression(element, names, indices, types, table)
+                            table <- clr_check_expression(element, facts, table)
                     Expr.DictLit(entries, dict_pos):
                         for entry in entries |table|:
-                            table <- clr_check_expression(entry.key, names, indices, types, table)
-                            table <- clr_check_expression(entry.value, names, indices, types, table)
+                            table <- clr_check_expression(entry.key, facts, table)
+                            table <- clr_check_expression(entry.value, facts, table)
                     Expr.Construct(type_expression, fields, construct_pos):
-                        table <- clr_check_expression(type_expression, names, indices, types, table)
+                        table <- clr_check_expression(type_expression, facts, table)
                         for field in fields |table|:
-                            table <- clr_check_destination(field.value, names, indices, types, table)
+                            table <- clr_check_destination(field.value, facts, table)
                     Expr.RecordUpdate(base, fields, update_pos):
-                        table <- clr_check_expression(base, names, indices, types, table)
+                        table <- clr_check_expression(base, facts, table)
                         for field in fields |table|:
-                            table <- clr_check_expression(field.value, names, indices, types, table)
+                            table <- clr_check_expression(field.value, facts, table)
                     Expr.If(condition, then_expr, else_expr, if_pos):
-                        table <- clr_check_expression(condition, names, indices, types, table)
-                        table <- clr_check_expression(then_expr, names, indices, types, table)
-                        table <- clr_check_expression(else_expr, names, indices, types, table)
+                        table <- clr_check_expression(condition, facts, table)
+                        table <- clr_check_expression(then_expr, facts, table)
+                        table <- clr_check_expression(else_expr, facts, table)
                     Expr.Match(scrutinee, arms, match_pos) | Expr.Catch(scrutinee, arms, catch_pos):
-                        table <- clr_check_expression(scrutinee, names, indices, types, table)
+                        table <- clr_check_expression(scrutinee, facts, table)
                         for arm in arms |table|:
-                            table <- clr_check_expression(arm.guard, names, indices, types, table)
-                            table <- clr_check_statements(arm.body, false, names, indices, types, table)
+                            table <- clr_check_expression(arm.guard, facts, table)
+                            table <- clr_check_statements(arm.body, false, facts, table)
                     Expr.Comprehension(variable, iterable, condition, body, comprehension_pos, comprehension_scope_id):
                         table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ContainerLiteralNoRegion, name: "comprehension", line: comprehension_pos.line, pos: comprehension_pos, expected: "", actual: ""}) if clr_builds_container(comprehension_pos, comprehension_scope_id)
-                        table <- clr_check_comprehension_parts(expression, false, names, indices, types, table)
+                        table <- clr_check_comprehension_parts(expression, false, facts, table)
                     Expr.Refinement(base, predicate, refinement_pos):
-                        table <- clr_check_expression(base, names, indices, types, table)
-                        table <- clr_check_expression(predicate, names, indices, types, table)
+                        table <- clr_check_expression(base, facts, table)
+                        table <- clr_check_expression(predicate, facts, table)
                     Expr.GetElse(guarded, recovery, get_else_pos):
-                        table <- clr_check_expression(guarded, names, indices, types, table)
-                        table <- clr_check_statements(recovery, false, names, indices, types, table)
+                        table <- clr_check_expression(guarded, facts, table)
+                        table <- clr_check_statements(recovery, false, facts, table)
                     Expr.Lambda(parameters, body, lambda_pos):
-                        table <- clr_check_statements(body, false, names, indices, types, table)
+                        table <- clr_check_statements(body, false, facts, table)
                     Expr.Block(statements, value, captures, block_pos):
-                        table <- clr_check_statements(statements, false, names, indices, types, table)
-                        table <- clr_check_expression(value, names, indices, types, table)
+                        table <- clr_check_statements(statements, false, facts, table)
+                        table <- clr_check_expression(value, facts, table)
                     _:
                         pass
 
-        def clr_check_statements(statements: darray[Ast::Stmt], in_region: bool, names: darray[sview]&, indices: darray[u32]&, types: darray[Ast::Expr]&, table: lmut SymbolTable) -> void:
+        def clr_check_statements(statements: darray[Ast::Stmt], in_region: bool, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 for statement in statements |table| -> table:
                     match statement:
                         Stmt.Expr(expression, line):
-                            table <- clr_check_expression(expression, names, indices, types, table) if not in_region
+                            table <- clr_check_expression(expression, facts, table) if not in_region
                         Stmt.VarDecl(_, _, value, _):
-                            table <- clr_check_destination(value, names, indices, types, table) if not in_region
+                            table <- clr_check_destination(value, facts, table) if not in_region
                         Stmt.Assign(target, assign_operator, value, line):
-                            table <- clr_check_destination(value, names, indices, types, table) if not in_region
+                            table <- clr_check_destination(value, facts, table) if not in_region
                         Stmt.Return(value, line):
-                            table <- clr_check_destination(returned, names, indices, types, table) if value is returned and not in_region
+                            table <- clr_check_destination(returned, facts, table) if value is returned and not in_region
                         Stmt.If(condition, then_body, else_body, if_line):
-                            table <- clr_check_expression(condition, names, indices, types, table) if not in_region
-                            table <- clr_check_statements(then_body, in_region, names, indices, types, table)
-                            table <- clr_check_statements(else_body, in_region, names, indices, types, table)
+                            table <- clr_check_expression(condition, facts, table) if not in_region
+                            table <- clr_check_statements(then_body, in_region, facts, table)
+                            table <- clr_check_statements(else_body, in_region, facts, table)
                         Stmt.While(condition, while_body, while_line):
-                            table <- clr_check_expression(condition, names, indices, types, table) if not in_region
-                            table <- clr_check_statements(while_body, in_region, names, indices, types, table)
+                            table <- clr_check_expression(condition, facts, table) if not in_region
+                            table <- clr_check_statements(while_body, in_region, facts, table)
                         Stmt.For(bind, variables, iterable, for_body, for_line):
-                            table <- clr_check_expression(iterable, names, indices, types, table) if not in_region
-                            table <- clr_check_statements(for_body, in_region, names, indices, types, table)
+                            table <- clr_check_expression(iterable, facts, table) if not in_region
+                            table <- clr_check_statements(for_body, in_region, facts, table)
                         Stmt.Block(block_kind, clause, binding, body, block_line):
                             # Both block forms supply an ambient region to everything inside them.
                             # stage0 gates this whole family on `a.currentAllocExpr == nil`, and
                             # BOTH `in <owner>:` (analyzeInStoreStmt) and `region NAME(...):`
                             # (analyzeRegionDecl) set that field for the extent of their body.
                             # Measured: a darray literal inside `region scratch(4096):` is accepted.
-                            table <- clr_check_statements(body, in_region or block_kind == "in" or block_kind == "region", names, indices, types, table)
+                            table <- clr_check_statements(body, in_region or block_kind == "in" or block_kind == "region", facts, table)
                         Stmt.Match(scrutinee, arms, match_line):
                             for arm in arms |table| -> table:
-                                table <- clr_check_statements(arm.body, in_region, names, indices, types, table)
+                                table <- clr_check_statements(arm.body, in_region, facts, table)
                         _:
                             pass
 
@@ -462,7 +435,7 @@ extend Semantic:
         #         xs: darray[Node] = [Node{x: 1}] if c else [Node{x: 2}]
         # Without this gate the rule fires on ordinary allocating functions: three sites in
         # this compiler's own backend, which stage0 accepts, so self-hosting stopped building.
-        def clr_check_declarations(file: Ast::File&, declarations: darray[Ast::Decl], names: darray[sview]&, indices: darray[u32]&, types: darray[Ast::Expr]&, facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
+        def clr_check_declarations(file: Ast::File&, declarations: darray[Ast::Decl], facts: RegionArrayFacts&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 for declaration in declarations |table| -> table:
                     match declaration:
@@ -485,28 +458,25 @@ extend Semantic:
                             returns_container: bool = emit_ast_return_type_is_container(return_type) and not auto_region_params_mention_arena(parameters)
                             body_is_auto_wrapped: bool = returns_container or (auto_region_function_body_is_wrapped(file, parameters, body, line.line) can Global{Read,Write})
                             store_scope: mutable StoreScope = function_store_scope(parameters, body, body_is_auto_wrapped, line.line, file, facts) can Global{Read,Write}
-                            store_scope.returns_built_array <- name_set_contains(facts.fresh_functions, function_name) or name_set_contains(facts.fresh_struct_functions, function_name)
+                            store_scope.returns_built_array <- returns_built_array(function_name, line, facts, table)
                             # A call in the body may give it a region as well.
                             table <- check_function_array_stores(body, &store_scope, file, facts, table) can Global{Read,Write}
-                            table <- clr_check_statements(body, store_scope.has_body_region and not store_scope.takes_arena, names, indices, types, table)
+                            table <- clr_check_statements(body, store_scope.has_body_region and not store_scope.takes_arena, facts, table)
                             table <- check_reference_field_stores(body, parameters, file, table) can Global{Read,Write} if not store_scope.has_body_region
                         Decl.Module(module_name, module_body, module_line):
-                            table <- clr_check_declarations(file, module_body, names, indices, types, facts, table) can Global{Read,Write}
+                            table <- clr_check_declarations(file, module_body, facts, table) can Global{Read,Write}
                         Decl.Scoped(scoped_body, scoped_line):
-                            table <- clr_check_declarations(file, scoped_body, names, indices, types, facts, table) can Global{Read,Write}
+                            table <- clr_check_declarations(file, scoped_body, facts, table) can Global{Read,Write}
                         _:
                             pass
 
     public:
         def check_container_literal_region(file: Ast::File&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                names: mutable darray[sview] = []
-                indices: mutable darray[u32] = []
-                types: mutable darray[Ast::Expr] = []
-                clr_collect_params(file.top_decls, names, indices, types)
+                table <- index_function_rows(table)
                 table.struct_field_types <-
                     lookup: mutable StructFieldTypeLookup = StructFieldTypeLookup{}
                     lookup <- indexed_struct_field_types(file.top_decls, "", lookup) can Global{Read,Write}
                     lookup
                 facts: RegionArrayFacts = region_array_facts(file, table) can Global{Read,Write}
-                table <- clr_check_declarations(file, file.top_decls, names, indices, types, facts, table) can Global{Read,Write}
+                table <- clr_check_declarations(file, file.top_decls, facts, table) can Global{Read,Write}

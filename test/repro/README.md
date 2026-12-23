@@ -218,7 +218,7 @@ Dynamic arrays, dictionaries, fixed arrays, JSON documents and queries.
 
 | Folder | Programs | What the programs check |
 |---|---|---|
-| `dynamic_arrays_and_dictionaries` | 16 | Dynamic arrays and dictionaries: growth, extension, global arrays and checked lookup. |
+| `dynamic_arrays_and_dictionaries` | 17 | Dynamic arrays and dictionaries: growth, extension, pushes of a whole sequence, global arrays and checked lookup. |
 | `fixed_arrays_json_and_queries` | 13 | Fixed arrays, the JSON document API and query expressions. |
 | `sequence_protocols` | 8 | The sequence protocols `Iterable[T]` and `Seq[T]`: length spellings, open-ended slices, and loops, folds, comprehensions and queries over every source. |
 
@@ -298,7 +298,7 @@ Accepted and rejected program suites for borrow, aliasing and escape rules porte
 | `param_store_escape` | 30 | A value carrying this frame's storage stored into parameter-owned storage through a local: `rejected/` and `accepted/`. |
 | `ref_value_copy_field` | 6 | A reference to a non-scalar value copied into a struct literal field: `rejected/` and `accepted/`. |
 | `reference_reborrow` | 28 | `&name` where `name` is already a reference: `rejected/` holds the places where it must be refused, `accepted.elisa` the forms both compilers accept and that must run correctly. |
-| `region_array_store` | 21 | An array of a function body's region stored in storage that outlives it, through a reference the body made, a reference parameter or a call that keeps its argument: `rejected/` and `accepted/`, of which `accepted/caller_region.elisa` is also run; `self_containing_struct.elisa` must be reported without a crash. |
+| `region_array_store` | 23 | An array of a function body's region stored in storage that outlives it, through a reference the body made, a reference parameter or a call that keeps its argument: `rejected/` and `accepted/`, of which `accepted/caller_region.elisa` is also run; `self_containing_struct.elisa` must be reported without a crash. |
 | `reference_reborrow/rejected` | 27 | Re-borrowed references that both compilers must reject on the lines each file's `# expect-error-lines:` header names, grouped by context. |
 | `reference_reborrow/rejected/bindings_and_storage` | 11 | Re-borrowed references bound to locals, stored in fields or containers, or returned. |
 | `reference_reborrow/rejected/call_arguments` | 16 | Re-borrowed references passed as call arguments or used in guards, conditions and try or raise forms. |

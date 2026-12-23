@@ -27,6 +27,9 @@
 # view of another element type and a `cstr` or `dstr` for any view, in the same words
 # (string_views_refused.elisa). A `mutable view[u8]` may write the bytes it sees, so both
 # refuse a string for one (string_views_writable_refused.elisa).
+#
+# The programs of fixed and dynamic arrays also hold a module with private functions of the same
+# names, which the calls do not mean and which change neither answer.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"

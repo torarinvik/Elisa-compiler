@@ -5,7 +5,8 @@
 # test/parity/fixtures/array_comprehensions/filled.elisa, which fills arrays in every position
 # that expects one, and the program returns 0 on both. Both refuse each comprehension in
 # refused.elisa in the same words: a range of another length, and a comprehension that builds
-# a darray or set.
+# a darray or set. The programs named _namesakes give comprehensions to functions whose names
+# other modules use as well.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -70,34 +71,46 @@ refused.elisa:99:5-11: variable "values" expects u32[N], got darray[u32]
 refused.elisa:104:5-11: variable "values" expects u32[4], got darray[u32]
 refused.elisa:109:9-15: variable "values" expects u32[4], got darray[u32]
 TEXT
-LC_ALL=C sort "$WORK/refused.expected" >"$WORK/refused.sorted"
+no_region_literal="${no_region/comprehension has/darray literal has}"
+cat >"$WORK/refused_namesakes.expected" <<TEXT
+refused_namesakes.elisa:22:19-20: array comprehension expects 4 elements, got 5
+refused_namesakes.elisa:25:22-23: $no_region
+refused_namesakes.elisa:28:22-23: $no_region_literal
+refused_namesakes.elisa:28:41-42: $no_region_literal
+refused_namesakes.elisa:31:30-31: $no_region
+TEXT
 
-for compiler in stage0 stage1; do
-    compile_object "$compiler" "$FIXTURES/refused.elisa" "$WORK/refused.$compiler.o" "$WORK/refused.$compiler.log" -O0 &&
-        fail "$compiler accepted a comprehension a fixed-size array does not take"
-    grep -v 'warning:' "$WORK/refused.$compiler.log" | grep -o 'refused\.elisa:.*' | LC_ALL=C sort >"$WORK/refused.$compiler.errors" || true
-    cmp -s "$WORK/refused.$compiler.errors" "$WORK/refused.sorted" || {
-        diff "$WORK/refused.sorted" "$WORK/refused.$compiler.errors" >&2 || true
-        fail "$compiler does not refuse each comprehension in the expected words"
-    }
+for program in refused refused_namesakes; do
+    LC_ALL=C sort "$WORK/$program.expected" >"$WORK/$program.sorted"
+    for compiler in stage0 stage1; do
+        compile_object "$compiler" "$FIXTURES/$program.elisa" "$WORK/$program.$compiler.o" "$WORK/$program.$compiler.log" -O0 &&
+            fail "$compiler accepted a comprehension a fixed-size array does not take in $program.elisa"
+        grep -v 'warning:' "$WORK/$program.$compiler.log" | grep -o "$program\.elisa:.*" | LC_ALL=C sort >"$WORK/$program.$compiler.errors" || true
+        cmp -s "$WORK/$program.$compiler.errors" "$WORK/$program.sorted" || {
+            diff "$WORK/$program.sorted" "$WORK/$program.$compiler.errors" >&2 || true
+            fail "$compiler does not refuse each comprehension of $program.elisa in the expected words"
+        }
+    done
 done
 echo "  both compilers refuse each comprehension a fixed-size array does not take in the same words"
 
-for compiler in stage0 stage1; do
-    for optimization in -O0 -O2; do
-        object="$WORK/filled.$compiler$optimization.o"
-        compile_object "$compiler" "$FIXTURES/filled.elisa" "$object" "$WORK/filled.$compiler$optimization.log" "$optimization" || {
-            cat "$WORK/filled.$compiler$optimization.log" >&2
-            fail "$compiler$optimization refused comprehensions that fill fixed-size arrays"
-        }
-        if [[ -x "$CLANG" && -f "$RUNTIME" ]]; then
-            "$CLANG" -o "$WORK/filled.$compiler$optimization" "$object" "$RUNTIME" || fail "$compiler$optimization: the filled program does not link"
-            status=0
-            "$WORK/filled.$compiler$optimization" || status=$?
-            [[ "$status" == 0 ]] || fail "$compiler$optimization: the filled program returned $status, not 0"
-        fi
+for program in filled filled_namesakes; do
+    for compiler in stage0 stage1; do
+        for optimization in -O0 -O2; do
+            built="$WORK/$program.$compiler$optimization"
+            compile_object "$compiler" "$FIXTURES/$program.elisa" "$built.o" "$built.log" "$optimization" || {
+                cat "$built.log" >&2
+                fail "$compiler$optimization refused comprehensions that fill fixed-size arrays in $program.elisa"
+            }
+            if [[ -x "$CLANG" && -f "$RUNTIME" ]]; then
+                "$CLANG" -o "$built" "$built.o" "$RUNTIME" || fail "$compiler$optimization: the $program program does not link"
+                status=0
+                "$built" || status=$?
+                [[ "$status" == 0 ]] || fail "$compiler$optimization: the $program program returned $status, not 0"
+            fi
+        done
     done
 done
-[[ -x "$CLANG" && -f "$RUNTIME" ]] || echo "  no runtime object to link: the filled program was not run"
+[[ -x "$CLANG" && -f "$RUNTIME" ]] || echo "  no runtime object to link: the programs were not run"
 echo "  both compilers fill fixed-size arrays from comprehensions over compile-time ranges"
 echo "fixed array comprehensions smoke OK"
