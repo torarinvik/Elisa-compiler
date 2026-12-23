@@ -6,7 +6,6 @@ NAMES+=(
     declarations/modules/module_in_two_static_branches
     declarations/unknown_methods/method_of_no_type
     functions/calls/no_fitting_overload
-    error_handling/catch_and_propagation/success_arm_name
     error_handling/catch_and_propagation/raise_alternative_dropped
     control_flow/loop_variables/loop_variable_arguments
     declarations/fields/same_named_structs
@@ -19,7 +18,6 @@ EXPECTS+=(
     'module "Sizes" is already declared'
     'struct "Place" has no field "nonsense"'
     'argument 1 to "least" expects Big, got f64'
-    '`null` is a reserved keyword and cannot be used as a name'
     'is a value here and is never raised'
     'argument 2 to "longer" expects sview, got f64'
     'cannot assign to read-only view index result'

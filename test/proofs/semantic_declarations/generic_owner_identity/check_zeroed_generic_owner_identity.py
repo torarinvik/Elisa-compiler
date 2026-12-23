@@ -144,7 +144,7 @@ if not all(fragment in return_generic for fragment in (
     "function_offset: u32",
     "function_line, function_offset, interned_name(type_id, table)",
     "function_line, function_offset, table)",
-)) or "symbol.line, symbol.offset, table" not in resolve_types:
+)) or "function.line, function.offset, table" not in resolve_types:
     raise SystemExit("structural return generic classification must preserve exact function identity")
 if "function_generic_param_named(table, function_line, function_offset, interned_name(formal_id, table))" not in generic_call_types or \
         "function_generic_param_named(table, function_line, function_offset, interned_name(type_id, table))" not in generic_call_types or \
