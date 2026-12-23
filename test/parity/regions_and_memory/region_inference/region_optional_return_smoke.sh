@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # An Optional container returned out of a `region` block dangles: the block frees the region on
 # exit. Every spelling must be rejected:
 #   return failure(code)                       direct call
@@ -37,7 +38,7 @@ for entry in "${spellings[@]}"; do
 done
 program plain "if true:" "$(printf '        if failure(code) is found:\n            return found\n')"$'\n'
 "$ELISAC" -emit obj -o "$work/plain.o" "$work/plain.elisa" > "$work/plain.log" 2>&1 || fail "region-free form rejected: $(grep -v warning "$work/plain.log" | head -1)"
-cc "$work/plain.o" "$REPO_ROOT/build/runtime/elisacore_runtime.o" -o "$work/plain" || fail "region-free form does not link"
+cc $ELISA_LINK_EXE_FLAGS "$work/plain.o" "$REPO_ROOT/build/runtime/elisacore_runtime.o" -o "$work/plain" || fail "region-free form does not link"
 set +e; "$work/plain"; status=$?; set -e
 [ "$status" -eq 15 ] || fail "region-free form returned $status, want 15"
 echo "region optional return smoke OK: 4 escaping spellings rejected, region-free form returns the byte"

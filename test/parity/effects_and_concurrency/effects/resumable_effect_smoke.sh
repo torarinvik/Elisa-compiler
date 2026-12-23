@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Resumable handlers: a clause that takes `Effects::Resume[Reply, Answer]` receives the rest
 # of the installed computation as a one-shot continuation. Each positive program suspends a
 # recursive helper and must exit 0 at -O0, with and without debug information, and at -O2 (it subtracts its expected answer). Each
@@ -23,7 +24,7 @@ for program in resumable_deep_recursion resumable_cancel resumable_cancel_every_
     # shellcheck disable=SC2086 # a level is one or two arguments
     if ! "$ELISAC" $level -emit obj -o "$work/$program.o" "$FIXTURES/$program.elisa" > "$work/out.txt" 2>&1; then
       fail "$program $level: rejected: $(head -1 "$work/out.txt")"
-    elif ! cc "$work/$program.o" "$RUNTIME" -o "$work/$program" 2> "$work/link.txt"; then
+    elif ! cc $ELISA_LINK_EXE_FLAGS "$work/$program.o" "$RUNTIME" -o "$work/$program" 2> "$work/link.txt"; then
       fail "$program $level: does not link: $(head -1 "$work/link.txt")"
     else
       status=0

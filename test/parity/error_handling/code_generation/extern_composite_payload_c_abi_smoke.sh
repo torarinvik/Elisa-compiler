@@ -43,7 +43,7 @@ for fixture in "${FIXTURES[@]}"; do
         }
         "$OPT" -passes=verify -disable-output "$llvm"
         DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
-            "$CLANG" "-O$level" -Wno-override-module -o "$WORK/${fixture_name}-O$level" "$llvm" "$STUB"
+            "$CLANG" $ELISA_LINK_EXE_FLAGS "-O$level" -Wno-override-module -o "$WORK/${fixture_name}-O$level" "$llvm" "$STUB"
 
         set +e
         "$WORK/${fixture_name}-O$level"
@@ -57,7 +57,7 @@ for fixture in "${FIXTURES[@]}"; do
         object="$WORK/${fixture_name}-O$level.o"
         "$STAGE1" -emit obj "-O$level" -o "$object" "$fixture"
         DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
-            "$CLANG" -o "$WORK/${fixture_name}-obj-O$level" "$object" "$STUB"
+            "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/${fixture_name}-obj-O$level" "$object" "$STUB"
         set +e
         "$WORK/${fixture_name}-obj-O$level"
         object_result=$?
