@@ -6,6 +6,7 @@ set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 . "$ROOT/scripts/platform.sh"  # host flags and paths
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" || exit $?
+export PYTHON_BIN="${PYTHON_BIN:-$ELISA_PYTHON314_BIN}"
 FIXTURES="$ROOT/test/repro/python_modules/structs_and_buffers"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-struct-namesakes.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -67,5 +68,5 @@ owners = {record["name"]: record.get("owner", "") for record in records}
 assert len(owners) == len(records) and "Unseen" not in owners.values(), owners
 assert (owners["Nested"], owners["Imported"], owners["AtTheTop"]) == ("Seen::Inner", "Lender", ""), owners
 PYTHON
-PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WORK" python3 "$WORK/check.py" "$WORK/namesakes.json" || fail "the module does not hold the structs that the exports mean"
+PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$WORK" "$PYTHON_BIN" "$WORK/check.py" "$WORK/namesakes.json" || fail "the module does not hold the structs that the exports mean"
 echo "pymodule struct namesakes smoke OK"
