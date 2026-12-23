@@ -1,0 +1,133 @@
+# The error enums that a module's exported functions raise, and the names Python gives them.
+#
+# An `error[...]` names an enum as the function's own module sees it, so two functions may write
+# `Failure` and mean two enums. Each member is looked up from that module outwards. In Python an
+# enum keeps its name; where two that are raised share it, each gets its module in front, as in
+# `Reader_Failure`.
+
+# What a member of an error set stands for: a row of the file's enums, or none. VARIANT is set
+# where the member is the bare name of a variant.
+struct PyErrorMember:
+    enum_row: u32 = PYMODULE_NAME_NONE
+    variant: sview @source = ""
+    is_ambiguous: bool = false
+
+# LEFT and RIGHT with `::` between them, or the one that is not empty.
+def pymodule_joined_path(left: sview @source, right: sview @source) -> sview @source can[Abort.Panic, Memory.Allocate]:
+    return right if left == ""
+    return left if right == ""
+    path: mutable darray[u8] = []
+    path.extend(left)
+    path.extend("::")
+    path.extend(right)
+    Parser::persist_name_bytes(&path, 0) can Global{Read,Write}
+
+# What stands before the last `::` of PATH, or "".
+def pymodule_path_parent(path: sview @source) -> sview @source can[Abort.Panic]:
+    for place in 2..<path.len |parent: sview @source = ""| -> parent:
+        parent <- path[0:place - 2] if path[place - 2] == 58 and path[place - 1] == 58
+
+# Adds the enums of DECLARATIONS, which lie in MODULE.
+def pymodule_collect_enums(declarations: darray[Ast::Decl]&, module_path: sview @source, index: mutable Ast::PymoduleDeclarations&) -> void can[Abort.Panic, Memory.Allocate]:
+    for declaration in declarations |index|:
+        match declaration:
+            Decl.Enum(_, _, _, _, _):
+                index.enums <- index.enums.push(declaration)
+                index.enum_modules <- index.enum_modules.push(module_path)
+            Decl.Module(path, body, _):
+                pymodule_collect_enums(body, path, index)
+            Decl.Scoped(body, _):
+                pymodule_collect_enums(body, module_path, index)
+            _:
+                pass
+
+# The one enum called NAME whose module is MODULE, or ends in it where ANYWHERE is set.
+def pymodule_enum_row(file: Ast::File&, module_path: sview, name: sview, anywhere: bool) -> PyErrorMember can[Abort.Panic, Memory.Allocate]:
+    fitting: darray[usize] = [row for row in 0..<file.pymodule_declarations.enums.count if Ast::decl_name(file.pymodule_declarations.enums[row]) == name and pymodule_is_module(file.pymodule_declarations.enum_modules[row], module_path, anywhere)]
+    return PyErrorMember{enum_row: fitting[0].u32()} if fitting.count == 1
+    PyErrorMember{is_ambiguous: fitting.count > 1}
+
+def pymodule_is_module(module_path: sview, wanted: sview, anywhere: bool) -> bool can[Abort.Panic]:
+    return true if module_path == wanted or (anywhere and wanted == "")
+    return false if not anywhere or module_path.len < wanted.len + 2
+    start: usize = module_path.len - wanted.len
+    module_path[start:module_path.len] == wanted and module_path[start - 1] == 58
+
+# The path that EXPRESSION spells, or "".
+def pymodule_spelled_path(expression: Ast::Expr) -> sview @source can[Abort.Panic, Memory.Allocate]:
+    match expression:
+        Expr.Ident(name, _): name
+        Expr.Scope(base, name, _): (pymodule_joined_path((pymodule_spelled_path(base) can Global{Read,Write}), name) can Global{Read,Write})
+        _: ""
+
+# The path that the alias NAME of the module MODULE stands for, or "".
+def pymodule_aliased_path(file: Ast::File&, module_path: sview, name: sview) -> sview @source can[Abort.Panic, Memory.Allocate]:
+    for row in 0..<file.alias_names.count:
+        return (pymodule_spelled_path(file.alias_targets[row]) can Global{Read,Write}) if file.alias_names[row] == name and file.alias_owners[row] == module_path
+    ""
+
+# The enum that PATH means in the module MODULE: the nearest one, going outwards. DEPTH counts the
+# aliases followed.
+def pymodule_meant_enum(file: Ast::File&, path: sview @source, module_path: sview @source, depth: usize = 0) -> PyErrorMember can[Abort.Panic, Memory.Allocate]:
+    qualifier: sview @source = pymodule_path_parent(path)
+    name: sview @source = path[qualifier.len + 2:path.len] if qualifier != "" else path
+    enclosing: mutable sview @source = module_path
+    is_outermost: mutable bool = depth >= 32
+    while not is_outermost |enclosing, is_outermost|:
+        place: sview @source = pymodule_joined_path(enclosing, qualifier) can Global{Read,Write}
+        found: PyErrorMember = pymodule_enum_row(file, place, name, false)
+        return found if found.enum_row != PYMODULE_NAME_NONE
+        aliased: sview @source = pymodule_aliased_path(file, place, name) can Global{Read,Write}
+        return (pymodule_meant_enum(file, aliased, place, depth + 1) can Global{Read,Write}) if aliased != ""
+        is_outermost <- enclosing == ""
+        enclosing <- pymodule_path_parent(enclosing)
+    # A name that an import brings in.
+    pymodule_enum_row(file, qualifier, name, true)
+
+# What the member of an error set at ROW of the annotations stands for.
+def pymodule_error_member(file: Ast::File&, row: usize) -> PyErrorMember can[Abort.Panic, Memory.Allocate]:
+    member: Ast::EnumAnnotation = file.enum_annotations[row]
+    has_path: bool = row + 1 < file.enum_annotations.count and file.enum_annotations[row + 1].owner == "__error_set_family_path"
+    path: sview @source = file.enum_annotations[row + 1].name if has_path else member.name
+    meant: PyErrorMember = pymodule_meant_enum(file, path, member.module) can Global{Read,Write}
+    return meant if meant.enum_row != PYMODULE_NAME_NONE or meant.is_ambiguous
+    # `error[Missing]` may name a variant alone.
+    holders: darray[usize] = [holder for holder in 0..<file.pymodule_declarations.enums.count if pymodule_has_variant(file.pymodule_declarations.enums[holder], member.name)]
+    return PyErrorMember{enum_row: holders[0].u32(), variant: member.name} if holders.count == 1
+    PyErrorMember{is_ambiguous: holders.count > 1}
+
+def pymodule_has_variant(declaration: Ast::Decl, wanted: sview) -> bool can[Abort.Panic]:
+    match declaration:
+        Decl.Enum(_, variants, _, _, _): any variant in variants where variant.name == wanted
+        _: false
+
+# Whether another enum that the exported functions raise has the name of the one at POSITION.
+def pymodule_shares_name(raised: darray[u32]&, position: usize, file: Ast::File&) -> bool can[Abort.Panic]:
+    name: sview = Ast::decl_name(file.pymodule_declarations.enums[raised[position].usize()])
+    any other in 0..<raised.count where other != position and Ast::decl_name(file.pymodule_declarations.enums[raised[other].usize()]) == name
+
+# PATH with `_` for each `::`.
+def pymodule_flat_path(path: sview) -> sview @source can[Abort.Panic, Memory.Allocate]:
+    flat: mutable darray[u8] = []
+    for place in 0..<path.len |flat|:
+        continue if path[place] == 58 and place > 0 and path[place - 1] == 58
+        flat.push(95 if path[place] == 58 else path[place])
+    Parser::persist_name_bytes(&flat, 0) can Global{Read,Write}
+
+# Fills the tables of the enums of FILE and of those that its exported functions raise.
+def pymodule_index_error_enums(file: mutable Ast::File&) -> void can[Abort.Panic, Memory.Allocate]:
+    pymodule_collect_enums(file.top_decls, "", file.pymodule_declarations)
+    raised: mutable darray[u32] = []
+    for annotation in file.enum_annotations |raised|:
+        continue if annotation.name != "__pymodule_fn"
+        for row in pymodule_error_set_rows(file, pymodule_export_target(file, annotation)) |raised|:
+            member: PyErrorMember = pymodule_error_member(file, row) can Global{Read,Write}
+            raised.push(member.enum_row) if member.enum_row != PYMODULE_NAME_NONE and not (any known in raised where known == member.enum_row)
+    for position in 0..<raised.count |file|:
+        row: usize = raised[position].usize()
+        if file.pymodule_declarations.enums[row] is Decl.Enum(name, variants, is_const, storage, at):
+            path: sview @source = pymodule_joined_path(file.pymodule_declarations.enum_modules[row], name) can Global{Read,Write}
+            public: sview @source = (pymodule_flat_path(path) can Global{Read,Write}) if pymodule_shares_name(raised, position, file) else name
+            file.pymodule_declarations.raised_rows <- file.pymodule_declarations.raised_rows.push(raised[position])
+            file.pymodule_declarations.raised_paths <- file.pymodule_declarations.raised_paths.push(path)
+            file.pymodule_declarations.raised_enums <- file.pymodule_declarations.raised_enums.push(Ast::Decl.Enum(public, variants, is_const, storage, at))
