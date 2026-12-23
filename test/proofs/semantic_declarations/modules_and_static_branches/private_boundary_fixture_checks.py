@@ -97,7 +97,7 @@ def check_private_visibility_fixtures(
         raise SystemExit("PMA must skip statement bodies whose static-if branch is proven inactive")
     check_private_entry = compact(function_section(consumer_text, "check_private_member_access"))
     if not all(fragment in check_private_entry for fragment in (
-            "annotations:darray[Ast::EnumAnnotation]=pma_active_import_annotations(file,table)",
+            "annotations:darray[Ast::EnumAnnotation]=table.active_annotations",
             "pma_build_selective_import_index(annotations,private_index)",
             'pma_walk_declarations(file.top_decls,file,"",private_index,annotations,table)')):
         raise SystemExit("private-member checking must build its import index and walk declarations from branch-filtered annotations")
