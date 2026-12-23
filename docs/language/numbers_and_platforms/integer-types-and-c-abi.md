@@ -15,6 +15,20 @@ whenever both ends of the range are plain numbers. If a range end has a declared
 type, the index takes that type instead: with `count: i64`, the index of
 `for index in 0..<count` is an `i64`.
 
+A bound of a range or a slice, and an index, may be of any integer type without a conversion,
+since its value is what counts: `for index in first..<values.count` takes a `usize` end beside an
+`i64` start. The index keeps the type of the first bound that has one. It is never given an end
+that is cut to that type:
+
+- An open end is no value of the range, so `0.u8()..<256` has all 256 rounds, and `first..>-1`
+  counts an unsigned index down to 0. With a step, the last value that is reached counts.
+- If the range has a value that the index cannot hold, as `0.u8()..<257` does, the program ends
+  before the first round. So it does for a first bound that does not fit.
+- A range that its values make empty has no rounds, as `start..<-1` for a `usize` start.
+- A slice bound past the end of the sequence counts as the end, however large it is.
+
+Stage0 cuts such a bound to the type of the index.
+
 This matters for a user `__cast__` hook, which only applies to the exact type it
 names. A hook declared as `__cast__(value: i64) -> i64` runs for `count.i64()`
 but not for `index.i64()` when `index` is an `int`.

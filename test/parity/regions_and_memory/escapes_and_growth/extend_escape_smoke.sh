@@ -20,6 +20,8 @@
 # what the function returns there.
 # A name that is also an alias of the type stands for that type, and numbers that a loop takes out
 # of an array in a `region` block may be stored outside it, while views may not.
+# A function that only reads a view beside what the caller passed keeps nothing of it, though it
+# builds arrays and enum values of both, asks a query or reads the bits of a `bitset` field.
 #
 # Usage: test/parity/regions_and_memory/escapes_and_growth/extend_escape_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -51,7 +53,7 @@ expect_rejection() {
   actual:   $actual"
 }
 
-for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers accept_bound_bytes accept_pushed_call accept_threaded_bytes accept_namesakes accept_local_elements accept_stored_views accept_bound_results accept_unused_holder accept_aliased_name accept_region_numbers accept_number_in_view; do
+for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers accept_bound_bytes accept_pushed_call accept_threaded_bytes accept_namesakes accept_local_elements accept_stored_views accept_bound_results accept_unused_holder accept_aliased_name accept_region_numbers accept_number_in_view accept_read_beside_holder; do
   expect_run "$fixture"
 done
 expect_rejection reject_local_rows 'reject_local_rows.elisa:9:23-27: value in region "<inferred>" is stored into longer-lived region "<region of buffer>"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "<region of buffer>" (or a region that outlives "<region of buffer>") before storing'
@@ -85,6 +87,10 @@ expect_rejection reject_called_holders "reject_called_holders.elisa:17:31-32: $t
 reject_called_holders.elisa:21:41-42: $through_argument
 reject_called_holders.elisa:26:21-22: value in region \"<inferred>\" is stored into longer-lived region \"<region of names>\"; region \"<inferred>\" is freed first, leaving a dangling reference. Copy it into region \"<region of names>\" (or a region that outlives \"<region of names>\") before storing"
 expect_rejection reject_aliased_name "reject_aliased_name.elisa:22:39-40: $through_argument"
+expect_rejection reject_kept_beside_holder "reject_kept_beside_holder.elisa:41:31-32: $through_argument
+reject_kept_beside_holder.elisa:42:34-35: $through_argument
+reject_kept_beside_holder.elisa:43:36-37: $through_argument
+reject_kept_beside_holder.elisa:44:34-35: $through_argument"
 expect_rejection reject_region_views 'reject_region_views.elisa:7:18-19: value in region "scope" is stored into "given", which outlives the region; region "scope" is freed first, leaving a dangling reference. Copy the value out of region "scope" (or declare "given" inside the region block) instead'
 
 [ "$failures" -eq 0 ] || { echo "extend escape smoke: $failures failure(s)" >&2; exit 1; }
