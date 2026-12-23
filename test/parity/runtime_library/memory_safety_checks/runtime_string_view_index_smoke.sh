@@ -12,6 +12,12 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-index-bounds.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 bash "$ROOT/scripts/write_profiler_hook_fallbacks.sh" > "$WORK/hooks.c"
 "$TIMEOUT" -k 1s 29s clang -O2 -c "$WORK/hooks.c" -o "$WORK/hooks.o"
+source "$ROOT/test/parity/shared/stage0_programs.sh"
+# Stage0's object holds the runtime that its source includes, and leaves a few functions open that
+# nothing reaches. macOS drops their callers; the linkers for ELF want them defined, and the
+# runtime object does that.
+stage0_support="$WORK/hooks.o"
+[[ "$(uname -s)" != Linux ]] || stage0_support="$RUNTIME"
 for stage in 0 1; do
   compiler="$STAGE0"
   [[ "$stage" == 1 ]] && compiler="$STAGE1"
@@ -20,7 +26,7 @@ for stage in 0 1; do
     executable="$WORK/stage${stage}-o${level}"
     "$TIMEOUT" -k 1s 29s "$compiler" -emit obj "-O$level" -o "$object" "$ROOT/test/parity/fixtures/runtime_safety/runtime_string_view_index_bounds.elisa"
     if [[ "$stage" == 0 ]]; then
-      "$TIMEOUT" -k 1s 29s clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS "$object" "$WORK/hooks.o" -o "$executable"
+      "$TIMEOUT" -k 1s 29s clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS $ELISA_STAGE0_ARCHIVE_FLAGS "$object" "$stage0_support" -o "$executable"
     else
       "$TIMEOUT" -k 1s 29s clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS "$object" "$RUNTIME" -o "$executable"
     fi
