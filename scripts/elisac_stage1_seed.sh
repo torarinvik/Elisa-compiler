@@ -327,12 +327,16 @@ seed_build() {
   # above now serializes seeds, so one seed may use more. The compiler outgrew 4 GiB: seeds of
   # main (2026-10-03) peak near it and were killed by the guard at 420 s. It then outgrew 6 GiB:
   # seeds of main (2026-11-01) were stopped at 6.07 GiB and, in a resumed analysis pass, at
-  # 8.0 GiB, and complete under 10 GiB. 12 GiB leaves a single serialized seed headroom; raise
+  # 8.0 GiB, and complete under 10 GiB. 12 GiB leaves a single serialized Stage0 seed headroom.
+  # A Stage1 bootstrap needs more: see PROCESS_STAGE1_MAX_RSS_KB in process_rss.sh. Raise
   # ELISA_STAGE1_SEED_MAX_RSS_KB further on large hosts.
-  seed_max_rss_kb="${ELISA_STAGE1_SEED_MAX_RSS_KB:-12582912}"
+  local seed_default_max_rss_kb=12582912
+  [[ "$seed_bootstrap_kind" == stage1 ]] && seed_default_max_rss_kb="$PROCESS_STAGE1_MAX_RSS_KB"
+  seed_max_rss_kb="${ELISA_STAGE1_SEED_MAX_RSS_KB:-$seed_default_max_rss_kb}"
   # Stage0's own heap limit is a share of the installed memory, 14.4 GiB of 24, which lets it
   # grow past the guard. Two thirds of the guard leave room for LLVM: main (2026-12-17) peaks at
-  # 9.3 GB instead of 11.5 GB, and its analysis takes the same 90 s.
+  # 9.3 GB instead of 11.5 GB, and its analysis takes the same 90 s. On Linux x86-64 a seed of
+  # main (2026-12-23) peaks at 8.4 GB. A Stage1 bootstrap has no Go heap and ignores it.
   seed_heap_limit="${GOMEMLIMIT:-$((seed_max_rss_kb * 2 / 3))KiB}"
   seed_rss_poll_seconds="${ELISA_STAGE1_RSS_POLL_SECONDS:-0.05}"
   seed_opt_level="${ELISA_STAGE1_SEED_OPT_LEVEL:--O3}"

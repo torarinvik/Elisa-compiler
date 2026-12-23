@@ -305,7 +305,7 @@ fi
 
 run_stage1_driver_guarded() {
   local driver_pid watcher_pid driver_rc=0 watcher_rc=0
-  local driver_max_rss_kb="${ELISA_STAGE1_MAX_RSS_KB:-12582912}"
+  local driver_max_rss_kb="${ELISA_STAGE1_MAX_RSS_KB:-$PROCESS_STAGE1_MAX_RSS_KB}"
   local driver_rss_poll_seconds="${ELISA_STAGE1_RSS_POLL_SECONDS:-0.05}"
   # Ordinary CLI requests never consume stdin. Persistent session subcommands own line
   # protocols, so preserve the caller's stream only for those explicit modes.
