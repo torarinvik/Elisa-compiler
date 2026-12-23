@@ -61,7 +61,8 @@ Narrow with either spelling:
 
 - `if edges is e:` binds `e` for the `then` block.
 - `e = get edges else return` binds `e` for the rest of the block. A written type works too:
-  `e: mutable darray[usize]& = get edges else return`.
+  `e: mutable darray[usize]& = get edges else return`. In place of `return`, `raise`, `break`,
+  `continue` or `panic("...")` leaves in its own way.
 
 Inside, `e` is an ordinary borrow under the normal borrow rules.
 
@@ -81,6 +82,11 @@ def size_or_one(held: i64&?) -> i64:
 value (`i64?`, `Pair?`), and for a field: `if holder.held != null:` narrows `holder.held`. A copy
 (`other: i64&? = held`) has the same value as the original, so a test of either narrows both,
 until the original is given another value.
+
+For an optional value, `&pair` is then a reference to the value it holds, a `Pair&`, and so is
+`pair` itself where a `Pair&` is expected. A function given one can change the value but not
+empty the optional, so the test still counts after the call. Before a test, `&pair` is refused
+there: `argument 1 to "left_of" expects Pair&, got stack Pair?&`.
 
 A reference to a number is read where an optional number is expected too: after the test,
 `size: i64? = held` holds the number.

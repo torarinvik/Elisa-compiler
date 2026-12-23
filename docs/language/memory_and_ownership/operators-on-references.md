@@ -17,6 +17,11 @@ reference.
 `==` and `!=` between two references are different: they ask whether both refer to the same
 place. Compare the values by copying one of them out first (`value: u8 = left`).
 
+A struct with operators of its own, such as `BigInt`, is read through a reference too:
+`left + right` is the sum of the values that two `BigInt&` refer to. Where such an operand is a
+number, `&count` stands for the number as well. A struct is never given by its address where
+the struct itself is wanted: `take(&pair)` for a parameter `pair: Pair` is refused.
+
 ## Moving a byte pointer
 
 One form computes an address instead. `+` or `-` between a byte pointer (`u8&` or `void&`)

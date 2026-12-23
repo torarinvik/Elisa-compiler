@@ -32,7 +32,7 @@ compiler area its fixtures exercise.
 | [`edir/`](edir/) | Programs lowered to the EDIR intermediate form, including host effects. | `test/parity/driver_and_tooling/intermediate_formats_and_projects/emit_edir_smoke.sh`, `emit_edir_host_effect_smoke.sh` |
 | [`effects/`](effects/) | Effect handlers, operations, permissions and effectful helpers. | `test/parity/effects_and_concurrency/effects/effect_handler_stage1_smoke.sh` and `test/proofs/check_effect_*.py` |
 | [`emit_reports/`](emit_reports/README.md) | Programs for the compiler's text reports (`-emit doc`, `fmt`, `iface` and others) and the output each report must print. | `test/parity/driver_and_tooling/emit_parity/emit_report_expected_smoke.sh` and other checks in that folder |
-| [`extend_escape/`](extend_escape/) | `dst.extend(make())` calls that must not let storage escape. | `test/parity/regions_and_memory/escapes_and_growth/extend_escape_smoke.sh` |
+| [`extend_escape/`](extend_escape/) | `dst.extend(make())` calls, and views stored inside what a caller passed, that must not let storage escape. | `test/parity/regions_and_memory/escapes_and_growth/extend_escape_smoke.sh` |
 | [`function_value_tags/`](function_value_tags/) | Plain functions, C functions and a capturing lambda passed as values, which a mark in the value tells apart, functions that C functions return, and two files with lambdas that are compiled separately. | `test/parity/backend_and_llvm/export_abi/function_value_alignment_smoke.sh`, `extern_function_values_smoke.sh`, `separate_lambda_objects_smoke.sh`, `test/parity/webassembly_and_gpu/webassembly/wasm32_function_values_smoke.sh` and `extern_function_results_smoke.sh` |
 | [`labelled_receiver_calls/`](labelled_receiver_calls/) | Calls through a receiver whose arguments are given by label, in any order and with defaults left out. | `test/parity/backend_and_llvm/values_and_layout/labelled_receiver_calls_smoke.sh` |
 | [`lexer/`](lexer/) | Token model and lexer parity inputs. | `test/parity/lexer_and_parser/lexer/run_parity.sh`, `emit_tokens_parity_smoke.sh` |
@@ -55,8 +55,10 @@ compiler area its fixtures exercise.
 | --- | --- |
 | `backend/error_unions/` | Catching, returning and forwarding error unions. |
 | `backend/foreign_interface/` | Extern functions: fallible `ensure` clauses, views, private externs and C variadics. |
+| `backend/c_symbols/` | Functions of a unit that go by names of C functions, beside externs and in a library for a C program (`test/parity/backend_and_llvm/extern_abi/c_symbol_names_smoke.sh`). |
 | `backend/tuple_and_enum_returns/` | Functions that return nested tuples, enums and machine states. |
 | `backend/decline_line/`, `dict_ref_param/`, `opaque_extern_field/`, `overload_ref_exact/` | One backend smoke each, named like the folder (`test/parity/backend_and_llvm/declines_and_verification/decline_line_smoke.sh`, ...). |
+| `backend/struct_operators/` | Operators on structs as method calls: with literals and integers beside them, operands from every place that holds a struct, and results stored through references (`test/parity/generics/struct_operator_smoke.sh`). |
 | `backend/enum_darray_payload/`, `backend/lambda_body_source/` | Programs that `test/parity/backend_and_llvm/native_backend_cases/backend_smoke_behavior.sh` compiles and runs. |
 | `easm/lockstep_equivalence/` | Two programs run side by side that must (or must not) compute the same result. |
 | `easm/memory_and_register_checks/` | Memory direction, address registers and pointer provenance. |

@@ -1,0 +1,227 @@
+"""
+Which declaration a call runs and which type a value has, for check_call_holder_view_store.
+Unrelated modules may each declare a `joined` or a `Table`. A fact about one of them is used
+only where the names, read in the module that contains them, surely mean that one; anything
+less certain stays unknown, and the check then keeps its cautious answer.
+"""
+extend Semantic:
+    private:
+        # A type as the interned row TYPE_ID, whose names are read in MODULE. TYPE_ID is 0 where
+        # the type is not known.
+        struct CHVPlacedType:
+            type_id: u32 = 0
+            module: sview = ""
+
+        # The only function named NAME that a call resolved to TARGET can run, as a row of
+        # `table.symbols`, or SYMBOL_INDEX_ROW_NONE.
+        def chv_only_function(name: sview, target: (known: bool, module: sview), table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                called: CalledFunctions = CalledFunctions{name: name, module: target.module, module_known: target.known, supplied: 0}
+                row: u32 = first_called_function(called, table)
+                return SYMBOL_INDEX_ROW_NONE if row == SYMBOL_INDEX_ROW_NONE or table.symbols[row.usize()].line == 0
+                return SYMBOL_INDEX_ROW_NONE if next_called_function(called, row, table) != SYMBOL_INDEX_ROW_NONE
+                row
+
+        # Whether NAME also names something a call could mean besides a function: a struct, say.
+        def chv_names_another_kind(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = symbol_chain_head(table, name)|:
+                    symbol: Symbol& = &table.symbols[row.usize()]
+                    return true if symbol.name == name and symbol.kind != SymbolKind.Func and symbol.kind != SymbolKind.Module
+                    row <- table.symbol_name_next[row.usize()]
+                false
+
+        # The function a call of CALLEE surely runs, or SYMBOL_INDEX_ROW_NONE.
+        def chv_called_function(callee: Ast::Expr, binders: darray[sview]&, flow: CHVViewFlow&, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                match callee:
+                    Expr.Ident(name, position):
+                        return SYMBOL_INDEX_ROW_NONE if chv_flow_latest(flow, name) < flow.names.count or chv_names_another_kind(name, table)
+                        return SYMBOL_INDEX_ROW_NONE if any binder in binders where binder == name
+                        chv_only_function(name, nearest_called_module(name, flow.module, position, table), table)
+                    Expr.Scope(path, name, position):
+                        chv_only_function(name, qualified_called_module(path, name, flow.module, position, table), table)
+                    Expr.Field(receiver, method, _):
+                        chv_called_method(receiver, method, binders, flow, table)
+                    _:
+                        SYMBOL_INDEX_ROW_NONE
+
+        # The function `RECEIVER.METHOD(..)` surely runs, or SYMBOL_INDEX_ROW_NONE. A method call
+        # may prefer a function by its receiver's type, so the nearest function of that name
+        # counts only where it takes RECEIVER's type first.
+        def chv_called_method(receiver: Ast::Expr, method: sview, binders: darray[sview]&, flow: CHVViewFlow&, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                return SYMBOL_INDEX_ROW_NONE if (any binder in binders where binder == method) or chv_flow_latest(flow, method) < flow.names.count
+                row: u32 = chv_only_function(method, nearest_called_module(method, flow.module, Ast::expr_pos(receiver), table), table)
+                return SYMBOL_INDEX_ROW_NONE if row == SYMBOL_INDEX_ROW_NONE
+                parameter: u32 = called_parameter(row, 0, "", table).row
+                return SYMBOL_INDEX_ROW_NONE if parameter == SYMBOL_INDEX_ROW_NONE or parameter.usize() >= table.function_param_type_id.count
+                formal: CHVPlacedType = CHVPlacedType{type_id: bam_strip_ref(table.function_param_type_id[parameter.usize()], table), module: table.symbols[row.usize()].module_owner}
+                actual: CHVPlacedType = chv_value_type(receiver, binders, flow, table)
+                return SYMBOL_INDEX_ROW_NONE if not chv_same_type(actual, formal, table)
+                # A field of the receiver's struct would be what the name means.
+                return SYMBOL_INDEX_ROW_NONE if chv_field_type(actual, method, table).type_id != 0
+                row
+
+        # The struct that NAME means in MODULE, as a row of `table.symbols`, or
+        # SYMBOL_INDEX_ROW_NONE: the innermost module's, else the only type of that name.
+        def chv_struct_row(name: sview, module: sview, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                return SYMBOL_INDEX_ROW_NONE if name == "" or chv_type_parameter_reaches_everywhere(name, table)
+                for place in 0..<module_places_to_look(module) |enclosing: sview = module|:
+                    declared: (row: u32, structs: usize, others: usize) = chv_types_declared_in(name, enclosing, table)
+                    return declared.row if declared.structs == 1
+                    return SYMBOL_INDEX_ROW_NONE if declared.structs + declared.others > 0
+                    enclosing <- enclosing_module_of(enclosing)
+                anywhere: (row: u32, matches: usize) = only_type_declaration(name, table)
+                return SYMBOL_INDEX_ROW_NONE if anywhere.matches != 1 or table.symbols[anywhere.row.usize()].kind != SymbolKind.Struct
+                anywhere.row
+
+        # The struct NAME declared directly in MODULE, and how many structs and other types of
+        # that name it declares. A protocol is listed as an alias and may share a struct's name.
+        def chv_types_declared_in(name: sview, module: sview, table: SymbolTable&) -> (row: u32, structs: usize, others: usize):
+            can Abort.Panic:
+                while cursor != SYMBOL_INDEX_ROW_NONE |cursor: u32 = symbol_chain_head(table, name), row: u32 = SYMBOL_INDEX_ROW_NONE, structs: usize = 0, others: usize = 0| -> row, structs, others:
+                    symbol: Symbol& = &table.symbols[cursor.usize()]
+                    if symbol.module_owner == module and is_type_declaration(symbol, name):
+                        row <- cursor if symbol.kind == SymbolKind.Struct
+                        structs <- structs + 1 if symbol.kind == SymbolKind.Struct
+                        others <- others + 1 if symbol.kind != SymbolKind.Struct
+                    cursor <- table.symbol_name_next[cursor.usize()]
+
+        def chv_same_type(left: CHVPlacedType, right: CHVPlacedType, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if left.type_id == 0 or left.type_id != right.type_id
+                return true if left.module == right.module
+                match interned_kind(left.type_id, table):
+                    SemTypeKind.Named:
+                        row: u32 = chv_struct_row(interned_name(left.type_id, table), left.module, table)
+                        row != SYMBOL_INDEX_ROW_NONE and row == chv_struct_row(interned_name(right.type_id, table), right.module, table)
+                    SemTypeKind.Container:
+                        all position in 0..<interned_elem_count(left.type_id, table) where chv_same_type(CHVPlacedType{type_id: interned_elem(left.type_id, position, table), module: left.module}, CHVPlacedType{type_id: interned_elem(right.type_id, position, table), module: right.module}, table)
+                    SemTypeKind.Int | SemTypeKind.Float | SemTypeKind.Bool | SemTypeKind.Char:
+                        true
+                    _:
+                        false
+
+        # The declared type of the field FIELD of a value of type OWNER, without references.
+        def chv_field_type(owner: CHVPlacedType, field: sview, table: SymbolTable&) -> CHVPlacedType:
+            can Abort.Panic:
+                # The type of a generic struct's field may be its type parameter instead.
+                return CHVPlacedType{} if interned_kind(owner.type_id, table) != SemTypeKind.Named or is_any_type_parameter(interned_name(owner.type_id, table), table)
+                chv_struct_field_type(interned_name(owner.type_id, table), owner.module, field, table)
+
+        def chv_struct_field_type(owner: sview, module: sview, field: sview, table: SymbolTable&) -> CHVPlacedType:
+            can Abort.Panic:
+                row: u32 = chv_struct_row(owner, module, table)
+                return CHVPlacedType{} if row == SYMBOL_INDEX_ROW_NONE
+                declared_in: sview = table.symbols[row.usize()].module_owner
+                while field_row != SYMBOL_INDEX_ROW_NONE |field_row: u32 = struct_field_pair_head(table, struct_field_pair_hash(owner, field))|:
+                    slot: usize = field_row.usize()
+                    if table.struct_field_owner[slot] == owner and table.struct_field_name[slot] == field and struct_field_module_at(table, slot) == declared_in:
+                        return CHVPlacedType{type_id: bam_strip_ref(table.struct_field_type_id[slot], table), module: declared_in}
+                    field_row <- table.struct_field_pair_next[slot]
+                CHVPlacedType{}
+
+        # The type of VALUE without references, where declarations alone tell it.
+        def chv_value_type(value: Ast::Expr, binders: darray[sview]&, flow: CHVViewFlow&, table: SymbolTable&) -> CHVPlacedType:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Unary(TokenKind.Ampersand, inner, _):
+                        chv_value_type(inner, binders, flow, table)
+                    Expr.Ident(name, _):
+                        chv_binding_type(name, flow, table)
+                    Expr.Field(Expr.Ident(name, _), field, _):
+                        chv_struct_field_type(chv_binding_struct(name, flow), flow.module, field, table)
+                    Expr.Field(object, field, _):
+                        chv_field_type(chv_value_type(object, binders, flow, table), field, table)
+                    Expr.Index(object, _, _):
+                        chv_element_type(chv_value_type(object, binders, flow, table), table)
+                    # A copy has the type of what it copies, unless a function named `clone` takes it.
+                    Expr.Call(Expr.Field(copied, method, position), arguments, _, _) if method == "clone" and arguments.count == 0:
+                        copied_type: CHVPlacedType = chv_value_type(copied, binders, flow, table)
+                        copied_type if chv_methods(chv_placed_receiver(copied_type, table), method, flow.module, position, table).count == 0 else CHVPlacedType{}
+                    Expr.Call(callee, _, _, _):
+                        row: u32 = chv_called_function(callee, binders, flow, table)
+                        return CHVPlacedType{} if row == SYMBOL_INDEX_ROW_NONE
+                        CHVPlacedType{type_id: bam_strip_ref(table.symbols[row.usize()].return_type_id, table), module: table.symbols[row.usize()].module_owner}
+                    _:
+                        CHVPlacedType{}
+
+        # The struct the declared type of the local or parameter NAME names, or "".
+        def chv_binding_struct(name: sview, flow: CHVViewFlow&) -> sview:
+            can Abort.Panic:
+                row: usize = chv_flow_latest(flow, name)
+                return "" if row >= flow.names.count or row >= flow.binding_types.count or not flow.binding_type_known[row]
+                if flow.binding_types[row] is type_expression:
+                    nominal: sview = chv_plain_nominal_type(type_expression, 0)
+                    return nominal if not any parameter in flow.scalar_calls.type_parameters where parameter == nominal
+                ""
+
+        # The type NAME is declared with. An annotation has no interned row of its own here, so
+        # the row is found among those of equal spelling: a struct, or a darray of structs or scalars.
+        def chv_binding_type(name: sview, flow: CHVViewFlow&, table: SymbolTable&) -> CHVPlacedType:
+            can Abort.Panic:
+                row: usize = chv_flow_latest(flow, name)
+                return CHVPlacedType{} if row >= flow.names.count or row >= flow.binding_types.count or not flow.binding_type_known[row]
+                if flow.binding_types[row] is type_expression:
+                    return CHVPlacedType{type_id: chv_annotated_row(type_expression, flow, table), module: flow.module}
+                CHVPlacedType{}
+
+        def chv_annotated_row(type_expression: Ast::Expr, flow: CHVViewFlow&, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                nominal: sview = chv_plain_nominal_type(type_expression, 0)
+                return 0 if any parameter in flow.scalar_calls.type_parameters where parameter == nominal
+                if nominal != "":
+                    return 0 if chv_struct_row(nominal, flow.module, table) == SYMBOL_INDEX_ROW_NONE
+                    return chv_interned_row(SemTypeKind.Named, nominal, "", table)
+                element: sview = chv_array_element_name(type_expression)
+                is_struct: bool = not (any parameter in flow.scalar_calls.type_parameters where parameter == element) and chv_struct_row(element, flow.module, table) != SYMBOL_INDEX_ROW_NONE
+                return 0 if not is_struct and not chv_darray_element_is_known_scalar(type_expression, flow, 0)
+                chv_interned_row(SemTypeKind.Container, "darray", element, table)
+
+        # `u8` of `mutable darray[u8]&`.
+        def chv_array_element_name(type_expression: Ast::Expr) -> sview:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Unary(_, inner, _) | Expr.Paren(inner, _):
+                        chv_array_element_name(inner)
+                    Expr.Index(head, element, _) if ident_name_of(head) == "darray":
+                        bare_type_name(element)
+                    _:
+                        ""
+
+        # The interned type of KIND named NAME, with one part named ELEMENT unless that is "".
+        def chv_interned_row(kind: SemTypeKind, name: sview, element: sview, table: SymbolTable&) -> u32:
+            can Abort.Panic:
+                parts: u32 = 0 if element == "" else 1
+                for row in 0..<table.type_row_kind.count:
+                    type_id: u32 = row.u32() + 1
+                    if table.type_row_kind[row] == kind and table.type_row_name[row] == name and interned_elem_count(type_id, table) == parts:
+                        return type_id if parts == 0 or interned_name(interned_elem(type_id, 0, table), table) == element
+                0
+
+        # Whether TYPE is a darray of numbers, truth values or characters, which has no place
+        # for a view.
+        def chv_is_scalar_darray(type_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if interned_kind(type_id, table) != SemTypeKind.Container or interned_name(type_id, table) != "darray" or interned_elem_count(type_id, table) != 1
+                element: SemTypeKind = interned_kind(interned_elem(type_id, 0, table), table)
+                element == SemTypeKind.Int or element == SemTypeKind.Float or element == SemTypeKind.Bool or element == SemTypeKind.Char
+
+        # The functions that share their name with one returning something else, but whose
+        # namesakes in their own module all return a scalar.
+        def chv_placed_scalar_functions(everywhere: darray[sview]&, scalar_type_mask: u64, table: SymbolTable&) -> darray[CHVPlacedFunction]:
+            can Memory.Allocate, Abort.Panic:
+                for symbol in table.symbols |placed: darray[CHVPlacedFunction] = []| -> placed:
+                    continue if symbol.kind != SymbolKind.Func or (scalar_type_mask & chv_scalar_type_bit(symbol.return_type)) == 0
+                    continue if any name in everywhere where name == symbol.name
+                    called: CalledFunctions = CalledFunctions{name: symbol.name, module: symbol.module_owner, module_known: true, supplied: 0}
+                    placed.push(CHVPlacedFunction{module: symbol.module_owner, name: symbol.name}) if chv_all_return_scalars(called, scalar_type_mask, table) and not chv_names_another_kind(symbol.name, table)
+
+        def chv_all_return_scalars(called: CalledFunctions&, scalar_type_mask: u64, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = first_called_function(called, table)|:
+                    return false if (scalar_type_mask & chv_scalar_type_bit(table.symbols[row.usize()].return_type)) == 0
+                    row <- next_called_function(called, row, table)
+                true

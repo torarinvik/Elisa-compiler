@@ -1,0 +1,116 @@
+# Stage1 backend — operators on structs. A type gets an operator by implementing its protocol
+# (elisacore_std/operators.elisa), and the operator is emitted as the call of that method, so
+# that the ordinary method and overload resolution chooses among its operand types.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # The method that a binary operator calls on a struct, or "" for an operator without
+        # one. `==` and `!=` share `__eq__`, and the four orderings share `__cmp__`.
+        def struct_operator_method(operator: TokenKind) -> sview:
+            when operator:
+                TokenKind.Plus -> "__add__"
+                TokenKind.Minus -> "__sub__"
+                TokenKind.Star -> "__mul__"
+                TokenKind.Slash -> "__div__"
+                TokenKind.Percent -> "__rem__"
+                TokenKind.Ampersand -> "__and__"
+                TokenKind.Pipe -> "__or__"
+                TokenKind.Caret -> "__xor__"
+                TokenKind.LShift -> "__lshift__"
+                TokenKind.RShift -> "__rshift__"
+                TokenKind.EqEq | TokenKind.BangEq -> "__eq__"
+                TokenKind.Lt | TokenKind.LtEq | TokenKind.Gt | TokenKind.GtEq -> "__cmp__"
+                _ -> ""
+
+        # The method that a unary operator calls on a struct, or "".
+        def struct_unary_method(operator: TokenKind) -> sview:
+            when operator:
+                TokenKind.Minus -> "__neg__"
+                TokenKind.Tilde -> "__invert__"
+                _ -> ""
+
+        # Whether METHOD is declared for RECEIVER, by value or through a reference.
+        def struct_declares_method(receiver: ValueType, method: sview, fns: FnTable&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            while row >= 0 |row: i64 = first_function_named(fns, method), structs|:
+                index: usize = row.usize()
+                if fns.param_count[index] > 0:
+                    declared: ValueType = fns.param_types[fns.param_start[index]]
+                    return true if value_type_identity_equal(ref_target_of(declared, structs) if declared.kind == TypeKind.Ref else declared, receiver)
+                row <- next_function_named(fns, method, row)
+            false
+
+        # The type an operand of VALUE_TYPE has for the operator that calls METHOD: behind a
+        # reference to a struct with that method, the struct. So `total + 1` and
+        # `left == right` read the numbers that references lead to, as they do for a
+        # reference to an integer. A raw pointer keeps its own arithmetic.
+        def operator_operand_type(value_type: ValueType, method: sview, fns: FnTable&, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            return value_type if method == "" or value_type.kind != TypeKind.Ref or ref_is_heap_ref(value_type, structs)
+            referent: ValueType = ref_target_of(value_type, structs)
+            referent if referent.kind == TypeKind.Struct and struct_declares_method(referent, method, fns, structs) else value_type
+
+        # The method call that LEFT OPERATOR RIGHT is, or Absent when neither side is a
+        # struct. With a number on the left, as in `3 * total`, the method is a function whose
+        # first parameter is that number. The right side is walked only when the unit has
+        # such a method at all.
+        def struct_operator_call(left: Expr, operator: TokenKind, right: Expr, left_type: ValueType, position: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> Expr can[Abort.Panic, Memory.Allocate]:
+            method: sview = struct_operator_method(operator)
+            return (Expr.Absent) if method == ""
+            return Expr.Call(Expr.Field(left, method, position), [right], [""], position) if operator_operand_type(left_type, method, fns, structs).kind == TypeKind.Struct
+            return (Expr.Absent) if not (is_integer_type(left_type) or left_type.kind == TypeKind.Float or left_type.kind == TypeKind.Unmodeled) or first_function_named(fns, method) < 0
+            right_type: ValueType = operator_operand_type(operand_value_type(right, local_scope, fns, structs, generics), method, fns, structs)
+            return (Expr.Absent) if right_type.kind != TypeKind.Struct
+            Expr.Call(Expr.Ident(method, position), [left, right], ["", ""], position)
+
+        # CALL, which OPERATOR stands for, at the type EXPECTED: `!=` negates what `__eq__`
+        # gives, and an ordering compares the number that `__cmp__` gives with zero.
+        def emit_struct_operator(call: Expr, operator: TokenKind, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            truth: ValueType = ValueType{kind: TypeKind.Bool, bits: 1}
+            is_ordering: bool = struct_operator_method(operator) == "__cmp__"
+            called_type: ValueType = ValueType{kind: TypeKind.Signed, bits: 64} if is_ordering else (truth if operator == TokenKind.BangEq else expected)
+            if (emit_expression(call, called_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is called:
+                return called if not is_ordering and operator != TokenKind.BangEq
+                answer: LLVMValueRef = LLVMBuildICmp(builder, int_predicate_of(operator), called, llvm_constant_integer(LLVMInt64TypeInContext(ctx), 0, 0), "struct.cmp") if is_ordering else LLVMBuildXor(builder, called, llvm_constant_integer(LLVMInt1TypeInContext(ctx), 1, 0), "struct.ne")
+                keeps_type: bool = expected.kind == TypeKind.Unmodeled or (expected.kind == TypeKind.Bool and expected.bits == 1)
+                return answer if keeps_type
+                return emit_conversion(answer, truth, expected, structs, ctx, builder)
+            null
+
+        # The method that a compound assignment calls on a struct, or "" for one without.
+        def struct_compound_method(operator: TokenKind) -> sview:
+            when operator:
+                TokenKind.PlusEq -> "__iadd__"
+                TokenKind.MinusEq -> "__isub__"
+                TokenKind.StarEq -> "__imul__"
+                TokenKind.SlashEq -> "__idiv__"
+                TokenKind.PercentEq -> "__irem__"
+                _ -> ""
+
+        # Whether PLACE can be named twice in a statement that names it once: finding it runs
+        # nothing but reads.
+        def place_is_repeatable(place: Expr) -> bool can[Abort.Panic]:
+            match place:
+                Expr.Ident(_, _): true
+                Expr.Field(object, _, _): place_is_repeatable(object)
+                Expr.Paren(inner, _): place_is_repeatable(inner)
+                Expr.Index(collection, index, _): place_is_repeatable(collection) and dict_entry_key_is_repeatable(index)
+                _: false
+
+        # `TARGET op= VALUE` on a struct, as a statement in its place: the in-place method
+        # where the type has one, else `TARGET <- TARGET op VALUE`. Invalid where that would
+        # find a computed place twice. The method changes its receiver while it reads VALUE
+        # through a reference, so a VALUE in the same variable, as in `total += total` and
+        # `row[i] += row[j]`, is copied first.
+        def struct_compound_statement(target: Expr, operator: TokenKind, value: Expr, position: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> Stmt can[Abort.Panic, Memory.Allocate]:
+            method: sview = struct_compound_method(operator)
+            if method == "" or first_function_named(fns, method) < 0:
+                return Stmt.Invalid if not place_is_repeatable(target)
+                return Stmt.Assign(target, TokenKind.LArrow, Expr.Binary(target, compound_operator_of(operator), value, position), position)
+            root: sview = growth_root_name(value)
+            value_type: ValueType = operand_value_type(value, local_scope, fns, structs, generics)
+            held: ValueType = ref_target_of(value_type, structs) if value_type.kind == TypeKind.Ref else value_type
+            shares: bool = held.kind == TypeKind.Struct and root != "" and root == growth_root_name(target)
+            named: bool = value_type.kind == TypeKind.Struct and paren_stripped_expression(value) is Expr.Ident(_, _)
+            borrowed: Expr = Expr.Unary(TokenKind.Ampersand, paren_stripped_expression(value), position) if named else value
+            operand: Expr = Expr.Call(Expr.Ident("clone", position), [value], [""], position) if shares else borrowed
+            Stmt.Expr(Expr.Call(Expr.Field(target, method, position), [operand], [""], position), position)

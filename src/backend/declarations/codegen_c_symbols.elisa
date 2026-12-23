@@ -1,0 +1,178 @@
+# Stage1 backend — keeping the functions of a unit apart from C's functions of the same names.
+#
+# A top-level function is known in the object by its own name. Where C has a function of that
+# name, one of the C library or one that an `extern` of the unit refers to, the two would be one
+# symbol, and a call of either would reach whichever was declared first; so would a call that
+# another object, or LLVM itself, makes of the C function. The unit's function is then
+# `def.NAME`, which neither C nor any other declaration can spell, and it is local to the
+# object. A function that is to be found by its C name says so, with `export` or `@link_name`,
+# and an extern of that symbol then refers to it.
+# Part of `module Backend` (see codegen.elisa).
+
+include "../module_emission/codegen_c_library_names.elisa"
+
+extend Backend:
+    private:
+        const UNIT_SYMBOL_PREFIX: sview = "def."
+        const LINK_NAME_ATTRIBUTE: sview = "elisa.link.name"
+
+        # The symbol `def.NAME`, held in STORAGE.
+        def unit_symbol(name: sview, storage: mutable darray[u8]&) -> cstr can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            storage.extend(UNIT_SYMBOL_PREFIX)
+            storage.extend(name)
+            storage.push(0)
+            (&storage[0]).cast[cstr]
+
+        def has_unit_symbol(function: LLVMValueRef) -> bool can[Abort.Panic, Unsafe.PointerCast]:
+            length: mutable usize = 0
+            bytes: u8& = LLVMGetValueName2(function, &length)
+            sview_starts_with(unsafe_sview_bounded_bytes(bytes, length), UNIT_SYMBOL_PREFIX)
+
+        # Notes the functions and globals that the unit exports under their own names, whose
+        # symbols are therefore the ones that C knows them by.
+        def note_names_exported_as_themselves(annotations: darray[Ast::EnumAnnotation]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate, Global{Read,Write}]:
+            ensure_annotation_index(structs, annotations) can Global{Read,Write}
+            for annotation in annotations |structs|:
+                is_same_function: bool = annotation.name == "__export_fn" and export_target_of_indexed(structs, annotations, annotation.owner, annotation.line, annotation.offset) == annotation.owner
+                is_same_global: bool = annotation.name == "__export_global" and annotation.detail_name == annotation.owner
+                structs.annotations.names_exported_as_themselves.push(annotation.owner) if is_same_function or is_same_global
+
+        def is_exported_as_itself(name: sview, structs: StructTable&) -> bool can[Abort.Panic]:
+            any exported in structs.annotations.names_exported_as_themselves where exported == name
+
+        # Whether the function NAME of the module OWNER, without a link name of its own, needs
+        # another symbol because the C library has a function NAME. The runtime object is part of
+        # what every program links with, and a test's runner calls it by its name.
+        def takes_c_library_name(owner: sview, name: sview, decorators: darray[Ast::Annotation], structs: StructTable&) -> bool can[Abort.Panic]:
+            not declaration_is_test_entrypoint(decorators) and is_c_name_of_unit(owner, name, structs)
+
+        # Whether the function or global NAME of the module OWNER goes by the name of a function
+        # of the C library without being exported as one.
+        def is_c_name_of_unit(owner: sview, name: sview, structs: StructTable&) -> bool can[Abort.Panic]:
+            return false if owner != "" or structs.target.bundled_runtime_build
+            BackendCLibraryNames::is_c_library_name(name) and not is_exported_as_itself(name, structs)
+
+        # Notes that a `@link_name` gave FUNCTION its symbol, which it therefore keeps.
+        def note_link_name(function: LLVMValueRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            add_function_string_attribute(function, LINK_NAME_ATTRIBUTE, "true", ctx)
+
+        def keeps_link_name(function: LLVMValueRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            key: mutable darray[u8] = []
+            LLVMGetStringAttributeAtIndex(function, LLVMAttributeIndexValue::FUNCTION, sview_to_cstr(LINK_NAME_ATTRIBUTE, key), LINK_NAME_ATTRIBUTE.len.u32()) != null
+
+        # The types of an extern's parameters, whose rows of EXTERN_PARAMS begin at START, with the
+        # scalar that a reference refers to where DECLARED has it as `void&`.
+        def full_extern_parameters(extern_params: darray[Ast::ExternParam]&, start: usize, declared: darray[ValueType]&, structs: mutable StructTable&) -> darray[ValueType] can[Abort.Panic, Memory.Allocate]:
+            for position in 0..<declared.count |full: darray[ValueType] = [], structs| -> full:
+                is_erased: bool = declared[position].kind == TypeKind.Ref and ref_target_of(declared[position], structs).kind == TypeKind.Void
+                scalar: ValueType = scalar_type_of_name(extern_params[start + position].type_name, structs.target.target_pointer_bits) if is_erased else unmodeled_type()
+                full.push(intern_ref_type(scalar, structs) if is_scalar_type(scalar) else copied_type(declared[position]))
+
+        # Notes those of the FULL types of an extern's parameters that DECLARED, the types about to
+        # be added to FNS, do not tell.
+        def note_scalar_references(fns: mutable FnTable&, full: darray[ValueType]&, declared: darray[ValueType]&) -> void can[Abort.Panic, Memory.Allocate]:
+            for position in 0..<declared.count |fns|:
+                continue if value_type_identity_equal(full[position], declared[position])
+                fns.scalar_references.parameters.push(fns.param_types.count + position)
+                fns.scalar_references.types.push(copied_type(full[position]))
+
+        # The type of the parameter in the row PARAMETER of FNS, with the scalar it refers to.
+        def full_parameter_type(fns: FnTable&, parameter: usize) -> ValueType can[Abort.Panic]:
+            for row in 0..<fns.scalar_references.parameters.count:
+                return copied_type(fns.scalar_references.types[row]) if fns.scalar_references.parameters[row] == parameter
+            copied_type(fns.param_types[parameter])
+
+        # What VALUE_TYPE, a reference or one that may be null, refers to, and unmodeled for others.
+        def referent_type(value_type: ValueType, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            ref_target_of(optional_payload_of(value_type, structs) if value_type.kind == TypeKind.Optional else value_type, structs)
+
+        # Whether FIRST and SECOND, which two reference parameters refer to, are different types.
+        # `void` stands for any, and so does a type that is not known.
+        def referents_differ(first: ValueType, second: ValueType, structs: StructTable&) -> bool can[Abort.Panic]:
+            if first.kind == TypeKind.Struct and second.kind == TypeKind.Struct:
+                structs.records.names[first.bits.usize()] != structs.records.names[second.bits.usize()]
+            else:
+                is_compared: bool = (is_scalar_type(first) or first.kind == TypeKind.Struct) and (is_scalar_type(second) or second.kind == TypeKind.Struct)
+                is_compared and not value_type_identity_equal(first, second)
+
+        def is_scalar_type(value_type: ValueType) -> bool:
+            value_type.kind in {TypeKind.Signed, TypeKind.Unsigned, TypeKind.Float, TypeKind.Bool}
+
+        # Whether DECLARED and GIVEN, which C passes alike, are parameters of different functions:
+        # a function beside a reference, a `char` beside an `i64`, or references to two types.
+        def parameters_differ(declared: ValueType, given: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            if declared.kind == TypeKind.Fn or given.kind == TypeKind.Fn:
+                declared.kind != given.kind
+            elif is_scalar_type(declared):
+                not value_type_identity_equal(declared, given)
+            else:
+                referents_differ(referent_type(declared, structs), referent_type(given, structs), structs)
+
+        # Whether the function in ROW takes PARAMETERS.
+        def row_takes(row: usize, parameters: darray[ValueType]&, fns: FnTable&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            return false if fns.param_count[row] != parameters.count
+            start: usize = fns.param_start[row]
+            for position in 0..<parameters.count |structs|:
+                declared: ValueType = full_parameter_type(fns, start + position)
+                return false if not prior_extern_type_matches(declared, parameters[position], structs) or parameters_differ(declared, parameters[position], structs)
+            true
+
+        # The row of an `extern` whose symbol is SYMBOL and whose type is that of a definition with
+        # PARAMETERS and RETURNED, or -1. Such a definition is what the extern declares.
+        def extern_of_symbol(symbol: sview, parameters: darray[ValueType]&, returned: ValueType, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef) -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            storage: mutable darray[u8] = []
+            declared: LLVMValueRef = get LLVMGetNamedFunction(m, sview_to_cstr(symbol, storage)) else return -1
+            for row in 0..<fns.handles.count |structs|:
+                continue if fns.handles[row] != declared or not fns.is_extern[row]
+                is_scalar: bool = not cabi_is_aggregate(returned) and not (any parameter in parameters where cabi_is_aggregate(parameter) or parameter.kind == TypeKind.View)
+                return row.i64() if is_scalar and prior_extern_type_matches(fns.returns[row], returned, structs) and row_takes(row, parameters, fns, structs)
+            -1
+
+        # Whether an extern of the unit refers to FUNCTION.
+        def is_extern_function(function: LLVMValueRef, fns: FnTable&) -> bool can[Abort.Panic]:
+            any row in 0..<fns.handles.count where fns.handles[row] == function and fns.is_extern[row]
+
+        # Gives the private symbol of NAME to HOLDER, a function or a global of the unit.
+        def make_unit_symbol(holder: LLVMValueRef, name: sview) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            storage: mutable darray[u8] = []
+            LLVMSetValueName2(holder, unit_symbol(name, storage), UNIT_SYMBOL_PREFIX.len + name.len)
+
+        # The row of the top-level definition NAME that takes PARAMETERS, or -1.
+        def definition_taking(name: sview, parameters: darray[ValueType]&, fns: FnTable&, structs: mutable StructTable&) -> i64 can[Abort.Panic]:
+            while row >= 0 |row: i64 = first_function_named(fns, name), structs|:
+                index: usize = row.usize()
+                return row if not fns.is_extern[index] and fns.owners[index] == "" and row_takes(index, parameters, fns, structs)
+                row <- next_function_named(fns, name, row)
+            -1
+
+        # Whether the extern NAME with PARAMETERS, whose symbol is SYMBOL, only declares a
+        # definition of the unit: one of its own name, with the same parameters. An export, which
+        # defines SYMBOL itself, declares none.
+        def declares_definition(name: sview, symbol: sview, is_export: bool, parameters: darray[ValueType]&, fns: FnTable&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            name == symbol and not is_export and definition_taking(name, parameters, fns, structs) >= 0
+
+        # The function that the extern NAME with PARAMETERS refers to, whose symbol is SYMBOL. It
+        # is the definition that the extern declares, and else the function outside the unit: a
+        # definition that only shares its name gives up the symbol.
+        def extern_symbol_function(name: sview, symbol: sview, is_export: bool, parameters: darray[ValueType]&, function_type: LLVMTypeRef, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            symbol_storage: mutable darray[u8] = []
+            symbol_name: cstr = sview_to_cstr(symbol, symbol_storage)
+            if declares_definition(name, symbol, is_export, parameters, fns, structs):
+                definition: LLVMValueRef = fns.handles[definition_taking(name, parameters, fns, structs).usize()]
+                # No call goes through a declaration in C's own form, which LLVM then drops.
+                return definition if LLVMGlobalGetValueType(definition) == function_type else LLVMAddFunction(m, symbol_name, function_type)
+            if LLVMGetNamedFunction(m, symbol_name) is holder:
+                is_defined: bool = any row in 0..<fns.handles.count where fns.handles[row] == holder and not fns.is_extern[row]
+                is_unrelated: bool = is_defined and not keeps_link_name(holder) and not is_exported_as_itself(symbol, structs)
+                make_unit_symbol(holder, symbol) if is_unrelated
+            if LLVMGetNamedGlobal(m, symbol_name) is variable:
+                make_unit_symbol(variable, symbol) if LLVMIsDeclaration(variable) == 0
+            declare_or_get_named(m, symbol_name, function_type)
+
+        # The function that a definition known as SYMBOL fills in where DECLARED, the declaration
+        # an extern made of it, has the definition's own type FUNCTION_TYPE. A declaration in C's
+        # form, which passes some structs otherwise, leaves SYMBOL to the definition.
+        def filled_declaration(declared: LLVMValueRef, symbol: cstr, function_type: LLVMTypeRef, m: LLVMModuleRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return declared if LLVMGlobalGetValueType(declared) == function_type
+            LLVMSetValueName2(declared, "", 0)
+            LLVMAddFunction(m, symbol, function_type)

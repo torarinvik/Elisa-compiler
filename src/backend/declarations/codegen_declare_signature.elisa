@@ -236,6 +236,8 @@ extend Backend:
                         name_storage.push(decorated_link_name[decorated_name_index])
                     name_storage.push(0)
                     fn_name <- (&name_storage[0]).cast[cstr] can Unsafe.PointerCast
+                elif overload_count == 0 and takes_c_library_name(owner, function_name, decorators, structs):
+                    fn_name <- unit_symbol(function_name, name_storage)
                 else:
                     fn_name <- declared_function_name(owner, function_name, overload_count, params.count, name_storage)
             wants_store: bool = force_ast_store or params_include_packed_ast(declared_param_types, structs) or type_is_or_contains_packed_ast(return_value_type, 0, structs)
@@ -276,7 +278,7 @@ extend Backend:
                 params_pointer <- (&llvm_param_types[0]).cast[void&] can Unsafe.PointerCast
             handle: mutable LLVMValueRef = LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
             if existing_handle is prior_handle:
-                handle <- prior_handle
+                handle <- filled_declaration(prior_handle, fn_name, LLVMFunctionType(llvm_return, params_pointer, llvm_param_types.count.u32(), 1 if variadic else 0), m)
             elif owner == "" and function_name == "elisa_trace_install_fault_handler" and LLVMGetNamedFunction(m, "elisa_trace_install_fault_handler") is trace_hook_handle:
                 # `declare_runtime` reserves this canonical instrumentation ABI symbol before
                 # source declarations are lowered. The included default runtime may also define
@@ -293,6 +295,7 @@ extend Backend:
             else:
                 handle <- add_declared_function_with_params(fn_name, params_pointer, llvm_param_types.count.u32(), variadic, llvm_return, m, ctx)
             apply_function_decorators(handle, decorators, annotation_args, true, function_name, structs, ctx, owner)
+            note_link_name(handle, ctx) if function_decorator_link_name(decorators, annotation_args, function_name) != ""
             add_type_parameter_attribute(handle, 1, "sret", llvm_type_of(return_value_type, structs, ctx), ctx) if sret_return
             apply_noalias_parameter_attributes(handle, params, 1 + (1 if is_error_fn else 0) + (1 if sret_return else 0), structs, ctx)
             mark_effect_values_by_reference(handle, decorators, declared_param_types, return_value_type, is_error_fn, 1 + (1 if is_error_fn else 0) + (1 if sret_return else 0), structs, ctx)
@@ -338,6 +341,7 @@ extend Backend:
             # different headers, even when the declarations are the same C symbol. The
             # definition must still attach to the prior declaration; comparing the referent
             # table index here would recreate the cross-file `f.1` failure for pointer APIs.
+            # row_takes tells referents of different names apart.
             return true if prior_extern_is_pointer_type(prior_type, structs) and prior_extern_is_pointer_type(current_type, structs)
             return prior_type.kind == current_type.kind and prior_type.bits == current_type.bits
 
@@ -354,12 +358,7 @@ extend Backend:
                 continue if fns.param_count[index] != declared_param_types.count
                 prior_return: ValueType = fns.returns[index]
                 continue if not prior_extern_type_matches(prior_return, return_value_type, structs)
-                matched: mutable bool = true
-                for parameter_index in 0..<declared_param_types.count |matched, fns, index, declared_param_types|:
-                    prior_param: ValueType = fns.param_types[fns.param_start[index] + parameter_index]
-                    current_param: ValueType = declared_param_types[parameter_index]
-                    matched <- false if not prior_extern_type_matches(prior_param, current_param, structs)
-                return index.i64() if matched
+                return index.i64() if row_takes(index, declared_param_types, fns, structs)
             return -1
 
 
@@ -394,7 +393,12 @@ extend Backend:
                 decorated_link_name: sview = function_decorator_link_name(decorators, annotation_args, function_name)
                 prior_extern_index: i64 = prior_extern_index_of(fns, owner, function_name, declared_param_types, return_value_type, variadic, structs)
                 existing_handle: mutable LLVMValueRef? = null
-                existing_handle <- fns.handles[prior_extern_index.usize()] if prior_extern_index >= 0
+                # A definition of the unit takes the place of an extern named after it, but not of
+                # the C library's function for the other objects of the program.
+                replaces_c_function: bool = decorated_link_name == "" and takes_c_library_name(owner, function_name, decorators, structs)
+                existing_handle <- fns.handles[prior_extern_index.usize()] if prior_extern_index >= 0 and not replaces_c_function
+                linked_extern: i64 = extern_of_symbol(decorated_link_name, declared_param_types, return_value_type, fns, structs, m) if decorated_link_name != "" and prior_extern_index < 0 else -1
+                existing_handle <- fns.handles[linked_extern.usize()] if linked_extern >= 0
                 # If a preceding project module contributed `extern foo`, its
                 # handle must adopt the implementation spelling before the
                 # definition reuses it. Otherwise the later public `foo`
@@ -411,6 +415,7 @@ extend Backend:
                     decorated_name_cstr: cstr = (&decorated_name_storage[0]).cast[cstr] can Unsafe.PointerCast
                     LLVMSetValueName2(existing_handle, decorated_name_cstr, decorated_link_name.len)
                 handle: LLVMValueRef = build_declared_function(function_name, params, return_value_type, body, declared_param_types, decorators, line, offset, owner, lexical_owner, overload_count, force_ast_store, variadic, error_lines, annotation_args, existing_handle, structs, m, ctx) can Global{Read,Write}
+                fns.stands_for_definition[prior_extern_index.usize()] <- true if prior_extern_index >= 0
                 fns.names <- fns.names.push(function_name)
                 index_appended_function_names(fns)
                 fns.lines <- fns.lines.push(line)
@@ -423,7 +428,7 @@ extend Backend:
                 fns.returns_nullable <- fns.returns_nullable.push(false)
                 fns.is_variadic <- fns.is_variadic.push(variadic)
                 fns.is_extern <- fns.is_extern.push(false)
-                fns.same_name_export_wrapper <- fns.same_name_export_wrapper.push(false)
+                fns.stands_for_definition <- fns.stands_for_definition.push(false)
                 fns.handles <- fns.handles.push(handle)
                 fns.returns <- fns.returns.push(return_value_type)
                 fns.param_start <- fns.param_start.push(fns.param_types.count)

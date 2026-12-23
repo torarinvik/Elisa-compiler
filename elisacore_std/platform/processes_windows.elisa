@@ -1,0 +1,331 @@
+include "./windows_text.elisa"
+include "./windows_command_line.elisa"
+
+# Processes with Win32. See elisacore_processes.elisa. On other systems this file is empty.
+# Each handle is opened, passed on and closed as a number, nought where there is none.
+static if ELISA_TARGET_OS_WINDOWS:
+    @callconv(winapi)
+    @link_name("CreateProcessW")
+    extern windows_process_created(program: uintptr, line: mutable u16&, process_security: uintptr, thread_security: uintptr, inherit: i32, flags: u32, environment: u16&, folder: uintptr, startup: WindowsStartup&, made: mutable WindowsProcess&) -> i32 can[Blocking.IO]
+    @callconv(winapi)
+    @link_name("InitializeProcThreadAttributeList")
+    extern windows_attributes_begun(list: mutable u64&, count: u32, flags: u32, bytes: mutable usize&) -> i32
+    @callconv(winapi)
+    @link_name("UpdateProcThreadAttribute")
+    extern windows_attribute_set(list: mutable u64&, flags: u32, attribute: usize, value: uintptr&, bytes: usize, previous: uintptr, returned: uintptr) -> i32
+    @callconv(winapi)
+    @link_name("DeleteProcThreadAttributeList")
+    extern windows_attributes_ended(list: mutable u64&) -> void
+    @callconv(winapi)
+    @link_name("CreateJobObjectW")
+    extern windows_job_created(security: uintptr, name: uintptr) -> uintptr
+    @callconv(winapi)
+    @link_name("SetInformationJobObject")
+    extern windows_job_limited(job: uintptr, kind: i32, limits: u64&, bytes: u32) -> i32
+    @callconv(winapi)
+    @link_name("GetExitCodeProcess")
+    extern windows_process_status(process: uintptr, status: mutable u32&) -> i32
+    @callconv(winapi)
+    @link_name("GetStdHandle")
+    extern windows_process_stream(which: u32) -> uintptr
+    @callconv(winapi)
+    @link_name("DuplicateHandle")
+    extern windows_process_shared(from_process: uintptr, handle: uintptr, to_process: uintptr, copy: mutable uintptr&, access: u32, inherit: i32, options: u32) -> i32
+    @callconv(winapi)
+    @link_name("CreateFileW")
+    extern windows_process_file(path: u16&, access: u32, sharing: u32, security: WindowsSecurity&, creation: u32, flags: u32, template: uintptr) -> uintptr can[Blocking.IO]
+    @callconv(winapi)
+    @link_name("GetEnvironmentStringsW")
+    extern windows_process_variables() -> u16&
+    @callconv(winapi)
+    @link_name("FreeEnvironmentStringsW")
+    extern windows_process_variables_released(variables: u16&) -> i32
+    @callconv(winapi)
+    @link_name("GetLastError")
+    extern windows_process_error() -> u32
+    @callconv(winapi)
+    @link_name("SetConsoleCtrlHandler")
+    extern windows_console_requests(handler: void&, add: i32) -> i32
+    @callconv(winapi)
+    @link_name("GetConsoleCP")
+    extern windows_console_page() -> u32
+    @callconv(winapi)
+    @link_name("Sleep")
+    extern windows_process_pause(milliseconds: u32) -> void can[Thread.Sleep]
+
+    @callconv(winapi)
+    @link_name("TerminateProcess")
+    extern windows_terminate_process(process: void&, exit_code: u32) -> i32
+    @callconv(winapi)
+    @link_name("GetCurrentProcess")
+    extern windows_current_process() -> void&
+
+    def windows_process_ended(process: uintptr, status: u32) -> i32:
+        trusted Unsafe.PointerCast:
+            windows_terminate_process(process.cast[u8&].cast[void&], status)
+
+    def windows_process_waited(process: uintptr, milliseconds: u32) -> u32 can[Blocking.IO]:
+        trusted Unsafe.PointerCast:
+            can Thread.Join:
+                WaitForSingleObject(process.cast[u8&].cast[void&], milliseconds)
+
+    def windows_process_released(handle: uintptr) -> i32:
+        trusted Unsafe.PointerCast:
+            CloseHandle(handle.cast[u8&].cast[void&])
+
+    def windows_process_own() -> uintptr:
+        trusted Unsafe.PointerCast:
+            windows_current_process().cast[uintptr]
+
+    # STARTUPINFOEXW: STARTUPINFOW, of which only the flags and the streams are used, and the attributes.
+    struct WindowsStartup layout(c):
+        bytes: u32
+        unused: uintptr[3]
+        window: u32[7]
+        flags: u32
+        shown: u64
+        reserved: uintptr
+        input: uintptr
+        output: uintptr
+        errors: uintptr
+        attributes: u64&
+
+    # PROCESS_INFORMATION.
+    struct WindowsProcess layout(c):
+        process: uintptr
+        thread: uintptr
+        process_number: u32
+        thread_number: u32
+
+    # SECURITY_ATTRIBUTES.
+    struct WindowsSecurity layout(c):
+        bytes: u32
+        descriptor: uintptr
+        inherited: i32
+
+    # The latest request to stop that the console or the system sent, as a StopRequest.
+    global mutable windows_stop_request: AtomicCell[i32] = zeroed
+
+    # Windows calls this on a thread of its own. Nonzero says that the request is dealt with, which
+    # keeps the process alive. After the window closes or the session ends the process only lives
+    # until this returns, so it waits while the program winds up; the system allows it a few seconds.
+    def windows_stop_requested(kind: u32) -> i32:
+        # Ctrl-C and Ctrl-Break.
+        interrupted = kind <= 1
+        trusted Unsafe.MutableGlobal:
+            can Global.Write, Global.Read, Atomics.Store:
+                atomic_store_release(&windows_stop_request, 2 if interrupted else 15)
+        if not interrupted:
+            can Thread.Sleep:
+                windows_process_pause(30000)
+        1
+
+    module WindowsProcesses:
+        public:
+            # A job whose processes end with its last handle, and only this process has one. The handle
+            # is not inherited, so it closes when this process dies.
+            def job() -> uintptr error[ProcessError]:
+                job = windows_job_created(0, 0)
+                raise ProcessError.NotStarted if job == 0
+                # JOBOBJECT_EXTENDED_LIMIT_INFORMATION, whose third number holds the flags:
+                # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+                limits: mutable u64[18] = zeroed
+                limits[2] <- 0x2000
+                if windows_job_limited(job, 9, &limits[0], 144) == 0:
+                    _ = windows_process_released(job)
+                    raise ProcessError.NotStarted
+                job
+
+            def job_closed(job: uintptr) -> void:
+                _ = windows_process_released(job)
+
+            def started(job: uintptr, command: ProcessCommand&) -> Child error[ProcessError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO]:
+                line: mutable darray[u16] =
+                    bytes: darray[u8] = get WindowsCommandLine::joined(command.arguments) else raise ProcessError.NotFound
+                    # cmd.exe would read a batch file's arguments by rules of its own, which they could escape.
+                    raise ProcessError.NotFound if batch_file(command.arguments[0])
+                    WindowsText::wide(bytes[:])
+                environment: darray[u16] = changed_environment(command.changes)
+                streams = try opened(command)
+                catch created(job, line[:], environment[:], streams):
+                    child:
+                        let_go(streams)
+                        child
+                    error reason:
+                        let_go(streams)
+                        raise reason
+
+            def ended(child: mutable Child&) -> ProcessEnd? can[Blocking.IO]:
+                return null if windows_process_waited(child.handle, 0) != 0
+                status: mutable u32 = 0
+                _ = windows_process_status(child.handle, &status)
+                forgotten(child)
+                # STATUS_CONTROL_C_EXIT: an interrupt from the keyboard ended it.
+                return ProcessEnd.Signalled(StopRequest.Interrupt.i32()) if status == 0xc000013a
+                ProcessEnd.Exited(status.i32())
+
+            # The status says what a shell on POSIX would say of a program that was asked to terminate.
+            def asked(child: Child) -> void:
+                _ = windows_process_ended(child.handle, 143)
+
+            # Wait until the process is gone, so that its files are closed.
+            def killed(child: mutable Child&) -> void can[Blocking.IO]:
+                _ = windows_process_ended(child.handle, 137)
+                _ = windows_process_waited(child.handle, 5000)
+                forgotten(child)
+
+            # The job ends this process with its parent.
+            def parent_left(_: i32) -> bool:
+                false
+
+            def requests_held() -> StopHandling can[Unsafe.PointerCast]:
+                StopHandling{held: windows_console_requests(windows_stop_requested.cast[void&], 1) != 0, blocked: zeroed}
+
+            def request() -> StopRequest can[Global]:
+                match noted() can Global:
+                    0: StopRequest.None
+                    2: StopRequest.Interrupt
+                    _: StopRequest.Terminate
+
+        private:
+            # INVALID_HANDLE_VALUE.
+            const NoHandle: uintptr = 18446744073709551615
+
+            # Copies of the child's input, output and errors, which it inherits. Nought where there is none.
+            type Streams = uintptr[3]
+
+            def noted() -> i32 can[Global]:
+                trusted Unsafe.MutableGlobal:
+                    can Atomics.Load, Global.Read:
+                        atomic_load_acquire(&windows_stop_request)
+
+            def forgotten(child: mutable Child&) -> void:
+                _ = windows_process_released(child.handle)
+                child[0] <- Child{number: child.number, handle: 0}
+
+            def lowered(byte: u8) -> u8:
+                byte + 32 if byte >= 65 and byte <= 90 else byte
+
+            def batch_file(name: sview) -> bool can[Abort.Panic]:
+                # Windows drops dots and spaces at the end of a name.
+                length = (index + 1 if byte != 46 and byte != 32 else length for index, byte in name.enumerate() with length: usize = 0)
+                return false if length < 4
+                ending: u8[4] = [lowered(name[length - 4 + index]) for index in 0..<4.usize()]
+                ending[:].sview() == ".bat" or ending[:].sview() == ".cmd"
+
+            # This process's own stream, as a handle that a child inherits.
+            def own_stream(which: u32) -> uintptr:
+                handle = windows_process_stream(which)
+                return 0 if handle == 0 or handle == NoHandle
+                copy: mutable uintptr = 0
+                # The same access as the handle has.
+                return 0 if windows_process_shared(windows_process_own(), handle, windows_process_own(), &copy, 0, 1, 2) == 0
+                copy
+
+            def written_anew(path: sview) -> uintptr error[ProcessError] can[Memory.Allocate, Abort.Panic, Blocking.IO]:
+                handle =
+                    name: darray[u16] =
+                        bytes: darray[u8] = [byte for byte in path]
+                        WindowsText::wide(bytes[:])
+                    security = WindowsSecurity{bytes: 24, descriptor: 0, inherited: 1}
+                    # To write, while others may read, write or remove it; made anew.
+                    windows_process_file(&name[0], 0x40000000, 7, &security, 2, 128, 0)
+                raise ProcessError.Output if handle == NoHandle
+                handle
+
+            def opened(command: ProcessCommand&) -> Streams error[ProcessError] can[Memory.Allocate, Abort.Panic, Blocking.IO]:
+                output = try written_anew(command.output) if command.output.len > 0 else own_stream(4294967285)
+                errors =
+                    if command.errors.len == 0:
+                        own_stream(4294967284)
+                    elif command.errors == command.output:
+                        # One file for both takes them in the order they are written.
+                        output
+                    else:
+                        catch written_anew(command.errors):
+                            handle: handle
+                            error reason:
+                                let_go([0, output, 0])
+                                raise reason
+                [own_stream(4294967286), output, errors]
+
+            def let_go(streams: Streams) -> void:
+                for index, stream in streams[:].enumerate():
+                    if stream != 0 and not (index == 2 and stream == streams[1]):
+                        _ = windows_process_released(stream)
+
+            # Whether the variable that ENTRY sets, such as `Path=C:\\Windows`, is one of CHANGES. Case does not matter.
+            def replaced(entry: view[u16], changes: view[EnvironmentChange]) -> bool can[Memory.Allocate, Abort.Panic]:
+                any change in changes where names(entry, change.name)
+
+            def names(entry: view[u16], name: sview) -> bool can[Memory.Allocate, Abort.Panic]:
+                wanted: darray[u16] =
+                    bytes: darray[u8] = [byte for byte in name]
+                    WindowsText::wide(bytes[:])
+                length = wanted.count - 1
+                return false if entry.len <= length or entry[length] != 61
+                all index in 0..<length where lowered_unit(entry[index]) == lowered_unit(wanted[index])
+
+            def lowered_unit(unit: u16) -> u16:
+                unit + 32 if unit >= 65 and unit <= 90 else unit
+
+            # This process's variables with CHANGES made: each entry ends with a zero, and one more ends them all.
+            def changed_environment(changes: view[EnvironmentChange]) -> darray[u16] can[Memory.Allocate, Abort.Panic]:
+                block: mutable darray[u16] = kept_variables(changes)
+                for change in changes |block|:
+                    entry: darray[u16] =
+                        bytes: mutable darray[u8] = [byte for byte in change.name]
+                        bytes.push(61)
+                        bytes.extend(change.value)
+                        WindowsText::wide(bytes[:])
+                    block.extend(entry[:])
+                block.push(0)
+                block
+
+            def kept_variables(changes: view[EnvironmentChange]) -> darray[u16] can[Memory.Allocate, Abort.Panic]:
+                variables: u16& = windows_process_variables()
+                kept: darray[u16] = unchanged(variables, changes)
+                _ = windows_process_variables_released(variables)
+                kept
+
+            # The entries from VARIABLES on, up to an empty one, that CHANGES leave alone.
+            def unchanged(variables: u16&, changes: view[EnvironmentChange]) -> darray[u16] can[Memory.Allocate, Abort.Panic]:
+                trusted Unsafe.UncheckedIndex:
+                    while variables[start] != 0 |block: darray[u16] = [], start: usize = 0| -> block:
+                        entry: mutable darray[u16] = []
+                        while variables[start] != 0 |entry, start|:
+                            entry.push(variables[start])
+                            start <- start + 1
+                        start <- start + 1
+                        if not replaced(entry[:], changes):
+                            block.extend(entry[:])
+                            block.push(0)
+
+            # The handles the child inherits: each once, as Windows refuses a list that names one twice.
+            def inherited(streams: Streams) -> darray[uintptr] can[Memory.Allocate, Abort.Panic]:
+                [stream for index, stream in streams[:].enumerate() if stream != 0 and not (index == 2 and stream == streams[1])]
+
+            # Start the child as a member of JOB from its first moment, with no handles but its streams.
+            def created(job: uintptr, line: mutable view[u16], environment: view[u16], streams: Streams) -> Child error[ProcessError] can[Memory.Allocate, Abort.Panic, Blocking.IO]:
+                handles: darray[uintptr] = inherited(streams)
+                # Room for two attributes takes 80 bytes or fewer; the system says so below where it does not.
+                attributes: mutable u64[32] = zeroed
+                room: mutable usize = 256
+                raise ProcessError.NotStarted if windows_attributes_begun(&attributes[0], 2, 0, &room) == 0
+                defer block:
+                    windows_attributes_ended(&attributes[0])
+                # PROC_THREAD_ATTRIBUTE_JOB_LIST and PROC_THREAD_ATTRIBUTE_HANDLE_LIST.
+                raise ProcessError.NotStarted if windows_attribute_set(&attributes[0], 0, 0x2000d, &job, 8, 0, 0) == 0
+                raise ProcessError.NotStarted if handles.count > 0 and windows_attribute_set(&attributes[0], 0, 0x20002, &handles[0], 8 * handles.count, 0, 0) == 0
+                startup = WindowsStartup{bytes: 112, unused: zeroed, window: zeroed, flags: 0x100, shown: 0, reserved: 0, input: streams[0], output: streams[1], errors: streams[2], attributes: &attributes[0]}
+                made: mutable WindowsProcess = zeroed
+                # EXTENDED_STARTUPINFO_PRESENT and CREATE_UNICODE_ENVIRONMENT, and CREATE_NO_WINDOW where
+                # this process has no console, since the child would otherwise open a window for its own.
+                flags: u32 = 0x80400 if windows_console_page() != 0 else 0x8080400
+                if windows_process_created(0, &line[0], 0, 0, 1 if handles.count > 0 else 0, flags, &environment[0], 0, &startup, &made) == 0:
+                    reason = windows_process_error()
+                    # No such file or path, no permission, or not a program.
+                    raise ProcessError.NotFound if reason == 2 or reason == 3 or reason == 5 or reason == 193
+                    raise ProcessError.NotStarted
+                _ = windows_process_released(made.thread)
+                Child{number: made.process_number.i32(), handle: made.process}

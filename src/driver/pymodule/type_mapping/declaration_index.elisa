@@ -1,0 +1,138 @@
+# What the Python module reports ask of the file's declarations: the struct or enum that a bare
+# name means, and which module wrote a default value or a type, whose names are read from there.
+#
+# A report asks these for every exported parameter, field and result, many times over, and
+# searching all the declarations of the file for each answer took most of the time of building
+# a large extension module. Each report therefore walks the declarations once, before its first
+# question, and keeps the answers in the file (Ast::PymoduleDeclarations).
+#
+# The walk is in source order and the first declaration it meets wins, so where two
+# declarations share a name or an offset, the earlier one answers.
+
+const PYMODULE_NAME_NONE: u32 = 4294967295
+
+
+# The row of `name` in `names`, or PYMODULE_NAME_NONE.
+def pymodule_name_row(names: Ast::PymoduleNames&, name: sview) -> u32 can[Abort.Panic]:
+    head: u32 = first if names.heads.get(driver_text_hash(name)) is first else PYMODULE_NAME_NONE
+    while row != PYMODULE_NAME_NONE and names.names[row.usize()] != name |row: u32 = head| -> row:
+        row <- names.next[row.usize()]
+
+
+# Add the row of `name`, which `names` does not have yet.
+def pymodule_add_name(names: mutable Ast::PymoduleNames&, name: sview @source) -> void can[Abort.Panic, Memory.Allocate]:
+    key: u64 = driver_text_hash(name)
+    following: u32 = first if names.heads.get(key) is first else PYMODULE_NAME_NONE
+    names.next <- names.next.push(following)
+    names.heads <- names.heads.put(key, names.names.count.u32())
+    names.names <- names.names.push(name)
+
+
+# Every expression of `expression` belongs to the module in row `owner_row`, unless an earlier declaration has it.
+def pymodule_own_expression(expression: Ast::Expr, owner_row: u32, owners: mutable dict[u32, u32]&) -> void can[Abort.Panic, Memory.Allocate]:
+    offset: u32 = Ast::expr_pos(expression).offset
+    owned: bool = true if owners.get(offset) is earlier else false
+    owners <- owners.put(offset, owner_row) if not owned
+    match expression:
+        Expr.Paren(inner, _) | Expr.Unary(_, inner, _) | Expr.Move(inner, _) | Expr.RegionNew(inner, _, _) | Expr.Field(inner, _, _) | Expr.Scope(inner, _, _):
+            pymodule_own_expression(inner, owner_row, owners)
+        Expr.Binary(first, _, second, _) | Expr.Index(first, second, _) | Expr.Refinement(first, second, _):
+            pymodule_own_expression(first, owner_row, owners)
+            pymodule_own_expression(second, owner_row, owners)
+        Expr.Slice(first, second, third, _) | Expr.If(first, second, third, _):
+            pymodule_own_expression(first, owner_row, owners)
+            pymodule_own_expression(second, owner_row, owners)
+            pymodule_own_expression(third, owner_row, owners)
+        Expr.IndexN(head, arguments, _) | Expr.Call(head, arguments, _, _):
+            pymodule_own_expression(head, owner_row, owners)
+            for argument in arguments |owners|:
+                pymodule_own_expression(argument, owner_row, owners)
+        Expr.Array(elements, _) | Expr.Tuple(elements, _) | Expr.SetLit(elements, _):
+            for element in elements |owners|:
+                pymodule_own_expression(element, owner_row, owners)
+        Expr.DictLit(entries, _):
+            for entry in entries |owners|:
+                pymodule_own_expression(entry.key, owner_row, owners)
+                pymodule_own_expression(entry.value, owner_row, owners)
+        Expr.Construct(head, fields, _) | Expr.RecordUpdate(head, fields, _):
+            pymodule_own_expression(head, owner_row, owners)
+            for field in fields |owners|:
+                pymodule_own_expression(field.value, owner_row, owners)
+        _:
+            pass
+
+
+# Index `declarations`, which the module in row `owner_row` holds. An enum gets its name here
+# and its backing type once every declaration is known (pymodule_index_declarations).
+def pymodule_index_declarations_of(declarations: darray[Ast::Decl]&, owner_row: u32, index: mutable Ast::PymoduleDeclarations&) -> void can[Abort.Panic, Memory.Allocate]:
+    for declaration in declarations |index|:
+        match declaration:
+            Decl.Func(_, parameters, return_type, _, _, _, _):
+                for parameter in parameters |index|:
+                    pymodule_own_expression(parameter.type_expression, owner_row, index.type_owners)
+                    pymodule_own_expression(parameter.default_value, owner_row, index.default_owners) if parameter.has_default
+                if return_type is returned:
+                    pymodule_own_expression(returned, owner_row, index.type_owners)
+            Decl.Struct(name, members, _, _, _, _, _):
+                for member in members |index|:
+                    pymodule_own_expression(member.type_expression, owner_row, index.type_owners)
+                    pymodule_own_expression(member.default_value, owner_row, index.default_owners) if member.has_default
+                if pymodule_name_row(index.struct_names, name) == PYMODULE_NAME_NONE:
+                    pymodule_add_name(index.struct_names, name)
+                    index.structs <- index.structs.push(declaration)
+                    index.struct_owners <- index.struct_owners.push(owner_row)
+            Decl.Enum(name, _, _, _, _):
+                pymodule_add_name(index.enum_names, name) if pymodule_name_row(index.enum_names, name) == PYMODULE_NAME_NONE
+            Decl.Module(module_name, module_body, _):
+                module_row: u32 = index.modules.count.u32()
+                index.modules <- index.modules.push(module_name)
+                pymodule_index_declarations_of(module_body, module_row, index)
+            Decl.Scoped(scoped_body, _):
+                pymodule_index_declarations_of(scoped_body, owner_row, index)
+            _:
+                pass
+
+
+# Write what the reports look up in `file`'s declarations into it.
+def pymodule_index_declarations(file: mutable Ast::File&) -> void can[Abort.Panic, Memory.Allocate]:
+    file.pymodule_declarations <- Ast::PymoduleDeclarations{modules: [""]}
+    pymodule_index_declarations_of(file.top_decls, 0, file.pymodule_declarations)
+    for row in 0..<file.pymodule_declarations.enum_names.names.count |file|:
+        file.pymodule_declarations.enum_backings <- file.pymodule_declarations.enum_backings.push(pymodule_enum_backing_type_in(file.top_decls, file.pymodule_declarations.enum_names.names[row]))
+    for row in 0..<file.enum_annotations.count |file|:
+        if file.enum_annotations[row].name == "__pymodule_class" or file.enum_annotations[row].name == "__pymodule_class_target_ref":
+            file.pymodule_declarations.class_rows <- file.pymodule_declarations.class_rows.push(file.enum_annotations[row])
+
+
+# The module whose declaration states the default value `expression`, "" at the top of the file.
+def pymodule_default_expression_owner(file: Ast::File&, expression: Ast::Expr) -> sview can[Abort.Panic]:
+    row: u32 = known if file.pymodule_declarations.default_owners.get(Ast::expr_pos(expression).offset) is known else 0
+    file.pymodule_declarations.modules[row.usize()]
+
+
+# The module whose declaration writes the type `expression`: a parameter's, a result's or a
+# record field's. The owner is "" at the top of the file.
+def pymodule_type_expression_owner(file: Ast::File&, expression: Ast::Expr) -> sview can[Abort.Panic]:
+    row: u32 = known if file.pymodule_declarations.type_owners.get(Ast::expr_pos(expression).offset) is known else 0
+    file.pymodule_declarations.modules[row.usize()]
+
+
+# The struct that the bare name `wanted` means.
+def pymodule_find_struct(file: Ast::File&, wanted: sview) -> Ast::Decl? can[Abort.Panic]:
+    row: u32 = pymodule_name_row(file.pymodule_declarations.struct_names, wanted)
+    return null if row == PYMODULE_NAME_NONE
+    file.pymodule_declarations.structs[row.usize()]
+
+
+# The module that declares the struct which `pymodule_find_struct` finds for a bare name.
+def pymodule_struct_owner(file: Ast::File&, wanted: sview) -> (found: bool, owner: sview) can[Abort.Panic]:
+    row: u32 = pymodule_name_row(file.pymodule_declarations.struct_names, wanted)
+    return (false, "") if row == PYMODULE_NAME_NONE
+    (true, file.pymodule_declarations.modules[file.pymodule_declarations.struct_owners[row.usize()].usize()])
+
+
+# The backing type of the enum that the bare name `type_name` means, or "".
+def pymodule_enum_backing_type(file: Ast::File&, type_name: sview) -> sview can[Abort.Panic]:
+    row: u32 = pymodule_name_row(file.pymodule_declarations.enum_names, type_name)
+    return "" if row == PYMODULE_NAME_NONE
+    file.pymodule_declarations.enum_backings[row.usize()]

@@ -21,7 +21,7 @@ extend Semantic:
                             indexed_arguments: darray[Ast::Expr] = [head, index]
                             indexed_owned_views: darray[bool] = [head_may_be_owned_view, index_may_be_owned_view]
                             indexed_alias_refs: darray[bool] = [chv_expression_may_alias_ref(head, ref_params, flow, table, 0), false]
-                            chv_check_unknown_call(indexed_arguments, indexed_owned_views, indexed_alias_refs, ref_params, binders, owned, view_names, view_values, flow, diagnostics, table)
+                            chv_check_unknown_call(indexed_arguments, indexed_owned_views, indexed_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
                         callee_may_be_owned_view <- head_may_be_owned_view or index_may_be_owned_view
                         callee_value_may_be_owned_view: bool = callee_may_be_owned_view
                         flow.last_value_may_be_owned_view <- callee_value_may_be_owned_view
@@ -62,6 +62,8 @@ extend Semantic:
                         if flow.binding_types[row] is type_expression:
                             return chv_darray_element_is_known_scalar(type_expression, flow, 0)
                         false
+                    Expr.Field(_, _, _):
+                        chv_is_scalar_darray(chv_value_type(expression, binders, flow, table).type_id, table)
                     _:
                         chv_call_makes_scalar_darray(expression, binders, flow, table)
 
@@ -100,8 +102,9 @@ extend Semantic:
 
         # An indirect or external call has no source summary. If it receives a caller
         # reference, an alias of one, or a result that may return one, plus an owned view,
-        # assume the call may store that view through the reference.
-        def chv_check_unknown_call(call_arguments: darray[Ast::Expr], argument_owned_views: darray[bool], argument_may_alias_refs: darray[bool], ref_params: darray[sview]&, binders: darray[sview]&, owned: darray[sview]&, view_names: darray[sview]&, view_values: darray[Ast::Expr]&, flow: mutable CHVViewFlow&, diagnostics: mutable darray[Diagnostic]&, table: SymbolTable&) -> void:
+        # assume the call may store that view through the reference, where the argument's type has
+        # room for one.
+        def chv_check_unknown_call(call_arguments: darray[Ast::Expr], argument_owned_views: darray[bool], argument_may_alias_refs: darray[bool], ref_params: darray[sview]&, binders: darray[sview]&, owned: darray[sview]&, view_names: darray[sview]&, view_values: darray[Ast::Expr]&, flow: mutable CHVViewFlow&, summary: StoreThroughSummary&, diagnostics: mutable darray[Diagnostic]&, table: SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
                 for target in 0..<call_arguments.count |table, diagnostics|:
                     # An owned container can still carry references into caller storage.
@@ -109,33 +112,39 @@ extend Semantic:
                     continue if target_row < flow.names.count and flow.owned[target_row] and not flow.may_alias_reference[target_row] and not flow.may_contain_alias_reference[target_row]
                     continue if chv_is_scalar_storage(call_arguments[target], binders, flow, table)
                     if chv_alias_reference_at(call_arguments, argument_may_alias_refs, target, ref_params, flow, table):
+                        room: CHVRoom = chv_room_in(call_arguments[target], summary.views.holders, binders, flow, table)
+                        continue if room == CHVRoom.Closed or (room == CHVRoom.Unknown and not chv_caller_has_room(ref_params, summary.views.holders, binders, flow, table))
                         for source in 0..<call_arguments.count |table, diagnostics|:
-                            if source != target and chv_owned_view_at(call_arguments, argument_owned_views, source, flow):
+                            is_given: bool = source != target and chv_owned_view_at(call_arguments, argument_owned_views, source, flow)
+                            if is_given and (room == CHVRoom.Open or chv_forms_owned_view(call_arguments[source], view_names, view_values, flow, 0)):
                                 at: Ast::Pos = Ast::expr_pos(call_arguments[source])
                                 diagnostics.push(Diagnostic{kind: DiagnosticKind.AutoRegionStoreEscape, name: "", pos: at, line: at.line, expected: "", actual: "", state_code: (target + CHV_DIAGNOSTIC_ARGUMENT_NUMBER_BASE).u32()})
 
         # The variable RECEIVER is, where it is one or a chain of built-in calls that resize one
         # and return it: `xs` in `xs.truncate(2).extend(ys)`. Empty for anything else.
-        def chv_grown_array(receiver: Ast::Expr, summary: StoreThroughSummary&) -> sview:
+        def chv_grown_array(receiver: Ast::Expr, binders: darray[sview]&, flow: CHVViewFlow&, summary: StoreThroughSummary&, table: SymbolTable&) -> sview:
             can Memory.Allocate, Abort.Panic:
                 match receiver:
                     Expr.Paren(inner, _):
-                        return chv_grown_array(inner, summary)
-                    Expr.Call(Expr.Field(resized, method, _), _, _, _) if (method == "push" or method == "extend" or method == "truncate" or method == "clear") and not sts_is_declared(summary, method):
-                        return chv_grown_array(resized, summary)
+                        return chv_grown_array(inner, binders, flow, summary, table)
+                    Expr.Call(Expr.Field(resized, method, position), _, _, _) if method in {"push", "extend", "truncate", "clear"}:
+                        grown: sview = chv_grown_array(resized, binders, flow, summary, table)
+                        return grown if chv_is_built_in_method(Ast::Expr.Ident(grown, position), method, position, binders, flow, summary, table) else ""
                     _:
                         return ident_name_of(receiver)
 
-        def chv_check_named_call(callee_name: sview, call_arguments: darray[Ast::Expr], argument_names: darray[sview], argument_owned_views: darray[bool], argument_may_alias_refs: darray[bool], ref_params: darray[sview]&, binders: darray[sview]&, owned: darray[sview]&, view_names: darray[sview]&, view_values: darray[Ast::Expr]&, flow: mutable CHVViewFlow&, summary: StoreThroughSummary&, diagnostics: mutable darray[Diagnostic]&, table: SymbolTable&) -> void:
+        def chv_check_named_call(callee: Ast::Expr, callee_name: sview, call_arguments: darray[Ast::Expr], argument_names: darray[sview], argument_owned_views: darray[bool], argument_may_alias_refs: darray[bool], ref_params: darray[sview]&, binders: darray[sview]&, owned: darray[sview]&, view_names: darray[sview]&, view_values: darray[Ast::Expr]&, flow: mutable CHVViewFlow&, summary: StoreThroughSummary&, diagnostics: mutable darray[Diagnostic]&, table: SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
                 # Growing a darray this function owns copies the argument into local storage.
                 if (callee_name == "push" or callee_name == "extend") and call_arguments.count > 0:
                     receiver_row: usize = chv_flow_latest(flow, ident_name_of(call_arguments[0]))
                     return if receiver_row < flow.names.count and flow.owned[receiver_row]
-                if not chv_call_has_named_arguments(argument_names) and sts_is_declared(summary, callee_name) and not (any binder in binders where binder == callee_name):
-                    chv_check_call_target(callee_name, call_arguments, argument_owned_views, argument_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
+                # A path never means a local.
+                is_local: bool = callee is Expr.Ident(_, _) and any binder in binders where binder == callee_name
+                if not chv_call_has_named_arguments(argument_names) and sts_is_declared(summary, callee_name) and not is_local:
+                    chv_check_call_target(sts_called_name(callee, call_arguments.count, flow.module, summary, table), call_arguments, argument_owned_views, argument_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
                 else:
-                    chv_check_unknown_call(call_arguments, argument_owned_views, argument_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, diagnostics, table)
+                    chv_check_unknown_call(call_arguments, argument_owned_views, argument_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
 
         # A verified enum constructor only assembles payloads; it cannot store one
         # argument through another. This does not clear result provenance or skip
@@ -231,29 +240,52 @@ extend Semantic:
                                 _:
                                     ""
                         return false if name == "" or chv_flow_latest(flow, name) < flow.names.count or (any binder in binders where binder == name)
-                        made: u32 = chv_unique_function_result(name, table)
-                        return false if made == 0 or interned_kind(made, table) != SemTypeKind.Container or interned_name(made, table) != "darray" or interned_elem_count(made, table) != 1
-                        element: SemTypeKind = interned_kind(interned_elem(made, 0, table), table)
-                        element == SemTypeKind.Int or element == SemTypeKind.Float or element == SemTypeKind.Bool or element == SemTypeKind.Char
+                        only_result: u32 = chv_unique_function_result(name, table)
+                        chv_is_scalar_darray(only_result if only_result != 0 else chv_called_result(callee, binders, flow, table), table)
                     _:
                         false
+
+        # Whether the function a call of CALLEE surely runs returns a number, a truth value or a
+        # character, which holds no view of what the call was given.
+        def chv_call_makes_scalar(callee: Ast::Expr, binders: darray[sview]&, flow: CHVViewFlow&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                row: u32 = chv_called_function(callee, binders, flow, table)
+                row != SYMBOL_INDEX_ROW_NONE and (flow.scalar_type_mask & chv_scalar_type_bit(table.symbols[row.usize()].return_type)) != 0
 
         # A built-in `push` or `extend` copies its argument's elements into the receiver. A darray
         # of plain scalars holds those copies only, never a view of the argument's storage, so
         # `buffer.extend(local[:])` stores nothing that outlives `local`.
-        def chv_grows_scalar_darray(receiver: Ast::Expr, method: sview, binders: darray[sview]&, flow: CHVViewFlow&, summary: StoreThroughSummary&, table: SymbolTable&) -> bool:
+        def chv_grows_scalar_darray(receiver: Ast::Expr, method: sview, position: Ast::Pos, binders: darray[sview]&, flow: CHVViewFlow&, summary: StoreThroughSummary&, table: SymbolTable&) -> bool:
             can Memory.Allocate, Abort.Panic:
-                return false if (method != "push" and method != "extend") or sts_is_declared(summary, method)
-                return true if chv_call_makes_scalar_darray(receiver, binders, flow, table)
-                row: usize = chv_flow_latest(flow, chv_grown_array(receiver, summary))
+                return false if (method != "push" and method != "extend") or not chv_is_built_in_method(receiver, method, position, binders, flow, summary, table)
+                return true if chv_is_scalar_storage(receiver, binders, flow, table)
+                row: usize = chv_flow_latest(flow, chv_grown_array(receiver, binders, flow, summary, table))
                 return false if row >= flow.names.count or row >= flow.binding_types.count or not flow.binding_type_known[row]
                 if flow.binding_types[row] is type_expression:
                     return chv_darray_element_is_known_scalar(type_expression, flow, 0)
                 false
 
+        # What the function a call of CALLEE surely runs returns, or 0 where that is not known.
+        def chv_called_result(callee: Ast::Expr, binders: darray[sview]&, flow: CHVViewFlow&, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                row: u32 = chv_called_function(callee, binders, flow, table)
+                table.symbols[row.usize()].return_type_id if row != SYMBOL_INDEX_ROW_NONE else 0
+
+        # Whether `RECEIVER.METHOD(..)` surely calls a function whose summary then holds for it:
+        # the only one of that name, or the one its own module means by it.
+        def chv_has_direct_method_summary(receiver: Ast::Expr, method: sview, binders: darray[sview]&, flow: CHVViewFlow&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                chv_has_only_method_summary(receiver, method, binders, flow, table) or chv_called_method(receiver, method, binders, flow, table) != SYMBOL_INDEX_ROW_NONE
+
+        # The name of the summary rows of the function chv_has_direct_method_summary found.
+        def chv_method_rows_name(receiver: Ast::Expr, method: sview, binders: darray[sview]&, flow: CHVViewFlow&, summary: StoreThroughSummary&, table: SymbolTable&) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                own_name: sview = sts_own_name(summary, chv_called_method(receiver, method, binders, flow, table))
+                own_name if own_name != "" and sts_is_declared(summary, own_name) else method
+
         # Only a unique source function on an explicitly typed source struct can
         # use a UFCS summary. Fields, generic/alias types and shadowing fail closed.
-        def chv_has_direct_method_summary(receiver: Ast::Expr, method: sview, binders: darray[sview]&, flow: CHVViewFlow&, table: SymbolTable&) -> bool:
+        def chv_has_only_method_summary(receiver: Ast::Expr, method: sview, binders: darray[sview]&, flow: CHVViewFlow&, table: SymbolTable&) -> bool:
             can Memory.Allocate, Abort.Panic:
                 return false if any binder in binders where binder == method
                 return false if chv_flow_latest(flow, method) < flow.names.count
@@ -289,9 +321,12 @@ extend Semantic:
                 unknown: (known: bool, may_owned_view: bool) = (false, false)
                 if callee is Expr.Field(receiver, method, _):
                     return unknown if not sts_is_declared(summary, method) or not chv_has_direct_method_summary(receiver, method, binders, flow, table)
-                    if find_symbol(table, method) is callee_symbol:
+                    row: u32 = chv_called_method(receiver, method, binders, flow, table)
+                    called: Symbol? = table.symbols[row.usize()] if row != SYMBOL_INDEX_ROW_NONE else find_symbol(table, method)
+                    if called is callee_symbol:
                         return unknown if callee_symbol.kind != SymbolKind.Func or callee_symbol.return_type != "void"
-                        stored: bool = any source in 0..<argument_owned_views.count where argument_owned_views[source] and sts_has_pair(summary, method, 0, source + 1)
+                        rows_name: sview = chv_method_rows_name(receiver, method, binders, flow, summary, table)
+                        stored: bool = any source in 0..<argument_owned_views.count where argument_owned_views[source] and sts_has_pair(summary, rows_name, 0, source + 1)
                         return (true, receiver_may_be_owned_view or stored)
                 unknown
 
@@ -300,10 +335,10 @@ extend Semantic:
                 return if chv_is_enum_constructor(callee, binders, flow, table)
                 match callee:
                     Expr.Ident(callee_name, _):
-                        chv_check_named_call(callee_name, call_arguments, argument_names, argument_owned_views, argument_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
+                        chv_check_named_call(callee, callee_name, call_arguments, argument_names, argument_owned_views, argument_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
                     Expr.Scope(_, scoped_name, _):
-                        chv_check_named_call(scoped_name, call_arguments, argument_names, argument_owned_views, argument_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
-                    Expr.Field(receiver, method, _):
+                        chv_check_named_call(callee, scoped_name, call_arguments, argument_names, argument_owned_views, argument_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
+                    Expr.Field(receiver, method, position):
                         method_arguments: mutable darray[Ast::Expr] = [receiver]
                         method_arguments.extend(call_arguments)
                         method_owned_views: mutable darray[bool] = [method_receiver_owned_view]
@@ -311,13 +346,15 @@ extend Semantic:
                         method_may_alias_refs: mutable darray[bool] = [method_receiver_may_alias_ref]
                         method_may_alias_refs.extend(argument_may_alias_refs)
                         # Growing a darray this function owns copies the argument into local storage.
-                        method_receiver_row: usize = chv_flow_latest(flow, chv_grown_array(receiver, summary))
+                        method_receiver_row: usize = chv_flow_latest(flow, chv_grown_array(receiver, binders, flow, summary, table))
                         return if (method == "push" or method == "extend") and method_receiver_row < flow.names.count and flow.owned[method_receiver_row]
-                        return if chv_grows_scalar_darray(receiver, method, binders, flow, summary, table)
+                        return if chv_grows_scalar_darray(receiver, method, position, binders, flow, summary, table)
+                        # An array that holds only views the caller gave adds no local one.
+                        return if method == "extend" and call_arguments.count == 1 and chv_holds_caller_views(call_arguments[0], flow) and chv_is_built_in_method(receiver, method, position, binders, flow, summary, table)
                         if sts_is_declared(summary, method) and chv_has_direct_method_summary(receiver, method, binders, flow, table) and not chv_call_has_named_arguments(argument_names):
-                            chv_check_call_target(method, method_arguments, method_owned_views, method_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
+                            chv_check_call_target(chv_method_rows_name(receiver, method, binders, flow, summary, table), method_arguments, method_owned_views, method_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
                         else:
-                            chv_check_unknown_call(method_arguments, method_owned_views, method_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, diagnostics, table)
+                            chv_check_unknown_call(method_arguments, method_owned_views, method_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
                     Expr.Index(head, _, _):
                         chv_check_named_callee(head, call_arguments, argument_names, argument_owned_views, argument_may_alias_refs, method_receiver_owned_view, method_receiver_may_alias_ref, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
                     Expr.IndexN(head, _, _):
@@ -325,13 +362,14 @@ extend Semantic:
                     Expr.Paren(inner, _):
                         chv_check_named_callee(inner, call_arguments, argument_names, argument_owned_views, argument_may_alias_refs, method_receiver_owned_view, method_receiver_may_alias_ref, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
                     _:
-                        chv_check_unknown_call(call_arguments, argument_owned_views, argument_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, diagnostics, table)
+                        chv_check_unknown_call(call_arguments, argument_owned_views, argument_may_alias_refs, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
 
         def chv_check_call(call: Ast::Expr, argument_owned_views: darray[bool], argument_may_alias_refs: darray[bool], method_receiver_owned_view: bool, method_receiver_may_alias_ref: bool, ref_params: darray[sview]&, binders: darray[sview]&, owned: darray[sview]&, view_names: darray[sview]&, view_values: darray[Ast::Expr]&, flow: mutable CHVViewFlow&, summary: StoreThroughSummary&, diagnostics: mutable darray[Diagnostic]&, table: SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
                 match call:
                     Expr.Call(callee, call_arguments, argument_names, _):
                         chv_check_named_callee(callee, call_arguments, argument_names, argument_owned_views, argument_may_alias_refs, method_receiver_owned_view, method_receiver_may_alias_ref, ref_params, binders, owned, view_names, view_values, flow, summary, diagnostics, table)
+                        chv_check_stored_views(callee, call_arguments, argument_names, argument_may_alias_refs, method_receiver_may_alias_ref, ref_params, binders, view_names, view_values, flow, summary, diagnostics, table)
                     _:
                         pass
 

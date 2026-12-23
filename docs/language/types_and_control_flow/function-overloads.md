@@ -14,6 +14,60 @@ def main() -> i64:
     return load(1) + load("one")    # load(i64), then load(sview)
 ```
 
+## Integers that fit several parameters
+
+An argument goes to the parameter of its own type where there is one. Otherwise:
+
+- A literal, such as `7`, `-7`, `1 + 2` or `1 if ready else 0`, counts as an `i64`,
+  or as a `u64` when no `i64` holds it. A literal with a fraction counts as an `f64`.
+- A variable of a narrower type goes to the narrowest wider parameter of its own signedness, so
+  no value is lost.
+
+```elisa
+def width(count: i64) -> i64:
+    return 64
+
+def width(count: u64) -> i64:
+    return 65
+
+def main() -> i64:
+    small: u8 = 7
+    return width(-3) + width(small)    # width(i64), then width(u64)
+```
+
+The compiler refuses a call that still fits two functions equally well.
+
+## A function and an `extern` of one name
+
+An `extern` takes part like a definition. Beside a function with other parameters it is an
+overload, and a call picks one by its arguments:
+
+```elisa
+include "std:elisacore_bigint.elisa"        # defines pow(BigInt, u64)
+
+extern pow(base: f64, exponent: f64) -> f64
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    whole: BigInt = pow(BigInt(3), 4)       # the function of the standard library
+    root: f64 = pow(2.0, 0.5)               # C's pow
+    0 if whole == 81 and root > 1.41 else 1
+```
+
+Beside a function with the same parameters it only declares that function, and calls reach the
+definition. The results must then agree, or the compiler refuses the pair with `extern function
+"pow" declaration does not match implementation`. An `extern` in a module declares a function
+of the top level in the same way. To reach C's function from there all the same, give the
+`extern` another name with `@link_name("pow")`.
+
+What a reference refers to counts too: `extern frexp(value: f64, exponent: mutable i32&) -> f64`
+is an overload beside `def frexp(value: f64, exponent: mutable u8&) -> f64`.
+
+A bare call picks among the functions of one module only, the first of these that has any of
+that name: the module the call is in, the top level, the modules around it from the inside
+out, and then its [imports](imports.md). An `extern` in a module's private part is found like
+any other function there, and a function of a module that the call neither is in nor imports
+takes no part, whatever its parameters are.
+
 ## Parameter names alone do not make a different function
 
 Two functions that differ only in what their parameters are called are the same function

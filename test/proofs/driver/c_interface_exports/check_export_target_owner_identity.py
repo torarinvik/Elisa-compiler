@@ -44,7 +44,7 @@ reference_lookup = compact(function_source(ALIASES, "export_target_ref_at_positi
 target_lookup = compact(function_source(ALIASES, "export_target_of_indexed"))
 ast_target_lookup = compact(function_source(AST_DECL, "emit_ast_export_fn_target"))
 
-if 'Ast::EnumAnnotation{owner:name,name:"__export_fn",line:token.line,offset:token.start}' not in parser:
+if 'Ast::EnumAnnotation{owner:name,name:"__export_fn",line:token.line,offset:token.start,pos:Ast::pos_of_token(token)}' not in parser:
     raise SystemExit("export declaration marker must retain the declaration token offset")
 if "capture_export_reexport_target(name,token.line,token.start)" not in parser:
     raise SystemExit("re-export target capture must receive the declaration token offset")

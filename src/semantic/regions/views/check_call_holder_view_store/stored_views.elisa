@@ -1,0 +1,113 @@
+"""
+Refuses a call that stores a view of this function's own storage where the caller finds it once
+the function has returned, in any type that can hold a view:
+
+    def keep(report: mutable Report&, name: sview) -> void:
+        report.names.push(name)
+    def fill(report: mutable Report&) -> void:
+        bytes: darray[u8] = [65]
+        keep(report, bytes.as_sview())
+
+Arrays of names are common, so only a value that surely is such a view is refused here
+(chv_forms_owned_view). Structs with a view of their own are also judged by what may be one, in
+chv_check_named_callee.
+"""
+extend Semantic:
+    private:
+        # Whether NAME is an `lmut` parameter: what is stored in it is threaded back to the caller.
+        def chv_is_threaded_parameter(name: sview, flow: CHVViewFlow&) -> bool:
+            can Abort.Panic:
+                row: usize = chv_flow_latest(flow, name)
+                return false if row >= flow.names.count
+                if flow.binding_types[row] is type_expression:
+                    return type_marker_present_here(type_expression, TokenKind.Lmut)
+                false
+
+        # Whether the binding at ROW is declared as an array of views, such as `darray[sview]`.
+        def chv_is_array_of_views(row: usize, flow: CHVViewFlow&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if flow.binding_types[row] is type_expression:
+                    return match storage_owned_strip_mutable(type_expression):
+                        Expr.Index(_, element, _): exclusivity_type_is_view(element)
+                        _: false
+                false
+
+        # Whether VALUE is an array of views that this function owns, or a slice of one, and each
+        # of those views came from the caller. An array of views takes the views it holds, so
+        # `names.extend(chosen[:])` stores nothing that ends with this function.
+        def chv_holds_caller_views(value: Ast::Expr, flow: CHVViewFlow&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                row: usize = chv_flow_latest(flow, chv_viewed_local(value))
+                row < flow.names.count and flow.caller_rooted[row] and not flow.may_owned_view[row] and chv_is_array_of_views(row, flow)
+
+        # A call given a view of this function's storage may keep it in an array it is also
+        # given: neither ARGUMENTS nor GROWN, the array it is a method of, surely hold the
+        # caller's views alone any more.
+        def chv_forget_caller_views(arguments: darray[Ast::Expr], grown: sview, flow: mutable CHVViewFlow&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                roots: mutable darray[sview] = [chv_place_root(argument) for argument in arguments]
+                roots.push(grown)
+                for root in roots |flow|:
+                    row: usize = chv_flow_latest(flow, root)
+                    flow.caller_rooted[row] <- false if row < flow.names.count and flow.owned[row] and chv_is_array_of_views(row, flow)
+
+        # Whether a store through TARGET, which may alias a caller's reference as ALIASES_CALLER
+        # says, reaches the caller. An array of views that this function owns keeps what it is
+        # given, though its views are the caller's.
+        def chv_keeps_for_caller(target: Ast::Expr, aliases_caller: bool, binders: darray[sview]&, flow: CHVViewFlow&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if chv_is_scalar_storage(target, binders, flow, table)
+                return true if chv_is_threaded_parameter(chv_place_root(target), flow)
+                row: usize = chv_flow_latest(flow, ident_name_of(target))
+                is_local: bool = row < flow.names.count and flow.owned[row] and (chv_is_array_of_views(row, flow) or not (flow.may_alias_reference[row] or flow.may_contain_alias_reference[row]))
+                aliases_caller and not is_local
+
+        # The names of the rows that hold for a call of CALLEE(ARGUMENTS): those of the functions it
+        # may run. None for any other call.
+        def chv_rows_of_call(callee: Ast::Expr, arguments: darray[Ast::Expr], binders: darray[sview]&, flow: CHVViewFlow&, summary: StoreThroughSummary&, table: SymbolTable&) -> darray[sview]:
+            can Memory.Allocate, Abort.Panic:
+                no_rows: darray[sview] = []
+                match callee:
+                    Expr.Ident(name, _) | Expr.Scope(_, name, _) if sts_is_declared(summary, name) and not (callee is Expr.Ident(_, _) and any binder in binders where binder == name):
+                        [sts_called_name(callee, arguments.count, flow.module, summary, table)]
+                    Expr.Field(receiver, method, position) if sts_is_declared(summary, method):
+                        chv_method_rows(chv_receiver(receiver, binders, flow, table), method, flow.module, position, summary, table)
+                    _:
+                        no_rows
+
+        # Refuses each argument of CALLEE(ARGUMENTS) that surely is a view of this function's
+        # storage and that the call may store where the caller finds it.
+        def chv_check_stored_views(callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview], alias_references: darray[bool], receiver_aliases: bool, ref_params: darray[sview]&, binders: darray[sview]&, view_names: darray[sview]&, view_values: darray[Ast::Expr]&, flow: CHVViewFlow&, summary: StoreThroughSummary&, diagnostics: mutable darray[Diagnostic]&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not (any argument in arguments where chv_forms_owned_view(argument, view_names, view_values, flow, 0))
+                return if chv_is_enum_constructor(callee, binders, flow, table) or chv_call_has_named_arguments(argument_names)
+                match callee:
+                    Expr.Index(head, _, _) | Expr.IndexN(head, _, _):
+                        chv_check_stored_views(head, arguments, argument_names, alias_references, receiver_aliases, ref_params, binders, view_names, view_values, flow, summary, diagnostics, table)
+                    Expr.Field(receiver, method, position):
+                        return if chv_grows_scalar_darray(receiver, method, position, binders, flow, summary, table)
+                        rows: darray[sview] = chv_rows_of_call(callee, arguments, binders, flow, summary, table)
+                        return if rows.count == 0 and not chv_collection_mutator_adds_values(method)
+                        with_receiver: mutable darray[Ast::Expr] = [receiver]
+                        with_receiver.extend(arguments)
+                        references: mutable darray[bool] = [receiver_aliases]
+                        references.extend(alias_references)
+                        chv_refuse_stored_views(rows, with_receiver, references, binders, view_names, view_values, flow, summary, diagnostics, table)
+                    _:
+                        rows: darray[sview] = chv_rows_of_call(callee, arguments, binders, flow, summary, table)
+                        return if rows.count == 0
+                        chv_refuse_stored_views(rows, arguments, alias_references, binders, view_names, view_values, flow, summary, diagnostics, table)
+
+        # Refuses the ARGUMENTS that a function of ROWS stores through another one of them; without
+        # one, the call adds each of them to the collection it is given first.
+        def chv_refuse_stored_views(rows: darray[sview]&, arguments: darray[Ast::Expr], alias_references: darray[bool]&, binders: darray[sview]&, view_names: darray[sview]&, view_values: darray[Ast::Expr]&, flow: CHVViewFlow&, summary: StoreThroughSummary&, diagnostics: mutable darray[Diagnostic]&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for target in 0..<arguments.count |diagnostics|:
+                    continue if rows.count == 0 and target > 0 or not chv_keeps_for_caller(arguments[target], alias_references[target], binders, flow, table)
+                    for source in 0..<arguments.count |diagnostics|:
+                        continue if source == target or (rows.count > 0 and not chv_any_stores_view(rows, target, source, summary))
+                        continue if chv_holds_caller_views(arguments[source], flow) or not chv_forms_owned_view(arguments[source], view_names, view_values, flow, 0)
+                        at: Ast::Pos = Ast::expr_pos(arguments[source])
+                        number: u32 = (target + CHV_DIAGNOSTIC_ARGUMENT_NUMBER_BASE).u32()
+                        reported: bool = any row in diagnostics where row.pos.offset == at.offset and row.line == at.line and row.state_code == number
+                        diagnostics.push(Diagnostic{kind: DiagnosticKind.AutoRegionStoreEscape, name: "", pos: at, line: at.line, expected: "", actual: "", state_code: number}) if not reported

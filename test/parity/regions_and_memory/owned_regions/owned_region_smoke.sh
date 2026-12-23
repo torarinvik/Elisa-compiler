@@ -252,7 +252,7 @@ PROGRAM
 awk '/^define .*@step\(/ { inside = 1 } inside && /@__elisa_darray_grow\(.*ptr %holder.region.place[0-9]*\)/ { found = 1 }
      inside && /^}/ { inside = 0 } END { exit found ? 0 : 1 }' "$work/holder_reset_through_reference.ll" ||
   fail "holder_reset_through_reference: a holder bound by \`is\` does not grow in its own region"
-awk '/^define .*@close\(/ { inside = 1 } inside && /@arena_free\(ptr %holder.reset.field/ { freed = 1 }
+awk '/^define .*@def\.close\(/ { inside = 1 } inside && /@arena_free\(ptr %holder.reset.field/ { freed = 1 }
      inside && freed && /store .* zeroinitializer, ptr %holder.reset.field/ { emptied = 1 }
      inside && /^}/ { inside = 0 } END { exit freed && emptied ? 0 : 1 }' "$work/holder_reset_through_reference.ll" ||
   fail "holder_reset_through_reference: close does not free and empty the region"
@@ -374,7 +374,7 @@ def main() -> i64:
 PROGRAM
 "$ELISAC" -O0 -emit llvm -o "$work/earlier_settings.ll" "$work/holder_built_from_earlier_settings.elisa" > "$work/log" 2>&1 || fail "holder_built_from_earlier_settings: no LLVM: $(head -1 "$work/log")"
 # `settings` holds no region storage, so it cannot pull the learner into the frame's own region.
-awk '/^define .*@open\(/ { inside = 1 } inside && /call .*@new_learner\(.*ptr %memory\)/ { found = 1 }
-     inside && /^}/ { exit !found }' "$work/earlier_settings.ll" ||
+awk '/^define .*@def\.open\(/ { inside = 1 } inside && /call .*@new_learner\(.*ptr %memory\)/ { found = 1 }
+     inside && /^}/ { inside = 0 } END { exit found ? 0 : 1 }' "$work/earlier_settings.ll" ||
   fail "holder_built_from_earlier_settings: the learner is not built in the holder's region"
 echo "owned region smoke OK: a returned region is emptied before its frame frees it; values built after a bare region live in it, whatever region-free values they read; a holder frees its region once, resets through a reference, and nothing borrowed from it outlives it"

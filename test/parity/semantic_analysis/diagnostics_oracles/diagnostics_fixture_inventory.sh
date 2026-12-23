@@ -307,6 +307,9 @@ NAMES=(
     regions/region_store_escapes/region_parameter_view_store
     regions/region_store_escapes/region_parameter_view_assign
     regions/region_store_escapes/owned_region_caller_view
+    functions/qualified_calls/number_for_address
+    operators/indexing_and_slicing/text_branch_index_store
+    collections/array_literals/empty_literal_view_field
 )
 EXPECTS=(
     "integer literal 300 does not fit in u8"
@@ -612,8 +615,13 @@ EXPECTS=(
     "parameter \"inputs\" is borrowed from the caller with no region, so it is not known to outlive region \"r\""
     "parameter \"fresh\" is borrowed from the caller with no region, so it is not known to outlive region \"r\""
     "field \"values\" lives in region \"memory\", but this value lives in a region the caller provides"
+    'argument 1 to "fill" expects mutable void&, got uintptr'
+    'cannot assign to read-only view index result'
+    'empty list literal requires an expected array or darray type'
 )
 # The effect-permission fixtures, appended to both arrays.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.sh"
 # The fixtures of containers that grow in the wrong region or in none.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_growth.sh"
+# The fixtures of structs and optionals given by their address, and of names that externs share.
+source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_structs_and_externs.sh"
