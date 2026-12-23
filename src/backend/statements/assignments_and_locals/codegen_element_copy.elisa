@@ -1,0 +1,63 @@
+# Stage1 backend — copying a run of elements between places that may overlap.
+#
+# A copy is one `memmove`. For a few elements the call takes longer than the copy, so a run of
+# at most 64 bytes is read whole and then written in place: its first and its last 32, 16, 8 or
+# 4 bytes cover it, and hold the same bytes where they meet. Part of `module Backend`.
+
+extend Backend:
+    private:
+        const LONGEST_INLINE_COPY: u64 = 64
+
+        # Copies BYTE_COUNT bytes, whole elements of ELEMENT_SIZE bytes, from SOURCE to TARGET.
+        def emit_element_copy(target: LLVMValueRef, source: LLVMValueRef, byte_count: LLVMValueRef, element_size: u64, alignment: u32, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if element_size >= LONGEST_INLINE_COPY:
+                _ = LLVMBuildMemMove(builder, target, alignment, source, alignment, byte_count)
+                return
+            wide: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            call_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "element.copy.call")
+            done_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "element.copy.done")
+            short_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "element.copy.short")
+            is_short: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::ULE, byte_count, llvm_constant_integer(wide, LONGEST_INLINE_COPY, 0), "element.copy.is.short")
+            _ = LLVMBuildCondBr(builder, is_short, short_block, call_block)
+            LLVMPositionBuilderAtEnd(builder, call_block)
+            _ = LLVMBuildMemMove(builder, target, alignment, source, alignment, byte_count)
+            _ = LLVMBuildBr(builder, done_block)
+            LLVMPositionBuilderAtEnd(builder, short_block)
+            # A width is of use where a number of elements takes that many bytes up to twice as many.
+            widths: u64[4] = [32, 16, 8, 4]
+            for width in widths where width * 2 > element_size:
+                fits_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "element.copy.ends")
+                next_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "element.copy.shorter")
+                fits: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::UGE, byte_count, llvm_constant_integer(wide, width, 0), "element.copy.fits")
+                _ = LLVMBuildCondBr(builder, fits, fits_block, next_block)
+                LLVMPositionBuilderAtEnd(builder, fits_block)
+                emit_copied_ends(target, source, byte_count, width, ctx, builder)
+                _ = LLVMBuildBr(builder, done_block)
+                LLVMPositionBuilderAtEnd(builder, next_block)
+            # What is left is empty or shorter than four bytes.
+            _ = LLVMBuildBr(builder, done_block if element_size >= 4 else call_block)
+            LLVMPositionBuilderAtEnd(builder, done_block)
+
+        # Copies the first and the last WIDTH of BYTE_COUNT bytes; both are read before one is written.
+        def emit_copied_ends(target: LLVMValueRef, source: LLVMValueRef, byte_count: LLVMValueRef, width: u64, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            wide: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+            held: LLVMTypeRef = LLVMVectorType(wide, (width / 8).u32()) if width > 8 else LLVMIntTypeInContext(ctx, (width * 8).u32())
+            zero: LLVMValueRef = llvm_constant_integer(wide, 0, 0)
+            last: LLVMValueRef = LLVMBuildSub(builder, byte_count, llvm_constant_integer(wide, width, 0), "element.copy.last")
+            offsets: darray[LLVMValueRef] = [zero, last]
+            values: darray[LLVMValueRef] = [emit_unaligned_load(held, emit_byte_place(source, offset, ctx, builder), builder) for offset in offsets]
+            for index in 0..<offsets.count:
+                stored: LLVMValueRef = LLVMBuildStore(builder, values[index], emit_byte_place(target, offsets[index], ctx, builder))
+                LLVMSetAlignment(stored, 1)
+
+        def emit_unaligned_load(held: LLVMTypeRef, place: LLVMValueRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic]:
+            loaded: LLVMValueRef = LLVMBuildLoad2(builder, held, place, "element.copy.end")
+            LLVMSetAlignment(loaded, 1)
+            loaded
+
+        # The place OFFSET bytes after BASE.
+        def emit_byte_place(base: LLVMValueRef, offset: LLVMValueRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            indices: mutable darray[LLVMValueRef] = [offset]
+            indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+            LLVMBuildGEP2(builder, LLVMInt8TypeInContext(ctx), base, indices_pointer, 1, "element.copy.place")

@@ -15,7 +15,7 @@ export ELISA_RUNTIME_OBJ=none
 run "$STAGE1" -O0 -emit llvm -o "$T/o0.ll" "$SRC"
 run "$STAGE1" -O3 -emit llvm -o "$T/o3.ll" "$SRC"
 run "$STAGE1" -O3 -g -emit llvm -o "$T/debug.ll" "$SRC"
-python3 - "$T" "$LLVM_CONFIG" "$ELISA_HOST_OS" <<'PY'
+python3 - "$T" "$LLVM_CONFIG" <<'PY'
 import pathlib, re, subprocess, sys
 p = pathlib.Path(sys.argv[1]); major = int(subprocess.check_output([sys.argv[2], '--version'], text=True).split('.')[0])
 def body(file, name):
@@ -27,8 +27,7 @@ o0 = body('o0.ll','split_add'); debug = body('debug.ll','split_add'); opt = body
 assert 'and i64' in o0 and 'lshr i64' in o0 and 'split.native' not in o0
 assert 'split.native' not in debug and '!dbg' in debug
 assert 'split.native' not in near
-if major == 23 and sys.argv[3] == "Darwin": assert 'split.native' in opt
-elif major != 23 or sys.argv[3] != "Linux": assert 'split.native' not in opt
+assert ('split.native' in opt) == (major == 23), f'LLVM {major}: {opt}'
 PY
 run env ELISA_STAGE1_CACHE=1 ELISA_STAGE1_CACHE_DIR="$T/cache" "$STAGE1" -O3 -o "$T/first.o" "$SRC" >"$T/first.out" 2>"$T/first.err"
 run env ELISA_STAGE1_CACHE=1 ELISA_STAGE1_CACHE_DIR="$T/cache" "$STAGE1" -O3 -o "$T/second.o" "$SRC" >"$T/second.out" 2>"$T/second.err"
