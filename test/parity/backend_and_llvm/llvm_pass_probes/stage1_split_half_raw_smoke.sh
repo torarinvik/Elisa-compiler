@@ -6,8 +6,8 @@ source "$ROOT/scripts/platform.sh"
 TIMEOUT=$(command -v gtimeout || command -v timeout)
 run() { "$TIMEOUT" -k 1s 29s "$@"; }
 major=$("$LLVM_CONFIG" --version | cut -d. -f1)
-if ! { [[ "$major" == 23 && "$ELISA_HOST_OS" == Darwin ]] || [[ "$ELISA_HOST_OS" == Linux && "$(uname -m)" == aarch64 && ( "$major" == 21 || "$major" == 23 ) ]]; }; then
-  echo 'split-half raw probes require Darwin LLVM 23 or Linux arm64 LLVM 21/23'
+if [[ "$major" != 23 && ! ( "$major" == 21 && "$ELISA_HOST_OS $(uname -m)" == "Linux aarch64" ) ]]; then
+  echo "split-half raw probes SKIP: the pass is for LLVM 23, and for 21 on Linux arm64, not $major"
   exit 0
 fi
 T=$(mktemp -d "${TMPDIR:-/tmp}/stage1-split-raw.XXXXXX")

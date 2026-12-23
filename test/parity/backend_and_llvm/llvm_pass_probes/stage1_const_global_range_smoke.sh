@@ -8,7 +8,7 @@ source "$ROOT/scripts/platform.sh"
 TIMEOUT=$(command -v gtimeout || command -v timeout)
 run() { "$TIMEOUT" -k 1s 29s "$@"; }
 major=$("$LLVM_CONFIG" --version | cut -d. -f1)
-[[ "$major" == 23 && "$ELISA_HOST_OS" == Darwin ]] || { echo 'constant-global range probes require qualified Darwin and LLVM 23'; exit 0; }
+[[ "$major" == 23 ]] || { echo "constant-global range probes SKIP: the pass is for LLVM 23, not $major"; exit 0; }
 STAGE0="${ELISACORE_BIN:-$HOME/.elisac/elisac-stage0}"
 run bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0"
 run bash "$ROOT/scripts/assert_stage1_fresh.sh" "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
