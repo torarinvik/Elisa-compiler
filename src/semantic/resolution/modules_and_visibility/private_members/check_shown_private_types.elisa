@@ -1,0 +1,233 @@
+# A public declaration may not show a type that is private to its module:
+#
+#   module Shop:
+#       private:
+#           struct Price: ...
+#       public:
+#           def cheapest() -> Price: ...       # error: outside Shop nobody can name `Price`
+#
+# What counts is where each of the two can be named: a declaration may show only types that can
+# be named wherever the declaration itself can.
+include "./declared_types.elisa"
+include "./check_private_effect_references.elisa"
+
+extend Semantic:
+    private:
+        # The declaration, or the part of one, whose types are read.
+        struct ShowingPlace:
+            # "public function" and the like, as an error calls it.
+            kind: mutable sview
+            name: sview @source
+            # The field or variant that shows the type, if the declaration has such parts.
+            part: mutable sview @source = ""
+            module: sview @source
+            # The module outside which the declaration cannot be named; empty where none hides it.
+            seen_in: mutable sview @source
+            position: Ast::Pos
+            # How many diagnostics there were before this declaration.
+            reported: usize
+
+        # Whether NAME is a type parameter of the declaration at OFFSET, which hides a type of that
+        # name. Rows with the high bit in their line are the bounds of parameters.
+        def spt_is_type_parameter(file: Ast::File&, name: sview, offset: u32) -> bool:
+            can Abort.Panic:
+                return any row in 0..<file.generic_param_owner_offsets.count where file.generic_param_owner_offsets[row] == offset and file.generic_param_names[row] == name and file.generic_param_lines[row] < 2147483648
+
+        def spt_report(shown: DeclaredType, position: Ast::Pos, place: ShowingPlace, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if shown.seen_in == "" or pma_within_module(place.seen_in, shown.seen_in)
+                # Where the declaration itself cannot name the type, that is the fault to report.
+                return if not pma_within_module(place.module, shown.seen_in)
+                return if spt_is_type_parameter(file, shown.name, place.position.offset)
+                return if any row in place.reported..<table.diagnostics.count where table.diagnostics[row].expected == shown.name and table.diagnostics[row].detail2 == place.part
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.PublicShowsPrivate, name: place.name, pos: position, line: position.line, expected: shown.name, actual: shown.seen_in, detail: place.kind, detail2: place.part, secondary_line: shown.position.line, secondary_column: shown.position.column, secondary_end_column: shown.position.end_column})
+
+        def spt_named(expression: Ast::Expr, is_effect: bool, position: Ast::Pos, place: ShowingPlace, file: Ast::File&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if dtr_named(expression, is_effect, place.module, declared) is shown:
+                    table <- spt_report(shown, position, place, file, table)
+
+        def spt_is_path_character(character: u8) -> bool:
+            is_letter: bool = (character >= 65 and character <= 90) or (character >= 97 and character <= 122)
+            return is_letter or character == 95 or character == 58 or (character >= 48 and character <= 57)
+
+        # The types that TEXT names, where a side table keeps a type as it is written.
+        def spt_text(text: sview @source, is_effect: bool, position: Ast::Pos, place: ShowingPlace, file: Ast::File&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                start: mutable usize = 0
+                for index in 0..<(text.len + 1) |start, table|:
+                    continue if index < text.len and spt_is_path_character(text[index])
+                    table <- spt_named(pma_path_expression(text[start:index], position), is_effect, position, place, file, declared, table) if index > start
+                    start <- index + 1
+
+        # The error families that the notes at OFFSET name. A family written with its module has a
+        # row for its last name as well, which says less.
+        def spt_error_families(offset: u32, position: Ast::Pos, place: ShowingPlace, file: Ast::File&, annotations: darray[Ast::EnumAnnotation]&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                rows: darray[usize] = dtr_rows(&declared.notes, offset.u64())
+                has_paths: bool = any row in rows where annotations[row].owner == "__error_set_family_path"
+                for row in rows |table| -> table:
+                    annotation: Ast::EnumAnnotation = annotations[row]
+                    is_family: bool = when annotation.owner:
+                        "__error_set_family_path" -> true
+                        "__field_error_union" | "__local_error_union" | "__type_argument_error_union" | "__fn_error_union" -> not has_paths
+                        _ -> false
+                    table <- spt_text(annotation.name, false, position, place, file, declared, table) if is_family
+
+        def spt_type(expression: Ast::Expr, place: ShowingPlace, file: Ast::File&, annotations: darray[Ast::EnumAnnotation]&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                position: Ast::Pos = Ast::expr_pos(expression)
+                table <- spt_error_families(position.offset, position, place, file, annotations, declared, table) if position.line != 0
+                match expression:
+                    Expr.Ident(spelling, _) if Ast::is_dynamic_protocol(spelling):
+                        table <- spt_text(Ast::dynamic_protocol_name(spelling), false, position, place, file, declared, table)
+                    Expr.Ident(_, _) | Expr.Scope(_, _, _):
+                        table <- spt_named(expression, false, position, place, file, declared, table)
+                    Expr.Index(object, argument, _):
+                        table <- spt_types([object, argument], place, file, annotations, declared, table)
+                    Expr.IndexN(object, arguments, _):
+                        table <- spt_type(object, place, file, annotations, declared, table)
+                        table <- spt_types(arguments, place, file, annotations, declared, table)
+                    Expr.Unary(_, inner, _):
+                        table <- spt_type(inner, place, file, annotations, declared, table)
+                    Expr.Paren(inner, _):
+                        table <- spt_type(inner, place, file, annotations, declared, table)
+                    Expr.Refinement(inner, _, _):
+                        table <- spt_type(inner, place, file, annotations, declared, table)
+                    Expr.Tuple(elements, _):
+                        table <- spt_types(elements, place, file, annotations, declared, table)
+                    Expr.Lambda(_, _, _):
+                        table <- spt_function_type(position.offset, place, file, annotations, declared, table)
+                    _:
+                        pass
+
+        def spt_types(expressions: darray[Ast::Expr], place: ShowingPlace, file: Ast::File&, annotations: darray[Ast::EnumAnnotation]&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for expression in expressions |table| -> table:
+                    table <- spt_type(expression, place, file, annotations, declared, table)
+
+        # The parameter and result types of the function type at OFFSET.
+        def spt_function_type(offset: u32, place: ShowingPlace, file: Ast::File&, annotations: darray[Ast::EnumAnnotation]&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for row in dtr_rows(&declared.parameters, offset.u64()) |table|:
+                    table <- spt_type(file.fn_type_param_exprs[row], place, file, annotations, declared, table)
+                for row in dtr_rows(&declared.results, offset.u64()) |table|:
+                    table <- spt_type(file.fn_type_return_exprs[row], place, file, annotations, declared, table)
+
+        # The effects EFFECTS, each up to the operation, variant or argument that follows its name.
+        def spt_effects(effects: darray[sview @source], place: ShowingPlace, file: Ast::File&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for effect_name in effects |table| -> table:
+                    table <- spt_text(effect_path(effect_name), true, place.position, place, file, declared, table)
+
+        # The types and protocols that bound the type parameters of the declaration at PLACE.
+        def spt_bounds(place: ShowingPlace, file: Ast::File&, annotations: darray[Ast::EnumAnnotation]&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for row in dtr_rows(&declared.notes, place.position.offset.u64()) |table|:
+                    table <- spt_text(annotations[row].name, false, place.position, place, file, declared, table) if annotations[row].line == 3900000130
+
+        def spt_extern(param_start: usize, arity: usize, result_type: sview @source, place: ShowingPlace, file: Ast::File&, annotations: darray[Ast::EnumAnnotation]&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table <- spt_text(result_type, false, place.position, place, file, declared, table)
+                for row in param_start..<(param_start + arity) |table|:
+                    break if row >= file.extern_params.count
+                    parameter: Ast::ExternParam = file.extern_params[row]
+                    table <- spt_extern_type(parameter.type_module, parameter.type_name, parameter.pos, place, file, declared, table)
+                    table <- spt_extern_type(parameter.element_module, parameter.element_type_name, parameter.pos, place, file, declared, table)
+                    table <- spt_function_type(parameter.fn_type_offset, place, file, annotations, declared, table) if parameter.fn_type_line != 0
+
+        def spt_extern_type(module_path: sview @source, name: sview @source, position: Ast::Pos, place: ShowingPlace, file: Ast::File&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if module_path == "":
+                    table <- spt_text(name, false, position, place, file, declared, table)
+                elif name != "":
+                    table <- spt_named(Ast::Expr.Scope(pma_path_expression(module_path, position), name, position), false, position, place, file, declared, table)
+
+        # LIMIT, or for an `impl` at POSITION the narrower module outside which its type or its
+        # protocol cannot be named: a method is seen no further than what it belongs to.
+        def spt_impl_limit(position: Ast::Pos, module_name: sview @source, limit: sview @source, annotations: darray[Ast::EnumAnnotation]&, declared: DeclaredTypes&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                narrowest: mutable sview @source = limit
+                for row in dtr_rows(&declared.notes, position.offset.u64()) |narrowest|:
+                    annotation: Ast::EnumAnnotation = annotations[row]
+                    continue if annotation.owner != "__impl_scope" and annotation.owner != "__impl_concrete" and annotation.owner != "__ext_concrete"
+                    from_module: sview @source = annotation.module if annotation.module != "" else module_name
+                    if dtr_named(pma_path_expression(annotation.name, position), false, from_module, declared) is owner:
+                        narrowest <- owner.seen_in if owner.seen_in != "" and (narrowest == "" or pma_within_module(owner.seen_in, narrowest))
+                return narrowest
+
+        # Whether the compiler made the declaration NAME, as the copy of a function for one handler
+        # of its effects. The function that the source declares is read itself.
+        def spt_is_generated(name: sview) -> bool:
+            can Abort.Panic:
+                (name.len >= 9 and name[0:9] == "__effect_") or (name.len >= 11 and name[0:11] == "__handler__")
+
+        def spt_place(kind: sview, name: sview @source, position: Ast::Pos, module_name: sview @source, limit: sview @source, index: PrivateMemberIndex&, declared: DeclaredTypes&, table: SymbolTable&) -> ShowingPlace:
+            can Memory.Allocate, Abort.Panic:
+                hidden: sview @source = dtr_seen_in(module_name, dtr_is_private_at(index, name, position.offset), index)
+                is_exported: bool = hidden != "" and dtr_is_exported(name, module_name, declared)
+                narrower: sview @source = limit if limit != "" and (hidden == "" or pma_within_module(limit, hidden)) else hidden
+                return ShowingPlace{kind: "exported function" if is_exported and kind == "public function" else kind, name: name, module: module_name, seen_in: "" if is_exported else narrower, position: position, reported: table.diagnostics.count}
+
+        def spt_declaration(declaration: Ast::Decl, module_name: sview @source, limit: sview @source, file: Ast::File&, annotations: darray[Ast::EnumAnnotation]&, index: PrivateMemberIndex&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match declaration:
+                    Decl.Func(name, parameters, result, _, effects, _, position):
+                        return if spt_is_generated(name)
+                        function_place: ShowingPlace = spt_place("public function", name, position, module_name, limit, index, declared, table)
+                        for parameter in parameters |table|:
+                            table <- spt_type(parameter.type_expression, function_place, file, annotations, declared, table) if not pma_carries_capture(parameter.name)
+                        table <- spt_type(result_type, function_place, file, annotations, declared, table) if result is result_type
+                        table <- spt_error_families(position.offset, position, function_place, file, annotations, declared, table)
+                        table <- spt_effects(effects, function_place, file, declared, table)
+                        table <- spt_bounds(function_place, file, annotations, declared, table)
+                    Decl.Struct(name, members, _, _, _, _, position):
+                        return if pma_carries_capture(name) or spt_is_generated(name)
+                        struct_place: mutable ShowingPlace = spt_place("public field", name, position, module_name, limit, index, declared, table)
+                        for member in members |table, struct_place|:
+                            struct_place.part <- member.name
+                            table <- spt_type(member.type_expression, struct_place, file, annotations, declared, table) if not member.is_private
+                    Decl.Enum(name, variants, _, _, position):
+                        return if spt_is_generated(name)
+                        enum_place: mutable ShowingPlace = spt_place("public variant", name, position, module_name, limit, index, declared, table)
+                        for variant in variants |table, enum_place|:
+                            enum_place.part <- variant.name
+                            table <- spt_types(variant.fields, enum_place, file, annotations, declared, table)
+                    Decl.Alias(name, target, position):
+                        alias_place: ShowingPlace = spt_place("public type", name, position, module_name, limit, index, declared, table)
+                        table <- spt_type(target, alias_place, file, annotations, declared, table)
+                    Decl.Extern(name, param_start, arity, _, true, result_type, _, position):
+                        is_export: bool = any row in dtr_rows(&declared.notes, position.offset.u64()) where annotations[row].name == "__export_fn"
+                        extern_place: mutable ShowingPlace = spt_place("public function", name, position, module_name, limit, index, declared, table)
+                        extern_place.seen_in <- "" if is_export
+                        extern_place.kind <- "exported function" if is_export
+                        table <- spt_extern(param_start.usize(), arity.usize(), result_type, extern_place, file, annotations, declared, table)
+                    _:
+                        pass
+
+        def spt_declarations(declarations: darray[Ast::Decl], module_name: sview @source, limit: sview @source, file: Ast::File&, annotations: darray[Ast::EnumAnnotation]&, index: PrivateMemberIndex&, declared: DeclaredTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table| -> table:
+                    match declaration:
+                        Decl.Module(name, body, _):
+                            table <- spt_declarations(body, name, limit, file, annotations, index, declared, table)
+                        Decl.Scoped(body, position):
+                            branch_row: usize = pma_static_if_row_for_position(file, position)
+                            if branch_row < file.static_if_lines.count:
+                                branch: (known: bool, selected: bool) = pma_static_if_row_selection(file, branch_row, module_name, table)
+                                continue if branch.known and not branch.selected
+                            inner_limit: sview @source = spt_impl_limit(position, module_name, limit, annotations, declared)
+                            table <- spt_declarations(body, module_name, inner_limit, file, annotations, index, declared, table)
+                        _:
+                            table <- spt_declaration(declaration, module_name, limit, file, annotations, index, declared, table)
+
+        def check_shown_private_types(file: Ast::File&, index: PrivateMemberIndex&, annotations: darray[Ast::EnumAnnotation]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                declared: mutable DeclaredTypes = DeclaredTypes{}
+                dtr_collect_declarations(file.top_decls, "", index, declared) can Global{Read,Write}
+                dtr_collect_annotations(annotations, index, declared) can Global{Read,Write}
+                hides_a_type: bool = any declared_type in declared.types where declared_type.seen_in != ""
+                return if not hides_a_type
+                table <- check_private_effect_references(annotations, declared, table)
+                dtr_collect_function_types(file, declared) can Global{Read,Write}
+                table <- spt_declarations(file.top_decls, "", "", file, annotations, index, declared, table)

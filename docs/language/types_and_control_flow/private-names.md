@@ -40,6 +40,48 @@ def larger() -> i64:
 Stage0 has no method calls of functions that lie in a module and are not imported, so it refuses
 `3.i64().doubled()` whether `doubled` is private or not.
 
+## A public declaration shows no private type
+
+What a module offers must be usable with what it offers. A public function may not have a type
+that is private to its module in its parameters, its result, its error families, its effects or
+the bounds of its type parameters. Neither may a public field, the payload of a public enum's
+variant, or a public type alias:
+
+```elisa
+module Shop:
+    private:
+        struct Price:
+            amount: i64
+
+    public:
+        def cheapest() -> Price:       # error
+            Price{amount: 1}
+```
+
+```
+public function "cheapest" shows "Price", which is private to module "Shop" (declared at shop.elisa:3:9-14);
+make "cheapest" private too, or make "Price" public, for example as a struct with private fields
+```
+
+A type inside another one counts as well, as in `darray[Price]`, `Price?`, `Price&` and
+`fn(Price) -> i64`. What counts is where a name can be used: a module inside `Shop` that is itself
+private may show `Price`, and one that is public may not. A function that a program exports is
+public wherever it stands. The methods of a private type, and of an `impl` of a private protocol,
+are no fault, because they are reached only through the type.
+
+A type that others may hold but not look into is a public struct with private fields:
+
+```elisa
+module Shop:
+    public:
+        struct Price:
+            private:
+                amount: i64
+```
+
+Stage0 accepts such declarations. Checked by `shown_private_types_smoke.sh` in
+`test/parity/modules_and_visibility/public_signatures/`.
+
 ## Including a file inside a module
 
 An `include` at the start of a line declares a file's names at the top of the program. One that
