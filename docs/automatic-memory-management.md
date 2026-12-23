@@ -64,6 +64,10 @@ Each fix restores the invariant at one decision point:
    `growth_root_name` now sees through `&x` and `move x`. A ref local whose
    referent is unknown grows in the function's outermost arena, not the
    innermost one.
+   A local that names an array of a parameter once more grows it in the region
+   of that parameter (`ref_alias_collect`): a copy of the reference or of an
+   optional reference, what `get`, `is`, `while` or an arm of a `match` finds in
+   one, also inside a block that gives a value.
 4. **`__drop__` types are affine** (`symbols.elisa`). A struct with a destructor
    cannot be implicitly copied, or two scopes would run the destructor on the
    same storage. The diagnostic text matches stage0 ("linear value ... must be

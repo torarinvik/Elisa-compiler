@@ -7,6 +7,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
@@ -26,7 +27,7 @@ cc "$TMP_DIR/stage0.o" -o "$TMP_DIR/stage0"
 # A declined function is the failure mode this guards, and stage1 can still
 # write an object while declining -- so check the marker, not just the status.
 "$STAGE1" -emit llvm -o "$TMP_DIR/stage1.ll" "$FIXTURE" >/dev/null 2>&1
-! rg -q '!elisa\.declined' "$TMP_DIR/stage1.ll"
+must_fail rg -q '!elisa\.declined' "$TMP_DIR/stage1.ll"
 
 set +e
 "$TMP_DIR/stage0"; stage0_status=$?

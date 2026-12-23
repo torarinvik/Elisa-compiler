@@ -66,10 +66,11 @@ ELISA_ALLOW_STALE_STAGE0=1 "$STAGE0" -emit llvm -O0 -o "$WORK/pos0.ll" "$POS"
 python3 - "$WORK/stage0.ll" "$WORK/stage1.ll" "$WORK/pos0.ll" "$WORK/pos1.ll" <<'PY'
 import re, sys
 ALLOWED = {"ctx_fstr_alloc", "arena_dict_reserve__i64"}
+# Stage0 aligns x86 functions to two bytes and writes so behind their attributes.
 def arities(path):
     table = {}
     for line in open(path):
-        m = re.match(r'define [^@]*@("?[^(" ]+"?)\((.*)\)\s*(#\d+)?\s*\{', line)
+        m = re.match(r'define [^@]*@("?[^(" ]+"?)\((.*)\)\s*(#\d+)?\s*(?:align \d+\s*)?\{', line)
         if not m:
             continue
         args = m.group(2).strip()

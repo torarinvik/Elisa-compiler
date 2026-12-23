@@ -34,7 +34,9 @@ The `pymodule-so` driver handles this link automatically.
 
 A module that calls a library, through `extern` functions, names it with
 `-l` and the folder it is in with `-L`. `-link` hands the linker anything
-else, such as `-link "-framework Accelerate"`.
+else, such as `-link "-framework Accelerate"`. On Linux a module that calls a
+function which nothing defines is refused with the function's name; macOS looks
+every name up when the module is imported.
 
 The interface declares every record of the unit's own sources. A record of the
 standard library is declared only where an exported function or constant
@@ -92,12 +94,17 @@ Python has no 16-bit float, so an exported function cannot take or return an
 `f16`: building the extension stops with an error naming the function. Export
 an adapter that converts to and from `f32` instead.
 
-A const enum, as a parameter, a result or a record field, crosses as the
-integer it is stored as, range-checked against that integer type. Write it
-with its module path, `Activation::Kind`, to name one module's enum where
-another module declares an enum of the same name. The path names the enum in
-any `extend` of that module as well, and a view field of such an enum takes a
-buffer of its integer type.
+A parameter `value: T? = null`, where `T` is a number, `bool`, an enum or a
+text, may be left out in Python or given as `None`.
+
+An enum, as a parameter, a result, a record field or a list element, crosses as
+the integer it is stored as, range-checked against that integer type: `i32` for
+a plain enum, and for a const enum the type it is declared `of`. A const enum
+declared without one is refused, since it may be narrower than any type of C.
+Write an enum with its module path, `Activation::Kind`, to name one module's
+enum where another module declares an enum of the same name. The path names the
+enum in any `extend` of that module as well, and a view field of such an enum
+takes a buffer of its integer type.
 
 Text inputs accept `str` or UTF-8 `bytes`, including inside records and
 containers. Invalid UTF-8 is rejected before calling native code. `cstr`

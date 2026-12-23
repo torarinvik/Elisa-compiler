@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
@@ -38,7 +39,7 @@ stage0_result=$?
 "$WORK/stage1"
 stage1_result=$?
 set -e
-[[ "$stage0_result" -eq 42 && "$stage1_result" -eq 42 ]]
+[[ "$stage0_result" -eq 42 && "$stage1_result" -eq 42 ]] || failed_here
 
 # Stage1's translator-facing ABI also accepts the nullable form emitted for a
 # C function pointer. Exercise the callback from C so a pointer-to-slot mistake
@@ -54,6 +55,6 @@ set +e
 "$WORK/optional-callback"
 optional_callback_result=$?
 set -e
-[[ "$optional_callback_result" -eq 42 ]]
+[[ "$optional_callback_result" -eq 42 ]] || failed_here
 
 echo "fn-typed extern struct-ref smoke OK (stage0/stage1); nullable C callback ABI OK (stage1)"

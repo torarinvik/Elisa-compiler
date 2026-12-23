@@ -100,7 +100,7 @@ def _link_exe_flags() -> str:
         return ""
     if sys.platform == "win32":
         return ""
-    flags = "-no-pie -Wl,--unresolved-symbols=ignore-all"
+    flags = "-no-pie"
     if LINUX and "-ldl" not in LLVM_LIBS:
         flags += " -ldl"
     return flags

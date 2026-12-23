@@ -70,16 +70,22 @@ if [[ "${1:-}" == "--exec-one" ]]; then
     _command=(nice -n "${ELISA_GATE_NICE:-10}" "${_command[@]}")
   fi
   if "${_command[@]}" >"$_log" 2>&1; then _st=ok; else _st=FAIL; fi
+  # A check that finds a tool missing says SKIP in its last line and succeeds. It has shown
+  # nothing, so it is no pass, and it is not remembered as one.
+  if [[ "$_st" == ok ]] && grep -v '^[[:space:]]*$' "$_log" | tail -1 | grep -qE '(^|[^A-Za-z_])SKIP([^A-Za-z_]|$)'; then _st=SKIP; fi
   _el=$((SECONDS - _t0))
   _result="$_rd/$(printf '%s' "$_name" | tr -c 'A-Za-z0-9_.-' '_').result"
   { printf '%s\t%s\t%s\n' "$_st" "$_el" "$_name"
     [[ "$_st" == FAIL ]] && tail -3 "$_log" | sed 's/^/       /'
+    [[ "$_st" == SKIP ]] && grep -v '^[[:space:]]*$' "$_log" | tail -1 | cut -c1-160
   } > "$_result"
   # The whole log of a failing check, kept in build/gate-failures with the result row.
   [[ "$_st" == FAIL ]] && cp "$_log" "${_result%.result}.log"
   if [[ "$_st" == ok && -n "$_cachefile" ]]; then
     mkdir -p "$_cachedir" && printf '%s' "$_key" > "$_cachefile"
     rm -f "$_cachefile.fail" "$_cachefile.fail.log"
+  elif [[ "$_st" == SKIP && -n "$_cachefile" ]]; then
+    rm -f "$_cachefile" "$_cachefile.fail" "$_cachefile.fail.log"
   elif [[ -n "$_cachefile" ]]; then
     # Key, then the result row and its tail, so a replay prints what the run printed.
     rm -f "$_cachefile"
@@ -100,6 +106,11 @@ fi
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 . "$REPO_ROOT/scripts/platform.sh"
+# The Python module checks build for Python 3.14 and leave themselves out without it. Another
+# version with its headers proves the same, so take 3.12 where only that is there.
+if [[ -z "${PYTHON_BIN:-}" && ! -x "$ELISA_PYTHON314_BIN" && -x "$ELISA_PYTHON312_BIN" && -x "$ELISA_PYTHON312_CONFIG" ]]; then
+  export PYTHON_BIN="$ELISA_PYTHON312_BIN" PYTHON_CONFIG="$ELISA_PYTHON312_CONFIG"
+fi
 # The Stage0 tree is ELISA_CORE, else the checkout whose sources ELISA_STAGE0_SOURCE_ROOT
 # names (<core>/compiler), else the one that holds ELISACORE_BIN (<core>/compiler/bin/elisac),
 # else the Elisa-core checkout beside this repository. An installed ELISACORE_BIN lies
@@ -426,16 +437,21 @@ gate_reporter_built || exit 2
 unset ELISA_GATE_DISPATCH_LIBRARY_PATH_SET ELISA_GATE_DISPATCH_LIBRARY_PATH_VALUE
 unset ELISA_GATE_DISPATCH_SDKROOT_SET ELISA_GATE_DISPATCH_SDKROOT_VALUE
 
+skipped_checks=()
 for f in "$resultdir"/*.result; do
   [[ -f "$f" ]] || continue
   st="$(head -1 "$f" | cut -f1)"
   el="$(head -1 "$f" | cut -f2)"
   nm="$(head -1 "$f" | cut -f3-)"
   [[ "$st" == FAIL ]] && { printf '  FAIL %s\n' "$nm"; tail -n +2 "$f"; }
+  if [[ "$st" == SKIP ]]; then
+    skipped_checks+=("$nm: $(sed -n 2p "$f")")
+    continue
+  fi
   printf '%s\t%s\n' "$el" "$nm" >> "$timings_file"
   if [[ "$st" == ok ]]; then pass=$((pass + 1)); else fail=$((fail + 1)); failed_names+=("$nm"); fi
 done
-recorded_checks=$((pass + fail))
+recorded_checks=$((pass + fail + ${#skipped_checks[@]}))
 if ! gate_freshness_close; then
   echo "parity gate INCONCLUSIVE: the checks ran against a product that is no longer fresh" >&2
   fail=$((fail + 1))
@@ -465,7 +481,7 @@ if [[ $fail -ne 0 ]]; then
 fi
 rm -rf "$resultdir"
 if [[ -n "${ELISA_GATE_LOG_DIR:-}" && -d "$ELISA_GATE_LOG_DIR" ]]; then
-  # Passing checks whose output admits to skipping work: green, but not measured.
+  # Checks that skipped themselves, and passing ones that left out some of their cases.
   skipped_logs="$(grep -l -E '(^|[^A-Za-z_])SKIP([^A-Za-z_]|$)' "$ELISA_GATE_LOG_DIR"/*.log 2>/dev/null || true)"
   if [[ -n "$skipped_logs" ]]; then
     echo "checks whose log mentions SKIP ($(printf '%s\n' "$skipped_logs" | wc -l | tr -d ' ')), logs in $ELISA_GATE_LOG_DIR:"
@@ -496,6 +512,11 @@ if [[ -n "${ELISA_S0_CACHE_STATS:-}" && -f "$ELISA_S0_CACHE_STATS" ]]; then
   rm -f "$ELISA_S0_CACHE_STATS"
 fi
 echo "----------------------------------------"
+echo "$pass passed, $fail failed, ${#skipped_checks[@]} skipped"
+if [[ ${#skipped_checks[@]} -ne 0 ]]; then
+  echo "skipped, so nothing is known of them here:"
+  printf '  - %s\n' "${skipped_checks[@]}"
+fi
 if [[ $fail -eq 0 ]]; then
   if [[ "$GATE_PROFILE" == full || "$GATE_PROFILE" == nightly ]]; then
     echo "stage1 parity gate OK: $pass checks passed"

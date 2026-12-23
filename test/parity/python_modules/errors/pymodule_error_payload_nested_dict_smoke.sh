@@ -43,7 +43,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/error_payload_nested_dict.cpython-314-darwin.so" \
+    -o "$WORK/error_payload_nested_dict.so" \
     "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_nested_dict.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

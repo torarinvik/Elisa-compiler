@@ -88,7 +88,7 @@ expect_sliced_run() {
             fail "$compiler refused $what"
         }
         if [[ -x "$CLANG" && -f "$RUNTIME" ]]; then
-            "$CLANG" -o "$WORK/$fixture.$compiler" "$WORK/$fixture.$compiler.o" "$RUNTIME" || fail "$compiler: $fixture does not link"
+            "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/$fixture.$compiler" "$WORK/$fixture.$compiler.o" "$RUNTIME" || fail "$compiler: $fixture does not link"
             status=0
             "$WORK/$fixture.$compiler" || status=$?
             [[ "$status" == 28 ]] || fail "$compiler: $fixture returned $status, not 28"

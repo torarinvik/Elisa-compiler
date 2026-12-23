@@ -10,7 +10,7 @@ CASES = {
     ),
     "extern exact grant": (
         "# strict\n# unsafe\n"
-        "extern foreign() -> i64\n"
+        "@link_name(clock)\nextern foreign() -> i64\n"
         "def bad() -> i64:\n    can Unsafe.RawExtern:\n        return foreign()\n"
         "def main() -> i64:\n    return 0\n",
         None,
@@ -28,7 +28,7 @@ CASES = {
     ),
     "extern in match arm under exact grant": (
         "# strict\n# unsafe\n"
-        "extern foreign() -> i64\n"
+        "@link_name(clock)\nextern foreign() -> i64\n"
         "def bad(flag: i64) -> i64:\n"
         "    match flag:\n"
         "        0:\n"

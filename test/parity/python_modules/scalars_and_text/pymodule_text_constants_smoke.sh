@@ -34,7 +34,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/text_constants.cpython-314-darwin.so" \
+    -o "$WORK/text_constants.so" \
     "$ROOT/test/repro/python_modules/exports_and_names/pymodule_text_constants.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

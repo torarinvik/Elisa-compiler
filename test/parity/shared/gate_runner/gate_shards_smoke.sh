@@ -20,6 +20,7 @@
 # 7. While the shared reporter is built, only checks whose script says it never uses it
 #    (`# gate-reporter: none`) start, on one worker fewer; the others wait for its status, and
 #    none of them starts when its build fails.
+# 8. A check that skipped itself is recorded as skipped, not as passed.
 set -uo pipefail
 # A gate that runs this smoke may sample or scale its own sweeps, or be building its reporter;
 # each case below sets what it tests.
@@ -75,6 +76,17 @@ done
 ( ELISA_GATE_SHARD=9/9 gate_shard_nothing_to_do "probe" 7 ) >/dev/null || fail "an empty shard did not pass"
 
 # 2. The fuzz shards hold every mutant of the whole corpus once, with the same label and bytes.
+# A check that succeeds with SKIP in its last line has a result of its own; SKIP further up
+# tells of a case left out and does not make the check a skipped one.
+expect_result() { # WANTED TEXT
+    printf 'cat <<"TEXT"\n%s\nTEXT\n' "$2" > "$WORK/result_case.sh"
+    mkdir -p "$WORK/results"
+    ELISA_GATE_NO_CACHE=1 ELISA_GATE_LOG_DIR= bash "$REPO_ROOT/test/parity/run_all.sh" --exec-one "$WORK/results" result_case "$WORK/result_case.sh" > /dev/null
+    [ "$(head -1 "$WORK/results/result_case.result" | cut -f1)" = "$1" ] || fail "a check that prints '$2' is not recorded as $1"
+}
+expect_result SKIP 'module smoke SKIP (no Python)'
+expect_result ok $'SKIP one case\nmodule smoke OK'
+expect_result ok 'module smoke OK'
 fuzz_list() {
     ELISA_GATE_SHARD="$1" REPO_ROOT="$REPO_ROOT" python3 - "$REPO_ROOT/test/breadth" <<'PYTHON'
 import hashlib, sys
@@ -82,7 +94,9 @@ sys.path.insert(0, sys.argv[1])
 import malformed_input_fuzz as fuzz
 def record(case):
     index, name, data, _ = case
-    print(index, name, hashlib.sha256(data).hexdigest(), flush=True)
+    # The fuzz checks on several threads: one write for the whole line keeps lines apart.
+    sys.stdout.write(f"{index} {name} {hashlib.sha256(data).hexdigest()}\n")
+    sys.stdout.flush()
     return False
 fuzz.check_case = record
 sys.exit(fuzz.main())

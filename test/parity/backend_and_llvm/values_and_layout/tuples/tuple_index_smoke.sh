@@ -42,7 +42,7 @@ for program in tuple_index_run tuple_index_place_run; do
                 echo "  no runtime object to link: $program was not run"
                 continue
             fi
-            "$CLANG" -o "$WORK/program" "$WORK/program.o" "$RUNTIME" || fail "$compiler $level: $program does not link"
+            "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/program" "$WORK/program.o" "$RUNTIME" || fail "$compiler $level: $program does not link"
             status=0
             elisa_run_timeout 10 "$WORK/program" || status=$?
             [[ "$status" == 0 ]] || fail "$compiler $level: check $status of $program failed"

@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
@@ -63,7 +64,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/errors.cpython-314-darwin.so" \
+    -o "$WORK/errors.so" \
     "$ROOT/test/repro/python_modules/errors/pymodule_errors.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
@@ -271,7 +272,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/payload_errors.cpython-314-darwin.so" \
+    -o "$WORK/payload_errors.so" \
     "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload.elisa" >/dev/null
 
 grep -A1 -F 'class MixedPayloadError(ElisaError):' "$WORK/payload_errors.pyi" | grep -Fq 'payload: int | None'
@@ -330,7 +331,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/payload_text.cpython-314-darwin.so" \
+    -o "$WORK/payload_text.so" \
     "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_text.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
@@ -379,7 +380,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/payload_multi.cpython-314-darwin.so" \
+    -o "$WORK/payload_multi.so" \
     "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_multi.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import payload_multi
@@ -429,7 +430,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/error_payload_darray.cpython-314-darwin.so" \
+    -o "$WORK/error_payload_darray.so" \
     "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_darray.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import error_payload_darray
@@ -477,7 +478,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/error_payload_view.cpython-314-darwin.so" \
+    -o "$WORK/error_payload_view.so" \
     "$ROOT/test/repro/python_modules/error_payloads/pymodule_error_payload_view.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import error_payload_view
@@ -501,7 +502,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/container_errors.cpython-314-darwin.so" \
+    -o "$WORK/container_errors.so" \
     "$ROOT/test/repro/python_modules/errors/pymodule_error_darray.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import container_errors
@@ -510,7 +511,7 @@ assert container_errors.count() == {}
 PY
 
 if bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/unsupported_target.cpython-314-darwin.so" \
+    -o "$WORK/unsupported_target.so" \
     "$ROOT/test/repro/python_modules/unsupported_shapes/pymodule_unsupported_target.elisa" >"$WORK/unsupported.log" 2>&1; then
     echo "unsupported native pymodule target should be rejected before linking" >&2
     exit 1
@@ -519,6 +520,6 @@ fi
 # could not lower, and leaves no importable-but-broken module behind.
 grep -Fq "the object does not define: unsupported_literal@" "$WORK/unsupported.log"
 grep -Fq "no artifact was written" "$WORK/unsupported.log"
-[[ ! -e "$WORK/unsupported_target.cpython-314-darwin.so" ]]
+[[ ! -e "$WORK/unsupported_target.so" ]] || failed_here
 
 echo "pymodule errors smoke OK"

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # A nursery is written `nursery:`, `nursery workers(N):` or `nursery on(pool):` (docs/09).
 # `workers` is part of that syntax, not a name: the nursery's pool has a name no source can
 # spell, so the body may read a local called `workers`, and the program runs on both
@@ -58,7 +59,7 @@ def main() -> i32:
 ELISA
 
 "$ELISACORE_BIN" -emit obj -o "$WORK/named_local.stage0.o" "$WORK/named_local.elisa" >"$WORK/named_local.stage0" 2>&1 || { cat "$WORK/named_local.stage0" >&2; fail "stage0 refused a nursery whose body reads a local called workers"; }
-"$CLANG" -o "$WORK/named_local.stage0" "$WORK/named_local.stage0.o" -lpthread || fail "stage0's program does not link"
+"$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/named_local.stage0" "$WORK/named_local.stage0.o" -lpthread || fail "stage0's program does not link"
 "$WORK/named_local.stage0" || fail "stage0's program did not return 0"
 "$STAGE1" -emit exe -o "$WORK/named_local" "$WORK/named_local.elisa" >"$WORK/named_local.stage1" 2>&1 || { cat "$WORK/named_local.stage1" >&2; fail "stage1 refused a nursery whose body reads a local called workers"; }
 "$WORK/named_local" || fail "stage1's program did not return 0"

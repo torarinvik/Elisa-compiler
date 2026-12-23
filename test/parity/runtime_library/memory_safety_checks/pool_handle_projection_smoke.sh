@@ -14,6 +14,6 @@ ELISA_STAGE1_BIN="$STAGE1" bash "$ROOT/scripts/elisac_stage1.sh" -emit obj -O0 -
 read -r -a llvm_ldflags <<< "$("$LLVM_CONFIG" --ldflags)"
 read -r -a llvm_libs <<< "$("$LLVM_CONFIG" --libs --system-libs | tr '\n' ' ')"
 read -r -a host_flags <<< "$ELISA_LINK_EXE_FLAGS"
-"$CLANG" "$WORK/probe.o" "$RUNTIME" "${llvm_ldflags[@]}" "${llvm_libs[@]}" ${host_flags[@]+"${host_flags[@]}"} "$ELISA_LD_ALLOW_UNDEFINED" -o "$WORK/probe"
+"$CLANG" "$WORK/probe.o" "$RUNTIME" "${llvm_ldflags[@]}" "${llvm_libs[@]}" ${host_flags[@]+"${host_flags[@]}"} $ELISA_LD_ALLOW_UNDEFINED -o "$WORK/probe"
 "$WORK/probe"
 echo 'pool handle projection fallback smoke OK'

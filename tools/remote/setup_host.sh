@@ -9,8 +9,7 @@
 # ELISA_REMOTE_LLVM major), the pinned z3 release binary (apt's older z3 is much slower
 # on contract-bearing compiles), the pinned Go, Node and ripgrep releases, and
 # the clang shim at /root/elisa/bin/clang (= tools/remote/clang_shim: dead_strip -> --gc-sections, drop
-# -stack_size, -lLLVM -> the selected LLVM shared library, -no-pie +
-# --unresolved-symbols=ignore-all on links).
+# -stack_size, -lLLVM -> the selected LLVM shared library, -no-pie on links).
 # Work dir: /root/elisa. The box is SHARED (another session uses clang-19 from apt): nothing
 # here touches /usr/local/bin, the default clang, update-alternatives or any global PATH.
 # Our shim, z3 and llvm-config live in /root/elisa/bin and only our scripts put it on PATH.

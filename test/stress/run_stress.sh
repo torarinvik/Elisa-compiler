@@ -11,7 +11,7 @@
 # A failure record keeps: the source (copied), the exact command, seed/index, both compiler
 # revisions, the exit code and stderr, and a native backtrace when a compiler crashed (rc >= 128)
 # and lldb is present. Classification is separate from failure: TOOL_MISSING (clang, node,
-# runtime object, a compiler) exits 2 before any case runs; RESOURCE (timeout, ulimit kill) is
+# runtime object, a compiler) exits 2 before any case runs; RESOURCE (timeout, memory guard) is
 # counted apart from FAIL (wrong answer, wrong acceptance, crash).
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -26,6 +26,8 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-stress.XXXXXX")"; CORPUS="$WORK/corpus"
 python3 "$ROOT/test/stress/gen_module_private.py" "$SEED" "$COUNT" "$CORPUS" || { echo "TOOL_MISSING generator failed"; exit 2; }
 S0REV="$(git -C "$(dirname "$STAGE0")" rev-parse --short HEAD 2>/dev/null || echo unknown)"; S1REV="$(git -C "$ROOT" rev-parse --short HEAD)"
 pass=0; fail=0; resource=0
+# The compiler may use 6 GB, which its wrapper watches. A limit on addresses (ulimit -v) says
+# nothing about that: the compiler reserves far more than it uses, and macOS knows no such limit.
 record() { # name class rc cmd
   cp "$CORPUS/$1.elisa" "$OUT/$1.elisa"
   printf 'name=%s class=%s rc=%s seed=%s stage0=%s stage1=%s\nsource=%s\ncmd=%s\n' "$1" "$2" "$3" "$SEED" "$S0REV" "$S1REV" "$OUT/$1.elisa" "$4" > "$OUT/$1.record"
@@ -36,16 +38,16 @@ for src in "$CORPUS"/*.elisa; do
   name="$(basename "$src" .elisa)"
   cmd0="timeout 120 '$STAGE0' -emit obj -O0 -o '$OUT/$name.s0.o' '$src'"
   bash -c "$cmd0" > "$OUT/$name.s0.err" 2>&1; rc0=$?
-  cmd="ulimit -v 6000000 2>/dev/null; timeout 120 '$STAGE1' -emit obj -o '$OUT/$name.o' '$src'"
+  cmd="ELISA_STAGE1_MAX_RSS_KB=6000000 timeout 120 '$STAGE1' -emit obj -o '$OUT/$name.o' '$src'"
   bash -c "$cmd" > "$OUT/$name.err" 2>&1; rc=$?
   if [[ "$name" == *.bad ]]; then
-    if [[ $rc -eq 124 || $rc -ge 137 ]]; then record "$name" RESOURCE $rc "$cmd"; resource=$((resource+1))
+    if [[ $rc -eq 124 || $rc -eq 125 || $rc -ge 137 ]]; then record "$name" RESOURCE $rc "$cmd"; resource=$((resource+1))
     elif [[ $rc0 -eq 0 ]]; then echo "stage0 ACCEPTED the malformed variant" >> "$OUT/$name.err"; record "$name" FAIL "$rc/$rc0" "$cmd0"; fail=$((fail+1))
     elif [[ $rc -ne 0 && "$(first_line "$OUT/$name.err")" == "$(first_line "$OUT/$name.s0.err")" ]]; then pass=$((pass+1))
     else echo "want: $(first_line "$OUT/$name.s0.err")" >> "$OUT/$name.err"; record "$name" FAIL $rc "$cmd"; fail=$((fail+1)); fi
     continue
   fi
-  if [[ $rc -eq 124 || $rc -eq 137 ]]; then record "$name" RESOURCE $rc "$cmd"; resource=$((resource+1)); continue; fi
+  if [[ $rc -eq 124 || $rc -eq 125 || $rc -eq 137 ]]; then record "$name" RESOURCE $rc "$cmd"; resource=$((resource+1)); continue; fi
   if [[ $rc0 -ne 0 ]]; then cat "$OUT/$name.s0.err" >> "$OUT/$name.err"; record "$name" FAIL "stage0=$rc0" "$cmd0"; fail=$((fail+1)); continue; fi
   if [[ $rc -ne 0 ]]; then
     [[ $rc -ge 128 && -n "$(command -v lldb)" ]] && lldb --batch -o run -o bt -- "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" -emit obj -o "$OUT/$name.o" "$src" >> "$OUT/$name.err" 2>&1

@@ -49,7 +49,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/struct_nested_dict_darrays.cpython-314-darwin.so" \
+    -o "$WORK/struct_nested_dict_darrays.so" \
     "$ROOT/test/repro/python_modules/dictionaries/pymodule_struct_nested_dict_darrays.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

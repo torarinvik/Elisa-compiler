@@ -21,7 +21,7 @@ fi
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/callables.cpython-314-darwin.so" \
+    -o "$WORK/callables.so" \
     "$ROOT/test/repro/python_modules/object_semantics/pymodule_callables.elisa" >/dev/null
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c -o "$WORK/callables.c" \

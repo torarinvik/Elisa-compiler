@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # A clone allocates where it is made, so a clone made inside a `region` block lives in that
 # region. Every spelling, including an explicit constructor, must reject
 # storing a fresh copy into a longer-lived binding. Exercise independent
@@ -39,7 +40,7 @@ for fixture in accept_inner accept_constructors; do
   for opt in -O0 -O2; do
     if ! "$ELISAC" "$opt" -emit obj -o "$work/accept.o" "$FIXTURES/$fixture.elisa" > "$work/out.txt" 2>&1; then
       fail "$fixture $opt rejected: $(grep -v 'warning:' "$work/out.txt" | head -1 || true)"
-    elif ! cc "$work/accept.o" "$RUNTIME" -o "$work/accept" 2> "$work/link.txt"; then
+    elif ! cc $ELISA_LINK_EXE_FLAGS "$work/accept.o" "$RUNTIME" -o "$work/accept" 2> "$work/link.txt"; then
       fail "$fixture $opt does not link"
     else
       "$work/accept" || fail "$fixture $opt exited $?"

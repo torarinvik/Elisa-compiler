@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # `dst.extend(make())` copies a call's elements into a parameter's storage. The call is bound
 # to the parameter's region (the callee takes it as a hidden argument), so nothing escapes,
 # whatever the element type: stage0 accepts every such extend and so must stage1, and the
@@ -32,7 +33,7 @@ expect_run() {
   local fixture="$1"
   if ! "$ELISAC" -emit obj -o "$work/$fixture.o" "$FIXTURES/$fixture.elisa" > "$work/out.txt" 2>&1; then
     fail "$fixture: rejected: $(grep -v 'warning:' "$work/out.txt" | head -1 || true)"
-  elif ! cc "$work/$fixture.o" "$RUNTIME" -o "$work/$fixture" 2> "$work/link.txt"; then
+  elif ! cc $ELISA_LINK_EXE_FLAGS "$work/$fixture.o" "$RUNTIME" -o "$work/$fixture" 2> "$work/link.txt"; then
     fail "$fixture: does not link"
   elif ! "$work/$fixture"; then
     fail "$fixture: exited $?"

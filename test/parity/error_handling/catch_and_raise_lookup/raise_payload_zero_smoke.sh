@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # A `raise` must zero the payload out-param with a zero OF THE PAYLOAD TYPE. stage1 stored an
 # `i64 0` through the slot regardless of the payload, so a `bool`/`u8`/`i32 error[E]` callee
 # wrote 8 bytes into the caller's narrower `call.error.out` alloca -- a stack smash that was
@@ -19,7 +20,7 @@ bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 
 "$STAGE0" -emit obj -O0 -o "$WORK/stage0.o" "$FIXTURE"
-cc "$WORK/stage0.o" -o "$WORK/stage0"
+cc $ELISA_LINK_EXE_FLAGS "$WORK/stage0.o" -o "$WORK/stage0"
 "$STAGE1" -emit exe -O0 -o "$WORK/stage1" "$FIXTURE"
 set +e
 "$WORK/stage0"; rc0=$?

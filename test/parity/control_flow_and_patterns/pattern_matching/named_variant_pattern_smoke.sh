@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # docs/122 §5.7 named variant patterns, `Enum.Variant(field: p, _)`, against stage0.
 # Runnable fixtures must exit with the same code under both compilers, fixtures without
 # `main` must be accepted by both, and each .neg fixture must be rejected by both, with
@@ -35,8 +36,8 @@ for src in "$DIR"/*.elisa "$REPO_ROOT/test/fixtures/loops_and_comprehensions/loo
 		ELISA_ALLOW_STALE_STAGE1=1 "$STAGE1" "$src" -o "$WORK/s1.o" || fail "$name: stage1 rejected"
 		continue
 	fi
-	"$ELISACORE_BIN" "$src" -emit obj -o "$WORK/s0.o" && clang -o "$WORK/s0" "$WORK/s0.o" "$RUNTIME_OBJ" || { fail "$name: stage0 build"; continue; }
-	ELISA_ALLOW_STALE_STAGE1=1 "$STAGE1" "$src" -o "$WORK/s1.o" && clang -o "$WORK/s1" "$WORK/s1.o" "$RUNTIME_OBJ" || { fail "$name: stage1 build"; continue; }
+	"$ELISACORE_BIN" "$src" -emit obj -o "$WORK/s0.o" && clang $ELISA_LINK_EXE_FLAGS -o "$WORK/s0" "$WORK/s0.o" "$RUNTIME_OBJ" || { fail "$name: stage0 build"; continue; }
+	ELISA_ALLOW_STALE_STAGE1=1 "$STAGE1" "$src" -o "$WORK/s1.o" && clang $ELISA_LINK_EXE_FLAGS -o "$WORK/s1" "$WORK/s1.o" "$RUNTIME_OBJ" || { fail "$name: stage1 build"; continue; }
 	"$WORK/s0"; s0_rc=$?
 	"$WORK/s1"; s1_rc=$?
 	[[ "$s0_rc" == "$s1_rc" ]] || fail "$name: stage0 exit $s0_rc, stage1 exit $s1_rc"

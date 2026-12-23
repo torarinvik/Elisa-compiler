@@ -22,7 +22,7 @@ grep -q 'cannot propagate E from a function returning F' <<< "$catch_variant_nam
     echo "try_fallible FAILED: fieldless Catch error variant shadowed the outer fallible value: $catch_variant_name_does_not_bind_success_payload"
     exit 1
 }
-! grep -q 'try requires a fallible expression' <<< "$catch_variant_name_does_not_bind_success_payload"
+must_fail grep -q 'try requires a fallible expression' <<< "$catch_variant_name_does_not_bind_success_payload"
 
 typed_local_error_union_catch_payload=$(printf 'error E:\n    Bad\ndef load() -> i64 error[E]:\n    return 1\ndef bad() -> i64:\n    wrapped: i64 error[E] = load()\n    result = catch wrapped:\n        success:\n            success\n        error problem:\n            0\n    return try result\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$typed_local_error_union_catch_payload" || {
@@ -36,7 +36,7 @@ grep -q 'try requires a fallible expression' <<< "$catch_terminated_arm_ignores_
     echo "try_fallible FAILED: terminating Catch arm failed to leave only the reachable nonfallible result: $catch_terminated_arm_ignores_unreachable_family"
     exit 1
 }
-! grep -q 'cannot propagate F from a function returning E' <<< "$catch_terminated_arm_ignores_unreachable_family"
+must_fail grep -q 'cannot propagate F from a function returning E' <<< "$catch_terminated_arm_ignores_unreachable_family"
 
 catch_terminated_boolean_match_ignores_unreachable_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef load_f() -> i64 error[F]:\n    return 2\ndef bad() -> i64 error[E]:\n    result = catch load_e():\n        success:\n            match true:\n                true:\n                    return 1\n                false:\n                    return 2\n            copied = load_f()\n            copied\n        error problem:\n            0\n    return try result\n' | "$RPT")
 grep -q '^P 0$' <<< "$catch_terminated_boolean_match_ignores_unreachable_family"
@@ -44,7 +44,7 @@ grep -q 'try requires a fallible expression' <<< "$catch_terminated_boolean_matc
     echo "try_fallible FAILED: exhaustive terminating boolean Match failed to exclude its unreachable Catch-arm tail: $catch_terminated_boolean_match_ignores_unreachable_family"
     exit 1
 }
-! grep -q 'cannot propagate F from a function returning E' <<< "$catch_terminated_boolean_match_ignores_unreachable_family"
+must_fail grep -q 'cannot propagate F from a function returning E' <<< "$catch_terminated_boolean_match_ignores_unreachable_family"
 
 catch_literal_true_if_ignores_unreachable_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef load_f() -> i64 error[F]:\n    return 2\ndef bad() -> i64 error[E]:\n    result = catch load_e():\n        success:\n            if true:\n                return 1\n            copied = load_f()\n            copied\n        error problem:\n            0\n    return try result\n' | "$RPT")
 grep -q '^P 0$' <<< "$catch_literal_true_if_ignores_unreachable_family"
@@ -52,7 +52,7 @@ grep -q 'try requires a fallible expression' <<< "$catch_literal_true_if_ignores
     echo "try_fallible FAILED: literal-true terminating If failed to exclude its unreachable Catch-arm tail: $catch_literal_true_if_ignores_unreachable_family"
     exit 1
 }
-! grep -q 'cannot propagate F from a function returning E' <<< "$catch_literal_true_if_ignores_unreachable_family"
+must_fail grep -q 'cannot propagate F from a function returning E' <<< "$catch_literal_true_if_ignores_unreachable_family"
 
 catch_terminated_scoped_block_ignores_unreachable_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef load_f() -> i64 error[F]:\n    return 2\ndef bad() -> i64 error[E]:\n    result = catch load_e():\n        success:\n            can Abort.Panic:\n                return 1\n            copied = load_f()\n            copied\n        error problem:\n            0\n    return try result\n' | "$RPT")
 grep -q '^P 0$' <<< "$catch_terminated_scoped_block_ignores_unreachable_family"
@@ -60,7 +60,7 @@ grep -q 'try requires a fallible expression' <<< "$catch_terminated_scoped_block
     echo "try_fallible FAILED: terminating scoped block failed to exclude its unreachable Catch-arm tail: $catch_terminated_scoped_block_ignores_unreachable_family"
     exit 1
 }
-! grep -q 'cannot propagate F from a function returning E' <<< "$catch_terminated_scoped_block_ignores_unreachable_family"
+must_fail grep -q 'cannot propagate F from a function returning E' <<< "$catch_terminated_scoped_block_ignores_unreachable_family"
 
 catch_aborting_call_ignores_unreachable_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef load_f() -> i64 error[F]:\n    return 2\ndef bad() -> i64 error[E] can[Abort.Panic]:\n    result = catch load_e():\n        success:\n            panic()\n            copied = load_f()\n            copied\n        error problem:\n            0\n    return try result\n' | "$RPT")
 grep -q '^P 0$' <<< "$catch_aborting_call_ignores_unreachable_family"
@@ -68,7 +68,7 @@ grep -q 'try requires a fallible expression' <<< "$catch_aborting_call_ignores_u
     echo "try_fallible FAILED: aborting Catch-arm expression failed to exclude its unreachable tail: $catch_aborting_call_ignores_unreachable_family"
     exit 1
 }
-! grep -q 'cannot propagate F from a function returning E' <<< "$catch_aborting_call_ignores_unreachable_family"
+must_fail grep -q 'cannot propagate F from a function returning E' <<< "$catch_aborting_call_ignores_unreachable_family"
 
 # A Catch expression whose guarded expression aborts has no value, so its dead tail
 # must not contribute a fallible source family to the surrounding Catch result.
@@ -78,7 +78,7 @@ grep -q 'try requires a fallible expression' <<< "$catch_nested_aborting_express
     echo "try_fallible FAILED: terminating nested Catch failed to exclude its unreachable tail: $catch_nested_aborting_expression_ignores_unreachable_family"
     exit 1
 }
-! grep -q 'cannot propagate F from a function returning E' <<< "$catch_nested_aborting_expression_ignores_unreachable_family"
+must_fail grep -q 'cannot propagate F from a function returning E' <<< "$catch_nested_aborting_expression_ignores_unreachable_family"
 
 catch_nested_terminating_all_handlers_ignores_unreachable_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\n    More\ndef load_e() -> i64 error[E]:\n    return 1\ndef load_f() -> i64 error[F]:\n    return 2\ndef bad() -> i64 error[E] can[Abort.Panic]:\n    result = catch load_e():\n        success:\n            nested = catch load_f():\n                result:\n                    panic()\n                F.Other:\n                    panic()\n                F.More:\n                    panic()\n            copied = load_f()\n            copied\n        error problem:\n            0\n    return try result\n' | "$RPT")
 grep -q '^P 0$' <<< "$catch_nested_terminating_all_handlers_ignores_unreachable_family"
@@ -86,7 +86,7 @@ grep -q 'try requires a fallible expression' <<< "$catch_nested_terminating_all_
     echo "try_fallible FAILED: terminating Catch success and error handlers failed to exclude their unreachable tail: $catch_nested_terminating_all_handlers_ignores_unreachable_family"
     exit 1
 }
-! grep -q 'cannot propagate F from a function returning E' <<< "$catch_nested_terminating_all_handlers_ignores_unreachable_family"
+must_fail grep -q 'cannot propagate F from a function returning E' <<< "$catch_nested_terminating_all_handlers_ignores_unreachable_family"
 
 # A nested Catch's returning error handler remains a possible source even when
 # each success arm exits the enclosing function.
@@ -107,7 +107,7 @@ grep -q 'try requires a fallible expression' <<< "$match_aborting_guard_ignores_
     echo "try_fallible FAILED: aborting Match guard contributed an unreachable family: $match_aborting_guard_ignores_unreachable_family"
     exit 1
 }
-! grep -q 'cannot propagate F from a function returning' <<< "$match_aborting_guard_ignores_unreachable_family"
+must_fail grep -q 'cannot propagate F from a function returning' <<< "$match_aborting_guard_ignores_unreachable_family"
 
 catch_raise_recovery_guard_keeps_match_arm_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef bad(selector: i64) -> i64 error[E]:\n    value = match selector:\n        1 if catch raise E.Bad:\n            success:\n                false\n            error problem:\n                true\n        : load_e()\n        _: 0\n    return try value\n' | "$RPT")
 grep -q '^P 0$' <<< "$catch_raise_recovery_guard_keeps_match_arm_family"
@@ -131,12 +131,12 @@ grep -q '^P 0$' <<< "$catch_mixed_raise_panic_recovery_guard_keeps_match_arm_fam
 }
 
 catch_success_optional_payload_try=$(printf 'error E:\n    Bad\ndef load() -> i64? error[E]:\n    return 1\ndef good() -> i64? error[E]:\n    return catch load():\n        success:\n            try success\n        error problem:\n            null\n' | "$RPT")
-! grep -q 'try requires a fallible expression' <<< "$catch_success_optional_payload_try"
+must_fail grep -q 'try requires a fallible expression' <<< "$catch_success_optional_payload_try"
 
 # Direct bare-T returns use the unique matching formal argument. Catch strips only the
 # wrapper's outer E family and preserves a fallible T payload.
 catch_success_generic_error_union_payload=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef wrap[T](value: T) -> T error[E]:\n    return value\ndef good(value: i64 error[F]) -> i64 error[F]:\n    return catch wrap(value):\n        success:\n            try success\n        error problem:\n            0\n' | "$RPT")
-! grep -q 'try requires a fallible expression' <<< "$catch_success_generic_error_union_payload"
+must_fail grep -q 'try requires a fallible expression' <<< "$catch_success_generic_error_union_payload"
 grep -q '^D 0$' <<< "$catch_success_generic_error_union_payload"
 grep -q '^P 0$' <<< "$catch_success_generic_error_union_payload"
 
@@ -145,18 +145,18 @@ grep -q 'cannot propagate F from a function returning E' <<< "$catch_success_gen
     echo "try_fallible FAILED: generic Catch success payload lost its inner error family: $catch_success_generic_error_union_payload_mismatch"
     exit 1
 }
-! grep -q 'try requires a fallible expression' <<< "$catch_success_generic_error_union_payload_mismatch"
-! grep -q 'cannot propagate E from a function returning E' <<< "$catch_success_generic_error_union_payload_mismatch"
+must_fail grep -q 'try requires a fallible expression' <<< "$catch_success_generic_error_union_payload_mismatch"
+must_fail grep -q 'cannot propagate E from a function returning E' <<< "$catch_success_generic_error_union_payload_mismatch"
 
 catch_success_generic_error_union_payload_alias_mismatch=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef wrap[T](value: T) -> T error[E]:\n    return value\ndef mismatch(value: i64 error[F]) -> i64 error[E]:\n    wrapped = wrap(value)\n    return catch wrapped:\n        success:\n            try success\n        error problem:\n            0\n' | "$RPT")
 grep -q 'cannot propagate F from a function returning E' <<< "$catch_success_generic_error_union_payload_alias_mismatch" || {
     echo "try_fallible FAILED: generic Catch success payload lost its inner family through an alias: $catch_success_generic_error_union_payload_alias_mismatch"
     exit 1
 }
-! grep -q 'try requires a fallible expression' <<< "$catch_success_generic_error_union_payload_alias_mismatch"
+must_fail grep -q 'try requires a fallible expression' <<< "$catch_success_generic_error_union_payload_alias_mismatch"
 
 generic_return_alias_try=$(printf 'error E:\n    Bad\ndef identity[T](value: T) -> T:\n    return value\ndef forward(value: i64 error[E]) -> i64 error[E]:\n    copied = identity(value)\n    return try copied\n' | "$RPT")
-! grep -q 'try requires a fallible expression' <<< "$generic_return_alias_try"
+must_fail grep -q 'try requires a fallible expression' <<< "$generic_return_alias_try"
 grep -q '^D 0$' <<< "$generic_return_alias_try"
 grep -q '^P 0$' <<< "$generic_return_alias_try"
 
@@ -165,7 +165,7 @@ grep -q 'cannot propagate E from a function returning F' <<< "$generic_return_al
     echo "try_fallible FAILED: generic direct-T return lost its actual error family: $generic_return_alias_family_mismatch"
     exit 1
 }
-! grep -q 'try requires a fallible expression' <<< "$generic_return_alias_family_mismatch"
+must_fail grep -q 'try requires a fallible expression' <<< "$generic_return_alias_family_mismatch"
 grep -q '^P 0$' <<< "$generic_return_alias_family_mismatch"
 
 generic_return_mixed_named_family_mismatch=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef select[T](prefix: i64, value: T, marker: i64) -> T:\n    return value\ndef mismatch(value: i64 error[E]) -> i64 error[F]:\n    copied = select(0, value, marker: 1)\n    return try copied\n' | "$RPT")
@@ -173,7 +173,7 @@ grep -q 'cannot propagate E from a function returning F' <<< "$generic_return_mi
     echo "try_fallible FAILED: mixed positional/named generic return lost its actual error family: $generic_return_mixed_named_family_mismatch"
     exit 1
 }
-! grep -q 'try requires a fallible expression' <<< "$generic_return_mixed_named_family_mismatch"
+must_fail grep -q 'try requires a fallible expression' <<< "$generic_return_mixed_named_family_mismatch"
 grep -q '^P 0$' <<< "$generic_return_mixed_named_family_mismatch"
 
 conditional_fallible_alias=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef load() -> i64 error[E]:\n    return 1\ndef mismatch(flag: bool) -> i64 error[F]:\n    value = load() if flag else load()\n    return try value\n' | "$RPT")
@@ -187,7 +187,7 @@ grep -q 'cannot propagate E from a function returning F' <<< "$conditional_liter
     echo "try_fallible FAILED: literal condition lost the reachable branch's error family: $conditional_literal_true_ignores_dead_family"
     exit 1
 }
-! grep -q 'try requires a fallible expression' <<< "$conditional_literal_true_ignores_dead_family"
+must_fail grep -q 'try requires a fallible expression' <<< "$conditional_literal_true_ignores_dead_family"
 grep -q '^P 0$' <<< "$conditional_literal_true_ignores_dead_family"
 
 conditional_aborting_arm_keeps_reachable_family=$(printf 'error E:\n    Bad\nerror F:\n    Other\ndef load_f() -> i64 error[F]:\n    return 2\ndef mismatch(flag: bool) -> i64 error[E] can[Abort.Panic]:\n    value = panic() if flag else load_f()\n    return try value\n' | "$RPT")
@@ -195,7 +195,7 @@ grep -q 'cannot propagate F from a function returning E' <<< "$conditional_abort
     echo "try_fallible FAILED: aborting conditional arm erased the reachable family: $conditional_aborting_arm_keeps_reachable_family"
     exit 1
 }
-! grep -q 'try requires a fallible expression' <<< "$conditional_aborting_arm_keeps_reachable_family"
+must_fail grep -q 'try requires a fallible expression' <<< "$conditional_aborting_arm_keeps_reachable_family"
 grep -q '^P 0$' <<< "$conditional_aborting_arm_keeps_reachable_family"
 
 match_fallible_alias=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef load() -> i64 error[E]:\n    return 1\ndef mismatch(flag: bool) -> i64 error[F]:\n    value = match flag:\n        true: load()\n        false: load()\n    return try value\n' | "$RPT")
@@ -217,15 +217,15 @@ grep -q 'try requires a fallible expression' <<< "$fallback_alias_nonfallible"
 
 match_pattern_binder_shadows_family=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef mismatch(subject: i64, value: i64 error[E]) -> i64 error[F]:\n    copied = value\n    result = match subject:\n        copied: copied\n    return try result\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$match_pattern_binder_shadows_family"
-! grep -q 'cannot propagate E from a function returning F' <<< "$match_pattern_binder_shadows_family"
+must_fail grep -q 'cannot propagate E from a function returning F' <<< "$match_pattern_binder_shadows_family"
 
 match_guard_pattern_shadows_family=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef mismatch(subject: i64?, value: i64 error[E]) -> i64 error[F]:\n    copied = value\n    result = match subject:\n        _ if subject is copied: copied\n        _: 0\n    return try result\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$match_guard_pattern_shadows_family"
-! grep -q 'cannot propagate E from a function returning F' <<< "$match_guard_pattern_shadows_family"
+must_fail grep -q 'cannot propagate E from a function returning F' <<< "$match_guard_pattern_shadows_family"
 
 if_guard_pattern_shadows_family=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef mismatch(subject: i64?, value: i64 error[E]) -> i64 error[F]:\n    copied = value\n    result = copied if subject is copied else 0\n    return try result\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$if_guard_pattern_shadows_family"
-! grep -q 'cannot propagate E from a function returning F' <<< "$if_guard_pattern_shadows_family"
+must_fail grep -q 'cannot propagate E from a function returning F' <<< "$if_guard_pattern_shadows_family"
 
 # A rebind from the parameter itself would be a self-assignment (`value <- value`), which
 # Stage1's lint reports; rebind from a second parameter of the same family instead.
@@ -247,14 +247,14 @@ grep -q 'cannot propagate F from a function returning E' <<< "$same_line_paramet
 multi_family_parameter_union=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef mismatch(value: i64 error[E, F]) -> i64 error[E]:\n    return try value\n' | "$RPT")
 grep -q '^P 1$' <<< "$multi_family_parameter_union"
 grep -q 'error-union value types currently support exactly one family' <<< "$multi_family_parameter_union"
-! grep -q 'try requires a fallible expression' <<< "$multi_family_parameter_union"
-! grep -q 'cannot propagate' <<< "$multi_family_parameter_union"
+must_fail grep -q 'try requires a fallible expression' <<< "$multi_family_parameter_union"
+must_fail grep -q 'cannot propagate' <<< "$multi_family_parameter_union"
 
 multi_target_fresh_family=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef load_f() -> i64 error[F]:\n    return 1\ndef mismatch() -> i64 error[E]:\n    rebind first: i64, value: i64 = 1, load_f()\n    return try value\n' | "$RPT")
 # `value: i64` declares a plain i64, so Stage0 refuses the fallible element
 # (`variable "value" expects i64, got i64 | F`) and the `try` on a non-fallible value.
 grep -q 'try requires a fallible expression' <<< "$multi_target_fresh_family"
-! grep -q 'cannot propagate' <<< "$multi_target_fresh_family"
+must_fail grep -q 'cannot propagate' <<< "$multi_target_fresh_family"
 
 parallel_family_swap_snapshot=$(printf 'error E:\n    Bad\n\nerror F:\n    Other\ndef load_e() -> i64 error[E]:\n    return 1\ndef load_f() -> i64 error[F]:\n    return 2\ndef forward() -> i64 error[E]:\n    left = load_e()\n    right = load_f()\n    left, right = right, left\n    copied = right\n    return try copied\n' | "$RPT")
 # `=` declares names, so both compilers refuse the swap as two duplicate locals.
@@ -323,7 +323,7 @@ grep -q 'try requires a fallible expression' <<< "$truthy_pattern_shadow"
 bracketed_is_name=$(printf 'error E:\n    Bad\n\ndef bad(value: i64 error[E]) -> i64 error[E]:\n    if value is [value]:\n        return try value\n    return 0\n' | "$RPT")
 grep -q 'unknown type "value"' <<< "$bracketed_is_name"
 grep -q 'is target must be a variant, a named-state target, or a comparable value' <<< "$bracketed_is_name"
-! grep -q 'try requires a fallible expression' <<< "$bracketed_is_name"
+must_fail grep -q 'try requires a fallible expression' <<< "$bracketed_is_name"
 
 and_rhs_pattern_shadow=$(printf 'error E:\n    Bad\n\ndef bad(value: bool error[E], maybe: bool?) -> bool error[E]:\n    if maybe is value and try value:\n        return true\n    return false\n' | "$RPT")
 grep -q 'try requires a fallible expression' <<< "$and_rhs_pattern_shadow"

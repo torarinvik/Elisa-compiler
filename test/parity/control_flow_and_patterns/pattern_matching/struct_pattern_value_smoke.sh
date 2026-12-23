@@ -4,6 +4,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 VALID="$ROOT/test/fixtures/diagnostics/pattern_matching/patterns/struct_pattern_type_mismatch.neg.elisa"
@@ -17,7 +18,7 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 # P{a: x} against P is valid and binds x; the similar Q{b: x} against P is invalid.
 "$STAGE0" -emit obj -O0 -o "$WORK/stage0-valid.o" "$VALID" >/dev/null 2>&1
 "$STAGE1" -emit llvm -O0 -o "$WORK/stage1-valid.ll" "$VALID" >/dev/null 2>&1
-! rg -q '!elisa\.declined' "$WORK/stage1-valid.ll"
+must_fail rg -q '!elisa\.declined' "$WORK/stage1-valid.ll"
 "${ELISA_LLVM_OPT:-$ELISA_LLVM_BIN_DIR/opt}" -passes=verify -disable-output "$WORK/stage1-valid.ll"
 
 set +e

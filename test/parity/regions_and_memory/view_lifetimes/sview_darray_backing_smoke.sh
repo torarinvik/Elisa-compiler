@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -28,7 +29,7 @@ for stage in stage0 stage1; do
         object="$WORK/$stage.o"
         "$compiler" -emit obj -O0 -o "$object" "$FIXTURE" >"$log" 2>&1 \
             || fail "$stage rejected borrowed or empty sview construction: $(tail -n 12 "$log")"
-        "$CLANG" -o "$executable" "$object" "${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}" >>"$log" 2>&1 \
+        "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$executable" "$object" "${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}" >>"$log" 2>&1 \
             || fail "$stage object did not link: $(tail -n 12 "$log")"
     else
         "$compiler" -emit exe -O0 -o "$executable" "$FIXTURE" >"$log" 2>&1 \

@@ -27,8 +27,14 @@ MODE="snapshot"
 [[ "${1:-}" == "--link" ]] && MODE="link"
 
 mkdir -p "$PREFIX"
-REVISION="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-SOURCE_REVISION="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [[ -f "$ROOT/SNAPSHOT" ]]; then
+    # A finished compiler that was itself installed or unpacked names its commit here.
+    SOURCE_REVISION="$(sed -n 's/^source_revision:[[:space:]]*//p' "$ROOT/SNAPSHOT")"
+    REVISION="${SOURCE_REVISION:0:9}"
+else
+    SOURCE_REVISION="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+    REVISION="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+fi
 
 if [[ "$MODE" == "link" ]]; then
     cat > "$PREFIX/elisac-stage1" <<WRAPPER
@@ -64,13 +70,15 @@ cp "$ROOT/bin/elisac-stage1" "$STAGING/bin/elisac-stage1"
 cp "$ROOT/bin/elisac-stage1.provenance.json" "$STAGING/bin/elisac-stage1.provenance.json"
 # Bootstrap tools are build inputs, not live dependencies on a development checkout.
 # Freeze only the bytes named by the product receipt; a changed producer is rejected.
-"${ELISA_TOOL_PYTHON:-python3}" "$ROOT/scripts/stage1_build_support/stage1_snapshot.py" "$STAGING" "$PREFIX/stage1"
+LLVM_SERIES="$(bash "$ROOT/scripts/stage1_build_support/freeze_seed_inputs.sh" "$STAGING" "$(cd -- "$PREFIX" && pwd -P)/stage1")"
 touch "$STAGING/bin/elisac-stage1"
+# `llvm` marks an installed snapshot for scripts/assert_stage1_fresh.sh.
 cat > "$STAGING/SNAPSHOT" <<META
 revision: ${REVISION}
 source_revision: ${SOURCE_REVISION}
 taken:    $(date -u +%Y-%m-%dT%H:%M:%SZ)
 from:     ${ROOT}
+llvm:     ${LLVM_SERIES}
 META
 
 # Swap it in. A consumer running during the swap keeps the directory it already

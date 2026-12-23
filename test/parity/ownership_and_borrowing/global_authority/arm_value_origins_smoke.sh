@@ -53,7 +53,7 @@ for run in arm_values_run arm_statements_run arm_endings_run arm_tuples_run retu
                 echo "  no runtime object to link: $run was not run"
                 continue
             fi
-            "$CLANG" -o "$WORK/$run.$compiler" "$WORK/$run.$compiler.o" "$RUNTIME" || fail "$compiler $level: $run does not link"
+            "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/$run.$compiler" "$WORK/$run.$compiler.o" "$RUNTIME" || fail "$compiler $level: $run does not link"
             status=0
             "$WORK/$run.$compiler" || status=$?
             [[ "$status" == 0 ]] || fail "$compiler $level: $run returned $status, not 0"
