@@ -48,9 +48,8 @@ done
 check local_ref_growth_arena "$ROOT/test/fixtures/amm/local_ref_growth_arena.elisa" 164
 # Growth and stores THROUGH a local alias of a parameter (stage0 rejects each; 160 = the UAF).
 check ref_alias_growth "$ROOT/test/fixtures/amm/ref_alias_growth.elisa" 164
-# An alias of a parameter passed on to a growing callee: since 627c4d1c5 stage1 binds the
-# callee's region at the call as stage0 does, and an alias has none to give, so both reject.
-check ref_alias_forwarded_growth "$ROOT/test/fixtures/amm/ref_alias_forwarded_growth.elisa" reject
+# An alias of a parameter passed on to a growing callee hands on the parameter's region.
+check ref_alias_forwarded_growth "$ROOT/test/fixtures/amm/ref_alias_forwarded_growth.elisa" 164
 check ref_alias_chain "$ROOT/test/fixtures/amm/ref_alias_chain.elisa" 164
 # inner[3] + outer[3] + 100*40 = 4 + 5 + 4000 = 4009 = 169 mod 256.
 check ref_alias_two_regions "$ROOT/test/fixtures/amm/ref_alias_two_regions.elisa" 169

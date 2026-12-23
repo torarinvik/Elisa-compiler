@@ -81,7 +81,8 @@ def size_or_one(held: i64&?) -> i64:
 `found = held` gives `found` the type of the value, here `i64&`. The same holds for an optional
 value (`i64?`, `Pair?`), and for a field: `if holder.held != null:` narrows `holder.held`. A copy
 (`other: i64&? = held`) has the same value as the original, so a test of either narrows both,
-until the original is given another value.
+until one of them is given another value. The other keeps the value it has, and what a test has
+shown about it.
 
 For an optional value, `&pair` is then a reference to the value it holds, a `Pair&`, and so is
 `pair` itself where a `Pair&` is expected. A function given one can change the value but not
@@ -95,7 +96,9 @@ The test stops counting where its branch ends, and where the optional may have b
 value. For a local that is an assignment, or a call that takes it by `mutable &`. For a field it
 is also an assignment to the struct it is in, or to the same field through a reference to that
 struct. After an `if`, `match` or loop that may have changed the optional, test it again. A loop
-that changes it is not covered by a test before the loop either: test it again inside.
+that changes it is not covered by a test before the loop either: test it again inside. The test
+does cover the loop where every value that the loop gives is known to be there: a reference, a
+tested name, or a call of a function whose result is no optional.
 
 Pass `&buffer` or `null` at the call site. An optional borrow can also be forwarded unchanged
 to another function that takes one.
