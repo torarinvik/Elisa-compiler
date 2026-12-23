@@ -77,6 +77,10 @@ Supported scalar, text, nested-record and array fields use the ordinary record
 converters. Arrays become independently owned lists, including nested rows;
 text becomes `str`, and Python object fields retain their references. Conversion
 finishes before temporary native arenas and input owners are released.
+The module holds the structs that its exports reach: those of parameters and
+results, of errors' payloads, and of the fields and elements of these. Python
+knows each by its bare name, so two reached structs may not share one; a struct
+that no export reaches may have any name.
 A function returning `Result error[Failure]` produces the same record on
 success and raises the generated `Failure` exception on error. The wrapper
 checks the status before reading any fields of the success record. The
