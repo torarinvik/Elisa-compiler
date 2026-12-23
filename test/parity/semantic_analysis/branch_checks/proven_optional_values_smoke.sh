@@ -11,7 +11,8 @@
 # empty one.
 #
 # Both compilers must accept the fixtures whose names end in `_run`, and their programs must return
-# 0 at -O0 and at -O2; Stage0 refuses only copies_kept_run.elisa. Both must refuse every function of
+# 0 at -O0 and at -O2; Stage0 refuses only copies_kept_run.elisa and named_null_tests_run.elisa,
+# as it reads no proof from `held is not null`. Both must refuse every function of
 # unproven_refused.elisa whose name ends in `_refused`, where nothing shows the optional to hold a
 # value of the expected type. Stage1 used to accept one in an assignment and in a field.
 #
@@ -73,6 +74,7 @@ for level in -O0 -O2; do
         check_program stage1 "$program" "$level"
     done
     check_program stage1 copies_kept_run "$level"
+    check_program stage1 named_null_tests_run "$level"
 done
 
 for level in -O0 -O2; do
@@ -116,6 +118,7 @@ check_refused stage1 changed_field_refused
 check_refused stage1 changed_in_loop_refused
 check_refused stage1 changed_reference_refused
 check_refused stage1 changed_value_refused
+check_refused stage1 named_null_tests_refused
 
 # The checker leaves these to the backend, which declines each function but `main`.
 for fixture in changed_in_value_loop_refused changed_before_branch_refused changed_in_branch_refused; do
