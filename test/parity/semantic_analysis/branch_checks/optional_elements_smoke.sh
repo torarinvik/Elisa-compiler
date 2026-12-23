@@ -24,6 +24,8 @@ refused element_and_name 'cannot compare usize? and usize?: unwrap the optional 
 refused checked_element 'comparison requires numeric operands' '    (get left[at] else 0) < at'
 refused stored_element 'expects usize, got usize?' '    found: usize = get left[at] else 0
     found < at'
+refused plain_element 'expects usize, got usize?' '    found: usize = left[at]
+    found < at'
 refused element_or_return 'expects usize, got usize?' '    found: usize = get left[at] else return false
     found < at'
 
@@ -70,4 +72,4 @@ for level in -O0 -O2; do
     status=0; "$work/opened" || status=$?
     [[ "$status" == 0 ]] || fail "$level: check $status failed"
 done
-echo "optional elements smoke OK: 5 refused, opened elements run at O0/O2"
+echo "optional elements smoke OK: 6 refused, opened elements run at O0/O2"
