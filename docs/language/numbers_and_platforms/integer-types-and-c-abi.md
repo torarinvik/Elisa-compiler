@@ -104,30 +104,40 @@ first = chosen(5)
 second = apply(c_choose(1), 5)
 ```
 
-On x86 targets the value of `c_add_one` is not the address of the C function but
-that of a small *forwarder*, a function that does nothing but jump to it. Elisa marks a
-closure by setting the lowest bit of the function value, and a C compiler may
-place an x86 function at an odd address, where that bit is already set. The
-forwarder starts at an even address. Functions on ARM are always at even
-addresses, so there the value is the C function's own address.
+The value of `c_add_one` is the address of the C function, as in C. A lambda has no such
+address: it is a *closure*, a pair of code and captured values, and its function value is a
+marked pointer to that pair. The mark is a bit that no function has in its address:
 
-On WebAssembly a function has no address. Its value is its index in the module's
-function table: 1, 2, 3 and so on, so the lowest bit says nothing. There a closure
-is marked by the *highest* bit, which no index reaches, and the closure's address is
-stored shifted right by one. The value of a C function is its own index, as in C.
+- On 64-bit ARM the lowest bit, as its instructions lie at multiples of four.
+- On x86-64 the highest bit, which no address of a program has. The closure's address is
+  stored shifted right by one. A C compiler may start an x86 function at any address.
+- On WebAssembly the highest bit too. A function has no address there; its value is its
+  index in the module's function table: 1, 2, 3 and so on.
+
+A 32-bit x86 program uses every bit of an address, so there the mark is the lowest bit and
+the value of `c_add_one` is the address of a small *forwarder*, a function that does nothing
+but jump to `c_add_one` and that starts at an even address. On 32-bit ARM the mark is the
+lowest bit as well; a pointer to Thumb code has that bit set, so C functions that a program
+uses as values must be compiled with `-marm`.
 
 What this means for a program:
 
 - Two values of one C function compare equal, also when separately compiled
   objects of one program or library made them.
-- C code must not compare a function pointer it got from Elisa with the address
-  of its own function: on x86 they differ. Let C compare pointers that C made,
-  or Elisa compare values that Elisa made.
-- Every signature works, including a variadic one: the jump leaves all arguments
-  where the caller put them.
-- A function pointer that *C* gives to Elisa, as a result or in a struct field, is
-  used as it is. If it can point to a C function at an odd x86 address, receive it
-  as a raw pointer and call it with `call_as`, which does not look at the bit.
+- C code can call and compare a function pointer that it got from Elisa when it stands for a
+  function declared with `def` or `extern`; on 32-bit x86 it must not compare one with the
+  address of its own function. A closure is no pointer that C can call: C can only keep it
+  and hand it back.
+- Every signature works, including a variadic one.
+- A function pointer that *C* gives to Elisa, as an argument, a result or in a struct field,
+  is used as it is. **On 32-bit x86** one that leads to an odd address is taken for a closure,
+  and the call crashes. GCC and Clang place functions there when they do not align them, as
+  GCC does at `-O0` and `-Os`. Compile that C code with `-falign-functions=2`, or receive the
+  pointer as a raw one and call it with `call_as`, which does not look at the bit.
+- Objects made by this compiler and by the bootstrap compiler Stage0 can be linked into one
+  program, but on x86-64 they cannot hand each other function values that may be closures,
+  since Stage0 marks a closure in the lowest bit there, and their values of one C function
+  differ.
 
 Validation: `bash test/parity/backend_and_llvm/export_abi/extern_function_values_smoke.sh`,
 `bash test/parity/backend_and_llvm/export_abi/extern_function_results_smoke.sh`, and

@@ -34,7 +34,13 @@ check_bundle() {
     ( cd "$WORK/s1" && bash "$REPO_ROOT/scripts/elisac_stage1.sh" -emit c-archive -o lib.a unit.elisa >/dev/null 2>&1 ) || {
         differ=$((differ + 1)); echo "FAILED $label: stage1 produced no bundle"; return; }
     local bad=0
-    for ext in h unsafe.txt elisa-abi.json; do
+    # Stage0 does not say `const` where a reference is read only.
+    diff <(sed 's/const //g' "$WORK/s0/lib.h") <(sed 's/const //g' "$WORK/s1/lib.h") > "$WORK/header.diff" || {
+        bad=1; echo "DIFF $label lib.h:"; head -6 "$WORK/header.diff"; }
+    if [[ "$body" == *'Vec2&'* ]] && ! grep -qF 'v_take(const Vec2 *' "$WORK/s1/lib.h"; then
+        bad=1; echo "DIFF $label lib.h: the read-only reference is not a pointer to const"
+    fi
+    for ext in unsafe.txt elisa-abi.json; do
         cmp -s "$WORK/s0/lib.$ext" "$WORK/s1/lib.$ext" || {
             bad=1; echo "DIFF $label lib.$ext:"; diff "$WORK/s0/lib.$ext" "$WORK/s1/lib.$ext" | head -6; }
     done

@@ -1,0 +1,83 @@
+# Stage1 backend: numbers narrower than 32 bits that cross to C.
+#
+# C keeps a `char`, a `short` or a `bool` in a register of 32 bits. Whether the bits above it
+# are the number's extension differs between platforms: on Apple's arm64 the one who gives a
+# value extends it and the one who gets it relies on that, and C compilers for x86-64 do the
+# same. LLVM extends only what is marked `signext` or `zeroext`. So whatever Elisa gives to C is
+# marked here: arguments, on the declaration and on each call, and the results of functions that
+# C may call. Nothing is assumed of what C gives. On the stack the platform's own rules hold.
+# Part of `module Backend` (see codegen.elisa).
+
+include "../llvm_passes/ir/llvm_ir_constants.elisa"
+
+extend Backend:
+    private:
+        # The attribute that extends a value of VALUE_TYPE, or "" for one that fills C's `int`.
+        def narrow_extension(value_type: ValueType) -> sview:
+            return "zeroext" if value_type.kind == TypeKind.Bool
+            is_narrow: bool = value_type.bits < 32
+            return "signext" if value_type.kind == TypeKind.Signed and is_narrow
+            "zeroext" if value_type.kind == TypeKind.Unsigned and is_narrow else ""
+
+
+        def is_narrow_integer_type(llvm_type: LLVMTypeRef) -> bool can[Abort.Panic]:
+            LLVMGetTypeKind(llvm_type) == LLVMTypeKindValue::INTEGER and LLVMGetIntTypeWidth(llvm_type) < 32
+
+
+        # Marks a result of VALUE_TYPE that FUNCTION, defined here, returns. A function that
+        # returns a status, or its value through memory, returns no narrow integer.
+        def extend_narrow_result(function: LLVMValueRef, value_type: ValueType, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            extension: sview = narrow_extension(value_type)
+            return if extension == "" or not is_narrow_integer_type(LLVMGetReturnType(LLVMGlobalGetValueType(function)))
+            add_parameter_attribute(function, 0, extension, ctx)
+
+
+        # Marks parameter POSITION of the C function FUNCTION. Two externs may declare one symbol
+        # with different signs; then the declaration says nothing and each call its own.
+        def extend_narrow_parameter(function: LLVMValueRef, position: u32, value_type: ValueType, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            extension: sview = narrow_extension(value_type)
+            return if extension == "" or position >= LLVMCountParams(function) or not is_narrow_integer_type(LLVMTypeOf(LLVMGetParam(function, position)))
+            opposite: sview = "zeroext" if extension == "signext" else "signext"
+            name_storage: mutable darray[u8] = []
+            opposite_kind: u32 = LLVMGetEnumAttributeKindForName(sview_to_cstr(opposite, name_storage), opposite.len)
+            if LLVMGetEnumAttributeAtIndex(function, position + 1, opposite_kind) != null:
+                LLVMRemoveEnumAttributeAtIndex(function, position + 1, opposite_kind)
+                return
+            add_parameter_attribute(function, position + 1, extension, ctx)
+
+
+        # Marks argument POSITION of CALL, which passes a value of VALUE_TYPE there.
+        def extend_narrow_argument(call: LLVMValueRef, position: u32, value_type: ValueType, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            extension: sview = narrow_extension(value_type)
+            return if extension == "" or not is_narrow_integer_type(LLVMTypeOf(LLVMGetOperand(call, position)))
+            name_storage: mutable darray[u8] = []
+            kind: u32 = LLVMGetEnumAttributeKindForName(sview_to_cstr(extension, name_storage), extension.len)
+            LLVMAddCallSiteAttribute(call, position + 1, LLVMCreateEnumAttribute(ctx, kind, 0))
+
+
+        # Marks the arguments of CALL, which start at argument FIRST and have VALUE_TYPES.
+        def extend_narrow_arguments(call: LLVMValueRef, first: usize, value_types: darray[ValueType]&, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for position, value_type in value_types.enumerate():
+                extend_narrow_argument(call, (first + position).u32(), value_type, ctx)
+
+
+        # The type of each argument the extern of ROW takes, in C's order. A plan (see
+        # c_plan_index_of) gives each as eight times the parameter's number plus a part of it;
+        # part 0 is the whole, and no other part is narrow.
+        def extern_argument_types(row: usize, fns: FnTable&) -> darray[ValueType] can[Abort.Panic, Memory.Allocate]:
+            first: usize = fns.param_start[row]
+            plan: i64 = c_plan_index_of(fns, fns.names[row])
+            return [fns.param_types[first + position] for position in 0..<fns.param_count[row]] if plan < 0
+            codes: usize = fns.c_plan_start[plan.usize()]
+            [fns.param_types[first + (fns.c_plan_codes[codes + index] / 8).usize()] if fns.c_plan_codes[codes + index] % 8 == 0 else unmodeled_type() for index in 0..<fns.c_plan_count[plan.usize()]]
+
+
+        # Marks what the C function that ROW declares takes.
+        def extend_extern_parameters(row: usize, fns: FnTable&, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function: LLVMValueRef = fns.handles[row]
+            return if LLVMGetIntrinsicID(function) != 0
+            value_types: darray[ValueType] = extern_argument_types(row, fns)
+            declared: usize = LLVMCountParams(function).usize()
+            return if declared < value_types.count
+            for position, value_type in value_types.enumerate():
+                extend_narrow_parameter(function, (declared - value_types.count + position).u32(), value_type, ctx)
