@@ -28,6 +28,12 @@ def tried(fails: bool) -> darray[i64] error[Bad] can[Memory.Allocate, Abort.Pani
     raise Bad.Worse if fails
     counted(100)
 
+def kept(shelf: mutable Shelf&, values: darray[i64]) -> void:
+    shelf.numbers <- values
+
+def kept_part(shelf: mutable Shelf&, values: darray[i64]) -> void:
+    shelf.numbers <- Row{items: values}.items
+
 PROGRAM
 
 # Adds the form NAME, a function body that stores in `PLACE`, for the owner of the group.
@@ -205,6 +211,29 @@ form through_a_call <<'BODY'
 itself(place).numbers, place.size <- (counted(100), 100)
 BODY
 group_runs parameter_arms
+
+# A part of a value that is put together where it is used.
+group Shelf "empty()" numbers
+form part_of_literal <<'BODY'
+place.numbers <- Row{items: counted(100)}.items
+BODY
+form part_of_change <<'BODY'
+place.numbers <- (place.row{items = counted(100)}).items
+BODY
+form part_of_choice <<'BODY'
+place.numbers <- (Row{items: counted(100)} if list.count == 1 else place.row).items
+BODY
+form part_in_literal <<'BODY'
+place.row <- Row{items: Row{items: counted(100)}.items}
+place.numbers <- place.row.items
+BODY
+form part_handed_over <<'BODY'
+kept(place, Row{items: counted(100)}.items)
+BODY
+form part_kept_by_a_call <<'BODY'
+kept_part(place, counted(100))
+BODY
+group_runs parts_put_together
 
 # References without a written type.
 group Shelf "empty()" row.items
