@@ -18,9 +18,9 @@ typedef void operation(const unsigned char *secret, size_t secret_length, unsign
 
 operation wiped_after_use, wiped_from_stack, left_on_stack;
 operation wiped_codes_whole, wiped_codes_in_parts, traces_of_codes;
-operation wiped_signing, traces_of_signing;
+operation wiped_signing, traces_of_signing, wiped_deriving, traces_of_deriving;
 
-enum { SECRET = 64, STACK = 1 << 20, PIECE = 8, CODES = 320, SIGNING = 400, TRACES = CODES + SIGNING };
+enum { SECRET = 64, STACK = 1 << 20, PIECE = 8, CODES = 320, SIGNING = 400, DERIVING = 96, TRACES = CODES + SIGNING + DERIVING };
 
 static size_t released, released_unwiped;
 static unsigned char secret[SECRET];
@@ -91,11 +91,13 @@ int main(void) {
     do { if (!(condition)) { right = false; printf("does not hold: %s\n", #condition); } } while (0)
     traces_of_codes(secret, SECRET, traces, CODES);
     traces_of_signing(secret, SECRET, traces + CODES, SIGNING);
+    traces_of_deriving(secret, SECRET, traces + CODES + SIGNING, DERIVING);
     leaves_on_stack(wiped_after_use);
     CHECK(released == 1);
     CHECK(released_unwiped == 0);
     CHECK(!leaves_on_stack(wiped_from_stack));
     CHECK(!leaves_on_stack(wiped_codes_whole));
+    CHECK(!leaves_on_stack(wiped_deriving));
     released = 0;
     CHECK(!leaves_on_stack(wiped_codes_in_parts));
     CHECK(released == 2);
