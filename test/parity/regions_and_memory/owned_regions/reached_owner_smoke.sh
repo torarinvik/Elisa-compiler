@@ -214,6 +214,27 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     0 if good(&row.items) else 2
 PROGRAM
 
+# An owner may stay there with what it holds. `Rows::made` leaves what it allocates to its caller,
+# but `Holders::made` is the one called, whatever else has the name.
+with_owner_outside <<'PROGRAM' | runs owner_stored_at_address
+module Rows:
+    public:
+        def made() -> Row can[Memory.Allocate, Abort.Panic]:
+            Row{items: counted(100)}
+
+module Holders:
+    public:
+        def made() -> Holder can[Memory.Allocate, Abort.Panic]:
+            region memory(4096)
+            Holder{memory: move memory, numbers: [], row: Rows::made(), rows: [], table: {}}
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    made: uintptr = calloc(1, size_of(Holder))
+    holder_at(made)[0] <- Holders::made()
+    return 1 if not scribble()
+    holder: Holder& = holder_at(made)
+    0 if good(&holder.row.items) else 2
+PROGRAM
 with_owner_outside <<'PROGRAM' | refused lost_at_address 'is stored where only a call leads'
 def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     row_at(calloc(1, size_of(Row)))[0] <- made_row(100)

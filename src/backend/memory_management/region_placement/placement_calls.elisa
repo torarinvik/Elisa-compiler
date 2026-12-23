@@ -99,6 +99,51 @@ extend Backend:
                 placement_end_node(region, reached, true, walk) if not carries and call.owners.count == 0
             regions
 
+        # Whether a call of CALLEE can reach a function that module OWNER declares. A method, or
+        # a name that no visible module declares, can reach every function of its name.
+        def placement_reaches(callee: Expr, owner: sview, fns: FnTable&, structs: StructTable&, generics: GenericTable&) -> bool can[Abort.Panic]:
+            match callee:
+                Expr.Ident(name, _):
+                    visible: VisibleCall = visible_call(fns, generics, structs, name)
+                    return true if visible.ambiguous or not visible_call_found(visible)
+                    visible_call_owner(fns, generics, visible) == owner
+                Expr.Scope(module_path, _, _): enum_scope_path_rank(owner, module_path, structs) >= 0
+                Expr.Index(applied, _, _): placement_reaches(applied, owner, fns, structs, generics)
+                Expr.IndexN(applied, _, _): placement_reaches(applied, owner, fns, structs, generics)
+                _: true
+
+        # Whether CALLEE says its module, so that it is no value of the body.
+        def placement_names_module(callee: Expr) -> bool can[Abort.Panic]:
+            match callee:
+                Expr.Scope(_, _, _): true
+                Expr.Index(applied, _, _): placement_names_module(applied)
+                Expr.IndexN(applied, _, _): placement_names_module(applied)
+                _: false
+
+        def placement_parameter_names(key: usize, fns: FnTable&, generics: GenericTable&) -> darray[sview @source] can[Abort.Panic, Memory.Allocate]:
+            row: usize = key / 2
+            return [fns.param_names[fns.param_start[row] + position] for position in 0..<fns.param_count[row]] if key % 2 == 0
+            match generics.decls[row]:
+                Decl.Func(_, params, _, _, _, _, _): [parameter.name for parameter in params]
+                _: []
+
+        # The contract keys of the functions that a call of CALLEE with COUNT arguments may
+        # reach. Functions of other modules count only where the call does not tell its module.
+        def placement_called_functions(callee: Expr, count: usize, fns: FnTable&, structs: StructTable&, generics: GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            name: sview = region_callee_name(callee)
+            row: mutable i64 = first_function_named(fns, name)
+            functions: darray[usize] = while row >= 0 |row, keys: mutable darray[usize] = []| -> keys:
+                keys.push(row.usize() * 2) if fns.param_count[row.usize()] >= count
+                row <- next_function_named(fns, name, row)
+            slot: mutable i64 = name_chain_first(generics.name_buckets, generics.name_next, generics.names, name)
+            templates: darray[usize] = while slot >= 0 |slot, keys: mutable darray[usize] = []| -> keys:
+                keys.push(slot.usize() * 2 + 1) if generics.decls[slot.usize()] is Decl.Func(_, params, _, _, _, _, _) and params.count >= count
+                slot <- name_chain_next(generics.name_buckets, generics.name_next, generics.names, name, slot)
+            named: darray[usize] = placement_joined(functions, templates)
+            return named if named.count < 2
+            reached: darray[usize] = [key for key in named if placement_reaches(callee, fns.owners[key / 2] if key % 2 == 0 else generics.owners[key / 2], fns, structs, generics)]
+            reached if reached.count > 0 else named
+
         # A method of a built-in container that leaves its arguments in the container.
         def placement_storing_method(method: sview) -> bool:
             region_growth_method(method) or method == "set"
@@ -118,26 +163,12 @@ extend Backend:
             result: mutable darray[usize] = []
             given: darray[usize] = placement_given_regions(carries, call, walk)
             result.extend(given)
-            known: mutable bool = false
-            row: mutable i64 = first_function_named(fns, name)
-            while row >= 0 |row, name, known, result, call, walk, fns, structs, generics|:
-                function: usize = row.usize()
-                row <- next_function_named(fns, name, row)
-                continue if fns.param_count[function] < call.arguments.count
-                known <- true
-                names: darray[sview @source] = [fns.param_names[fns.param_start[function] + position] for position in 0..<fns.param_count[function]]
-                kept: darray[usize] = placement_apply_contract(expression, function * 2, names, call, walk, fns, structs, generics)
+            called_functions: darray[usize] = placement_called_functions(callee, call.arguments.count, fns, structs, generics)
+            known: bool = called_functions.count > 0
+            for key in called_functions |expression, call, walk, fns, structs, generics, result|:
+                names: darray[sview @source] = placement_parameter_names(key, fns, generics)
+                kept: darray[usize] = placement_apply_contract(expression, key, names, call, walk, fns, structs, generics)
                 result.extend(kept)
-            template: mutable i64 = name_chain_first(generics.name_buckets, generics.name_next, generics.names, name)
-            while template >= 0 |template, name, known, result, call, walk, fns, structs, generics|:
-                slot: usize = template.usize()
-                template <- name_chain_next(generics.name_buckets, generics.name_next, generics.names, name, template)
-                if generics.decls[slot] is Decl.Func(_, params, _, _, _, _, _):
-                    continue if params.count < call.arguments.count
-                    known <- true
-                    names: darray[sview @source] = [parameter.name for parameter in params]
-                    kept: darray[usize] = placement_apply_contract(expression, slot * 2 + 1, names, call, walk, fns, structs, generics)
-                    result.extend(kept)
             if is_method and placement_storing_method(name) and (not known or placement_type_behind(placement_type_of(receiver, walk, fns, structs, generics), structs).kind != TypeKind.Struct):
                 container: darray[usize] = placement_held(&call, 0)
                 placement_mark_allocating(container, &walk.graph)
@@ -145,7 +176,7 @@ extend Backend:
                     stored: darray[usize] = placement_held(&call, position)
                     placement_connect(stored, container, &walk.graph)
                 return container if not known
-            calls_value: bool = lookup_index(&walk.scope, name) >= 0 and not is_method
+            calls_value: bool = lookup_index(&walk.scope, name) >= 0 and not is_method and not placement_names_module(callee)
             if (calls_value or not known) and not (is_method and name == "clone"):
                 kept: darray[usize] = placement_unknown_call(calls_value, call, walk, fns, structs, generics)
                 result.extend(kept)
