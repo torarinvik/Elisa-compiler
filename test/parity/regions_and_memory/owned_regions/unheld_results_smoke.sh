@@ -49,6 +49,7 @@ refused() {
 refused slice 'view[i64]' 'made(first)[:]'
 refused part 'view[i64]' 'made(first)[0:2]'
 refused view_method 'view[i64]' 'made(first).view()'
+refused view_function 'view[i64]' 'darray_view[i64](made(first))'
 refused text 'sview' 'text_of(97)[:].sview()'
 refused field 'view[i64]' 'table_of(first).rows[:]'
 refused method 'view[i64]' 'table_of(first).all_rows()'
