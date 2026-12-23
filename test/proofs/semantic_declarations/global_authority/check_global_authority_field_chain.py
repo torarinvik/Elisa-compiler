@@ -19,6 +19,7 @@ try:
                             timeout=5, check=True)
 except subprocess.TimeoutExpired as error:
     raise SystemExit("field-chain semantic analysis exceeded 5 seconds") from error
-if "P 0\nD 0\n" not in result.stdout:
+# A struct that refers to itself through a plain reference earns one warning; nothing else.
+if "P 0\nD 1\n" not in result.stdout or 'field "b" makes "Node" a raw self-referential pointer graph' not in result.stdout:
     raise SystemExit(f"unexpected field-chain diagnostics:\n{result.stdout}\n{result.stderr}")
 print("field-chain semantic analysis passed")

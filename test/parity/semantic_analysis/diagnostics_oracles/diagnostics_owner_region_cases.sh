@@ -57,14 +57,16 @@ else
     echo "PASS extern effect owner treats explicit empty rows as pure"
 fi
 cross_module_extern_effect_collision_out=$(cat "$REPO_ROOT/test/repro/foreign_interfaces/extern_functions/extern_cross_module_effect_leaf_collision.elisa" | "$RPT")
-if grep -Fq 'call to "inspect" requires can[Unsafe]' <<< "$cross_module_extern_effect_collision_out"; then
+# A message names a module's function with its module, so each count is of the one function meant,
+# and the namesake that must not be named is looked for in any module.
+if grep -Eq 'call to "([A-Za-z.]+\.)?inspect" requires can\[Unsafe\]' <<< "$cross_module_extern_effect_collision_out"; then
     echo "FAIL extern effect owner: a same-leaf module sibling supplied the wrong capability ref" >&2
     echo "$cross_module_extern_effect_collision_out" | sed 's/^/    /' >&2
     failed=$((failed + 1))
 else
     echo "PASS extern effect owner fails closed on cross-module same-leaf ambiguity"
 fi
-inspect_console_warning_count=$(grep -Fc 'call to "inspect" requires can[Console]' <<< "$cross_module_extern_effect_collision_out" || true)
+inspect_console_warning_count=$(grep -Fc 'call to "Second.inspect" requires can[Console]' <<< "$cross_module_extern_effect_collision_out" || true)
 if [[ "$inspect_console_warning_count" -lt 5 ]]; then
     echo "FAIL extern effect owner: qualified, selectively imported, and locally shadowed calls must use Second::inspect's Console row" >&2
     echo "$cross_module_extern_effect_collision_out" | sed 's/^/    /' >&2
@@ -72,7 +74,7 @@ if [[ "$inspect_console_warning_count" -lt 5 ]]; then
 else
     echo "PASS extern effect owner diagnoses qualified, imported, and locally shadowed calls from the selected module row"
 fi
-if ! grep -Fq 'call to "inspect_via" requires can[Console]' <<< "$cross_module_extern_effect_collision_out"; then
+if ! grep -Fq 'call to "Second.inspect_via" requires can[Console]' <<< "$cross_module_extern_effect_collision_out"; then
     echo "FAIL extern effect owner: a via row must retain its concrete Console requirement" >&2
     echo "$cross_module_extern_effect_collision_out" | sed 's/^/    /' >&2
     failed=$((failed + 1))
@@ -114,16 +116,16 @@ if ! grep -Fq 'call to "multi_source_worker" requires can[Console, Memory]' <<< 
 else
     echo "PASS extern effect source identity preserves every selected extern ref through wrappers"
 fi
-shared_source_console_warning_count=$(grep -Fc 'call to "shared_source_worker" requires can[Console]' <<< "$cross_module_extern_effect_collision_out" || true)
-if [[ "$shared_source_console_warning_count" -lt 2 ]] || grep -Fq 'call to "shared_source_worker" requires can[Unsafe]' <<< "$cross_module_extern_effect_collision_out"; then
+shared_source_console_warning_count=$(grep -Fc 'call to "Second.shared_source_worker" requires can[Console]' <<< "$cross_module_extern_effect_collision_out" || true)
+if [[ "$shared_source_console_warning_count" -lt 2 ]] || grep -Eq 'call to "([A-Za-z.]+\.)?shared_source_worker" requires can\[Unsafe\]' <<< "$cross_module_extern_effect_collision_out"; then
     echo "FAIL extern effect source identity: qualified regular calls did not select only the module's declared effect row in outside-grant and block-coverage checks" >&2
     echo "$cross_module_extern_effect_collision_out" | sed 's/^/    /' >&2
     failed=$((failed + 1))
 else
     echo "PASS extern effect source identity selects the exact module row in outside-grant and block-coverage checks"
 fi
-nested_module_console_warning_count=$(grep -Fc 'call to "nested_module_worker" requires can[Console]' <<< "$cross_module_extern_effect_collision_out" || true)
-if [[ "$nested_module_console_warning_count" -lt 1 ]] || grep -Fq 'call to "nested_module_worker" requires can[Unsafe]' <<< "$cross_module_extern_effect_collision_out"; then
+nested_module_console_warning_count=$(grep -Fc 'call to "NestedSecond.Child.nested_module_worker" requires can[Console]' <<< "$cross_module_extern_effect_collision_out" || true)
+if [[ "$nested_module_console_warning_count" -lt 1 ]] || grep -Eq 'call to "([A-Za-z.]+\.)?nested_module_worker" requires can\[Unsafe\]' <<< "$cross_module_extern_effect_collision_out"; then
     echo "FAIL extern effect source identity: nested module declarations did not retain their canonical full module path" >&2
     echo "$cross_module_extern_effect_collision_out" | sed 's/^/    /' >&2
     failed=$((failed + 1))

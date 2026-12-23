@@ -189,7 +189,7 @@ if not all(fragment in outside_checker for fragment in (
     "required_effects <- extern_effect_index_refs(selected_module.module, callee_name, table)",
     "function_effect_refs(table, callee_name, resolved.module, true)",
     "function_effect_refs(table, callee_name, selected_module.module, true)",
-    "function_has_effect(table, callee_name, selected_function_module, true)",
+    "function_has_effect(table, callee_name, selected_owner, true)",
     'target.qualifier == "" and names_contains(bound_names, callee_name)',
 )):
     raise SystemExit("outside-grant call checks must use exact extern rows and shadow only bare callees")
@@ -198,10 +198,10 @@ if not all(fragment in postfix_checker for fragment in (
     "extern_call_target(expression, table)",
     "first_uncovered_extern_ref",
     "extern_module_owner_is_extern_only",
-    "selected_regular_module <- resolved.module",
-    "selected_regular_module <- selected_module.module",
-    "first_uncovered_declared_ref(table, grant_callee, selected_regular_module, true",
-    "function_first_declared_effect_ref(table, grant_callee, selected_regular_module, true)",
+    "selected_owner <- resolved.module",
+    "selected_owner <- selected_module.module",
+    "first_uncovered_declared_ref(table, grant_callee, selected_owner, true",
+    "function_first_declared_effect_ref(table, grant_callee, selected_owner, true)",
     'grant_target.qualifier == "" and names_contains(bound_names, grant_callee)',
 )):
     raise SystemExit("postfix-grant checks must use exact selected-module declared rows and fail closed on unresolved names")

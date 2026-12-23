@@ -338,7 +338,7 @@ def expose() -> mutable i64&:
     can Global.Read:
         return &hot
 CASE
-run_case function_alias_call 'call to "callback" requires can[Global]' <<'CASE'
+run_case function_alias_call 'call to "reader" requires can[Global]' <<'CASE'
 global mutable hot: i64 = 1
 def reader() -> i64:
     can Global.Read:
