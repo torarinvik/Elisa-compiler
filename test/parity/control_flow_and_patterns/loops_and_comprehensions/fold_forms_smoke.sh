@@ -8,6 +8,8 @@
 #   fold_early_stop.elisa            `while CONDITION` ends the walk early
 #   fold_wildcard_item.elisa         a wildcard loop variable, in the eight-lane form too
 #   fold_over_module_array.elisa     a fixed array at module level as the source: a `global` or a const
+#   fold_accumulator_type.elisa      the type that the lanes add in
+#   fold_total_stops.elisa           a sum that this type does not hold ends the program
 #   fold_body_count_rejected.elisa   a fold needs one body for each accumulator
 #
 # Each accepted program checks its own results: stage1 builds it at -O0 and -O2 and it must
@@ -27,7 +29,7 @@ ulimit -c 0 || true
 accepted=0
 for source in "$PROGRAMS"/*.elisa; do
     base="$(basename "$source" .elisa)"
-    [[ "$base" == *_rejected ]] && continue
+    [[ "$base" == *_rejected || "$base" == *_stops ]] && continue
     for level in -O0 -O2; do
         bash "$WRAPPER" "$level" -emit exe -o "$WORK/$base" "$source" >"$WORK/$base.log" 2>&1 || fail "stage1 $level cannot build $base: $(grep -v 'warning:' "$WORK/$base.log" | head -5)"
         set +e
@@ -39,6 +41,13 @@ for source in "$PROGRAMS"/*.elisa; do
     accepted=$((accepted + 1))
 done
 [[ "$accepted" -ge 3 ]] || fail "expected at least 3 accepted programs, found $accepted"
+
+for level in -O0 -O2; do
+    bash "$WRAPPER" "$level" -emit exe -o "$WORK/stops" "$PROGRAMS/fold_total_stops.elisa" >"$WORK/stops.log" 2>&1 || fail "stage1 $level cannot build fold_total_stops: $(grep -v 'warning:' "$WORK/stops.log" | head -5)"
+    status=0
+    { "$WORK/stops"; } >/dev/null 2>&1 || status=$?
+    [[ "$status" -gt 128 ]] || fail "fold_total_stops ($level) exited $status instead of stopping at the overflow"
+done
 
 rejected="$PROGRAMS/fold_body_count_rejected.elisa"
 if bash "$WRAPPER" -emit exe -o "$WORK/rejected" "$rejected" >"$WORK/rejected.log" 2>&1; then

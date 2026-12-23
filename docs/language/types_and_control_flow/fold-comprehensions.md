@@ -102,8 +102,11 @@ A fold is the loop a programmer would write, and costs the same. Two shapes get 
 - A fold whose body is `accumulator + expression` or `accumulator * expression`, with a
   number as the starting value, a plain name as the source, one loop variable and no
   `if`, `while` or head binding, is compiled into eight independent lanes that the
-  optimizer turns into vector instructions. Over a source without positions, such as a set
-  or a type that joined `Iterable[T]`, the same fold runs as the plain loop.
+  optimizer turns into vector instructions. Lanes of integers add in the type of the
+  accumulator, so a sum that it does not hold ends the program. Lanes of floats add in `f64`,
+  and the total is rounded once to an accumulator of a smaller type. Over a source without
+  positions, such as a set or a type that joined `Iterable[T]`, the same fold runs as the plain
+  loop.
   Eight lanes add floats in another order than they are written in, so the last bits of a
   float sum or product may differ from those of the written loop. With `-fstrict-fp` a fold
   over floats runs as the plain loop and gives the same bits; integers keep their lanes.
@@ -113,4 +116,6 @@ A fold is the loop a programmer would write, and costs the same. Two shapes get 
 
 The Go reference compiler has the fold with one loop variable, one accumulator, the `if`
 condition and head bindings, over an array or a range. Two loop variables, `while`, several
-accumulators and the other sources are Stage1's, and their checks run on Stage1 only.
+accumulators and the other sources are Stage1's, and their checks run on Stage1 only. The eight
+lanes of Stage0 add in the type of the starting value, so a sum of `i32` values that is too large
+is cut there instead of ending the program.
