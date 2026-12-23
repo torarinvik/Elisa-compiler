@@ -88,7 +88,7 @@ expect_return() {
 }
 
 expect_return agreeing_branches_run 28
-expect_return matching_place_run 76
+expect_return matching_place_run 87
 expect_return float_beside_integer_run 0
 expect_return narrowed_reference_run 9
 expect_return value_beside_optional_run 0
