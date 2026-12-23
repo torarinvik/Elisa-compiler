@@ -132,6 +132,8 @@ names_refused.elisa:40:27-28: argument 1 to "put_first" expects mutable view[i64
 names_refused.elisa:41:19-20: argument 1 to "put_first" expects mutable view[i64], got view[i64]
 names_refused.elisa:46:21-22: argument 1 to "raise_count" expects mutable Counter&, got static Counter&
 names_refused.elisa:46:21-22: note: use mutable Counter& here if the callee should be allowed to write through it
+names_refused.elisa:53:15-22: argument 1 to "append_to" expects mutable darray[i64]&, got darray[i64]
+names_refused.elisa:54:20-27: argument 1 to "append_to" expects mutable darray[i64]&, got darray[i64]
 TEXT
 
 # Runs COMPILER's analysis of the fixture NAME, keeping what it prints in NAME.COMPILER.log.
