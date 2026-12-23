@@ -124,6 +124,15 @@ def build_and_run(src_path, work, tag):
 
 
 
+# Programs that Stage0 refuses and Stage1 accepts on purpose, with the exit code each must give.
+STAGE1_ANSWERS = {
+    # `total += money` calls the `__add__` that the struct declares, as `total + money` does.
+    # Stage0 calls the method only for the plain operator.
+    "struct_compound_assign_calls_its_method": 4006 % 256,
+    "struct_typed_field_compound_assign_calls_its_method": 4006 % 256,
+}
+
+
 def classify_program(item):
     """One program end to end: returns (bucket, name, rc0, rc1). Runs in a worker process
     (PARALLEL, Phase T 2026-09-06): programs are independent and each has its own work dir,
@@ -146,6 +155,14 @@ def classify_program(item):
         # here can otherwise see: the decline census counts what stage1 REFUSES, never
         # what it wrongly ACCEPTS. Reported separately from SKIP so the two are not
         # conflated; a genuinely malformed generator program lands in SKIP.
+        if name in STAGE1_ANSWERS:
+            for tag in ("s1", "s1O2"):
+                status, answer = build_and_run(path, d, tag)
+                if status != OK:
+                    return ("TIMEOUT" if status == TIMEOUT else "DECLINE", name, None, None)
+                if answer != STAGE1_ANSWERS[name]:
+                    return ("MISMATCH", name, STAGE1_ANSWERS[name], answer)
+            return ("MATCH", name, STAGE1_ANSWERS[name], answer)
         st1p, _ = build_and_run(path, d, "s1")
         return ("PERMISSIVE" if st1p == OK else "SKIP", name, None, None)
     # A CRASHING oracle cannot arbitrate. differential_corpus skips a stage0 timeout for
