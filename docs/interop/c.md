@@ -31,6 +31,11 @@ of a C function, such as `pow`, `read` or `index`: an `extern` of that name in t
 the C code it is linked with, still reach C's. In the object it is called `def.pow`, which a
 debugger or `nm` shows.
 
+Another object compiled from Elisa then does not find such a function either: its
+`extern read(...)` is C's. Export the function, or give it a name that C does not have. A
+function that takes or returns a protocol's package, such as `dyn Reader`, needs neither,
+because no function of C does that.
+
 `export fn pow(...) = ...` and `@link_name("pow")` on a definition do define C's symbol, for the
 whole program. An `extern` of that symbol then refers to the definition and must have its
 signature. Exporting one function under the name of another is refused: `exported symbol "pow"
