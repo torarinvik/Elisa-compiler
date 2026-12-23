@@ -57,13 +57,6 @@ extend Backend:
                 Stmt.Contract(_, _, _): "contract statement"
                 Stmt.Invalid: "invalid statement"
 
-        def remember_expression_decline(expression: Expr, structs: mutable StructTable&) -> void:
-            remember_region_uninferable_call(expression, structs)
-            if structs.diagnostics.decline_line == 0:
-                structs.diagnostics.decline_line <- backend_expression_line(expression)
-                structs.diagnostics.decline_kind <- backend_expression_kind(expression)
-                _ = dbg_expression_decline(expression, structs.diagnostics.decline_line, structs.diagnostics.decline_kind)
-
         const CONCURRENCY_RUNTIME_MISSING: sview = "this block needs the concurrency runtime of this compiler's standard library: include \"std:elisacore_runtime_concurrency.elisa\""
         const CONCURRENCY_RUNTIME_UNTRUSTED: sview = "this block joins its tasks through task group functions this compiler does not recognise as its own: include \"std:elisacore_runtime_concurrency.elisa\" rather than a copy of the standard library"
         # The name a nursery's own pool is declared under. `workers` in `nursery workers(N):`
@@ -71,43 +64,22 @@ extend Backend:
         # still reads a local called `workers`. The NUL ends the readable part of its LLVM name.
         const NURSERY_POOL_BINDING: sview = "__nursery_pool\0internal"
 
-        # Declines with a reason the reader can act on, in place of the statement's kind.
-        def decline_with_reason(line: u32, reason: sview, structs: mutable StructTable&) -> void:
-            if structs.diagnostics.decline_line == 0:
-                structs.diagnostics.decline_line <- line
-                structs.diagnostics.decline_kind <- reason
-
-        def remember_statement_decline(statement: Stmt, structs: mutable StructTable&) -> void:
-            # Statement dispatch is the transaction boundary: speculative
-            # expression probes may fail before another branch succeeds. If the
-            # complete statement ultimately declines, its location is the
-            # reliable source location to report.
-            # A call statement can decline without passing through expression dispatch; it
-            # still names the call an uninferable region was recorded for.
-            if statement is Stmt.Expr(statement_expression, _):
-                remember_region_uninferable_call(statement_expression, structs)
-            statement_kind: sview = backend_statement_kind(statement)
-            # Preserve the first leaf expression when one has already identified
-            # the actual backend gap. The outer statement kind is useful, but
-            # `x[i] <- f(y)` is not actionable when the failure is the call or
-            # the index expression inside it. A statement with no leaf decline
-            # still gets its own location below.
-            return if structs.diagnostics.decline_line != 0
-            structs.diagnostics.decline_line <- backend_statement_line(statement)
-            structs.diagnostics.decline_kind <- statement_kind if structs.diagnostics.decline_kind == ""
-
         # Emit a value expression, producing a value of `resolve_type(expression, expected)`.
         # `null` = unmodeled; the caller must decline.
         def emit_expression[@scope_region, @fns_region, @structs_region, @generics_region, @runtime_region](expression: Expr, expected: ValueType, local_scope: mutable Scope& @scope_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime& @runtime_region, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             if expression is Expr.Binary(is_scrutinee, is_operator, is_target, _):
                 if is_operator == TokenKind.Is:
                     family_type: ValueType = expression_type(is_scrutinee, local_scope, fns, structs, generics)
-                    return null if not is_target_matches_enum_family_at(is_target, family_type, structs)
+                    if not is_target_matches_enum_family_at(is_target, family_type, structs):
+                        decline_with_reason(Ast::expr_pos(is_target), VARIANT_OF_OTHER_TYPE, structs)
+                        return null
             if expression is Expr.Match(scrutinee, arms, _):
-                family_type: ValueType = expression_type(scrutinee, local_scope, fns, structs, generics)
+                family_type: ValueType = matched_value_type(scrutinee, local_scope, fns, structs, generics)
                 if family_type.kind == TypeKind.PayloadEnum:
                     for arm in arms |family_type, structs|:
-                        return null if not pattern_matches_payload_family_at(arm.pattern, family_type.bits, arm.pos.offset, structs)
+                        if not pattern_matches_payload_family_at(arm.pattern, family_type.bits, arm.pos.offset, structs):
+                            decline_with_reason(arm.pos, VARIANT_OF_OTHER_TYPE, structs)
+                            return null
             if is_const_enum_type(expected):
                 actual_enum_type: ValueType = branch_type(expression, local_scope, fns, structs, generics, 0)
                 # Context-typed expressions such as `machine from` lower to an ordinary
@@ -115,10 +87,12 @@ extend Backend:
                 # Reject a KNOWN enum mismatch, but do not mistake an unmodeled block type
                 # (enum_id == 0) for a different enum before its block emitter can propagate
                 # the expected enum into the result slot and tail.
-                return null if (actual_enum_type.kind != TypeKind.Unmodeled or expression_is_bare_numeric_literal(expression)) and actual_enum_type.enum_id != expected.enum_id
+                if (actual_enum_type.kind != TypeKind.Unmodeled or expression_is_bare_numeric_literal(expression)) and actual_enum_type.enum_id != expected.enum_id:
+                    decline_with_reason(Ast::expr_pos(expression), VALUE_OF_OTHER_ENUM, structs)
+                    return null
             can Abort.Panic, Memory.Allocate, Unsafe.PointerCast:
                 if is_of_other_type(expression, expected, local_scope, fns, structs, generics):
-                    decline_with_reason(backend_expression_line(expression), VALUE_OF_OTHER_TYPE, structs)
+                    decline_with_reason(Ast::expr_pos(expression), VALUE_OF_OTHER_TYPE, structs)
                     return null
                 # `value.pick(x)` of a fallible `pick` is `pick(value, x)` (fallible_method_calls.elisa).
                 if with_direct_fallible_call(expression, local_scope, fns, structs, generics) is direct_fallible:
@@ -133,7 +107,7 @@ extend Backend:
                 if expression is Expr.StaticEffectCall(_, _, _, _, _, _):
                     if lower_static_effect_call(expression, structs) is direct_call:
                         return emit_expression(direct_call, expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
-                    remember_expression_decline(expression, structs)
+                    remember_expression_decline(expression, expected, local_scope, fns, structs, generics)
                     return null
                 # A fold over a set, a dict or a user type runs its scalar loop, and so does a
                 # sum of floats that must be added in order (codegen_fold_sources.elisa).
@@ -165,7 +139,7 @@ extend Backend:
                 if literals_handled:
                     if literals_value is emitted_literal:
                         return emitted_literal
-                    remember_expression_decline(expression, structs)
+                    remember_expression_decline(expression, expected, local_scope, fns, structs, generics)
                     return null
                 # String literals, identifiers, parenthesised/unary forms and the leading binary operators — see codegen_expr_idents_binary.elisa.
                 idents_binary_handled: mutable bool = false
@@ -173,7 +147,7 @@ extend Backend:
                 if idents_binary_handled:
                     if idents_binary_value is emitted_ident:
                         return emitted_ident
-                    remember_expression_decline(expression, structs)
+                    remember_expression_decline(expression, expected, local_scope, fns, structs, generics)
                     return null
                 # The remaining binary operators — see codegen_expr_binary_tail.elisa.
                 binary_tail_handled: mutable bool = false
@@ -181,7 +155,7 @@ extend Backend:
                 if binary_tail_handled:
                     if binary_tail_value is emitted_binary:
                         return emitted_binary
-                    remember_expression_decline(expression, structs)
+                    remember_expression_decline(expression, expected, local_scope, fns, structs, generics)
                     return null
                 # The match-expression form plus value-`if`, dict/set/array/tuple literals and slicing — see codegen_expr_match_aggregates.elisa.
                 match_aggregates_handled: mutable bool = false
@@ -189,7 +163,7 @@ extend Backend:
                 if match_aggregates_handled:
                     if match_aggregates_value is emitted_aggregate:
                         return emitted_aggregate
-                    remember_expression_decline(expression, structs)
+                    remember_expression_decline(expression, expected, local_scope, fns, structs, generics)
                     return null
                 # Struct subscripts are protocol calls (`__index__`); built-in arrays,
                 # views, strings, and pointers remain owned by the following index group.
@@ -198,7 +172,7 @@ extend Backend:
                 if index_overload_handled:
                     if index_overload_value is emitted_index_overload:
                         return emitted_index_overload
-                    remember_expression_decline(expression, structs)
+                    remember_expression_decline(expression, expected, local_scope, fns, structs, generics)
                     return null
                 # Indexing, struct construction and field/scope access — see codegen_expr_index_fields.elisa.
                 index_fields_handled: mutable bool = false
@@ -206,7 +180,7 @@ extend Backend:
                 if index_fields_handled:
                     if index_fields_value is emitted_index:
                         return emitted_index
-                    remember_expression_decline(expression, structs)
+                    remember_expression_decline(expression, expected, local_scope, fns, structs, generics)
                     return null
                 # Call expressions — see codegen_expr_calls.elisa.
                 calls_handled: mutable bool = false
@@ -216,9 +190,9 @@ extend Backend:
                         if structs.annotations.region_borne_fields.count > 0:
                             record_reached_owner(expression, emitted_call, expression_type(expression, local_scope, fns, structs, generics), local_scope, structs, ctx, builder)
                         return emitted_call
-                    remember_expression_decline(expression, structs)
+                    remember_expression_decline(expression, expected, local_scope, fns, structs, generics)
                     return null
-                remember_expression_decline(expression, structs)
+                remember_expression_decline(expression, expected, local_scope, fns, structs, generics)
                 return null
 
 
@@ -231,33 +205,33 @@ extend Backend:
                 blocks_exprs_handled: mutable bool = false
                 blocks_exprs_status: EmitStatus = emit_statement_blocks_exprs(statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder, blocks_exprs_handled) can Global{Read,Write}
                 if blocks_exprs_handled:
-                    remember_statement_decline(statement, structs) if blocks_exprs_status == EmitStatus.Declined
+                    remember_statement_decline(statement, local_scope, fns, structs, generics) if blocks_exprs_status == EmitStatus.Declined
                     return blocks_exprs_status
                 # `return` and local declarations — see codegen_stmt_return_vardecl.elisa.
                 return_vardecl_handled: mutable bool = false
                 return_vardecl_status: EmitStatus = emit_statement_return_vardecl(statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder, return_vardecl_handled) can Global{Read,Write}
                 if return_vardecl_handled:
-                    remember_statement_decline(statement, structs) if return_vardecl_status == EmitStatus.Declined
+                    remember_statement_decline(statement, local_scope, fns, structs, generics) if return_vardecl_status == EmitStatus.Declined
                     return return_vardecl_status
                 # Assignment, `if` and `while` — see codegen_stmt_assign_flow.elisa.
                 assign_flow_handled: mutable bool = false
                 assign_flow_status: EmitStatus = emit_statement_assign_flow(statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder, assign_flow_handled) can Global{Read,Write}
                 if assign_flow_handled:
-                    remember_statement_decline(statement, structs) if assign_flow_status == EmitStatus.Declined
+                    remember_statement_decline(statement, local_scope, fns, structs, generics) if assign_flow_status == EmitStatus.Declined
                     return assign_flow_status
                 # The `match` STATEMENT: optional, call and packed-AST scrutinees — see codegen_stmt_match.elisa.
                 match_handled: mutable bool = false
                 match_status: EmitStatus = emit_statement_match(statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder, match_handled) can Global{Read,Write}
                 if match_handled:
-                    remember_statement_decline(statement, structs) if match_status == EmitStatus.Declined
+                    remember_statement_decline(statement, local_scope, fns, structs, generics) if match_status == EmitStatus.Declined
                     return match_status
                 # `break`, `continue` and the `for` loop — see codegen_stmt_loops.elisa.
                 loops_handled: mutable bool = false
                 loops_status: EmitStatus = emit_statement_loops(statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder, loops_handled) can Global{Read,Write}
                 if loops_handled:
-                    remember_statement_decline(statement, structs) if loops_status == EmitStatus.Declined
+                    remember_statement_decline(statement, local_scope, fns, structs, generics) if loops_status == EmitStatus.Declined
                     return loops_status
-                remember_statement_decline(statement, structs)
+                remember_statement_decline(statement, local_scope, fns, structs, generics)
                 return EmitStatus.Declined
 
         # Thread a statement's exact parser span into LLVM's instruction builder. Save and
@@ -311,9 +285,12 @@ extend Backend:
             live: usize = local_scope.deferred.count
             enclosing_position: Ast::Pos = structs.diagnostics.statement_position
             structs.diagnostics.statement_position <- backend_statement_position(statement)
+            declined_before: bool = structs.diagnostics.decline_line != 0
             ambient_loops: bool = loops.exits.count > 0 and statement_value_may_jump(statement)
             status: EmitStatus = (emit_statement_with_ambient_loops(statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) if ambient_loops else (emit_statement_located(statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
             structs.diagnostics.statement_position <- enclosing_position
+            # What an attempt noted is no cause once another one has emitted the statement.
+            forget_decline(structs) if status != EmitStatus.Declined and not declined_before and structs.diagnostics.decline_line != 0
             # A resumable function leaves through its cleanup when cancelled at a suspension
             # (codegen_resumable_cancellation.elisa).
             return EmitStatus.Declined if status != EmitStatus.Declined and not (guard_resumable_suspensions(earlier, live, local_scope, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
@@ -321,10 +298,12 @@ extend Backend:
 
         def emit_statement_located[@scope_region, @loops_region, @regions_region, @fns_region, @structs_region, @generics_region](statement: Stmt, return_type: ValueType, local_scope: mutable Scope& @scope_region, loops: mutable LoopStack& @loops_region, regions: mutable RegionStack& @regions_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             if statement is Stmt.Match(scrutinee, arms, _):
-                family_type: ValueType = expression_type(scrutinee, local_scope, fns, structs, generics)
+                family_type: ValueType = matched_value_type(scrutinee, local_scope, fns, structs, generics)
                 if family_type.kind == TypeKind.PayloadEnum:
                     for arm in arms |family_type, structs|:
-                        return EmitStatus.Declined if not pattern_matches_payload_family_at(arm.pattern, family_type.bits, arm.pos.offset, structs)
+                        if not pattern_matches_payload_family_at(arm.pattern, family_type.bits, arm.pos.offset, structs):
+                            decline_with_reason(arm.pos, VARIANT_OF_OTHER_TYPE, structs)
+                            return EmitStatus.Declined
             return emit_statement_inner(statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write} if not runtime.debug_active
             position: Ast::Pos = backend_statement_position(statement)
             return emit_statement_inner(statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write} if position.line == 0

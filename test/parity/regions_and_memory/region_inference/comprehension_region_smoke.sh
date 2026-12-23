@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # A `[x for x in ...]` comprehension allocates a darray and takes its region from its
 # destination, exactly like a container literal. One with no destination is rejected
 # ("comprehension has no region to allocate in; ..."): `&[...]` arguments, `for` iterables,
@@ -7,7 +8,8 @@
 # bindings, a struct field, an argument for a darray by value, a `region` block,
 # `out.extend([...])` in the prelude's `fill`,
 # an auto-wrapped body) must build, and an allocation-free `any ... where` query
-# (the same AST node) must not be reported.
+# (the same AST node) must not be reported. A slice of a comprehension that a function takes as a
+# view keeps its array in the calling body; that program also runs.
 #
 # Usage: test/parity/regions_and_memory/region_inference/comprehension_region_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -73,4 +75,11 @@ for entry in "${accepted[@]}"; do
   name="${entry%%|*}"; write "$name" "$(printf "${entry#*|}")"
   "$ELISAC" -emit obj -o "$work/$name.o" "$work/$name.elisa" > "$work/$name.log" 2>&1 || fail "$name: rejected: $(grep -v warning "$work/$name.log" | head -1)"
 done
-echo "comprehension region smoke OK: ${#rejected[@]} destination-less shapes rejected at check time, ${#accepted[@]} destination shapes build"
+slices="$REPO_ROOT/test/repro/regions_and_arenas/arena_runtime/slices_of_comprehensions.elisa"
+for level in -O0 -O2; do
+  "$ELISAC" -emit obj "$level" -o "$work/slices.o" "$slices" > "$work/slices.log" 2>&1 || fail "slices at $level: rejected: $(grep -v warning "$work/slices.log" | head -1)"
+  cc $ELISA_LINK_EXE_FLAGS "$work/slices.o" "$REPO_ROOT/build/runtime/elisacore_runtime.o" -o "$work/slices"
+  status=0; "$work/slices" || status=$?
+  [[ "$status" == 0 ]] || fail "slices at $level: check $status failed"
+done
+echo "comprehension region smoke OK: ${#rejected[@]} destination-less shapes rejected at check time, ${#accepted[@]} destination shapes build, slices of comprehensions run"

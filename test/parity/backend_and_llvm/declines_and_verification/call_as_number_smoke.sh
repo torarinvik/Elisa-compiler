@@ -18,7 +18,8 @@ global seen: mutable i64 = 0
 def twice(number: i64) -> i64:
     number * 2
 def note(number: i64) -> void can[Global]:
-    seen <- number
+    can Global.Write:
+        seen <- number
 def of_address(address: uintptr) -> i64:
     can Unsafe.PointerCast:
         address.call_as[fn(i64) -> i64](21)
@@ -31,11 +32,13 @@ def of_nothing(address: usize) -> void:
 def main() -> i32 can[Global]:
     can Unsafe.PointerCast:
         entry: fn(i64) -> i64 = twice
-        noting: fn(i64) -> void = note
+        noting: fn(i64) -> void can[Global] = note
         return 1 if of_address(entry.cast[uintptr]) != 42
         return 2 if of_number(entry.cast[i64]) != 8
         of_nothing(noting.cast[usize])
-        0 if seen == 7 else 3
+        can Global.Read:
+            return 3 if seen != 7
+        0
 EOF
 "$ELISAC" -emit obj -o "$work/called.o" "$work/called.elisa" > "$work/out.txt" 2>&1 || fail "rejected: $(grep -v 'warning:' "$work/out.txt" | head -1 || true)"
 cc $ELISA_LINK_EXE_FLAGS "$work/called.o" "$RUNTIME" -o "$work/called"
