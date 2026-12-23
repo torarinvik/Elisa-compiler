@@ -1,6 +1,6 @@
 """Write an Elisa program and a C file that call each other through random signatures.
 
-usage: random_signatures.py DIRECTORY SEED FIRST COUNT [plain]
+usage: random_signatures.py DIRECTORY SEED FIRST COUNT
 
 DIRECTORY gets `calls.elisa` and `calls.c`. For each signature, values cross in every way that
 a program has: Elisa calls a C function by its name and as a function value, C calls an
@@ -9,7 +9,7 @@ compares it with the one that was sent, and `note` prints each that differs.
 
 The first signatures are not random: they put one to four views after each number of integers
 or floating point numbers from none to nine, so that every register is once the last free one.
-With `plain` there are only views and numbers of up to 64 bits.
+The others mix structs, views and scalars of every width.
 """
 from __future__ import annotations
 
@@ -29,7 +29,6 @@ VIEWED = ["i32", "f32", "f64", "u8"]
 MOST_ARGUMENTS = 14
 MOST_BEFORE, MOST_VIEWS = 9, 4
 PLACED = 2 * (MOST_BEFORE + 1) * MOST_VIEWS
-PLAIN = [*NARROW, "bool", "i32", "u32", "i64", "u64", "f32", "f64"]
 VIEW_ITEMS = 6
 WAYS = ["c function", "c function value", "c calls export", "c calls callback"]
 
@@ -64,10 +63,6 @@ def random_type(rng: random.Random, structs: list[Struct], result: bool) -> obje
     if choice < 0.5 and not result:
         return View(rng.choice(VIEWED))
     return rng.choice([*INTEGERS, *WIDE] if rng.random() < 0.6 else [*FLOATS, "bool"])
-
-
-def random_plain(rng: random.Random, result: bool) -> object:
-    return View(rng.choice(VIEWED)) if rng.random() < 0.3 and not result else rng.choice(PLAIN)
 
 
 def placed_views(signature: int) -> list[object]:
@@ -158,10 +153,10 @@ def viewed_items(item: str) -> list[object]:
     return [index * 3 + 1 if item in INTEGERS else index * 1.5 + 0.25 for index in range(VIEW_ITEMS)]
 
 
-def write_calls(directory: Path, seed: int, first: int, count: int, plain: bool) -> None:
+def write_calls(directory: Path, seed: int, first: int, count: int) -> None:
     rng = random.Random(f"{seed}/{first}")
     structs: list[Struct] = []
-    for index in range(0 if plain else max(8, count // 4)):
+    for index in range(max(8, count // 4)):
         structs.append(random_struct(rng, f"S{index}", structs))
     elisa, c, calls, exports = [], [], [], []
     for struct in structs:
@@ -178,10 +173,9 @@ def write_calls(directory: Path, seed: int, first: int, count: int, plain: bool)
         c.append(f"static const {SCALARS[item]} items_{item}[] = {{{', '.join(map(str, viewed_items(item)))}}};")
     elisa.append("")
     for signature in range(first, first + count):
-        random_one = lambda result: random_plain(rng, result) if plain else random_type(rng, structs, result)
-        kinds = placed_views(signature) if signature < PLACED else [random_one(False) for _ in range(rng.randint(0, MOST_ARGUMENTS))]
+        kinds = placed_views(signature) if signature < PLACED else [random_type(rng, structs, False) for _ in range(rng.randint(0, MOST_ARGUMENTS))]
         values = [random_value(rng, kind) for kind in kinds]
-        result = random_one(True)
+        result = random_type(rng, structs, True)
         returned = random_value(rng, result)
         parameters = ", ".join(f"a{index}: {elisa_type(kind)}" for index, kind in enumerate(kinds))
         function_type = f"fn({', '.join(map(elisa_type, kinds))}) -> {elisa_type(result)}"
@@ -242,4 +236,4 @@ def write_calls(directory: Path, seed: int, first: int, count: int, plain: bool)
 
 
 if __name__ == "__main__":
-    write_calls(Path(sys.argv[1]), *map(int, sys.argv[2:5]), plain="plain" in sys.argv[5:])
+    write_calls(Path(sys.argv[1]), *map(int, sys.argv[2:5]))
