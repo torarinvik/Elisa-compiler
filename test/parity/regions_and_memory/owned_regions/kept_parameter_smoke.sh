@@ -110,13 +110,13 @@ def kept(shelf: Shelf&) -> bool can[Abort.Panic]:
 PROGRAM
 
 stores element <<'PROGRAM'
-def replace_row(rows: mutable darray[Row]&, row: Row) -> void can[Memory.Allocate, Abort.Panic]:
-    rows[0] <- row
+def replace_items(row: mutable Row&, items: darray[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+    row.items <- items
 
 def store(list: mutable darray[i64]&, shelf: mutable Shelf&) -> void can[Memory.Allocate, Abort.Panic]:
     list.push(1)
     shelf.rows.push(Row{items: []})
-    replace_row(&shelf.rows, Row{items: counted(100)})
+    replace_items(&shelf.rows[0], counted(100))
 
 def kept(shelf: Shelf&) -> bool can[Abort.Panic]:
     good(&shelf.rows[0].items)

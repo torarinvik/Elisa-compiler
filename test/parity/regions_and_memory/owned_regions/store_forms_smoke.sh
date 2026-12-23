@@ -178,7 +178,7 @@ done: usize = catch tried(true):
 list.push(1) if done == 0
 BODY
 form loop_body <<'BODY'
-done: i64 = for index in 0..<2 |done: i64 = 0| -> done:
+done: i64 = for index in 0..<2 |place, done: i64 = 0| -> done:
     place.numbers <- counted(100)
     done <- done + index
 list.push(done) if done == 0
