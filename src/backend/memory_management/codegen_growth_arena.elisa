@@ -28,6 +28,22 @@ extend Backend:
 
 
 
+        # The call a chain is rooted at when no name is: `at(handle)` for `&at(handle).rows`.
+        def growth_root_call(expression: Expr) -> Expr can[Abort.Panic]:
+            match expression:
+                Expr.Call(_, _, _, _): expression
+                Expr.Field(object, _, _): growth_root_call(object)
+                Expr.Index(head, _, _): growth_root_call(head)
+                Expr.Paren(inner, _) | Expr.Move(inner, _): growth_root_call(inner)
+                Expr.Unary(operator, operand, _) if operator == TokenKind.Ampersand: growth_root_call(operand)
+                _: Expr.Absent
+
+        # Where the parenthesis of a call stands, which tells it from every other call, or 0.
+        def growth_call_offset(call: Expr) -> u32:
+            match call:
+                Expr.Call(_, _, _, position): position.offset
+                _: 0
+
         # REFERENCE ALIASES of a body: each local declared with a reference type, paired with
         # every named variable its referent may come from. `r: mutable darray[i64]& = p`
         # records (r, p); `r = pick(p, q)` records (r, p) and (r, q), because a returned
@@ -157,8 +173,14 @@ extend Backend:
         def growth_arena_for(expression: Expr, local_scope: mutable Scope&, runtime: Runtime&) -> LLVMValueRef can[Abort.Panic]:
             can Abort.Panic:
                 ga_root: sview = growth_root_name(expression)
-                return runtime.arena if ga_root == ""
+                if ga_root == "":
+                    if reached_owner_region(expression, local_scope) is owner_region:
+                        return owner_region
+                    # Any other storage behind a call ends at no time known here.
+                    local_scope.alias_growth_ambiguous <- true if growth_call_offset(growth_root_call(expression)) != 0 and not runtime_arena_is_permanent(runtime)
+                    return runtime.arena
                 if holder_region_for(expression, ga_root, local_scope) is holder_region:
+                    local_scope.alias_growth_ambiguous <- true if llvm_value_is_null(holder_region)
                     return holder_region
                 return growth_arena_for_name(ga_root, local_scope, runtime, 0)
 
@@ -170,7 +192,7 @@ extend Backend:
             match expression:
                 Expr.Field(object, field, _):
                     inner: sview = growth_first_field(object)
-                    inner if inner != "" else (field if growth_root_name(object) != "" else "")
+                    inner if inner != "" else (field if growth_root_name(object) != "" or growth_call_offset(growth_root_call(object)) != 0 else "")
                 Expr.Index(head, _, _): growth_first_field(head)
                 Expr.Paren(inner, _): growth_first_field(inner)
                 Expr.Unary(operator, operand, _) if operator == TokenKind.Ampersand: growth_first_field(operand)
@@ -189,6 +211,16 @@ extend Backend:
             # its holder's regions again, and only the newest record dominates its uses.
             for row in local_scope.holder_regions |newest: LLVMValueRef? = null| -> newest:
                 newest <- row.region if row.holder == root and row.field == field and row.slot == slot else newest
+
+        # The region a holder's field lives in, when EXPRESSION reaches the holder through the
+        # reference that a call gives: recorded when the call was emitted.
+        def reached_owner_region(expression: Expr, local_scope: mutable Scope&) -> LLVMValueRef? can[Abort.Panic]:
+            return null if local_scope.holder_regions.count == 0
+            call: u32 = growth_call_offset(growth_root_call(expression))
+            return null if call == 0
+            field: sview = growth_first_field(expression)
+            for row in local_scope.holder_regions |newest: LLVMValueRef? = null| -> newest:
+                newest <- row.region if row.call == call and row.field == field else newest
 
         def runtime_is_caller_arena(arena: LLVMValueRef, runtime: Runtime&) -> bool:
             for caller_index in 0..<runtime.caller_arenas.count |arena, runtime|:
@@ -256,6 +288,10 @@ extend Backend:
                 # has local region-backed temporaries.
                 ga_type: ValueType = lookup_type(local_scope, ga_root)
                 if ga_type.kind == TypeKind.Ref:
+                    # What it refers to lives in a region that a value owns.
+                    if local_scope.local_declared_arenas[ga_found.usize()] is owner_region:
+                        local_scope.alias_growth_ambiguous <- true if llvm_value_is_null(owner_region)
+                        return owner_region
                     if ga_found.usize() < local_scope.local_parameter_arena_indices.count:
                         parameter_arena_index: i64 = local_scope.local_parameter_arena_indices[ga_found.usize()]
                         if parameter_arena_index >= 0 and parameter_arena_index.usize() < runtime.caller_arenas.count:
@@ -269,6 +305,10 @@ extend Backend:
                     if depth < 8:
                         if growth_arena_for_alias(ga_root, local_scope, runtime, depth) is aliased_arena:
                             return aliased_arena
+                    # A reference made from an address, or from a parameter this function has no
+                    # region for, leads to storage that ends at no time known here.
+                    unknown: bool = depth > 0 if ga_found.usize() < local_scope.source_parameter_count else ref_local_comes_from_numbers(ga_root, local_scope)
+                    local_scope.alias_growth_ambiguous <- true if unknown and not runtime_arena_is_permanent(runtime)
                     return runtime.caller_arena if not llvm_value_is_null(runtime.caller_arena)
                     # A LOCAL reference's referent is not tracked, so its lifetime is unknown:
                     # fail closed to the longest-lived arena this function owns. The ambient
