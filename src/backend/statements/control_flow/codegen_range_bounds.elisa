@@ -1,0 +1,217 @@
+# Stage1 backend — the BOUNDS of ranges and slices. They may be of any integer type, and what
+# counts is their value: a length needs no conversion to stand beside a signed number, and a bound
+# that the type of the counter cannot hold is never cut to it. Part of `module Backend` (see
+# codegen.elisa).
+
+extend Backend:
+    private:
+        # How a loop tells that its counter has passed the last value of a range.
+        const enum RangeForm:
+            # By the operator that is written, since the counter's type holds the bound.
+            AsWritten
+            # The counter equals the bound, both cut to the counter's width. An open bound may lie
+            # just past the counter's last number: 256 is 0 in a `u8`, which follows 255. As the
+            # first number may be 0 too, HAS_ROUNDS says whether there is a first round.
+            UntilEqual
+            # The counter is still on the near side of the last bound, or on it.
+            ThroughLast
+
+        # The bounds of a range in the type of its counter.
+        struct RangeBounds:
+            first: LLVMValueRef
+            last: LLVMValueRef
+            step: LLVMValueRef
+            has_rounds: LLVMValueRef?
+            form: RangeForm
+
+        # A last bound as it is written, beside the first in the type of the counter.
+        struct RangeEnd:
+            first: LLVMValueRef
+            number: ComparedInteger
+            step: LLVMValueRef
+            counter: ValueType
+            operator: TokenKind
+
+        # The largest number that COUNTER holds; the smallest where IS_SMALLEST.
+        def outermost_integer(counter: ValueType, is_smallest: bool, structs: mutable StructTable&, ctx: LLVMContextRef) -> ComparedInteger can[Abort.Panic, Memory.Allocate]:
+            is_signed: bool = counter.kind == TypeKind.Signed
+            top_bit: u64 = 1.u64() << (counter.bits - 1).u64()
+            smallest: u64 = top_bit if is_signed else 0
+            largest: u64 = top_bit - 1 if is_signed else top_bit - 1 + top_bit
+            ComparedInteger{value: llvm_constant_integer(llvm_type_of(counter, structs, ctx), smallest if is_smallest else largest, 0), value_type: copied_type(counter)}
+
+        # Whether COUNTER holds the constant VALUE, whose top bit is no sign where IS_UNSIGNED.
+        def is_in_range_of(value: i64, is_unsigned: bool, counter: ValueType) -> bool:
+            is_signed: bool = counter.kind == TypeKind.Signed
+            return counter.bits == 64 and not is_signed if value < 0 and is_unsigned
+            return is_signed or value >= 0 if counter.bits == 64
+            limit: i64 = 1.i64() << (counter.bits - 1 if is_signed else counter.bits).i64()
+            value < limit and value >= (0 - limit if is_signed else 0)
+
+        # Whether COUNTER holds every value of the type of NUMBER, or NUMBER is known to fit.
+        def holds_bound(counter: ValueType, number: ComparedInteger, local_scope: Scope&) -> bool can[Abort.Panic]:
+            own: ValueType = number.value_type
+            return is_in_range_of(LLVMConstIntGetSExtValue(number.value), own.kind == TypeKind.Unsigned, counter) if LLVMIsAConstantInt(number.value) != null
+            return counter.bits >= own.bits if counter.kind == own.kind
+            return counter.bits > own.bits or (counter.bits == own.bits and is_held_by_signed(number)) if counter.kind == TypeKind.Signed
+            counter.bits >= own.bits and not may_be_negative(number, local_scope)
+
+        # Ends the program where IS_HELD is false.
+        def guard_range_bound(is_held: LLVMValueRef, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            held_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "range.bound.held")
+            outside_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "range.bound.outside")
+            _ = LLVMBuildCondBr(builder, is_held, held_block, outside_block)
+            LLVMPositionBuilderAtEnd(builder, outside_block)
+            emit_trap_unreachable(m, ctx, builder)
+            LLVMPositionBuilderAtEnd(builder, held_block)
+
+        # The type in which BOUND is computed: its own where it has one, 64 bits for a number that is
+        # written out, else that of COUNTER.
+        def range_bound_type(bound: Expr, counter: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            own: ValueType = operand_value_type(bound, local_scope, fns, structs, generics)
+            return copied_type(ref_target_of(own, structs) if own.kind == TypeKind.Ref else own) if own.kind != TypeKind.Unmodeled
+            written: ValueType = literal_own_type(bound)
+            copied_type(written if is_integer_type(written) else counter)
+
+        # BOUND in the type COUNTER, where the program ends if COUNTER cannot hold it.
+        def emit_held_bound(bound: Expr, counter: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            own: ValueType = range_bound_type(bound, counter, local_scope, fns, structs, generics)
+            return emit_expression_coerced(bound, counter, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write} if not are_different_integers(own, counter)
+            number: ComparedInteger = get (emit_compared_integer(bound, own, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            if not holds_bound(counter, number, local_scope):
+                largest: ComparedInteger = outermost_integer(counter, false, structs, ctx)
+                smallest: ComparedInteger = outermost_integer(counter, true, structs, ctx)
+                below: LLVMValueRef = get emit_integer_comparison(TokenKind.LtEq, number, largest, local_scope, structs, ctx, builder) else return null
+                above: LLVMValueRef = get emit_integer_comparison(TokenKind.GtEq, number, smallest, local_scope, structs, ctx, builder) else return null
+                guard_range_bound(LLVMBuildAnd(builder, below, above, "range.bound.is_held"), m, ctx, builder)
+            emit_conversion(number.value, own, counter, structs, ctx, builder)
+
+        # The bounds of `FIRST operator LAST` for a counter of the type COUNTER, which moves by
+        # STEP, or by one where that is absent. Every value that the range has, the counter takes.
+        # If one of them is no number of its type, the program ends before the first round.
+        def emit_range_bounds(first: Expr, operator: TokenKind, last: Expr, step: Expr, counter: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> RangeBounds? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            can Global{Read,Write}:
+                start: LLVMValueRef = get emit_held_bound(first, counter, local_scope, fns, structs, generics, runtime, m, ctx, builder) else return null
+                own: ValueType = range_bound_type(last, counter, local_scope, fns, structs, generics)
+                if not are_different_integers(own, counter):
+                    same: LLVMValueRef = get emit_expression_coerced(last, counter, local_scope, fns, structs, generics, runtime, m, ctx, builder) else return null
+                    moved: LLVMValueRef = get emit_range_step(step, counter, local_scope, fns, structs, generics, runtime, m, ctx, builder) else return null
+                    return RangeBounds{first: start, last: same, step: moved, has_rounds: null, form: RangeForm.AsWritten}
+                number: ComparedInteger = get emit_compared_integer(last, own, local_scope, fns, structs, generics, runtime, m, ctx, builder) else return null
+                stepped: LLVMValueRef = get emit_range_step(step, counter, local_scope, fns, structs, generics, runtime, m, ctx, builder) else return null
+                if holds_bound(counter, number, local_scope):
+                    converted: LLVMValueRef = get emit_conversion(number.value, own, counter, structs, ctx, builder) else return null
+                    return RangeBounds{first: start, last: converted, step: stepped, has_rounds: null, form: RangeForm.AsWritten}
+                end: RangeEnd = RangeEnd{first: start, number: number, step: stepped, counter: copied_type(counter), operator: operator}
+                return bounds_of_single_steps(end, structs, m, ctx, builder) if step is Expr.Absent
+                bounds_of_steps(end, structs, m, ctx, builder)
+
+        # How far the counter moves in each round. A signed step counts without its sign, as in
+        # Stage0.
+        def emit_range_step(step: Expr, counter: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return llvm_constant_integer(llvm_type_of(counter, structs, ctx), 1, 0) if step is Expr.Absent
+            written: LLVMValueRef = get (emit_held_bound(step, counter, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            return written if counter.kind != TypeKind.Signed
+            is_negative: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::SLT, written, llvm_constant_integer(LLVMTypeOf(written), 0, 0), "for.step.negative")
+            LLVMBuildSelect(builder, is_negative, LLVMBuildNeg(builder, written, "for.step.negated"), written, "for.step.magnitude")
+
+        # VALUE of the type VALUE_TYPE in 128 bits, where no bound or step beside it wraps.
+        def widest(value: LLVMValueRef, value_type: ValueType, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef:
+            wide: LLVMTypeRef = LLVMInt128TypeInContext(ctx)
+            LLVMBuildSExt(builder, value, wide, "range.wide") if value_type.kind == TypeKind.Signed else LLVMBuildZExt(builder, value, wide, "range.wide")
+
+        # The last bound of END in 128 bits as an open one: `..=` ends one further on.
+        def widest_open_end(end: RangeEnd, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef:
+            written: LLVMValueRef = widest(end.number.value, end.number.value_type, ctx, builder)
+            LLVMBuildAdd(builder, written, llvm_constant_integer(LLVMTypeOf(written), 1, 0), "range.end.open") if end.operator == TokenKind.RangeLe else written
+
+        # The bounds of END for a counter that moves by one. The open bound may lie one past the
+        # counter's last number.
+        def bounds_of_single_steps(end: RangeEnd, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> RangeBounds can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            is_countdown: bool = end.operator == TokenKind.RangeGt
+            open: LLVMValueRef = widest_open_end(end, ctx, builder)
+            wide: LLVMTypeRef = LLVMTypeOf(open)
+            one: LLVMValueRef = llvm_constant_integer(wide, 1, 0)
+            outermost: LLVMValueRef = widest(outermost_integer(end.counter, is_countdown, structs, ctx).value, end.counter, ctx, builder)
+            furthest: LLVMValueRef = LLVMBuildSub(builder, outermost, one, "range.furthest") if is_countdown else LLVMBuildAdd(builder, outermost, one, "range.furthest")
+            guard_range_bound(LLVMBuildICmp(builder, LLVMIntPredicate::SGE if is_countdown else LLVMIntPredicate::SLE, open, furthest, "range.is_reached"), m, ctx, builder)
+            has_rounds: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::SLT if is_countdown else LLVMIntPredicate::SGT, open, widest(end.first, end.counter, ctx, builder), "range.has_rounds")
+            cut: LLVMValueRef = LLVMBuildTrunc(builder, open, LLVMTypeOf(end.first), "range.end.cut")
+            RangeBounds{first: end.first, last: LLVMBuildSelect(builder, has_rounds, cut, end.first, "range.end"), step: end.step, has_rounds: has_rounds, form: RangeForm.UntilEqual}
+
+        # The bounds of END for a counter that moves by its step. The bound may lie anywhere before the
+        # first value that the range does not reach.
+        def bounds_of_steps(end: RangeEnd, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> RangeBounds can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            is_countdown: bool = end.operator == TokenKind.RangeGt
+            step: LLVMValueRef = end.step
+            integer: LLVMTypeRef = LLVMTypeOf(end.first)
+            zero: LLVMValueRef = llvm_constant_integer(integer, 0, 0)
+            one: LLVMValueRef = llvm_constant_integer(integer, 1, 0)
+            open: LLVMValueRef = widest_open_end(end, ctx, builder)
+            wide_one: LLVMValueRef = llvm_constant_integer(LLVMTypeOf(open), 1, 0)
+            # The value nearest to the bound that the range may still have.
+            nearest: LLVMValueRef = LLVMBuildAdd(builder, open, wide_one, "range.nearest") if is_countdown else LLVMBuildSub(builder, open, wide_one, "range.nearest")
+            outermost: LLVMValueRef = outermost_integer(end.counter, is_countdown, structs, ctx).value
+            wide_outermost: LLVMValueRef = widest(outermost, end.counter, ctx, builder)
+            toward: i32 = LLVMIntPredicate::SGE if is_countdown else LLVMIntPredicate::SLE
+            is_number: LLVMValueRef = LLVMBuildICmp(builder, toward, nearest, wide_outermost, "range.nearest.is_number")
+            # How far the counter's own type lets it go, in whole steps, and the value after that. A
+            # step of zero has no rounds, but must not divide.
+            divisor: LLVMValueRef = LLVMBuildSelect(builder, LLVMBuildICmp(builder, LLVMIntPredicate::EQ, step, zero, "range.step.none"), one, step, "range.step.divisor")
+            span: LLVMValueRef = LLVMBuildSub(builder, end.first, outermost, "range.span") if is_countdown else LLVMBuildSub(builder, outermost, end.first, "range.span")
+            reached: LLVMValueRef = LLVMBuildMul(builder, LLVMBuildUDiv(builder, span, divisor, "range.steps"), divisor, "range.reached")
+            unsigned: ValueType = ValueType{kind: TypeKind.Unsigned, bits: end.counter.bits}
+            distance: LLVMValueRef = LLVMBuildAdd(builder, widest(reached, unsigned, ctx, builder), widest(divisor, unsigned, ctx, builder), "range.distance")
+            wide_first: LLVMValueRef = widest(end.first, end.counter, ctx, builder)
+            unreached: LLVMValueRef = LLVMBuildSub(builder, wide_first, distance, "range.unreached") if is_countdown else LLVMBuildAdd(builder, wide_first, distance, "range.unreached")
+            stops_before: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::SGE if is_countdown else LLVMIntPredicate::SLE, open, unreached, "range.stops_before")
+            guard_range_bound(LLVMBuildOr(builder, is_number, stops_before, "range.is_reached"), m, ctx, builder)
+            has_rounds: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::SLT if is_countdown else LLVMIntPredicate::SGT, open, wide_first, "range.has_rounds")
+            last: LLVMValueRef = LLVMBuildSelect(builder, is_number, LLVMBuildTrunc(builder, nearest, integer, "range.nearest.cut"), outermost, "range.last")
+            # `1` and then `0`, or the other way round, has no rounds.
+            empty_first: LLVMValueRef = zero if is_countdown else one
+            empty_last: LLVMValueRef = one if is_countdown else zero
+            RangeBounds{first: LLVMBuildSelect(builder, has_rounds, end.first, empty_first, "range.first"), last: LLVMBuildSelect(builder, has_rounds, last, empty_last, "range.last"), step: step, has_rounds: null, form: RangeForm.ThroughLast}
+
+        # The comparison that lets a loop over BOUNDS have another round.
+        def range_predicate(form: RangeForm, operator: TokenKind, counter: ValueType) -> i32:
+            is_countdown: bool = operator == TokenKind.RangeGt
+            return LLVMIntPredicate::NE if form == RangeForm.UntilEqual
+            is_inclusive: bool = form == RangeForm.ThroughLast or operator == TokenKind.RangeLe
+            upward: i32 = LLVMIntPredicate::SLE if is_inclusive else LLVMIntPredicate::SLT
+            downward: i32 = LLVMIntPredicate::SGE if is_inclusive else LLVMIntPredicate::SGT
+            signed: i32 = downward if is_countdown else upward
+            unsigned_predicate_of(signed) if counter.kind == TypeKind.Unsigned else signed
+
+        # The bound that a counter moving up by one through BOUNDS equals after its last round, cut
+        # to its width; the first bound itself where there are no rounds.
+        def open_range_limit(bounds: RangeBounds, is_inclusive: bool, builder: LLVMBuilderRef) -> LLVMValueRef:
+            return bounds.last if bounds.form == RangeForm.UntilEqual
+            has_rounds: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::SGE if is_inclusive else LLVMIntPredicate::SGT, bounds.last, bounds.first, "range.has_rounds")
+            open: LLVMValueRef = LLVMBuildAdd(builder, bounds.last, llvm_constant_integer(LLVMTypeOf(bounds.last), 1, 0), "range.limit") if is_inclusive else bounds.last
+            LLVMBuildSelect(builder, has_rounds, open, bounds.first, "range.limit.open")
+
+        # How many rounds BOUNDS has, for a signed counter that moves up by one. The program ends
+        # where the counter's type cannot hold that number.
+        def emit_range_count(bounds: RangeBounds, operator: TokenKind, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            limit: LLVMValueRef = open_range_limit(bounds, operator == TokenKind.RangeLe, builder)
+            count: LLVMValueRef = LLVMBuildSub(builder, limit, bounds.first, "comp.count")
+            zero: LLVMValueRef = llvm_constant_integer(LLVMTypeOf(count), 0, 0)
+            guard_range_bound(LLVMBuildICmp(builder, LLVMIntPredicate::SGE, count, zero, "comp.count.is_held"), m, ctx, builder)
+            # As many rounds as the type has numbers are none in its width.
+            if bounds.has_rounds is has_rounds:
+                guard_range_bound(LLVMBuildICmp(builder, LLVMIntPredicate::EQ, has_rounds, LLVMBuildICmp(builder, LLVMIntPredicate::NE, count, zero, "comp.count.is_any"), "comp.count.is_whole"), m, ctx, builder)
+            count
+
+        # BOUND of a slice of text as an `i64`. A negative one counts as the start or the end of the
+        # text, so an unsigned one that no `i64` holds becomes the largest, which is past every end.
+        def emit_text_slice_bound(bound: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            wide: ValueType = ValueType{kind: TypeKind.Signed, bits: 64}
+            own: ValueType = range_bound_type(bound, wide, local_scope, fns, structs, generics)
+            return emit_expression(bound, wide, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write} if not are_different_integers(own, wide)
+            number: ComparedInteger = get (emit_compared_integer(bound, own, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            converted: LLVMValueRef = get emit_conversion(number.value, own, wide, structs, ctx, builder) else return null
+            return converted if holds_bound(wide, number, local_scope)
+            is_huge: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::SLT, converted, llvm_constant_integer(LLVMTypeOf(converted), 0, 0), "slice.bound.huge")
+            LLVMBuildSelect(builder, is_huge, outermost_integer(wide, false, structs, ctx).value, converted, "slice.bound")
