@@ -37,6 +37,7 @@ def used(key: view[u8]) -> u8 can[Memory.Allocate, Memory.Release, Abort.Panic]:
 ```
 
 - It is `linear`: a program in which one ends without `wipe`, on any path, does not compile.
+  Neither does `secret.clone()`, which would make a second owner of the same memory.
 - Its bytes lie at one place. `move` moves the address and leaves no copy behind.
 - `exposed` and `writable` lend the bytes. A view kept past `wipe` is refused.
 - `Secrets::equal` compares two rows of bytes in a time that tells only their length.
@@ -49,9 +50,6 @@ def used(key: view[u8]) -> u8 can[Memory.Allocate, Memory.Release, Abort.Panic]:
 - Registers, and what the system writes to its swap file or a crash report, are not cleared.
 - Local variables are not cleared by themselves. A function that computes with secrets does its
   work in a function marked `@inline(never)` and calls `Secrets::clear_stack()` after it.
-- Two things compile that should not, until the compiler refuses them: `secret.clone()`, which
-  makes a second owner of the same memory, and a secret that is only borrowed within one
-  expression, as in `Secrets::exposed(&Secrets::zeroes(32))[0]`, which is never wiped.
 
 ## Random bytes
 

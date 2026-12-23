@@ -1,0 +1,156 @@
+"""
+ChaCha20-Poly1305 (RFC 8439): hides a message and shows whether it was changed. Along with it goes
+`associated` data, which is sent openly and protected against change, such as a header.
+
+Every message under a key needs a number of its own, the nonce. With one number for two messages,
+whoever sees both learns what the two have in common and can forge others. So there are three ways:
+
+- Two sides of a conversation use a `Sender` and a `Receiver`, which count the messages for
+  themselves. A receiver takes each message once and in order. Both take their key over for good,
+  so that no second one starts to count anew with it. Give each direction and each conversation a
+  key of its own, made with `std:cryptography/hkdf.elisa`. Never store such a key: after a restart
+  the count would begin again.
+- A key that is kept, for files or a database, belongs to
+  `std:cryptography/xchacha20_poly1305.elisa`, which draws a random nonce for each message.
+- `seal_with_nonce` and `open_with_nonce` are for protocols that prescribe the nonce. That it is
+  never used twice is then for you to see to.
+
+A sealed message is 16 bytes longer than the message, whose length it shows. The time a call takes
+depends on the lengths alone, and what it worked with is cleared from the stack. `output` must not
+overlap what is read.
+"""
+include "./chacha20.elisa"
+include "./poly1305.elisa"
+
+error OpeningError:
+    # Not sealed with this key, nonce and associated data, or changed since. Nothing was opened.
+    Forged
+
+error SealingError:
+    # The sender has numbered as many messages as it can.
+    Exhausted
+
+module ChaCha20Poly1305:
+    public:
+        const KEY_BYTES: usize = 32
+        const NONCE_BYTES: usize = 12
+        # How much longer a sealed message is.
+        const ADDED_BYTES: usize = 16
+        # The longest message: its blocks are counted in 32 bits, and one is used for the code.
+        const LONGEST: usize = 274877906880
+
+        # Seals the messages of one direction of a conversation. End it with `end_sending`.
+        linear struct Sender:
+            private:
+                held: Secrets::Bytes
+                next: mutable u64
+
+        # Opens the messages of one sender, in order. End it with `end_receiving`.
+        linear struct Receiver:
+            private:
+                held: Secrets::Bytes
+                next: mutable u64
+
+        def begin_sending(key: Secrets::Bytes) -> Sender:
+            requires Secrets::count(&key) == KEY_BYTES
+            Sender{held: move key, next: 0}
+
+        # Writes the sealed message, 16 bytes longer than `message`, into `output`.
+        def send(sender: mutable Sender&, associated: view[u8], message: view[u8], output: mutable view[u8]) -> void error[SealingError] can[Abort.Panic]:
+            requires message.len <= LONGEST and output.len == message.len + ADDED_BYTES
+            number: u64 = sender.next
+            raise SealingError.Exhausted if number == LastNumber
+            # Counted first, so that no way out of this call leaves the number for another message.
+            sender.next <- number + 1
+            seal(Secrets::exposed(&sender.held), counted(number), associated, message, output)
+            Secrets::clear_stack()
+
+        def end_sending(sender: Sender) -> void can[Memory.Release]:
+            Secrets::wipe(move sender.held)
+
+        def begin_receiving(key: Secrets::Bytes) -> Receiver:
+            requires Secrets::count(&key) == KEY_BYTES
+            Receiver{held: move key, next: 0}
+
+        # Opens the sender's next message into the beginning of `output` and tells how long it is. One
+        # that was changed, left out, repeated or put elsewhere is refused, and the receiver still
+        # waits for the right one.
+        def receive(receiver: mutable Receiver&, associated: view[u8], sealed: view[u8], output: mutable view[u8]) -> usize error[OpeningError] can[Abort.Panic]:
+            requires output.len + ADDED_BYTES >= sealed.len
+            raise OpeningError.Forged if receiver.next == LastNumber
+            count: usize = try open_with_nonce(Secrets::exposed(&receiver.held), counted(receiver.next)[:], associated, sealed, output)
+            receiver.next <- receiver.next + 1
+            count
+
+        def end_receiving(receiver: Receiver) -> void can[Memory.Release]:
+            Secrets::wipe(move receiver.held)
+
+        # Seals `message` into `output`, 16 bytes longer, under a nonce that you must never use again
+        # with this key.
+        def seal_with_nonce(key: view[u8], nonce: view[u8], associated: view[u8], message: view[u8], output: mutable view[u8]) -> void can[Abort.Panic]:
+            requires key.len == KEY_BYTES and nonce.len == NONCE_BYTES
+            requires message.len <= LONGEST and output.len == message.len + ADDED_BYTES
+            seal(key, [nonce[index] for index in 0..<12], associated, message, output)
+            Secrets::clear_stack()
+
+        # Opens what `seal_with_nonce` made into the beginning of `output` and tells how long it is.
+        def open_with_nonce(key: view[u8], nonce: view[u8], associated: view[u8], sealed: view[u8], output: mutable view[u8]) -> usize error[OpeningError] can[Abort.Panic]:
+            requires key.len == KEY_BYTES and nonce.len == NONCE_BYTES and output.len + ADDED_BYTES >= sealed.len
+            raise OpeningError.Forged if sealed.len < ADDED_BYTES or sealed.len - ADDED_BYTES > LONGEST
+            count: usize = sealed.len - ADDED_BYTES
+            numbered: u8[12] = [nonce[index] for index in 0..<12]
+            right: bool = genuine(key, numbered, associated, sealed)
+            Secrets::clear_stack()
+            # That a message is refused is no secret: its sender sees it.
+            raise OpeningError.Forged if not right
+            reveal(key, numbered, sealed[0:count], output[0:count])
+            Secrets::clear_stack()
+            count
+
+    private:
+        const LastNumber: u64 = 0xffffffffffffffff
+
+        # The nonce of the message with this number: four bytes of nought and the number.
+        def counted(number: u64) -> u8[12]:
+            [0 if index < 4 else ((number >> ((index - 4) * 8).u64()) & 255).u8() for index in 0..<12]
+
+        def start(key: view[u8], nonce: u8[12]) -> u32[16] can[Abort.Panic]:
+            ChaCha20::start(key, 0, [ChaCha20::word_at(nonce[:], 0), ChaCha20::word_at(nonce[:], 4), ChaCha20::word_at(nonce[:], 8)])
+
+        # RFC 8439, section 2.8: the key stream's block 0 is the key of the code, and the others hide
+        # the message. Computes in a frame that `clear_stack` clears after it, as the next two do.
+        @inline(never)
+        def seal(key: view[u8], nonce: u8[12], associated: view[u8], message: view[u8], output: mutable view[u8]) -> void can[Abort.Panic]:
+            requires output.len == message.len + ADDED_BYTES
+            state: u32[16] = start(key, nonce)
+            ChaCha20::combine(following(state), message, output[0:message.len])
+            code: Secrets::Word[2] = code_of(state, associated, output[0:message.len])
+            for index in 0..<ADDED_BYTES:
+                output[message.len + index] <- Secrets::byte_of(code[index / 8], index % 8)
+
+        # Whether the message is as it was sealed. This comes before anything is made of it.
+        @inline(never)
+        def genuine(key: view[u8], nonce: u8[12], associated: view[u8], sealed: view[u8]) -> bool can[Abort.Panic]:
+            requires sealed.len >= ADDED_BYTES
+            count: usize = sealed.len - ADDED_BYTES
+            code: Secrets::Word[2] = code_of(start(key, nonce), associated, sealed[0:count])
+            difference: Secrets::Word = (code[0] ^ Secrets::loaded(sealed, count)) | (code[1] ^ Secrets::loaded(sealed, count + 8))
+            Secrets::answer(Secrets::same(difference, Secrets::word(0)))
+
+        @inline(never)
+        def reveal(key: view[u8], nonce: u8[12], encrypted: view[u8], output: mutable view[u8]) -> void can[Abort.Panic]:
+            requires encrypted.len == output.len
+            ChaCha20::combine(following(start(key, nonce)), encrypted, output)
+
+        # The state of block 1.
+        def following(state: u32[16]) -> u32[16]:
+            [1 if place == 12 else state[place] for place in 0..<16]
+
+        # The code of the associated data and the encrypted message, each filled up with zeroes, and
+        # of their lengths.
+        def code_of(state: u32[16], associated: view[u8], encrypted: view[u8]) -> Secrets::Word[2] can[Abort.Panic]:
+            begun: Poly1305::Progress =
+                stream: u32[16] = ChaCha20::block(state)
+                key: u8[32] = [ChaCha20::byte_of[16](stream, index) for index in 0..<32]
+                Poly1305::begin(key[:])
+            Poly1305::finish(Poly1305::update_counts(Poly1305::update(Poly1305::update(begun, associated), encrypted), associated.len.u64(), encrypted.len.u64()))

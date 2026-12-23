@@ -529,4 +529,16 @@ assert (stage1_toolchain_fingerprint.toolchain_content_view({"bootstrap_compiler
 assert (stage1_toolchain_fingerprint.toolchain_content_view({"clang": {"path": "/a"}})
         != stage1_toolchain_fingerprint.toolchain_content_view({"clang": {"path": "/b"}}))
 
+# A product stays usable when what it was built with is removed, but not when that has changed.
+with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ):
+    os.environ.pop("ELISACORE_BIN", None)
+    seed_compiler = Path(directory) / "compiler"
+    seed_compiler.write_bytes(b"compiler")
+    built_with = {"bootstrap_kind": "stage1", "bootstrap_compiler": stage1_provenance.fingerprint_artifact(seed_compiler)}
+    configuration = stage1_provenance.seed_configuration_fingerprint(built_with)
+    seed_compiler.write_bytes(b"another compiler")
+    assert stage1_provenance.seed_configuration_fingerprint(built_with) != configuration
+    seed_compiler.unlink()
+    assert stage1_provenance.seed_configuration_fingerprint(built_with) == configuration
+
 print("stage1 provenance: exact source, recipe and product fingerprints verified")

@@ -278,10 +278,11 @@ class ObjectCacheDependencyTests(CacheTestFixture):
         source.write_text("source\n")
         dependency.write_text("dependency\n")
         report.write_text(f"{source.name}\n{dependency.name}\n")
-        with patch("os.getcwd", return_value=str(root)):
-            graph = cache.store_dependencies(index, "base", report, source.name)
-            self.assertEqual(cache.read_dependencies(index, "base", source.name), graph)
-            self.assertIsNone(cache.read_dependencies(index, "base", "missing/../relative-root.elisa"))
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(root)
+        graph = cache.store_dependencies(index, "base", report, source.name)
+        self.assertEqual(cache.read_dependencies(index, "base", source.name), graph)
+        self.assertIsNone(cache.read_dependencies(index, "base", "missing/../relative-root.elisa"))
 
     def test_dependency_index_rejects_bad_root_and_corruption(self):
         root = self.source.parent

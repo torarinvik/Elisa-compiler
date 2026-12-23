@@ -24,6 +24,10 @@ scripts/elisac_stage1.sh -emit header -o views.h views.elisa
 clang caller.c views.o build/runtime/elisacore_runtime.o -o caller
 ```
 
+C compilers for Linux and the BSDs make programs that the system may load at any address,
+unless `-no-pie` asks for a fixed one; the object fits both. A shared library needs an object
+made for it: see [From Python with ctypes](#from-python-with-ctypes).
+
 ## Names that C has too
 
 A function without an export or a `@link_name` belongs to its own object. It may go by the name
@@ -32,14 +36,30 @@ the C code it is linked with, still reach C's. In the object it is called `def.p
 debugger or `nm` shows.
 
 Another object compiled from Elisa then does not find such a function either: its
-`extern read(...)` is C's. Export the function, or give it a name that C does not have. A
-function that takes or returns a protocol's package, such as `dyn Reader`, needs neither,
-because no function of C does that.
+`extern read(...)` is C's. Export the function, or give it a name that C does not have.
 
 `export fn pow(...) = ...` and `@link_name("pow")` on a definition do define C's symbol, for the
 whole program. An `extern` of that symbol then refers to the definition and must have its
 signature. Exporting one function under the name of another is refused: `exported symbol "pow"
 collides with existing func`.
+
+## Exports that only Elisa can call
+
+An `export fn` that takes or returns a protocol's package by value, such as `dyn Reader`,
+`view[dyn Reader]` or a struct with one, is for other objects of Elisa
+([protocol parameters](../language/types_and_control_flow/protocol-parameters.md#functions-of-another-object)).
+C has no form for the table of methods in it, so the generated header leaves the function out and
+says so:
+
+```c
+// push_once is left out: it passes a protocol's package, which only Elisa can.
+```
+
+Such a function never takes the place of C's. Exported as `read`, it is `def.read` in the object,
+and an `extern read(reader: dyn Reader, ...)` of another object of Elisa refers to that one.
+
+A reference to a struct that holds a package is a pointer in C like any other. The header
+declares the struct without its fields, so C can keep the address and pass it on.
 
 ## Parameters
 

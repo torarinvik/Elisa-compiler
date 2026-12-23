@@ -5,22 +5,46 @@
 extend Backend:
     private:
 
-        # The C function of an export with PARAMETERS and the result RETURNED. A view is two
-        # parameters in its place, `T *data, size_t len`.
-        def export_c_signature(parameters: darray[ValueType]&, returned: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> CSignature can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            values: darray[CrossingValue] = [exported_value(copied_type(parameter), structs, ctx) for parameter in parameters]
-            c_signature(values, crossing_value(returned, structs, ctx), structs, ctx)
+        # The function of an export with PARAMETERS and the result RETURNED. STATUS is the type
+        # of the status of one that may fail: the export returns that, and writes its value where
+        # a pointer that comes first says. One that passes a protocol's package is only for Elisa
+        # and takes everything as Elisa's own calls pass it.
+        def export_c_signature(parameters: darray[ValueType]&, returned: ValueType, status: LLVMTypeRef?, structs: mutable StructTable&, ctx: LLVMContextRef) -> CSignature can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for_elisa: bool = passes_protocol_package(parameters[:], returned, structs)
+            values: mutable darray[CrossingValue] = []
+            result: mutable CrossingValue = crossing_value(returned, structs, ctx)
+            if status is status_type:
+                values.push(crossing_plain(LLVMPointerTypeInContext(ctx, 0)))
+                form: CrossingForm = CrossingForm.STRUCT if LLVMGetTypeKind(status_type) == LLVMTypeKindValue::STRUCT else CrossingForm.VALUE
+                result <- CrossingValue{elisa_type: status_type, form: form, by_address: false, extension: CExtension.NONE, place_of: null}
+            elif for_elisa or result.form == CrossingForm.VALUE:
+                if value_type_uses_sret(returned, structs, ctx):
+                    values.push(crossing_place(llvm_type_of(returned, structs, ctx), ctx))
+                    result <- crossing_plain(LLVMVoidTypeInContext(ctx))
+                elif result.form == CrossingForm.STRUCT:
+                    result <- crossing_plain(result.elisa_type)
+            for parameter in parameters |values, structs|:
+                values.push(crossing_plain(elisa_passed_type(parameter, structs, ctx)) if for_elisa else exported_value(copied_type(parameter), structs, ctx))
+            c_signature(values, result, structs, ctx)
 
 
+        # An exported value as C passes it. A view is two parameters, `T *data, size_t len`.
         def exported_value(value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> CrossingValue can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             value: CrossingValue = crossing_value(value_type, structs, ctx)
             return value if value_type.kind != TypeKind.View
             CrossingValue{elisa_type: value.elisa_type, form: CrossingForm.FIELDS, by_address: false, extension: CExtension.NONE, place_of: null}
 
 
+        # The type of the status that a function which may raise the errors of FAMILY returns.
+        def export_status_type(family: sview, structs: mutable StructTable&, ctx: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            error_set_llvm_type(structs, family, ctx) if error_set_has_payload(structs, family) else LLVMInt32TypeInContext(ctx)
+
+
         def export_row_signature(row: usize, fns: FnTable&, structs: mutable StructTable&, ctx: LLVMContextRef) -> CSignature can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            parameters: darray[ValueType] = [copied_type(fns.param_types[fns.param_start[row] + position]) for position in 0..<fns.param_count[row]]
-            export_c_signature(parameters, copied_type(fns.returns[row]), structs, ctx)
+            parameters: darray[ValueType] = [row_parameter(row, position, fns) for position in 0..<fns.param_count[row]]
+            family: sview = resolved_error_family(line_error_set_name(structs.errors.error_fn_lines, structs.errors.error_fn_offsets, structs.errors.error_fn_set_names, fns.lines[row], fns.offsets[row]), structs) if fns.is_error[row] else ""
+            status: LLVMTypeRef? = export_status_type(family, structs, ctx) if fns.is_error[row] else null
+            export_c_signature(parameters, copied_type(fns.returns[row]), status, structs, ctx)
 
 
 
@@ -42,52 +66,59 @@ extend Backend:
         # end of emission. Otherwise the declaration's own `foo.export` handle receives
         # the wrapper body, the implementation is renamed `foo.impl`, and the wrapper takes
         # `foo`. Mirrors stage0's isDirectlyExportedFunction / sameNameExportNeedsWrapper.
-        def emit_same_name_export(export_name: sview, fns: FnTable&, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            impl_index: mutable i64 = -1
-            wrapper_index: mutable i64 = -1
-            index_cursor: mutable i64 = first_function_named(fns, export_name)
-            while index_cursor >= 0 |index_cursor, impl_index, wrapper_index, fns, export_name|:
-                index: usize = index_cursor.usize()
-                index_cursor <- next_function_named(fns, export_name, index_cursor)
-                continue if fns.names[index] != export_name or fns.owners[index] != ""
-                if fns.is_extern[index]:
-                    wrapper_index <- index.i64() if wrapper_index < 0
-                else:
-                    impl_index <- index.i64() if impl_index < 0
-            return false if:
-                impl_index < 0 or wrapper_index < 0
-                fns.is_error[impl_index.usize()] or fns.needs_arena[impl_index.usize()]
-                fns.param_count[impl_index.usize()] != fns.param_count[wrapper_index.usize()]
-            impl: LLVMValueRef = fns.handles[impl_index.usize()]
-            wrapper: LLVMValueRef = fns.handles[wrapper_index.usize()]
-            signature: CSignature = export_row_signature(wrapper_index.usize(), fns, structs, ctx)
+        def emit_same_name_export(export_row: usize, fns: FnTable&, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            found: i64 = definition_exported_as_itself(export_row, fns, structs)
+            return false if found < 0
+            definition_row: usize = found.usize()
+            return false if fns.is_error[definition_row] and not fns.is_error[export_row]
+            export_name: sview = fns.names[export_row]
+            symbol: darray[u8] = export_symbol(export_name, structs)
+            definition: LLVMValueRef = fns.handles[definition_row]
+            wrapper: LLVMValueRef = fns.handles[export_row]
+            signature: CSignature = export_row_signature(export_row, fns, structs, ctx)
             takes_struct_from_stack: bool = any plan in signature.plans where plan.byval
-            if LLVMGlobalGetValueType(impl) == LLVMGlobalGetValueType(wrapper) and not takes_struct_from_stack:
-                extend_narrow_result(impl, signature.result.extension, ctx)
+            if LLVMGlobalGetValueType(definition) == LLVMGlobalGetValueType(wrapper) and not takes_struct_from_stack:
+                extend_narrow_result(definition, signature.result.extension, ctx)
+                take_symbol(definition, symbol.as_sview(), m)
                 structs.annotations.direct_export_names.push(export_name)
-                structs.annotations.direct_export_handles.push(impl)
-                LLVMSetLinkage(impl, 0)
+                structs.annotations.direct_export_handles.push(definition)
+                LLVMSetLinkage(definition, LLVMLinkageValue::EXTERNAL)
                 return true
-            return false if not (emit_export_wrapper_to(export_name, impl, 0, wrapper, fns, structs, runtime, m, ctx, builder) can Global{Read,Write})
-            impl_name_storage: mutable darray[u8] = []
-            for impl_name_index in 0..<export_name.len |impl_name_storage, export_name|:
-                impl_name_storage.push(export_name[impl_name_index])
-            impl_name_storage.push(46)
-            impl_name_storage.push(105)
-            impl_name_storage.push(109)
-            impl_name_storage.push(112)
-            impl_name_storage.push(108)
-            impl_name_storage.push(0)
-            impl_name_cstr: cstr = (&impl_name_storage[0]).cast[cstr] can Unsafe.PointerCast
-            LLVMSetValueName2(impl, impl_name_cstr, export_name.len + 5)
-            wrapper_name_storage: mutable darray[u8] = []
-            for wrapper_name_index in 0..<export_name.len |wrapper_name_storage, export_name|:
-                wrapper_name_storage.push(export_name[wrapper_name_index])
-            wrapper_name_storage.push(0)
-            wrapper_name_cstr: cstr = (&wrapper_name_storage[0]).cast[cstr] can Unsafe.PointerCast
-            LLVMSetValueName2(wrapper, wrapper_name_cstr, export_name.len)
-            LLVMSetLinkage(wrapper, 0)
-            return true
+            return false if not (emit_export_to_row(export_row, definition_row, wrapper, fns, structs, runtime, m, ctx, builder) can Global{Read,Write})
+            definition_symbol: mutable darray[u8] = [byte for byte in export_name]
+            definition_symbol.extend(".impl")
+            take_symbol(definition, definition_symbol.as_sview(), m)
+            take_symbol(wrapper, symbol.as_sview(), m)
+            LLVMSetLinkage(wrapper, LLVMLinkageValue::EXTERNAL)
+            true
+
+        # The definition that the export in the row EXPORT_ROW, which has its name, stands for:
+        # the overload that takes the same, or else the first with as many parameters; or -1.
+        def definition_exported_as_itself(export_row: usize, fns: FnTable&, structs: mutable StructTable&) -> i64 can[Abort.Panic, Memory.Allocate]:
+            first: usize = fns.param_start[export_row]
+            parameters: darray[ValueType] = [copied_type(parameter) for parameter in fns.param_types[first:first + fns.param_count[export_row]]]
+            exact: i64 = definition_taking(fns.names[export_row], parameters, fns, structs)
+            exact if exact >= 0 else same_name_implementation_index(fns, fns.names[export_row], parameters.count)
+
+        # The symbol of the export NAME. One that only Elisa can call never takes the place of
+        # C's function of that name (is_c_name_of_unit).
+        def export_symbol(name: sview, structs: StructTable&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            symbol: mutable darray[u8] = []
+            symbol.extend(UNIT_SYMBOL_PREFIX) if is_c_name_of_unit("", name, structs)
+            symbol.extend(name)
+            symbol
+
+        # Gives FUNCTION the symbol SYMBOL. A function of the unit that has it gets a numbered one.
+        def take_symbol(function: LLVMValueRef, symbol: sview, m: LLVMModuleRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            storage: mutable darray[u8] = []
+            name: cstr = sview_to_cstr(symbol, storage)
+            if LLVMGetNamedFunction(m, name) is holder:
+                return if holder == function
+                LLVMSetValueName2(holder, "", 0)
+                LLVMSetValueName2(function, name, symbol.len)
+                LLVMSetValueName2(holder, name, symbol.len)
+            else:
+                LLVMSetValueName2(function, name, symbol.len)
 
 
 
@@ -192,20 +223,25 @@ extend Backend:
                 return true if function_parameter_has_region(fns, target_index, position) and not export_parameter_owns_growth(fns.param_types[first + position], structs)
             false
 
-        def emit_export_wrapper(export_name: sview, target_name: sview, fn: LLVMValueRef, fns: FnTable&, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            wrapper_index: i64 = function_index_of(fns, "", export_name)
-            target_index: mutable i64 = export_target_function_index(fns, target_name, fns.param_count[wrapper_index.usize()], true) if wrapper_index >= 0 else -1
+        def emit_export_wrapper(export_row: usize, target_name: sview, fns: FnTable&, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            target_index: mutable i64 = export_target_function_index(fns, target_name, fns.param_count[export_row], true)
             target_index <- export_target_function_index(fns, target_name, 0.usize(), false) if target_index < 0
             return false if:
-                wrapper_index < 0 or target_index < 0
-                fns.needs_arena[wrapper_index.usize()]
-                fns.is_error[wrapper_index.usize()] or fns.is_error[target_index.usize()]
-                fns.param_count[wrapper_index.usize()] != fns.param_count[target_index.usize()]
-            if export_grows_storage_of_caller(target_index, fns, structs):
+                target_index < 0
+                fns.needs_arena[export_row]
+                fns.param_count[export_row] != fns.param_count[target_index.usize()]
+            emit_export_to_row(export_row, target_index.usize(), fns.handles[export_row], fns, structs, runtime, m, ctx, builder) can Global{Read,Write}
+
+        # The body of WRAPPER, the export in the row EXPORT_ROW, which calls the function in TARGET_ROW.
+        def emit_export_to_row(export_row: usize, target_row: usize, wrapper: LLVMValueRef, fns: FnTable&, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return false if fns.is_error[export_row] != fns.is_error[target_row]
+            if export_grows_storage_of_caller(target_row.i64(), fns, structs):
                 structs.diagnostics.decline_kind <- "it grows a container of its caller, which has no region to grow in: keep the container in a struct with an `owned region` field"
                 return false
-            target: LLVMValueRef = fns.handles[target_index.usize()]
-            return (emit_export_wrapper_to(export_name, target, fns.arena_counts[target_index.usize()], fn, fns, structs, runtime, m, ctx, builder) can Global{Read,Write})
+            if fns.arena_counts[target_row] > 0 and protocol_package_value(fns.returns[target_row], structs):
+                structs.diagnostics.decline_kind <- "it returns a protocol's package that may refer to memory of the call: take what the package refers to as a parameter"
+                return false
+            emit_export_wrapper_to(export_row, fns.handles[target_row], fns.arena_counts[target_row], wrapper, fns, structs, runtime, m, ctx, builder) can Global{Read,Write}
 
 
 
@@ -213,19 +249,16 @@ extend Backend:
         # The wrapper body, against an explicit target HANDLE. Split out so a GENERIC target
         # (`= keep_left[Vec[i32]]`) can be wrapped too: an instantiation has no FnTable row,
         # so the number of regions it takes comes from the caller rather than from a row lookup.
-        def emit_export_wrapper_to(export_name: sview, target: LLVMValueRef, target_arena_count: usize, fn: LLVMValueRef, fns: FnTable&, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            wrapper_index: i64 = function_index_of(fns, "", export_name)
-            return false if wrapper_index < 0
+        def emit_export_wrapper_to(export_row: usize, target: LLVMValueRef, target_arena_count: usize, fn: LLVMValueRef, fns: FnTable&, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             # This wrapper forwards mutable scalar pointers from an external caller. Since
             # that caller may alias them, the internal target cannot keep noalias either.
             remove_noalias_parameter_attributes(target) if structs.target.noalias_mutable_refs
             entry: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, fn, "entry")
             LLVMPositionBuilderAtEnd(builder, entry)
-            signature: CSignature = export_row_signature(wrapper_index.usize(), fns, structs, ctx)
-            # A large result goes through the leading pointer on both sides.
-            returns_by_address: bool = signature.result.by_address
-            arguments: mutable darray[LLVMValueRef] = [LLVMGetParam(fn, 0) for _ in 0..<(1 if returns_by_address else 0)]
-            trap_long_views(signature, wrapper_index.usize(), fn, fns, m, ctx, builder)
+            signature: CSignature = export_row_signature(export_row, fns, structs, ctx)
+            # A large struct goes through the leading pointer on both sides.
+            arguments: mutable darray[LLVMValueRef] = [LLVMGetParam(fn, 0) for _ in 0..<(1 if signature.result.by_address else 0)]
+            trap_long_views(signature, fn, m, ctx, builder)
             arguments.extend(values_from_c(signature, fn, structs, ctx, builder))
             export_arena_slot: mutable LLVMValueRef? = null
             export_threads_arena: bool = target_arena_count > 0
@@ -237,22 +270,18 @@ extend Backend:
                 if export_arena_slot is arena_slot:
                     for _ in 0..<target_arena_count |arguments|:
                         arguments.push(arena_slot)
-            target_type: LLVMTypeRef = LLVMGlobalGetValueType(target)
-            call_result: mutable LLVMValueRef = LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
             # LLVM rejects a named instruction whose result type is void. The call still needs
             # to be emitted, but its SSA name must be empty; the wrapper returns void directly
             # below. Scalar export wrappers keep the descriptive name for readable IR.
-            call_name: mutable cstr = "export.call"
-            call_name <- "" if LLVMGetReturnType(target_type) == LLVMVoidTypeInContext(ctx)
-            if arguments.count == 0:
-                call_result <- LLVMBuildCall2(builder, target_type, target, zeroed, 0, call_name)
-            else:
-                arguments_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
-                call_result <- LLVMBuildCall2(builder, target_type, target, arguments_pointer, arguments.count.u32(), call_name)
+            target_type: LLVMTypeRef = LLVMGlobalGetValueType(target)
+            call_name: cstr = "" if LLVMGetReturnType(target_type) == LLVMVoidTypeInContext(ctx) else "export.call"
+            arguments_pointer: void&? = (&arguments[0]).cast[void&] if arguments.count > 0 else null can Unsafe.PointerCast
+            call_result: LLVMValueRef = LLVMBuildCall2(builder, target_type, target, arguments_pointer, arguments.count.u32(), call_name)
+            add_call_type_attribute(call_result, 1, "sret", place, ctx) if elisa_result_place(signature) is place
             if export_threads_arena:
                 if export_arena_slot is arena_slot:
                     export_free_args: mutable darray[LLVMValueRef] = [arena_slot]
                     export_free_pointer: void& = (&export_free_args[0]).cast[void&] can Unsafe.PointerCast
                     _ = LLVMBuildCall2(builder, runtime.arena_free_type, (runtime.arena_free can Global{Read,Write}), export_free_pointer, 1, "")
             return_to_c(signature, fn, call_result, structs, ctx, builder)
-            return true
+            true

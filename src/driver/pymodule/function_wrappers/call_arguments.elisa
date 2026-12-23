@@ -1,0 +1,82 @@
+# What the Python wrapper of an exported function passes to the library.
+#
+# The wrapper is C, and the function behind it, `elisa_pymodule_MODULE_NAME`, is LLVM. No compiler
+# sees the two together, so a hidden argument that only one of them knows about would be read from
+# whatever lies in its place. The driver therefore decides once what is passed and records it beside
+# the export. The backend builds its function by the record, and refuses the unit where the two
+# would differ; the C declaration is counted against it too.
+
+struct PyCallArguments:
+    # How many arguments C passes. A text by value is two, its start and its length.
+    count: u32
+    # Whether memory for the call follows the declared arguments.
+    lends_memory: bool
+
+# Whether a result is a container, or a record that holds one, which lies in the memory of the call.
+def pymodule_result_holds_containers(file: Ast::File&, type_name: sview) -> bool can[Abort.Panic, Memory.Allocate]:
+    return true if pymodule_is_darray_type(type_name) or pymodule_is_dict_type(type_name) or pymodule_is_set_type(type_name)
+    return pymodule_struct_return_contains_darray(file, type_name) if pymodule_struct_return_supported(file, type_name)
+    optional: sview = pymodule_optional_struct_return_payload(file, type_name)
+    optional != "" and pymodule_struct_return_contains_darray(file, optional)
+
+# Whether a wrapper lends its call memory, which it frees once the result or the error is a Python
+# object. An array given by reference needs it. So does what the function builds on its way to a
+# record, a text, a view or an error's value, as they may lie there. A call that passes the memory
+# of a class object builds in that instead.
+def pymodule_call_lends_memory(file: Ast::File&, name: sview, function: Ast::Decl, params: darray[Ast::ParamDecl]&, target_return: Ast::Expr?) -> bool can[Abort.Panic, Memory.Allocate]:
+    return true if any param in params where pymodule_darray_ref_parameter(pymodule_alias_type_name(file, param.type_expression), param.type_expression)
+    return false if pymodule_kept_region_call(file, function)
+    if pymodule_function_is_error(file, name) and (pymodule_function_error_has_payload(file, name) can Global{Read,Write}):
+        family: sview = pymodule_function_error_family(file, name) can Global{Read,Write}
+        return true if pymodule_error_payload_points_to_memory(file, file.pymodule_declarations.raised_enums, family)
+    if target_return is declared:
+        result: sview = pymodule_alias_type_name(file, declared)
+        return true if pymodule_struct_return_supported(file, result) or pymodule_optional_struct_return_payload(file, result) != ""
+        return result in {"sview", "cstr", "cstr?"} or pymodule_is_view_type(result)
+    false
+
+# What the wrapper of FUNCTION, exported by the name NAME of its declaration, passes.
+def pymodule_call_arguments(file: Ast::File&, name: sview, function: Ast::Decl) -> PyCallArguments can[Abort.Panic, Memory.Allocate]:
+    if function is Decl.Func(_, source_params, target_return, _, _, _, _):
+        params: darray[Ast::ParamDecl] = pymodule_alias_normalize_params(file, source_params)
+        result: sview = pymodule_alias_type_name(file, declared) if target_return is declared else "void"
+        is_error: bool = pymodule_function_is_error(file, name)
+        has_payload: bool = is_error and (pymodule_function_error_has_payload(file, name) can Global{Read,Write})
+        writes_record: bool = pymodule_struct_return_supported(file, result) or pymodule_optional_struct_return_payload(file, result) != "" or pymodule_class_result(file, target_return) != ""
+        writes_result: bool = is_error or writes_record or pymodule_result_holds_containers(file, result) or pymodule_is_optional_scalar_type(result) or pymodule_fixed_array_return_supported(result)
+        lends_memory: bool = pymodule_result_holds_containers(file, result) or (pymodule_call_lends_memory(file, name, function, params, target_return) can Global{Read,Write})
+        hidden: bool[4] = [writes_result, has_payload, lends_memory, pymodule_kept_region_call(file, function)]
+        declared_count: u32 = (count + (2 if pymodule_alias_type_name(file, param.type_expression) == "sview" else 1) for param in params with count: u32 = 0)
+        return PyCallArguments{count: (count + 1 for is_passed in hidden if is_passed with count: u32 = declared_count), lends_memory: lends_memory}
+    PyCallArguments{count: 0, lends_memory: false}
+
+# Records beside each exported function what its wrapper passes.
+def pymodule_record_call_arguments(file: mutable Ast::File&) -> void can[Abort.Panic, Memory.Allocate]:
+    return if not (any row in file.enum_annotations where row.name == "__pymodule_fn") or (any row in file.enum_annotations where row.name == "__pymodule_call")
+    pymodule_index_declarations(file)
+    pymodule_index_error_enums(file) can Global{Read,Write}
+    for index in 0..<file.enum_annotations.count |file|:
+        annotation: Ast::EnumAnnotation = file.enum_annotations[index]
+        continue if annotation.name != "__pymodule_fn"
+        name: sview = pymodule_export_target(file, annotation)
+        if pymodule_find_function_in(file.top_decls, name) is function:
+            passed: PyCallArguments = pymodule_call_arguments(file, name, function) can Global{Read,Write}
+            file.enum_annotations <- file.enum_annotations.push(Ast::EnumAnnotation{owner: annotation.owner, name: "__pymodule_call", line: annotation.line, offset: annotation.offset, detail_line: passed.count, arg_start: 1 if passed.lends_memory else 0})
+
+# Whether DECLARATION, from the name of a function to the parenthesis that closes it, declares as many parameters as its
+# record says. If not, says so: the two rules above have to agree.
+def pymodule_declares_recorded_arguments(file: Ast::File&, annotation: Ast::EnumAnnotation, declaration: sview) -> bool can[Abort.Panic, Memory.Allocate, Console]:
+    is_empty: bool = declaration[declaration.len - 2] == '('
+    declared: u32 = 0 if is_empty else (count + 1 for letter in declaration if letter == ',' with count: u32 = 1)
+    for row in file.enum_annotations:
+        continue if row.name != "__pymodule_call" or row.line != annotation.line or row.offset != annotation.offset
+        return true if row.detail_line == declared
+        message: mutable darray[u8] = []
+        message.extend(f"error: the Python wrapper of `{annotation.owner}` declares ")
+        append_decimal(message, declared)
+        message.extend(" arguments, but ")
+        append_decimal(message, row.detail_line)
+        message.extend(" are recorded for it; this is a fault of the compiler\n")
+        write_stderr(message)
+        return false
+    true

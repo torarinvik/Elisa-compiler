@@ -18,19 +18,13 @@ trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 fail() { echo "secrets_smoke FAIL: $1" >&2; exit 1; }
 compiled() { "$STAGE1" "$@" >"$WORK/compiler.out" 2>&1; }
 
-# A name with .xfail in it is a program the compiler should refuse and does not yet.
 for program in "$FIXTURES"/refused/*.elisa; do
     name="$(basename "$program" .elisa)"
     grep -q '# refused$' "$program" || fail "$name marks no line"
     sed '/# refused$/d' "$program" > "$WORK/twin.elisa"
     compiled -emit exe -O0 -o "$WORK/twin" "$WORK/twin.elisa" || fail "$name does not compile without its line: $(cat "$WORK/compiler.out")"
     "$WORK/twin" || fail "$name without its line exits with $?"
-    if compiled -emit obj -O0 -o "$WORK/refused.o" "$program"; then
-        [[ "$name" == *.xfail ]] || fail "$name was not refused"
-        echo "XFAIL $name (known)"
-    elif [[ "$name" == *.xfail ]]; then
-        fail "$name is refused now: drop .xfail from its name"
-    fi
+    ! compiled -emit obj -O0 -o "$WORK/refused.o" "$program" || fail "$name was not refused"
 done
 
 for level in 0 2; do

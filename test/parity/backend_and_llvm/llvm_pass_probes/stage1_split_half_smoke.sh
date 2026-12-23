@@ -3,6 +3,8 @@
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "$0")/../../../.." && pwd)"
 source "$ROOT/scripts/platform.sh"
+source "$ROOT/test/parity/shared/object_cache.sh"
+allow_object_cache
 T=$(mktemp -d "${TMPDIR:-/tmp}/stage1-split-half.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 SRC="$ROOT/test/parity/backend_and_llvm/llvm_pass_probes/stage1_split_half_smoke.elisa"
