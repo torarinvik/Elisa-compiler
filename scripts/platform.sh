@@ -17,14 +17,14 @@
 #   ELISA_LD_STACK_512M      -Wl,-stack_size,0x20000000 on Darwin; empty elsewhere (GNU ld
 #                            has no main-thread stack flag: the stack is `ulimit -s`)
 #   ELISA_LINK_EXE_FLAGS     extra flags for every executable link. Linux: -no-pie (stage0
-#                            and stage1 objects use absolute relocations) and
-#                            -Wl,--unresolved-symbols=ignore-all (the runtime references the
-#                            optional elisa_native_callback_* hooks; ld64's -dead_strip drops
-#                            the referencing code on macOS, GNU --gc-sections does not, and a
-#                            Linux twin of pymodule_runtime_fallback.c is the proper fix).
-#                            Linux also links -ldl for native loader introspection when the
-#                            selected LLVM link recipe does not already provide it.
-#   ELISA_LD_ALLOW_UNDEFINED -Wl,-undefined,dynamic_lookup | -Wl,--unresolved-symbols=ignore-all
+#                            and stage1 objects use absolute relocations), and -ldl for native
+#                            loader introspection when the selected LLVM link recipe does not
+#                            already provide it. No host lets a link leave a function out: the
+#                            optional hooks the runtime calls (elisa_native_callback_*,
+#                            elisa_profile_*) have weak definitions in the runtime object
+#                            itself (build_runtime_object.sh).
+#   ELISA_LD_ALLOW_UNDEFINED -Wl,-undefined,dynamic_lookup on Darwin, for test programs built
+#                            from non-PIC objects; empty elsewhere
 #   ELISA_SHARED_MODULE_FLAGS  -bundle -undefined dynamic_lookup | -shared -fPIC
 #   ELISA_CXX_STDLIB         the C++ standard library a link with LLVM needs: -lstdc++ on Linux
 #                            (the distributions build LLVM against it), else -lc++
@@ -176,12 +176,12 @@ elif [[ "$ELISA_HOST_OS" == Windows ]]; then
 else
     export ELISA_LD_DEAD_STRIP="-Wl,--gc-sections"
     export ELISA_LD_STACK_512M=""
-    ELISA_LINK_EXE_FLAGS="-no-pie -Wl,--unresolved-symbols=ignore-all"
+    ELISA_LINK_EXE_FLAGS="-no-pie"
     if [[ "$ELISA_HOST_OS" == Linux && ! " $ELISA_LLVM_LIBS " =~ [[:space:]]-ldl([[:space:]]|$) ]]; then
         ELISA_LINK_EXE_FLAGS+=" -ldl"
     fi
     export ELISA_LINK_EXE_FLAGS
-    export ELISA_LD_ALLOW_UNDEFINED="-Wl,--unresolved-symbols=ignore-all"
+    export ELISA_LD_ALLOW_UNDEFINED=""
     export ELISA_SHARED_MODULE_FLAGS="-shared -fPIC"
 fi
 

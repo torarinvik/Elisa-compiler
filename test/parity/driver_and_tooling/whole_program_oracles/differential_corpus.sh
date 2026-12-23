@@ -210,29 +210,13 @@ COMPILE() {
 # Both compilers' objects go through this function, so the comparison stays fair.
 LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 LLVM_LIBDIR="$("$LLVM_CONFIG" --libdir 2>/dev/null || true)"
-#
-# GNU ld is asked to ignore unresolved symbols (tools/linux_shim/clang), so on Linux recipe 2
-# would also link a program that needs the runtime and lacks it, and the program would then
-# crash at its first runtime call. A Linux link is therefore refused when the executable
-# leaves unresolved a symbol the runtime defines. Other unresolved names stay accepted, as
-# Apple ld accepts them after dead stripping: an extern referenced only from dead code.
-RUNTIME_DEFINED="$WORK/runtime_defined.txt"
-if [[ "$(uname -s)" == Linux && ! -f "$RUNTIME_DEFINED" ]]; then
-    nm --defined-only "$RUNTIME_OBJ" 2>/dev/null | awk 'NF==3 {print $3}' | sort -u > "$RUNTIME_DEFINED.$$"
-    mv -f "$RUNTIME_DEFINED.$$" "$RUNTIME_DEFINED"
-fi
-link_resolved() {
-    [ "$(uname -s)" = Linux ] || return 0
-    ! nm -u "$1" 2>/dev/null | awk '$1=="U" && $2 !~ /@/ {print $2}' | sort -u \
-        | comm -12 - "$RUNTIME_DEFINED" | grep -q .
-}
 link_program() {
     local out="$1" obj="$2"
-    clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$out" "$obj" "$RUNTIME_OBJ" "$PROFILE_HOOK_OBJ" >/dev/null 2>&1 && link_resolved "$out" && return 0
-    clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$out" "$obj" "$PROFILE_HOOK_OBJ" >/dev/null 2>&1 && link_resolved "$out" && return 0
+    clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$out" "$obj" "$RUNTIME_OBJ" "$PROFILE_HOOK_OBJ" >/dev/null 2>&1 && return 0
+    clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$out" "$obj" "$PROFILE_HOOK_OBJ" >/dev/null 2>&1 && return 0
     [ -n "$LLVM_LIBDIR" ] || return 1
     clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$out" "$obj" "$RUNTIME_OBJ" "$PROFILE_HOOK_OBJ" \
-        -L"$LLVM_LIBDIR" $ELISA_LLVM_LIBS $ELISA_LINK_EXE_FLAGS -Wl,-rpath,"$LLVM_LIBDIR" >/dev/null 2>&1 && link_resolved "$out" && return 0
+        -L"$LLVM_LIBDIR" $ELISA_LLVM_LIBS $ELISA_LINK_EXE_FLAGS -Wl,-rpath,"$LLVM_LIBDIR" >/dev/null 2>&1 && return 0
     return 1
 }
 

@@ -34,7 +34,9 @@ The `pymodule-so` driver handles this link automatically.
 
 A module that calls a library, through `extern` functions, names it with
 `-l` and the folder it is in with `-L`. `-link` hands the linker anything
-else, such as `-link "-framework Accelerate"`.
+else, such as `-link "-framework Accelerate"`. On Linux a module that calls a
+function which nothing defines is refused with the function's name; macOS looks
+every name up when the module is imported.
 
 The interface declares every record of the unit's own sources. A record of the
 standard library is declared only where an exported function or constant
