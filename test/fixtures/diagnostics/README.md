@@ -24,7 +24,7 @@ The first level is a compiler area, the second a topic inside it. Each area fold
 | Area | Topics |
 | --- | --- |
 | `collections/` | `array_literals/`, `containers/` (scalar mismatches, membership), `darrays/` (builtins, receivers, shapes), `darray_reference_arguments/`, `dicts_and_sets/`, `runtime_key_types/` (which types may be dict keys or set elements) |
-| `control_flow/` | `conditions/`, `loops/` (loop variables, ranges, exits), `loop_values_and_function_tails/` (values a loop, value block or function tail yields), `value_blocks/` |
+| `control_flow/` | `conditions/`, `loops/` (loop variables, ranges, exits), `loop_variables/` (their types in the calls inside a loop), `loop_values_and_function_tails/` (values a loop, value block or function tail yields), `value_blocks/` |
 | `declarations/` | `constants_and_constructors/`, `duplicates_and_shadowing/`, `fields/` (field access and assignment), `modules/` (modules declared twice), `unknown_methods/` (a method that no function, conversion or builtin gives), `unknown_names/`, `unresolved_names/` (`print` without the std, a qualified type that names nothing, a module alias's type outside its module, an unknown type in a value block) |
 | `error_handling/` | `catch_and_propagation/`, `empty_error_sets/`, `error_set_returns/` (the error-set suffix in return-type messages) |
 | `escape_analysis/` | `aggregate_reference_escapes/`, `aggregate_reference_returns/`, `local_reference_escapes/`, `view_escapes/`: references and views that would outlive their storage |
