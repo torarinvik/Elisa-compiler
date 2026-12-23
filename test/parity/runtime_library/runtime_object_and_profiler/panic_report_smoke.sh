@@ -63,8 +63,9 @@ done
 expect_report breaks O0 '4:19: postcondition failed'
 
 # The runtime object's own reporter. printf there would leave its message in the stream.
+# llvm-nm puts nothing before the names of an object for macOS.
 "$ELISA_LLVM_BIN_DIR/llvm-nm" --undefined-only "$RUNTIME" >"$WORK/names" || fail "no symbols in $RUNTIME"
-grep -Eq ' _?dprintf$' "$WORK/names" || fail "the runtime object does not write its panics to the standard error output"
+grep -Eq '(^| )_?dprintf$' "$WORK/names" || fail "the runtime object does not write its panics to the standard error output"
 
 # FreeBSD names the stream as macOS does. Windows has no dprintf, and its error stream no buffer.
 # The host of a WebAssembly module offers printf alone.
