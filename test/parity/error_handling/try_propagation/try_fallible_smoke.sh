@@ -50,7 +50,7 @@ local_numeric_binary_alias=$(printf 'def bad() -> i64:\n    x: i64 = 1\n    retu
 grep -q 'try requires a fallible expression' <<< "$local_numeric_binary_alias"
 
 noncall_fallback_controls=$(cat <<'ELISA' | "$RPT"
-enum Failure:
+error Failure:
     Broken
 
 def recover(value: i64 error[Failure]) -> i64:
