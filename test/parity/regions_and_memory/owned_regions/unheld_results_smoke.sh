@@ -19,6 +19,10 @@ struct Table:
 struct Part:
     rows: view[i64]
 
+struct Read[T]:
+    value: T
+    next: usize
+
 def made(first: i64) -> darray[i64] can[Memory.Allocate]:
     [first, 2, 3]
 
@@ -42,7 +46,7 @@ refused() {
     printf 'def wrong(first: i64, given: view[i64]) -> %s can[Memory.Allocate, Abort.Panic]:\n    %s\n\ndef main() -> i64:\n    0\n' "$2" "$3"
   } > "$work/$1.elisa"
   ! "$ELISAC" -emit check "$work/$1.elisa" > "$work/log" 2>&1 || fail "$1 was accepted"
-  grep -v warning "$work/log" | grep -q 'elisa:2[5-9]\|elisa:3[0-9]' || { cat "$work/log" >&2; fail "$1 is refused elsewhere"; }
+  grep -v warning "$work/log" | grep -q 'elisa:29\|elisa:3[0-9]' || { cat "$work/log" >&2; fail "$1 is refused elsewhere"; }
   grep -q 'region\|storage' "$work/log" || { cat "$work/log" >&2; fail "$1 is refused for another reason"; }
 }
 
@@ -64,6 +68,7 @@ refused tuple '(part: view[i64], count: i64)' '(part: made(first)[:], count: 1)'
 refused struct 'Part' 'Part{rows: made(first)[:]}'
 refused optional 'view[i64]?' $'return null if first == 0\n    made(first)[:]'
 refused literal 'view[i64]' '[first, 2, 3][:]'
+refused generic 'Read[view[i64]]' 'Read[view[i64]]{value: made(first)[:], next: 1}'
 refused copy 'view[i64]' 'given.clone()[:]'
 
 { cat "$work/prelude"
@@ -80,12 +85,33 @@ def copied(first: i64) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
 def field(first: i64) -> darray[i64] can[Memory.Allocate]:
     table_of(first).rows
 
+# A generic struct owns what its argument does, and hands it to the caller.
+def read_in_loop(first: i64) -> Read[darray[i64]] can[Memory.Allocate, Abort.Panic]:
+    for row in 0..<3 |values: mutable darray[i64] = [], next: mutable usize = 0| -> Read[darray[i64]]{value: values, next: next}:
+        values.push(first + row)
+        next <- next + 1
+
+def read_optional(first: i64) -> Read[darray[i64]?] can[Memory.Allocate, Abort.Panic]:
+    values: mutable darray[i64] = made(first)
+    values.push(9)
+    Read[darray[i64]?]{value: values, next: 1}
+
+def read_table(first: i64) -> Read[Table] can[Memory.Allocate, Abort.Panic]:
+    values: darray[i64] = made(first)
+    Read[Table]{value: Table{rows: values}, next: 1}
+
 def main() -> i64:
     can Memory.Allocate, Abort.Panic:
+        looped: Read[darray[i64]] = read_in_loop(3)
+        optional: Read[darray[i64]?] = read_optional(4)
+        nested: Read[Table] = read_table(8)
         table: Table = table_of(5)
         kept: darray[i64] = copied(6)
         rows: darray[i64] = field(7)
         other: darray[i64] = [77 for _ in 0..<100]
+        return 2 if looped.value[2] != 5 or looped.next != 3 or nested.value.rows[0] != 8
+        found: i64 = values[3] if optional.value is values else 0
+        return 3 if found != 9
         0 if of_parameter(&table)[0] == 5 and second(4) == 2 and kept[0] == 6 and rows[0] == 7 and other[0] == 77 else 1
 PROGRAM
 } > "$work/right.elisa"
