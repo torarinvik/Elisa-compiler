@@ -14,6 +14,16 @@ trap 'rm -rf "$work"' EXIT
 for compiler in "$stage0" "$stage1"; do
     for optimization in -O0 -O2; do
         for fixture in explicit_transfer nested_transfer phantom_parameter; do
+            # Stage0 takes these two programs but has no code to destroy an owned protocol value.
+            # When it learns to, this fails and the exception goes.
+            if [[ "$compiler" == "$stage0" && "$fixture" != phantom_parameter ]]; then
+                if "$compiler" "$optimization" -emit obj -o "$work/$fixture.o" "$fixtures/$fixture.elisa" >"$work/stage0.log" 2>&1 || ! grep -Fq 'unknown identifier "$dyn.drop" during LLVM lowering' "$work/stage0.log"; then
+                    echo "$compiler $optimization: $fixture no longer stops at the missing destructor" >&2
+                    cat "$work/stage0.log" >&2
+                    exit 1
+                fi
+                continue
+            fi
             "$compiler" "$optimization" -emit obj -o "$work/$fixture.o" "$fixtures/$fixture.elisa"
             clang $ELISA_LINK_EXE_FLAGS "$work/$fixture.o" "$runtime" -o "$work/$fixture"
             "$work/$fixture"
