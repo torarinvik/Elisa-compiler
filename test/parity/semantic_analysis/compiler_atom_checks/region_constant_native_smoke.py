@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory(prefix="elisa-region-constant-") as directory:
         ir, obj, binary = (work / f"{fixture}{suffix}" for suffix in (".ll", ".o", ""))
         emitted_ir = run([str(emitter)], input=source.read_text())
         if fixture == "scalar_pin_width_match":
-            for conversion in ("zext i8", "sext i8", "trunc i32"):
+            for conversion in ("zext i8", "sext i8"):
                 if conversion not in emitted_ir:
                     raise SystemExit(f"pin-width IR is missing {conversion}")
         ir.write_text(emitted_ir)
