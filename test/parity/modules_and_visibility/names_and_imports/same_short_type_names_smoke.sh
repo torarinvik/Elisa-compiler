@@ -103,6 +103,7 @@ export pymodule same_short_type_names:
     fn summary = Entry::summary
     fn outcome = Entry::outcome
     fn area = Entry::area
+    fn made = Settings::made
 ELISA
     } >"$python_program"
     "$STAGE1" -emit pymodule -o "$WORK/$order_name.json" "$python_program" >"$WORK/$order_name.pymodule.log" 2>&1 || {
@@ -115,7 +116,7 @@ import sys
 
 manifest = json.load(open(sys.argv[1], encoding="utf-8"))
 functions = {row["name"]: row for row in manifest["functions"]}
-assert set(functions) == {"summary", "outcome", "area"}, functions
+assert set(functions) == {"summary", "outcome", "area", "made"}, functions
 assert [parameter["type"] for parameter in functions["summary"]["parameters"]] == ["bool", "u32"], functions["summary"]
 structs = {(row["owner"], row["name"]): row for row in manifest["structs"]}
 assert [field["name"] for field in structs[("Settings", "Inversion")]["fields"]] == ["correction", "block"], structs
@@ -134,6 +135,7 @@ import same_short_type_names as module
 
 assert module.outcome(True) == 1 and module.outcome(False) == 0
 assert module.area() == 6
+assert module.made(4) == {"correction": 1.5, "block": 4}, module.made(4)
 assert module.summary(True, 4) == 261212, module.summary(True, 4)
 assert module.summary(False, 4) == 101212, module.summary(False, 4)
 PY

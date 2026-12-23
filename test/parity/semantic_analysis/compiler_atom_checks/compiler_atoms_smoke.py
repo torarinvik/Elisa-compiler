@@ -19,6 +19,9 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(ROOT / "scripts/host_environment"))
+import elisa_platform
+
 COMPILER = os.environ.get("ELISACORE_BIN", str(ROOT / "../../Go projects/Elisa-core/compiler/bin/elisac"))
 LLVM_CONFIG = os.environ.get("LLVM_CONFIG") or shutil.which("llvm-config") or "/opt/homebrew/opt/llvm/bin/llvm-config"
 ATOMS = ("semantic", "backend", "borrow_replay", "thread_shareability", "exclusivity", "readonly_ref", "error_union", "errorset_param_identity", "errorset_wrapper_return_visibility", "errorset_shadow_identity", "errorset_empty_subset", "or_constants", "region_assignment", "region_selector_store", "region_tuple_replay", "region_loop_tail", "region_empty_iterable_catchability", "region_call_argument_catchability", "incremental_empty_body", "firm_extern_index", "pymodule_struct_typedef", "try_fallback_source", "catch_marker_identity", "region_false_guard", "catch_totality_offset_identity", "authority_coverage", "authority_annotation_index", "iterator_alias_resolution", "lmut_scope", "loop_program_view", "type_region_suffix", "holder_view_depth", "holder_view_wrappers", "foreign_handle_flow", "holder_comprehension_alias", "try_fallible_entry", "try_destination_occurrence", "cast_constant_truncated", "type_path_alias", "destructured_store", "binding_alias_metadata", "progress_empty_strings", "raise_error_families", "module_alias_scope")
@@ -78,14 +81,20 @@ with tempfile.TemporaryDirectory(prefix="elisa-compiler-atoms-") as work:
             shutil.copyfile(fresh, source)
         proof_mode = "-strict" if atom in ("pymodule_struct_typedef", "try_fallback_source", "authority_coverage", "authority_annotation_index", "iterator_alias_resolution", "lmut_scope", "loop_program_view", "type_region_suffix", "holder_view_depth", "holder_view_wrappers", "foreign_handle_flow", "holder_comprehension_alias", "try_fallible_entry", "type_path_alias", "destructured_store", "binding_alias_metadata", "module_alias_scope") else "-permissive"
         run([COMPILER, "-emit", "obj", proof_mode, "-O0", "-o", str(obj), str(source)], env=env)
-        flags = ["-Wl,-dead_strip"] if sys.platform == "darwin" else ["-Wl,--gc-sections"]
-        if atom == "backend":
-            libdir = run([LLVM_CONFIG, "--libdir"]).strip()
-            flags += [f"-L{libdir}", f"-Wl,-rpath,{libdir}"] + run([LLVM_CONFIG, "--libs"]).split()
+        flags = list(elisa_platform.EXE_LINK)
+        # The linkers for ELF want every function defined, also those that they then drop, and
+        # the slice of the driver holds the whole backend.
+        objects, libraries = [str(obj)], []
+        if atom == "backend" or (atom == "pymodule_struct_typedef" and elisa_platform.LINUX):
+            bridge = work / "llvm_bridge.o"
+            run(["bash", str(ROOT / "scripts/build_stage1_llvm_bridge.sh"), str(bridge)])
+            objects.append(str(bridge))
+            flags += [f"-L{elisa_platform.LLVM_LIBDIR}", f"-Wl,-rpath,{elisa_platform.LLVM_LIBDIR}"]
+            libraries = [*elisa_platform.LLVM_LIBS, "-lc++" if elisa_platform.DARWIN else "-lstdc++"]
         # Linux O0 objects can keep unused runtime functions in the same text
         # section as the probe. Supply the standalone host's optional callbacks
         # and ABI-correct va_list helpers, just as the Stage1 seed does.
         runtime_fallbacks = [str(ROOT / "scripts/pymodule_runtime_fallback.c")] if sys.platform.startswith("linux") else []
-        run(["clang", *flags, "-o", str(binary), str(obj), str(hooks), *runtime_fallbacks])
+        run(["clang", *flags, "-o", str(binary), *objects, str(hooks), *runtime_fallbacks, *libraries])
         run([str(binary)])
         print(f"compiler {atom} atoms: ok ({time.perf_counter() - started:.2f}s)")

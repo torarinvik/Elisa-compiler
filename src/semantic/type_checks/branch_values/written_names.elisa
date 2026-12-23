@@ -1,0 +1,107 @@
+# A name that is not mutable, given where a function writes to what it is given:
+# `append(&room)`, `append(room)` or `room.append()` for a parameter `mutable darray[i64]&`.
+#
+# Elisa-core refuses each of them, `argument 1 to "append" expects mutable darray[i64]&, got
+# stack darray[i64]&`: a local, a parameter, a loop's element or a global that is not declared
+# `mutable` keeps the value it was given. A name that is a reference itself is judged by what it
+# may write (ownership/references/check_ref_binding_rules.elisa), and here only as the receiver
+# of a method: `room.append()` where `room` is a `darray[i64]&`.
+
+extend Semantic:
+    private:
+        # How a name is given: `append(room)`, `append(&room)` or `room.append()`.
+        const enum GivenForm of u8:
+            Value
+            Address
+            Receiver
+
+        # A name that is given to be written although it is not mutable: its type as Elisa-core
+        # spells it, the row of that type, and the reference flags of the value given, which
+        # say for `&name` where it lives.
+        struct UnwritableName:
+            spelling: sview @source = ""
+            type_id: u32 = 0
+            flags: u32 = 0
+
+        # What VALUE gives where it is a name, or the address of one, that holds a value and is
+        # not mutable, and an UnwritableName without a spelling for anything else. A method
+        # call gives the address of its receiver without writing it, and passes on a reference.
+        def unwritable_name(value: Ast::Expr, form: GivenForm, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> UnwritableName:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        unwritable_name(inner, form, locals, globals, table) can Global{Read,Write}
+                    Expr.Unary(TokenKind.Ampersand, operand, _):
+                        unwritable_name(operand, GivenForm.Address, locals, globals, table) can Global{Read,Write}
+                    Expr.Ident(name, _):
+                        bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
+                        place: ViewArgumentLocal = bound.place
+                        return UnwritableName{} if not bound.found or place.type_id == 0 or place.writable or place.mutable_binding
+                        if place.reference_marks != "" or is_borrowed_row(place.type_id, table):
+                            held: u32 = referenced_row(present_row(place.type_id, table), table)
+                            return UnwritableName{} if form != GivenForm.Receiver
+                            return UnwritableName{spelling: element_row_spelling(held, table), type_id: held, flags: RBM_PRESENT | RBM_REF}
+                        row_spelling: sview @source = element_row_spelling(place.type_id, table)
+                        spelling: sview @source = row_spelling if row_spelling != "" else place.spelling
+                        storage: u32 = RBM_STACK if view_argument_local_index(locals, name) >= 0 else RBM_STATIC
+                        UnwritableName{spelling: spelling, type_id: place.type_id, flags: RBM_PRESENT | RBM_REF | storage if form != GivenForm.Value else RBM_PRESENT}
+                    _:
+                        UnwritableName{}
+
+        # Whether some function named NAME writes through one of its parameters.
+        def may_write_arguments(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = function_param_chain_head(table, name)|:
+                    return true if table.function_param_mutable_ref[row.usize()] and table.function_param_owner[row.usize()] == name
+                    row <- table.function_param_name_next[row.usize()]
+                false
+
+        # The one of FUNCTIONS, rows of `table.symbols`, that writes to the argument it takes at
+        # POSITION or with LABEL and takes one of the type TYPE_ID there, and that parameter's
+        # position. SYMBOL_INDEX_ROW_NONE where one of them does not write to it, or where that
+        # is not known, as for an extern. An `lmut` parameter is a claim checked elsewhere.
+        def writing_function(functions: darray[u32]&, position: usize, label: sview, type_id: u32, table: mutable SymbolTable&) -> (declaration: u32, position: usize):
+            can Memory.Allocate, Abort.Panic:
+                none: (declaration: u32, position: usize) = (SYMBOL_INDEX_ROW_NONE, position)
+                for declaration in functions |writing: u32 = SYMBOL_INDEX_ROW_NONE, written: usize = position, table| -> writing, written:
+                    parameter: CalledParameter = called_parameter(declaration, position, label, table)
+                    return none if parameter.row == SYMBOL_INDEX_ROW_NONE or table.function_param_threaded[parameter.row.usize()] or not table.function_param_mutable_ref[parameter.row.usize()]
+                    held: u32 = referenced_row(present_row(table.function_param_type_id[parameter.row.usize()], table), table)
+                    is_open: bool = mentions_type_parameter_of(table, declaration, element_row_spelling(held, table))
+                    is_same_kind: bool = interned_kind(held, table) == SemTypeKind.Named or (interned_kind(held, table) == interned_kind(type_id, table) and interned_name(held, table) == interned_name(type_id, table))
+                    if writing == SYMBOL_INDEX_ROW_NONE and (held == type_id or (is_open and is_same_kind)):
+                        writing <- declaration
+                        written <- parameter.position
+
+        # Refuses VALUE, given at POSITION (from 0, counting a method call's receiver) or with
+        # LABEL to a call that runs one of FUNCTIONS, where the call writes to it and it is a
+        # name that is not mutable.
+        def check_written_name(value: Ast::Expr, functions: darray[u32]&, position: usize, label: sview, form: GivenForm, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                given: UnwritableName = unwritable_name(value, form, locals, globals, table) can Global{Read,Write}
+                pos: Ast::Pos = Ast::expr_pos(value)
+                return if given.spelling == "" or is_already_refused_at(pos, table)
+                writing, written = writing_function(functions, position, label, given.type_id, table) can Global{Read,Write}
+                return if writing == SYMBOL_INDEX_ROW_NONE
+                function: Symbol = table.symbols[writing.usize()]
+                rebind display_name: sview @source, table = module_qualified_name(function.module_owner, function.name, table)
+                refusal: Diagnostic = Diagnostic{kind: DiagnosticKind.ReadonlyRefArgument, name: display_name, pos: pos, line: pos.line, expected: given.spelling, actual: given.spelling, expected_count: (written + 1).u32(), state_code: RBM_PRESENT | RBM_REF | RBM_MUTABLE, actual_count: given.flags}
+                table.diagnostics <- table.diagnostics.push(refusal)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{..refusal, kind: DiagnosticKind.ReadonlyRefArgumentNote, state_code: RBM_PRESENT | RBM_REF}) if (given.flags & RBM_REF) != 0
+
+        # Refuses each name that is not mutable among what CALLEE(ARGUMENTS) is given, a method
+        # call's receiver included, where every function the call can run writes to it.
+        def check_written_names(callee: Ast::Expr, arguments: darray[Ast::Expr] @source, argument_names: darray[sview @source], locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                head: Ast::Expr = called_function_head(callee)
+                name: sview = match head:
+                    Expr.Ident(function_name, _) | Expr.Scope(_, function_name, _) | Expr.Field(_, function_name, _): function_name
+                    _: ""
+                return if name == "" or not may_write_arguments(name, table)
+                functions: darray[u32] = possible_functions(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
+                return if functions.count == 0
+                if head is Expr.Field(receiver, _, _):
+                    table <- check_written_name(receiver, &functions, 0, "", GivenForm.Receiver, locals, globals, table) can Global{Read,Write}
+                for argument_index, argument in arguments.enumerate() |table|:
+                    label: sview = argument_names[argument_index] if argument_index < argument_names.count else ""
+                    table <- check_written_name(argument, &functions, argument_index + receivers_of(callee), label, GivenForm.Value, locals, globals, table) can Global{Read,Write}

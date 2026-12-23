@@ -3,8 +3,8 @@
 import os, shlex, subprocess, tempfile
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
-if os.uname().sysname != 'Linux' or os.uname().machine not in ('aarch64', 'arm64'):
-    print('SKIP: selective scheduler is used on Linux AArch64')
+if os.uname().sysname != 'Linux':
+    print('SKIP: the scheduler is loaded into llc as an ELF plugin')
     raise SystemExit(0)
 CONFIG = os.environ.get('LLVM_CONFIG', '/usr/lib/llvm-23/bin/llvm-config')
 def run(args):
