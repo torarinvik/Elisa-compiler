@@ -145,7 +145,24 @@ holder: mutable Holder& = holder_at(address)
 holder.values <- [1, 2, 3]                    # refused for `holder_at(address).values`
 ```
 
-A container at an address that is not in a holder says nothing about its region. A function
-that is given a reference to it as a parameter may grow it; growing it through a reference
-made from the address is refused, because the elements could be freed before the container.
-The same holds for a reference that was given another referent: declare a new one instead.
+Without a holder, a place that only a call leads to says nothing about its region. A
+function that allocates a value and leaves it there would free it when it returns, so the
+store is refused, also when another function does the storing:
+
+```
+row_at(address).items <- [1, 2, 3]            # refused
+```
+
+Mark the field with the region of its holder (`row: Row @memory`), or build the value in a
+region of the caller:
+
+```
+def fill_at[@r](address: uintptr):
+    items: darray[i64] @r = [1, 2, 3]
+    row_at(address).items <- items
+```
+
+The region parameter is taken to last as long as the place. What allocates nothing, such as
+an empty array or a value that the caller passed in, may be stored without one. Growing a
+container at such a place is refused, and so is growth through a reference that was given
+another referent: declare a new one instead.
