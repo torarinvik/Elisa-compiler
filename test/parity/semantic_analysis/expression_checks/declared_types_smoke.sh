@@ -4,9 +4,10 @@
 # bare name, and never looked at what a reference refers to: `total(&order)` ran the `total` of
 # another module on an `Orders::Item` as if it were its own `Item`. Both compilers refuse each
 # line of `refuse` in test/parity/fixtures/declared_types/refused.elisa, in the same words
-# (Elisa-core also says where a reference points, `stack Item&`), and accept accepted.elisa,
-# which Stage1 builds and runs. Where only code generation knows the type, as in
-# refused_elements.elisa, Stage1 declines each function instead of building it.
+# (Elisa-core also says where a reference points, `stack Item&`), and those of
+# refused_addresses.elisa, and accept each accepted*.elisa, which Stage1 builds and runs. Where
+# only code generation knows the type, as in refused_elements.elisa, Stage1 declines each function
+# instead of building it.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -37,6 +38,14 @@ cat >"$WORK/refused.expected" <<'TEXT'
 83:15-20: argument 1 to "maybe" expects Parcels.Item?, got Orders.Item
 84:18-24: argument 1 to "measured" expects fn(Parcels.Item&) -> bool, got fn(Orders.Item&) -> i64
 TEXT
+cat >"$WORK/refused_addresses.expected" <<'TEXT'
+4:5-11: return type expects i64&, got i64
+7:5-11: return type expects i8&, got i8
+10:5-10: return type expects u8&, got u8
+13:5-10: return type expects u8&, got u8
+TEXT
+REFUSED=(refused refused_addresses)
+ACCEPTED=(accepted accepted_byte_addresses)
 
 # Runs COMPILER's analysis of the fixture NAME, keeping what it prints.
 analyze() {
@@ -49,19 +58,28 @@ analyze() {
 }
 
 for compiler in stage0 stage1; do
-    ! analyze refused "$compiler" || fail "$compiler accepted every value of refused.elisa"
-    grep -v 'warning:' "$WORK/refused.$compiler.log" | sed -nE 's/.*refused\.elisa:([0-9]+:[0-9]+-[0-9]+: )/\1/p' | sed 's/got stack /got /' | LC_ALL=C sort -t: -k1,1n >"$WORK/refused.$compiler.errors" || true
-    cmp -s "$WORK/refused.$compiler.errors" "$WORK/refused.expected" || {
-        diff "$WORK/refused.expected" "$WORK/refused.$compiler.errors" >&2 || true
-        fail "$compiler does not refuse each value in the expected words"
-    }
-    analyze accepted "$compiler" || {
-        grep -v 'warning:' "$WORK/accepted.$compiler.log" | head -n 20 >&2 || true
-        fail "$compiler refused a value of accepted.elisa"
-    }
+    for name in "${REFUSED[@]}"; do
+        ! analyze "$name" "$compiler" || fail "$compiler accepted every value of $name.elisa"
+        grep -v 'warning:' "$WORK/$name.$compiler.log" | sed -nE "s/.*$name\.elisa:([0-9]+:[0-9]+-[0-9]+: )/\1/p" | sed 's/got stack /got /' | LC_ALL=C sort -t: -k1,1n >"$WORK/$name.$compiler.errors" || true
+        cmp -s "$WORK/$name.$compiler.errors" "$WORK/$name.expected" || {
+            diff "$WORK/$name.expected" "$WORK/$name.$compiler.errors" >&2 || true
+            fail "$compiler does not refuse each value of $name.elisa in the expected words"
+        }
+    done
+    for name in "${ACCEPTED[@]}"; do
+        analyze "$name" "$compiler" || {
+            grep -v 'warning:' "$WORK/$name.$compiler.log" | head -n 20 >&2 || true
+            fail "$compiler refused a value of $name.elisa"
+        }
+    done
 done
-"$STAGE1" -O0 -emit exe -o "$WORK/accepted" "$FIXTURES/accepted.elisa" >"$WORK/accepted.build.log" 2>&1 || fail "stage1 did not build accepted.elisa"
-"$WORK/accepted" || fail "a call of accepted.elisa ran another function than the one it names (exit $?)"
+for name in "${ACCEPTED[@]}"; do
+    "$STAGE1" -O0 -emit exe -o "$WORK/$name" "$FIXTURES/$name.elisa" >"$WORK/$name.build.log" 2>&1 || {
+        grep -v 'warning:' "$WORK/$name.build.log" | head -n 5 >&2 || true
+        fail "stage1 did not build $name.elisa"
+    }
+    "$WORK/$name" || fail "a value of $name.elisa was used as another type than its own (exit $?)"
+done
 
 ! "$STAGE1" -O0 -emit obj -o "$WORK/elements.o" "$FIXTURES/refused_elements.elisa" >"$WORK/elements.log" 2>&1 || fail "stage1 built refused_elements.elisa"
 for function in of_loop of_comprehension of_dictionary of_generic; do
