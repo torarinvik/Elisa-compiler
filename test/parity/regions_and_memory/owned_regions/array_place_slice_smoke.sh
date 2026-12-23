@@ -2,6 +2,7 @@
 # A slice of a fixed array that has a place of its own is a view of that place, not of a copy on
 # the stack: a constant, one of a module, a row of one, and a fixed array that is an element of a
 # caller's collection. The view is still right after the function that made it has returned.
+# `.view()` and `.sview()` of an array that is not sliced are refused with the slice to write.
 #
 # Usage: test/parity/regions_and_memory/owned_regions/array_place_slice_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -107,4 +108,26 @@ for level in -O0 -O2; do
   status=0; "$work/program" || status=$?
   [ "$status" -eq 0 ] || fail "value $status is wrong at $level"
 done
+
+unsliced() {  # EXPRESSION WRITTEN
+  cat > "$work/unsliced.elisa" <<PROGRAM
+include "std:elisacore_runtime_prelude.elisa"
+
+const VALUES: f64[4] = [1.0, 2.0, 3.0, 4.0]
+const BYTES: u8[4] = [97, 98, 99, 100]
+
+def main() -> i64:
+    can Memory.Allocate, Abort.Panic:
+        values: f64[4] = VALUES
+        text: darray[u8] = [97, 98]
+        viewed = $1
+        viewed.len.i64()
+PROGRAM
+  ! "$ELISAC" -emit check "$work/unsliced.elisa" > "$work/log" 2>&1 || fail "\`$1\` was accepted"
+  grep -qF "$2" "$work/log" || { grep -v warning "$work/log" >&2; fail "\`$1\` is refused without \`$2\`"; }
+}
+unsliced 'VALUES.view()' 'values[:]'
+unsliced 'values.view()' 'values[:]'
+unsliced 'BYTES.sview()' 'values[:].sview()'
+unsliced 'text.sview()' 'values[:].sview()'
 echo "array place slice smoke PASS"
