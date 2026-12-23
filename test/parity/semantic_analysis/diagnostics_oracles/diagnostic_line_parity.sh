@@ -12,6 +12,10 @@
 # two different numbers. stage1 may say MORE than stage0 (it has supplemental
 # diagnostics), so extra rows are not defects.
 #
+# WANTED_ELSEWHERE lists the rows where both compilers refuse the line, each in a sentence of
+# its own. Such a row is held to that: Stage1 must still refuse the line in the sentence named,
+# and an entry that no longer applies fails the check until it is removed.
+#
 # RATCHETED DOWNWARD: the defect count must not exceed
 # test/fixtures/diagnostic_line_parity.baseline. Lower it as cases close; never raise it.
 set -uo pipefail
@@ -107,10 +111,31 @@ def stage1_rows(path):
             rows[(int(match.group(1)), match.group(2))] += 1
     return rows
 
+# (fixture, line, how Stage0's message begins): how Stage1's message on that line begins.
+WANTED_ELSEWHERE = {
+    # The region ends with the block around the loop. Stage1 names that block, as it does for
+    # every return of a value that a loop or a test took out of it.
+    ("matched_storage_returns.pos.elisa", 52, "cannot return value: region dependency facts include"):
+        'value backed by scope-owned region "scratch" escapes via return',
+}
+
+def as_key(defect):
+    """DEFECT with its lines as a tuple, which a dictionary takes."""
+    return defect[0], defect[1], tuple(defect[2]), defect[3]
+
+def wanted_elsewhere(defect, stage1):
+    """The entry of WANTED_ELSEWHERE that DEFECT meets, or None."""
+    fixture, line, _, message = defect
+    for entry, own in WANTED_ELSEWHERE.items():
+        if entry[:2] == (fixture, line) and message.startswith(entry[2]) \
+                and any(at == line and text.startswith(own) for (at, text) in stage1):
+            return entry
+    return None
+
 def compare(path):
     s0 = stage0_rows(path)
     if not s0:
-        return 0, 0, []
+        return 0, 0, [], set()
     s1 = stage1_rows(path)
     spoken = {message for (_, message) in s1}          # messages stage1 emits at all
     total = agree = 0
@@ -124,7 +149,9 @@ def compare(path):
         for _ in range(count - matched):
             elsewhere = sorted({l for (l, m) in s1 if m == message})
             defects.append((os.path.basename(path), line, elsewhere, message))
-    return total, agree, defects
+    met = {defect: wanted_elsewhere(defect, s1) for defect in map(as_key, defects)}
+    return (total, agree, [defect for defect in defects if met[as_key(defect)] is None],
+            {entry for entry in met.values() if entry is not None})
 
 # The fixtures sit in topic folders below FIXTURES.
 paths = sorted(os.path.join(folder, name)
@@ -133,11 +160,13 @@ paths = sorted(os.path.join(folder, name)
 workers = max(1, int(os.environ.get("ELISA_JOBS") or min(8, os.cpu_count() or 4)))
 total = agree = 0
 all_defects = []
+all_met = set()
 with ThreadPoolExecutor(max_workers=workers) as pool:
-    for fixture_total, fixture_agree, defects in pool.map(compare, paths):
+    for fixture_total, fixture_agree, defects, met in pool.map(compare, paths):
         total += fixture_total
         agree += fixture_agree
         all_defects.extend(defects)
+        all_met |= met
 
 if VERBOSE:
     for name, line, elsewhere, message in all_defects:
@@ -148,8 +177,15 @@ try:
     baseline = int(open(BASELINE).read().strip())
 except (IOError, ValueError):
     baseline = 0
-print("diagnostic line parity: %d stage0 messages, %d agree, %d at the wrong line or missing "
-      "a repeat (ratchet <= %d)" % (total, agree, len(all_defects), baseline))
+print("diagnostic line parity: %d stage0 messages, %d agree, %d refused in other words on purpose, "
+      "%d at the wrong line or missing a repeat (ratchet <= %d)"
+      % (total, agree, len(all_met), len(all_defects), baseline))
+present = {os.path.basename(path) for path in paths}
+unused = [entry for entry in WANTED_ELSEWHERE if entry[0] in present and entry not in all_met]
+for fixture, line, message in unused:
+    sys.stderr.write("WANTED_ELSEWHERE no longer applies, remove it: %s:%d %s\n" % (fixture, line, message))
+if unused:
+    sys.exit(1)
 if len(all_defects) > baseline:
     sys.stderr.write("diagnostic line parity FAILED: %d defect(s) exceeds the ratchet %d\n"
                      % (len(all_defects), baseline))
