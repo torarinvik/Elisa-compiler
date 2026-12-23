@@ -12,6 +12,28 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 runtime="${ELISA_RUNTIME_OBJ:-$ROOT/build/runtime/elisacore_runtime.o}"
 clang -c "$ROOT/test/parity/profile_hooks.c" -o "$WORK/hooks.o"
+
+# A unit of Stage1 shows another object only what it exports; one of Stage0 also shows a function
+# that passes a protocol's package, and exports none. Prints SOURCE, or for Stage1 a file that
+# includes it and exports the functions which another unit of these checks calls. One that performs
+# Adjust or Checkpoint needs a handler of its caller, and only its own unit calls it.
+unit_source() { # STAGE SOURCE
+    local exported="$WORK/exported/$2"
+    if [[ "$1" == 0 ]]; then
+        echo "$2"
+        return
+    fi
+    mkdir -p "$(dirname "$exported")"
+    {
+        echo "include \"$2\""
+        awk '/^def (run|consume|choose|choose_reader|select_effect_reader|cancel_case|resume_case|inspect|replay|stop|read_first)[(]/ && /dyn / && !/can[[ ](Adjust|Checkpoint)/ {
+            split(substr($0, 5), name, "(")
+            sub(/( can\[[^:]*\])?:$/, "")
+            print "export fn " substr($0, 5) " = " name[1]
+        }' "$2"
+    } > "$exported"
+    echo "$exported"
+}
 for fixture in protocol_value_parameters protocol_parameter_in_module protocol_reference_parameter dynamic_protocol_dispatch dynamic_protocol_exclusive dynamic_protocol_owned dynamic_protocol_handler dynamic_protocol_method_handler dynamic_protocol_generic_handlers dynamic_protocol_caller_handler dynamic_protocol_associated_types dynamic_protocol_hidden dynamic_protocol_errors dynamic_protocol_registry dynamic_protocol_region dynamic_protocol_owned_region dynamic_protocol_module dynamic_protocol_qualified_associated dynamic_protocol_generic_associated dynamic_protocol_enum_payloads; do
     optimizations=(O0)
     if [[ "$fixture" == dynamic_protocol_caller_handler || "$fixture" == dynamic_protocol_generic_associated || "$fixture" == dynamic_protocol_enum_payloads ]]; then
@@ -678,7 +700,7 @@ for stage in 0 1; do
     done
     for optimization in O0 O2; do
         for unit in provider hidden-provider owned-provider effect-provider "${consumers[@]}"; do
-            "$compiler" "-$optimization" -emit obj -o "$WORK/$unit-$stage-$optimization.o" "$WORK/$unit.elisa"
+            "$compiler" "-$optimization" -emit obj -o "$WORK/$unit-$stage-$optimization.o" "$(unit_source "$stage" "$WORK/$unit.elisa")"
         done
     done
     for binding in next_reader returned plain selected; do
@@ -868,12 +890,12 @@ check_separate_effect_callbacks() {
         compiler="$STAGE0"
         [[ "$stage" == 0 ]] || compiler="$STAGE1"
         for optimization in O0 O2; do
-            "$compiler" -emit obj "-$optimization" -o "$WORK/caller-handler-provider-$stage-$optimization.o" "$source_dir/provider.elisa"
+            "$compiler" -emit obj "-$optimization" -o "$WORK/caller-handler-provider-$stage-$optimization.o" "$(unit_source "$stage" "$source_dir/provider.elisa")"
             if ! nm "$WORK/caller-handler-provider-$stage-$optimization.o" | grep -E "[[:space:]]T[[:space:]]+_?${provider_symbol}\$" > /dev/null; then
                 echo "stage$stage provider at $optimization is missing $provider_symbol" >&2
                 exit 1
             fi
-            "$compiler" -emit obj "-$optimization" -o "$WORK/caller-handler-client-$stage-$optimization.o" "$source_dir/client.elisa"
+            "$compiler" -emit obj "-$optimization" -o "$WORK/caller-handler-client-$stage-$optimization.o" "$(unit_source "$stage" "$source_dir/client.elisa")"
         done
     done
     for provider in 0 1; do
