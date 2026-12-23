@@ -12,8 +12,10 @@
 #   withstd  the fixture behind the standard library, as every real program is compiled. A
 #            function Stage1 declines in `bare` is analysed in full here.
 #
-# Every disagreement fails. A deliberate Stage1 safety rejection is still reported: Stage0
-# is to be fixed, not Stage1 made to accept an unsafe program.
+# Every disagreement fails unless the fixture itself records it, in a line
+#   # acceptance: stage1 refuses -- REASON      or      # acceptance: stage1 accepts -- REASON
+# List one only where Stage0 is wrong. A record holds for its own direction, and once the
+# compilers agree in both configurations it fails the check until it is removed.
 #
 # gate-shards: 8 — the gate runs this check as 8 checks (more on a wide pool), each comparing
 # both configurations over its share of the fixtures (test/parity/shared/gate_runner/gate_shard.sh).
@@ -81,6 +83,9 @@ if [[ "${1:-}" == "--one" ]]; then
         verdict=INCONCLUSIVE
     elif [ "$a0" != "$a1" ]; then
         [ "$a0" = reject ] && verdict=ACCEPT-GAP || verdict=REJECT-GAP
+        case "$verdict:$(sed -n 's/^# acceptance: \(stage1 [a-z]*\) -- ..*/\1/p' "$src")" in
+            "ACCEPT-GAP:stage1 accepts" | "REJECT-GAP:stage1 refuses") verdict=RECORDED ;;
+        esac
     fi
     deliberate=""
     grep -q '^# corpus: deliberate-decline' "$src" && deliberate="deliberate Stage1 rejection"
@@ -158,7 +163,7 @@ compare_all() {
             inconclusive=$((inconclusive + 1))
             continue
         fi
-        [ "$verdict" = same ] && continue
+        [ "$verdict" = same ] || [ "$verdict" = RECORDED ] && continue
         if [[ "$verdict" = INCONCLUSIVE ]]; then
             inconclusive=$((inconclusive + 1))
             echo "  [$mode] INCONCLUSIVE $name (stage0=$r0 stage1=$r1; logs=$logs)" >&2
@@ -196,6 +201,17 @@ for mode in bare withstd; do
         echo "driver acceptance [$mode] OK: no disagreements"
     fi
 done
+# A record that neither configuration needed describes a difference that is gone.
+recorded=0
+while IFS= read -r -d '' fixture; do
+    grep -q '^# acceptance:' "$fixture" || continue
+    recorded=$((recorded + 1))
+    if ! grep -q '^RECORDED' "$WORK"/{bare,withstd}/"$(basename "$fixture").res"; then
+        echo "driver acceptance FAILED: ${fixture#"$REPO_ROOT"/} records a difference that is gone or of the other kind" >&2
+        status=1
+    fi
+done < "$WORK/fixtures"
+[ "$recorded" -eq 0 ] || echo "driver acceptance: $recorded recorded differences"
 if ! compiler_freshness_bracket_close; then
     echo "driver acceptance INCONCLUSIVE: a compiler was stale or replaced by the end of the run" >&2
     status=1
