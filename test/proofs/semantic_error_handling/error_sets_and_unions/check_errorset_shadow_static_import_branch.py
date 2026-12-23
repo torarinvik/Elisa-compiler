@@ -25,7 +25,7 @@ def function_source(source: str, name: str) -> str:
 source = SOURCE.read_text()
 checker = function_source(source, "check_errorset_shadow")
 if not all(fragment in checker for fragment in (
-        "pma_active_import_annotations(file, table)",
+        "annotations: darray[Ast::EnumAnnotation] = table.active_annotations",
         "for annotation in annotations",
         "esh_is_error_set_visible(annotations, annotation.name")):
     raise SystemExit("ErrorSet shadow checks must resolve visibility through branch-filtered imports")
