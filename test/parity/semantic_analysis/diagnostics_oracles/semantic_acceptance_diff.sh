@@ -78,6 +78,11 @@ KNOWN_STRICTER = dict.fromkeys((
 ), re.compile(RUNTIME_STRICTER.encode()))
 KNOWN_STRICTER["TestAnalyzeAcceptsViewAliasForArraySlices"] = re.compile(
     rb'view of local "part" escapes via return; the array dies at scope exit')
+# Tests whose program Stage0 refuses and Stage1 accepts on purpose, with the reason.
+KNOWN_MORE_PERMISSIVE = {
+    "TestAnalyzeAliasRefinementInvalidatesAfterRootAssignment":
+        "`alias: Box&? = box` is a value of its own, so `box <- null` leaves what a test of alias proved",
+}
 BLANKS = re.compile(rb"[ \t]+")
 
 
@@ -131,6 +136,8 @@ def mismatch(row):
         reported = [line for line, count in zip(lines[first:], counted[first:]) if not count]
         if all(line == b"" for line in reported if not stricter.search(line)):
             return None
+    if name in KNOWN_MORE_PERMISSIVE and expected_class and not actual_class:
+        return None
     if expected_class != actual_class:
         return "\t".join((name, expected_errors, expected_warnings, str(parse_errors), str(diagnostics), encoded_source))
     return None

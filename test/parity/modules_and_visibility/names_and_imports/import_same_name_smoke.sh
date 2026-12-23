@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
-# `from Module import name` and `using Module` bind a bare call and a method call to that
-# module's function, generic or not, even when another module declares the same name, and inside
+# `from Module import name` and `using Module` bind a bare call, a method call and a struct
+# literal to that module's declaration, generic or not, even when another module declares the same name, and inside
 # static-if arms only the selected arm's import counts. Stage1 must build the programs and agree
 # with Stage0 at O0 and O2. Both refuse ambiguous imports and incomplete catches.
 set -euo pipefail
@@ -46,6 +46,7 @@ expect_exit() {
 
 expect_exit selective_import_same_name 12
 expect_exit wildcard_import_same_name 10
+expect_exit struct_import_same_name 63
 expect_exit generic_call_import_same_name 16
 expect_exit method_call_import_same_name 16
 # Stage0 has no exception for the module's own generic function (docs/language/types_and_control_flow/
