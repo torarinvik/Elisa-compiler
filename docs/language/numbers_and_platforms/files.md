@@ -33,3 +33,5 @@ def saved(bytes: view[u8], path: cstr) -> bool can[Blocking.IO, Memory{Allocate,
 - `withhold(stream)` keeps an open file from programs that this one starts later, and
   `descriptor(stream)` is the number by which one of them can be given it
   ([child processes](child-processes.md)).
+
+The tests run on macOS and Linux. For FreeBSD and Windows they only compile the code.

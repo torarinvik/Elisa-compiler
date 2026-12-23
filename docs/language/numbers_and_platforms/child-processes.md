@@ -39,3 +39,4 @@ about itself: its arguments, its own path, its number and the folder for tempora
   runtime and `CommandLineToArgvW` split the line into the same ones. Batch files, whose
   arguments `cmd.exe` reads by other rules, are refused: name `cmd` and `/c` to run one.
 - Paths on Windows may be up to 260 units long, unless the system and the program allow more.
+- The tests run on macOS and Linux. For FreeBSD and Windows they only compile the code.

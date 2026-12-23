@@ -37,6 +37,7 @@ notice of it.
 
 The module exists on macOS, Linux and FreeBSD (`opendir`, `readdir` and `mkdir`) and on Windows
 (`FindFirstFileW` and `CreateDirectoryW`). WebAssembly targets have no definition of it yet.
+The tests run on macOS and Linux. For FreeBSD and Windows they only compile the code.
 
 A directory cannot yet be walked with `for name in directory:`: the iteration protocols grant
 no effects to their methods, and reading a directory blocks on the file system.
