@@ -130,7 +130,6 @@ and ones at the edges; for HMAC those of RFC 4231, for signing those of RFC 8032
 the table that signing multiplies with is worked out again from the base point. Before they were
 added, HMAC and signing gave the same answers as OpenSSL, through the Python package
 `cryptography`, in 120,000 random cases for each function. The bounds that keep the arithmetic
-inside 64 bits are argued in the source and held in 20,000 random cases in which they were
-checked; they are not proven by machine. That the time depends only on lengths, and that nothing
+inside 64 bits are argued in the source and are not proven by machine. That the time depends only on lengths, and that nothing
 of the key stays in memory, is checked as [the page on secrets](secrets-and-randomness.md)
 describes. Nobody independent has audited these modules.
