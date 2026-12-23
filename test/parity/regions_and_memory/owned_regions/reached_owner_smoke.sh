@@ -115,6 +115,30 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     0 if good(&holder_at(address).row.items) else 2
 PROGRAM
 
+# What an owner holds grows in its own region, so it may be handed on whatever its address was read
+# from. `team` has no region of its own.
+with_owner_outside <<'PROGRAM' | runs owners_by_address
+struct Team:
+    holders: view[uintptr]
+
+def filled_holder(holder: mutable Holder&) -> void can[Memory.Allocate, Abort.Panic]:
+    filled(&holder.numbers)
+    filled_row(&holder.row)
+
+def all_filled(team: Team&) -> void can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    region scratch:
+        order: darray[i64] = [at.i64() for at in 0..<team.holders.len]
+        for at in order:
+            filled_holder(holder_at(team.holders[at]))
+
+def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    addresses: uintptr[2] = [placed(), placed()]
+    team: Team = Team{holders: addresses[:]}
+    all_filled(&team)
+    return 1 if not scribble()
+    0 if (all address in addresses where good(&holder_at(address).numbers) and good(&holder_at(address).row.items)) else 2
+PROGRAM
+
 # A method of a dictionary or a set that a call leads to changes the one that the owner holds.
 runs tables_outside <<'PROGRAM'
 struct Index:
