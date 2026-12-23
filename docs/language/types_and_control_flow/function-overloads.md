@@ -62,10 +62,11 @@ of the top level in the same way. To reach C's function from there all the same,
 What a reference refers to counts too: `extern frexp(value: f64, exponent: mutable i32&) -> f64`
 is an overload beside `def frexp(value: f64, exponent: mutable u8&) -> f64`.
 
-A bare call picks among the functions of one module only, the first in the order of
-[imports.md](imports.md) that has any of that name. An `extern` in a module's private part is
-found like any other function there, and a function of a module that the call neither is in nor
-imports takes no part, whatever its parameters are.
+A bare call picks among the functions of one module only, the first of these that has any of
+that name: the module the call is in, the top level, the modules around it from the inside
+out, and then its [imports](imports.md). An `extern` in a module's private part is found like
+any other function there, and a function of a module that the call neither is in nor imports
+takes no part, whatever its parameters are.
 
 ## Parameter names alone do not make a different function
 
