@@ -39,12 +39,14 @@ for kind in darray dict set; do
   grep -Fq "in <arena>" <<< "$out" && fail "$kind literal message still names the deprecated in <arena>: scope: $out"
 done
 
-# 2b. The same obligation must survive value-expression nesting. A checker that only visits
-# statement-level calls silently misses both branches of this conditional.
+# 2b. Stage1 builds a literal written as an argument in the region of the calling function, also
+# in both branches of a conditional.
 printf 'def take(xs: darray[i64]) -> void:\n    pass\n\ndef main() -> i64:\n    value: i64 = (take([1]) if true else take([2]))\n    return value\n' > "$work/lit_nested.elisa"
-nested_out=$(cat "$work/lit_nested.elisa" | "$RPT")
-nested_count=$(grep -c "darray literal has no region to allocate in" <<< "$nested_out" || true)
-[ "$nested_count" -eq 2 ] || fail "nested conditional calls lost container-region diagnostics: $nested_out"
+for accepted in lit_darray lit_dict lit_set lit_nested; do
+  accepted_out=$(cat "$work/$accepted.elisa" | "$RPT")
+  grep -Fq "literal has no region to allocate in" <<< "$accepted_out" \
+    && fail "$accepted: stage1 refused a literal written as an argument: $accepted_out"
+done
 
 # 2c. A typed destination supplies the region to both arms. Check this even
 # without another allocating local or an enclosing explicit region.
@@ -80,15 +82,12 @@ for variant in pos neg; do
   "$stage1" -emit obj -o "$work/block-s1.o" "$fixture" || fail "stage1 could not lower block tails ($variant)"
 done
 
-# 3b. A callee named by a module path supplies no region either. Stage1 once checked only plain
-# callee names, so `Packed::width([...])` passed the checker and the backend declined it.
-module_call="$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/module_call_container_literal.neg.elisa"
-if "$stage1" -emit obj -o "$work/module-call.o" "$module_call" >"$work/module-call.log" 2>&1; then
-  fail "stage1 compiled a darray literal passed to a module-path callee: $(cat "$work/module-call.log")"
-fi
-grep -qE "module_call_container_literal\.neg\.elisa:20:[0-9]+-[0-9]+: darray literal has no region to allocate in" "$work/module-call.log" \
-  || fail "a darray literal passed to a module-path callee lost its diagnostic: $(cat "$work/module-call.log")"
-grep -Fq "backend declined" "$work/module-call.log" && fail "the backend, not the checker, rejected the module-path call: $(cat "$work/module-call.log")"
+# 3b. A callee named by a module path takes a literal like a plain one. Stage1 once checked only
+# plain callee names, so `Packed::width([...])` passed the checker and the backend declined it.
+module_call="$REPO_ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/module_call_container_literal.elisa"
+"$stage1" -emit exe -o "$work/module-call" "$module_call" >"$work/module-call.log" 2>&1 \
+  || fail "stage1 did not compile a darray literal passed to a module-path callee: $(cat "$work/module-call.log")"
+"$work/module-call" || fail "the program that passes a literal to a module-path callee exited $?"
 
 # 4. No user-facing "in <arena>: scope" text survives anywhere in stage0's sources, and stage1
 #    prints stage0's growth messages word for word and at the same columns.
@@ -107,4 +106,4 @@ stage1_growth="$("$stage1" -emit check "$growth_fixture" 2>&1 | growth_lines)"
 [ "$stage1_growth" = "$stage0_growth" ] \
   || fail "stage1's DarrayPushArenaRequired text has drifted from stage0's NoGrowthRegionMessage: $stage1_growth"
 
-echo "container-region-message smoke OK: darray/dict/set literals positioned + actionable, module-path callees checked, 3 valid destinations compile, 0 deprecated-wording sites, stage1 text in sync"
+echo "container-region-message smoke OK: darray/dict/set literals positioned + actionable, module-path callees compiled, 3 valid destinations compile, 0 deprecated-wording sites, stage1 text in sync"

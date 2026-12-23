@@ -407,11 +407,26 @@ extend Backend:
 
 
 
-        # `value` rounded to the nearest f16, ties to even, as LLVM converts a double to `half`.
-        # Every f16 is an f64 exactly, so the rounded value reads back without loss.
-        def half_rounded(value: f64, ctx: LLVMContextRef) -> f64:
+        # VALUE rounded to the nearest float of BITS, ties to even, as LLVM converts a double.
+        # Every f16 and f32 is an f64 exactly, so the rounded value reads back without loss.
+        def rounded_to_width(value: f64, bits: u32, ctx: LLVMContextRef) -> f64:
+            return value if bits == 64
             loses_info: mutable i32 = 0
-            LLVMConstRealGetDouble(LLVMConstReal(LLVMHalfTypeInContext(ctx), value), &loses_info)
+            narrow: LLVMTypeRef = LLVMHalfTypeInContext(ctx) if bits == 16 else LLVMFloatTypeInContext(ctx)
+            LLVMConstRealGetDouble(LLVMConstReal(narrow, value), &loses_info)
+
+        # The f64 that TEXT, a float literal or `nan`, is to LLVM's decimal parser.
+        def float_of_text(text: sview, ctx: LLVMContextRef) -> f64 can[Abort.Panic, Memory.Allocate]:
+            text_storage: mutable darray[u8] = []
+            loses_info: mutable i32 = 0
+            LLVMConstRealGetDouble(LLVMConstRealOfString(LLVMDoubleTypeInContext(ctx), float_text_to_cstr(text, text_storage)), &loses_info)
+
+        # DIVIDEND / DIVISOR. The sign of a NaN differs between processors, so it is always LLVM's own
+        # NaN: a program then has the same bytes whichever machine compiles it.
+        def quotient_of_constants(dividend: f64, divisor: f64, ctx: LLVMContextRef) -> f64 can[Abort.Panic, Memory.Allocate]:
+            quotient: f64 = dividend / divisor
+            return float_of_text("nan", ctx) if (divisor == 0.0 and dividend == 0.0) or quotient != quotient
+            quotient
 
         # Fold a FLOAT const initializer to an actual f64. The integer folder above cannot do
         # this: it would truncate every leaf and, worse, `fold_consts` used to mark a float
@@ -424,10 +439,7 @@ extend Backend:
         def fold_const_float_expr(expression: Expr, structs: mutable StructTable&, ok: mutable bool&) -> f64 can[Abort.Panic, Memory.Allocate]:
             can Abort.Panic, Memory.Allocate:
                 if expression is Expr.FloatLit(float_literal_text, _):
-                    float_text_storage: mutable darray[u8] = []
-                    loses_info: mutable i32 = 0
-                    parsed: LLVMValueRef = LLVMConstRealOfString(LLVMDoubleTypeInContext(structs.target.context), float_text_to_cstr(float_literal_text, float_text_storage))
-                    return LLVMConstRealGetDouble(parsed, &loses_info)
+                    return float_of_text(float_literal_text, structs.target.context)
                 # An integer literal is a valid float initializer (`const H: f64 = 2`).
                 if expression is Expr.IntLit(float_int_literal, _):
                     return float_int_literal.f64()
@@ -449,14 +461,13 @@ extend Backend:
                 if expression is Expr.Ident(float_ident_name, float_ident_line):
                     float_const_index: i64 = const_index_of(structs, float_ident_name)
                     if float_const_index >= 0:
+                        # Its value has the precision of its own type, whatever this expression has.
+                        float_const_bits: u32 = structs.constants.const_types[float_const_index.usize()].bits
                         if structs.constants.const_float_ok[float_const_index.usize()]:
-                            return structs.constants.const_float_values[float_const_index.usize()]
+                            return rounded_to_width(structs.constants.const_float_values[float_const_index.usize()], float_const_bits, structs.target.context)
                         # A float const that resolved as a LITERAL carries text, not a value.
                         if structs.constants.const_float_text[float_const_index.usize()] != "":
-                            ident_text_storage: mutable darray[u8] = []
-                            ident_loses_info: mutable i32 = 0
-                            ident_parsed: LLVMValueRef = LLVMConstRealOfString(LLVMDoubleTypeInContext(structs.target.context), float_text_to_cstr(structs.constants.const_float_text[float_const_index.usize()], ident_text_storage))
-                            return LLVMConstRealGetDouble(ident_parsed, &ident_loses_info)
+                            return rounded_to_width(float_of_text(structs.constants.const_float_text[float_const_index.usize()], structs.target.context), float_const_bits, structs.target.context)
                         # An INTEGER const used in a float expression (`const N: int = 3`).
                         if structs.constants.const_resolved[float_const_index.usize()] and is_integer_type(copied_type(structs.constants.const_types[float_const_index.usize()])):
                             return structs.constants.const_values[float_const_index.usize()].f64()
@@ -464,15 +475,15 @@ extend Backend:
                     return 0.0
                 if expression is Expr.Unary(float_unary_operator, float_unary_operand, float_unary_line):
                     float_operand: f64 = fold_const_float_expr(float_unary_operand, structs, ok)
-                    return 0.0 - float_operand if float_unary_operator == TokenKind.Minus else (float_operand if float_unary_operator == TokenKind.Plus else 0.0)
-                # `X.f64()` and friends are Calls in the AST, and are value-preserving here,
-                # except `.f16()`, which rounds to the nearest f16 as the conversion does.
+                    # Not `0.0 - operand`, which makes a positive zero of `-0.0`.
+                    return -float_operand if float_unary_operator == TokenKind.Minus else (float_operand if float_unary_operator == TokenKind.Plus else 0.0)
+                # `X.f32()` and friends are Calls in the AST. They round as the conversion does.
                 if expression is Expr.Call(float_cast_callee, float_cast_arguments, float_cast_argument_names, float_cast_line):
                     if float_cast_callee is Expr.Field(float_cast_object, float_cast_name, float_cast_field_line):
                         float_cast_type: ValueType = scalar_type_of_name(float_cast_name, structs.target.target_pointer_bits)
                         if float_cast_type.kind == TypeKind.Float and float_cast_arguments.count == 0:
                             float_cast_value: f64 = fold_const_float_expr(float_cast_object, structs, ok)
-                            return half_rounded(float_cast_value, structs.target.context) if float_cast_type.bits == 16 else float_cast_value
+                            return rounded_to_width(float_cast_value, float_cast_type.bits, structs.target.context)
                     ok <- false
                     return 0.0
                 if expression is Expr.Binary(float_left, float_operator, float_right, float_line):
@@ -483,11 +494,8 @@ extend Backend:
                     return float_left_value + float_right_value if float_operator == TokenKind.Plus
                     return float_left_value - float_right_value if float_operator == TokenKind.Minus
                     return float_left_value * float_right_value if float_operator == TokenKind.Star
-                    # Division by a zero CONSTANT is not folded: leave it to decline rather
-                    # than bake in an inf/nan the source never wrote.
-                    if float_operator == TokenKind.Slash:
-                        if float_right_value != 0.0:
-                            return float_left_value / float_right_value
+                    # A division by zero gives an infinity or a NaN, as it does at run time.
+                    return quotient_of_constants(float_left_value, float_right_value, structs.target.context) if float_operator == TokenKind.Slash
                     ok <- false
                     return 0.0
                 ok <- false

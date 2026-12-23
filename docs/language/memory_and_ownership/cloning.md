@@ -16,6 +16,29 @@ copy: darray[u8] = [path[item] for item in 0..<path.count]   # before
 copy = path.clone()                                            # now
 ```
 
+## A plain copy shares the elements
+
+`second = first` copies a `darray` itself, which is an address, a count and a capacity. The
+elements stay where they are, and both names hold them. That costs nothing and is right where
+the new name takes over from the old one. It is no second array:
+
+```elisa
+first: darray[i64] = [1, 2]
+second: mutable darray[i64] = first
+second[0] <- 9
+first[0]          # would read 9
+```
+
+The compiler refuses the last line and suggests `first.clone()`. The rule is the same for the
+array in a field of a copied struct, for a write through `&second`, and in the other direction,
+where `before = values` is meant to keep what `values` was. It looks at the locals and
+parameters of one function, and leaves a name alone that is bound twice or given a new value as
+a whole. Each array field is judged by itself: `first.size` may be read, and
+`second.items <- first.items.clone()` ends the sharing of `items`. So may the length
+`first.count`, which each copy of the header holds. `second.clear()` ends nothing, because what
+is pushed afterwards goes into the elements of `first`. A fixed array such as `i64[2]` holds its
+elements itself, so its copy is a second array.
+
 ## Constructing an owned array or string
 
 Use the destination type as a constructor when the source is a fixed

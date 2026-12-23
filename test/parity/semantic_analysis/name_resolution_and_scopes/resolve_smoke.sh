@@ -9,7 +9,7 @@
 # The same object carries the symbol-collection probe (symbol_collection_probe.elisa):
 # symbol and duplicate counts, declaration IDs and shadowed binding IDs; and the type-table
 # probe (type_table_probe.elisa): the interned tuple, container, optional and reference rows;
-# and the captured-loop view controls (../semantic_pass_units/loop_view_probe.elisa).
+# and the captured-loop view and index controls (../semantic_pass_units/{loop_view,index}_probe.elisa).
 set -euo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -455,7 +455,7 @@ if [[ "$TOTAL" != "18" || "$PASSED" != "$TOTAL" ]]; then
 fi
 echo "type-table probe OK: $PASSED/$TOTAL structural checks" >&2
 
-# The captured-loop view controls (semantic_pass_units/loop_view_probe.elisa).
+# The captured-loop view and index controls (semantic_pass_units/{loop_view,index}_probe.elisa).
 cat > "$WORK/loop_view_driver.c" <<'EOF'
 #include "resolve_smoke.h"
 #include <stdint.h>
@@ -464,6 +464,8 @@ cat > "$WORK/loop_view_driver.c" <<'EOF'
 int main(void) {
     uint64_t passed = 0;
     loop_view_probe_export(&passed);
+    printf("%llu ", (unsigned long long)passed);
+    index_probe_export(&passed);
     printf("%llu\n", (unsigned long long)passed);
     return 0;
 }
@@ -473,11 +475,11 @@ loop_view_link_flags=(-O2 -I "$WORK" "$WORK/loop_view_driver.c" "$WORK/resolve_s
 [[ "$(uname -s)" == "Linux" ]] && loop_view_link_flags=(-no-pie "${loop_view_link_flags[@]}")
 clang "${loop_view_link_flags[@]}"
 loop_view_passed="$("$WORK/loop_view_run")" || loop_view_passed="failed"
-if [[ "$loop_view_passed" != "3" ]]; then
-  echo "loop view probe FAILED: $loop_view_passed (want 3 controls passed)" >&2
+if [[ "$loop_view_passed" != "3 2" ]]; then
+  echo "loop view and index probes FAILED: $loop_view_passed (want 3 and 2 controls passed)" >&2
   exit 1
 fi
-echo "loop view probe OK: 3 controls passed" >&2
+echo "loop view and index probes OK: 3 and 2 controls passed" >&2
 
 # REGRESSION (memory-safety): a loop-capture accumulator initialized by a CALL —
 # `while i > 0 |i = f(n)|:`. The parser helper that recorded the accumulator also took the

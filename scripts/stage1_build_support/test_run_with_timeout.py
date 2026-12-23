@@ -168,6 +168,7 @@ class StageOneSeedDeadlineTests(unittest.TestCase):
         self.addCleanup(environment.stop)
         os.environ.pop("ELISA_STAGE1_SEED_OPT_LEVEL", None)
         os.environ.pop("ELISA_STAGE1_SEED_BOOTSTRAP_KIND", None)
+        os.environ.pop("ELISACORE_ANALYSIS_BOOTSTRAP", None)
 
     def record_seed(self, llvm_version: str = "23.1.7") -> None:
         bootstrap = stage1_seed_deadline.fingerprint_artifact(self.bootstrap)
@@ -203,6 +204,11 @@ class StageOneSeedDeadlineTests(unittest.TestCase):
         self.record_seed()
         os.environ["ELISA_STAGE1_SEED_BOOTSTRAP_KIND"] = "stage1"
         self.assertEqual(self.cold_reason(), "a stage1 bootstrap keeps no seed caches")
+
+    def test_a_seed_without_checkpoints_is_cold(self) -> None:
+        self.record_seed()
+        os.environ["ELISACORE_ANALYSIS_BOOTSTRAP"] = "0"
+        self.assertEqual(self.cold_reason(), "the bootstrap compiler saves no checkpoints to resume from")
 
     def test_a_lost_proof_cache_is_cold(self) -> None:
         self.record_seed()

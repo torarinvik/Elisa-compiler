@@ -1,0 +1,90 @@
+# `export fn NAME(PARAMS) -> T = TARGET` hands what C passes on to TARGET, so TARGET has to take
+# and return the same. An export that differs has no function to stand for it: the backend can
+# only decline it, or call TARGET with values of other types. As in extern declarations, types
+# are compared where both are known not to be the name of an alias.
+extend Semantic:
+    private:
+        # The line of the rows that hold the type arguments of an export's target, `Vec` in `= keep[Vec[i32]]`.
+        const EXPORT_TYPE_ARGUMENT_LINE: u32 = 3900000060
+
+        # A function that an export may name, and the module that declares it.
+        struct ExportCandidate:
+            owner: sview
+            declaration: Ast::Decl
+
+        # The type of what DECLARATION returns, `void` where it writes none.
+        def declared_result_form(declaration: Ast::Decl) -> ParameterForm:
+            can Memory.Allocate, Abort.Panic:
+                match declaration:
+                    Ast::Decl.Extern(_, _, _, _, _, return_type_name, _, _): ParameterForm{name: return_type_name if return_type_name != "" else "void"}
+                    Ast::Decl.Func(_, _, return_type, _, _, _, _):
+                        written: Ast::Expr = get return_type else (Ast::Expr.Absent)
+                        ParameterForm{name: "void"} if written is Expr.Absent else parameter_form(written)
+                    _: ParameterForm{name: ""}
+
+        # Whether TARGET, as an export writes it, is the function MEMBER of the module OWNER.
+        def export_target_names(target: sview, owner: sview, member: sview) -> bool:
+            can Abort.Panic:
+                target == member if owner == "" else qualified_export_target_matches(target, owner, member)
+
+        # The functions among DECLARATIONS, those of the module OWNER, that one of TARGETS names.
+        def export_candidates(declarations: darray[Ast::Decl], owner: sview, targets: darray[Ast::EnumAnnotation]&, candidates: lmut darray[ExportCandidate]) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |candidates|:
+                    match declaration:
+                        Decl.Func(name, _, _, _, _, _, _):
+                            is_named: bool = any target in targets where export_target_names(target.owner, owner, name)
+                            candidates <- candidates.push(ExportCandidate{owner: owner, declaration: declaration}) if is_named
+                        Decl.Module(name, body, _):
+                            candidates <- export_candidates(body, name, targets, candidates)
+                        Decl.Scoped(body, _):
+                            candidates <- export_candidates(body, owner, targets, candidates)
+                        _:
+                            pass
+
+        # What keeps the export EXPORTED from calling CANDIDATE, or "" where nothing does. For
+        # a parameter, NUMBER is its place, counted from 1; for "target-arity" how many the
+        # candidate has.
+        def export_difference(exported: Ast::Decl, candidate: Ast::Decl, has_type_arguments: bool, file: Ast::File&, table: SymbolTable&) -> (what: sview, number: usize):
+            can Memory.Allocate, Abort.Panic:
+                match candidate:
+                    Decl.Func(name, params, _, _, _, _, position):
+                        return (what: "target-arity", number: params.count) if params.count != extern_decl_arity(exported).usize()
+                        is_generic: bool = function_has_generic_params(position.line, position.offset, table)
+                        return (what: "target-generic", number: 0) if is_generic and not has_type_arguments
+                        return (what: "target-error", number: 0) if ewr_declaration_has_error_return(file.enum_annotations, name, position.line, position.offset)
+                        return (what: "", number: 0) if is_generic
+                        for index in 0..<params.count:
+                            return (what: "target-parameter", number: index + 1) if parameters_differ(declared_parameter_form(exported, index, file.extern_params), declared_parameter_form(candidate, index, file.extern_params), table)
+                        given: ParameterForm = declared_result_form(exported)
+                        taken: ParameterForm = declared_result_form(candidate)
+                        is_different: bool = extern_types_mismatch(given.name, taken.name) and not taken.is_reference
+                        (what: "target-result" if is_different else "", number: 0)
+                    _: (what: "", number: 0)
+
+        # Reports EXPORTED where every function that TARGET names differs from it, by what is
+        # wrong with the first of them.
+        def check_export_target(exported: Ast::Decl, target: Ast::EnumAnnotation, candidates: darray[ExportCandidate]&, file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                name: sview = extern_decl_sig_name(exported)
+                has_type_arguments: bool = any row in file.enum_annotations where row.owner == name and row.line == EXPORT_TYPE_ARGUMENT_LINE and row.offset == target.offset
+                named: darray[ExportCandidate] = [candidate for candidate in candidates if export_target_names(target.owner, candidate.owner, extern_decl_sig_name(candidate.declaration))]
+                return if named.count == 0
+                differences: darray[(what: sview, number: usize)] @source = [export_difference(exported, candidate.declaration, has_type_arguments, file, table) for candidate in named]
+                return if any difference in differences where difference.what == ""
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.InvalidExportBoundary, name: name, line: target.line, pos: Ast::decl_pos(exported), expected: differences[0].what, actual: "", detail: target.owner, expected_count: differences[0].number.u32(), actual_count: extern_decl_arity(exported)})
+
+    public:
+        def check_export_target_signatures(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                targets: darray[Ast::EnumAnnotation] = [row for row in file.enum_annotations if row.name == "__export_target_ref"]
+                return if targets.count == 0
+                candidates: mutable darray[ExportCandidate] = []
+                candidates <- export_candidates(file.top_decls, "", targets, candidates)
+                for declaration in file.top_decls |table| -> table:
+                    match declaration:
+                        Decl.Extern(_, _, _, _, _, _, _, position):
+                            for target in targets |table| -> table:
+                                table <- check_export_target(declaration, target, candidates, file, table) if target.line == position.line and target.offset == position.offset
+                        _:
+                            pass

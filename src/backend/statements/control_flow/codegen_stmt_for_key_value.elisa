@@ -14,9 +14,11 @@ extend Backend:
             table_name == "DynDict" or table_name == "DynSet"
 
         def emit_for_key_value_pairs(for_bind: sview, for_variables: darray[sview @source]&, for_iterable: Expr, for_body: darray[Stmt]&, for_line: Ast::Pos, for_interleave_count: u32, fast_push_cursor_mark: usize, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, matched: mutable bool&, for_scope_mark: usize) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            reversed_source: Expr = source_of_reversal(for_iterable)
+            is_reversed: bool = not (reversed_source is Expr.Absent)
             # Match enumerate before dictionary traversal. The same read-only
             # source as a comprehension handles views, fixed arrays and darrays.
-            match for_iterable:
+            match reversed_source if is_reversed else for_iterable:
                 Expr.Call(en_callee, en_args, en_arg_names, en_call_line):
                     match en_callee:
                         Expr.Field(en_source, en_method, en_method_line):
@@ -25,7 +27,7 @@ extend Backend:
                                 if en_source_type.kind != TypeKind.DArray:
                                     string_type: ValueType = expression_type(en_source, local_scope, fns, structs, generics)
                                     if (string_type.kind == TypeKind.SView or string_type.kind == TypeKind.CStr) and for_bind != "mutable" and for_variables.count == 2:
-                                        return emit_string_loop(for_variables, en_source, string_type, for_body, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder, for_scope_mark) can Global{Read,Write}
+                                        return emit_string_loop(for_variables, en_source, string_type, is_reversed, for_body, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder, for_scope_mark) can Global{Read,Write}
                                     return EmitStatus.Declined
                                 if (query_source_slot(en_source, en_source_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is en_source_slot:
                                     en_elem_type: ValueType = darray_element_of(en_source_type, structs)
@@ -56,9 +58,10 @@ extend Backend:
                                     en_more: LLVMValueRef = LLVMBuildICmp(builder, 40, en_cur, en_count, "enum.more")
                                     _ = LLVMBuildCondBr(builder, en_more, en_bodyb, en_exit)
                                     LLVMPositionBuilderAtEnd(builder, en_bodyb)
-                                    # i = cur; x = items[cur].
-                                    _ = LLVMBuildStore(builder, en_cur, en_idx_slot)
-                                    en_gep_indices: mutable darray[LLVMValueRef] = [en_cur]
+                                    # i = position; x = items[position].
+                                    en_position: LLVMValueRef = visited_position(en_cur, en_count, is_reversed, builder)
+                                    _ = LLVMBuildStore(builder, en_position, en_idx_slot)
+                                    en_gep_indices: mutable darray[LLVMValueRef] = [en_position]
                                     en_gep_pointer: void& = (&en_gep_indices[0]).cast[void&] can Unsafe.PointerCast
                                     en_elem_ptr: LLVMValueRef = LLVMBuildGEP2(builder, en_elem_llvm, en_items, en_gep_pointer, 1, "enum.elem.ptr")
                                     _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, en_elem_llvm, en_elem_ptr, "enum.elem"), en_val_slot)
@@ -181,17 +184,20 @@ extend Backend:
                 return EmitStatus.Open
             return EmitStatus.Declined
 
-        def emit_string_loop(for_variables: darray[sview @source]&, for_iterable: Expr, string_iter_type: ValueType, for_body: darray[Stmt]&, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, for_scope_mark: usize) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def emit_string_loop(for_variables: darray[sview @source]&, for_iterable: Expr, string_iter_type: ValueType, is_reversed: bool, for_body: darray[Stmt]&, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, for_scope_mark: usize) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             for_variable: sview = for_variables[for_variables.count - 1]
             if (emit_expression(for_iterable, string_iter_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is string_value:
                 is_cstr: bool = string_iter_type.kind == TypeKind.CStr
+                # A walk from the end knows the length before it starts.
+                ends_at_nul: bool = is_cstr and not is_reversed
                 u8_type: ValueType = ValueType{kind: TypeKind.Unsigned, bits: 8}
                 u8_llvm: LLVMTypeRef = LLVMInt8TypeInContext(ctx)
                 int64_type_s: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
                 pointer_type_s: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
                 # cstr IS a bare ptr; sview's data pointer is field 0, length field 1.
                 data_ptr: LLVMValueRef = string_value if is_cstr else LLVMBuildExtractValue(builder, string_value, 0, "for.str.ptr")
-                str_len: LLVMValueRef = llvm_constant_integer(int64_type_s, 0, 0) if is_cstr else LLVMBuildExtractValue(builder, string_value, 1, "for.str.len")
+                written_length: LLVMValueRef = llvm_constant_integer(int64_type_s, 18446744073709551615, 1) if is_cstr else LLVMBuildExtractValue(builder, string_value, 1, "for.str.len")
+                str_len: LLVMValueRef = measured_string_length(data_ptr, written_length, structs.target.target_pointer_bits, m, ctx, builder) if is_reversed else written_length
                 str_index_slot: LLVMValueRef = build_entry_alloca(builder, int64_type_s, "for.str.i")
                 _ = LLVMBuildStore(builder, llvm_constant_integer(int64_type_s, 0, 0), str_index_slot)
                 str_name_storage: mutable darray[u8] = []
@@ -227,13 +233,14 @@ extend Backend:
                 # diagnostic). Signed also makes a negative length fail this test, which is
                 # why the sentinel is admitted explicitly rather than by comparison.
                 str_in_bounds: mutable LLVMValueRef = llvm_constant_integer(LLVMInt1TypeInContext(ctx), 1, 0)
-                if not is_cstr:
+                if not ends_at_nul:
                     str_bounded: LLVMValueRef = LLVMBuildICmp(builder, 40, str_cur, str_len, "for.str.cmp")
                     str_nul_terminated: LLVMValueRef = LLVMBuildICmp(builder, 40, str_len, llvm_constant_integer(int64_type_s, 0, 0), "for.str.neglen")
                     str_in_bounds <- LLVMBuildSelect(builder, str_nul_terminated, llvm_constant_integer(LLVMInt1TypeInContext(ctx), 1, 0), str_bounded, "for.str.inbounds")
                 _ = LLVMBuildCondBr(builder, str_in_bounds, str_read, str_exit)
                 LLVMPositionBuilderAtEnd(builder, str_read)
-                str_byte_indices: mutable darray[LLVMValueRef] = [str_cur]
+                str_position: LLVMValueRef = visited_position(str_cur, str_len, is_reversed, builder)
+                str_byte_indices: mutable darray[LLVMValueRef] = [str_position]
                 str_byte_indices_pointer: void& = (&str_byte_indices[0]).cast[void&] can Unsafe.PointerCast
                 str_byte_ptr: LLVMValueRef = LLVMBuildGEP2(builder, u8_llvm, data_ptr, str_byte_indices_pointer, 1, "for.str.byte.ptr")
                 str_byte: LLVMValueRef = LLVMBuildLoad2(builder, u8_llvm, str_byte_ptr, "for.str.byte")
@@ -241,14 +248,14 @@ extend Backend:
                 # A bounded view is already in range, so it always continues.
                 str_notnul: LLVMValueRef = LLVMBuildICmp(builder, 33, str_byte, llvm_constant_integer(u8_llvm, 0, 0), "for.str.notnul")
                 str_keep: mutable LLVMValueRef = str_notnul
-                if not is_cstr:
+                if not ends_at_nul:
                     str_nul_termed2: LLVMValueRef = LLVMBuildICmp(builder, 40, str_len, llvm_constant_integer(int64_type_s, 0, 0), "for.str.neglen2")
                     str_keep <- LLVMBuildSelect(builder, str_nul_termed2, str_notnul, llvm_constant_integer(LLVMInt1TypeInContext(ctx), 1, 0), "for.str.keep")
                 _ = LLVMBuildCondBr(builder, str_keep, str_body, str_exit)
                 LLVMPositionBuilderAtEnd(builder, str_body)
                 if for_variables.count == 2:
                     position: LLVMValueRef = build_entry_alloca(builder, int64_type_s, "for.str.position")
-                    _ = LLVMBuildStore(builder, str_cur, position)
+                    _ = LLVMBuildStore(builder, str_position, position)
                     declare_local(local_scope, for_variables[0], position, ValueType{kind: TypeKind.Signed, bits: 64})
                 _ = LLVMBuildStore(builder, str_byte, str_element_slot)
                 loops.exits <- loops.exits.push(str_exit)

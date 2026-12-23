@@ -12,9 +12,10 @@ extend Backend:
         #     records it in a line-keyed side table (panic_line_rows/panic_column_rows),
         #     the same shape func_decl_columns already uses for constructor mangling.
         #
-        # The backtrace goes to fd 2 (stderr) while the message goes to stdout, which is
-        # stage0's split — `-emit test` replays the two streams separately and they must
-        # land in the same ones.
+        # Message and frames go to the standard error output, past every buffer: `abort()` need
+        # not write out what C's streams still hold, and glibc's does not. What the program
+        # wrote to its standard output is flushed first, so it stands above the report where
+        # both go to one place. Stage0 prints the message with printf instead.
         def emit_panic_report(arguments: darray[Expr]&, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, line: u32) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             can Abort.Panic, Memory.Allocate, Unsafe.PointerCast:
                 message_storage: mutable darray[u8] = []
@@ -22,8 +23,8 @@ extend Backend:
 
 
         # The panic REPORT itself, for a message that is already a C string and a position
-        # that is already resolved: the `panic at FILE:LINE:COL: MESSAGE` line on stdout, the
-        # frame list on stderr. Shared by `panic(...)` and by the contract guards, whose
+        # that is already resolved: the `panic at FILE:LINE:COL: MESSAGE` line and the list of
+        # frames, both on the standard error output. Shared by `panic(...)` and by the contract guards, whose
         # message is a fixed label and whose position is the predicate's own (docs/127 D8 and
         # the assert/requires/ensure family — stage0 routes all of them through
         # emitPanicWithBacktrace the same way).
@@ -56,9 +57,125 @@ extend Backend:
 
 
 
+        # Whether the C library of the target may lack backtrace(3): musl on Linux has none, and
+        # the BSDs keep it in a library of its own. A weak name takes no member out of a static
+        # library, so a program linked statically with glibc reports no frames either.
+        def panic_frames_are_optional() -> bool can[Abort.Panic, Unsafe.PointerCast]:
+            if getenv("ELISA_STAGE1_TRIPLE") is requested_triple:
+                triple_cstr: cstr = requested_triple.cast[cstr]
+                triple: sview = sview(triple_cstr, 0, triple_cstr.len)
+                return target_predicate_triple_contains(triple, "linux") or target_predicate_triple_contains(triple, "bsd") if triple.len > 0
+            host_env_flag("ELISA_HOST_LINUX") or CompilerBuildTarget::linux()
+
+        # The function NAME of the C library, whose address is null where nothing the program
+        # links has it when it is OPTIONAL. One that the program declares itself stays as it is.
+        def panic_library_function(name: cstr, function_type: LLVMTypeRef, optional: bool, m: LLVMModuleRef) -> LLVMValueRef can[Abort.Panic, Unsafe.PointerCast]:
+            is_new: bool = LLVMGetNamedFunction(m, name) == null
+            function: LLVMValueRef = declare_or_get_named(m, name, function_type)
+            # LLVMExternalWeakLinkage.
+            LLVMSetLinkage(function, 12) if optional and is_new
+            function
+
+        # The C library's variable that holds the stream of the standard output, which macOS and
+        # FreeBSD call `__stdoutp`. Empty where the library has no such variable: Windows gives
+        # the stream out through a function, and other systems name it differently.
+        def standard_output_symbol() -> cstr can[Abort.Panic, Unsafe.PointerCast]:
+            if getenv("ELISA_STAGE1_TRIPLE") is requested_triple:
+                triple_cstr: cstr = requested_triple.cast[cstr]
+                triple: sview = sview(triple_cstr, 0, triple_cstr.len)
+                if triple.len > 0:
+                    prefixed_systems: array[sview, 8] = ["darwin", "macos", "ios", "tvos", "watchos", "visionos", "xros", "freebsd"]
+                    return "__stdoutp" if any system in prefixed_systems where target_predicate_triple_contains(triple, system)
+                    return "stdout" if target_predicate_triple_contains(triple, "linux") else ""
+            return "" if target_is_windows()
+            "stdout" if host_env_flag("ELISA_HOST_LINUX") or CompilerBuildTarget::linux() else "__stdoutp"
+
+        # Write out what the program's standard output still holds. Without a variable for the
+        # stream all of them are flushed, which waits for a thread that is reading one.
+        def emit_standard_output_flush(m: LLVMModuleRef, ctx: LLVMContextRef, body: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            ptr_type: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            symbol: cstr = standard_output_symbol()
+            stream: LLVMValueRef = LLVMConstNull(ptr_type) if symbol == "" else LLVMBuildLoad2(body, ptr_type, standard_output_variable(symbol, m, ctx), "panic.stdout")
+            _ = build_panic_library_call("fflush", LLVMInt32TypeInContext(ctx), [ptr_type], false, [stream], m, body)
+
+        # A new declaration is a constant: no program gives the stream another address, and the
+        # reporter promises LLVM to read nothing that a caller could have written.
+        def standard_output_variable(symbol: cstr, m: LLVMModuleRef, ctx: LLVMContextRef) -> LLVMValueRef can[Abort.Panic, Unsafe.PointerCast]:
+            if LLVMGetNamedGlobal(m, symbol) is existing:
+                return existing
+            variable: LLVMValueRef = LLVMAddGlobal(m, LLVMPointerTypeInContext(ctx, 0), symbol)
+            LLVMSetGlobalConstant(variable, 1)
+            variable
+
+        # Call the C library's function NAME, which has the fixed PARAMETERS and, when it is
+        # VARIADIC, further arguments.
+        def build_panic_library_call(name: cstr, result: LLVMTypeRef, parameters: darray[LLVMTypeRef], variadic: bool, arguments: darray[LLVMValueRef], m: LLVMModuleRef, body: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            parameters_pointer: void& = (&parameters[0]).cast[void&] can Unsafe.PointerCast
+            arguments_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
+            function_type: LLVMTypeRef = LLVMFunctionType(result, parameters_pointer, parameters.count.u32(), 1 if variadic else 0)
+            LLVMBuildCall2(body, function_type, declare_or_get_named(m, name, function_type), arguments_pointer, arguments.count.u32(), "")
+
+        # Write FORMAT with VALUES to the standard error output. dprintf writes to descriptor 2
+        # with no buffer between; Windows has no dprintf, and its error stream no buffer. The
+        # host of a WebAssembly module offers printf alone.
+        def emit_panic_text(format: LLVMValueRef, values: darray[LLVMValueRef]&, m: LLVMModuleRef, ctx: LLVMContextRef, body: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            i32_type: LLVMTypeRef = LLVMInt32TypeInContext(ctx)
+            ptr_type: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            arguments: mutable darray[LLVMValueRef] = []
+            error_output: LLVMValueRef = llvm_constant_integer(i32_type, 2, 0)
+            if target_is_windows():
+                arguments.push(build_panic_library_call("__acrt_iob_func", ptr_type, [i32_type], false, [error_output], m, body))
+            elif not target_triple_is_wasm():
+                arguments.push(error_output)
+            arguments.push(format)
+            arguments.extend(values)
+            if target_triple_is_wasm():
+                _ = build_panic_library_call("printf", i32_type, [ptr_type], true, arguments, m, body)
+            elif target_is_windows():
+                _ = build_panic_library_call("fprintf", i32_type, [ptr_type, ptr_type], true, arguments, m, body)
+            else:
+                _ = build_panic_library_call("dprintf", i32_type, [i32_type, ptr_type], true, arguments, m, body)
+
+        # Write the stack's frames to stderr, below the line `backtrace:`, at the end of the
+        # reporter REPORT that BODY builds. Where the C library may have no backtrace(3), the
+        # reporter asks for it and leaves the frames out.
+        def emit_panic_frames(report: LLVMValueRef, m: LLVMModuleRef, ctx: LLVMContextRef, body: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            i64_type: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+            ptr_type: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            optional: bool = panic_frames_are_optional()
+            # backtrace(3): 64 frames is stage0's depth.
+            frame_buffer: LLVMValueRef = build_entry_alloca(body, LLVMArrayType(ptr_type, 64), "panic.backtrace.buffer")
+            backtrace_params: mutable darray[LLVMTypeRef] = [ptr_type, i64_type]
+            backtrace_params_pointer: void& = (&backtrace_params[0]).cast[void&] can Unsafe.PointerCast
+            backtrace_type: LLVMTypeRef = LLVMFunctionType(i64_type, backtrace_params_pointer, 2, 0)
+            backtrace_fn: LLVMValueRef = panic_library_function("backtrace", backtrace_type, optional, m)
+            symbols_params: mutable darray[LLVMTypeRef] = [ptr_type, i64_type, i64_type]
+            symbols_params_pointer: void& = (&symbols_params[0]).cast[void&] can Unsafe.PointerCast
+            symbols_type: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(ctx), symbols_params_pointer, 3, 0)
+            symbols_fn: LLVMValueRef = panic_library_function("backtrace_symbols_fd", symbols_type, optional, m)
+            finish: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, report, "panic.finish") if optional else LLVMGetInsertBlock(body)
+            if optional:
+                # 33 = NE.
+                none: LLVMValueRef = LLVMConstNull(ptr_type)
+                known: LLVMValueRef = LLVMBuildAnd(body, LLVMBuildICmp(body, 33, backtrace_fn, none, "panic.has.backtrace"), LLVMBuildICmp(body, 33, symbols_fn, none, "panic.has.symbols"), "panic.has.frames")
+                frames: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, report, "panic.frames")
+                _ = LLVMBuildCondBr(body, known, frames, finish)
+                LLVMPositionBuilderAtEnd(body, frames)
+            backtrace_args: mutable darray[LLVMValueRef] = [frame_buffer, llvm_constant_integer(i64_type, 64, 0)]
+            backtrace_args_pointer: void& = (&backtrace_args[0]).cast[void&] can Unsafe.PointerCast
+            frame_count: LLVMValueRef = LLVMBuildCall2(body, backtrace_type, backtrace_fn, backtrace_args_pointer, 2, "panic.backtrace.count")
+            no_values: darray[LLVMValueRef] = []
+            emit_panic_text(LLVMBuildGlobalStringPtr(body, "backtrace:\n", "panic.backtrace.header"), no_values, m, ctx, body)
+            symbols_args: mutable darray[LLVMValueRef] = [frame_buffer, frame_count, llvm_constant_integer(i64_type, 2, 0)]
+            symbols_args_pointer: void& = (&symbols_args[0]).cast[void&] can Unsafe.PointerCast
+            _ = LLVMBuildCall2(body, symbols_type, symbols_fn, symbols_args_pointer, 3, "")
+            if optional:
+                _ = LLVMBuildBr(body, finish)
+                LLVMPositionBuilderAtEnd(body, finish)
+
         # stage0 ensurePanicReportFunction (llvm_panic_report.go): ONE outlined reporter per
         # module, `void elisa.panic.report(ptr file, i64 line, i64 col, ptr message)`, which
-        # prints the report, the backtrace, and aborts. It is noreturn cold noinline nounwind
+        # writes the report and the backtrace, and aborts. It is noreturn cold noinline nounwind
         # and memory(argmem: read, inaccessiblemem: readwrite) -- it reads only the strings it
         # is given and never returns -- so a lookup whose only write is its panic arm is
         # inferred read-only and callers keep loaded darray headers across the call.
@@ -82,53 +199,19 @@ extend Backend:
                 body: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
                 LLVMPositionBuilderAtEnd(body, LLVMAppendBasicBlockInContext(ctx, report_fn, "entry"))
 
-                i64_type: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
-                ptr_type: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
-                printf_params: mutable darray[LLVMTypeRef] = [ptr_type]
-                printf_params_pointer: void& = (&printf_params[0]).cast[void&] can Unsafe.PointerCast
-                printf_type: LLVMTypeRef = LLVMFunctionType(i64_type, printf_params_pointer, 1, 1)
-                printf_fn: LLVMValueRef = declare_or_get_named(m, "printf", printf_type)
-                format_global: LLVMValueRef = LLVMBuildGlobalStringPtr(body, "panic at %s:%d:%d: %s\n", "panic.format")
-                report_args: mutable darray[LLVMValueRef] = [format_global, LLVMGetParam(report_fn, 0), LLVMGetParam(report_fn, 1), LLVMGetParam(report_fn, 2), LLVMGetParam(report_fn, 3)]
-                report_args_pointer: void& = (&report_args[0]).cast[void&] can Unsafe.PointerCast
-                _ = LLVMBuildCall2(body, printf_type, printf_fn, report_args_pointer, 5, "")
-
-                # backtrace(3) IS POSIX. Windows has no backtrace/backtrace_symbols_fd,
-                # so emitting these calls left every Windows object referencing two
-                # symbols mingw cannot resolve. The message still prints; the frame list
-                # is what a Windows build gives up until this learns CaptureStackBackTrace.
-                if not target_is_windows():
-                    # backtrace(3): 64 frames is stage0's depth.
-                    frame_array: LLVMTypeRef = LLVMArrayType(ptr_type, 64)
-                    frame_buffer: LLVMValueRef = build_entry_alloca(body, frame_array, "panic.backtrace.buffer")
-                    backtrace_params: mutable darray[LLVMTypeRef] = [ptr_type, i64_type]
-                    backtrace_params_pointer: void& = (&backtrace_params[0]).cast[void&] can Unsafe.PointerCast
-                    backtrace_type: LLVMTypeRef = LLVMFunctionType(i64_type, backtrace_params_pointer, 2, 0)
-                    backtrace_fn: LLVMValueRef = declare_or_get_named(m, "backtrace", backtrace_type)
-                    backtrace_args: mutable darray[LLVMValueRef] = [frame_buffer, llvm_constant_integer(i64_type, 64, 0)]
-                    backtrace_args_pointer: void& = (&backtrace_args[0]).cast[void&] can Unsafe.PointerCast
-                    frame_count: LLVMValueRef = LLVMBuildCall2(body, backtrace_type, backtrace_fn, backtrace_args_pointer, 2, "panic.backtrace.count")
-                    header_global: LLVMValueRef = LLVMBuildGlobalStringPtr(body, "backtrace:\n", "panic.backtrace.header")
-                    header_args: mutable darray[LLVMValueRef] = [header_global]
-                    header_args_pointer: void& = (&header_args[0]).cast[void&] can Unsafe.PointerCast
-                    _ = LLVMBuildCall2(body, printf_type, printf_fn, header_args_pointer, 1, "")
-                    symbols_params: mutable darray[LLVMTypeRef] = [ptr_type, i64_type, i64_type]
-                    symbols_params_pointer: void& = (&symbols_params[0]).cast[void&] can Unsafe.PointerCast
-                    symbols_type: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(ctx), symbols_params_pointer, 3, 0)
-                    symbols_fn: LLVMValueRef = declare_or_get_named(m, "backtrace_symbols_fd", symbols_type)
-                    symbols_args: mutable darray[LLVMValueRef] = [frame_buffer, frame_count, llvm_constant_integer(i64_type, 2, 0)]
-                    symbols_args_pointer: void& = (&symbols_args[0]).cast[void&] can Unsafe.PointerCast
-                    _ = LLVMBuildCall2(body, symbols_type, symbols_fn, symbols_args_pointer, 3, "")
-                # The Windows C runtime's abort does not flush stdio, so a report on a
-                # redirected stdout would be lost with the buffer.
-                if target_is_windows():
-                    flush_params: mutable darray[LLVMTypeRef] = [ptr_type]
-                    flush_params_pointer: void& = (&flush_params[0]).cast[void&] can Unsafe.PointerCast
-                    flush_type: LLVMTypeRef = LLVMFunctionType(LLVMInt32TypeInContext(ctx), flush_params_pointer, 1, 0)
-                    flush_fn: LLVMValueRef = declare_or_get_named(m, "fflush", flush_type)
-                    flush_args: mutable darray[LLVMValueRef] = [LLVMConstNull(ptr_type)]
-                    flush_args_pointer: void& = (&flush_args[0]).cast[void&] can Unsafe.PointerCast
-                    _ = LLVMBuildCall2(body, flush_type, flush_fn, flush_args_pointer, 1, "")
+                emit_standard_output_flush(m, ctx, body) if not target_triple_is_wasm()
+                format: LLVMValueRef = LLVMBuildGlobalStringPtr(body, "panic at %s:%d:%d: %s\n", "panic.format")
+                # `%d` takes a C int; an i64 fills two argument slots on a 32-bit machine.
+                i32_type: LLVMTypeRef = LLVMInt32TypeInContext(ctx)
+                line: LLVMValueRef = LLVMBuildTrunc(body, LLVMGetParam(report_fn, 1), i32_type, "panic.line")
+                column: LLVMValueRef = LLVMBuildTrunc(body, LLVMGetParam(report_fn, 2), i32_type, "panic.column")
+                values: darray[LLVMValueRef] = [LLVMGetParam(report_fn, 0), line, column, LLVMGetParam(report_fn, 3)]
+                emit_panic_text(format, values, m, ctx, body)
+                # Windows has no backtrace/backtrace_symbols_fd, so emitting these calls left
+                # every Windows object referencing two symbols mingw cannot resolve. The
+                # message still prints; the frame list is what a Windows build gives up until
+                # this learns CaptureStackBackTrace.
+                emit_panic_frames(report_fn, m, ctx, body) if not target_is_windows()
                 abort_type: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(ctx), null, 0, 0)
                 abort_fn: LLVMValueRef = declare_or_get_abort(m, abort_type, false)
                 _ = LLVMBuildCall2(body, abort_type, abort_fn, null, 0, "")

@@ -8,9 +8,11 @@
 #     including the exit status (1 when anything failed or nothing matched).
 #   * A PANICKING test is compared in full EXCEPT for the symbolized backtrace frames,
 #     whose raw addresses differ between two builds of the same program — so no two runs
-#     agree byte-for-byte, let alone two compilers. Everything else on that path is
-#     deterministic and IS compared: the classification line, the replayed
-#     `panic at FILE:LINE:COL: MESSAGE`, and the `[ ACTIVE   ]` line the shim writes.
+#     agree byte-for-byte, let alone two compilers — and for the stream each line came
+#     through. A stage0 program writes the panic's message to its standard output, a stage1
+#     program to its standard error output, and the runner replays the two apart. Everything
+#     else on that path is deterministic and IS compared: the classification line, the
+#     replayed `panic at FILE:LINE:COL: MESSAGE`, and the `[ ACTIVE   ]` line the shim writes.
 #
 #     That the panic TEXT is comparable at all is new. stage1 used to lower `panic` to a
 #     bare `abort()`, so a panicking program died silently and there was nothing to
@@ -19,13 +21,15 @@
 # The signal name is the part most likely to regress: system() runs the command through
 # `/bin/sh -c`, which reports a signalled child as a NORMAL exit with code 128+N. Reading
 # the wait status' low byte finds no signal at all and prints ` (exit 134)` where stage0
-# prints ` (signal abort trap)`. The panic case below is what catches that.
+# prints ` (signal abort trap)`, or ` (signal aborted)` on Linux. The panic case below is what
+# catches that.
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
 export ELISA_CORE REPO_ROOT
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
+source "$REPO_ROOT/test/parity/shared/stage0_programs.sh"
 
 WORK="$(mktemp -d)" || exit 1
 # macOS temporary directories may be spelled with or without /private.
@@ -69,15 +73,21 @@ passes_one_test() {
     fi
 }
 
-# Compare everything but the backtrace frames, which carry raw addresses. A frame line is
-# `    <n>   <image>   0x...  <symbol> + <off>`; collapse each to a marker so their
+# The lines of a report, sorted, without the headers that say which stream they came through.
+# A backtrace frame carries raw addresses. It reads `    <n>   <image>   0x...  <symbol> + <off>`
+# on macOS and `    <image>(<symbol>+<off>)[0x...]` on Linux; collapse each to a marker so their
 # PRESENCE and COUNT still have to match while their contents do not.
+merged_lines() {
+    sed -E -e '/^\[ STD(OUT|ERR) +\] /d' -e 's/^ +[0-9]+ +[^ ]+ +0x[0-9a-f]+ .*/    <frame>/' \
+        -e 's/^ +\/[^ ]*\[0x[0-9a-f]+\]$/    <frame>/' | LC_ALL=C sort
+}
+
+# Compare everything of a panicking run but its frames and the streams (see merged_lines).
 compare_modulo_backtrace() {
     local label="$1"; local src="$2"; shift 2
     local s0 s1 rc0 rc1
-    strip() { sed -E 's/^ +[0-9]+ +[^ ]+ +0x[0-9a-f]+ .*/    <frame>/'; }
-    s0="$("$ELISACORE_BIN" -emit test "$@" "$src" </dev/null 2>/dev/null | strip)"; rc0=$?
-    s1="$(bash "$REPO_ROOT/scripts/elisac_stage1.sh" -emit test "$@" "$src" 2>/dev/null | strip)"; rc1=$?
+    s0="$(with_stage0_panic_text "$ELISACORE_BIN" -emit test "$@" "$src" </dev/null 2>/dev/null | merged_lines)"; rc0=$?
+    s1="$(bash "$REPO_ROOT/scripts/elisac_stage1.sh" -emit test "$@" "$src" 2>/dev/null | merged_lines)"; rc1=$?
     if [ "$s0" = "$s1" ] && [ "$rc0" = "$rc1" ]; then
         same=$((same + 1))
     else
@@ -173,7 +183,7 @@ compare "skipped, filtered"   "$WORK/skip.elisa" -filter skipped
 python3 "$REPO_ROOT/test/proofs/semantic_ownership/borrows_and_aliases/check_readonly_ref_generic_owner_identity.py"
 passes_one_test "compiler AST store and readonly lookup" "$REPO_ROOT/test/parity/driver_and_tooling/emit_parity/readonly_lookup_smoke.elisa"
 
-# The failure path: status lines only (see the header).
+# The failure path: everything but frames and streams (see the header).
 compare_modulo_backtrace "panic"               "$WORK/panic.elisa"
 compare_modulo_backtrace "panic, filtered out" "$WORK/panic.elisa" -filter passes
 

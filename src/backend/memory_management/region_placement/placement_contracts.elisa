@@ -1,0 +1,110 @@
+# What a function keeps, as far as its callers need to know.
+#
+# A contract row says that storage of one argument, or of a region it owns, is kept by the
+# result or by another argument. `rows.push(row)` in a body gives a row from `row` to `rows`;
+# returning something that was also stored in `rows` gives one from `rows` to the result. The
+# caller then sees to it that the first lasts at least as long as the second.
+#
+# Contracts are worked out when a call first needs them. Functions that call each other are
+# walked again until none of their contracts grows.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Make the contract with KEY available: twice the row of a function, or one more than
+        # twice the row of a generic template.
+        def placement_require_contract(key: usize, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            placement_reserve_contract(key, structs)
+            if structs.memory.placement.states[key] == PlacementContractState.Working:
+                structs.memory.placement.unsettled <- true
+                return
+            return if structs.memory.placement.states[key] != PlacementContractState.Unknown
+            outermost: bool = structs.memory.placement.working == 0
+            structs.memory.placement.states[key] <- PlacementContractState.Working
+            structs.memory.placement.working <- structs.memory.placement.working + 1
+            settled: mutable bool = false
+            while not settled |settled, key, outermost, fns, structs, generics|:
+                structs.memory.placement.unsettled <- false if outermost
+                structs.memory.placement.grew <- false if outermost
+                placement_work_out(key, fns, structs, generics)
+                settled <- not outermost or not structs.memory.placement.unsettled or not structs.memory.placement.grew
+                # The callees rested on what was known of this function then.
+                placement_forget_provisional(structs) if not settled
+            structs.memory.placement.working <- structs.memory.placement.working - 1
+            structs.memory.placement.states[key] <- PlacementContractState.Known
+            if structs.memory.placement.unsettled and not outermost:
+                structs.memory.placement.provisional.push(key)
+            structs.memory.placement.provisional <- [] if outermost
+
+        def placement_reserve_contract(key: usize, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            while structs.memory.placement.states.count <= key |structs|:
+                structs.memory.placement.states.push(PlacementContractState.Unknown)
+                structs.memory.placement.heads.push(-1)
+
+        def placement_forget_provisional(structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            for key in structs.memory.placement.provisional |structs|:
+                structs.memory.placement.states[key] <- PlacementContractState.Unknown
+            structs.memory.placement.provisional <- []
+
+        def placement_work_out(key: usize, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            row: usize = key / 2
+            previous_owner: sview = structs.visibility.current_owner
+            if key % 2 == 0:
+                return if row >= structs.memory.local_scratch_bodies.count or not structs.memory.local_scratch_bodies[row].known
+                first: usize = fns.param_start[row]
+                parameters: darray[PlacementParameter] = [
+                    PlacementParameter{
+                        name: fns.param_names[position],
+                        value_type: copied_type(fns.param_types[position]),
+                        is_reference: placement_type_is_reference(fns.param_types[position], structs)
+                    }
+                    for position in first..<first + fns.param_count[row]
+                ]
+                body: darray[Stmt] = [statement for statement in structs.memory.local_scratch_bodies[row].body]
+                structs.visibility.current_owner <- fns.owners[row]
+                placement_record_contract(key, parameters, copied_type(fns.returns[row]), body, fns, structs, generics)
+            elif generics.decls[row] is Decl.Func(_, params, return_type, body, _, _, _):
+                # Every instantiation shares the contract, so a type parameter may be anything.
+                unknown: darray[ValueType] = [unmodeled_type() for _ in 0..<generics.param_count[row]]
+                bound: usize = push_type_bindings(generics, structs, row, unknown)
+                returns: ValueType = annotation_value_type(return_type, structs) if return_type is declared else unmodeled_type()
+                parameters: darray[PlacementParameter] = placement_parameters(params, structs)
+                structs.visibility.current_owner <- generics.owners[row]
+                placement_record_contract(key, parameters, returns, body, fns, structs, generics)
+                pop_type_bindings(structs, bound)
+            structs.visibility.current_owner <- previous_owner
+
+        # Whether ANNOTATION is written as a reference, optional or not.
+        def placement_writes_reference(annotation: Expr) -> bool:
+            match annotation:
+                Expr.Unary(qualifier, inner, _): qualifier == TokenKind.Ampersand or qualifier == TokenKind.Lmut or ((qualifier == TokenKind.Mutable or qualifier == TokenKind.Question) and placement_writes_reference(inner))
+                _: false
+
+        def placement_parameters(params: darray[ParamDecl]&, structs: mutable StructTable&) -> darray[PlacementParameter] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for parameter in params |structs, described: darray[PlacementParameter] = []| -> described:
+                value_type: ValueType = parameter_decl_value_type(parameter, params, structs)
+                is_reference: bool = placement_writes_reference(parameter.type_expression) or placement_type_is_reference(value_type, structs)
+                described.push(PlacementParameter{name: parameter.name, value_type: value_type, is_reference: is_reference})
+
+        def placement_record_contract(key: usize, parameters: darray[PlacementParameter]&, returns: ValueType, body: darray[Stmt]&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            solution: PlacementSolution = placement_solve(placement_graph_of(parameters, returns, body, fns, structs, generics))
+            placement_record_unnamed(key, solution, structs)
+            for demand in solution.demands |key, solution, structs|:
+                source: PlacementNode = solution.graph.nodes[demand.source]
+                sink: PlacementNode = solution.graph.nodes[demand.sink]
+                source_at: PlacementNode = solution.graph.nodes[source.owner.usize()] if source.kind == PlacementKind.Owned else source
+                sink_at: PlacementNode = solution.graph.nodes[sink.owner.usize()] if sink.kind == PlacementKind.Owned else sink
+                continue if source_at.kind != PlacementKind.Parameter or (sink_at.kind != PlacementKind.Parameter and sink_at.kind != PlacementKind.Result)
+                source_region: sview @source = source.name if source.kind == PlacementKind.Owned else ""
+                sink_region: sview @source = sink.name if sink.kind == PlacementKind.Owned else ""
+                placement_add_contract(key, PlacementContract{source: source_at.parameter, source_region: source_region, sink: sink_at.parameter, sink_region: sink_region, next: -1}, structs)
+
+        def placement_add_contract(key: usize, wanted: PlacementContract, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            row: mutable i64 = structs.memory.placement.heads[key]
+            while row >= 0 |row, wanted, structs|:
+                known: PlacementContract = structs.memory.placement.contracts[row.usize()]
+                return if known.source == wanted.source and known.sink == wanted.sink and known.source_region == wanted.source_region and known.sink_region == wanted.sink_region
+                row <- known.next
+            structs.memory.placement.contracts.push(PlacementContract{source: wanted.source, source_region: wanted.source_region, sink: wanted.sink, sink_region: wanted.sink_region, next: structs.memory.placement.heads[key]})
+            structs.memory.placement.heads[key] <- structs.memory.placement.contracts.count.i64() - 1
+            structs.memory.placement.grew <- true

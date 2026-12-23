@@ -38,9 +38,9 @@
 # whose last measured time is over that many seconds is left out, and the run lists it first.
 # test/parity/fast_check.sh sets it so the fix loop answers in minutes. ELISA_GATE_SKIP_TIMINGS
 # names the table that cap reads instead of the gate's, and the run records its times there
-# too: the fast check keeps its own, so a check is left out only for what it took the last
-# time the fast check ran it (after an edit, with the caches the fix loop has), and a check
-# it never ran runs once. A cold full gate's times say nothing about that.
+# too: the fast check keeps its own, so a check is left out only for the least it ever took
+# there (after an edit, with the caches the fix loop has), and a check it never ran runs once.
+# A cold full gate's times say nothing about that, nor does one run on a busy machine.
 #
 # `answers` holds the only checks that compare what the two compilers' programs compute rather
 # than what the compilers accept. Every other profile can pass while Stage1 returns a different

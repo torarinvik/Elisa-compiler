@@ -14,6 +14,8 @@ when changing the language, compiler, runtime or standard library.
 
 * Use expression based style that can be enforced by the compiler such as loop expressions and block expressions, first use comprehensions like array comprehensions(or any other collection comprehension eg. dict comprehension) or fold comprehension if it evaluates to a single value. When they aren't flexible enough use expression based loops that return a value for both while loops and for loops. If none of them makes sense because of practical reasons a loop that returns void is fine, but you should have a good reason to do so.
 
+* Fill the elements of an array or view with one store into a slice (`output[0:places.len] <- places`, `output[:] <- [place * 2 for place in places]`), not with a loop that stores at an index, wherever the store is the better form: for copies, conversions, clearing, arithmetic on each element and updates in place. Keep the loop where it carries a value from one element to the next, fills several arrays in one pass, leaves elements out or stops early. Elisa-core does not know these stores, so files that it compiles too keep the loop.
+
 * When every branch updates the same binding, write one assignment with a multiline `if` expression on the right. Each branch yields the value or threads the binding through its final call. Include `elif` branches.
 * Use modules including submodules with good public/private hygiene
 

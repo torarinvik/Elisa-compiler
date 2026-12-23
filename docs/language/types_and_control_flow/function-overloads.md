@@ -35,7 +35,9 @@ def main() -> i64:
     return width(-3) + width(small)    # width(i64), then width(u64)
 ```
 
-The compiler refuses a call that still fits two functions equally well.
+The compiler refuses a call that still fits two functions equally well. A call that fits none
+of them is refused too: the message names the arguments that the closest function does not
+take, and a second one lists how the functions of that name are declared.
 
 ## A function and an `extern` of one name
 
