@@ -306,6 +306,9 @@ failure separately from a yield or successful completion.
 
 Installation delimits the protected expression. Resolve each operation to
 the innermost matching instantiated effect, including its type arguments.
+That holds as well in a function that names the effect in its own row: a request
+in the block of its handler is answered there, and one outside of the block by
+the caller's.
 Capture the pending work through that installation, including intervening
 handlers. Execute the operation clause outside the captured prefix. An
 operation performed by the clause therefore reaches the next enclosing
