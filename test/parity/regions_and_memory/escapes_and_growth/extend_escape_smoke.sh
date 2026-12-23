@@ -72,7 +72,7 @@ reject_stored_views.elisa:46:21-22: $through_argument
 reject_stored_views.elisa:50:41-42: $through_argument"
 expect_rejection reject_called_holders "reject_called_holders.elisa:17:31-32: $through_argument
 reject_called_holders.elisa:21:41-42: $through_argument
-reject_called_holders.elisa:26:21-22: $through_argument"
+reject_called_holders.elisa:26:21-22: value in region \"<inferred>\" is stored into longer-lived region \"<region of names>\"; region \"<inferred>\" is freed first, leaving a dangling reference. Copy it into region \"<region of names>\" (or a region that outlives \"<region of names>\") before storing"
 
 [ "$failures" -eq 0 ] || { echo "extend escape smoke: $failures failure(s)" >&2; exit 1; }
 echo "extend escape smoke OK: 5 extends of returned darrays and a pushed call run; the local-rows and bound-views extends and the bound push match stage0; namesakes and copied elements are judged by their own declarations; views stored inside containers escape"
