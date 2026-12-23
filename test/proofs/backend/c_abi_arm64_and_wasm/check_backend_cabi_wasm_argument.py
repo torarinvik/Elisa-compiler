@@ -44,12 +44,12 @@ for path, expected in ((POSITIVE, POSITIVE_HASHES), (NEGATIVE, NEGATIVE_HASHES))
             raise SystemExit(f"{name} proof changed since source binding")
 if not NEGATIVE.read_text().startswith('include "./backend_cabi_wasm_argument.elisa"'):
     raise SystemExit("false controls must import the wasm argument policy")
-body = compact(section(SOURCE.read_text(), "cabi_classify_arg"))
+body = compact(section(SOURCE.read_text(), "cabi_classify_arg_llvm"))
 ordered = (
     "returnCabiArgPlan{direct:true,byval:false,aggregate:true,parts:scalar_parts,offsets:scalar_offsets,value_type:llvm_value}ifsize==0",
     "flat_ok:bool=cabi_flatten(llvm_value,0,leaves,structs)",
     "returnCabiArgPlan{direct:false,byval:true,aggregate:true,parts:no_parts,offsets:no_offsets,value_type:llvm_value}ifflat_ok==false",
-    "iftarget==2:",
+    "iftarget==CabiTarget.WASM32:",
     "ifleaves.count==1:",
     "wasm_parts:darray[LLVMTypeRef]=[cabi_leaf_type(leaves[0],ctx)]",
     "wasm_offsets:darray[u64]=[leaves[0].offset]",

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Every value that passes between Elisa and C arrives as it was sent, in arguments and in
-# results. random_signatures.py writes programs with random signatures of integers, floating
-# point numbers and views, in which each side calls the other; clang compiles the C half, so
-# its reading of the platform's rules is the measure.
+# results. random_signatures.py writes programs with random signatures of structs by value,
+# integers, floating point numbers and views, in which each side calls the other; clang
+# compiles the C half, so its reading of the platform's rules is the measure.
 #
 # ELISA_ABI_SIGNATURES (600) is the number of signatures, ELISA_ABI_SEED (1) selects others.
 set -euo pipefail
@@ -23,7 +23,7 @@ fail() { echo "random signatures smoke FAIL: $1" >&2; exit 1; }
 for ((first = 0; first < SIGNATURES; first += EACH)); do
     program="$WORK/$first"
     mkdir -p "$program"
-    python3 "$GENERATOR" "$program" "$SEED" "$first" "$EACH" plain
+    python3 "$GENERATOR" "$program" "$SEED" "$first" "$EACH"
     # Optimised C leaves what it does not need to in the registers.
     "$CLANG" -O2 -w -c -o "$program/calls.o" "$program/calls.c"
     for level in -O0 -O2; do

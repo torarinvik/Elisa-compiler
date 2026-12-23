@@ -45,9 +45,9 @@ for path, expected in ((POSITIVE, POSITIVE_HASHES), (NEGATIVE, NEGATIVE_HASHES))
 if not NEGATIVE.read_text().startswith('include "./backend_cabi_arm64_register_shape.elisa"'):
     raise SystemExit("false controls must import the arm64 shape model")
 source_text = SOURCE.read_text()
-argument = compact(section(source_text, "cabi_classify_arg"))
+argument = compact(section(source_text, "cabi_classify_arg_llvm"))
 argument_steps = (
-    "iftarget==0:",
+    "iftarget==CabiTarget.ARM64:",
     "hfa:usize=cabi_hfa_count(leaves)",
     "hfa_parts:darray[LLVMTypeRef]=[LLVMArrayType(cabi_leaf_type(leaves[0],ctx),hfa.u32())]",
     "ifsize<=8:",
@@ -60,7 +60,7 @@ if any(part not in argument for part in argument_steps) or [argument.index(part)
     raise SystemExit("arm64 argument HFA/integer/pair/indirect representations changed")
 returned = compact(section(source_text, "cabi_classify_ret_llvm"))
 return_steps = (
-    "iftarget==0:",
+    "iftarget==CabiTarget.ARM64:",
     "returnCabiRetPlan{direct:true,sret:false,ret_type:llvm_value,value_type:llvm_value}ifcabi_hfa_count(leaves)>0",
     "returnCabiRetPlan{direct:true,sret:false,ret_type:LLVMIntTypeInContext(ctx,(size*8).u32()),value_type:llvm_value}ifsize<=8",
     "returnCabiRetPlan{direct:true,sret:false,ret_type:LLVMArrayType(LLVMInt64TypeInContext(ctx),2),value_type:llvm_value}ifsize<=16",
