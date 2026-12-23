@@ -1,0 +1,128 @@
+# A C thread type a program holds itself needs the size and the alignment C gives it on the
+# target. Where the compiler does not know them (infrastructure/c_thread_layouts.elisa), a type
+# that would hold one is refused; a reference to one needs no layout and stays legal.
+extend Semantic:
+    private:
+        # The thread types the program declares: the Elisa name of each and what C calls it.
+        struct DeclaredThreadTypes:
+            mutable names: darray[sview @source]
+            mutable c_names: darray[sview @source]
+
+        def target_thread_platform() -> CThreadLayouts::ThreadPlatform:
+            can Abort.Panic:
+                is_apple: bool = ga_static_if_target_constant("ELISA_TARGET_OS_MACOS").value == 1
+                is_linux: bool = ga_static_if_target_constant("ELISA_TARGET_OS_LINUX").value == 1
+                is_x86_64: bool = ga_static_if_target_constant("ELISA_TARGET_ARCH_X86_64").value == 1
+                is_arm64: bool = ga_static_if_target_constant("ELISA_TARGET_ARCH_ARM64").value == 1
+                if getenv("ELISA_STAGE1_TRIPLE") is requested_triple:
+                    trusted Unsafe.PointerCast:
+                        triple: cstr = requested_triple.cast[cstr]
+                        return CThreadLayouts::thread_platform(is_apple, is_linux, is_x86_64, is_arm64, sview(triple, 0, triple.len))
+                CThreadLayouts::thread_platform(is_apple, is_linux, is_x86_64, is_arm64, "")
+
+        def collect_thread_types(declarations: darray[Ast::Decl], annotation_args: darray[sview @source]&, declared: mutable DeclaredThreadTypes&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |annotation_args, declared|:
+                    match declaration:
+                        Decl.Extern(name: extern_name, decorators: decorators, _):
+                            for decorator in decorators |annotation_args, declared, extern_name|:
+                                continue if decorator.name != "c_opaque" or decorator.arg_count < 2 or decorator.arg_start.usize() + 1 >= annotation_args.count
+                                c_name: sview @source = annotation_args[decorator.arg_start.usize() + 1]
+                                continue if CThreadLayouts::thread_type_named(c_name) == CThreadLayouts::ThreadType.Other
+                                declared.names.push(extern_name)
+                                declared.c_names.push(c_name)
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            collect_thread_types(body, annotation_args, declared)
+                        _:
+                            pass
+
+        # Refuses NAME, written at POS where a value of it is held.
+        def refuse_unknown_layout(name: sview @source, pos: Ast::Pos, declared: DeclaredThreadTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for position, declared_name in declared.names.enumerate() |table|:
+                    if declared_name == name:
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UnknownThreadTypeLayout, name: name, expected: declared.c_names[position], actual: "", pos: pos, line: pos.line})
+                        return
+
+        # Whether TYPE_EXPRESSION is a name with nothing in brackets: `Mutex`, but not
+        # `darray[Mutex]`, whose elements have a size even where the list is borrowed.
+        def names_one_type(type_expression: Ast::Expr) -> bool:
+            match type_expression:
+                Expr.Ident(_, _) | Expr.Field(_, _, _) | Expr.Scope(_, _, _): true
+                Expr.Paren(inner, _): names_one_type(inner)
+                Expr.Unary(operator, operand, _): operator == TokenKind.Mutable and names_one_type(operand)
+                _: false
+
+        # Refuses each thread type that a value of the type TYPE_EXPRESSION would hold.
+        def check_held_thread_types(type_expression: Ast::Expr, declared: DeclaredThreadTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Ident(name, pos) | Expr.Field(_, name, pos) | Expr.Scope(_, name, pos):
+                        table <- refuse_unknown_layout(name, pos, declared, table)
+                    Expr.Unary(operator, operand, _):
+                        return if (operator == TokenKind.Ampersand or operator == TokenKind.Lmut) and names_one_type(operand)
+                        table <- check_held_thread_types(operand, declared, table)
+                    Expr.Paren(inner, _) | Expr.Refinement(inner, _, _):
+                        table <- check_held_thread_types(inner, declared, table)
+                    Expr.Index(object, argument, _):
+                        table <- check_held_thread_types(object, declared, table)
+                        table <- check_held_thread_types(argument, declared, table)
+                    Expr.IndexN(object, arguments, _):
+                        table <- check_held_thread_types(object, declared, table)
+                        for argument in arguments |table|:
+                            table <- check_held_thread_types(argument, declared, table)
+                    Expr.Tuple(elements, _):
+                        for element in elements |table|:
+                            table <- check_held_thread_types(element, declared, table)
+                    _:
+                        pass
+
+        def check_thread_type_locals(statements: darray[Ast::Stmt], declared: DeclaredThreadTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |table|:
+                    match statement:
+                        Stmt.VarDecl(_, declared_type, _, _):
+                            table <- check_held_thread_types(declared_type, declared, table)
+                        Stmt.If(_, then_body, else_body, _):
+                            table <- check_thread_type_locals(then_body, declared, table)
+                            table <- check_thread_type_locals(else_body, declared, table)
+                        Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _) | Stmt.Block(_, _, _, body, _):
+                            table <- check_thread_type_locals(body, declared, table)
+                        Stmt.Match(_, arms, _):
+                            for arm in arms |table|:
+                                table <- check_thread_type_locals(arm.body, declared, table)
+                        _:
+                            pass
+
+        def check_thread_types_in(declarations: darray[Ast::Decl], declared: DeclaredThreadTypes&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |table|:
+                    match declaration:
+                        Decl.Func(_, parameters, return_type, body, _, _, _):
+                            for parameter in parameters |table|:
+                                table <- check_held_thread_types(parameter.type_expression, declared, table)
+                            if return_type is returned:
+                                table <- check_held_thread_types(returned, declared, table)
+                            table <- check_thread_type_locals(body, declared, table)
+                        Decl.Const(_, declared_type, _, _, _) | Decl.Alias(_, declared_type, _):
+                            table <- check_held_thread_types(declared_type, declared, table)
+                        Decl.Struct(_, members, _, _, _, _, _):
+                            for member in members |table|:
+                                table <- check_held_thread_types(member.type_expression, declared, table)
+                        Decl.Enum(_, variants, _, _, _):
+                            for variant in variants |table|:
+                                for payload in variant.fields |table|:
+                                    table <- check_held_thread_types(payload, declared, table)
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            table <- check_thread_types_in(body, declared, table)
+                        _:
+                            pass
+
+    public:
+        def check_thread_type_layout(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if target_thread_platform() != CThreadLayouts::ThreadPlatform.Unknown
+                declared: mutable DeclaredThreadTypes = DeclaredThreadTypes{names: [], c_names: []}
+                collect_thread_types(file.top_decls, file.annotation_args, declared)
+                return if declared.names.count == 0
+                table <- check_thread_types_in(file.top_decls, declared, table)
