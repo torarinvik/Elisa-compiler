@@ -180,6 +180,10 @@ def counted(count: mutable view[i32]) -> i32 can[Asked]:
         return Asked.number(1) + Asked.number(2)
 ```
 
+A function that serves an effect inside does not have it in its type. So
+a pointer to it can be kept in a field, or handed to a function that knows
+nothing of the effect.
+
 Each request is a direct call: the compiler makes a copy of a clause, as of a
 helper, for the handlers around each place that installs its handler. Therefore
 a function may not call itself for an effect that it handles inside its own
