@@ -19,6 +19,8 @@ FIXTURE="$ROOT/test/repro/control_flow_and_patterns/matching_and_state_machines/
 SHADOWING="$ROOT/test/repro/control_flow_and_patterns/matching_and_state_machines/match_arm_shadowing.elisa"
 # What an `is` pattern left of `and` binds is read by the right operand in value position; exits 0.
 AND_VALUE="$ROOT/test/repro/control_flow_and_patterns/matching_and_state_machines/pattern_and_value.elisa"
+# A name that alternatives inside a payload bind is read from the variant that matched; exits 0.
+ALTERNATIVES="$ROOT/test/repro/control_flow_and_patterns/matching_and_state_machines/pattern_payload_alternatives.elisa"
 
 [[ -x "$STAGE1" ]] || { echo "pattern-binding scope smoke FAIL: no stage1 at $STAGE1" >&2; exit 1; }
 [[ -f "$RUNTIME" ]] || { echo "pattern-binding scope smoke FAIL: no runtime object at $RUNTIME" >&2; exit 1; }
@@ -51,7 +53,7 @@ run_binary stage0
 run_stage1
 run_binary stage1
 
-for fixture in "$SHADOWING" "$AND_VALUE"; do
+for fixture in "$SHADOWING" "$AND_VALUE" "$ALTERNATIVES"; do
     for level in -O0 -O2; do
         "$STAGE0" -emit obj "$level" -o "$WORK/fixture0.o" "$fixture"
         ELISA_STAGE1_BIN="$STAGE1" bash "$ROOT/scripts/elisac_stage1.sh" "$level" -o "$WORK/fixture1.o" "$fixture"
