@@ -6,6 +6,7 @@ NAMES+=(
     declarations/modules/module_in_two_static_branches
     declarations/unknown_methods/method_of_no_type
     error_handling/catch_and_propagation/raise_alternative_dropped
+    operators/comparisons/struct_without_equality
     references/null_arguments/several_nulls
     regions/destroy_statements/destroy_of_a_plain_value
 )
@@ -14,6 +15,7 @@ EXPECTS+=(
     'module "Sizes" is already declared'
     'struct "Place" has no field "nonsense"'
     'is a value here and is never raised'
+    'struct Place has no == operator'
     'refers to overlapping memory'
     '`destroy` takes a region or a value that owns one; "drawing" has type Drawing'
 )
