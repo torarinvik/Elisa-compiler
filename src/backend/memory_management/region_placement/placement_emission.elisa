@@ -1,0 +1,214 @@
+# Emitting each statement of a body in the region chosen for what it allocates
+# (placement_solution.elisa).
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # A local or a statement with a region of its own choice. `name` is the parameter, or
+        # the owner's field that holds the region; `first_holder` and `holder_count` are the
+        # names in Scope.placement_holders that stand for the owner.
+        struct PlacedValue:
+            offset: u32
+            line: u32
+            declares: bool
+            home: PlacementKind
+            name: sview @source
+            first_holder: usize
+            holder_count: mutable usize
+            # Whether a reference to an owner was given another referent.
+            rebound: mutable bool = false
+
+        # Whether the values of a function can belong in different regions: it has several
+        # from its caller, or the program has values that own one.
+        def placement_is_needed(runtime: Runtime&, structs: StructTable&) -> bool:
+            runtime.caller_arenas.count > 1 or structs.annotations.region_borne_fields.count > 0
+
+        # Whether STATEMENTS open a region, which ends before what is declared around it.
+        def placement_opens_region(statements: darray[Stmt]&) -> bool can[Abort.Panic]:
+            any statement in statements where placement_statement_opens_region(statement)
+
+        def placement_statement_opens_region(statement: Stmt) -> bool can[Abort.Panic]:
+            match statement:
+                Stmt.Block(kind, _, _, body, _): kind == "region" or placement_opens_region(body)
+                Stmt.If(_, then_body, else_body, _): placement_opens_region(then_body) or placement_opens_region(else_body)
+                Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _): placement_opens_region(body)
+                Stmt.Match(_, arms, _): any arm in arms where placement_opens_region(arm.body)
+                Stmt.VarDecl(_, _, value, _) | Stmt.Assign(_, _, value, _) | Stmt.Expr(value, _): placement_value_opens_region(value)
+                Stmt.Return(returned, _): placement_value_opens_region(value) if returned is value else false
+                _: false
+
+        def placement_value_opens_region(value: Expr) -> bool can[Abort.Panic]:
+            match value:
+                Expr.Paren(inner, _) | Expr.Move(inner, _): placement_value_opens_region(inner)
+                Expr.If(_, then_value, else_value, _): placement_value_opens_region(then_value) or placement_value_opens_region(else_value)
+                Expr.Block(statements, inner, _, _): placement_opens_region(statements) or placement_value_opens_region(inner)
+                Expr.Match(_, arms, _) | Expr.Catch(_, arms, _): any arm in arms where placement_opens_region(arm.body)
+                Expr.GetElse(_, recovery, _): placement_opens_region(recovery)
+                _: false
+
+        # The region a function that owns none builds in unless a value belongs elsewhere: the
+        # one for its result, when it has one.
+        def placement_ambient_region(runtime: Runtime&) -> LLVMValueRef:
+            if runtime.result_region is region:
+                return region
+            runtime.caller_arena
+
+        # Choose the regions of BODY, once its parameters are declared and before it adds
+        # locals. False when some value has no region that lasts long enough.
+        def placement_prepare(body: darray[Stmt]&, params: darray[ParamDecl]&, returns: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return true if params_manage_arena(params, structs)
+            chooses: bool = placement_is_needed(runtime, structs) or placement_opens_region(body)
+            return true if not chooses and not placement_program_has_unnamed(fns, structs, generics)
+            parameters: mutable darray[PlacementParameter] = placement_parameters(params, structs)
+            # What a parameter without a region keeps, such as nodes of a syntax tree, does not
+            # say where to build it. An owner does, even one that is not in reach.
+            for position in 0..<parameters.count |parameters, local_scope|:
+                index: i64 = lookup_index(local_scope, parameters[position].name)
+                parameters[position].has_region <- (index >= 0 and local_scope.local_parameter_arena_indices[index.usize()] >= 0) or placement_type_has_owner(parameters[position].value_type, structs)
+            solution: PlacementSolution = placement_solve(placement_graph_of(parameters, returns, body, fns, structs, generics))
+            for refusal in solution.refusals |structs|:
+                decline_with_reason(refusal.line, refusal.reason, structs)
+                return false
+            for placed in solution.homes |local_scope, solution, chooses|:
+                continue if not chooses and solution.graph.nodes[placed.home].kind != PlacementKind.Lent
+                # A reference is built nowhere: placement_place_references says what it means.
+                continue if any alias in solution.graph.aliases where alias.name == placed.node
+                value: PlacedValue = placement_value_at(placed.node, placed.home, &solution.graph, local_scope)
+                # Without a region from the caller the result holds no storage.
+                continue if value.home == PlacementKind.Result and runtime.result_region is null
+                if value.offset != 0:
+                    local_scope.placements.push(value)
+                elif value.declares:
+                    placement_pin_parameter(solution.graph.nodes[placed.node].name, value, local_scope, runtime)
+            placement_place_references(&solution.graph, local_scope) if chooses
+            true
+
+        # NODE built in the region of the node HOME.
+        def placement_value_at(node: usize, home: usize, graph: PlacementGraph&, local_scope: mutable Scope&) -> PlacedValue can[Abort.Panic, Memory.Allocate]:
+            region: PlacementNode = graph.nodes[graph.nodes[home].owner.usize()] if placement_is_opened(home, graph) else graph.nodes[home]
+            first_holder: usize = local_scope.placement_holders.count
+            if region.kind == PlacementKind.Owned:
+                owner: usize = region.owner.usize()
+                local_scope.placement_holders.push(graph.nodes[owner].name)
+                for alias in graph.aliases |local_scope, graph, owner|:
+                    local_scope.placement_holders.push(graph.nodes[alias.name].name) if alias.referent == owner
+            PlacedValue{
+                offset: graph.nodes[node].offset,
+                line: graph.nodes[node].line,
+                declares: graph.nodes[node].kind == PlacementKind.Local,
+                home: region.kind,
+                name: region.name,
+                first_holder: first_holder,
+                holder_count: local_scope.placement_holders.count - first_holder
+            }
+
+        # A local reference into a region that a value owns grows what it refers to there. When
+        # it may refer to several places, no region is right for all of them, and it has none.
+        def placement_place_references(graph: PlacementGraph&, local_scope: mutable Scope&) -> void can[Abort.Panic, Memory.Allocate]:
+            for node in 0..<graph.nodes.count |graph, local_scope|:
+                continue if graph.nodes[node].kind != PlacementKind.Local or graph.nodes[node].offset == 0
+                referents: darray[usize] = [alias.referent for alias in graph.aliases if alias.name == node]
+                owned: darray[usize] = [referent for referent in referents if graph.nodes[referent].kind == PlacementKind.Owned]
+                continue if owned.count == 0 and not graph.nodes[node].rebound
+                value: mutable PlacedValue = placement_value_at(node, owned[0] if owned.count > 0 else referents[0], graph, local_scope)
+                value.holder_count <- 0 if referents.count > 1
+                value.rebound <- graph.nodes[node].rebound
+                local_scope.placements.push(value)
+
+        # What a function adds to its own copy of a parameter goes where the copy is kept.
+        def placement_pin_parameter(name: sview @source, value: PlacedValue, local_scope: mutable Scope&, runtime: Runtime&) -> void can[Abort.Panic, Memory.Allocate]:
+            index: i64 = lookup_index(local_scope, name)
+            return if index < 0
+            if placement_region(value, local_scope, runtime) is region:
+                local_scope.local_declared_arenas[index.usize()] <- region
+
+        # Let the reference just declared as local INDEX, to the place VALUE names, grow in the
+        # region of PLACED. A null region says that none is known, and what grows through the
+        # reference is refused.
+        def placement_pin_reference(index: usize, value: Expr, placed: PlacedValue, local_scope: mutable Scope&, runtime: Runtime&, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate]:
+            unknown: LLVMValueRef = LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
+            if placed.home == PlacementKind.Owned:
+                named: LLVMValueRef? = placement_region(placed, local_scope, runtime)
+                known: LLVMValueRef? = named if named is not null or placed.holder_count == 0 else reached_owner_region(value, local_scope)
+                local_scope.local_declared_arenas[index] <- known if known is not null else unknown
+            for row in 0..<local_scope.holder_regions.count |local_scope, placed, index, unknown|:
+                local_scope.holder_regions[row].region <- unknown if placed.rebound and local_scope.holder_regions[row].slot == local_scope.slots[index]
+
+        # The region PLACED belongs in, or null when it is not in reach here.
+        def placement_region(placed: PlacedValue, local_scope: mutable Scope&, runtime: Runtime&) -> LLVMValueRef? can[Abort.Panic]:
+            match placed.home:
+                PlacementKind.Result:
+                    runtime.result_region
+                PlacementKind.Parameter:
+                    index: i64 = lookup_index(local_scope, placed.name)
+                    return null if index < 0 or local_scope.local_parameter_arena_indices[index.usize()] < 0
+                    growth_arena_for_name(placed.name, local_scope, runtime, 0)
+                PlacementKind.Local:
+                    # What a declaration works out for the local itself is built where it stands.
+                    return runtime.arena if lookup_index(local_scope, placed.name) < 0
+                    growth_arena_for_name(placed.name, local_scope, runtime, 0)
+                PlacementKind.Region:
+                    index: i64 = lookup_index(local_scope, placed.name)
+                    return null if index < 0 or local_scope.types[index.usize()].kind != TypeKind.Arena
+                    local_scope.slots[index.usize()]
+                _:
+                    for row in 0..<local_scope.holder_regions.count |local_scope, newest: LLVMValueRef? = null| -> newest:
+                        continue if local_scope.holder_regions[row].region_field != placed.name
+                        holder: sview @source = local_scope.holder_regions[row].holder
+                        index: i64 = lookup_index(local_scope, holder)
+                        continue if index < 0 or local_scope.slots[index.usize()] != local_scope.holder_regions[row].slot or llvm_value_is_null(local_scope.holder_regions[row].region)
+                        stands_for_owner: bool = any position in 0..<placed.holder_count where local_scope.placement_holders[placed.first_holder + position] == holder
+                        newest <- local_scope.holder_regions[row].region if stands_for_owner
+
+        # The row in Scope.placements for the statement at OFFSET, or for the local it
+        # declares, or -1.
+        def placement_row(offset: u32, declares: bool, local_scope: mutable Scope&) -> i64 can[Abort.Panic]:
+            for row in 0..<local_scope.placements.count |local_scope|:
+                return row.i64() if local_scope.placements[row].offset == offset and local_scope.placements[row].declares == declares
+            -1
+
+        # Emit STATEMENT with its allocations in the region chosen for them, and let what it
+        # declares grow in the region chosen for the local. A statement without a choice goes
+        # to emit_divided_statement.
+        def emit_placed_statement(keeping_row: i64, placed_row: i64, statement: Stmt, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            first_declared: usize = local_scope.names.count
+            declared: Expr = match statement:
+                Stmt.VarDecl(_, _, value, _): value
+                Stmt.Assign(Expr.Ident(_, _), TokenKind.Assign, value, _): value
+                _: Expr.Absent
+            declared_row: i64 = -1 if declared is Expr.Absent else placement_row(backend_statement_position(statement).offset, true, local_scope)
+            if placement_is_lost(placed_row, local_scope, runtime) or placement_is_lost(declared_row, local_scope, runtime):
+                decline_with_reason(backend_statement_line(statement), PLACEMENT_STORAGE_UNNAMED, structs)
+                return EmitStatus.Declined
+            status: mutable EmitStatus = EmitStatus.Declined
+            if placed_row < 0 or local_scope.placements[placed_row.usize()].home == PlacementKind.Lent:
+                status <- emit_divided_statement(keeping_row, statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            elif placement_region(local_scope.placements[placed_row.usize()], local_scope, runtime) is region:
+                placed_runtime: mutable Runtime = copied_runtime(runtime)
+                placed_runtime.arena <- region
+                placed_runtime.placed_arena <- region
+                placed_runtime.owns_arena <- false
+                status <- emit_statement(statement, return_type, local_scope, loops, regions, fns, structs, generics, &placed_runtime, m, ctx, builder) can Global{Read,Write}
+                placement_pin_locals(first_declared, region, local_scope)
+            else:
+                decline_with_reason(backend_statement_line(statement), PLACEMENT_OWNER_UNKNOWN, structs)
+            return status if status != EmitStatus.Open or declared_row < 0 or first_declared >= local_scope.names.count
+            if placement_type_is_reference(local_scope.types[first_declared], structs):
+                placement_pin_reference(first_declared, declared, local_scope.placements[declared_row.usize()], local_scope, runtime, ctx)
+                return status
+            return status if local_scope.placements[declared_row.usize()].home == PlacementKind.Lent
+            if placement_region(local_scope.placements[declared_row.usize()], local_scope, runtime) is own_region:
+                local_scope.local_declared_arenas[first_declared] <- own_region
+                return status
+            decline_with_reason(backend_statement_line(statement), PLACEMENT_OWNER_UNKNOWN, structs)
+            EmitStatus.Declined
+
+        # Emit a statement of an arm that gives a value, as emit_statements_value emits its own.
+        def emit_arm_statement(statement: Stmt, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            keeping_row: i64 = iteration_region_keeping(statement, builder, structs)
+            placed_row: i64 = placement_row(backend_statement_position(statement).offset, false, local_scope)
+            emit_placed_statement(keeping_row, placed_row, statement, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+
+        def placement_pin_locals(first: usize, region: LLVMValueRef, local_scope: mutable Scope&) -> void can[Abort.Panic]:
+            for index in first..<local_scope.local_declared_arenas.count |local_scope, region|:
+                local_scope.local_declared_arenas[index] <- region if local_scope.local_declared_arenas[index] == null and local_scope.types[index].kind != TypeKind.Ref

@@ -106,7 +106,7 @@ if "explicit_region_call_arena(name: sview" not in call_direct or \
         "explicit_region_call_arena(explicit_region_names[explicit_region_position]" not in call_direct:
     raise SystemExit("region-only calls must forward actual local/parameter arenas into the explicit ABI suffix")
 if "inst_arena_region_parameter_starts: mutable darray[i64]" not in generic_inference or \
-        "instantiation_arena_layout(function_name, instantiation_arena_owner, params, body, line.line, line.offset + 1, instantiation_needs_arena, structs, instantiation_param_slots, instantiation_region_parameter_start)" not in generic_layout or \
+        "instantiation_arena_layout(function_name, instantiation_arena_owner, params, body, line.line, line.offset + 1, instantiation_needs_arena, structs, instantiation_param_slots, &instantiation_region_parameter_start)" not in generic_layout or \
         "generics.inst_arena_region_parameter_starts <- generics.inst_arena_region_parameter_starts.push(instantiation_region_parameter_start)" not in generic_layout or \
         "count <- count + 1.usize() if returns_region" not in generic_layout or \
         "region_parameter_start <- count.i64()" not in generic_layout or \

@@ -10,7 +10,9 @@
 #   kept[0]                               # invalidated by destroy of "holder"
 #
 # What is read out of a field that lives in the holder's region, or returned by a call that
-# is handed the holder, borrows the holder's storage. It must not be used after `destroy
+# is handed the holder and can return storage of its arguments, borrows the holder's storage.
+# A function that builds its result builds it in its caller's memory, also when it fills a
+# container of the holder. What borrows the holder must not be used after `destroy
 # holder`, and a function must not return it while the holder is its own local, which dies
 # when the function returns. A value of a scalar type is copied out and borrows nothing.
 # The holder itself is consumed by `destroy` until it is assigned again. Destroying it
@@ -36,6 +38,8 @@ extend Semantic:
             reported_lines: mutable darray[u32] = []
             # Whether the function's result can carry borrowed storage (it is not a scalar).
             result_can_borrow: bool = true
+            # The functions whose results never borrow from an argument, by name.
+            independent_results: darray[sview @source] = []
 
         struct RegionHolderScan:
             names: mutable darray[sview @source] = []
@@ -140,44 +144,11 @@ extend Semantic:
                     _:
                         ""
 
-        # Whether a declared return type is a scalar; no annotation returns nothing borrowed.
-        def region_holder_scalar_return(return_type: Ast::Expr?) -> bool:
-            can Memory.Allocate, Abort.Panic:
-                if return_type is declared:
-                    return region_holder_scalar_type(declared)
-                true
-
         # The holder an argument hands to a call: the holder itself or what borrows from it.
         def region_holder_handed(declarations: darray[Ast::Decl]&, flow: RegionHolderFlow&, argument: Ast::Expr) -> sview:
             can Memory.Allocate, Abort.Panic:
                 named: sview = region_holder_named(flow, argument)
                 named if named != "" else region_holder_borrowed(declarations, flow, argument)
-
-        # Whether every function named NAME is declared to return a scalar.
-        def region_holder_returns_scalar(declarations: darray[Ast::Decl]&, name: sview) -> bool:
-            can Memory.Allocate, Abort.Panic:
-                return false if name == ""
-                found: (any: bool, all_scalar: bool) = region_holder_scalar_returns(declarations, name)
-                found.any and found.all_scalar
-
-        def region_holder_scalar_returns(declarations: darray[Ast::Decl]&, name: sview) -> (any: bool, all_scalar: bool):
-            can Memory.Allocate, Abort.Panic:
-                for declaration in declarations |any: bool = false, all_scalar: bool = true| -> (any, all_scalar):
-                    match declaration:
-                        Decl.Func(function_name, _, return_type, _, _, _, _):
-                            if function_name == name:
-                                any <- true
-                                all_scalar <- all_scalar and region_holder_scalar_return(return_type)
-                        Decl.Module(_, body, _):
-                            nested: (any: bool, all_scalar: bool) = region_holder_scalar_returns(&body, name)
-                            any <- any or nested.any
-                            all_scalar <- all_scalar and nested.all_scalar
-                        Decl.Scoped(body, _):
-                            nested: (any: bool, all_scalar: bool) = region_holder_scalar_returns(&body, name)
-                            any <- any or nested.any
-                            all_scalar <- all_scalar and nested.all_scalar
-                        _:
-                            pass
 
         # The holder whose storage VALUE borrows, or "".
         def region_holder_borrowed(declarations: darray[Ast::Decl]&, flow: RegionHolderFlow&, value: Ast::Expr) -> sview:
@@ -209,11 +180,11 @@ extend Semantic:
                         # `receiver.method(...)` hands the receiver over like an argument.
                         callee_name: sview = ident_name_of(callee)
                         if callee is Expr.Field(object, method, _):
-                            return "" if region_holder_returns_scalar(declarations, method)
+                            return "" if region_holder_result_is_independent(declarations, flow, method)
                             receiver_holder: sview = region_holder_handed(declarations, flow, object)
                             return receiver_holder if receiver_holder != ""
                         else:
-                            return "" if region_holder_returns_scalar(declarations, callee_name)
+                            return "" if region_holder_result_is_independent(declarations, flow, callee_name)
                         for argument in arguments |handed: sview = ""| -> handed:
                             handed <- region_holder_handed(declarations, flow, argument) if handed == ""
                     Expr.Binary(left, _, right, _):
@@ -567,21 +538,21 @@ extend Semantic:
                         _:
                             pass
 
-        def check_region_holder_walk(all_declarations: darray[Ast::Decl]&, declarations: darray[Ast::Decl]&, table: lmut SymbolTable) -> void:
+        def check_region_holder_walk(all_declarations: darray[Ast::Decl]&, declarations: darray[Ast::Decl]&, independent_results: darray[sview @source]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 for declaration in declarations |table| -> table:
                     match declaration:
                         Decl.Func(function_name, parameters, return_type, body, _, _, _):
                             # A function whose value is a scalar returns nothing borrowed.
-                            flow: mutable RegionHolderFlow = RegionHolderFlow{result_can_borrow: not region_holder_scalar_return(return_type)}
+                            flow: mutable RegionHolderFlow = RegionHolderFlow{result_can_borrow: not region_holder_scalar_return(return_type), independent_results: independent_results.clone()}
                             for parameter in parameters |flow|:
                                 holder_type: sview @source = region_holder_type_of(all_declarations, parameter.type_expression)
                                 region_holder_add(&flow, parameter.name, holder_type, true, type_marker_present_here(parameter.type_expression, TokenKind.Ampersand), type_marker_present_here(parameter.type_expression, TokenKind.Mutable)) if holder_type != ""
                             table <- region_holder_walk(all_declarations, &body, &flow, true, table)
                         Decl.Module(_, module_body, _):
-                            table <- check_region_holder_walk(all_declarations, &module_body, table)
+                            table <- check_region_holder_walk(all_declarations, &module_body, independent_results, table)
                         Decl.Scoped(scoped_body, _):
-                            table <- check_region_holder_walk(all_declarations, &scoped_body, table)
+                            table <- check_region_holder_walk(all_declarations, &scoped_body, independent_results, table)
                         _:
                             pass
 
@@ -600,7 +571,8 @@ extend Semantic:
                 false
 
     public:
-        def check_region_holder(declarations: darray[Ast::Decl], table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
-                return if not declarations_have_region_holder(&declarations)
-                table <- check_region_holder_walk(&declarations, &declarations, table)
+        def check_region_holder(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return if not declarations_have_region_holder(&file.top_decls)
+                independent_results: darray[sview @source] = borrow_independent_results(file, table)
+                table <- check_region_holder_walk(&file.top_decls, &file.top_decls, &independent_results, table)
