@@ -52,38 +52,30 @@ extend Semantic:
                     _:
                         pass
 
-        # The function a call of CALLEE names, whether or not it is overloaded, and how many of
-        # its parameters come before the call's arguments, as called_view_function gives them
-        # for a function with one declaration.
-        def called_function_name(callee: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> (name: sview @source, receivers: int):
+        # The functions that `CALLEE(ARGUMENTS)` may run, as rows of `table.symbols`, and how many
+        # of their parameters come before the call's arguments. None where that is not known.
+        def possible_functions(callee: Ast::Expr, arguments: darray[Ast::Expr]&, argument_names: darray[sview]&, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> (rows: darray[u32], receivers: usize):
             can Memory.Allocate, Abort.Panic:
-                called: (name: sview @source, receivers: int) = called_view_function(callee, locals, globals, table) can Global{Read,Write}
-                return called if called.name != ""
-                match callee:
-                    Expr.Ident(name, _) | Expr.Scope(_, name, _):
-                        (name, 0) if not callee_is_lexical_binding(callee, table) and direct_function_count(table, name) > 1 else called
-                    Expr.Field(receiver, method_name, _):
-                        is_value: bool = direct_function_count(table, method_name) > 1 and (branch_value(receiver, locals, globals, table) can Global{Read,Write}).type_id != 0
-                        (method_name, 1) if is_value else called
-                    _:
-                        called
+                called: (row: u32, receivers: usize) = called_view_function(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
+                rows: mutable darray[u32] = callable_declarations(callee, arguments, argument_names, table)
+                rows <- [row for row in rows if row == called.row] if called.row != SYMBOL_INDEX_ROW_NONE or rows.count == 1
+                if callee is Expr.Field(receiver, _, _):
+                    rows <- [] if (branch_value(receiver, locals, globals, table) can Global{Read,Write}).type_id == 0
+                (rows, receivers_of(callee))
 
-        # The type that place POSITION of FUNCTION_NAME takes, where every declaration that has
-        # such a place refuses ARGUMENT there, an address of the type GIVEN: that of the first
-        # which holds what GIVEN refers to, or else of the first. Unknown where one takes it, or may.
-        def refusing_parameter(function_name: sview, position: usize, argument: Ast::Expr, given: BranchValue, table: mutable SymbolTable&) -> BranchValue:
+        # The type that place POSITION, or LABEL, takes in the functions DECLARATIONS, where every
+        # one that has such a place refuses ARGUMENT there, an address of the type GIVEN: that of
+        # the first which holds what GIVEN refers to, or else of the first. Unknown where one takes
+        # it, or may.
+        def refusing_parameter(declarations: darray[u32]&, position: usize, label: sview, argument: Ast::Expr, given: BranchValue, table: mutable SymbolTable&) -> BranchValue:
             can Memory.Allocate, Abort.Panic:
                 held: u32 = held_row(given.type_id, table) can Global{Read,Write}
                 unknown: BranchValue = branch_value_of_row(0)
-                while cursor != SYMBOL_INDEX_ROW_NONE |cursor: u32 = function_param_chain_head(table, function_name), declaration: u32 = 0, seen: usize = 0, refusing: BranchValue = unknown, table| -> refusing:
-                    row: usize = cursor.usize()
-                    cursor <- table.function_param_name_next[row]
-                    continue if table.function_param_owner[row] != function_name
-                    seen <- seen + 1 if table.function_param_declaration_id[row].value == declaration else 1
-                    declaration <- table.function_param_declaration_id[row].value
-                    continue if seen != position + 1
-                    declared: BranchValue = branch_value_of_row(table.function_param_type_id[row])
-                    parameter: BranchValue = BranchValue{..declared, reference_marks: "mutable " if table.function_param_mutable_ref[row] else ""}
+                for declaration in declarations |refusing: BranchValue = unknown, table| -> refusing:
+                    row: u32 = called_parameter(declaration, position, label, table).row
+                    continue if row == SYMBOL_INDEX_ROW_NONE
+                    declared: BranchValue = branch_value_of_row(table.function_param_type_id[row.usize()])
+                    parameter: BranchValue = BranchValue{..declared, reference_marks: "mutable " if table.function_param_mutable_ref[row.usize()] else ""}
                     return unknown if not (is_refused_address(argument, parameter, given, table) can Global{Read,Write})
                     is_closer: bool = (held_row(parameter.type_id, table) can Global{Read,Write}) == held and (held_row(refusing.type_id, table) can Global{Read,Write}) != held
                     refusing <- parameter if refusing.type_id == 0 or is_closer
@@ -93,14 +85,15 @@ extend Semantic:
         def check_given_addresses(callee: Ast::Expr, arguments: darray[Ast::Expr] @source, argument_names: darray[sview @source], locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 return if not (any argument in arguments where argument is Expr.Unary(TokenKind.Ampersand, _, _))
-                called: (name: sview @source, receivers: int) = called_function_name(callee, locals, globals, table) can Global{Read,Write}
-                return if called.name == ""
-                rebind display_name: sview @source, table = module_qualified_name(only_function_module(table, called.name), called.name, table)
+                called: (rows: darray[u32], receivers: usize) = possible_functions(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
+                return if called.rows.count == 0
+                function: Symbol = table.symbols[called.rows[0].usize()]
+                rebind display_name: sview @source, table = module_qualified_name(function.module_owner, function.name, table)
                 for argument_index in 0..<arguments.count |table|:
                     continue if not (arguments[argument_index] is Expr.Unary(TokenKind.Ampersand, _, _))
-                    named: bool = argument_index < argument_names.count and argument_names[argument_index] != ""
-                    position: int = function_parameter_index(table, called.name, argument_names[argument_index]) if named else argument_index.int() + called.receivers
-                    continue if position < 0
+                    label: sview = argument_names[argument_index] if argument_index < argument_names.count else ""
+                    position: usize = argument_index + called.receivers
                     given: BranchValue = branch_value(arguments[argument_index], locals, globals, table) can Global{Read,Write}
-                    expected: BranchValue = refusing_parameter(called.name, position.usize(), arguments[argument_index], given, table) can Global{Read,Write}
-                    table <- check_given_address(arguments[argument_index], expected, ValueDestination.Argument, display_name, (position + 1).u32(), Ast::expr_pos(arguments[argument_index]), locals, globals, table) can Global{Read,Write}
+                    expected: BranchValue = refusing_parameter(called.rows, position, label, arguments[argument_index], given, table) can Global{Read,Write}
+                    number: u32 = called_parameter(called.rows[0], position, label, table).position.u32() + 1
+                    table <- check_given_address(arguments[argument_index], expected, ValueDestination.Argument, display_name, number, Ast::expr_pos(arguments[argument_index]), locals, globals, table) can Global{Read,Write}
