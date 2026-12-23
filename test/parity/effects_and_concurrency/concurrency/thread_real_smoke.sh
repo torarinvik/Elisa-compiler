@@ -129,7 +129,7 @@ mutex_case() {
 }
 
 # A local pthread_mutex_t: init, 42x lock/increment/unlock, destroy — with the C-sizeof
-# cross-check that stage1 sized the opaque as 64 bytes (macOS-arm64), not an 8-byte handle.
+# cross-check that stage1 sized the opaque as C does here, not as an 8-byte handle.
 mutex_case mutex_count pthread_mutex_t 'extern pthread_mutex_init(mutex: mutable PthreadMutexT&, attr: void&?) -> int can[Memory.Allocate]
 extern pthread_mutex_lock(mutex: void&) -> int can[Sync.Lock]
 extern pthread_mutex_unlock(mutex: void&) -> int can[Sync.Unlock]
@@ -176,6 +176,39 @@ def main() -> i64 can[Memory.Allocate, Thread.Spawn, Thread.Join, Sync.Lock, Syn
     for t in 0..<4:
         _ = pthread_join(handles[t], null)
     return s.counter + 42 - 4000' 42 8
+
+# The same mutex behind a one-byte field. It must start where C would put it: Linux refuses a
+# lock at an odd address as soon as two threads want it. Returns 42 only if the address is
+# aligned and no increment is lost.
+thread_case mutex_aligned 'extern pthread_mutex_init(mutex: mutable PthreadMutexT&, attr: void&?) -> int can[Memory.Allocate]
+extern pthread_mutex_lock(mutex: void&) -> int can[Sync.Lock]
+extern pthread_mutex_unlock(mutex: void&) -> int can[Sync.Unlock]
+@c_opaque(pthread.h, pthread_mutex_t)
+extern PthreadMutexT
+struct Guarded:
+    flag: mutable u8
+    lock: mutable PthreadMutexT
+    counter: mutable i64
+def worker(arg: void&?) -> void&? can[Sync.Lock, Sync.Unlock, Unsafe.PointerCast]:
+    if arg is present:
+        g: mutable Guarded& = present.cast[mutable Guarded&] can Unsafe.PointerCast
+        for i in 0..<10000:
+            _ = pthread_mutex_lock((&g.lock).cast[void&] can Unsafe.PointerCast)
+            g.counter <- g.counter + 1
+            _ = pthread_mutex_unlock((&g.lock).cast[void&] can Unsafe.PointerCast)
+    return null
+def main() -> i64 can[Memory.Allocate, Thread.Spawn, Thread.Join, Sync.Lock, Sync.Unlock, Unsafe.PointerCast]:
+    g: mutable Guarded = zeroed can Unsafe.PointerCast
+    _ = pthread_mutex_init(&g.lock, null)
+    address: uintptr = (&g.lock).cast[void&].uintptr() can Unsafe.PointerCast
+    handles: mutable uintptr[4] = zeroed
+    entry: void& = worker.cast[void&] can Unsafe.PointerCast
+    for t in 0..<4:
+        _ = pthread_create(&handles[t], null, entry, (&g).cast[void&?] can Unsafe.PointerCast) can Global.Read
+    for t in 0..<4:
+        _ = pthread_join(handles[t], null)
+    misaligned: i64 = (address % 8).i64()
+    return g.counter + 42 - 40000 + misaligned' 42 8
 
 # A pthread_cond_t (48 bytes) wait/signal HANDSHAKE, both opaques struct-embedded: main locks,
 # waits on the cond until the worker sets `ready` under the lock and signals. Returns 42 only if

@@ -9,6 +9,9 @@ FLOW = "\n".join((ROOT / "src/semantic" / name).read_text() for name in (
     "check_affine_call_resolution.elisa", "check_affine_flow_entry.elisa",
 ))
 WALK = (ROOT / "src/semantic/ownership/affine/check_affine_use_linear.elisa").read_text()
+LOOP_WALK = (ROOT / "src/semantic/ownership/affine/check_affine_use_branches.elisa").read_text()
+CONDITIONS = (ROOT / "src/semantic/ownership/affine/absent_values.elisa").read_text()
+GIVEN_TYPES = (ROOT / "src/semantic/ownership/affine/inferred_owners.elisa").read_text()
 PARSER = (ROOT / "src/parser/declarations/parser_decl_typestate.elisa").read_text()
 FIXTURE = (ROOT / "test/repro/typestate_and_protocols/typestate_identity/affine_typestate_postcondition_overload_owner.elisa").read_text()
 SMOKE = (ROOT / "test/parity/ownership_and_borrowing/affine_and_linear/affine_typestate_postcondition_overload_owner_smoke.sh").read_text()
@@ -70,7 +73,9 @@ lookup_qualified_module = function_source(FLOW, "affine_call_lookup_qualified_mo
 call_postcondition = function_source(FLOW, "affine_call_postcondition_argument_index")
 call_walk = function_source(WALK, "walk_affine_statements")
 statement_value_walk = function_source(WALK, "walk_affine_statement_value")
-loop_walk = function_source(WALK, "walk_affine_loop_body")
+enter_condition = function_source(CONDITIONS, "affine_enter_condition")
+given_type_id = function_source(GIVEN_TYPES, "affine_given_type_id")
+loop_walk = function_source(LOOP_WALK, "walk_affine_loop_body")
 loop_iterable_type = function_source(FLOW, "affine_call_loop_iterable_type_id")
 loop_variable_type_ids = function_source(FLOW, "affine_call_loop_variable_type_ids")
 qualified_return_type_id = function_source(FLOW, "affine_call_qualified_return_type_id")
@@ -231,7 +236,8 @@ if "argument_names[argument_index] != \"\"" not in argument_map or \
         "affine_call_local_type(type_expression, value, names, local_types, local_type_ids, current_module, file.enum_annotations, function_line, line, table)" not in call_walk or \
         "else affine_call_argument_type_id(value, current_module, function_line, file.enum_annotations, names, local_types, local_type_ids, table)" not in call_walk or \
         "affine_call_local_type((Ast::Expr.Absent), value, names, local_types, local_type_ids, current_module, file.enum_annotations, function_line, line, table)" not in call_walk or \
-        "assign_local_type_id: mutable u32 = affine_call_argument_type_id(value, current_module, function_line, file.enum_annotations, names, local_types, local_type_ids, table)" not in call_walk or \
+        "assign_local_type_id: mutable u32 = affine_given_type_id(value, current_module, function_line, file.enum_annotations, names, local_types, local_type_ids, table)" not in call_walk or \
+        "known: u32 = affine_call_argument_type_id(value, current_module, function_line, annotations, names, local_types, local_type_ids, table)" not in given_type_id or \
         "type_id_contains_region(local_type_id, table)" in call_walk or \
         "local_types.push(assign_local_type)" not in call_walk or \
         "local_types.push(\"__firm_scope_binder__\")" not in call_walk or \
@@ -274,8 +280,10 @@ if "argument_names[argument_index] != \"\"" not in argument_map or \
         "local_types.push(loop_types[loop_variable_index])" not in loop_walk or \
         "local_type_ids.push(loop_type_ids[loop_variable_index])" not in loop_walk or \
         "affine_call_add_unknown_pattern_binders(arm.pattern, names, local_types, local_type_ids, flags)" not in call_walk or \
-        "gather_truthy_condition_bindings(condition, table, then_bindings)" not in call_walk or \
-        "gather_truthy_condition_bindings(condition, table, while_bindings)" not in call_walk or \
+        "gather_truthy_condition_bindings(condition, table, binders)" not in enter_condition or \
+        "local_types.push(\"__firm_scope_binder__\")" not in enter_condition or \
+        "affine_enter_condition(condition, current_module, function_line, file, names, local_types, local_type_ids" not in call_walk or \
+        "affine_enter_condition(loop_condition, current_module, function_line, file, names, local_types, local_type_ids" not in loop_walk or \
         "parameters[parameter_slot].name == argument_names[argument_index]" not in extern_argument_map or \
         "parameters[parameter_slot].type_name" not in extern_argument_map or \
         "function_generic_param_named(table, declaration_line.line, declaration_line.offset, expected_name)" not in argument_match or \

@@ -3,9 +3,11 @@
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
 source "$ROOT/test/parity/shared/assertions.sh"
+source "$ROOT/test/parity/shared/object_cache.sh"
 source "$ROOT/scripts/platform.sh"
 BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$BIN"
+allow_object_cache
 python3 "$ROOT/scripts/stage1_object_cache/test_stage1_object_cache.py"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-object-cache-integrity.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -81,12 +83,13 @@ bash "$ROOT/scripts/elisac_stage1.sh" -Wnever-leak=strict -o "$WORK/warning-reco
 cmp "$WORK/cold.stdout" "$WORK/recovered.stdout"
 cmp "$WORK/cold.stderr" "$WORK/recovered.stderr"
 cmp "$WORK/warning-cold.o" "$WORK/warning-recovered.o"
-# Failed compiles must not publish a reusable entry.
+# Failed compiles must not publish a reusable entry. The index of the files that a source
+# includes is no entry: the key is made from it before the compile.
 export ELISA_STAGE1_CACHE_DIR="$WORK/failure-cache"
 printf 'def main() -> i64:\n    return unknown_cache_fixture_name\n' > "$WORK/failure.elisa"
 if bash "$ROOT/scripts/elisac_stage1.sh" -o "$WORK/failure.o" "$WORK/failure.elisa" >"$WORK/failure.stdout" 2>"$WORK/failure.stderr"; then
   echo 'invalid fixture unexpectedly compiled' >&2
   exit 1
 fi
-[[ ! -d "$WORK/failure-cache" ]] || [[ -z "$(find "$WORK/failure-cache" -type f -print -quit)" ]] || failed_here
+[[ ! -d "$WORK/failure-cache" ]] || [[ -z "$(find "$WORK/failure-cache" -path "$WORK/failure-cache/dependencies" -prune -o -type f -print)" ]] || failed_here
 echo 'stage1_object_cache_integrity_smoke OK: objects and diagnostics match; damaged entries recompile; failures are not cached'

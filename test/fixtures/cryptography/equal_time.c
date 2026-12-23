@@ -11,6 +11,7 @@
 typedef void operation(const unsigned char *secret, size_t secret_length, unsigned char *result, size_t result_length);
 
 operation equal_time_words_chosen, equal_time_entry_read, equal_time_kept_and_wiped, equal_time_codes_made, equal_time_keys_derived, equal_time_message_signed, equal_time_secret_agreed;
+operation equal_time_message_sealed, equal_time_message_opened;
 operation equal_time_branch_on_secret, equal_time_place_from_secret;
 typedef bool comparison(const unsigned char *secret, size_t secret_length);
 comparison equal_time_rows_compared, equal_time_codes_checked;
@@ -42,6 +43,9 @@ static const struct {
     {"key made, message signed", equal_time_message_signed, 200, 96, NONE},
     /* Whether the other key was a weak one is what the caller gets to know. */
     {"X25519", equal_time_secret_agreed, 64, 32, ONE},
+    {"ChaCha20-Poly1305 sealed", equal_time_message_sealed, 332, 432, NONE},
+    /* Whether a message was genuine is what its caller gets to know. */
+    {"ChaCha20-Poly1305 opened", equal_time_message_opened, 332, 300, ONE},
     {"control: branch on a secret", equal_time_branch_on_secret, 2, 1, SOME},
     {"control: place from a secret", equal_time_place_from_secret, 1, 8, SOME},
 };
@@ -53,7 +57,7 @@ int main(void) {
     }
     bool as_expected = true;
     for (size_t index = 0; index < sizeof cases / sizeof *cases; index++) {
-        unsigned char secret[256], result[256] = {0};
+        unsigned char secret[512], result[512] = {0};
         for (size_t place = 0; place < sizeof secret; place++)
             secret[place] = (unsigned char)(place * 37 + index);
         VALGRIND_MAKE_MEM_UNDEFINED(secret, cases[index].secret_length);
