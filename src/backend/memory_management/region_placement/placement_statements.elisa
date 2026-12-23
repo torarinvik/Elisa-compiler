@@ -1,0 +1,132 @@
+# Walking the statements of a body for the graph of placement_graph.elisa.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        def placement_nested(body: darray[Stmt]&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            mark: usize = walk.scope.names.count
+            placement_statements(body, walk, fns, structs, generics)
+            placement_leave_scope(mark, walk, structs)
+
+        def placement_declaration(name: sview @source, type_expression: Expr, value: Expr, position: Ast::Pos, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            held: darray[usize] = placement_values(value, walk, fns, structs, generics)
+            inferred: bool = type_expression is Expr.Invalid or type_expression is Expr.Absent
+            declared: ValueType = placement_type_of(value, walk, fns, structs, generics) if inferred else annotation_value_type(type_expression, structs)
+            return if name == "_"
+            if placement_type_is_reference(declared, structs) or placement_writes_reference(type_expression):
+                placement_bind(name, declared, held, position.offset, walk, structs)
+                return
+            # A local with a named region says itself where it lives.
+            if not placement_type_carries(declared, structs) or local_region_name_at(position.line, position.offset, structs) != "":
+                placement_declare(name, declared, -1, walk)
+                return
+            node: usize = placement_intern(PlacementNode{kind: PlacementKind.Local, name: name, offset: position.offset, line: position.line, depth: walk.depth, ambient: walk.ambient}, &walk.graph)
+            targets: darray[usize] = [node]
+            placement_connect(held, targets, &walk.graph)
+            placement_declare(name, declared, node.i64(), walk)
+
+        def placement_statement(statement: Stmt, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            outer_offset: u32 = walk.offset
+            outer_line: u32 = walk.line
+            position: Ast::Pos = backend_statement_position(statement)
+            walk.offset <- position.offset
+            walk.line <- position.line
+            walk.reached <- position.offset if position.offset > walk.reached
+            match statement:
+                Stmt.Expr(expression, _) | Stmt.Contract(_, expression, _):
+                    placement_visit(expression, walk, fns, structs, generics)
+                Stmt.VarDecl(name, type_expression, value, declared_at):
+                    placement_declaration(name, type_expression, value, declared_at, walk, fns, structs, generics)
+                Stmt.Assign(Expr.Ident(name, _), TokenKind.Assign, value, declared_at) if name != "_":
+                    placement_declaration(name, Expr.Absent, value, declared_at, walk, fns, structs, generics)
+                Stmt.Assign(target, operator, value, _):
+                    placement_assignment(target, operator, value, walk, fns, structs, generics)
+                Stmt.If(condition, then_body, else_body, _):
+                    mark: usize = walk.scope.names.count
+                    placement_visit(condition, walk, fns, structs, generics)
+                    placement_nested(then_body, walk, fns, structs, generics)
+                    placement_nested(else_body, walk, fns, structs, generics)
+                    placement_leave_scope(mark, walk, structs)
+                Stmt.While(condition, body, _):
+                    mark: usize = walk.scope.names.count
+                    walk.loops.push(position.offset)
+                    placement_visit(condition, walk, fns, structs, generics)
+                    placement_nested(body, walk, fns, structs, generics)
+                    placement_leave_scope(mark, walk, structs)
+                    _ = walk.loops.pop()
+                Stmt.For(_, variables, iterable, body, for_position):
+                    mark: usize = walk.scope.names.count
+                    placement_iterate(variables, iterable, for_position.offset, walk, fns, structs, generics)
+                    walk.loops.push(position.offset)
+                    placement_nested(body, walk, fns, structs, generics)
+                    _ = walk.loops.pop()
+                    placement_leave_scope(mark, walk, structs)
+                Stmt.Match(scrutinee, arms, _):
+                    held: darray[usize] = placement_values(scrutinee, walk, fns, structs, generics)
+                    for arm in arms |held, walk, fns, structs, generics|:
+                        mark: usize = walk.scope.names.count
+                        placement_bind_pattern(arm.pattern, held, arm.pos.offset, walk, structs)
+                        placement_visit(arm.guard, walk, fns, structs, generics)
+                        placement_statements(arm.body, walk, fns, structs, generics)
+                        placement_leave_scope(mark, walk, structs)
+                Stmt.Return(value, _):
+                    if value is returned:
+                        held: darray[usize] = placement_values(returned, walk, fns, structs, generics)
+                        result: darray[usize] = [placement_result(&walk.graph)]
+                        placement_connect(held, result, &walk.graph) if held.count > 0 and walk.returns_storage
+                Stmt.Block(kind, clause, binding, body, _):
+                    # `region NAME(SIZE)` without a body is open for the rest of its block.
+                    walk.depth <- walk.depth + 1 if kind == "region"
+                    mark: usize = walk.scope.names.count
+                    outer_ambient: i64 = walk.ambient
+                    placement_open_region(binding, walk) if kind == "region" and body.count > 0
+                    placement_statements(body, walk, fns, structs, generics)
+                    walk.ambient <- outer_ambient
+                    placement_leave_scope(mark, walk, structs) if kind == "region"
+                    placement_open_region(binding, walk) if kind == "region" and body.count == 0
+                    walk.depth <- walk.depth - 1 if kind == "region" and body.count > 0
+                    placement_end_value(clause[0], position.offset, false, walk) if kind == "destroy" and clause.count == 1
+                _:
+                    pass
+            walk.offset <- outer_offset
+            walk.line <- outer_line
+
+        # The value NAME holds ends at OFFSET.
+        def placement_end_value(name: sview, offset: u32, moved: bool, walk: mutable PlacementWalk&) -> void can[Abort.Panic, Memory.Allocate]:
+            index: i64 = lookup_index(&walk.scope, name)
+            return if index < 0 or walk.scope_nodes[index.usize()] < 0
+            for node in placement_referents(walk.scope_nodes[index.usize()].usize(), &walk.graph) |walk, offset, moved|:
+                placement_end_node(node, offset, moved, walk)
+
+        def placement_statements(body: darray[Stmt]&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            outer_depth: usize = walk.depth
+            outer_ambient: i64 = walk.ambient
+            for statement in body |walk, fns, structs, generics|:
+                placement_statement(statement, walk, fns, structs, generics)
+            walk.depth <- outer_depth
+            walk.ambient <- outer_ambient
+
+        # The graph of the BODY of a function with these PARAMETERS that RETURNS such a value.
+        def placement_graph_of(parameters: darray[PlacementParameter]&, returns: ValueType, body: darray[Stmt]&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> PlacementGraph can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            walk: mutable PlacementWalk = PlacementWalk{graph: PlacementGraph{}, scope: Scope{names: [], types: [], slots: [], pool_names: [], group_names: [], deferred: []}, returns_storage: placement_type_carries(returns, structs)}
+            for position in 0..<parameters.count |parameters, walk, structs|:
+                name: sview @source = parameters[position].name
+                declared: ValueType = copied_type(parameters[position].value_type)
+                if not placement_type_carries(declared, structs):
+                    placement_declare(name, declared, -1, &walk)
+                    continue
+                passed: usize = placement_intern(PlacementNode{kind: PlacementKind.Parameter, name: name, parameter: position.i64(), has_region: parameters[position].has_region}, &walk.graph)
+                if parameters[position].is_reference:
+                    placement_declare(name, declared, passed.i64(), &walk)
+                    continue
+                # The function has its own copy of a value, and what it adds to the copy may
+                # live elsewhere than what the caller put in it.
+                own: usize = placement_intern(PlacementNode{kind: PlacementKind.Local, name: name, parameter: position.i64()}, &walk.graph)
+                sources: darray[usize] = [passed]
+                copies: darray[usize] = [own]
+                placement_connect(sources, copies, &walk.graph)
+                placement_declare(name, declared, own.i64(), &walk)
+            placement_statements(body, &walk, fns, structs, generics)
+            # A referent found late also stands for the uses before it.
+            placement_statements(body, &walk, fns, structs, generics) if walk.rebinds
+            walk.graph

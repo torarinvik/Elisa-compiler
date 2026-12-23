@@ -28,6 +28,22 @@ extend Backend:
 
 
 
+        # The call a chain is rooted at when no name is: `at(handle)` for `&at(handle).rows`.
+        def growth_root_call(expression: Expr) -> Expr can[Abort.Panic]:
+            match expression:
+                Expr.Call(_, _, _, _): expression
+                Expr.Field(object, _, _): growth_root_call(object)
+                Expr.Index(head, _, _): growth_root_call(head)
+                Expr.Paren(inner, _) | Expr.Move(inner, _): growth_root_call(inner)
+                Expr.Unary(operator, operand, _) if operator == TokenKind.Ampersand: growth_root_call(operand)
+                _: Expr.Absent
+
+        # Where the parenthesis of a call stands, which tells it from every other call, or 0.
+        def growth_call_offset(call: Expr) -> u32:
+            match call:
+                Expr.Call(_, _, _, position): position.offset
+                _: 0
+
         # REFERENCE ALIASES of a body: each local declared with a reference type, paired with
         # every named variable its referent may come from. `r: mutable darray[i64]& = p`
         # records (r, p); `r = pick(p, q)` records (r, p) and (r, q), because a returned
@@ -105,25 +121,12 @@ extend Backend:
 
 
 
-        # Whether a value of VALUE_TYPE is a reference, or an optional that may hold one.
-        def type_may_refer(value_type: ValueType, structs: StructTable&) -> bool can[Abort.Panic]:
-            value_type.kind == TypeKind.Ref or optional_payload_of(value_type, structs).kind == TypeKind.Ref
-
         # The parameters that are references or may hold one.
         def reference_parameter_names(params: darray[ParamDecl]&, structs: mutable StructTable&) -> darray[sview] can[Abort.Panic, Memory.Allocate]:
-            [param.name for param in params if type_may_refer(parameter_decl_value_type(param, params, structs), structs)]
+            [param.name for param in params if placement_type_is_reference(parameter_decl_value_type(param, params, structs), structs)]
 
-        # Whether VALUE is a reference by the look of it: an address, or the name of a reference.
-        # GIVEN are those among the parameters, and KNOWN the locals found so far.
-        def region_value_is_reference(value: Expr, given: darray[sview]&, known: darray[sview]&) -> bool can[Abort.Panic]:
-            match value:
-                Expr.Unary(TokenKind.Ampersand, _, _): true
-                Expr.Ident(name, _): (any reference in given where reference == name) or (any reference in known where reference == name)
-                Expr.Paren(inner, _): region_value_is_reference(inner, given, known)
-                Expr.If(_, then_value, else_value, _): region_value_is_reference(then_value, given, known) or region_value_is_reference(else_value, given, known)
-                _: false
-
-        # The references declared in the blocks that VALUE is worked out in.
+        # The references declared in the blocks that VALUE is worked out in. GIVEN are those among
+        # the parameters.
         def ref_alias_collect_value(value: Expr, structs: mutable StructTable&, given: darray[sview]&, names: mutable darray[sview]&, roots: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
             match value:
                 Expr.Block(statements, inner, _, _):
@@ -148,7 +151,7 @@ extend Backend:
         def ref_alias_collect_arms(scrutinee: Expr, arms: darray[MatchArm]&, structs: mutable StructTable&, given: darray[sview]&, names: mutable darray[sview]&, roots: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
             for arm in arms |structs, given, names, roots|:
                 if arm.pattern is Pattern.Binding(bound):
-                    ref_alias_record(bound, scrutinee, names, roots) if region_value_is_reference(scrutinee, given, names)
+                    ref_alias_record(bound, scrutinee, names, roots) if region_value_is_reference(scrutinee, given, names, structs)
                 ref_alias_collect(arm.body, structs, given, names, roots)
 
         def ref_alias_collect(statements: darray[Stmt], structs: mutable StructTable&, given: darray[sview]&, names: mutable darray[sview]&, roots: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
@@ -156,7 +159,7 @@ extend Backend:
                 for alias_statement in statements |structs, given, names, roots|:
                     if alias_statement is Stmt.VarDecl(alias_var_name, alias_var_type, alias_var_value, alias_var_line):
                         ref_alias_collect_value(alias_var_value, structs, given, names, roots)
-                        if type_may_refer(parameter_value_type(alias_var_type, structs), structs):
+                        if placement_type_is_reference(parameter_value_type(alias_var_type, structs), structs):
                             ref_alias_record(alias_var_name, alias_var_value, names, roots)
                         elif alias_var_value is Expr.GetElse(alias_get_guarded, alias_get_recovery, alias_get_pos):
                             # `e = get edges else return` narrows an optional borrow: `e` IS
@@ -177,7 +180,7 @@ extend Backend:
                             # write-through only adds roots, which widens toward the fallback.
                             # Only place-like values are recorded: a computed value is never
                             # a rebind target.
-                            declares_reference: bool = alias_assign_operator == TokenKind.Assign and region_value_is_reference(alias_assign_value, given, names)
+                            declares_reference: bool = alias_assign_operator == TokenKind.Assign and region_value_is_reference(alias_assign_value, given, names, structs)
                             if declares_reference or (known and region_growth_root(alias_assign_value) != ""):
                                 ref_alias_record(alias_assigned, alias_assign_value, names, roots)
                             elif alias_assign_value is Expr.GetElse(alias_assign_guarded, alias_assign_recovery, alias_assign_get_pos):
@@ -216,8 +219,14 @@ extend Backend:
         def growth_arena_for(expression: Expr, local_scope: mutable Scope&, runtime: Runtime&) -> LLVMValueRef can[Abort.Panic]:
             can Abort.Panic:
                 ga_root: sview = growth_root_name(expression)
-                return runtime.arena if ga_root == ""
+                if ga_root == "":
+                    if reached_owner_region(expression, local_scope) is owner_region:
+                        return owner_region
+                    # Any other storage behind a call ends at no time known here.
+                    local_scope.alias_growth_ambiguous <- true if growth_call_offset(growth_root_call(expression)) != 0 and not runtime_arena_is_permanent(runtime)
+                    return runtime.arena
                 if holder_region_for(expression, ga_root, local_scope) is holder_region:
+                    local_scope.alias_growth_ambiguous <- true if llvm_value_is_null(holder_region)
                     return holder_region
                 return growth_arena_for_name(ga_root, local_scope, runtime, 0)
 
@@ -229,7 +238,7 @@ extend Backend:
             match expression:
                 Expr.Field(object, field, _):
                     inner: sview = growth_first_field(object)
-                    inner if inner != "" else (field if object is Expr.Ident(_, _) else "")
+                    inner if inner != "" else (field if growth_root_name(object) != "" or growth_call_offset(growth_root_call(object)) != 0 else "")
                 Expr.Index(head, _, _): growth_first_field(head)
                 Expr.Paren(inner, _): growth_first_field(inner)
                 Expr.Unary(operator, operand, _) if operator == TokenKind.Ampersand: growth_first_field(operand)
@@ -248,6 +257,16 @@ extend Backend:
             # its holder's regions again, and only the newest record dominates its uses.
             for row in local_scope.holder_regions |newest: LLVMValueRef? = null| -> newest:
                 newest <- row.region if row.holder == root and row.field == field and row.slot == slot else newest
+
+        # The region a holder's field lives in, when EXPRESSION reaches the holder through the
+        # reference that a call gives: recorded when the call was emitted.
+        def reached_owner_region(expression: Expr, local_scope: mutable Scope&) -> LLVMValueRef? can[Abort.Panic]:
+            return null if local_scope.holder_regions.count == 0
+            call: u32 = growth_call_offset(growth_root_call(expression))
+            return null if call == 0
+            field: sview = growth_first_field(expression)
+            for row in local_scope.holder_regions |newest: LLVMValueRef? = null| -> newest:
+                newest <- row.region if row.call == call and row.field == field else newest
 
         def runtime_is_caller_arena(arena: LLVMValueRef, runtime: Runtime&) -> bool:
             for caller_index in 0..<runtime.caller_arenas.count |arena, runtime|:
@@ -327,6 +346,10 @@ extend Backend:
                 ga_type: ValueType = lookup_type(local_scope, ga_root)
                 holds_reference: bool = ga_type.kind == TypeKind.Optional and is_known_reference(ga_root, ga_found.usize(), local_scope)
                 if ga_type.kind == TypeKind.Ref or holds_reference:
+                    # What it refers to lives in a region that a value owns.
+                    if local_scope.local_declared_arenas[ga_found.usize()] is owner_region:
+                        local_scope.alias_growth_ambiguous <- true if llvm_value_is_null(owner_region)
+                        return owner_region
                     if ga_found.usize() < local_scope.local_parameter_arena_indices.count:
                         parameter_arena_index: i64 = local_scope.local_parameter_arena_indices[ga_found.usize()]
                         if parameter_arena_index >= 0 and parameter_arena_index.usize() < runtime.caller_arenas.count:
@@ -340,6 +363,10 @@ extend Backend:
                     if depth < 8:
                         if growth_arena_for_alias(ga_root, local_scope, runtime, depth) is aliased_arena:
                             return aliased_arena
+                    # A reference made from an address, or from a parameter this function has no
+                    # region for, leads to storage that ends at no time known here.
+                    unknown: bool = depth > 0 if ga_found.usize() < local_scope.source_parameter_count else ref_local_comes_from_numbers(ga_root, local_scope)
+                    local_scope.alias_growth_ambiguous <- true if unknown and not runtime_arena_is_permanent(runtime)
                     return runtime.caller_arena if not llvm_value_is_null(runtime.caller_arena)
                     # A LOCAL reference's referent is not tracked, so its lifetime is unknown:
                     # fail closed to the longest-lived arena this function owns. The ambient
@@ -401,16 +428,14 @@ extend Backend:
             # ambient arena, which inside a `region` block is that region.
         def call_site_arena(arguments: darray[Expr]&, local_scope: mutable Scope&, runtime: Runtime&, structs: mutable StructTable&, changing: darray[bool] = []) -> LLVMValueRef can[Abort.Panic]:
             can Abort.Panic:
-                if local_scope.region_frame_starts.count == 0:
-                    for no_frame_position, no_frame_argument in arguments.enumerate() |local_scope, runtime|:
-                        continue if no_frame_position < changing.count and not changing[no_frame_position]
-                        no_frame_root: sview = growth_root_name(no_frame_argument)
-                        continue if no_frame_root == ""
-                        no_frame_type: ValueType = lookup_type(local_scope, no_frame_root)
-                        if no_frame_type.kind == TypeKind.Ref:
-                            continue if loop_scratch_scalar_type(ref_target_of(no_frame_type, structs))
-                            return growth_arena_for(no_frame_argument, local_scope, runtime)
-                    return runtime.arena
+                # The statement's allocations have a region of their own, or no `region` block
+                # is open: the result goes where the statement allocates.
+                return runtime.arena if local_scope.region_frame_starts.count == 0
+                if runtime.placed_arena is placed_arena:
+                    return runtime.arena if placed_arena == runtime.arena
+                # Nothing grows here. A result may be built although it is not known what a
+                # reference among the arguments leads to.
+                growth_ambiguous: bool = local_scope.alias_growth_ambiguous
                 best_level: mutable i64 = 2147483647
                 best_arena: mutable LLVMValueRef? = null
                 for argument_position, argument in arguments.enumerate() |local_scope, runtime, best_level, best_arena|:
@@ -437,7 +462,9 @@ extend Backend:
                         csa_level <- csa_frame.i64() if csa_found >= local_scope.region_frame_starts[csa_frame].i64()
                     if csa_level < best_level:
                         best_level <- csa_level
-                        best_arena <- growth_arena_for(argument, local_scope, runtime)
+                        # Not the region a value owns: the result may outlive the owner.
+                        best_arena <- growth_arena_for_name(csa_root, local_scope, runtime, 0)
+                local_scope.alias_growth_ambiguous <- growth_ambiguous
                 if best_arena is selected_arena:
                     return selected_arena
                 return runtime.arena

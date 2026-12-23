@@ -22,6 +22,8 @@ error ProcessError:
     NotStarted
     # A file for what the program writes could not be opened.
     Output
+    # The program ran for longer than it was given, and was stopped.
+    TooLong
 
 # Whether this process holds requests to stop back, and the signals it had blocked before it did.
 struct StopHandling:
@@ -43,6 +45,22 @@ struct ProcessCommand:
     # How this process meets requests to stop, so that the child meets them as usual: `StopRequests::usual()`,
     # or what `StopRequests::held` answered.
     requests: StopHandling
+
+# Files open in this process that a program is started with, by their descriptors.
+struct ChildFiles:
+    # These take what the program writes and its error messages, rather than what the command names.
+    output: i32?
+    errors: i32?
+    # These stay open in the program too. On POSIX they keep their numbers there, and a lock on one of
+    # them lasts until this process and the program have both let go of the file. On Windows the
+    # program holds the files without knowing them, and a lock stays with this process.
+    kept: view[i32]
+
+# How a program ended, and what it wrote until then.
+struct ProgramAnswer:
+    end: ProcessEnd
+    output: darray[u8]
+    errors: darray[u8]
 
 # A started program. The handle is nought once it has ended and the system has let go of it.
 struct Child:
@@ -73,8 +91,22 @@ include "./platform/processes_windows.elisa"
 
 static if ELISA_TARGET_OS_WINDOWS:
     using WindowsProcesses as SystemProcesses
+    @link_name("_fileno")
+    extern process_file_descriptor(file: void&) -> i32 can[Blocking.IO]
 static else:
     using PosixProcesses as SystemProcesses
+    @link_name("fileno")
+    extern process_file_descriptor(file: void&) -> i32 can[Blocking.IO]
+
+# A new file without a name, which goes when it is closed.
+@link_name("tmpfile")
+extern process_file_made() -> mutable heap void&? can[Blocking.IO, Memory.Allocate]
+@link_name("rewind")
+extern process_file_rewound(file: void&) -> void can[Blocking.IO]
+@link_name("fread")
+extern process_file_read(bytes: mutable u8&, size: usize, count: usize, file: void&) -> usize can[Blocking.IO]
+@link_name("fclose")
+extern process_file_closed(file: heap void&) -> i32 can[Blocking.IO, Memory.Release]
 
 module ChildProcesses:
     public:
@@ -89,8 +121,26 @@ module ChildProcesses:
             SystemProcesses::job_closed(job)
 
         def start(group: ChildGroup[Held]&, command: ProcessCommand&) -> Child error[ProcessError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO]:
+            none: i32[1] = [0]
+            files = ChildFiles{output: null, errors: null, kept: none[0:0]}
+            try start_with(group, command, &files)
+
+        # The same with files that this process has open.
+        def start_with(group: ChildGroup[Held]&, command: ProcessCommand&, files: ChildFiles&) -> Child error[ProcessError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO]:
             raise ProcessError.NotFound if command.arguments.len == 0 or command.arguments[0].len == 0
-            try SystemProcesses::started(group.job, command)
+            try SystemProcesses::started(group.job, command, files)
+
+        # Run a program to its end and answer what it wrote, whatever files the command names. It is
+        # stopped after MILLISECONDS.
+        def answer(command: ProcessCommand&, milliseconds: u32) -> ProgramAnswer error[ProcessError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Thread.Sleep]:
+            output: mutable heap void& = get process_file_made() else raise ProcessError.Output
+            defer block:
+                _ = process_file_closed(output)
+            errors: mutable heap void& = get process_file_made() else raise ProcessError.Output
+            defer block:
+                _ = process_file_closed(errors)
+            end: ProcessEnd = try run_into(command, process_file_descriptor(output), process_file_descriptor(errors), milliseconds)
+            ProgramAnswer{end: end, output: written(output), errors: written(errors)}
 
         # How CHILD ended, or null while it runs. After the answer the system has forgotten the child.
         def ended(child: mutable Child&) -> ProcessEnd? can[Blocking.IO]:
@@ -135,6 +185,40 @@ module ChildProcesses:
         # ran for long is not missed for a moment.
         const ShortestPause: u64 = 1000
         const LongestPause: u64 = 32000
+
+        # How long a program that took too long has to stop by itself.
+        const Farewell: u32 = 1000
+
+        # Run a program to its end, with files for what it writes.
+        def run_into(command: ProcessCommand&, output: i32, errors: i32, milliseconds: u32) -> ProcessEnd error[ProcessError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Thread.Sleep]:
+            group: ChildGroup[Held] = try group()
+            end: ProcessEnd? =
+                none: i32[1] = [0]
+                files = ChildFiles{output: output, errors: errors, kept: none[0:0]}
+                catch start_with(&group, command, &files):
+                    child: waited(child, milliseconds)
+                    error reason:
+                        close(move group)
+                        raise reason
+            close(move group)
+            get end else raise ProcessError.TooLong
+
+        # How a program ended, or null where it took too long and was stopped.
+        def waited(child: Child, milliseconds: u32) -> ProcessEnd? can[Blocking.IO, Thread.Sleep, Abort.Panic]:
+            children: mutable Child[1] = [child]
+            if first_ended(children[:], milliseconds) is found:
+                return found.end
+            stop(children[:], Farewell)
+            null
+
+        # What a program wrote to a file.
+        def written(file: void&) -> darray[u8] can[Memory.Allocate, Abort.Panic, Blocking.IO]:
+            process_file_rewound(file)
+            buffer: mutable u8[4096] = zeroed
+            while true |bytes: darray[u8] = [], buffer| -> bytes:
+                count: usize = process_file_read(&buffer[0], 1, 4096, file)
+                break if count == 0
+                bytes.extend(buffer[0:count])
 
         def now() -> u64:
             can Time.Read:
