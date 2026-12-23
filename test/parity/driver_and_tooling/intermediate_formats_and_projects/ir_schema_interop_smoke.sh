@@ -1,4 +1,5 @@
 #!/bin/bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Two independent readings of the same `.elisair` must agree.
 #
 # This is the claim the v2 schema exists to support. stage0 writes the bundle
@@ -48,7 +49,7 @@ fi
 # the profiler ABI unconditionally), which is what kept this gate red.
 source "$ROOT/test/parity/shared/native_optional_hook_objects.sh"
 elisa_native_optional_hook_objects "$BUILD" "$ROOT"
-if ! clang -o "$BUILD/probe" "$BUILD/probe.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" 2>"$BUILD/link.log"; then
+if ! clang $ELISA_LINK_EXE_FLAGS -o "$BUILD/probe" "$BUILD/probe.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" 2>"$BUILD/link.log"; then
     echo "FAIL: could not link the Elisa reader probe"
     head -10 "$BUILD/link.log"
     exit 1

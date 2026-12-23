@@ -48,6 +48,17 @@ an `int64_t`, a `T&` a pointer. A struct declared `layout(c)` and exported
 with `export type` is passed by value, exactly as the target's C compiler
 passes it.
 
+A reference that is not `mutable` is a pointer to `const` in the header, as a
+parameter, a result, a struct's field or in a callback: `u64&` is
+`const uint64_t *`, and `mutable u64&` is `uint64_t *`. A `void&` and a pointer
+to a pointer never get a `const`.
+
+The header names each integer by the type as it is written, also behind a
+pointer, in an array or under an alias: a `u64` is a `uint64_t`, a `usize` a
+`uintptr_t` and an `isize` an `intptr_t`. Where these are different types of
+one width, as on macOS, C takes a pointer to one for no other. A const enum is
+the integer that it is declared `of`.
+
 A `view[T]` or `mutable view[T]` parameter is two C parameters in its place:
 a pointer to the first element, then the number of elements as a `size_t`.
 A read-only view is a `const` pointer. The header above declares:
@@ -74,12 +85,14 @@ A view cannot be an export's result, since C has no view type. Fill a
 export func "first_value" cannot return a view: C has no view type; fill a mutable view parameter the caller passes instead
 ```
 
-A callback, `fn(mutable void&, i64) -> void`, is a C function pointer. Its parameters and
-result are spelled as an exported function's are, without the `void&` keeping its `mutable`:
+A callback, such as `fn(mutable void&, i64, f64&) -> void`, is a C function pointer. Its
+parameters and result are spelled as an exported function's are:
 
 ```c
-int64_t visit_callback(void (*arg0)(void *arg0, int64_t arg1, double *arg2), void *arg1, double *arg2);
+int64_t visit_callback(void (*arg0)(void *arg0, int64_t arg1, const double *arg2), void *arg1, const double *arg2);
 ```
+
+The C function that is passed must have exactly these types, with every `const`.
 
 A callback cannot take or return a struct by value, and it cannot be fallible; the header is
 refused then. Pass a reference to the struct instead.

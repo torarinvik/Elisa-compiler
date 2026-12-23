@@ -31,7 +31,7 @@ grep -Fq 'UINTPTR_MAX' "$WORK/dict_views.c"
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/dict_views.cpython-314-darwin.so" \
+    -o "$WORK/dict_views.so" \
     "$ROOT/test/repro/python_modules/dictionaries/pymodule_dict_views.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

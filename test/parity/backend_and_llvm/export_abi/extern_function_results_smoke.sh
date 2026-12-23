@@ -22,7 +22,7 @@ for level in O0 O2; do
     fail "no object at $level: $(grep -v 'warning:' "$WORK/out.txt" | head -1 || true)"
     continue
   fi
-  if ! clang -o "$WORK/results" "${FIXTURE%.elisa}.c" "$WORK/results.o" >"$WORK/out.txt" 2>&1; then
+  if ! clang $ELISA_LINK_EXE_FLAGS -o "$WORK/results" "${FIXTURE%.elisa}.c" "$WORK/results.o" >"$WORK/out.txt" 2>&1; then
     fail "not linked at $level: $(head -1 "$WORK/out.txt")"
     continue
   fi

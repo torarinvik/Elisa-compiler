@@ -490,7 +490,9 @@ The bootstrap script writes the compiler to `bin/elisac-stage1` and the
 runtime object to `build/runtime/`. Both directories contain generated
 files. Removing them from a checkout requires seeding Stage1 again before
 compiling there. A snapshot installed with `scripts/install_stage1.sh`
-keeps its own compiler and runtime.
+keeps its own compiler and runtime. The installer verifies the compiler against
+its receipt once; each compile then only checks that LLVM's release series is
+still the one the compiler was built with.
 
 A seed publishes the compiler and its runtime object together, and only
 after both are built. While Stage0 compiles the compiler's sources, the seed

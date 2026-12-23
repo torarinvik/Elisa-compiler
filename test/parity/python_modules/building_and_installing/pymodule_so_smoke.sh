@@ -32,7 +32,7 @@ PATH="$(dirname -- "$PYTHON_CONFIG"):${PATH}" \
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG_NAME" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" \
     --python "$CLI_PYTHON_WRAPPER" --python-config "$PYTHON_CONFIG" -emit pymodule-so \
-    -o "$NESTED_WORK/fastmath.cpython-314-darwin.so" \
+    -o "$NESTED_WORK/fastmath.so" \
     "$ROOT/test/repro/python_modules/exports_and_names/pymodule_export.elisa" >/dev/null
 test "$(wc -l < "$CLI_PYTHON_LOG" | tr -d ' ')" -gt 1
 test -f "$NESTED_WORK/fastmath.pyi"

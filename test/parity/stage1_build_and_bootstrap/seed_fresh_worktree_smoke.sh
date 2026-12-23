@@ -5,6 +5,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-seed-smoke.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
@@ -233,14 +234,14 @@ grep -F "seed: building Stage1 product with stage0 bootstrap compiler $WORK/core
 # A fresh worktree has cold caches, so its seed runs under the one-hour guard.
 grep -F "seed: cold caches (this tree has no earlier seed)" "$WORK/seed.log" >/dev/null
 
-[[ -x "$WORK/bin/elisac-stage1" ]]
-[[ -f "$WORK/build/elisac_stage1.o" ]]
-[[ ! -e "$WORK/build/.elisac-stage1-seed.lock" ]]
-[[ ! -e "$WORK/tmp/elisac-stage1-global-seed.lock" ]]
+[[ -x "$WORK/bin/elisac-stage1" ]] || failed_here
+[[ -f "$WORK/build/elisac_stage1.o" ]] || failed_here
+[[ ! -e "$WORK/build/.elisac-stage1-seed.lock" ]] || failed_here
+[[ ! -e "$WORK/tmp/elisac-stage1-global-seed.lock" ]] || failed_here
 seed_link_output="$(awk 'previous == "-o" { print; exit } { previous = $0 }' "$WORK/clang.args")"
-[[ "$(basename "$seed_link_output")" == "elisac-stage1" ]]
+[[ "$(basename "$seed_link_output")" == "elisac-stage1" ]] || failed_here
 grep -Fx -- "$(dirname "$seed_link_output")/elisac_stage1_profile_hooks.c" "$WORK/clang.args" >/dev/null
-[[ ! -e "$(dirname "$seed_link_output")" ]]
+[[ ! -e "$(dirname "$seed_link_output")" ]] || failed_here
 # The freshness check fingerprints the bootstrap compiler from ELISACORE_BIN, so it must
 # see the fixture's Stage0, and the fixture's sources, not the ones the caller (or
 # run_all, through ELISA_STAGE0_SOURCE_ROOT and its s0cache) exported.
@@ -262,14 +263,14 @@ case "$(uname -s)" in
   Linux)
     grep -Fx -- '-no-pie' "$WORK/clang.args" >/dev/null
     grep -Fx -- '-Wl,--gc-sections' "$WORK/clang.args" >/dev/null
-    ! grep -Fx -- '-Wl,-dead_strip' "$WORK/clang.args" >/dev/null
-    ! grep -Fx -- '-Wl,-stack_size,0x20000000' "$WORK/clang.args" >/dev/null
+    must_fail grep -Fx -- '-Wl,-dead_strip' "$WORK/clang.args" >/dev/null
+    must_fail grep -Fx -- '-Wl,-stack_size,0x20000000' "$WORK/clang.args" >/dev/null
     ;;
   Darwin)
     grep -Fx -- '-Wl,-dead_strip' "$WORK/clang.args" >/dev/null
     grep -Fx -- '-Wl,-stack_size,0x20000000' "$WORK/clang.args" >/dev/null
-    ! grep -Fx -- '-no-pie' "$WORK/clang.args" >/dev/null
-    ! grep -Fx -- '-Wl,--gc-sections' "$WORK/clang.args" >/dev/null
+    must_fail grep -Fx -- '-no-pie' "$WORK/clang.args" >/dev/null
+    must_fail grep -Fx -- '-Wl,--gc-sections' "$WORK/clang.args" >/dev/null
     ;;
   *)
     echo "seed_fresh_worktree_smoke: unsupported host $(uname -s)" >&2
@@ -290,7 +291,7 @@ grep -F 'injected runtime build failure' "$WORK/seed.log" >/dev/null
 for file in "$product" "$product.provenance.json" "$runtime" "$runtime.inputs.sha256"; do
   cmp "$file" "$file.last-good"
 done
-[[ ! -e "$WORK/build/.elisac-stage1-seed.lock" ]]
+[[ ! -e "$WORK/build/.elisac-stage1-seed.lock" ]] || failed_here
 # While another seed holds the host lock, ELISA_STAGE1_SEED_WAIT=0 refuses with status 2.
 # By default the seed waits, says whom it waits for, and builds once that seed is gone.
 global_lock="$WORK/tmp/elisac-stage1-global-seed.lock"
@@ -303,7 +304,7 @@ if ELISA_STAGE1_SEED_WAIT=0 seed; then
   exit 1
 fi
 grep -F "another Elisa self-host seed is already running on this host (pid $holder)" "$WORK/seed.log" >/dev/null
-[[ ! -e "$WORK/build/.elisac-stage1-seed.lock" ]]
+[[ ! -e "$WORK/build/.elisac-stage1-seed.lock" ]] || failed_here
 seed &
 waiter=$!
 for _ in $(seq 100); do
@@ -318,5 +319,5 @@ if ! wait "$waiter"; then
   exit 1
 fi
 grep -F "seed: building Stage1 product with stage0 bootstrap compiler" "$WORK/seed.log" >/dev/null
-[[ ! -e "$global_lock" ]]
+[[ ! -e "$global_lock" ]] || failed_here
 echo "seed_fresh_worktree_smoke OK"

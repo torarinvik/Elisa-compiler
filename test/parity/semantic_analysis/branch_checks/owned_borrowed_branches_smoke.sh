@@ -80,7 +80,7 @@ expect_return() {
                 echo "  no runtime object to link: $fixture was not run"
                 continue
             fi
-            "$CLANG" -o "$WORK/$fixture.$compiler" "$WORK/$fixture.$compiler.o" "$RUNTIME" || fail "$compiler $level: $fixture does not link"
+            "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/$fixture.$compiler" "$WORK/$fixture.$compiler.o" "$RUNTIME" || fail "$compiler $level: $fixture does not link"
             status=0
             "$WORK/$fixture.$compiler" || status=$?
             [[ "$status" == "$expected" ]] || fail "$compiler $level: $fixture returned $status, not $expected"

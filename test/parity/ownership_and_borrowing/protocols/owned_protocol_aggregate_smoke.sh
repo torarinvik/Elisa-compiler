@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Ownership of an applied generic record follows its substituted fields.
 set -euo pipefail
 
@@ -14,7 +15,7 @@ for compiler in "$stage0" "$stage1"; do
     for optimization in -O0 -O2; do
         for fixture in explicit_transfer nested_transfer phantom_parameter; do
             "$compiler" "$optimization" -emit obj -o "$work/$fixture.o" "$fixtures/$fixture.elisa"
-            clang "$work/$fixture.o" "$runtime" -o "$work/$fixture"
+            clang $ELISA_LINK_EXE_FLAGS "$work/$fixture.o" "$runtime" -o "$work/$fixture"
             "$work/$fixture"
         done
 

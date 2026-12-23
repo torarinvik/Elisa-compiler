@@ -37,7 +37,7 @@ for level in 0 2; do
     }
     "$OPT" -passes=verify -disable-output "$llvm"
     DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
-        "$CLANG" "-O$level" -Wno-override-module -o "$WORK/llvm-O$level" "$llvm" "$STUB"
+        "$CLANG" $ELISA_LINK_EXE_FLAGS "-O$level" -Wno-override-module -o "$WORK/llvm-O$level" "$llvm" "$STUB"
     set +e
     "$WORK/llvm-O$level"
     llvm_result=$?
@@ -50,7 +50,7 @@ for level in 0 2; do
     object="$WORK/stage1-O$level.o"
     "$STAGE1" -emit obj "-O$level" -o "$object" "$FIXTURE"
     DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
-        "$CLANG" -o "$WORK/object-O$level" "$object" "$STUB"
+        "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/object-O$level" "$object" "$STUB"
     set +e
     "$WORK/object-O$level"
     object_result=$?

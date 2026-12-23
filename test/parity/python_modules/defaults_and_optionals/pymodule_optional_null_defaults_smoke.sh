@@ -45,7 +45,7 @@ grep -Fq 'def defaulted(options: OptionalDefaults | OptionalDefaultsInput = {}) 
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/optional_null_defaults.cpython-314-darwin.so" "$SOURCE" >/dev/null
+    -o "$WORK/optional_null_defaults.so" "$SOURCE" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import optional_null_defaults as module

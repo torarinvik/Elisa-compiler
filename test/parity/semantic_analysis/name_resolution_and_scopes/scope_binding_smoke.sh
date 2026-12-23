@@ -56,10 +56,15 @@ WORK="$(mktemp -d "$WORK_ROOT/elisa-scope-binding.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 pass=0
 fail=0
+source "$ROOT/test/parity/shared/native_optional_hook_objects.sh"
+elisa_native_optional_hook_objects "$WORK" "$ROOT"
 
 # Compile `$2` with BOTH compilers, run both, and require stage1 == stage0 == `$3`.
 differential() {
     local name="$1" src="$2" want="$3"
+    # A program that includes the runtime's source needs the optional hooks alone.
+    local runtime=("$RUNTIME_OBJ")
+    [[ "$src" != *elisacore_runtime.elisa* ]] || runtime=("${ELISA_OPTIONAL_HOOK_OBJECTS[@]}")
     # Recreate the exact generated directory before each case so host cleanup
     # cannot masquerade as a stage0/stage1 compiler failure.
     mkdir -p "$WORK"
@@ -68,7 +73,7 @@ differential() {
     if ! "$ELISACORE_BIN" -emit obj -o "$WORK/$name.s0.o" "$WORK/$name.elisa" >"$WORK/$name.s0.log" 2>&1; then
         echo "  FAIL $name: stage0 did not compile the case"; sed -n '1,5p' "$WORK/$name.s0.log"; fail=$((fail + 1)); return
     fi
-    if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.s0" "$WORK/$name.s0.o" "$RUNTIME_OBJ" >>"$WORK/$name.s0.log" 2>&1; then
+    if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.s0" "$WORK/$name.s0.o" "${runtime[@]}" >>"$WORK/$name.s0.log" 2>&1; then
         echo "  FAIL $name: stage0 object did not link"; sed -n '1,5p' "$WORK/$name.s0.log"; fail=$((fail + 1)); return
     fi
     RUN "$WORK/$name.s0"; local s0=$?
@@ -76,7 +81,7 @@ differential() {
     if ! ELISA_STAGE1_BIN="$STAGE1" bash "$ROOT/scripts/elisac_stage1.sh" -o "$WORK/$name.s1.o" "$WORK/$name.elisa" >"$WORK/$name.s1.log" 2>&1; then
         echo "  FAIL $name: stage1 did not compile the case"; sed -n '1,5p' "$WORK/$name.s1.log"; fail=$((fail + 1)); return
     fi
-    if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.s1" "$WORK/$name.s1.o" "$RUNTIME_OBJ" >>"$WORK/$name.s1.log" 2>&1; then
+    if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/$name.s1" "$WORK/$name.s1.o" "${runtime[@]}" >>"$WORK/$name.s1.log" 2>&1; then
         echo "  FAIL $name: stage1 object did not link"; sed -n '1,5p' "$WORK/$name.s1.log"; fail=$((fail + 1)); return
     fi
     RUN "$WORK/$name.s1"; local s1=$?

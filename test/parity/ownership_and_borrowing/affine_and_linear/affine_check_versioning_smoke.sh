@@ -9,6 +9,7 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$REPO_ROOT/test/parity/shared/assertions.sh"
 STAGE1="$REPO_ROOT/bin/elisac-stage1"
 RUNTIME="$REPO_ROOT/build/runtime/elisacore_runtime.o"
 [[ -x "$STAGE1" ]] || { echo "affine check smoke: no stage1 product at $STAGE1" >&2; exit 2; }
@@ -59,9 +60,9 @@ build() {   # $1 = opt, $2 = source, $3 = exe; prints the first failure line
     clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$3" "$3.o" "$WORK/hooks.c" "$RUNTIME" >>"$3.log" 2>&1 || { grep -m1 -i error "$3.log"; return 1; }
 }
 
-# A trap is SIGILL (ud2) on x86-64 and SIGTRAP (brk) on AArch64: 128 + 4 or 128 + 5.
 expect() {   # $1 = summing function, $2 = opt, $3 = start, $4 = stride, $5 = count, $6 = wanted status or "trap"
-    local exe="$WORK/$1_${2#-}_$3_$4_$5" reason status
+    local exe="$WORK/$1_${2#-}_$3_$4_$5" want="$6" reason status
+    [[ "$want" != trap ]] || want="$ELISA_TRAP_STATUS"
     program "$1" "$3" "$4" "$5" >"$exe.elisa"
     if ! reason="$(build "$2" "$exe.elisa" "$exe")"; then
         echo "affine check smoke FAILED: $1 $2 did not build: $reason" >&2
@@ -70,10 +71,7 @@ expect() {   # $1 = summing function, $2 = opt, $3 = start, $4 = stride, $5 = co
     # Run in a subshell whose error output goes nowhere, which keeps the shell's own report
     # of a trapped program out of the output.
     { status=$("$exe" >/dev/null 2>&1; echo $?); } 2>/dev/null
-    if [[ "$6" == trap && ( "$status" -eq 132 || "$status" -eq 133 ) ]]; then
-        return
-    fi
-    if [[ "$status" != "$6" ]]; then
+    if [[ "$status" != "$want" ]]; then
         echo "affine check smoke FAILED: $1 $2 start $3 stride $4 count $5 exited $status, want $6" >&2
         failed=$((failed + 1))
     fi

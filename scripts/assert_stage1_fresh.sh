@@ -56,6 +56,18 @@ if [[ -z "${ELISA_CLANG:-}" ]]; then
   [[ -x "$_fresh_clang" ]] && export ELISA_CLANG="$_fresh_clang"
 fi
 
+# A snapshot that install_stage1.sh published was verified then, and nothing in it changes until
+# the next one replaces it. What can change is the LLVM beside it: any patch release of the
+# series it was built with will do. This needs no Python, so neither does an installed compiler.
+installed_llvm=""
+[[ -f "$ROOT/SNAPSHOT" ]] && installed_llvm="$(sed -n 's/^llvm:[[:space:]]*//p' "$ROOT/SNAPSHOT")"
+if [[ -n "$installed_llvm" ]]; then
+  selected_llvm="$("$LLVM_CONFIG" --version 2>/dev/null)"
+  [[ "$selected_llvm" == "$installed_llvm".* ]] && exit 0
+  echo "installed Stage1 needs LLVM $installed_llvm, but $LLVM_CONFIG is LLVM ${selected_llvm:-(it does not run)}; set LLVM_CONFIG to an LLVM $installed_llvm llvm-config" >&2
+  exit 2
+fi
+
 if ! command -v "$ELISA_TOOL_PYTHON" >/dev/null 2>&1; then
   echo "cannot verify stage1 source provenance: $ELISA_TOOL_PYTHON is unavailable" >&2
   exit 2

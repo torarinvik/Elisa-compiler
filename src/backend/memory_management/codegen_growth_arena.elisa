@@ -52,9 +52,13 @@ extend Backend:
         # arena of the storage `r` points at: growing it in the callee's own arena freed the
         # caller's buffer at return (use-after-free; stage0 rejects the shape with "cannot
         # infer region parameter"). Names are not scope-resolved, so a shadowed name only
-        # ADDS roots, which widens the answer toward the fail-closed fallback.
+        # ADDS roots, which widens the answer toward the fail-closed fallback. "" stands for `null`,
+        # which refers to nothing.
         def ref_alias_value_roots(value: Expr, roots: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
             can Abort.Panic, Memory.Allocate:
+                if is_null_literal(value):
+                    roots.push("")
+                    return
                 direct: sview = region_growth_root(value)
                 if direct != "":
                     roots.push(direct)
@@ -111,15 +115,15 @@ extend Backend:
 
         def scope_load_aliases(params: darray[ParamDecl]&, body: darray[Stmt], structs: mutable StructTable&, local_scope: mutable Scope&) -> void can[Abort.Panic, Memory.Allocate]:
             can Abort.Panic, Memory.Allocate:
-                given: darray[sview] = reference_parameter_names(params)
+                given: darray[sview] = reference_parameter_names(params, structs)
                 ref_alias_collect(body, structs, given, local_scope.ref_alias_names, local_scope.ref_alias_roots)
 
 
 
 
-        # The parameters that are written as references.
-        def reference_parameter_names(params: darray[ParamDecl]&) -> darray[sview] can[Abort.Panic, Memory.Allocate]:
-            [param.name for param in params if placement_writes_reference(param.type_expression)]
+        # The parameters that are references or may hold one.
+        def reference_parameter_names(params: darray[ParamDecl]&, structs: mutable StructTable&) -> darray[sview] can[Abort.Panic, Memory.Allocate]:
+            [param.name for param in params if placement_type_is_reference(parameter_decl_value_type(param, params, structs), structs)]
 
         # The references declared in the blocks that VALUE is worked out in. GIVEN are those among
         # the parameters.
@@ -130,23 +134,32 @@ extend Backend:
                     ref_alias_collect_value(inner, structs, given, names, roots)
                 Expr.Paren(inner, _) | Expr.Move(inner, _):
                     ref_alias_collect_value(inner, structs, given, names, roots)
-                Expr.If(_, then_value, else_value, _):
+                Expr.If(condition, then_value, else_value, _):
+                    ref_alias_condition_bindings(condition, names, roots)
                     ref_alias_collect_value(then_value, structs, given, names, roots)
                     ref_alias_collect_value(else_value, structs, given, names, roots)
-                Expr.Match(_, arms, _) | Expr.Catch(_, arms, _):
-                    for arm in arms |structs, given, names, roots|:
-                        ref_alias_collect(arm.body, structs, given, names, roots)
+                Expr.Match(scrutinee, arms, _):
+                    ref_alias_collect_arms(scrutinee, arms, structs, given, names, roots)
+                Expr.Catch(_, arms, _):
+                    ref_alias_collect_arms(Expr.Absent, arms, structs, given, names, roots)
                 Expr.GetElse(_, recovery, _):
                     ref_alias_collect(recovery, structs, given, names, roots)
                 _:
                     pass
+
+        # The references that ARMS declare. An arm that is a name gives it to SCRUTINEE.
+        def ref_alias_collect_arms(scrutinee: Expr, arms: darray[MatchArm]&, structs: mutable StructTable&, given: darray[sview]&, names: mutable darray[sview]&, roots: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
+            for arm in arms |structs, given, names, roots|:
+                if arm.pattern is Pattern.Binding(bound):
+                    ref_alias_record(bound, scrutinee, names, roots) if region_value_is_reference(scrutinee, given, names, structs)
+                ref_alias_collect(arm.body, structs, given, names, roots)
 
         def ref_alias_collect(statements: darray[Stmt], structs: mutable StructTable&, given: darray[sview]&, names: mutable darray[sview]&, roots: mutable darray[sview]&) -> void can[Abort.Panic, Memory.Allocate]:
             can Abort.Panic, Memory.Allocate:
                 for alias_statement in statements |structs, given, names, roots|:
                     if alias_statement is Stmt.VarDecl(alias_var_name, alias_var_type, alias_var_value, alias_var_line):
                         ref_alias_collect_value(alias_var_value, structs, given, names, roots)
-                        if parameter_value_type(alias_var_type, structs).kind == TypeKind.Ref:
+                        if placement_type_is_reference(parameter_value_type(alias_var_type, structs), structs):
                             ref_alias_record(alias_var_name, alias_var_value, names, roots)
                         elif alias_var_value is Expr.GetElse(alias_get_guarded, alias_get_recovery, alias_get_pos):
                             # `e = get edges else return` narrows an optional borrow: `e` IS
@@ -178,14 +191,14 @@ extend Backend:
                         ref_alias_collect(alias_if_then, structs, given, names, roots)
                         ref_alias_collect(alias_if_else, structs, given, names, roots)
                     elif alias_statement is Stmt.While(alias_while_condition, alias_while_body, alias_while_line):
+                        ref_alias_condition_bindings(alias_while_condition, names, roots)
                         ref_alias_collect(alias_while_body, structs, given, names, roots)
                     elif alias_statement is Stmt.For(alias_for_bind, alias_for_variables, alias_for_iterable, alias_for_body, alias_for_line):
                         ref_alias_collect(alias_for_body, structs, given, names, roots)
                     elif alias_statement is Stmt.Block(alias_block_kind, alias_block_clause, alias_block_binding, alias_block_body, alias_block_line):
                         ref_alias_collect(alias_block_body, structs, given, names, roots)
                     elif alias_statement is Stmt.Match(alias_match_scrutinee, alias_match_arms, alias_match_line):
-                        for alias_arm in alias_match_arms |structs, given, names, roots|:
-                            ref_alias_collect(alias_arm.body, structs, given, names, roots)
+                        ref_alias_collect_arms(alias_match_scrutinee, alias_match_arms, structs, given, names, roots)
 
 
 
@@ -287,6 +300,7 @@ extend Backend:
                 for alias_index in 0..<local_scope.ref_alias_names.count |local_scope, runtime, name, depth, chosen, caller_choice, mixed, unknown|:
                     continue if local_scope.ref_alias_names[alias_index] != name
                     alias_root: sview = local_scope.ref_alias_roots[alias_index]
+                    continue if alias_root == ""
                     if alias_root == "?" or lookup_index(local_scope, alias_root) < 0:
                         unknown <- true
                         continue
@@ -310,6 +324,14 @@ extend Backend:
 
 
 
+        # Whether the name at INDEX is a reference parameter or was found to be another name.
+        def is_known_reference(name: sview, index: usize, local_scope: Scope&) -> bool can[Abort.Panic]:
+            is_parameter: bool = index < local_scope.local_parameter_arena_indices.count and local_scope.local_parameter_arena_indices[index] >= 0
+            is_parameter or (any known in local_scope.ref_alias_names where known == name)
+
+
+
+
         def growth_arena_for_name(ga_root: sview, local_scope: mutable Scope&, runtime: Runtime&, depth: u32) -> LLVMValueRef can[Abort.Panic]:
             can Abort.Panic:
                 ga_found: mutable i64 = -1
@@ -319,8 +341,11 @@ extend Backend:
                 # A reference parameter aliases storage owned by the caller. Its growth must
                 # never fall back to the callee's scratch arena, even when the function also
                 # has local region-backed temporaries.
+                # An optional reference is one as well, once it is known to hold something: a
+                # parameter, or a local that was found to be another name.
                 ga_type: ValueType = lookup_type(local_scope, ga_root)
-                if ga_type.kind == TypeKind.Ref:
+                holds_reference: bool = ga_type.kind == TypeKind.Optional and is_known_reference(ga_root, ga_found.usize(), local_scope)
+                if ga_type.kind == TypeKind.Ref or holds_reference:
                     # What it refers to lives in a region that a value owns.
                     if local_scope.local_declared_arenas[ga_found.usize()] is owner_region:
                         local_scope.alias_growth_ambiguous <- true if llvm_value_is_null(owner_region)

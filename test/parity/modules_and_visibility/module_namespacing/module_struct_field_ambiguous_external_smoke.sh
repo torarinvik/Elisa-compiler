@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}/compiler/bin/elisac}"
 STAGE1_ROOT="${ELISA_STAGE1_ROOT:-$ROOT}"
 STAGE1_BIN="${ELISA_STAGE1_BIN:-$STAGE1_ROOT/bin/elisac-stage1}"
@@ -26,7 +27,7 @@ ELISA_STAGE1_ROOT="$STAGE1_ROOT" ELISA_STAGE1_BIN="$STAGE1_BIN" \
 ELISA_STAGE1_ROOT="$STAGE1_ROOT" ELISA_STAGE1_BIN="$STAGE1_BIN" \
     "$STAGE1_ROOT/scripts/elisac_stage1.sh" -emit llvm -O0 \
     -o "$TMP_DIR/stage1.ll" "$FIXTURE"
-! rg -q '!elisa\.declined' "$TMP_DIR/stage1.ll"
+must_fail rg -q '!elisa\.declined' "$TMP_DIR/stage1.ll"
 
 set +e
 "$TMP_DIR/stage0"

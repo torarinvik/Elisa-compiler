@@ -17,12 +17,12 @@ case "$(uname -s)" in
         has_arg -no-pie "$@"
         has_arg -Wl,--gc-sections "$@"
         has_arg -lm "$@"
-        ! has_arg -Wl,-dead_strip "$@"
+        ! has_arg -Wl,-dead_strip "$@" || exit 1
         ;;
     Darwin)
         has_arg -Wl,-dead_strip "$@"
-        ! has_arg -no-pie "$@"
-        ! has_arg -Wl,--gc-sections "$@"
+        ! has_arg -no-pie "$@" || exit 1
+        ! has_arg -Wl,--gc-sections "$@" || exit 1
         ;;
     *) echo 'unsupported host for native linker policy gate' >&2; exit 2 ;;
 esac

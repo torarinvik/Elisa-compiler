@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Both stores must remain usable when their enums select different packed layouts.
 set -euo pipefail
 
@@ -33,7 +34,7 @@ for case_name in profiles side_common inline_common module_common three_modes; d
     diff -u "$WORK/stage0.report" "$WORK/stage1.report"
     for level in 0 2; do
         "$STAGE0" -emit c-archive "-O$level" -o "$WORK/stage0.a" "$FIXTURE"
-        clang -o "$WORK/stage0" "$WORK/stage0.a"
+        clang $ELISA_LINK_EXE_FLAGS -o "$WORK/stage0" "$WORK/stage0.a"
         "$STAGE1" -emit exe "-O$level" -o "$WORK/stage1" "$FIXTURE"
         for stage in stage0 stage1; do
             set +e
@@ -54,7 +55,7 @@ for nested_source in "$ROOT/test/repro/enums_and_constants/packed_and_payload_en
     sed "s/@packed_profile(build_heavy)/@packed_profile($profile)/" "$nested_source" > "$WORK/nested.elisa"
     for level in 0 2; do
         "$STAGE0" -emit c-archive "-O$level" -o "$WORK/stage0.a" "$WORK/nested.elisa"
-        clang -o "$WORK/stage0" "$WORK/stage0.a"
+        clang $ELISA_LINK_EXE_FLAGS -o "$WORK/stage0" "$WORK/stage0.a"
         "$STAGE1" -emit exe "-O$level" -o "$WORK/stage1" "$WORK/nested.elisa"
         for stage in stage0 stage1; do
             set +e

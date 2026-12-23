@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
@@ -17,7 +18,7 @@ trap 'rm -rf "$WORK"' EXIT
 for ir in "$WORK/stage0.ll" "$WORK/stage1.ll"; do
     # Scalar same-name exports are the implementation itself, not a recursive wrapper.
     test "$(rg -c '^define i32 @add\(i32' "$ir")" -eq 1
-    ! rg -q 'call i32 @add\(i32 %0, i32 %1\)' "$ir"
+    must_fail rg -q 'call i32 @add\(i32 %0, i32 %1\)' "$ir"
 
     # Small aggregate values use the C ABI integer carrier while the implementation keeps
     # Elisa's aggregate signature under a collision-free `.impl` symbol.
@@ -28,7 +29,7 @@ for ir in "$WORK/stage0.ll" "$WORK/stage1.ll"; do
 
     # A same-name global is one definition, never a self-alias.
     test "$(rg -c '^@MAGIC = global' "$ir")" -eq 1
-    ! rg -q '^@MAGIC\.[0-9]+ = alias' "$ir"
+    must_fail rg -q '^@MAGIC\.[0-9]+ = alias' "$ir"
 done
 
 if command -v opt >/dev/null 2>&1; then
