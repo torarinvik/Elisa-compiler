@@ -104,6 +104,9 @@ A fold is the loop a programmer would write, and costs the same. Two shapes get 
   `if`, `while` or head binding, is compiled into eight independent lanes that the
   optimizer turns into vector instructions. Over a source without positions, such as a set
   or a type that joined `Iterable[T]`, the same fold runs as the plain loop.
+  Eight lanes add floats in another order than they are written in, so the last bits of a
+  float sum or product may differ from those of the written loop. With `-fstrict-fp` a fold
+  over floats runs as the plain loop and gives the same bits; integers keep their lanes.
 - `by par` after the starting value asks for a parallel reduction of the same shape.
 
 ## What Stage0 accepts
