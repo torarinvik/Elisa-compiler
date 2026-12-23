@@ -130,3 +130,22 @@ through calls and refuses a program in which a region would end too early:
   function.
 
 Store or return a copy, made with `.clone()`, or open the holder first.
+
+### Storage reached through a reference
+
+A call may give a reference to a holder that no local names, for example one made from an
+address that C code keeps. What grows through the reference, or through one to a part of the
+holder, grows in the region that the holder itself owns. A value that is stored there is built
+before the holder is reached, so the holder needs a name first:
+
+```
+holder_at(address).values.push(1)
+
+holder: mutable Holder& = holder_at(address)
+holder.values <- [1, 2, 3]                    # refused for `holder_at(address).values`
+```
+
+A container at an address that is not in a holder says nothing about its region. A function
+that is given a reference to it as a parameter may grow it; growing it through a reference
+made from the address is refused, because the elements could be freed before the container.
+The same holds for a reference that was given another referent: declare a new one instead.

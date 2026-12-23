@@ -388,7 +388,7 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
 PROGRAM
 
 # A value cannot be built in the region of an owner that is opened after it.
-refused owner_opened_late 'open the owner first' <<'PROGRAM'
+refused owner_opened_late 'declare the owner or a reference to it first' <<'PROGRAM'
 def made() -> Holder can[Memory.Allocate, Abort.Panic]:
     items: darray[i64] = counted(100)
     holder: mutable Holder = opened()
@@ -398,6 +398,165 @@ def made() -> Holder can[Memory.Allocate, Abort.Panic]:
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     holder: mutable Holder = made()
     0 if good(&holder.numbers) else 1
+PROGRAM
+
+# An owner outside every function: a call gives the reference to it, from an address. What
+# grows or is stored through the reference, or through one to a part of the owner, belongs in
+# the owner's region, which is read from the owner itself.
+cat > "$work/outside" <<'PROGRAM'
+extern calloc(count: usize, size: usize) -> uintptr
+
+def holder_at(address: uintptr) -> mutable Holder& can[Unsafe.PointerCast]:
+    address.cast[mutable Holder&] can Unsafe.PointerCast
+
+def itself(holder: mutable Holder&) -> mutable Holder&:
+    holder
+
+def placed() -> uintptr can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    address = calloc(1, size_of(Holder))
+    _ =
+        place: mutable Holder& = holder_at(address)
+        place[0] <- move opened()
+    address
+
+def filled(numbers: mutable darray[i64]&) -> void can[Memory.Allocate, Abort.Panic]:
+    for index in 0..<100 |numbers|:
+        numbers.push(index)
+
+def filled_row(row: mutable Row&) -> void can[Memory.Allocate, Abort.Panic]:
+    filled(&row.items)
+
+def extended[T](values: mutable darray[T]&, value: T) -> void can[Memory.Allocate, Abort.Panic]:
+    while values.count < 50 |values, value|:
+        values.push(value)
+
+PROGRAM
+with_owner_outside() { cat "$work/outside" -; }
+
+with_owner_outside <<'PROGRAM' | runs owner_outside
+def grown_at(address: uintptr) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    filled(&holder_at(address).numbers)
+    filled_row(&holder_at(address).row)
+    for _ in 0..<50:
+        holder_at(address).rows.push(Row{items: []})
+    extended(&itself(holder_at(address)).rows, Row{items: []})
+
+def stored_at(address: uintptr) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    holder: mutable Holder& = holder_at(address)
+    holder.numbers <- counted(100)
+    holder.row <- Row{items: counted(100)}
+    items: darray[i64] = counted(100)
+    holder.rows.push(Row{items: items})
+
+def parts_at(address: uintptr) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    numbers: mutable darray[i64]& = &holder_at(address).numbers
+    filled(numbers)
+    holder: mutable Holder& = holder_at(address)
+    row: mutable Row& = &holder.row
+    filled_row(row)
+
+def parts_of(holder: mutable Holder&) -> void can[Memory.Allocate, Abort.Panic]:
+    numbers: mutable darray[i64]& = &holder.numbers
+    filled(numbers)
+    filled_row(&itself(holder).row)
+
+def through(address: uintptr) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    parts_of(holder_at(address))
+
+def filled_well(address: uintptr) -> bool can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    return false if not scribble()
+    holder: Holder& = holder_at(address)
+    good(&holder.numbers) and good(&holder.row.items)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    grown: uintptr = placed()
+    grown_at(grown)
+    return 1 if not filled_well(grown) or holder_at(grown).rows.count != 50
+    stored: uintptr = placed()
+    stored_at(stored)
+    holder: Holder& = holder_at(stored)
+    return 2 if not filled_well(stored) or not good(&holder.rows[0].items)
+    in_parts: uintptr = placed()
+    parts_at(in_parts)
+    return 3 if not filled_well(in_parts)
+    lent: uintptr = placed()
+    through(lent)
+    return 4 if not filled_well(lent)
+    0
+PROGRAM
+
+# A method of a dictionary or a set that a call leads to changes the one that the owner holds.
+runs tables_outside <<'PROGRAM'
+struct Index:
+    memory: owned region
+    places: mutable dict[i64, i64] @memory
+    members: mutable set[i64] @memory
+
+def itself(index: mutable Index&) -> mutable Index&:
+    index
+
+def entered(index: mutable Index&) -> void can[Memory.Allocate, Abort.Panic]:
+    for key in 0..<100 |index|:
+        itself(index).places.put(key, key * 2)
+        itself(index).members.add(key)
+
+def doubled(places: dict[i64, i64]&, key: i64) -> bool can[Memory.Allocate, Abort.Panic]:
+    if places.get(key) is place:
+        return place == key * 2
+    false
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    index: mutable Index = Index{memory: move memory, places: {}, members: {}}
+    entered(&index)
+    return 1 if not scribble()
+    0 if (all key in 0..<100 where doubled(&index.places, key) and index.members.contains(key)) else 2
+PROGRAM
+
+# The value is built before the call gives the reference to its owner.
+with_owner_outside <<'PROGRAM' | refused owner_without_name 'declare the owner or a reference to it first'
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    address: uintptr = placed()
+    holder_at(address).numbers <- counted(100)
+    0
+PROGRAM
+
+# After the second line the reference leads to an owner with another region.
+with_owner_outside <<'PROGRAM' | refused owner_exchanged 'whose region is not known here'
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    holder: mutable Holder& = holder_at(placed())
+    holder <- holder_at(placed())
+    holder.numbers.push(1)
+    0
+PROGRAM
+
+# Nothing says which region a container at an address grows in.
+with_owner_outside <<'PROGRAM' | refused address_pushed 'whose region is not known here'
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    address: uintptr = calloc(1, size_of(Row))
+    row: mutable Row& = address.cast[mutable Row&] can Unsafe.PointerCast
+    row.items.push(1)
+    0
+PROGRAM
+
+# Nor may it grow in the region of the body, which ends before the container does.
+with_owner_outside <<'PROGRAM' | refused address_pushed_in_body 'whose region is not known here'
+def grow_at(address: uintptr) -> usize can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    row: mutable Row& = address.cast[mutable Row&] can Unsafe.PointerCast
+    row.items.push(1)
+    counted(3).count
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    0 if grow_at(calloc(1, size_of(Row))) == 3 else 1
+PROGRAM
+
+with_owner_outside <<'PROGRAM' | refused address_passed 'cannot infer region parameter'
+def row_at(address: uintptr) -> mutable Row& can[Unsafe.PointerCast]:
+    address.cast[mutable Row&] can Unsafe.PointerCast
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    filled(&row_at(calloc(1, size_of(Row))).items)
+    0
 PROGRAM
 
 echo "result placement smoke OK"
