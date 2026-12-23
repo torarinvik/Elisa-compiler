@@ -53,6 +53,41 @@ the iteration. If the loop is suspended and cancelled, cleanup drops that
 element if it is still owned and drops the unvisited elements. This also
 applies to a reversed drain with `rev(move readers)`.
 
+## Functions of another object
+
+A function that takes or returns a package is visible to another object only when it is
+exported, like every other function. The other object names it with an `extern`:
+
+```elisa
+# pushes.elisa
+module Pushes:
+    public:
+        def all_of(pushes: view[dyn Push], value: i32) -> i32 can[Abort.Panic]:
+            for push in pushes |sum: i32 = value| -> sum:
+                sum <- push.pushed(sum)
+
+export fn push_all(pushes: view[dyn Push], value: i32) -> i32 = Pushes::all_of
+```
+
+```elisa
+# another object, which declares the same protocol
+extern push_all(pushes: view[dyn Push], value: i32) -> i32
+```
+
+Two objects can therefore include the same library file and be linked with each other. Without
+the export the linker reports the function that the `extern` names as undefined.
+
+C cannot call such an export ([calling Elisa from C](../../interop/c.md#exports-that-only-elisa-can-call)),
+so what holds for C does not hold for it. It may return a `view`, and it may raise errors, which
+the export and the `extern` then declare:
+
+```elisa
+export fn push_positive(push: dyn Push, value: i32) -> i32 error[Fault] = Pushes::positive
+```
+
+The exported signature must name the very package that the target takes. `dyn Store[i64]` and
+`dyn Store[u8]` have different tables of methods, as `dyn Push` and `owned dyn Push` have.
+
 Receiverless protocol methods remain valid for operations that belong to a type. For instance operations, declare `self: Self` and pass a value. In elisa-ui, `UiPaint::replay(painter)` and `replay_range(painter, start, end)` now use the value receiver. Builtin backends expose `painter()` factories. AppKit and UIKit painter values capture their current graphics context; other backends retain their existing managed backend state.
 
 Runtime regression checks: `bash test/parity/ownership_and_borrowing/protocols/protocol_parameters_smoke.sh`. This executes both compilers' objects and checks rejected protocol uses. elisa-ui also has `test/painter_instance_test.elisa` and its existing Skia recorder suite.

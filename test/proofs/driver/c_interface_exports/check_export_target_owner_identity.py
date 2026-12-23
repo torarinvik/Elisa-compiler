@@ -87,9 +87,10 @@ if "annotation.offset==owner_offset" not in ast_target_lookup or \
     raise SystemExit("AST declaration emission must select the exact export owner")
 if "emit_ast_export_fn_target(file.enum_annotations,ex_name,ex_line.line,ex_line.offset)" not in compact(WASM):
     raise SystemExit("WASM export discovery must select the exact export owner")
-for source, label in ((C_HEADER, "C header generation"), (C_HEADER_REACHABLE, "C header reachability")):
-    if "annotation.offset==line.offset" not in compact(source):
-        raise SystemExit(f"{label} must match the export marker to the declaration position")
+if "annotation.offset==line.offset" not in compact(C_HEADER):
+    raise SystemExit("C header generation must match the export marker to the declaration position")
+if "header_declares(file,declaration,structs)" not in compact(C_HEADER_REACHABLE):
+    raise SystemExit("C header reachability must take the exports that C header generation declares")
 
 unsafe = compact(UNSAFE_EXTERNS)
 if "unsafe_export_marker_matches(markers:darray[Ast::EnumAnnotation]&" not in unsafe or \

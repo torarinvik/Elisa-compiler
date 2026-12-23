@@ -16,8 +16,8 @@ if [[ ! -x "$PYTHON_BIN" || ! -x "$PYTHON_CONFIG" || ! -x "$CLANG" || ! -f "$ROO
 fi
 
 # Private generic helper structs used to implement the native dictionary literal must not make
-# the public manifest fail: their erased fields are marked <unsupported> for introspection, while
-# the exported functions remain fully representable.
+# the public manifest fail: no export reaches them, so the manifest leaves them out, while the
+# exported functions remain fully representable.
 bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule \
     -o "$WORK/dict_literals.json" \
     "$ROOT/test/repro/python_modules/dictionaries/pymodule_dict_literals.elisa" >/dev/null
@@ -29,9 +29,8 @@ with open(sys.argv[1], encoding="utf-8") as handle:
     manifest = json.load(handle)
 assert manifest["module"] == "dict_literals"
 assert [function["name"] for function in manifest["functions"]] == ["literal_i64", "comprehension_i64"]
-dyn_dict = next(struct for struct in manifest["structs"] if struct["name"] == "DynDict")
-items_field = next(field for field in dyn_dict["fields"] if field["name"] == "items")
-assert items_field["type"] == "<unsupported>"
+assert [function["return"] for function in manifest["functions"]] == ["dict[i64,i64]"] * 2
+assert manifest["structs"] == []
 PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \

@@ -100,8 +100,8 @@ for kind in 0 2 "2 parts"; do
     done
 done
 
-# Another object of Elisa calls such a function by its name where it passes a protocol's
-# package, which no function of C does.
+# An export that passes a protocol's package is for another object of Elisa, which calls it by
+# its name. C has no such functions, so it never takes the place of C's.
 for level in 0 2; do
     for unit in provider client; do
         compile "$work/$unit$level.o" obj "$level" "$fixtures/protocol_$unit.elisa"
