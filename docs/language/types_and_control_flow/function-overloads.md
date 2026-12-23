@@ -48,9 +48,10 @@ A generic function and a plain one may share a name too. The plain one runs when
 parameters have the types of the arguments. Where a number would have to be converted for it,
 the first parameters decide, as in Elisa-core: the plain function runs if its first parameter
 has the type of the first argument and that of the generic one is open, such as `T` or
-`darray[T]`. Otherwise the generic function runs, which takes the number as it is. A written
-number has any number type that can hold it, so it needs no conversion: one with a
-fraction is never given to an integer, nor one below zero to a type without a sign. As a first
+`darray[T]`. Otherwise the generic function runs, which takes the number as it is, or two numbers
+of different types as the one that holds both: `min(small, count)` of an `i32` and an `i64` is an
+`i64`. A written number has any number type that can hold it, so it needs no conversion: one with
+a fraction is never given to an integer, nor one below zero to a type without a sign. As a first
 argument it decides nothing: with a `count: i64`, `max(1, count)` runs the generic `max` of the
 standard library. Elisa-core runs its `max(usize, usize)`, which takes a negative count for a
 large one. A fraction with only written numbers beside it is an `f64`, so `largest(1.5, 2.5)`
