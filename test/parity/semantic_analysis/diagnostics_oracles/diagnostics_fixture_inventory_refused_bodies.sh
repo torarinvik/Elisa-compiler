@@ -4,6 +4,7 @@
 NAMES+=(
     control_flow/value_blocks/absent_catch_arm
     declarations/modules/module_in_two_static_branches
+    declarations/unknown_methods/method_of_no_type
     error_handling/catch_and_propagation/raise_alternative_dropped
     references/null_arguments/several_nulls
     regions/destroy_statements/destroy_of_a_plain_value
@@ -11,6 +12,7 @@ NAMES+=(
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
     'module "Sizes" is already declared'
+    'struct "Place" has no field "nonsense"'
     'is a value here and is never raised'
     'refers to overlapping memory'
     '`destroy` takes a region or a value that owns one; "drawing" has type Drawing'
