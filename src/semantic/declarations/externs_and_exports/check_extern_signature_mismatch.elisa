@@ -5,9 +5,8 @@
 # DISTINCT (verified: even `int` vs `i64` mismatches), so this is decidable structurally. SOUND
 # subset: only same-arity pairs where at least one side is `extern`, and a differing result is
 # flagged ONLY when BOTH spellings are primitives (a differing NON-primitive is likely a type
-# alias — `type T = i32` — that stage0 resolves, so it is left as a conservative miss). A single
-# trailing `&` is normalized so a ref param and its extern spelling compare equal. Where the
-# parameters differ, stage0 rejects a definition beside an extern; stage1 has the two as
+# alias — `type T = i32` — that stage0 resolves, so it is left as a conservative miss). Where
+# the parameters differ, stage0 rejects a definition beside an extern; stage1 has the two as
 # overloads, as it has two definitions.
 extend Semantic:
     private:
@@ -71,23 +70,35 @@ extend Semantic:
                     Ast::Decl.Func(name, params, return_type, body, effects, decorators, line): bare_type_name(get return_type else (Ast::Expr.Absent))
                     _: sview("", 0, 0)
 
-        # The type of a definition's parameter as an extern's is kept: without `mutable` and `&`.
-        def parameter_type_spelling(type_expression: Ast::Expr) -> sview:
-            can Abort.Panic:
-                name: sview = bare_type_name_through_ref(type_expression)
-                match name:
-                    "mutable_view": "view"
-                    "mutable_darray": "darray"
-                    "mutable_array": "array"
-                    _: name
+        # The type of a parameter as far as two declarations of a function are compared by it: its
+        # name, "" where it has none that is known here, and what the name is written with.
+        struct ParameterForm:
+            name: sview
+            is_reference: bool = false
+            is_optional: bool = false
 
-        # The i-th parameter's type spelling (extern params live in the `extern_params` side table).
-        def extern_decl_param_type(declaration: Ast::Decl, position: usize, extern_params: darray[Ast::ExternParam]&) -> sview:
+        # The form of a definition's parameter, which `mutable` does not change.
+        def parameter_form(type_expression: Ast::Expr) -> ParameterForm:
+            can Abort.Panic:
+                match type_expression:
+                    Expr.Paren(inner, _): parameter_form(inner)
+                    Expr.Unary(operator, inner, _):
+                        form: ParameterForm = parameter_form(inner)
+                        ParameterForm{..form, is_reference: form.is_reference or operator == TokenKind.Ampersand, is_optional: form.is_optional or operator == TokenKind.Question}
+                    Expr.Lambda(_, _, _): ParameterForm{name: "fn"}
+                    Expr.Tuple(_, _): ParameterForm{name: "tuple"}
+                    Expr.Index(_, Expr.IntLit(_, _), _): ParameterForm{name: "array"}
+                    _: ParameterForm{name: bare_type_name_through_ref(type_expression)}
+
+        # The form of the parameter at POSITION, whose row an extern has in EXTERN_PARAMS.
+        def declared_parameter_form(declaration: Ast::Decl, position: usize, extern_params: darray[Ast::ExternParam]&) -> ParameterForm:
             can Memory.Allocate, Abort.Panic:
-                return match declaration:
-                    Ast::Decl.Extern(name, param_start, arity, variadic, callable, return_type_name, decorators, line): extern_params[param_start.usize() + position].type_name if position < arity.usize() else sview("", 0, 0)
-                    Ast::Decl.Func(name, params, return_type, body, effects, decorators, line): parameter_type_spelling(params[position].type_expression) if position < params.count else sview("", 0, 0)
-                    _: sview("", 0, 0)
+                match declaration:
+                    Ast::Decl.Extern(_, param_start, arity, _, _, _, _, _) if position < arity.usize():
+                        parameter: Ast::ExternParam = extern_params[param_start.usize() + position]
+                        ParameterForm{name: parameter.type_name, is_reference: parameter.is_ref, is_optional: parameter.optional}
+                    Ast::Decl.Func(_, params, _, _, _, _, _) if position < params.count: parameter_form(params[position].type_expression)
+                    _: ParameterForm{name: ""}
 
         # Whether some declaration at an index < `before` is an extern with signature name `name`
         # (used so only the FIRST extern of a given name anchors the report — stateless dedup).
@@ -98,19 +109,19 @@ extend Semantic:
                         seen <- true if extern_decl_is_extern(declarations[earlier]) and extern_decl_sig_name(declarations[earlier]) == name
                 return found
 
-        # Whether a type spelling, or what it refers to, is known not to be an alias of another.
+        # Whether NAME is known not to be an alias of another type.
         def names_known_type(name: sview, table: SymbolTable&) -> bool:
             can Abort.Panic:
-                held: sview = name[:name.len - 1] if name.len > 0 and name[name.len - 1] == '&' else name
-                match held:
-                    "view" | "darray" | "array" | "dict" | "set" | "sview" | "cstr" | "dstr" | "str": true
-                    _: extern_name_is_primitive(held) or is_registered_struct(table, held)
+                match name:
+                    "view" | "darray" | "array" | "dict" | "set" | "sview" | "cstr" | "dstr" | "str" | "fn" | "tuple": true
+                    _: extern_name_is_primitive(name) or is_registered_struct(table, name) or is_enum_name(table, name)
 
-        # Whether a parameter spelled A is of another type than one spelled B: neither is an alias,
-        # and they are not the same.
-        def parameter_types_differ(a: sview, b: sview, table: SymbolTable&) -> bool:
+        # Whether A and B are parameters of different types: neither goes by an alias, and they
+        # are not the same. A reference that may be null is the same pointer as any other.
+        def parameters_differ(a: ParameterForm, b: ParameterForm, table: SymbolTable&) -> bool:
             can Abort.Panic:
-                not extern_type_names_equal(a, b) and names_known_type(a, table) and names_known_type(b, table)
+                return false if not names_known_type(a.name, table) or not names_known_type(b.name, table)
+                a.name != b.name or a.is_reference != b.is_reference or (not a.is_reference and a.is_optional != b.is_optional)
 
         # Whether the extern A and B, another extern or a definition of its name, contradict each
         # other. With other parameters B is an overload, which a call tells from A by its
@@ -126,12 +137,18 @@ extend Semantic:
                 return false if a_arity != extern_decl_arity(b)
                 both_extern: bool = extern_decl_is_extern(b)
                 for position in 0..<a_arity.usize():
-                    a_type: sview = extern_decl_param_type(a, position, extern_params)
-                    b_type: sview = extern_decl_param_type(b, position, extern_params)
-                    return false if (not extern_type_names_equal(a_type, b_type) if both_extern else parameter_types_differ(a_type, b_type, table))
+                    a_form: ParameterForm = declared_parameter_form(a, position, extern_params)
+                    b_form: ParameterForm = declared_parameter_form(b, position, extern_params)
+                    return false if (not extern_type_names_equal(a_form.name, b_form.name) if both_extern else parameters_differ(a_form, b_form, table))
                 extern_types_mismatch(extern_decl_return_name(a), extern_decl_return_name(b))
 
-        def extern_mismatch_list(declarations: darray[Ast::Decl], extern_params: darray[Ast::ExternParam]&, table: lmut SymbolTable) -> void:
+        # Whether the extern DECLARATION called NAME contradicts one of the top level's DEFINITIONS,
+        # which it declares from wherever it stands.
+        def contradicts_definition(declaration: Ast::Decl, name: sview, definitions: darray[Ast::Decl]&, extern_params: darray[Ast::ExternParam]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                any definition in definitions where not extern_decl_is_extern(definition) and extern_decl_sig_name(definition) == name and extern_pair_conflicts(declaration, definition, extern_params, table)
+
+        def extern_mismatch_list(declarations: darray[Ast::Decl], top_level: darray[Ast::Decl]&, extern_params: darray[Ast::ExternParam]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 for anchor_index in 0..<declarations.count |table| -> table:
                     anchor: Ast::Decl = declarations[anchor_index]
@@ -139,24 +156,25 @@ extend Semantic:
                     is_first_extern: bool = extern_decl_is_extern(anchor) and anchor_name != "" and not extern_earlier_extern_named(declarations, anchor_index, anchor_name)
                     # Only a first extern can report; every other anchor skips the pair scan.
                     continue if not is_first_extern
-                    conflict_found: bool =
+                    is_in_list: bool =
                         for other_index in 0..<declarations.count |hit: bool = false| -> hit:
                             hit <- true if other_index != anchor_index and extern_decl_sig_name(declarations[other_index]) == anchor_name and extern_pair_conflicts(anchor, declarations[other_index], extern_params, table)
-                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ExternImplMismatch, name: anchor_name, line: 0, expected: "", actual: ""}) if is_first_extern and conflict_found
+                    conflict_found: bool = is_in_list or contradicts_definition(anchor, anchor_name, top_level, extern_params, table)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ExternImplMismatch, name: anchor_name, line: 0, expected: "", actual: ""}) if conflict_found
 
-        def check_extern_signature_mismatch_decls(declarations: darray[Ast::Decl], extern_params: darray[Ast::ExternParam]&, table: lmut SymbolTable) -> void:
+        def check_extern_signature_mismatch_decls(declarations: darray[Ast::Decl], top_level: darray[Ast::Decl]&, extern_params: darray[Ast::ExternParam]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                table <- extern_mismatch_list(declarations, extern_params, table)
+                table <- extern_mismatch_list(declarations, top_level, extern_params, table)
                 for declaration in declarations |table| -> table:
                     match declaration:
                         Decl.Module(module_name, module_body, module_line):
-                            table <- check_extern_signature_mismatch_decls(module_body, extern_params, table)
+                            table <- check_extern_signature_mismatch_decls(module_body, top_level, extern_params, table)
                         Decl.Scoped(scoped_body, scoped_line):
-                            table <- check_extern_signature_mismatch_decls(scoped_body, extern_params, table)
+                            table <- check_extern_signature_mismatch_decls(scoped_body, top_level, extern_params, table)
                         _:
                             pass
 
     public:
         def check_extern_signature_mismatch(file: Ast::File&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                table <- check_extern_signature_mismatch_decls(file.top_decls, file.extern_params, table)
+                table <- check_extern_signature_mismatch_decls(file.top_decls, file.top_decls, file.extern_params, table)
