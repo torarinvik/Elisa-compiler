@@ -55,7 +55,17 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate]:
 
 Beside a function with the same parameters it only declares that function, and calls reach the
 definition. The results must then agree, or the compiler refuses the pair with `extern function
-"pow" declaration does not match implementation`.
+"pow" declaration does not match implementation`. An `extern` in a module declares a function
+of the top level in the same way. To reach C's function from there all the same, give the
+`extern` another name with `@link_name("pow")`.
+
+What a reference refers to counts too: `extern frexp(value: f64, exponent: mutable i32&) -> f64`
+is an overload beside `def frexp(value: f64, exponent: mutable u8&) -> f64`.
+
+A bare call picks among the functions of one module only, the first in the order of
+[imports.md](imports.md) that has any of that name. An `extern` in a module's private part is
+found like any other function there, and a function of a module that the call neither is in nor
+imports takes no part, whatever its parameters are.
 
 ## Parameter names alone do not make a different function
 

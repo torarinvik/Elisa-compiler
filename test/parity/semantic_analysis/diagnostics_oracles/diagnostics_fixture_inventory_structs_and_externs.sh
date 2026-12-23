@@ -7,11 +7,13 @@ NAMES+=(
     operators/arithmetic_and_shifts/compound_assign_optional_field
     functions/exports_and_annotations/export_beside_function
     declarations/duplicates_and_shadowing/extern_definition_result
+    declarations/duplicates_and_shadowing/extern_definition_result_in_module
 )
 EXPECTS+=(
     'argument 1 to "scaled" expects Pair, got stack Pair&'
     'argument 1 to "left_of" expects Pair&, got stack Pair?&'
     'augmented assignment requires numeric operands'
     'exported symbol "inner_name" collides with existing func'
+    'extern function "next_number" declaration does not match implementation'
     'extern function "next_number" declaration does not match implementation'
 )

@@ -43,7 +43,7 @@ extend Backend:
         # Whether the function NAME of the module OWNER, without a link name of its own, needs
         # another symbol because the C library has a function NAME. The runtime object is part of
         # what every program links with, and a test's runner calls it by its name.
-        def takes_c_library_name(owner: sview, name: sview, decorators: darray[Ast::Annotation]&, structs: StructTable&) -> bool can[Abort.Panic]:
+        def takes_c_library_name(owner: sview, name: sview, decorators: darray[Ast::Annotation], structs: StructTable&) -> bool can[Abort.Panic]:
             not declaration_is_test_entrypoint(decorators) and is_c_name_of_unit(owner, name, structs)
 
         # Whether the function or global NAME of the module OWNER goes by the name of a function
@@ -60,17 +60,72 @@ extend Backend:
             key: mutable darray[u8] = []
             LLVMGetStringAttributeAtIndex(function, LLVMAttributeIndexValue::FUNCTION, sview_to_cstr(LINK_NAME_ATTRIBUTE, key), LINK_NAME_ATTRIBUTE.len.u32()) != null
 
+        # The types of an extern's parameters, whose rows of EXTERN_PARAMS begin at START, with the
+        # scalar that a reference refers to where DECLARED has it as `void&`.
+        def full_extern_parameters(extern_params: darray[Ast::ExternParam]&, start: usize, declared: darray[ValueType]&, structs: mutable StructTable&) -> darray[ValueType] can[Abort.Panic, Memory.Allocate]:
+            for position in 0..<declared.count |full: darray[ValueType] = [], structs| -> full:
+                is_erased: bool = declared[position].kind == TypeKind.Ref and ref_target_of(declared[position], structs).kind == TypeKind.Void
+                scalar: ValueType = scalar_type_of_name(extern_params[start + position].type_name, structs.target.target_pointer_bits) if is_erased else unmodeled_type()
+                full.push(intern_ref_type(scalar, structs) if is_scalar_type(scalar) else copied_type(declared[position]))
+
+        # Notes those of the FULL types of an extern's parameters that DECLARED, the types about to
+        # be added to FNS, do not tell.
+        def note_scalar_references(fns: mutable FnTable&, full: darray[ValueType]&, declared: darray[ValueType]&) -> void can[Abort.Panic, Memory.Allocate]:
+            for position in 0..<declared.count |fns|:
+                continue if value_type_identity_equal(full[position], declared[position])
+                fns.scalar_references.parameters.push(fns.param_types.count + position)
+                fns.scalar_references.types.push(copied_type(full[position]))
+
+        # The type of the parameter in the row PARAMETER of FNS, with the scalar it refers to.
+        def full_parameter_type(fns: FnTable&, parameter: usize) -> ValueType can[Abort.Panic]:
+            for row in 0..<fns.scalar_references.parameters.count:
+                return copied_type(fns.scalar_references.types[row]) if fns.scalar_references.parameters[row] == parameter
+            copied_type(fns.param_types[parameter])
+
+        # What VALUE_TYPE, a reference or one that may be null, refers to, and unmodeled for others.
+        def referent_type(value_type: ValueType, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            ref_target_of(optional_payload_of(value_type, structs) if value_type.kind == TypeKind.Optional else value_type, structs)
+
+        # Whether FIRST and SECOND, which two reference parameters refer to, are different types.
+        # `void` stands for any, and so does a type that is not known.
+        def referents_differ(first: ValueType, second: ValueType, structs: StructTable&) -> bool can[Abort.Panic]:
+            if first.kind == TypeKind.Struct and second.kind == TypeKind.Struct:
+                structs.records.names[first.bits.usize()] != structs.records.names[second.bits.usize()]
+            else:
+                is_compared: bool = (is_scalar_type(first) or first.kind == TypeKind.Struct) and (is_scalar_type(second) or second.kind == TypeKind.Struct)
+                is_compared and not value_type_identity_equal(first, second)
+
+        def is_scalar_type(value_type: ValueType) -> bool:
+            value_type.kind in {TypeKind.Signed, TypeKind.Unsigned, TypeKind.Float, TypeKind.Bool}
+
+        # Whether DECLARED and GIVEN, which C passes alike, are parameters of different functions:
+        # a function beside a reference, a `char` beside an `i64`, or references to two types.
+        def parameters_differ(declared: ValueType, given: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            if declared.kind == TypeKind.Fn or given.kind == TypeKind.Fn:
+                declared.kind != given.kind
+            elif is_scalar_type(declared):
+                not value_type_identity_equal(declared, given)
+            else:
+                referents_differ(referent_type(declared, structs), referent_type(given, structs), structs)
+
+        # Whether the function in ROW takes PARAMETERS.
+        def row_takes(row: usize, parameters: darray[ValueType]&, fns: FnTable&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            return false if fns.param_count[row] != parameters.count
+            start: usize = fns.param_start[row]
+            for position in 0..<parameters.count |structs|:
+                declared: ValueType = full_parameter_type(fns, start + position)
+                return false if not prior_extern_type_matches(declared, parameters[position], structs) or parameters_differ(declared, parameters[position], structs)
+            true
+
         # The row of an `extern` whose symbol is SYMBOL and whose type is that of a definition with
         # PARAMETERS and RETURNED, or -1. Such a definition is what the extern declares.
         def extern_of_symbol(symbol: sview, parameters: darray[ValueType]&, returned: ValueType, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef) -> i64 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             storage: mutable darray[u8] = []
             declared: LLVMValueRef = get LLVMGetNamedFunction(m, sview_to_cstr(symbol, storage)) else return -1
             for row in 0..<fns.handles.count |structs|:
-                continue if fns.handles[row] != declared or not fns.is_extern[row] or fns.param_count[row] != parameters.count
-                start: usize = fns.param_start[row]
+                continue if fns.handles[row] != declared or not fns.is_extern[row]
                 is_scalar: bool = not cabi_is_aggregate(returned) and not (any parameter in parameters where cabi_is_aggregate(parameter) or parameter.kind == TypeKind.View)
-                agrees: bool = prior_extern_type_matches(fns.returns[row], returned, structs) and not (any position in 0..<parameters.count where not prior_extern_type_matches(fns.param_types[start + position], parameters[position], structs))
-                return row.i64() if is_scalar and agrees
+                return row.i64() if is_scalar and prior_extern_type_matches(fns.returns[row], returned, structs) and row_takes(row, parameters, fns, structs)
             -1
 
         # Whether an extern of the unit refers to FUNCTION.
@@ -86,9 +141,7 @@ extend Backend:
         def definition_taking(name: sview, parameters: darray[ValueType]&, fns: FnTable&, structs: mutable StructTable&) -> i64 can[Abort.Panic]:
             while row >= 0 |row: i64 = first_function_named(fns, name), structs|:
                 index: usize = row.usize()
-                start: usize = fns.param_start[index]
-                is_definition: bool = not fns.is_extern[index] and fns.owners[index] == "" and fns.param_count[index] == parameters.count
-                return row if is_definition and not (any position in 0..<parameters.count where not prior_extern_type_matches(fns.param_types[start + position], parameters[position], structs))
+                return row if not fns.is_extern[index] and fns.owners[index] == "" and row_takes(index, parameters, fns, structs)
                 row <- next_function_named(fns, name, row)
             -1
 
