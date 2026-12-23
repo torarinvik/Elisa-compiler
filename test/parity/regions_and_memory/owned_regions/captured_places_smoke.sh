@@ -3,6 +3,7 @@
 # whether the capture is a parameter, a field of one, an element, or a part of either, and whether
 # the effect is used in the block or in a function called from there. It was once made in the
 # region of the function that installs the handler, or of the lambda, and lost when that returned.
+# A global that a handler keeps leaves the function with its storage as well.
 #
 # Usage: test/parity/regions_and_memory/owned_regions/captured_places_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -25,6 +26,9 @@ struct Holder:
 struct Outer:
     holder: mutable Holder
     all: mutable darray[Holder]
+
+global mutable all_numbers: darray[i64]
+global mutable all_kept: Kept
 
 effect Host:
     def keep(number: i64) -> i64
@@ -49,6 +53,10 @@ handler static Numbers(numbers: mutable darray[i64]&) for Host:
     def keep(number: i64) -> i64:
         numbers.push(number)
         number
+
+handler static KeepingRest(kept: mutable Kept&) for Host:
+    def keep(number: i64) -> i64:
+        added(kept, number + 20)
 
 def every(count: i64) -> void can[Host]:
     for number in 0..<count:
@@ -122,6 +130,25 @@ def empty() -> Kept:
 def outer_of() -> Outer can[Memory.Allocate]:
     Outer{holder: Holder{kept: empty()}, all: [Holder{kept: empty()}, Holder{kept: empty()}]}
 
+def of_global() -> void can[Memory.Allocate, Abort.Panic]:
+    can Global{Read, Write}:
+        can Host with Numbers(&all_numbers):
+            every(30)
+
+def of_global_struct() -> void can[Memory.Allocate, Abort.Panic]:
+    can Global{Read, Write}:
+        can Host with Keeping(&all_kept):
+            every(20)
+        region beside(4096):
+            can Host with KeepingRest(&all_kept):
+                every(10)
+
+def of_global_field() -> void can[Memory.Allocate, Abort.Panic]:
+    can Global{Read, Write}:
+        all_kept.numbers.truncate(0)
+        can Host with Numbers(&all_kept.numbers):
+            deeper(30)
+
 def other_work() -> i64 can[Memory.Allocate]:
     other: darray[darray[i64]] = [[77 for _ in 0..<50] for _ in 0..<100]
     (sum + row.count.i64() for row in other with sum: i64 = 0)
@@ -171,7 +198,14 @@ def main() -> i64:
         return 11 if not holds(&lambda_first.kept) or not holds(&lambda_second)
         inner_lambda: mutable Kept = empty()
         by_inner_lambda(&inner_lambda)
-        12 if not holds(&inner_lambda) else 0
+        return 12 if not holds(&inner_lambda)
+        can Global{Read, Write}:
+            of_global()
+            return 13 if not numbered(&all_numbers)
+            of_global_struct()
+            return 14 if not holds(&all_kept)
+            of_global_field()
+            15 if not holds(&all_kept) else 0
 PROGRAM
 for level in -O0 -O2; do
   "$ELISAC" "$level" -emit exe -o "$work/places" "$work/places.elisa" > "$work/log" 2>&1 ||
