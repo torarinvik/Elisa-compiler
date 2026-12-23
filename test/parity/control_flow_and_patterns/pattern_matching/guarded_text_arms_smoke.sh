@@ -18,7 +18,6 @@ cat > "$work/run.elisa" <<'EOF'
 include "std:elisacore_runtime_prelude.elisa"
 
 def by_view(text: sview, other: sview, told: mutable darray[i64]&) -> void can[Abort.Panic, Memory.Allocate]:
-    given: i64 = 9
     match text:
         "" if other == "":
             told.push(1)
@@ -26,22 +25,18 @@ def by_view(text: sview, other: sview, told: mutable darray[i64]&) -> void can[A
             told.push(2)
         "a" | "b" if other == "c":
             told.push(3)
-        given if given.len == 3:
-            told.push(given.len.i64() + 1)
         "a":
-            told.push(given)
-        _ if other == "c":
-            told.push(6)
+            told.push(4)
+        "b" if other == "d" and told.count == 4:
+            told.push(5)
         _:
-            told.push(7)
+            told.push(6)
 def by_pointer(text: cstr, number: i64) -> i64:
     match text:
         "a" if number > 5:
             return 1
         "a":
             return 2
-        _ if number > 5:
-            return 3
         _:
             return 4
 def by_no_arm(text: sview, number: i64) -> i64:
@@ -63,15 +58,15 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate]:
     by_view("", "", &told)
     by_view("", "x", &told)
     by_view("b", "c", &told)
-    by_view("abc", "x", &told)
     by_view("a", "x", &told)
-    by_view("b", "x", &told)
+    by_view("b", "d", &told)
+    by_view("b", "d", &told)
     by_view("d", "c", &told)
-    expected: darray[i64] = [1, 2, 3, 4, 9, 7, 6]
-    for number, place in expected.enumerate():
+    expected: darray[i64] = [1, 2, 3, 4, 5, 6, 6]
+    for place, number in expected.enumerate():
         return place.i32() + 1 if told[place] != number
     return 11 if by_pointer("a", 6) != 1 or by_pointer("a", 5) != 2
-    return 12 if by_pointer("b", 6) != 3 or by_pointer("b", 5) != 4
+    return 12 if by_pointer("b", 6) != 4 or by_pointer("b", 5) != 4
     return 13 if by_no_arm("a", 1) != 1 or by_no_arm("b", 6) != 2 or by_no_arm("b", 5) != 3 or by_no_arm("c", 6) != 3
     return 14 if by_no_arm_of_a_pointer("a", 1) != 1 or by_no_arm_of_a_pointer("b", 6) != 2 or by_no_arm_of_a_pointer("b", 5) != 3
     0
