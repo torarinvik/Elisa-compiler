@@ -9,7 +9,7 @@ compares it with the one that was sent, and `note` prints each that differs.
 
 The first signatures are not random: they put one to four views after each number of integers
 or floating point numbers from none to nine, so that every register is once the last free one.
-With `plain` there are only views and numbers that fill a register.
+With `plain` there are only views and numbers of up to 64 bits.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 INTEGERS = {"i8": "int8_t", "u8": "uint8_t", "i16": "int16_t", "u16": "uint16_t", "i32": "int32_t", "u32": "uint32_t", "i64": "int64_t", "u64": "uint64_t"}
+NARROW = ("i8", "u8", "i16", "u16")
 FLOATS = {"f32": "float", "f64": "double"}
 SCALARS = {**INTEGERS, **FLOATS, "bool": "bool"}
 # Only outside structs: C aligns them to 16 bytes, further than a struct may be here.
@@ -28,7 +29,7 @@ VIEWED = ["i32", "f32", "f64", "u8"]
 MOST_ARGUMENTS = 14
 MOST_BEFORE, MOST_VIEWS = 9, 4
 PLACED = 2 * (MOST_BEFORE + 1) * MOST_VIEWS
-PLAIN = ["i32", "u32", "i64", "u64", "f32", "f64"]
+PLAIN = [*NARROW, "bool", "i32", "u32", "i64", "u64", "f32", "f64"]
 VIEW_ITEMS = 6
 WAYS = ["c function", "c function value", "c calls export", "c calls callback"]
 
@@ -109,6 +110,14 @@ def elisa_value(kind: object, value: object) -> str:
     return str(value).lower() if kind == "bool" else str(value)
 
 
+def elisa_passed(kind: object, value: object) -> str:
+    """VALUE as Elisa passes or returns it. A narrow integer is cut from a wider number that no
+    optimiser knows, so the rest of its register is not what C relies on until it is extended."""
+    if kind not in NARROW:
+        return elisa_value(kind, value)
+    return f"unknown({value + 5 * 2 ** int(kind[1:])}).{kind}()"
+
+
 def c_value(kind: object, value: object) -> str:
     if isinstance(kind, Struct):
         parts = ["{" + ", ".join(c_value(field, item) for item in part) + "}" if items else c_value(field, part) for (_, field, items), part in zip(kind.fields, value)]
@@ -135,7 +144,9 @@ def differences(kind: object, value: object, place: str, in_c: bool) -> list[str
         length = f"{place}_length" if in_c else f"{place}.count"
         last = f"items_{kind.item}[{value - 1}]"
         return [f"{length} != {value}", f"{place}[{value - 1}] != {last}"]
-    return [f"{place} != {literal(kind, value)}"]
+    # A comparison of its own width would not show what stands above a narrow number.
+    held = f"unknown({place})" if in_c and kind in NARROW else place
+    return [f"{held} != {literal(kind, value)}"]
 
 
 def c_parameters(kinds: list[object]) -> str:
@@ -159,6 +170,7 @@ def write_calls(directory: Path, seed: int, first: int, count: int, plain: bool)
         elisa.append("")
         c.append(f"typedef struct {{ {' '.join(f'{c_type(kind)} {name}' + (f'[{items}]' if items else '') + ';' for name, kind, items in struct.fields)} }} {struct.name};")
     elisa.append("extern note(way: i32, signature: i32, argument: i32) -> void")
+    elisa.append("extern unknown(value: i64) -> i64")
     elisa.append("extern call_exports() -> void")
     elisa.append("extern mistakes() -> i32\n")
     for item in VIEWED:
@@ -173,7 +185,7 @@ def write_calls(directory: Path, seed: int, first: int, count: int, plain: bool)
         returned = random_value(rng, result)
         parameters = ", ".join(f"a{index}: {elisa_type(kind)}" for index, kind in enumerate(kinds))
         function_type = f"fn({', '.join(map(elisa_type, kinds))}) -> {elisa_type(result)}"
-        elisa_values = ", ".join(map(elisa_value, kinds, values))
+        elisa_values = ", ".join(map(elisa_passed, kinds, values))
         c_values = ", ".join(map(c_value, kinds, values))
         c_result = c_type(result)
 
@@ -196,8 +208,8 @@ def write_calls(directory: Path, seed: int, first: int, count: int, plain: bool)
             # With and without the convention, which says how a view is declared to LLVM.
             f"{'@callconv(c)' + chr(10) if signature % 3 else ''}extern take_{signature}({parameters}) -> {elisa_type(result)}",
             f"extern call_{signature}(action: {function_type}) -> void",
-            f"def exported_{signature}({parameters}) -> {elisa_type(result)}:", *notes(2, False), f"    {elisa_value(result, returned)}\n",
-            f"def called_{signature}({parameters}) -> {elisa_type(result)}:", *notes(3, False), f"    {elisa_value(result, returned)}\n",
+            f"def exported_{signature}({parameters}) -> {elisa_type(result)}:", *notes(2, False), f"    {elisa_passed(result, returned)}\n",
+            f"def called_{signature}({parameters}) -> {elisa_type(result)}:", *notes(3, False), f"    {elisa_passed(result, returned)}\n",
             f"export fn export_{signature}({parameters}) -> {elisa_type(result)} = exported_{signature}\n",
             f"def pass_{signature}():",
             f"    direct: {elisa_type(result)} = take_{signature}({elisa_values})", result_note(0, "direct", False),
@@ -217,6 +229,7 @@ def write_calls(directory: Path, seed: int, first: int, count: int, plain: bool)
     names = ", ".join(f'"{way}"' for way in WAYS)
     head = [
         "#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>", "#include <stdio.h>",
+        "__attribute__((noinline)) int64_t unknown(int64_t value) { return value; }",
         "static int32_t noted;", "int32_t mistakes(void) { return noted; }",
         f"static const char *const ways[] = {{{names}}};",
         "void note(int32_t way, int32_t signature, int32_t argument) {", "    noted++;",

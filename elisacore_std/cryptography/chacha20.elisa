@@ -1,0 +1,144 @@
+"""
+The ChaCha20 cipher (RFC 8439, section 2.4) and HChaCha20, which makes a key out of a key and a
+nonce. Both only add, combine and rotate 32-bit words by fixed counts, so their time depends on
+nothing but the length.
+
+Encrypted alone, a message can be changed on its way without a trace. So this is a part for
+`std:cryptography/chacha20_poly1305.elisa` and `xchacha20_poly1305.elisa`: use those.
+"""
+
+module ChaCha20:
+    public:
+        const KEY_BYTES: usize = 32
+        const BLOCK_BYTES: usize = 64
+
+        # The words of a block before its rounds: four constants, the key, the number of the block
+        # and three words of the nonce.
+        def start(key: view[u8], first: u32, nonce: u32[3]) -> u32[16] can[Abort.Panic]:
+            requires key.len == KEY_BYTES
+            [Constants[place] if place < 4 else word_at(key, (place - 4) * 4) if place < 12 else first if place == 12 else nonce[place - 13] for place in 0..<16]
+
+        # Combines `input` with the key stream from the block of `state` on, into `output`.
+        def combine(state: u32[16], input: view[u8], output: mutable view[u8]) -> void can[Abort.Panic]:
+            requires input.len == output.len
+            for batch in 0..<((input.len + BATCH_BYTES - 1) / BATCH_BYTES):
+                first: usize = batch * BATCH_BYTES
+                end: usize = first + BATCH_BYTES if input.len - first > BATCH_BYTES else input.len
+                combine_batch(numbered(state, (batch * LANES).u32()), input[first:end], output[first:end])
+
+        # The key stream of one block.
+        def block(state: u32[16]) -> u32[16]:
+            mixed: u32[16] = rounds(state)
+            [mixed[place] + state[place] for place in 0..<16]
+
+        # HChaCha20: eight words that `key` and 16 bytes of `nonce` give, as unforeseeable as `key`.
+        def subkey(key: view[u8], nonce: view[u8]) -> u32[8] can[Abort.Panic]:
+            requires key.len == KEY_BYTES and nonce.len == 16
+            mixed: u32[16] = rounds(start(key, word_at(nonce, 0), [word_at(nonce, 4), word_at(nonce, 8), word_at(nonce, 12)]))
+            [mixed[place] if place < 4 else mixed[place + 8] for place in 0..<8]
+
+        # Four bytes from `first` on, the least significant first.
+        def word_at(bytes: view[u8], first: usize) -> u32 can[Abort.Panic]:
+            requires bytes.len >= 4 and first <= bytes.len - 4
+            bytes[first].u32() | (bytes[first + 1].u32() << 8) | (bytes[first + 2].u32() << 16) | (bytes[first + 3].u32() << 24)
+
+        # Byte `place` of a row of words.
+        def byte_of[COUNT: usize](words: u32[COUNT], place: usize) -> u8:
+            requires place < COUNT * 4
+            ((words[place / 4] >> ((place % 4) * 8).u32()) & 255).u8()
+
+    private:
+        # "expand 32-byte k".
+        const Constants: u32[4] = [0x61707865, 0x3320646e, 0x79622d32, 0x6b206574]
+
+        def numbered(state: u32[16], number: u32) -> u32[16]:
+            [state[place] + number if place == 12 else state[place] for place in 0..<16]
+
+        # How many blocks are worked on side by side. The compiler makes vector instructions of the
+        # loops over them, for which fewer would be too short.
+        const LANES: usize = 16
+        const BATCH_BYTES: usize = 1024
+        # Up to this many bytes, one block after another is faster.
+        const FEW_BYTES: usize = 192
+
+        def combine_batch(state: u32[16], input: view[u8], output: mutable view[u8]) -> void can[Abort.Panic]:
+            requires input.len <= BATCH_BYTES and output.len == input.len
+            stream: mutable u8[1024] = []
+            if input.len <= FEW_BYTES:
+                one_by_one(state, (input.len + BLOCK_BYTES - 1) / BLOCK_BYTES, &stream)
+            else:
+                side_by_side(state, &stream)
+            for index in 0..<input.len:
+                output[index] <- input[index] ^ stream[index]
+
+        # Puts the first `count` blocks of the key stream into `stream`. Returning it would leave
+        # copies on the stack, more than `Secrets::clear_stack` should have to reach.
+        def one_by_one(state: u32[16], count: usize, stream: mutable u8[1024]&) -> void:
+            requires count <= LANES
+            for number in 0..<count:
+                words: u32[16] = block(numbered(state, number.u32()))
+                for index in 0..<BLOCK_BYTES:
+                    stream[number * BLOCK_BYTES + index] <- byte_of[16](words, index)
+
+        # Puts sixteen blocks of the key stream into `stream`. Word w of block b is worked on at
+        # 16 * w + b.
+        def side_by_side(state: u32[16], stream: mutable u8[1024]&) -> void:
+            start: u32[256] = [state[place / LANES] + ((place % LANES).u32() if place / LANES == 12 else 0) for place in 0..<256]
+            mixed: mutable u32[256] = start
+            for _ in 0..<10:
+                quarters(&mixed, 0, 4, 8, 12)
+                quarters(&mixed, 1, 5, 9, 13)
+                quarters(&mixed, 2, 6, 10, 14)
+                quarters(&mixed, 3, 7, 11, 15)
+                quarters(&mixed, 0, 5, 10, 15)
+                quarters(&mixed, 1, 6, 11, 12)
+                quarters(&mixed, 2, 7, 8, 13)
+                quarters(&mixed, 3, 4, 9, 14)
+            for lane in 0..<LANES:
+                for word in 0..<16:
+                    value: u32 = mixed[word * LANES + lane] + start[word * LANES + lane]
+                    place: usize = lane * BLOCK_BYTES + word * 4
+                    # Four stores side by side, which the compiler joins into one.
+                    stream[place] <- (value & 255).u8()
+                    stream[place + 1] <- ((value >> 8) & 255).u8()
+                    stream[place + 2] <- ((value >> 16) & 255).u8()
+                    stream[place + 3] <- (value >> 24).u8()
+
+        # The quarter round on the same four words of every block, which change in place.
+        def quarters(words: mutable u32[256]&, a: usize, b: usize, c: usize, d: usize) -> void:
+            requires a < 16 and b < 16 and c < 16 and d < 16
+            for lane in 0..<LANES:
+                first_a: u32 = words[a * LANES + lane] + words[b * LANES + lane]
+                first_d: u32 = rotated(words[d * LANES + lane] ^ first_a, 16)
+                first_c: u32 = words[c * LANES + lane] + first_d
+                first_b: u32 = rotated(words[b * LANES + lane] ^ first_c, 12)
+                second_a: u32 = first_a + first_b
+                second_d: u32 = rotated(first_d ^ second_a, 8)
+                second_c: u32 = first_c + second_d
+                words[a * LANES + lane] <- second_a
+                words[b * LANES + lane] <- rotated(first_b ^ second_c, 7)
+                words[c * LANES + lane] <- second_c
+                words[d * LANES + lane] <- second_d
+
+        def rotated(word: u32, count: u32) -> u32:
+            requires count > 0 and count < 32
+            (word << count) | (word >> (32 - count))
+
+        # A column round and a diagonal round, ten times.
+        def rounds(start: u32[16]) -> u32[16]:
+            for _ in 0..<10 |state: u32[16] = start| -> state:
+                columns: u32[16] = quarter(quarter(quarter(quarter(state, 0, 4, 8, 12), 1, 5, 9, 13), 2, 6, 10, 14), 3, 7, 11, 15)
+                state <- quarter(quarter(quarter(quarter(columns, 0, 5, 10, 15), 1, 6, 11, 12), 2, 7, 8, 13), 3, 4, 9, 14)
+
+        # The quarter round on the words at four places.
+        def quarter(state: u32[16], a: usize, b: usize, c: usize, d: usize) -> u32[16]:
+            requires a < 16 and b < 16 and c < 16 and d < 16
+            first_a: u32 = state[a] + state[b]
+            first_d: u32 = rotated(state[d] ^ first_a, 16)
+            first_c: u32 = state[c] + first_d
+            first_b: u32 = rotated(state[b] ^ first_c, 12)
+            second_a: u32 = first_a + first_b
+            second_d: u32 = rotated(first_d ^ second_a, 8)
+            second_c: u32 = first_c + second_d
+            second_b: u32 = rotated(first_b ^ second_c, 7)
+            [second_a if place == a else second_b if place == b else second_c if place == c else second_d if place == d else state[place] for place in 0..<16]

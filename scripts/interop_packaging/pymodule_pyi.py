@@ -264,6 +264,17 @@ def render_error_payload_types(
     return lines, aliases
 
 
+def raised_enums(functions: list[dict]) -> list[str]:
+    """Return the error enums that the functions raise, each once, in the order of the manifest."""
+    named = [
+        family
+        for function in functions
+        for family in [function.get("raises"), *function.get("raises_also", [])]
+        if isinstance(family, str) and family
+    ]
+    return list(dict.fromkeys(named))
+
+
 def render_error_payload_annotations(
     manifest: dict,
     struct_aliases: dict[str, str],
@@ -272,7 +283,10 @@ def render_error_payload_annotations(
 ) -> dict[str, str]:
     """Return the most precise `.payload` annotation for each exported error family."""
     annotations: dict[str, str] = {}
-    for function in manifest.get("functions", []):
+    functions = manifest.get("functions", [])
+    # An enum may be raised with its values by one function, and by another one that names only
+    # variants without a value. The first says what a payload can be.
+    for function in sorted(functions, key=lambda function: not function.get("payload")):
         family = function.get("raises")
         if not isinstance(family, str) or not family or family in annotations:
             continue
@@ -290,6 +304,8 @@ def render_error_payload_annotations(
             # ``payload = None``. Keep the family-specific stub precise while the
             # base ElisaError remains broad for module-wide catches.
             annotations[family] = qualified_type_symbol("None", type_context)
+    for family in raised_enums(functions):
+        annotations.setdefault(family, qualified_type_symbol("None", type_context))
     return annotations
 
 
@@ -325,12 +341,8 @@ def render(manifest: dict) -> str:
     validate_manifest(manifest)
     structs = interface_structs(manifest)
     error_classes: dict[str, str] = {}
-    for function in manifest.get("functions", []):
-        family = function.get("raises")
-        if not isinstance(family, str) or not family:
-            continue
-        if family not in error_classes:
-            error_classes[family] = identifier_fragment(family, f"ElisaError{len(error_classes)}")
+    for family in raised_enums(manifest.get("functions", [])):
+        error_classes[family] = identifier_fragment(family, f"ElisaError{len(error_classes)}")
 
     reserved_names = {
         name
@@ -584,7 +596,7 @@ def render(manifest: dict) -> str:
         for renamed_parameter in renamed_parameters:
             lines.append(f"# {renamed_parameter}")
         if function.get("raises"):
-            lines.append(f"# raises {function['raises']}")
+            lines.append(f"# raises {', '.join(raised_enums([function]))}")
             payload = function.get("payload")
             if payload == "struct":
                 payload_alias = payload_aliases.get(

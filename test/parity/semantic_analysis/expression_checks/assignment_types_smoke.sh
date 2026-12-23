@@ -52,6 +52,13 @@ refused.elisa:158:5-9: cannot assign int to cstr
 refused.elisa:159:20-25: tuple element 1 (name) expects sview, got mutable sview&
 refused.elisa:163:5-10: cannot assign mutable darray[i64]& to darray[i64]
 refused.elisa:164:5-8: cannot assign mutable Shapes.Box& to Shapes.Box
+refused.elisa:178:5-11: cannot assign i64 to i64&
+refused.elisa:179:5-11: cannot assign i64 to i64&
+refused.elisa:180:5-11: cannot assign Shapes.Box to Shapes.Box&
+refused.elisa:181:5-11: cannot assign darray[i64] to darray[i64]&
+refused.elisa:182:5-11: cannot assign int[2] to i64[2]&
+refused.elisa:183:5-11: cannot assign i64 to i64&?
+refused.elisa:184:5-11: cannot assign i64 to mutable i64&
 refused.elisa:42:20-25: tuple element 1 (left) expects i64, got sview
 refused.elisa:42:27-31: tuple element 2 (right) expects sview, got i64
 refused.elisa:47:20-25: tuple element 1 (left) expects i64 | Missing, got i64 | Broken

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The low bit of a function value marks a closure. x86 code may start at any byte, so every
-# function defined for an x86 target must ask for an even address; a plain function at an odd
-# one would be called as a closure. Other targets align their instructions themselves. A lambda
-# that captures nothing is a constant closure, allocated by nobody.
+# On 32-bit x86 the low bit of a function value marks a closure. Its code may start at any
+# byte, so every function defined for it must ask for an even address; a plain function at an
+# odd one would be called as a closure. On other targets no function has the mark, wherever it
+# starts. A lambda that captures nothing is a constant closure, allocated by nobody.
 #
 # Usage: test/parity/backend_and_llvm/export_abi/function_value_alignment_smoke.sh
 #   ELISA_STAGE1_BIN overrides the compiler.
@@ -42,8 +42,9 @@ constants="$(grep -c '^@lambda.closure[.0-9]* = private constant' "$WORK/closure
 [[ "$allocations" -eq 2 ]] || fail "$allocations allocations for one capturing lambda, not 2"
 [[ "$constants" -eq 1 ]] || fail "$constants constant closures for one lambda that captures nothing"
 
-expect_alignment x86_64-unknown-linux-gnu all
-expect_alignment x86_64-apple-macosx14.0.0 all
+expect_alignment i686-unknown-linux-gnu all
+expect_alignment x86_64-unknown-linux-gnu none
+expect_alignment x86_64-apple-macosx14.0.0 none
 expect_alignment aarch64-unknown-linux-gnu none
 
 for level in O0 O2; do
@@ -57,4 +58,4 @@ for level in O0 O2; do
 done
 
 [[ "$failures" -eq 0 ]] || exit 1
-echo 'function value alignment smoke OK: x86 functions leave the closure bit clear; capture-free lambdas allocate nothing'
+echo 'function value alignment smoke OK: 32-bit x86 functions leave the closure bit clear; capture-free lambdas allocate nothing'
