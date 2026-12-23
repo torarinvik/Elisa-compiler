@@ -19,8 +19,10 @@ typedef void operation(const unsigned char *secret, size_t secret_length, unsign
 operation wiped_after_use, wiped_from_stack, left_on_stack;
 operation wiped_codes_whole, wiped_codes_in_parts, traces_of_codes;
 operation wiped_signing, traces_of_signing, wiped_deriving, traces_of_deriving;
+operation wiped_agreeing, traces_of_agreeing;
 
-enum { SECRET = 64, STACK = 1 << 20, PIECE = 8, CODES = 320, SIGNING = 400, DERIVING = 96, TRACES = CODES + SIGNING + DERIVING };
+enum { SECRET = 64, STACK = 1 << 20, PIECE = 8, CODES = 320, SIGNING = 400, DERIVING = 96, AGREEING = 32 };
+enum { TRACES = CODES + SIGNING + DERIVING + AGREEING };
 
 static size_t released, released_unwiped;
 static unsigned char secret[SECRET];
@@ -92,6 +94,8 @@ int main(void) {
     traces_of_codes(secret, SECRET, traces, CODES);
     traces_of_signing(secret, SECRET, traces + CODES, SIGNING);
     traces_of_deriving(secret, SECRET, traces + CODES + SIGNING, DERIVING);
+    traces_of_agreeing(secret, SECRET, traces + CODES + SIGNING + DERIVING, AGREEING);
+    released = released_unwiped = 0;
     leaves_on_stack(wiped_after_use);
     CHECK(released == 1);
     CHECK(released_unwiped == 0);
@@ -105,6 +109,10 @@ int main(void) {
     released = 0;
     CHECK(!leaves_on_stack(wiped_signing));
     CHECK(released == 1);
+    CHECK(released_unwiped == 0);
+    released = 0;
+    CHECK(!leaves_on_stack(wiped_agreeing));
+    CHECK(released == 2);
     CHECK(released_unwiped == 0);
     /* Were this not found, the search above would prove nothing. */
     CHECK(leaves_on_stack(left_on_stack));

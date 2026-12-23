@@ -1,0 +1,116 @@
+# When the LLVM body of a struct is set.
+#
+# An enum with payloads is as large as its largest payload, and a payload that is a struct, a
+# table or another such enum has a known size only once the fields of all structs are registered.
+# A field `head: Head`, `head: Head?` or `heads: Head[2]` has that size written into the struct,
+# so the body of the struct waits for it. A field that is a struct refers to that struct by its
+# name, and does not have to wait.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        struct WaitingLayout:
+            slot: usize
+            is_packed: bool
+
+        struct StructLayouts:
+            payload_sizes_known: mutable bool = false
+            waiting: mutable darray[WaitingLayout] = []
+
+        # Whether the size of an enum with payloads is part of how a field of this type is written.
+        def field_has_payload_size(field_type: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            match field_type.kind:
+                TypeKind.PayloadEnum: true
+                TypeKind.Optional: field_has_payload_size(optional_payload_of(field_type, structs), structs)
+                TypeKind.Array: field_has_payload_size(array_element_of(field_type, structs), structs)
+                _: false
+
+        # Set the body of the struct at SLOT from its registered fields, or let it wait.
+        def lay_out_struct(slot: usize, is_packed: bool, structs: mutable StructTable&, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            first: usize = structs.records.field_start[slot]
+            fields: darray[ValueType] = [copied_type(structs.records.field_types[field]) for field in first..<first + structs.records.field_count[slot]]
+            if not structs.layouts.payload_sizes_known and (any field in fields where field_has_payload_size(field, structs)):
+                structs.layouts.waiting.push(WaitingLayout{slot: slot, is_packed: is_packed})
+                return
+            elements: mutable darray[LLVMTypeRef] = [llvm_type_of(field, structs, ctx) for field in fields]
+            elements_pointer: void&? = null if elements.count == 0 else (&elements[0]).cast[void&] can Unsafe.PointerCast
+            LLVMStructSetBody(structs.records.handles[slot], elements_pointer, elements.count.u32(), 1 if is_packed else 0)
+
+        # Whether the size of this type is known only once the fields of all structs are.
+        def size_waits_for_fields(value_type: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            match value_type.kind:
+                TypeKind.Struct: true
+                TypeKind.PayloadEnum: true
+                TypeKind.Optional: size_waits_for_fields(optional_payload_of(value_type, structs), structs)
+                TypeKind.Array: size_waits_for_fields(array_element_of(value_type, structs), structs)
+                _: false
+
+        # The words that a row of the packed enum at ENUM_INDEX needs for its largest payload.
+        def packed_enum_payload_words(enum_index: usize, structs: mutable StructTable&) -> u32 can[Abort.Panic]:
+            first: usize = structs.packed_enums.packed_variant_start[enum_index]
+            for variant in first..<first + structs.packed_enums.packed_variant_count[enum_index] |structs, words: u32 = structs.packed_enums.packed_payload_words[enum_index]| -> words:
+                continue if not structs.packed_enums.packed_has_payload[variant]
+                needed: u32 = packed_payload_word_count(structs.packed_enums.packed_payloads[variant], structs.packed_enums.packed_field_type_count[variant], structs)
+                words <- needed if needed > words
+
+        # Size the rows of the packed enums again, now that every payload has its size. The rows
+        # of a hierarchy are in the store of its root.
+        def finalize_packed_payload_words(structs: mutable StructTable&) -> void can[Abort.Panic]:
+            for enum_index in 0..<structs.packed_enums.packed_names.count |structs|:
+                words: u32 = packed_enum_payload_words(enum_index, structs)
+                structs.packed_enums.packed_payload_words[enum_index] <- words
+                root: sview = packed_hierarchy_root_name_at_slot(structs, enum_index.i64())
+                for candidate in 0..<structs.packed_enums.packed_names.count |structs|:
+                    continue if structs.packed_enums.packed_names[candidate] != root or packed_owner_at(structs, candidate) != packed_owner_at(structs, enum_index)
+                    structs.packed_enums.packed_payload_words[candidate] <- words if words > structs.packed_enums.packed_payload_words[candidate]
+            structs.packed_layouts.layout_epoch <- structs.packed_layouts.layout_epoch + 1
+
+        # Register the fields of all structs of FILE, then the sizes of its enums, and then set
+        # the bodies that waited for these.
+        def lay_out_structs(file: Ast::File&, structs: mutable StructTable&, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            set_struct_bodies_from_metadata(file, structs, ctx)
+            finalize_payload_enum_words(structs)
+            structs.layouts.payload_sizes_known <- true
+            for index in 0..<structs.layouts.waiting.count |structs, ctx|:
+                waiting: WaitingLayout = structs.layouts.waiting[index]
+                lay_out_struct(waiting.slot, waiting.is_packed, structs, ctx)
+            structs.layouts.waiting.clear()
+            finalize_packed_payload_words(structs)
+
+        # Whether the body of the struct at SLOT holds its fields as they are written elsewhere.
+        # A type is one object in LLVM, so that this compares addresses.
+        def struct_holds_its_fields(slot: usize, structs: mutable StructTable&, ctx: LLVMContextRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            body: LLVMTypeRef = structs.records.handles[slot]
+            count: usize = structs.records.field_count[slot]
+            return false if LLVMCountStructElementTypes(body) != count.u32()
+            first: usize = structs.records.field_start[slot]
+            for field in 0..<count |structs, holds: bool = true| -> holds:
+                field_type: LLVMTypeRef = llvm_type_of(copied_type(structs.records.field_types[first + field]), structs, ctx)
+                holds <- false if LLVMStructGetTypeAtIndex(body, field.u32()) != field_type
+
+        # Whether the enum with payloads at SLOT has room for each of its variants.
+        def enum_holds_its_payloads(slot: usize, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            first: usize = structs.payload_enums.penum_variant_start[slot]
+            room: u32 = structs.payload_enums.penum_payload_words[slot]
+            for variant in first..<first + structs.payload_enums.penum_variant_count[slot] |structs, holds: bool = true| -> holds:
+                field: usize = structs.payload_enums.penum_field_type_start[variant]
+                words: u32 = for field_type in structs.payload_enums.penum_field_types[field:field + structs.payload_enums.penum_field_type_count[variant]] |structs, total: u32 = 0| -> total:
+                    total <- total + payload_type_words(copied_type(field_type), structs)
+                holds <- false if words > room
+
+        # The last check of a module: a struct or an enum that is smaller than what is stored in
+        # it would be written past its end. Records each one that is, and returns how many.
+        def record_wrong_layouts(structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> usize can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            wrong_structs: darray[usize] = [slot for slot in 0..<structs.records.names.count if structs.records.field_count[slot] != 0 and not struct_holds_its_fields(slot, structs, ctx)]
+            for slot in wrong_structs |structs, m, ctx|:
+                record_wrong_layout(structs.records.names[slot], m, ctx)
+            wrong_enums: darray[usize] = [slot for slot in 0..<structs.payload_enums.penum_names.count if structs.payload_enums.penum_names[slot] != "" and not enum_holds_its_payloads(slot, structs)]
+            for slot in wrong_enums |structs, m, ctx|:
+                record_wrong_layout(structs.payload_enums.penum_names[slot], m, ctx)
+            wrong_structs.count + wrong_enums.count
+
+        def record_wrong_layout(name: sview, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate]:
+            reason: mutable darray[u8] = []
+            reason.extend(name)
+            reason.extend(" (its layout has no room for its fields; this is a fault of the compiler)")
+            record_declined_function(bytes_view_range(reason, 0, reason.count), m, ctx)
