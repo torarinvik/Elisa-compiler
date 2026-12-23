@@ -4,6 +4,9 @@
 # effect it handles and the helpers that perform that one do not name `Asked`. A function that
 # installs the handler may leave `Asked` to its caller by naming it in its row, also through several
 # functions, for several callers with handlers of their own, and in a library that nobody calls.
+# The programs in test/fixtures/effects/handler_forwarding cover the effect that the clause itself
+# handles: through several levels, in loops, across modules, for a generic handler, with an operation
+# that raises, with captures that change or grow, and with two effects that ask for each other.
 #
 # Usage: test/parity/effects_and_concurrency/effects/handler_outer_effect_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -120,6 +123,21 @@ expect_rejection no_outer_handler 'the clause "number" of an installed handler p
 sed 's/i32 can\[Asked\]:$/i32:/' "$work/memories.elisa" > "$work/undeclared.elisa"
 printf 'def main() -> i32:\n    0\n' >> "$work/undeclared.elisa"
 expect_rejection undeclared 'abstract effect operation Asked.number requires an installed handler; if an outer handler serves it, write can[Asked] on this clause'
+
+for source in "$REPO_ROOT"/test/fixtures/effects/handler_forwarding/*.elisa; do
+  name="$(basename "$source" .elisa)"
+  case "$name" in *.neg) continue ;; esac
+  for level in -O0 -O2; do
+    if ! "$ELISAC" $level -emit exe -o "$work/$name" "$source" > "$work/out.txt" 2>&1; then
+      fail "$name $level: rejected: $(grep -v 'warning:' "$work/out.txt" | head -1 || true)"
+    else
+      "$work/$name" || fail "$name $level: exited $?"
+    fi
+  done
+done
+cp "$REPO_ROOT"/test/fixtures/effects/handler_forwarding/*.neg.elisa "$work"
+expect_rejection no_outer_handler.neg 'the clause "value" of an installed handler performs abstract effect "Ask", which requires an installed handler around it'
+expect_rejection recursive_installation.neg 'effectful helper "down" requires an installed handler for abstract effect "Ask"'
 
 [ "$failures" -eq 0 ] || { echo "handler outer effect smoke: $failures failure(s)" >&2; exit 1; }
 echo "handler outer effect smoke OK"

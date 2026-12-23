@@ -162,6 +162,30 @@ def main() -> i32:
         whole() - 6
 ```
 
+A clause runs outside its own installation. So its request goes to the next
+handler further out that serves the effect, and never back to itself. That also
+holds where the clause asks for the effect that it handles:
+
+```elisa
+effect Asked:
+    def number(place: usize) -> i32
+
+handler static Counting(count: mutable view[i32]) for Asked:
+    def number(place: usize) -> i32 can[Asked]:
+        count[0] <- count[0] + 1
+        Asked.number(place)
+
+def counted(count: mutable view[i32]) -> i32 can[Asked]:
+    can Asked with Counting(count):
+        return Asked.number(1) + Asked.number(2)
+```
+
+Each request is a direct call: the compiler makes a copy of a clause, as of a
+helper, for the handlers around each place that installs its handler. Therefore
+a function may not call itself for an effect that it handles inside its own
+installation of that effect. Each round would add one more handler, and the call
+is refused as one without a handler.
+
 Checked by `test/parity/effects_and_concurrency/effects/handler_outer_effect_smoke.sh`.
 
 An installation names a handler declared in a module by its path, as in
