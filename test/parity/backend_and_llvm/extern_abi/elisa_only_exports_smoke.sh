@@ -44,7 +44,7 @@ diff "$WORK/exported.txt" "$WORK/shown.txt" >&2 || fail "the object shows someth
 "$STAGE1" -emit header -o "$WORK/provider.h" "$FIXTURES/provider.elisa"
 [[ "$(grep -c "^// [a-z_]* is left out: it passes a protocol's package, which only Elisa can\.$" "$WORK/provider.h")" -eq 12 ]] || fail "the header does not name what it leaves out"
 grep -Fxq 'int64_t twice(int64_t arg0);' "$WORK/provider.h" || fail "the header lacks a function that C can call"
-grep -Fxq 'int64_t number_of(Named *arg0);' "$WORK/provider.h" || fail "the header lacks a function that takes a reference"
+grep -Fxq 'int64_t number_of(const Named *arg0);' "$WORK/provider.h" || fail "the header lacks a function that takes a reference"
 ! grep -q '^struct Named' "$WORK/provider.h" || fail "the header lays out a struct that holds a package"
 clang -std=c11 -Wall -Werror -fsyntax-only -x c "$WORK/provider.h"
 clang -Wall -Werror -fsyntax-only -x c++ "$WORK/provider.h"
