@@ -17,22 +17,22 @@ run_case() {
     cases=$((cases+1))
     cat > "$WORK/$name.elisa"
     output="$("$RPT" < "$WORK/$name.elisa")"
-    if ! printf '%s\n' "$output" | grep -q '^P 0$'; then
+    if ! grep -q '^P 0$' <<< "$output"; then
         printf 'FAIL %s: source did not parse\n%s\n' "$name" "$output" >&2
         failed=$((failed+1))
         return
     fi
     if [ "$expected" = clean ]; then
-        if ! printf '%s\n' "$output" | grep -q '^D 0$'; then
+        if ! grep -q '^D 0$' <<< "$output"; then
             printf 'FAIL %s: expected no diagnostics\n%s\n' "$name" "$output" >&2
             failed=$((failed+1))
         fi
-    elif ! printf '%s\n' "$output" | grep -Fq "$expected"; then
+    elif ! grep -Fq "$expected" <<< "$output"; then
         printf 'FAIL %s: missing %s\n%s\n' "$name" "$expected" "$output" >&2
         failed=$((failed+1))
     fi
-    if printf '%s\n' "$output" | grep -q '^S '; then
-        if ! printf '%s\n' "$output" | awk -v expected="$expected" -v name="$name" '/^S /{severity=$2} /requires can\[Global\]/{if(severity==1)global_error=1} /requires can\[Unsafe\]/{if(severity==1)unsafe_error=1} END{if((expected ~ /requires can\[Global\]/) && name!="immutable_call_legacy_opt_in" && !global_error)exit 1; if(expected ~ /requires can\[Unsafe\]/ && !unsafe_error)exit 1}'; then
+    if grep -q '^S ' <<< "$output"; then
+        if ! awk -v expected="$expected" -v name="$name" '/^S /{severity=$2} /requires can\[Global\]/{if(severity==1)global_error=1} /requires can\[Unsafe\]/{if(severity==1)unsafe_error=1} END{if((expected ~ /requires can\[Global\]/) && name!="immutable_call_legacy_opt_in" && !global_error)exit 1; if(expected ~ /requires can\[Unsafe\]/ && !unsafe_error)exit 1}' <<< "$output"; then
             printf 'FAIL %s: mandatory effect diagnostic is not severity 1\n%s\n' "$name" "$output" >&2
             failed=$((failed+1))
         fi

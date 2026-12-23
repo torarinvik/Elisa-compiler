@@ -33,22 +33,18 @@ normalize() {
         -e 's/^ //' -e 's/ $//'
 }
 
-# stage0 messages stage1 does not reproduce VERBATIM yet. Each is ASSERTED, not skipped: a
-# known gap that gets fixed without being removed from this list fails the gate, so the list
-# cannot quietly outlive the divergence (see the stale-gate lesson in the project notes).
-#
-# EMPTY, and that is the point: stage1 now reproduces every stage0 diagnostic in the corpus
-# byte-for-byte. Three entries lived here and all three are fixed:
-#   - the CALL form of the namespace hint rendered the placeholder `M::member`, because it was
-#     raised from the bare-Ident walk which has no member name; it is now raised from the Call
-#     arm, where the callee's Field node names the member.
-#   - two OPTIONAL spellings dropped the `?` (`got i64` for `got i64?`). Both raise sites had a
-#     comment asserting stage0 elides the wrapper; stage0 does not. `actual` now keeps the
-#     optional family and `detail` carries the base, which is the channel NonBoolCondition
-#     already used, so one convention renders both.
-# Keep the mechanism: adding a genuinely-unfixed message here documents it AND fails the day it
-# starts agreeing, so the list can never outlive the divergence it describes.
-KNOWN_DIVERGENCES=()
+# Stage0 messages that Stage1 does not print, each as `FIXTURE: MESSAGE`. An entry holds for its
+# own fixture alone and is ASSERTED, not skipped: once Stage0 stops printing the message there, or
+# Stage1 starts to, the entry fails the check until it is removed. List a message only where
+# Stage0 is wrong; where Stage1 is, fix Stage1.
+KNOWN_DIVERGENCES=(
+    # `return w` copies the i64 that `w` refers to, so nothing borrowed leaves the function. Stage0
+    # accepts the same line in the first fixture's next function, where `w` is assigned again.
+    'storage_dependency_write_through.pos.elisa: value tied to region parameter "__rg_xs" cannot be returned with a region-less type (its lifetime is the caller'"'"'s "__rg_xs" region); annotate the return type with `@__rg_xs` (e.g. `-> view[u8] @__rg_xs`) so the borrow stays tied to the caller'"'"'s region'
+    'storage_dependency_whole_assignment.pos.elisa: value tied to region parameter "__rg_xs" cannot be returned with a region-less type (its lifetime is the caller'"'"'s "__rg_xs" region); annotate the return type with `@__rg_xs` (e.g. `-> view[u8] @__rg_xs`) so the borrow stays tied to the caller'"'"'s region'
+    # The program writes no suffix: Stage0 means the literal it puts in itself for `count`.
+    'range_comprehension_shapes.neg.elisa: warning: numeric literal suffix "usize" is discouraged; let the literal type be inferred from context or use an explicit cast'
+)
 known_hit=()
 
 # stage1_report checks a fixture that includes a file with the driver (see stage1_report.sh).
@@ -96,10 +92,10 @@ EOF
         if [ "$found" -eq 0 ]; then
             is_known=0
             for known in ${KNOWN_DIVERGENCES+"${KNOWN_DIVERGENCES[@]}"}; do
-                [ "$known" = "$expected" ] && is_known=1
+                [ "$known" = "$(basename "$fixture"): $expected" ] && is_known=1
             done
             if [ "$is_known" -eq 1 ]; then
-                printf '#known %s\n' "$expected"
+                printf '#known %s\n' "$(basename "$fixture"): $expected"
             else
                 printf 'diagnostic mismatch: %s\nstage0: %s\nstage1: %s\n' \
                     "${fixture#"$REPO_ROOT"/}" "$expected" "${s1//$'\n'/ | }"
@@ -126,11 +122,6 @@ JOBS="${ELISA_DIAG_JOBS:-${ELISA_JOBS:-$(elisa_host_jobs)}}"
 # The fixtures sit in topic folders below $FIXTURES; their file names are unique, so each
 # worker's result file is named after the fixture alone. This run checks its shard of them.
 source "$REPO_ROOT/test/parity/shared/gate_runner/gate_shard.sh"
-if ! gate_shard_is_whole && [ "${#KNOWN_DIVERGENCES[@]}" -gt 0 ]; then
-    # A known divergence that stopped diverging is found only by a run over every fixture.
-    echo "diagnostics diff: KNOWN_DIVERGENCES needs the whole sweep; run it unsharded" >&2
-    exit 2
-fi
 find "$FIXTURES" -name '*.elisa' | LC_ALL=C sort | gate_shard_lines > "$WORK/fixtures"
 fixture_count="$(find "$FIXTURES" -name '*.elisa' | wc -l | tr -d '[:space:]')"
 if [ "$fixture_count" -gt 0 ] && [ ! -s "$WORK/fixtures" ]; then
@@ -160,17 +151,28 @@ if [ "$failed" -ne 0 ]; then
 fi
 
 # A KNOWN divergence that stopped diverging must be removed from the list, or the list stops
-# describing reality and the next reader trusts it.
+# describing reality and the next reader trusts it. The run that checks its fixture tells, and an
+# entry whose fixture is gone fails every run.
+asserted=0
 for known in ${KNOWN_DIVERGENCES+"${KNOWN_DIVERGENCES[@]}"}; do
+    known_fixture="$(find "$FIXTURES" -name "${known%%: *}")"
+    if [ -z "$known_fixture" ]; then
+        # Another corpus (DIAGNOSTIC_DIFF_FIXTURES) need not hold the fixture.
+        [ -n "${DIAGNOSTIC_DIFF_FIXTURES:-}" ] && continue
+        echo "diagnostics diff FAILED: KNOWN_DIVERGENCES names a missing fixture: ${known%%: *}" >&2
+        exit 1
+    fi
+    grep -qxF "$known_fixture" "$WORK/fixtures" || continue
+    asserted=$((asserted + 1))
     still=0
     for hit in ${known_hit+"${known_hit[@]}"}; do
         [ "$hit" = "$known" ] && still=1
     done
     if [ "$still" -eq 0 ]; then
-        echo "diagnostics diff FAILED: KNOWN_DIVERGENCES lists a message stage1 now reproduces;" >&2
+        echo "diagnostics diff FAILED: KNOWN_DIVERGENCES lists a message on which both compilers now agree;" >&2
         echo "  remove it from the list: $known" >&2
         exit 1
     fi
 done
 
-echo "diagnostics diff OK: $checked fixtures, byte-exact except ${#KNOWN_DIVERGENCES[@]} asserted divergences"
+echo "diagnostics diff OK: $checked fixtures, byte-exact except $asserted asserted divergences"

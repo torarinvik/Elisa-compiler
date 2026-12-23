@@ -206,8 +206,9 @@ type_sizes = compact(TYPE_SIZES.read_text())
 if "defdarray_type_behind(local_scope:mutableScope&,name:sview,structs:mutableStructTable&)" not in type_sizes:
     raise SystemExit("named DArray source typing no longer resolves through darray_type_behind")
 for fragment in (
-    "returnunmodeled_type()ifbound.kind!=TypeKind.Ref",
-    "target:ValueType=ref_target_of(bound,structs)",
+    "returndarray_behind(bound,structs)ifbound.kind!=TypeKind.Unmodeled",
+    "present:ValueType=optional_payload_of(bound,structs)ifbound.kind==TypeKind.Optionalelsecopied_type(bound)",
+    "target:ValueType=ref_target_of(present,structs)ifpresent.kind==TypeKind.Refelsecopied_type(present)",
     "returntargetiftarget.kind==TypeKind.DArray",
 ):
     if fragment not in type_sizes:
@@ -216,8 +217,7 @@ abi_facts = compact(ABI_FACTS.read_text())
 if "defdarray_address_of(local_scope:mutableScope&,name:sview,structs:mutableStructTable&,ctx:LLVMContextRef,builder:LLVMBuilderRef)->LLVMValueRef?" not in abi_facts:
     raise SystemExit("named DArray source address no longer uses darray_address_of")
 for fragment in (
-    "bound.kind!=TypeKind.Ref",
-    "ref_target_of(bound,structs).kind!=TypeKind.DArray",
+    "returnnullifdarray_behind(bound,structs).kind!=TypeKind.DArray",
     'LLVMBuildLoad2(builder,LLVMPointerTypeInContext(ctx,0),bound_slot,"darray.ref")',
 ):
     if fragment not in abi_facts:

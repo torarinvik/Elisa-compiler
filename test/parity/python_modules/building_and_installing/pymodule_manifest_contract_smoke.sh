@@ -13,7 +13,10 @@ for invalid_default in negative_unsigned out_of_range bad_escape; do
         echo "$invalid_default default unexpectedly accepted by pymodule" >&2
         exit 1
     fi
-    grep -Fq 'only literal scalar/text or recursively literal container defaults' "$WORK/${invalid_default}.log"
+    # A default that does not fit its parameter's type is refused where the function is checked.
+    reason='only literal scalar/text or recursively literal container defaults'
+    [[ "$invalid_default" != out_of_range ]] || reason='integer literal 128 does not fit in i8'
+    grep -Fq "$reason" "$WORK/${invalid_default}.log"
 done
 
 record_source="$ROOT/test/repro/python_modules/error_payloads/pymodule_error_struct_return.elisa"

@@ -5,12 +5,13 @@
 # first identifier after the colon -- which for a qualified type is the MODULE.
 # Structs are registered under their bare name with the module as owner, so the
 # lookup found nothing, the parameter fell back to `void&`, and every call site
-# declined because a real struct cannot coerce into it. The function was silently
-# dropped from the object; the first symptom was an undefined symbol at link.
+# declined because a real struct cannot coerce into it, and the function that makes
+# the call was dropped from the object.
 #
 # Not a differential case: the program needs a definition for the extern symbol to
-# link and run, which a self-contained fixture cannot supply. This checks the
-# emitted object instead.
+# link and run, which a self-contained fixture cannot supply. This checks that the
+# emitted object calls both extern functions. `main` reaches both callers, since an
+# object leaves out the functions that nothing in it uses.
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
@@ -40,6 +41,8 @@ def send_qualified() -> void:
     take_qualified(value)
 
 def main() -> i64:
+    send_plain()
+    send_qualified()
     return 0
 EOF
 
@@ -47,13 +50,13 @@ EOF
     echo "extern_qualified_param_smoke FAIL: the fixture did not compile"; sed 's/^/    /' "$WORK/log" | head -5; exit 1; }
 
 missing=0
-for fn in send_plain send_qualified; do
-    nm "$WORK/qualified.o" | grep -q "_$fn\$" || { echo "  MISSING $fn"; missing=1; }
+for fn in take_plain take_qualified; do
+    nm "$WORK/qualified.o" | grep -qE " U _?$fn\$" || { echo "  NOT CALLED $fn"; missing=1; }
 done
 if [ "$missing" -ne 0 ]; then
-    echo "extern_qualified_param_smoke FAIL: a caller was dropped from the object."
+    echo "extern_qualified_param_smoke FAIL: a call was dropped from the object."
     echo "  An extern parameter whose referent does not resolve becomes void&, which no"
-    echo "  struct can coerce into, so the call declines and the function is stripped."
+    echo "  struct can coerce into, so the call declines and its function is stripped."
     exit 1
 fi
 echo "extern_qualified_param_smoke OK: plain and module-qualified extern referents both resolve"

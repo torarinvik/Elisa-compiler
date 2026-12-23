@@ -43,11 +43,16 @@ import sys
 with open(sys.argv[1], encoding="utf-8") as handle:
     source = handle.read()
 
+# The C text of each Python function. One that hands back an object has a second function,
+# `..._body`, which makes the native call.
+functions = source.split("\nstatic PyObject *elisa_py_")[1:]
+
 for name in ("text_from_dict", "view_from_dict", "object_from_dict", "nullable_text_from_dict", "list_from_dict"):
-    start = source.index(f"static PyObject *elisa_py_{name}")
-    next_wrapper = source.find("\nstatic PyObject *elisa_py_", start + 1)
-    body = source[start:] if next_wrapper < 0 else source[start:next_wrapper]
-    native_call = body.index(f"elisa_pymodule_dict_optional_returns_{name}")
+    native_name = f"elisa_pymodule_dict_optional_returns_{name}("
+    callers = [function for function in functions if native_name in function]
+    assert len(callers) == 1 and callers[0].startswith(name), name
+    body = callers[0]
+    native_call = body.index(native_name)
     after_call = body[native_call:]
     cleanup_paths = [line for line in after_call.splitlines() if "arena_free(&arg0_arena);" in line]
     assert cleanup_paths, name

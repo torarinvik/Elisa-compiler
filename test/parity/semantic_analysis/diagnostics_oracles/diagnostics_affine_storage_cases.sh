@@ -26,8 +26,8 @@ run_case affine_move_projection pos "$FIXTURES/ownership/affine_moves/affine_mov
 run_case affine_move_projection pos "$FIXTURES/ownership/affine_moves/affine_move_projection.pos.elisa" 'linear value "p.h" must be moved explicitly before assignment'
 run_case affine_move_projection pos "$FIXTURES/ownership/affine_moves/affine_move_projection.pos.elisa" 'linear value "p.h" must be moved explicitly before move into struct literal field "h"'
 run_case affine_move_projection pos "$FIXTURES/ownership/affine_moves/affine_move_projection.pos.elisa" 'must be moved explicitly before move into enum payload "Box.Full" argument 1'
-run_case affine_move_projection pos "$FIXTURES/ownership/affine_moves/affine_move_projection.pos.elisa" 'linear value "<value>" must be moved explicitly before argument to call "sink"'
-run_case affine_move_projection pos "$FIXTURES/ownership/affine_moves/affine_move_projection.pos.elisa" 'linear value "<value>" must be moved explicitly before move into local "u"'
+run_case affine_move_projection pos "$FIXTURES/ownership/affine_moves/affine_move_projection.pos.elisa" 'linear value "xs[0]" must be moved explicitly before argument to call "sink"'
+run_case affine_move_projection pos "$FIXTURES/ownership/affine_moves/affine_move_projection.pos.elisa" 'linear value "xs[0]" must be moved explicitly before move into local "u"'
 run_case affine_move_projection neg "$FIXTURES/ownership/affine_moves/affine_move_projection.neg.elisa" "must be moved explicitly"
 run_case optional_values pos "$FIXTURES/ownership/affine_moves/optional_values.pos.elisa" 'linear value "found" must be consumed before scope exit'
 run_case optional_values pos "$FIXTURES/ownership/affine_moves/optional_values.pos.elisa" 'value containing linear handles "held" must be moved explicitly before move into local "taken"'
