@@ -84,6 +84,12 @@ The refusal names both types, as in `variable "window" expects mutable view[i64]
 view[i64]`. An assignment, an argument and a returned value are refused the same way. When
 either value of a conditional is read-only, so is the conditional.
 
+A name that is not `mutable` keeps the value it was given, so handing it to a function that
+writes is refused too, whether it is given as `append(&values)`, as `append(values)` or as the
+receiver in `values.append()`: `argument 1 to "append" expects mutable darray[i64]&, got stack
+darray[i64]&`. The method `values.view()` always gives a read-only view; write `values[:]`
+where the elements are to be written.
+
 `mutable` before the name is something else: `mutable window: view[i64]` can be given another
 view later, but never writes the elements. Use it to move a read-only view along an array.
 
