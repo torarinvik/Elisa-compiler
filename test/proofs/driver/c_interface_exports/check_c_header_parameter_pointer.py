@@ -89,43 +89,44 @@ expected_depth = compact("""def header_pointer_depth(value_type: ValueType, stru
 if compact(function_section(TYPES.read_text(), "header_pointer_depth")) != expected_depth:
     raise SystemExit("resolved-type pointer depth no longer follows the source-bound calculation")
 
-expected_emitter = compact("""def header_exported_functions(file: Ast::File&, structs: mutable StructTable, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            can Abort.Panic, Memory.Allocate:
+expected_emitter = compact("""def header_exported_functions(file: Ast::File&, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            can Abort.Panic, Memory.Allocate, Global{Read,Write}:
                 out.reserve(out.count + file.top_decls.count)
                 for declaration in file.top_decls |file, structs, out|:
                     match declaration:
                         Decl.Extern(function_name, param_start, arity, variadic, callable, return_type_name, decorators, line):
-                            is_export: mutable bool = false
-                            for annotation in file.enum_annotations |is_export, function_name|:
-                                is_export <- true if annotation.owner == function_name and annotation.name == "__export_fn"
-                            continue if not is_export or not callable
-                            return_type: ValueType = header_type_from_name(return_type_name, &structs)
+                            continue if not callable or not header_function_is_export(file, function_name, line)
+                            return_type: ValueType = header_type_from_name(return_type_name, structs)
                             return_pointer: mutable bool = false
                             for annotation in file.enum_annotations |return_pointer, function_name|:
                                 return_pointer <- true if CHeaderReturnPointer::matches_marker(annotation.owner, annotation.name, function_name)
                             return false if return_type.kind == TypeKind.Unmodeled
-                            if not header_c_name_for_source_type(return_type_name, out):
-                                return false if not header_type_name(file, return_type, &structs, out)
-                            out.push(32)
-                            for _return_star in 0..<header_pointer_depth(return_type, &structs) |out|:
-                                out.push(42)
-                            out.push(42) if return_pointer
+                            return_stars: i64 = header_pointer_depth(return_type, structs) + (1 if return_pointer else 0)
+                            return_is_mutable: bool = any annotation in file.enum_annotations where annotation.owner == "__extern_return_mutable" and annotation.name == function_name
+                            return false if not header_signature_type(file, return_type, return_type_name, line, return_stars, return_is_mutable, structs, out)
                             header_push(out, function_name)
                             out.push(40)
                             header_push(out, "void") if CHeaderPrototypeMarker::needs_void_parameter_marker(arity)
                             for parameter_index in 0..<arity.usize() |file, structs, out, param_start|:
                                 header_push(out, ", ") if parameter_index > 0
                                 parameter: ExternParam = file.extern_params[param_start.usize() + parameter_index]
-                                parameter_type: ValueType = header_type_from_name(parameter.type_name, &structs)
+                                if parameter.type_name == "view":
+                                    return false if not header_view_parameter(file, parameter, parameter_index, structs, out)
+                                    continue
+                                callback_source: HeaderCallbackSource = header_parameter_callback_source(file, parameter)
+                                callback_type: ValueType = header_callback_type(callback_source, structs)
+                                if callback_type.kind == TypeKind.Fn:
+                                    callback_name: mutable darray[u8] = []
+                                    header_push(&callback_name, "arg")
+                                    header_push_int(&callback_name, parameter_index.i64())
+                                    return false if not header_function_pointer_decl(file, callback_type, callback_source, callback_name.as_sview(), structs, out)
+                                    continue
+                                parameter_type: ValueType = header_parameter_type(parameter, structs)
                                 return false if parameter_type.kind == TypeKind.Unmodeled
-                                if not header_c_name_for_source_type(parameter.type_name, out):
-                                    return false if not header_type_name(file, parameter_type, &structs, out)
-                                out.push(32)
                                 ordinary_pointer_depth: mutable i64 = 0
-                                ordinary_pointer_depth <- header_pointer_depth(parameter_type, &structs) if not parameter.provenance_bearing
+                                ordinary_pointer_depth <- header_pointer_depth(parameter_type, structs) if not parameter.provenance_bearing
                                 parameter_pointer_depth: i64 = CHeaderParameterPointer::star_count(parameter.provenance_bearing, ordinary_pointer_depth)
-                                for _parameter_star in 0..<parameter_pointer_depth |out|:
-                                    out.push(42)
+                                return false if not header_signature_type(file, parameter_type, parameter.type_name, parameter.pos, parameter_pointer_depth, parameter.mutable_ref, structs, out)
                                 header_push(out, "arg")
                                 header_push_int(out, parameter_index.i64())
                             header_push(out, ");\\n")
