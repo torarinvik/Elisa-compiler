@@ -57,12 +57,13 @@ if 'positional_construction_is_new_target(table,call_line)' not in positional or
         'table.new_construct_offsets[index]==target_pos.offset' not in positional:
     raise SystemExit("positional-construction exemption must match the exact call target position")
 
+# A `new` before a constructor frees no packed enum from its store clause: the declaration alone decides.
 packed = compact(PACKED)
-if 'packed_new_construct_at(table,target_pos)' not in packed or \
-        'table.new_construct_lines[index]==target_pos.line' not in packed or \
-        'table.new_construct_offsets[index]==target_pos.offset' not in packed or \
-        'check_packed_constructor_path(owner,shown_owner,variant,line,owners,table)' not in packed:
-    raise SystemExit("packed-constructor exemption must pass and match the exact call position")
+if 'check_packed_constructor_path(owner,shown_owner,variant,line,owners,table)' not in packed or \
+        'declared:bool=anydeclared_nameintable.declared_packed_nameswheredeclared_name==owner' not in packed or \
+        'ifdeclaredandvariant!="Store"and' not in packed or \
+        'new_construct' in packed:
+    raise SystemExit("a packed constructor must need its store by the enum's declaration, also after new")
 
 local_view = compact(LOCAL_VIEW)
 if 'marker.name=="__new_construct"andmarker.line==array_pos.lineandmarker.offset==array_pos.offset' not in local_view:
