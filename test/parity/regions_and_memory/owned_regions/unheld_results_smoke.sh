@@ -23,6 +23,13 @@ struct Read[T]:
     value: T
     next: usize
 
+type SameTable = Table
+type MaybeTable = SameTable?
+type Rows = view[i64]
+
+struct Shelf:
+    table: SameTable
+
 def made(first: i64) -> darray[i64] can[Memory.Allocate]:
     [first, 2, 3]
 
@@ -46,7 +53,7 @@ refused() {
     printf 'def wrong(first: i64, given: view[i64]) -> %s can[Memory.Allocate, Abort.Panic]:\n    %s\n\ndef main() -> i64:\n    0\n' "$2" "$3"
   } > "$work/$1.elisa"
   ! "$ELISAC" -emit check "$work/$1.elisa" > "$work/log" 2>&1 || fail "$1 was accepted"
-  grep -v warning "$work/log" | grep -q 'elisa:29\|elisa:3[0-9]' || { cat "$work/log" >&2; fail "$1 is refused elsewhere"; }
+  grep -v warning "$work/log" | grep -q 'elisa:3[0-9]\|elisa:4[0-9]' || { cat "$work/log" >&2; fail "$1 is refused elsewhere"; }
   grep -q 'region\|storage' "$work/log" || { cat "$work/log" >&2; fail "$1 is refused for another reason"; }
 }
 
@@ -70,6 +77,7 @@ refused optional 'view[i64]?' $'return null if first == 0\n    made(first)[:]'
 refused literal 'view[i64]' '[first, 2, 3][:]'
 refused generic 'Read[view[i64]]' 'Read[view[i64]]{value: made(first)[:], next: 1}'
 refused copy 'view[i64]' 'given.clone()[:]'
+refused aliased 'Rows' 'made(first)[:]'
 
 { cat "$work/prelude"
   cat <<'PROGRAM'
@@ -100,8 +108,23 @@ def read_table(first: i64) -> Read[Table] can[Memory.Allocate, Abort.Panic]:
     values: darray[i64] = made(first)
     Read[Table]{value: Table{rows: values}, next: 1}
 
+# An alias owns what the type it stands for does.
+def same_table(first: i64) -> SameTable can[Memory.Allocate]:
+    return Table{rows: [first, 2, 3]}
+
+def maybe_table(first: i64) -> MaybeTable can[Memory.Allocate]:
+    return null if first == 0
+    return Table{rows: [first, 2, 3]}
+
+def shelf(first: i64) -> Shelf can[Memory.Allocate]:
+    return Shelf{table: Table{rows: [first, 2, 3]}}
+
 def main() -> i64:
     can Memory.Allocate, Abort.Panic:
+        same: SameTable = same_table(11)
+        filled: Shelf = shelf(12)
+        maybe: MaybeTable = maybe_table(13)
+        third: i64 = found.rows[0] if maybe is found else 0
         looped: Read[darray[i64]] = read_in_loop(3)
         optional: Read[darray[i64]?] = read_optional(4)
         nested: Read[Table] = read_table(8)
@@ -110,8 +133,9 @@ def main() -> i64:
         rows: darray[i64] = field(7)
         other: darray[i64] = [77 for _ in 0..<100]
         return 2 if looped.value[2] != 5 or looped.next != 3 or nested.value.rows[0] != 8
-        found: i64 = values[3] if optional.value is values else 0
-        return 3 if found != 9
+        number: i64 = values[3] if optional.value is values else 0
+        return 3 if number != 9
+        return 4 if same.rows[0] != 11 or filled.table.rows[0] != 12 or third != 13
         0 if of_parameter(&table)[0] == 5 and second(4) == 2 and kept[0] == 6 and rows[0] == 7 and other[0] == 77 else 1
 PROGRAM
 } > "$work/right.elisa"
