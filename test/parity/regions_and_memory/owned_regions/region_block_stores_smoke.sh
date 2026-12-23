@@ -36,17 +36,19 @@ PROGRAM
 # with a parameter of that name. Either gives the shelf's numbers back.
 checks=0
 form() {
-  local name="$1" body
+  local name="$1" body by_reference by_name
   body="$(sed 's/^/    /')"
+  by_reference="$(sed 's/PLACE/\&shelf/g' <<< "$body")"
+  by_name="$(sed 's/PLACE/shelf/g' <<< "$body")"
   checks=$((checks + 2))
   cat >> "$work/forms" <<PROGRAM
 def local_$name() -> bool can[Memory.Allocate, Memory.Release, Abort.Panic]:
     shelf: mutable Shelf = empty()
-${body//PLACE/&shelf}
+$by_reference
     scribble() and good(&shelf.numbers)
 
 def store_$name(shelf: mutable Shelf&) -> void can[Memory.Allocate, Memory.Release, Abort.Panic]:
-${body//PLACE/shelf}
+$by_name
 
 def parameter_$name() -> bool can[Memory.Allocate, Memory.Release, Abort.Panic]:
     shelf: mutable Shelf = empty()

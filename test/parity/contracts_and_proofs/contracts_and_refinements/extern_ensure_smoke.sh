@@ -80,13 +80,15 @@ for stage, compiler in enumerate((stage0, stage1)):
     assert code == 0, f'stage{stage} bounded fixture exit {code}'
 print('extern_ensure: bounded ensure over a view runs clean in both PASS', flush=True)
 
-# 3. A LYING library is stopped at the boundary, identically.
+# 3. A LYING library is stopped at the boundary, identically. A stage0 program writes its
+# message with printf and aborts, which on Linux loses it unless each line is written at once.
+line_by_line = ['stdbuf', '-oL'] if sys.platform == 'linux' else []
 lying = work / 'lying.elisa'
 for stage, compiler in enumerate((stage0, stage1)):
     obj, exe = work / f'lie{stage}.o', work / f'lie{stage}'
     subprocess.run([compiler, '-emit', 'obj', '-O0', '-o', str(obj), str(lying)], check=True, timeout=60)
     subprocess.run(['clang', *os.environ['ELISA_LD_DEAD_STRIP'].split(), *os.environ['ELISA_LINK_EXE_FLAGS'].split(), '-o', str(exe), str(obj), str(work/'lying.o'), str(work/'hooks.o'), str(runtime)], check=True)
-    done = subprocess.run([str(exe)], capture_output=True, text=True, timeout=90)
+    done = subprocess.run([*(line_by_line if stage == 0 else []), str(exe)], capture_output=True, text=True, timeout=90)
     assert done.returncode != 0, f'stage{stage} accepted a lying extern (exit 0)'
     message = done.stdout + done.stderr
     assert 'extern postcondition failed' in message, f'stage{stage} said: {message!r}'
