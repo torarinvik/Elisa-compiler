@@ -29,14 +29,14 @@ The first level is a compiler area, the second a topic inside it. Each area fold
 | `error_handling/` | `catch_and_propagation/`, `empty_error_sets/`, `error_set_returns/` (the error-set suffix in return-type messages) |
 | `escape_analysis/` | `aggregate_reference_escapes/`, `aggregate_reference_returns/`, `local_reference_escapes/`, `view_escapes/`: references and views that would outlive their storage |
 | `functions/` | `calls/`, `qualified_calls/` (calls through a module path or alias), `contracts/` (`requires`, `ensures`, `decreases`), `effect_permissions/` (`can[...]` rows), `redundant_effect_grants/` (a `can` grant whose effects a surrounding `can` block already grants), `exports_and_annotations/` |
-| `operators/` | `arithmetic_and_shifts/`, `comparisons/`, `indexing_and_slicing/`, `redundant_and_constant_logic/` (lints such as self-comparison or a constant condition) |
+| `operators/` | `aggregate_operands/` (structs and enums, which are no numbers), `arithmetic_and_shifts/`, `comparisons/`, `indexing_and_slicing/`, `redundant_and_constant_logic/` (lints such as self-comparison or a constant condition) |
 | `ownership/` | `affine_moves/`, `affine_moves_and_scopes/` (a branch a literal condition never runs, a local declared deep in a loop body, a match over part of an affine local), `affine_moves_in_control_flow/`, `affine_copies_and_borrows/`, `affine_containers/`, `linear_handles/`, `mutation_while_iterating/`, `task_submission/`, `thread_shareability/`, `value_threading/` (`lmut` and `<-` rebinding) |
 | `pattern_matching/` | `match_scrutinees_and_arms/`, `patterns/` (bindings, guards, struct and tuple patterns), `when_tables/` |
 | `references/` | `null_arguments/` (`null` for several reference parameters), `reference_arguments_and_values/`, `reference_authority_and_writes/` (read-only references and forged ones), `reference_capabilities/` (which references may write), `static_string_bindings/` |
 | `regions/` | `destroy_statements/` (values that own no region), `freed_storage_in_values/` (a view read out of a struct or tuple after its arena was freed), `growth_inside_regions/`, `region_blocks_and_qualifiers/`, `region_parameter_container_returns/`, `region_parameters/`, `region_return_escapes/`, `region_store_escapes/` (values moved out of a region block, arrays of this function stored in the caller's struct) |
 | `storage_dependencies/` | `invalidation/` (references read after their storage grew or was replaced), `owned_returns/` (results that own their storage) |
 | `syntax/` | Forms the parser refuses: inline bodies, stray commas, removed spellings |
-| `types/` | `casts/`, `generic_argument_counts/` (how many generic or type arguments a struct takes), `literals/`, `named_and_structural_types/`, `optional_enum_payloads/`, `optionals_and_null/`, `string_spellings/`, `strings/`, `tuples/` |
+| `types/` | `casts/`, `generic_argument_counts/` (how many generic or type arguments a struct takes), `literals/`, `named_and_structural_types/`, `optional_enum_payloads/`, `optionals_and_null/`, `referenced_optionals/` (references to an optional itself), `string_spellings/`, `strings/`, `tuples/` |
 | `typestate/` | Typestate and derived-state checks |
 | `values/` | `unused_values/` (discarded results), `void_values/` (a `void` used as a value) |
 

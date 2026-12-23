@@ -16,9 +16,14 @@ if [ ! -x "$ELISACORE_BIN" ] || [ ! -x "$LLVM_CONFIG" ] || [ ! -x "$LLVM_MC" ] |
 fi
 
 mkdir -p "$BUILD"
-if ! timeout 45 "$ELISACORE_BIN" -emit obj -O2 -o "$BUILD/easm_effect_driver.o" \
-    "$ROOT/test/breadth/easm_effect_driver.elisa" >"$BUILD/easm_effect_driver.log" 2>&1; then
-    echo "easm_mc_effects_smoke FAILED: could not compile effect driver"
+# The driver includes the whole backend, which takes Stage0 most of a minute on a busy machine.
+status=0
+timeout 240 "$ELISACORE_BIN" -emit obj -O2 -o "$BUILD/easm_effect_driver.o" \
+    "$ROOT/test/breadth/easm_effect_driver.elisa" >"$BUILD/easm_effect_driver.log" 2>&1 || status=$?
+if [ "$status" -ne 0 ]; then
+    reason="exit $status"
+    [ "$status" -ne 124 ] || reason="stopped after 240 seconds"
+    echo "easm_mc_effects_smoke FAILED: could not compile effect driver ($reason)"
     sed -n '1,80p' "$BUILD/easm_effect_driver.log"
     exit 1
 fi

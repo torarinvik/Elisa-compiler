@@ -12,6 +12,9 @@ NAMES+=(
     operators/comparisons/struct_without_equality
     references/null_arguments/several_nulls
     regions/destroy_statements/destroy_of_a_plain_value
+    operators/aggregate_operands/aggregate_operand
+    types/referenced_optionals/field_of_referenced_optional
+    storage_dependencies/invalidation/storage_dependency_generic_number
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
@@ -24,4 +27,7 @@ EXPECTS+=(
     'struct Place has no == operator'
     'refers to overlapping memory'
     '`destroy` takes a region or a value that owns one; "drawing" has type Drawing'
+    'operator requires numeric operands'
+    'field access requires struct type, got Box&?'
+    'view "held" cannot be used'
 )
