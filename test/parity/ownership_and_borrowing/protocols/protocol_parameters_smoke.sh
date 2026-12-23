@@ -641,7 +641,7 @@ sed 's/states <- .*/states <- (right_state, left_state)/' "$hidden" > "$WORK/sta
 # The client sees only the protocol and an extern that returns the package.
 sed '/^def consume/,$d' "$handler_fixture" > "$WORK/effect-provider.elisa"
 cat >> "$WORK/effect-provider.elisa" <<'ELISA'
-def select(fixed: Fixed&, offset: Offset&, use_offset: bool) -> dyn Reader:
+def choose_reader(fixed: Fixed&, offset: Offset&, use_offset: bool) -> dyn Reader:
     dyn Reader(offset) if use_offset else dyn Reader(fixed)
 ELISA
 {
@@ -656,11 +656,11 @@ struct Fixed:
 struct Offset:
     value: i64
 
-extern select(fixed: Fixed&, offset: Offset&, use_offset: bool) -> dyn Reader
+extern choose_reader(fixed: Fixed&, offset: Offset&, use_offset: bool) -> dyn Reader
 
 ELISA
     sed -n '/^def consume/,$p' "$handler_fixture" |
-        sed 's/reader = dyn Reader(\&offset) if use_offset else dyn Reader(\&fixed)/reader = select(\&fixed, \&offset, use_offset)/; s/AddTen/ClientAdjust/g'
+        sed 's/reader = dyn Reader(\&offset) if use_offset else dyn Reader(\&fixed)/reader = choose_reader(\&fixed, \&offset, use_offset)/; s/AddTen/ClientAdjust/g'
 } > "$WORK/effect-client.elisa"
 compilers=("$STAGE0" "$STAGE1")
 consumers=(client hidden-client hidden-client-loop hidden-client-index hidden-client-local hidden-client-expression hidden-client-stored hidden-client-all hidden-client-short hidden-client-short-expression
