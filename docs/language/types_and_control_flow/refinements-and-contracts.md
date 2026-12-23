@@ -13,6 +13,9 @@ def half(x: i64) -> i64:
 
 - `requires` is checked at every call site. A call that provably breaks it (`half(1)`) is an
   error, with no flag needed.
+- A call answers for the contract of the function it runs. A function of the same name in another
+  module, private or not, neither adds a contract to the call nor takes one away, and what it
+  promises proves nothing about the call.
 - `ensure` states a fact about `result`. Proving it needs the SMT tier.
 - `assert` adds a fact inside the body.
 
