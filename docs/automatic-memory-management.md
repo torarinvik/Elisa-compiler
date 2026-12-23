@@ -45,6 +45,12 @@ needs a value-checking differential fixture, not just a compile check.
 Moving a value up the ladder is always sound and only costs speed. Moving it
 down requires a lifetime proof.
 
+Within its arena, an array grows in place while it is the last allocation there. Otherwise it is
+copied, and the old copy stays until the arena is freed. An array that reaches 1 MiB this way moves
+once into a block of its own with room for sixteen times that size, and grows there in place
+(`elisacore_std/arena_alloc_realloc.elisa`, "Lone arrays"). The room is address space only, so
+this holds for 64-bit targets whose blocks come from `mmap`.
+
 ## What the 2026-09-26 fixes were, in these terms
 
 Each fix restores the invariant at one decision point:
