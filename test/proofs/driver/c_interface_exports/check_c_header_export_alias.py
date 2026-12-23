@@ -62,7 +62,7 @@ if compact(function_section(HEADER.read_text(), "header_export_alias")) != expec
     raise SystemExit("production header alias adapter no longer forwards the proved source fields")
 
 expected_global_emitter = compact("""def header_exported_globals(file: Ast::File&, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            can Abort.Panic, Memory.Allocate:
+            can Abort.Panic, Memory.Allocate, Global{Read,Write}:
                 for annotation in file.enum_annotations |file, structs, out|:
                     continue if annotation.name != "__export_global"
                     target: sview = annotation.owner
@@ -70,20 +70,13 @@ expected_global_emitter = compact("""def header_exported_globals(file: Ast::File
                     global_type: ValueType = header_global_type(structs, target)
                     return false if global_type.kind == TypeKind.Unmodeled
                     header_push(out, "extern ")
-                    global_source: sview = header_global_source_type(file, target)
-                    if global_source != "" and header_c_name_for_source_type(global_source, out):
-                        out.push(32)
-                        header_push(out, public_name)
-                        out.push(59)
-                    else:
-                        return false if not header_decl(file, global_type, public_name, structs, out)
+                    return false if not header_declaration(file, global_type, header_global_annotation(file.top_decls, target), public_name, structs, out)
                     alignment: u32 = struct_alignment(global_type, structs)
                     if alignment != 0:
-                        _ = out.pop()
                         header_push(out, " __attribute__((aligned(")
                         header_push_int(out, alignment.i64())
-                        header_push(out, ")));")
-                    out.push(10)
+                        header_push(out, ")))")
+                    header_push(out, ";\\n")
                 return true""")
 if compact(function_section(HEADER.read_text(), "header_exported_globals")) != expected_global_emitter:
     raise SystemExit("C global declarations no longer emit only the proved selected public name")

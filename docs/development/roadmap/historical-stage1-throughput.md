@@ -272,10 +272,11 @@ Done on the box, to be landed in-repo: stage0 needs LLVM >= 19 (`LLVMDIBuilderIn
 `$ELISA_LLVM_BIN_DIR`). Still open:
 - the wrapper's link line is macOS-only (`-Wl,-dead_strip`, `-Wl,-stack_size`, `-lLLVM`); a
   shim mapped them to `--gc-sections`/`-lLLVM-21`/`-no-pie`. Land a `uname`-gated branch.
-- the runtime object references optional `elisa_native_callback_*` entry points that
-  `-dead_strip` drops on macOS but GNU ld rejects; link `scripts/pymodule_runtime_fallback.c`
-  (or a Linux twin) instead of `--unresolved-symbols=ignore-all`, which also lets any link
-  that lacks the runtime succeed and crash when run.
+- ~~the runtime object references optional `elisa_native_callback_*` entry points that
+  `-dead_strip` drops on macOS but GNU ld rejects~~ FIXED 2026-12-23: the runtime object has
+  weak definitions of them, and Linux links no longer pass
+  `--unresolved-symbols=ignore-all`, which also let any link that lacked the runtime succeed
+  and crash when run.
 - ~~stage1's own products abort on x86_64 Linux~~ FIXED 2026-09-06: not an ABI problem —
   `register_target_consts` hard-coded the macOS/arm64 predicates, so every stage1-built
   product took the macOS `MAP_ANON` flag in `elisacore_std/arena.elisa` and its first mmap

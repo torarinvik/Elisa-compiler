@@ -20,8 +20,7 @@ with tempfile.TemporaryDirectory(prefix="elisa-install-control-") as directory:
     for name in ["scripts/stage1_build_support", "scripts/host_environment", "src", "elisacore_std", "bin", "build/runtime"]:
         (root / name).mkdir(parents=True, exist_ok=True)
     for name in ("install_stage1.sh", "platform.sh", "host_environment/newest_llvm_config.sh",
-                 "stage1_build_support/stage1_snapshot.py", "stage1_provenance.py",
-                 "stage1_artifact_fingerprint.py", "stage1_toolchain_fingerprint.py"):
+                 "stage1_build_support/freeze_seed_inputs.sh", "assert_stage1_fresh.sh"):
         shutil.copy2(SCRIPTS / name, root / "scripts" / name)
     product = root / "bin/elisac-stage1"
     product.write_text("#!/bin/sh\nexit 0\n")
@@ -36,7 +35,10 @@ with tempfile.TemporaryDirectory(prefix="elisa-install-control-") as directory:
         "bootstrap_runtime_object": fingerprint_artifact(bootstrap_runtime, exact=True),
         "bootstrap_runtime_expected_sha256": fingerprint_artifact(bootstrap_runtime, exact=True)["sha256"],
     }
-    (root / "bin/elisac-stage1.provenance.json").write_text(json.dumps({"seed_configuration": seed, "product_sha256": fingerprint_artifact(product, exact=True)["sha256"]}))
+    receipt = {"seed_configuration": seed, "product_sha256": fingerprint_artifact(product, exact=True)["sha256"],
+               "llvm_toolchain": {"llvm_version": "23.1.8"}}
+    # The layout of stage1_provenance.py's write_record.
+    (root / "bin/elisac-stage1.provenance.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
     runtime = root / "build/runtime/elisacore_runtime.o"
     runtime.write_bytes(b"runtime fixture")
     stamp = Path(str(runtime) + ".inputs.sha256")
@@ -49,6 +51,16 @@ with tempfile.TemporaryDirectory(prefix="elisa-install-control-") as directory:
     assert (prefix / "stage1/build/runtime/elisacore_runtime.o.inputs.sha256").read_bytes() == stamp.read_bytes()
     installed_receipt = json.loads((prefix / "stage1/bin/elisac-stage1.provenance.json").read_text())
     assert installed_receipt["installed_snapshot"] is True
+    assert installed_receipt["product_sha256"] == receipt["product_sha256"]
+    # What it runs with may be any patch release of the LLVM it was built with, and is all that
+    # is checked, without Python.
+    llvm_config = Path(directory) / "llvm-config"
+    for version, status in (("23.1.8", 0), ("23.1.9", 0), ("23.2.0", 2), ("24.0.0", 2)):
+        llvm_config.write_text(f'#!/bin/sh\ncase "$1" in --version) echo {version} ;; *) echo /nowhere ;; esac\n')
+        llvm_config.chmod(0o755)
+        check = subprocess.run(["bash", str(prefix / "stage1/scripts/assert_stage1_fresh.sh")], capture_output=True, text=True,
+                               env={**env, "LLVM_CONFIG": str(llvm_config), "ELISA_TOOL_PYTHON": "/nowhere/python"})
+        assert check.returncode == status and ("needs LLVM 23.1" in check.stderr) == (status == 2), (version, check)
     installed = installed_receipt["seed_configuration"]
     assert Path(installed["bootstrap_compiler"]["path"]).read_bytes() == bootstrap.read_bytes()
     assert Path(installed["bootstrap_runtime_object"]["path"]).read_bytes() == bootstrap_runtime.read_bytes()
@@ -102,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix="elisa bootstrap discovery ") as directo
     shutil.copytree(installer.parent, snapshot / "scripts", symlinks=True)
     (snapshot / "SNAPSHOT").write_text(f"from:     {source}\n")
     env = os.environ.copy()
-    for key in ("ELISACORE_BIN", "ELISA_STAGE1_SEED_BOOTSTRAP_KIND", "ELISA_STAGE1_BIN"):
+    for key in ("ELISACORE_BIN", "ELISA_CORE", "ELISA_STAGE1_SEED_BOOTSTRAP_KIND", "ELISA_STAGE1_BIN"):
         env.pop(key, None)
     result = subprocess.run(["bash", str(snapshot / "scripts/elisac_stage1.sh"), "--seed"],
                             env=env, capture_output=True, text=True)

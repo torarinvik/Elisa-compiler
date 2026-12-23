@@ -1,0 +1,105 @@
+# Stage1 backend — one declaration of a generated header, `const uint64_t *words[3]`, from the
+# resolved type of a value and the type as it is written. The resolved type decides the layout.
+# What is written tells two things that it does not keep: which of C's types of one width an
+# integer is, and whether a reference is `mutable`.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # No name of a type leads further than this through aliases.
+        const HEADER_ALIAS_DEPTH: usize = 32
+
+        # The name of what a value of the type ANNOTATION is in the end, below references, arrays
+        # and aliases. A const enum counts as the type it is declared `of`.
+        def header_annotation_head(file: Ast::File&, annotation: Ast::Expr, depth: usize = 0) -> sview can[Abort.Panic]:
+            match annotation:
+                Expr.Ident(name, _):
+                    target: Ast::Expr = header_alias_target(file.top_decls, name)
+                    return header_annotation_head(file, target, depth + 1) if depth < HEADER_ALIAS_DEPTH and not (target is Expr.Absent)
+                    storage: sview = header_enum_storage(file, name)
+                    storage if storage != "" else name
+                Expr.Unary(_, operand, _) | Expr.Paren(operand, _) | Expr.Index(operand, _, _): header_annotation_head(file, operand, depth)
+                Expr.IndexN(_, arguments, _): header_annotation_head(file, arguments[0], depth) if arguments.count > 0 else ""
+                _: ""
+
+        # The type that the const enum NAME is declared `of`, or "".
+        def header_enum_storage(file: Ast::File&, name: sview) -> sview can[Abort.Panic]:
+            for row in 0..<file.enum_decl_names.count:
+                return file.enum_decl_storage_heads[row] if file.enum_decl_names[row] == name
+            ""
+
+        # Whether the reference of the type ANNOTATION may be written through.
+        def header_annotation_is_mutable(file: Ast::File&, annotation: Ast::Expr, depth: usize = 0) -> bool can[Abort.Panic]:
+            match annotation:
+                Expr.Ident(name, _):
+                    target: Ast::Expr = header_alias_target(file.top_decls, name)
+                    depth < HEADER_ALIAS_DEPTH and not (target is Expr.Absent) and header_annotation_is_mutable(file, target, depth + 1)
+                Expr.Unary(operator, operand, _): operator == TokenKind.Mutable or operator == TokenKind.Lmut or header_annotation_is_mutable(file, operand, depth)
+                Expr.Paren(operand, _) | Expr.Index(operand, _, _): header_annotation_is_mutable(file, operand, depth)
+                Expr.IndexN(_, arguments, _): arguments.count > 0 and header_annotation_is_mutable(file, arguments[0], depth)
+                _: false
+
+        # The innermost element of an array, and any other type itself.
+        def header_element_type(value_type: ValueType, structs: StructTable&) -> ValueType can[Abort.Panic]:
+            return value_type if value_type.kind != TypeKind.Array
+            header_element_type(structs.interned_types.array_elements[value_type.bits.usize()], structs)
+
+        # What a value of VALUE_TYPE points to in the end, itself where it is no pointer.
+        def header_pointed_type(value_type: ValueType, structs: StructTable&) -> ValueType can[Abort.Panic]:
+            match value_type.kind:
+                TypeKind.Ref: header_pointed_type(structs.interned_types.ref_targets[value_type.bits.usize()], structs)
+                TypeKind.Optional if structs.interned_types.optional_targets[value_type.bits.usize()].kind == TypeKind.Ref: header_pointed_type(structs.interned_types.optional_targets[value_type.bits.usize()], structs)
+                _: value_type
+
+        # Whether C may see `const` before a pointer to a value of POINTED that the program does
+        # not write through. Untyped memory and handles stay as they are: a `void&` says nothing
+        # about what is behind it. A `cstr` has its own `const`.
+        def header_pointer_can_be_const(pointed: ValueType) -> bool:
+            pointed.kind != TypeKind.Void and pointed.kind != TypeKind.CStr
+
+        # The C type of a value of VALUE_TYPE, which ANNOTATION writes, without its stars.
+        def header_written_type_name(file: Ast::File&, value_type: ValueType, annotation: Ast::Expr, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            pointed: ValueType = header_pointed_type(header_element_type(value_type, structs), structs)
+            name: sview = header_annotation_head(file, annotation)
+            written: ValueType = scalar_type_of_name(name, structs.target.target_pointer_bits)
+            is_of_that_name: bool = is_integer_type(pointed) and written.kind == pointed.kind and written.bits == pointed.bits
+            return true if is_of_that_name and header_c_name_for_source_type(name, out)
+            header_type_name(file, value_type, structs, out) can Global{Read,Write}
+
+        # The C type of a value with its stars and what stands before its name: `const T *`. A
+        # pointer to a pointer gets no `const`, since C takes no `T **` for a `const T **`.
+        def header_type_and_stars(file: Ast::File&, value_type: ValueType, annotation: Ast::Expr, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            element: ValueType = header_element_type(value_type, structs)
+            depth: i64 = header_pointer_depth(element, structs)
+            is_read_only: bool = depth == 1 and not (annotation is Expr.Absent) and header_pointer_can_be_const(header_pointed_type(element, structs)) and not header_annotation_is_mutable(file, annotation)
+            header_push(out, "const ") if is_read_only
+            return false if not (header_written_type_name(file, value_type, annotation, structs, out) can Global{Read,Write})
+            out.push(' ')
+            for _star in 0..<depth |out|:
+                out.push('*')
+            true
+
+        # Declare NAME, without the semicolon. ANNOTATION is Absent where the type is not written
+        # anywhere. A function value is a plain function pointer to C, so `cb: fn(void&, i32) ->
+        # void` becomes `void (*cb)(void *, int32_t)`.
+        def header_declaration(file: Ast::File&, value_type: ValueType, annotation: Ast::Expr, name: sview, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return header_function_pointer_decl(file, value_type, header_callback_source(annotation), name, structs, out) can Global{Read,Write} if value_type.kind == TypeKind.Fn
+            return false if not (header_type_and_stars(file, value_type, annotation, structs, out) can Global{Read,Write})
+            header_push(out, name)
+            array_type: mutable ValueType = copied_type(value_type)
+            while array_type.kind == TypeKind.Array |array_type, structs, out|:
+                out.push('[')
+                header_push_int(out, structs.interned_types.array_extents[array_type.bits.usize()].i64())
+                out.push(']')
+                array_type <- copied_type(structs.interned_types.array_elements[array_type.bits.usize()])
+            true
+
+        # Start a parameter or result of an exported function, whose type the parser keeps as the
+        # NAME at POSITION, its STARS and whether it is `mutable`: all up to its own name.
+        def header_signature_type(file: Ast::File&, value_type: ValueType, name: sview @source, position: Ast::Pos, stars: i64, is_mutable: bool, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate]:
+            header_push(out, "const ") if stars == 1 and not is_mutable and header_pointer_can_be_const(value_type)
+            return false if not (header_written_type_name(file, value_type, Expr.Ident(name, position), structs, out) can Global{Read,Write})
+            out.push(' ')
+            for _star in 0..<stars |out|:
+                out.push('*')
+            true

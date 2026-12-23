@@ -21,6 +21,9 @@ about itself: its arguments, its own path, its number and the folder for tempora
   have not in that time.
 - `StopRequests::held()` keeps Ctrl-C and requests to terminate from ending this program, which
   then finds them with `StopRequests::asked()` and can wind up first.
+- `Program::own_path()` gives the path of the program's own file. On Linux without `/proc`, as in
+  some containers and build sandboxes, it follows the path or the name that the program was
+  started by, so call it before the program leaves the folder it was started in.
 - `Program::arguments(argc, argv)` gives the arguments in UTF-8. On Windows `main` itself
   receives them without the letters that the system's code page lacks.
 
