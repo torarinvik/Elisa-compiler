@@ -10,7 +10,10 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-seed-smoke.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 mkdir -p "$WORK/scripts" "$WORK/src/driver" "$WORK/core/compiler/bin" "$WORK/core/compiler/src" "$WORK/lib" "$WORK/tmp"
-printf '%s\n' 'fake llvm library' > "$WORK/lib/libLLVM.dylib"
+# The linker's name for a shared library, as the provenance probe looks for it.
+LLVM_LIBRARY_NAME=libLLVM.so
+[[ "$(uname -s)" != Darwin ]] || LLVM_LIBRARY_NAME=libLLVM.dylib
+printf '%s\n' 'fake llvm library' > "$WORK/lib/$LLVM_LIBRARY_NAME"
 # The wrapper sources its seed half, so the fixture worktree needs both files --
 # and the seed half shells out to write_profiler_hook_fallbacks.sh to refresh the
 # runtime's optional-hook object (3c7e6552), so that has to come along too or the
@@ -109,7 +112,7 @@ case "$*" in
   --bindir) echo "$FAKE_LLVM_BINDIR" ;;
   --libdir) echo "$FAKE_LLVM_LIBDIR" ;;
   --cxxflags) echo "-std=c++17" ;;
-  "--link-shared --libfiles") echo "$FAKE_LLVM_LIBDIR/libLLVM.dylib" ;;
+  "--link-shared --libfiles") echo "$FAKE_LLVM_LIBDIR/$FAKE_LLVM_LIBRARY_NAME" ;;
   *) echo "unsupported llvm-config arguments: $*" >&2; exit 2 ;;
 esac
 STUB
@@ -202,6 +205,7 @@ chmod +x "$WORK/clang++"
 seed() {
   FAKE_LLVM_LIBDIR="$WORK/lib" \
   FAKE_LLVM_BINDIR="$WORK" \
+  FAKE_LLVM_LIBRARY_NAME="$LLVM_LIBRARY_NAME" \
   TMPDIR="$WORK/tmp" \
   ELISA_STAGE1_GLOBAL_SEED_LOCK_DIR="$WORK/tmp/elisac-stage1-global-seed.lock" \
   ELISA_RUNTIME_OBJ="$WORK/build/runtime/elisacore_runtime.o" \
@@ -251,6 +255,7 @@ ELISACORE_BIN="$WORK/core/compiler/bin/elisac" \
 FAKE_LINKER="$WORK/ld" \
 FAKE_LLVM_BINDIR="$WORK" \
 FAKE_LLVM_LIBDIR="$WORK/lib" \
+FAKE_LLVM_LIBRARY_NAME="$LLVM_LIBRARY_NAME" \
 LLVM_CONFIG="$WORK/llvm-config" \
 ELISA_LLVM_CXX="$WORK/clang++" \
 ELISA_CLANG="$WORK/clang" \

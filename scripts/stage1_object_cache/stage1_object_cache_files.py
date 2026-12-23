@@ -259,7 +259,9 @@ def compiler_output_state(path):
         return None
     if not hasattr(os, "geteuid") or not hasattr(os, "getegid"):
         return None
-    expected_gid = parent.st_gid if parent.st_mode & stat.S_ISGID else os.getegid()
+    # macOS gives every new file the group of its directory; Linux does so in a setgid directory.
+    group_of_directory = sys.platform == "darwin" or parent.st_mode & stat.S_ISGID
+    expected_gid = parent.st_gid if group_of_directory else os.getegid()
     if before.st_uid != os.geteuid() or before.st_gid != expected_gid:
         return None
     descriptor = None

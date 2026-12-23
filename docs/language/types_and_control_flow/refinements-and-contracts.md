@@ -19,16 +19,23 @@ def half(x: i64) -> i64:
 - `ensure` states a fact about `result`. Proving it needs the SMT tier.
 - `assert` adds a fact inside the body.
 
-A contract is checked while the program runs in a build without optimization (`-O0`), where a
-broken one stops the program. An optimized build (`-O1` and above) leaves out `requires`,
-`ensure` and `assert`, so do not use them to check input. The compiler warns when an assertion
-contains a call that changes something: make the call first and assert on its result.
+While the program runs, `requires` is checked at every optimization level. A caller that breaks
+it, in Elisa, C or Python, stops the program with "precondition failed" and the place of the
+clause.
 
-One part of a contract stays in every build: a test that the compiler relies on afterwards. After
-`requires box != null`, `box.field` is read without a further check, so the test for `null` is
-kept, also as a part of a longer condition. Of `requires box != null and count > 0` an optimized
-build checks `box != null` and leaves out `count > 0`. Bounds checks are no part of a contract:
-`requires place < cells.len` does not remove the check of `cells[place]`.
+`assert` and `ensure` are checked in a build without optimization (`-O0`). An optimized build
+(`-O1` and above) leaves them out, unless `ELISACORE_FORCE_CONTRACTS=1` is set while compiling, so
+do not use them to check input. The compiler warns when an assertion contains a call that changes
+something: make the call first and assert on its result.
+
+One part of an `assert` stays in every build: a test that the compiler relies on afterwards. After
+`assert box != null`, `box.field` is read without a further check, so the test for `null` is kept,
+also as a part of a longer condition. Of `assert box != null and count > 0` an optimized build
+checks `box != null` and leaves out `count > 0`.
+
+Some contracts are only there for proofs and are never computed: those of a `lemma` or a `ghost`
+function, and a clause that calls a ghost function. Neither are the contracts of a GPU kernel in an
+optimized build, since a kernel cannot stop the program with a message.
 
 The SMT tier is opt-in: set `ELISA_STAGE1_SMT=1`, or put `# smt` on the file's first line. It
 proves more (`ensure` goals, relations between parameters), so some code that warns without
@@ -98,3 +105,19 @@ def make(first: i64, limit: i64) -> Range error[Failure]:
 Regression fixture: `test/parity/contracts_and_proofs/contracts_and_refinements/relational_field_refinement_smoke.sh`.
 
 Regression fixture: `test/parity/contracts_and_proofs/contracts_and_refinements/refinement_gaps_smoke.sh`.
+
+## Difference from stage0
+
+stage0 checks a `requires` while the program runs only at `-O0`. It leaves it out above that, like
+`assert` and `ensure`:
+
+```elisa
+def share(total: i64, parts: i64) -> i64:
+    requires parts > 0
+    total / parts
+
+export fn share_of(total: i64, parts: i64) -> i64 = share
+```
+
+`share_of(6, -2)` called from C stops the program in every build of stage1. A build of stage0 with
+`-O2` returns -3.
