@@ -15,6 +15,7 @@ NAMES+=(
     operators/aggregate_operands/aggregate_operand
     types/referenced_optionals/field_of_referenced_optional
     storage_dependencies/invalidation/storage_dependency_generic_number
+    types/optionals_and_null/optional_compared_with_value
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
@@ -30,4 +31,5 @@ EXPECTS+=(
     'operator requires numeric operands'
     'field access requires struct type, got Box&?'
     'view "held" cannot be used'
+    'cannot compare Fault? and Fault?: unwrap the optional first'
 )
