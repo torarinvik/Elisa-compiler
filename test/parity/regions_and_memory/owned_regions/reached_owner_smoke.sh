@@ -133,7 +133,7 @@ PROGRAM
 # After the second line the reference leads to an owner with another region.
 with_owner_outside <<'PROGRAM' | refused owner_exchanged 'whose region is not known here'
 def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.Alias, Global{Read,Write}]:
-    holder: mutable Holder& = holder_at(placed())
+    holder: mutable Holder& = holder_at(placed()) can Global{Read,Write}
     can Global.Write:
         holder <- holder_at(placed())
         holder.numbers.push(1)
@@ -231,6 +231,7 @@ with_owner_outside <<'PROGRAM' | refused lost_in_opened_region 'is stored where 
 def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
     region memory(4096)
     row_at(calloc(1, size_of(Row)))[0] <- made_row(100)
+    destroy memory
     0
 PROGRAM
 
