@@ -33,7 +33,11 @@ The compiler refuses the last line and suggests `first.clone()`. The rule is the
 array in a field of a copied struct, for a write through `&second`, and in the other direction,
 where `before = values` is meant to keep what `values` was. It looks at the locals and
 parameters of one function, and leaves a name alone that is bound twice or given a new value as
-a whole. A fixed array such as `i64[2]` holds its elements itself, so its copy is a second array.
+a whole. Each array field is judged by itself: `first.size` may be read, and
+`second.items <- first.items.clone()` ends the sharing of `items`. So may the length
+`first.count`, which each copy of the header holds. `second.clear()` ends nothing, because what
+is pushed afterwards goes into the elements of `first`. A fixed array such as `i64[2]` holds its
+elements itself, so its copy is a second array.
 
 ## Constructing an owned array or string
 

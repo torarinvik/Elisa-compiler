@@ -10,16 +10,28 @@
 # `first.clone()` makes the second array. This holds in both directions: a kept
 # `before: darray[i64] = values` does not keep what `values` was.
 #
-# The walk is that of the threaded calls (check_value_threading_flow.elisa), where the written
-# storage counts as moved. A pair is left alone when either name is bound twice or is given
-# another value as a whole, because the two may then hold different arrays.
+# The walk is that of the threaded calls (check_value_threading_flow.elisa). Each shared array,
+# which is a local or one array field of a struct, has two more slots there, one for either
+# name, so `first.size` and `first.marks` may be read after a write to `second.values`, and so
+# may the length `first.count`, which every copy of the header holds for itself.
+#
+# A pair is left alone when either name is bound twice or is given another array, as a whole or
+# for that field, because the two may then hold different ones. `clear()` followed by `push`,
+# and a `push` that grows the array, do not end a sharing: both may write the old storage.
 extend Semantic:
     private:
         struct SharedCopy:
             source: sview @source
             copy: sview @source
-            # The struct that holds the arrays, or "" where the two are arrays themselves.
-            owner: sview @source
+            # The field that holds the array, or "" where the two are arrays themselves.
+            field: sview @source
+
+        # The names a function binds, those it gives a new value as a whole, and the places
+        # `name.field` it writes.
+        struct SharedCopyNames:
+            bound: mutable darray[SharedCopyBinding]
+            replaced: mutable darray[sview]
+            refilled: mutable darray[Ast::Expr]
 
         # A name of a function with the type written for it, or `Absent`.
         struct SharedCopyBinding:
@@ -27,40 +39,42 @@ extend Semantic:
             written: Ast::Expr @source
             value: Ast::Expr @source
 
-        # Appends what STATEMENTS bind and the names they give a new value as a whole.
-        def shc_collect(statements: darray[Ast::Stmt], bound: mutable darray[SharedCopyBinding]&, replaced: mutable darray[sview]&) -> void:
+        # Adds what STATEMENTS bind and give another value to NAMES.
+        def shc_collect(statements: darray[Ast::Stmt], names: mutable SharedCopyNames&) -> void:
             can Memory.Allocate, Abort.Panic:
-                for statement in statements |bound, replaced|:
+                for statement in statements |names|:
                     match statement:
                         Stmt.VarDecl(name, written, value, _):
-                            bound.push(SharedCopyBinding{name: name, written: written, value: value})
+                            names.bound.push(SharedCopyBinding{name: name, written: written, value: value})
                         Stmt.Assign(Expr.Ident(name, _), _, _, _):
-                            replaced.push(name)
+                            names.replaced.push(name)
+                        Stmt.Assign(Expr.Field(object, field, at), _, _, _):
+                            names.refilled.push(Ast::Expr.Field(object, field, at))
                         Stmt.Assign(Expr.Array(targets, _), _, _, _) | Stmt.Assign(Expr.Tuple(targets, _), _, _, _):
-                            replaced.extend([ident_name_of(target) for target in targets])
+                            names.replaced.extend([ident_name_of(target) for target in targets])
                         Stmt.For(_, variables, _, _, _):
-                            for variable in variables |bound|:
-                                bound.push(SharedCopyBinding{name: variable, written: Ast::Expr.Absent, value: Ast::Expr.Absent})
+                            for variable in variables |names|:
+                                names.bound.push(SharedCopyBinding{name: variable, written: Ast::Expr.Absent, value: Ast::Expr.Absent})
                         _:
                             pass
-                    shc_collect_value(vtc_statement_block(statement), bound, replaced)
+                    shc_collect_value(vtc_statement_block(statement), names)
                     match statement:
                         Stmt.If(_, then_body, else_body, _):
-                            shc_collect(then_body, bound, replaced)
-                            shc_collect(else_body, bound, replaced)
+                            shc_collect(then_body, names)
+                            shc_collect(else_body, names)
                         Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _) | Stmt.Block(_, _, _, body, _):
-                            shc_collect(body, bound, replaced)
+                            shc_collect(body, names)
                         Stmt.Match(_, arms, _):
-                            for arm in arms |bound, replaced|:
-                                shc_collect(arm.body, bound, replaced)
+                            for arm in arms |names|:
+                                shc_collect(arm.body, names)
                         _:
                             pass
 
-        def shc_collect_value(value: Ast::Expr, bound: mutable darray[SharedCopyBinding]&, replaced: mutable darray[sview]&) -> void:
+        def shc_collect_value(value: Ast::Expr, names: mutable SharedCopyNames&) -> void:
             can Memory.Allocate, Abort.Panic:
                 if value is Expr.Block(statements, inner, _, _):
-                    shc_collect(statements, bound, replaced)
-                    shc_collect_value(inner, bound, replaced)
+                    shc_collect(statements, names)
+                    shc_collect_value(inner, names)
 
         # The type written for NAME, where nothing else in the function has that name.
         def shc_only_type(name: sview, bound: darray[SharedCopyBinding]&) -> Ast::Expr:
@@ -74,27 +88,48 @@ extend Semantic:
         # The pairs of locals of a function with PARAMS and BODY that hold one array for good.
         def shc_copies(params: darray[Ast::ParamDecl], body: darray[Ast::Stmt], facts: SharedStorageFacts&) -> darray[SharedCopy] @source:
             can Memory.Allocate, Abort.Panic:
-                bound: mutable darray[SharedCopyBinding] = [SharedCopyBinding{name: param.name, written: param.type_expression, value: Ast::Expr.Absent} for param in params]
-                replaced: mutable darray[sview] = []
-                shc_collect(body, &bound, &replaced)
+                names: mutable SharedCopyNames = SharedCopyNames{bound: [SharedCopyBinding{name: param.name, written: param.type_expression, value: Ast::Expr.Absent} for param in params], replaced: [], refilled: []}
+                shc_collect(body, &names)
                 copies: mutable darray[SharedCopy] @source = []
-                for binding in bound |copies|:
+                for binding in names.bound |copies|:
                     if binding.value is Expr.Ident(source, _):
-                        source_type: Ast::Expr = shc_only_type(source, bound)
+                        source_type: Ast::Expr = shc_only_type(source, names.bound)
                         # A local without a written type has that of its value.
-                        copy_type: Ast::Expr = source_type if binding.written is Expr.Absent or binding.written is Expr.Invalid else shc_only_type(binding.name, bound)
-                        owner: sview @source = sst_array_owner(copy_type, facts)
-                        continue if source_type is Expr.Absent or vtc_type_borrows(copy_type) or (owner == "" and not sst_is_array(copy_type))
-                        continue if vtc_listed(replaced, source) or vtc_listed(replaced, binding.name)
-                        copies.push(SharedCopy{source: source, copy: binding.name, owner: owner})
+                        copy_type: Ast::Expr = source_type if binding.written is Expr.Absent or binding.written is Expr.Invalid else shc_only_type(binding.name, names.bound)
+                        continue if source_type is Expr.Absent or vtc_type_borrows(copy_type)
+                        continue if vtc_listed(names.replaced, source) or vtc_listed(names.replaced, binding.name)
+                        for field in sst_shared_fields(copy_type, facts) |copies|:
+                            continue if any place in names.refilled where sst_is_shared_array(place, source, field) or sst_is_shared_array(place, binding.name, field)
+                            copies.push(SharedCopy{source: source, copy: binding.name, field: field})
                 copies
 
-        # Notes that NAME holds what was written through WRITER at AT.
-        def shc_mark(name: sview, writer: sview @source, at: Ast::Pos, bindings: VtcScope&, slots: mutable VtcSlots&) -> void:
+        # The slot of the pair in ROW that tells whether its source was written through the copy;
+        # the next one tells it of the copy.
+        def shc_slot(row: usize, bindings: VtcScope&) -> usize:
+            can Abort.Panic:
+                bindings.locals.count + row * 2
+
+        # Reports NAME, read at AT, where the array FIELD it holds, or any for "", was written
+        # through the other name of a pair.
+        def shc_read(name: sview @source, field: sview, at: Ast::Pos, bindings: VtcScope&, slots: VtcSlots&, reported: mutable darray[bool]&, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
-                found: i64 = vtc_slot_of(bindings, name)
-                return if found < 0
-                slot: usize = found.usize()
+                for row in 0..<bindings.copies.count |reported, table|:
+                    pair: SharedCopy = bindings.copies[row]
+                    is_other_field: bool = field != "" and pair.field != "" and field != pair.field
+                    continue if is_other_field or (field == "count" and pair.field == "")
+                    table <- vtc_read_slot(shc_slot(row, bindings), name, at, bindings, slots, reported, table) can Global{Read,Write} if pair.source == name
+                    table <- vtc_read_slot(shc_slot(row, bindings) + 1, name, at, bindings, slots, reported, table) can Global{Read,Write} if pair.copy == name
+
+        # NAME has been given a value again, so what was written before is not in it.
+        def shc_forget(name: sview, bindings: VtcScope&, slots: mutable VtcSlots&) -> void:
+            can Abort.Panic:
+                for row in 0..<bindings.copies.count |slots|:
+                    slots.lines[shc_slot(row, bindings)] <- 0 if bindings.copies[row].source == name
+                    slots.lines[shc_slot(row, bindings) + 1] <- 0 if bindings.copies[row].copy == name
+
+        # Notes that the array of SLOT was written through WRITER at AT.
+        def shc_mark(slot: usize, writer: sview @source, at: Ast::Pos, slots: mutable VtcSlots&) -> void:
+            can Abort.Panic:
                 slots.lines[slot] <- at.line
                 slots.columns[slot] <- at.column
                 slots.end_columns[slot] <- at.end_column
@@ -108,6 +143,7 @@ extend Semantic:
                     Stmt.Assign(target, _, _, _): Ast::expr_pos(target)
                     Stmt.Expr(expression, _): Ast::expr_pos(expression)
                     _: Ast::stmt_pos(statement)
-                for pair in bindings.copies |slots|:
-                    shc_mark(pair.source, pair.copy, at, bindings, slots) if sst_writes_directly(statement, pair.copy, pair.owner, facts)
-                    shc_mark(pair.copy, pair.source, at, bindings, slots) if sst_writes_directly(statement, pair.source, pair.owner, facts)
+                for row in 0..<bindings.copies.count |slots|:
+                    pair: SharedCopy = bindings.copies[row]
+                    shc_mark(shc_slot(row, bindings), pair.copy, at, slots) if sst_writes_directly(statement, pair.copy, pair.field, facts)
+                    shc_mark(shc_slot(row, bindings) + 1, pair.source, at, slots) if sst_writes_directly(statement, pair.source, pair.field, facts)
