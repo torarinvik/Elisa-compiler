@@ -1,0 +1,113 @@
+# What wiped.c looks for the remains of.
+include "std:cryptography/hkdf.elisa"
+include "std:cryptography/ed25519.elisa"
+
+def after_use(secret: view[u8], result: mutable view[u8]) -> void can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    requires secret.len == result.len
+    copy: Secrets::Bytes = Secrets::kept(secret)
+    for index, byte in Secrets::exposed(&copy).enumerate():
+        result[index] <- byte ^ 1
+    Secrets::wipe(move copy)
+
+# A function of C, which the copy therefore has to lie in memory for.
+extern seen_by_c(bytes: mutable u8&) -> void
+
+# Works on a copy of the secret in its own frame.
+@inline(never)
+def worked_on(secret: view[u8], result: mutable view[u8]) -> void can[Abort.Panic]:
+    requires secret.len == 64 and result.len == 64
+    copy: mutable u8[64] = [secret[index] for index in 0..<64]
+    seen_by_c(&copy[0])
+    for index in 0..<64:
+        result[index] <- copy[index] ^ 1
+
+def from_stack(secret: view[u8], result: mutable view[u8]) -> void can[Abort.Panic]:
+    worked_on(secret, result)
+    Secrets::clear_stack()
+
+def codes_whole(secret: view[u8], result: mutable view[u8]) -> void can[Abort.Panic]:
+    requires secret.len == 64 and result.len == 64
+    short: u8[32] = HmacSha256::code(secret, "message")
+    long: u8[64] = HmacSha512::code(secret, "message")
+    for index in 0..<64:
+        result[index] <- long[index] ^ short[index / 2]
+
+def codes_in_parts(secret: view[u8], result: mutable view[u8]) -> void can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    requires secret.len == 64 and result.len == 64
+    short: u8[32] = HmacSha256::finish(HmacSha256::update(HmacSha256::begin(secret), "message"))
+    long: u8[64] = HmacSha512::finish(HmacSha512::update(HmacSha512::begin(secret), "message"))
+    for index in 0..<64:
+        result[index] <- long[index] ^ short[index / 2]
+
+# What HMAC makes of its key: whoever has the two states after the first block needs no key.
+def codes_traces(secret: view[u8], result: mutable view[u8]) -> void can[Abort.Panic]:
+    requires secret.len == 64 and result.len == 320
+    for pad, side in [0x36.u8(), 0x5c][:].enumerate():
+        padded: u8[128] = [secret[index] ^ side if index < 64 else side for index in 0..<128]
+        # Both forms of SHA-256 keep the same eight words.
+        short: PortableSha256Progress = PortableSha256::update(PortableSha256::begin(), padded[0:64])
+        long: Sha512Progress = Sha512::update(Sha512::begin(), padded[:])
+        for index in 0..<64:
+            result[pad * 160 + index] <- padded[index]
+            result[pad * 160 + 64 + index] <- ((long.state[index / 8] >> ((index % 8) * 8).u64()) & 255).u8()
+        for index in 0..<32:
+            result[pad * 160 + 128 + index] <- ((short.state[index / 4] >> ((index % 4) * 8).u32()) & 255).u8()
+
+def deriving(secret: view[u8], result: mutable view[u8]) -> void can[Abort.Panic]:
+    requires secret.len == 64 and result.len == 64
+    HkdfSha256::derive(secret, "salt", "purpose", result[0:32])
+    HkdfSha512::derive(secret, "salt", "purpose", result[32:64])
+
+# The even keys between the two halves of HKDF, from which all others follow.
+def deriving_traces(secret: view[u8], result: mutable view[u8]) -> void can[Abort.Panic]:
+    requires secret.len == 64 and result.len == 96
+    short: u8[32] = HmacSha256::code("salt", secret)
+    long: u8[64] = HmacSha512::code("salt", secret)
+    for index in 0..<96:
+        result[index] <- short[index] if index < 32 else long[index - 32]
+
+def signing(secret: view[u8], result: mutable view[u8]) -> void can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    requires secret.len == 64 and result.len == 64
+    key: Ed25519::SigningKey = Ed25519::key_from_seed(secret[0:32])
+    signature: u8[64] = Ed25519::signed(&key, "message")
+    Ed25519::wipe(move key)
+    for index in 0..<64:
+        result[index] <- signature[index]
+
+# Writes a digest as bytes and as the words it was computed in, and the scalar it stands for as
+# bytes and as limbs: 200 bytes.
+def put_scalar_traces(traces: mutable view[u8], digest: u8[64]) -> void can[Abort.Panic]:
+    requires traces.len == 200
+    scalar: Ed25519SecretScalar::Scalar = Ed25519SecretScalar::remainder([Secrets::loaded(digest[:], index * 8) for index in 0..<8])
+    bytes: Secrets::Word[4] = Ed25519SecretScalar::encoded(scalar)
+    for index in 0..<64:
+        traces[index] <- digest[index]
+        traces[64 + index] <- digest[index / 8 * 8 + 7 - index % 8]
+    for index in 0..<32:
+        traces[128 + index] <- Secrets::byte_of(bytes[index / 8], index % 8)
+    for index in 0..<40:
+        traces[160 + index] <- Secrets::byte_of(scalar.limbs[index / 8], index % 8)
+
+# What signing makes of its seed: the scalar and the prefix sign without it, and whoever has the
+# nonce of one signature works the scalar out.
+def signing_traces(secret: view[u8], result: mutable view[u8]) -> void can[Abort.Panic]:
+    requires secret.len == 64 and result.len == 400
+    expanded: u8[64] = Sha512::digest(secret[0:32])
+    clamped: u8[64] = [(expanded[0] & 248 if index == 0 else (expanded[31] & 127) | 64 if index == 31 else expanded[index]) if index < 32 else 0 for index in 0..<64]
+    put_scalar_traces(result[0:200], clamped)
+    # The clamped number has only 32 bytes: the prefix takes the places of the others.
+    for index in 32..<64:
+        result[index] <- expanded[index]
+        result[64 + index] <- expanded[index / 8 * 8 + 7 - index % 8]
+    put_scalar_traces(result[200:400], Sha512::finish(Sha512::update(Sha512::update(Sha512::begin(), expanded[32:64]), "message")))
+
+export fn wiped_deriving(secret: view[u8], result: mutable view[u8]) -> void = deriving
+export fn traces_of_deriving(secret: view[u8], result: mutable view[u8]) -> void = deriving_traces
+export fn wiped_signing(secret: view[u8], result: mutable view[u8]) -> void = signing
+export fn traces_of_signing(secret: view[u8], result: mutable view[u8]) -> void = signing_traces
+export fn wiped_codes_whole(secret: view[u8], result: mutable view[u8]) -> void = codes_whole
+export fn wiped_codes_in_parts(secret: view[u8], result: mutable view[u8]) -> void = codes_in_parts
+export fn traces_of_codes(secret: view[u8], result: mutable view[u8]) -> void = codes_traces
+export fn wiped_after_use(secret: view[u8], result: mutable view[u8]) -> void = after_use
+export fn wiped_from_stack(secret: view[u8], result: mutable view[u8]) -> void = from_stack
+export fn left_on_stack(secret: view[u8], result: mutable view[u8]) -> void = worked_on
