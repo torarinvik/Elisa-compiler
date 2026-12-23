@@ -13,7 +13,8 @@
 # through to the backend, which then made invalid LLVM IR.
 #
 # Each reject_*.elisa has the sentences stage0 gives in reject_*.expected. It does not see the
-# programs of reject_left_loops.elisa yet, nor all of reject_yielded_storage.elisa.
+# programs of reject_left_loops.elisa yet, nor all of reject_yielded_storage.elisa and
+# reject_nested_frame_arrays.elisa.
 #
 # Calls are followed however many there are in between: the last part writes a chain and a circle
 # of 200 functions that hand their argument on.
