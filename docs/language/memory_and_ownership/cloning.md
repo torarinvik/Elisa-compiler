@@ -62,7 +62,8 @@ construction. A slice on its own continues to borrow the original storage.
 - **Structs and tuples clone automatically, field by field, when every field can be
   cloned.** No derive or protocol is needed.
 - `affine` and `linear` values cannot be cloned, and neither can a struct that holds one. A
-  copy would duplicate a unique owner. To make a type uncopyable, declare it `affine`:
+  copy would duplicate a unique owner. That holds for a field, an element and the result of a
+  call as much as for a named value. To make a type uncopyable, declare it `affine`:
 
 ```
 clone cannot clone Handle& into Handle in v1

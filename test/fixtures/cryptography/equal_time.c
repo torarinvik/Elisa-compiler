@@ -10,7 +10,7 @@
 
 typedef void operation(const unsigned char *secret, size_t secret_length, unsigned char *result, size_t result_length);
 
-operation equal_time_words_chosen, equal_time_entry_read, equal_time_kept_and_wiped, equal_time_codes_made, equal_time_keys_derived, equal_time_message_signed;
+operation equal_time_words_chosen, equal_time_entry_read, equal_time_kept_and_wiped, equal_time_codes_made, equal_time_keys_derived, equal_time_message_signed, equal_time_secret_agreed;
 operation equal_time_branch_on_secret, equal_time_place_from_secret;
 typedef bool comparison(const unsigned char *secret, size_t secret_length);
 comparison equal_time_rows_compared, equal_time_codes_checked;
@@ -29,18 +29,21 @@ static const struct {
     const char *name;
     operation *run;
     size_t secret_length, result_length;
-    bool leaks;
+    /* How many uses have to show: none, the one that says something no secret, or some. */
+    enum { NONE, ONE, SOME } shown;
 } cases[] = {
-    {"words chosen", equal_time_words_chosen, 24, 8, false},
-    {"entry read", equal_time_entry_read, 8, 8, false},
-    {"rows compared", rows_compared, 64, 1, false},
-    {"kept and wiped", equal_time_kept_and_wiped, 48, 48, false},
-    {"HMAC made", equal_time_codes_made, 200, 96, false},
-    {"HMAC checked", codes_checked, 64, 1, false},
-    {"HKDF", equal_time_keys_derived, 64, 200, false},
-    {"key made, message signed", equal_time_message_signed, 200, 96, false},
-    {"control: branch on a secret", equal_time_branch_on_secret, 2, 1, true},
-    {"control: place from a secret", equal_time_place_from_secret, 1, 8, true},
+    {"words chosen", equal_time_words_chosen, 24, 8, NONE},
+    {"entry read", equal_time_entry_read, 8, 8, NONE},
+    {"rows compared", rows_compared, 64, 1, NONE},
+    {"kept and wiped", equal_time_kept_and_wiped, 48, 48, NONE},
+    {"HMAC made", equal_time_codes_made, 200, 96, NONE},
+    {"HMAC checked", codes_checked, 64, 1, NONE},
+    {"HKDF", equal_time_keys_derived, 64, 200, NONE},
+    {"key made, message signed", equal_time_message_signed, 200, 96, NONE},
+    /* Whether the other key was a weak one is what the caller gets to know. */
+    {"X25519", equal_time_secret_agreed, 64, 32, ONE},
+    {"control: branch on a secret", equal_time_branch_on_secret, 2, 1, SOME},
+    {"control: place from a secret", equal_time_place_from_secret, 1, 8, SOME},
 };
 
 int main(void) {
@@ -58,7 +61,7 @@ int main(void) {
         cases[index].run(secret, cases[index].secret_length, result, cases[index].result_length);
         unsigned uses = VALGRIND_COUNT_ERRORS - before;
         VALGRIND_MAKE_MEM_DEFINED(result, sizeof result);
-        bool right = cases[index].leaks ? uses > 0 : uses == 0;
+        bool right = cases[index].shown == SOME ? uses > 0 : uses == cases[index].shown;
         printf("%s: %u uses of the secret that show%s\n", cases[index].name, uses, right ? "" : ", WRONG");
         as_expected = as_expected && right;
     }
