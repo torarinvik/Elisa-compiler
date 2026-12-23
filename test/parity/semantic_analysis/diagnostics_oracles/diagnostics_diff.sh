@@ -39,8 +39,11 @@ normalize() {
 # Stage0 is wrong; where Stage1 is, fix Stage1.
 KNOWN_DIVERGENCES=(
     # `return w` copies the i64 that `w` refers to, so nothing borrowed leaves the function. Stage0
-    # accepts the same line in the fixture's next function, where `w` is assigned again.
+    # accepts the same line in the first fixture's next function, where `w` is assigned again.
     'storage_dependency_write_through.pos.elisa: value tied to region parameter "__rg_xs" cannot be returned with a region-less type (its lifetime is the caller'"'"'s "__rg_xs" region); annotate the return type with `@__rg_xs` (e.g. `-> view[u8] @__rg_xs`) so the borrow stays tied to the caller'"'"'s region'
+    'storage_dependency_whole_assignment.pos.elisa: value tied to region parameter "__rg_xs" cannot be returned with a region-less type (its lifetime is the caller'"'"'s "__rg_xs" region); annotate the return type with `@__rg_xs` (e.g. `-> view[u8] @__rg_xs`) so the borrow stays tied to the caller'"'"'s region'
+    # The program writes no suffix: Stage0 means the literal it puts in itself for `count`.
+    'range_comprehension_shapes.neg.elisa: warning: numeric literal suffix "usize" is discouraged; let the literal type be inferred from context or use an explicit cast'
 )
 known_hit=()
 
