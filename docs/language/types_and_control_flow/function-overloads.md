@@ -20,6 +20,9 @@ An argument goes to the parameter of its own type where there is one. Otherwise:
 
 - A literal, such as `7`, `-7`, `1 + 2` or `1 if ready else 0`, counts as an `i64`,
   or as a `u64` when no `i64` holds it. A literal with a fraction counts as an `f64`.
+- An argument that has a type of its own decides before a literal does. With a `rate: f32`,
+  `larger(1, rate)` goes to `larger(f32, f32)` rather than `larger(usize, usize)`. Elisa-core
+  takes the function for the first argument, and drops the fraction of `rate`.
 - A variable of a narrower type goes to the narrowest wider parameter of its own signedness, so
   no value is lost.
 
@@ -38,6 +41,67 @@ def main() -> i64:
 The compiler refuses a call that still fits two functions equally well. A call that fits none
 of them is refused too: the message names the arguments that the closest function does not
 take, and a second one lists how the functions of that name are declared.
+
+## A generic function beside a plain one
+
+A generic function and a plain one may share a name too. The plain one runs when its
+parameters have the types of the arguments. Where a number would have to be converted for it,
+the first parameters decide, as in Elisa-core: the plain function runs if its first parameter
+has the type of the first argument and that of the generic one is open, such as `T` or
+`darray[T]`. Otherwise the generic function runs, which takes the number as it is, or two numbers
+of different types as the one that holds both: `min(small, count)` of an `i32` and an `i64` is an
+`i64`. A written number has any number type that can hold it, so it needs no conversion: one with
+a fraction is never given to an integer, nor one below zero to a type without a sign. As a first
+argument it decides nothing: with a `count: i64`, `max(1, count)` runs the generic `max` of the
+standard library. Elisa-core runs its `max(usize, usize)`, which takes a negative count for a
+large one. A fraction with only written numbers beside it is an `f64`, so `largest(1.5, 2.5)`
+runs a generic `largest` rather than one of two `f32`.
+
+```elisa
+def shown[T](value: T) -> i64:
+    return 100
+
+def shown(value: i64) -> i64:
+    return 1
+
+def placed[T](first: T, second: T) -> i64:
+    return 100
+
+def placed(first: i64, second: usize) -> i64:
+    return 1
+
+def main() -> i64:
+    count: i64 = 7
+    half: f64 = 1.5
+    shown(count) + shown(half) + placed(count, count)    # 1 + 100 + 1
+```
+
+A function that does not take the arguments at all has no part in this, so the plain one also
+runs where the generic one is for something else, such as `value[K, T](map: IndexMap[K, T]&,
+index: usize)` beside `value(factor: i64, row: usize)`.
+
+The standard library declares generic functions under many short names. A program that includes
+it may have a function of the same name without knowing. So the compiler refuses a call that a
+generic function of the library takes as it is, and the program's own function only after it
+converts a number:
+
+```elisa
+include "std:collections.elisa"        # declares flags_mask[T](value: T)
+
+def flags_mask(row: usize) -> u64:
+    return 1000 + row.u64()
+
+def main() -> i64:
+    row: i64 = 2
+    own: u64 = flags_mask(row.usize())          # the program's
+    generic: u64 = flags_mask[i64](row)         # the library's
+    return flags_mask(row).i64()                # refused
+```
+
+The message says where both are declared. Elisa-core accepts the call and runs the library's
+function. It also compares only the number of arguments and the first parameters: it chooses
+the plain `placed` even where the second argument is no number, and then refuses the call. A
+generic function and a plain one with the same first parameter it refuses as declared twice.
 
 ## A function and an `extern` of one name
 
@@ -90,3 +154,21 @@ parameter an argument goes to. It does not choose between functions.
 
 To keep both, give them different names, such as `load_code` and `load_value`, or make their
 parameter types differ.
+
+## Labels
+
+An argument may be written with the name of its parameter. Labelled arguments come after those
+without a label, in any order, and may leave out a parameter that has a default:
+
+```elisa
+def filled(box: Box&, count: i64, value: f64 = 2.5) -> f64: ...
+
+filled(box, value: 1.5, count: 3)
+box.filled(value: 1.5, count: 3)    # the same call
+box.filled(count: 3)                # value is 2.5
+```
+
+This holds for plain and generic functions alike. A label that names no parameter, a parameter
+given twice, one without a default that is left out, and an argument without a label after a
+labelled one are refused. The methods every array has, such as `push` and `extend`, take no
+labels.
