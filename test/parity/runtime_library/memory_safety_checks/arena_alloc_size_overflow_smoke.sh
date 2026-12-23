@@ -15,6 +15,7 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-arena-size-overflow.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
+source "$ROOT/test/parity/shared/stage0_programs.sh"
 ulimit -c 0 || true
 
 compile_case() {
@@ -38,7 +39,7 @@ compile_case() {
         # The O0 c-archive also contains unused runtime entry points such as va_copy
         # that are supplied only when those features are used. Dead-strip unreachable
         # sections so this isolated allocator fixture need not stub unrelated varargs.
-        if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$stem" "$archive" >"$log" 2>&1; then
+        if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS $ELISA_STAGE0_ARCHIVE_FLAGS -o "$stem" "$archive" >"$log" 2>&1; then
             echo "arena allocation overflow smoke: failed to link stage0 $case_name at O$optimization" >&2
             cat "$log" >&2
             exit 1
@@ -62,7 +63,7 @@ for optimization in 0 2; do
         set +e
         elisa_run_timeout 10 "$valid" >"$valid_log" 2>&1
         valid_status=$?
-        elisa_run_timeout 10 "$overflow" >"$overflow_log" 2>&1
+        run_program_of "$stage" 10 "$overflow" >"$overflow_log" 2>&1
         overflow_status=$?
         set -e
         [[ "$valid_status" -eq 0 ]] || { echo "arena allocation overflow smoke: valid zero/small allocations failed on $stage O$optimization (status $valid_status)" >&2; cat "$valid_log" >&2; exit 1; }
