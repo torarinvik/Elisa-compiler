@@ -103,6 +103,10 @@ to the bits of the nearest `f16`, and `__extendhfsf2` turns those bits back into
 `f32`. The generated loader supplies all three; code that instantiates the `.wasm`
 itself must supply them too.
 
+A panic reports itself through the import `printf`, whose result is C's 32-bit `int`. A host
+written in C must define it so; one that returns 64 bits, as objects of older compilers
+expected, does not link.
+
 A function value that Elisa passes to an import is a number. For a function declared
 with `def` or `extern` it is an index in the module's function table. For a lambda it is a
 closure, marked by the highest bit, which is no index into that table
