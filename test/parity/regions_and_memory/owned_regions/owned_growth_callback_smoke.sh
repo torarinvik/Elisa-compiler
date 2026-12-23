@@ -30,7 +30,7 @@ text = open(sys.argv[1], encoding="utf-8").read()
 holder = "struct Kept:\n    memory: owned region\n    inner: mutable Inner @memory\n"
 made = "Kept{memory: move memory, inner: empty()}"
 grown = "    pushed(&kept.inner, number)\n"
-assert text.count(holder) == 1 and text.count(made) == 1 and text.count(grown) == 1
+assert text.count(holder) == 1 and text.count(made) == 1 and text.count(grown) == 2
 text = text.replace(holder, holder + "    outside: mutable darray[i64]\n").replace(grown, grown + "    kept.outside.push(number)\n")
 open(sys.argv[2], "w", encoding="utf-8").write(text.replace(made, made[:-1] + ", outside: []}"))
 PY
