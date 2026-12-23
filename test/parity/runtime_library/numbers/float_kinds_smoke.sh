@@ -64,8 +64,9 @@ done
 # The functions alone, as a page would use them.
 sed -n '1p' "$work/kinds.elisa" > "$work/page.elisa"
 cat >> "$work/page.elisa" <<'EOF'
-export def usable(loss: f64) -> bool:
+def usable(loss: f64) -> bool:
     Floats::is_finite(loss) and loss < Floats::INFINITY
+export fn usable(loss: f64) -> bool = usable
 EOF
 "$ELISAC" -O2 -target-triple wasm32-unknown-unknown -emit obj -o "$work/page.wasm" "$work/page.elisa" > "$work/out.txt" 2>&1 || fail "WebAssembly: $(grep -v 'warning:' "$work/out.txt" | head -1 || true)"
 ! LC_ALL=C grep -aqE 'isfinite|isnan|__is' "$work/page.wasm" || fail "the WebAssembly object calls a library function"
