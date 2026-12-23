@@ -83,9 +83,8 @@ callable_lookup = function_source(EWR, "ewr_infallible_callable_scope")
 import_projection = function_source(EWR, "ewr_import_scope_rows")
 wrapper_check = function_source(EWR, "check_errorset_wrapper_return")
 if not all(fragment in import_projection for fragment in (
-        'annotation.name == "__binding_wildcard_import"',
-        'annotation.owner == "__from_member"',
-        'annotation.owner == "__from_src"',
+        'annotation.name in {"__binding_wildcard_import", ',
+        'annotation.owner in {"__from_member", "__from_src"',
 )) or "table.ewr_import_rows <- ewr_import_scope_rows(lookup_annotations)" not in wrapper_check:
     raise SystemExit("EWR import projection must retain all callable scope rows from active annotations")
 if "ewr_imported_callable_scope(table.ewr_import_rows, name, current_module, caller_module)" not in callable_lookup:

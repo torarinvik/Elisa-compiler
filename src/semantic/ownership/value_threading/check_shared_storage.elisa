@@ -22,8 +22,8 @@ extend Semantic:
         struct SharedStorageFacts:
             lending_functions: mutable darray[sview]
             lending_slots: mutable darray[usize]
-            array_owners: mutable darray[sview]
-            array_fields: mutable darray[sview]
+            array_owners: mutable darray[sview @source] @source
+            array_fields: mutable darray[sview @source] @source
 
         def sst_is_array(type_expression: Ast::Expr) -> bool:
             can Abort.Panic:
@@ -67,19 +67,28 @@ extend Semantic:
                     _: sview("", 0, 0)
                 name if vtc_listed(facts.array_owners, name) else sview("", 0, 0)
 
-        # Whether PLACE is an element of an array that LOCAL holds: `local[i]`, or
-        # `local.items[i]` for an array field of the struct OWNER, or a place inside one.
-        def sst_shared_element(place: Ast::Expr, local: sview, owner: sview, facts: SharedStorageFacts&) -> bool:
+        # The arrays that a value of this type holds: "" for a `darray` itself, else the fields of
+        # a struct that are arrays.
+        def sst_shared_fields(type_expression: Ast::Expr, facts: SharedStorageFacts&) -> darray[sview @source]:
+            can Memory.Allocate, Abort.Panic:
+                return [""] if sst_is_array(type_expression)
+                owner: sview = sst_array_owner(type_expression, facts)
+                [facts.array_fields[row] for row in 0..<facts.array_owners.count if owner != "" and facts.array_owners[row] == owner]
+
+        # Whether PLACE is the array FIELD of LOCAL, or LOCAL itself where FIELD is "".
+        def sst_is_shared_array(place: Ast::Expr, local: sview, field: sview) -> bool:
             can Abort.Panic:
                 match place:
-                    Expr.Index(object, _, _):
-                        shared: bool = match object:
-                            Expr.Ident(name, _): owner == "" and name == local
-                            Expr.Field(Expr.Ident(name, _), field, _):
-                                name == local and any row in 0..<facts.array_owners.count where facts.array_owners[row] == owner and facts.array_fields[row] == field
-                            _: false
-                        shared or sst_shared_element(object, local, owner, facts)
-                    Expr.Field(object, _, _) | Expr.Paren(object, _): sst_shared_element(object, local, owner, facts)
+                    Expr.Ident(name, _): field == "" and name == local
+                    Expr.Field(Expr.Ident(name, _), member, _): name == local and member == field
+                    _: false
+
+        # Whether PLACE is an element of that array, or a place inside one.
+        def sst_shared_element(place: Ast::Expr, local: sview, field: sview) -> bool:
+            can Abort.Panic:
+                match place:
+                    Expr.Index(object, _, _): sst_is_shared_array(object, local, field) or sst_shared_element(object, local, field)
+                    Expr.Field(object, _, _) | Expr.Paren(object, _): sst_shared_element(object, local, field)
                     _: false
 
         # Whether EXPRESSION lends LOCAL to a parameter that may write it.
@@ -109,43 +118,58 @@ extend Semantic:
             can Abort.Panic:
                 any row in 0..<facts.lending_functions.count where facts.lending_functions[row] == function and facts.lending_slots[row] == slot
 
-        # Whether STATEMENTS write the storage LOCAL shares.
-        def sst_writes(statements: darray[Ast::Stmt], local: sview, owner: sview, facts: SharedStorageFacts&) -> bool:
+        # Whether STATEMENTS write the array FIELD that LOCAL shares, or LOCAL itself where that is "".
+        def sst_writes(statements: darray[Ast::Stmt], local: sview, field: sview, facts: SharedStorageFacts&) -> bool:
             can Memory.Allocate, Abort.Panic:
-                any statement in statements where sst_statement_writes(statement, local, owner, facts)
+                any statement in statements where sst_statement_writes(statement, local, field, facts)
 
-        def sst_statement_writes(statement: Ast::Stmt, local: sview, owner: sview, facts: SharedStorageFacts&) -> bool:
+        # Whether STATEMENT itself, not a statement inside it, writes the storage LOCAL shares.
+        def sst_writes_directly(statement: Ast::Stmt, local: sview, field: sview, facts: SharedStorageFacts&) -> bool:
             can Memory.Allocate, Abort.Panic:
-                own: bool = match statement:
-                    Stmt.Assign(target, _, _, _): sst_shared_element(target, local, owner, facts)
+                assigns: bool = match statement:
+                    Stmt.Assign(target, _, _, _): sst_shared_element(target, local, field)
                     _: false
-                return true if own
-                return true if any read in vtc_statement_reads(statement) where sst_lends(read, local, facts)
+                assigns or any read in vtc_statement_reads(statement) where sst_lends(read, local, facts)
+
+        def sst_statement_writes(statement: Ast::Stmt, local: sview, field: sview, facts: SharedStorageFacts&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if sst_writes_directly(statement, local, field, facts)
                 match statement:
                     Stmt.If(_, then_body, else_body, _):
-                        sst_writes(then_body, local, owner, facts) or sst_writes(else_body, local, owner, facts)
+                        sst_writes(then_body, local, field, facts) or sst_writes(else_body, local, field, facts)
                     Stmt.While(_, body, _) | Stmt.For(_, _, _, body, _) | Stmt.Block(_, _, _, body, _):
-                        sst_writes(body, local, owner, facts)
+                        sst_writes(body, local, field, facts)
                     Stmt.Match(_, arms, _):
-                        any arm in arms where sst_writes(arm.body, local, owner, facts)
-                    Stmt.Expr(Expr.Block(body, value, _, _), _) | Stmt.VarDecl(_, _, Expr.Block(body, value, _, _), _) | Stmt.Assign(_, _, Expr.Block(body, value, _, _), _):
-                        sst_writes(body, local, owner, facts) or sst_lends(value, local, facts)
-                    _: false
+                        any arm in arms where sst_writes(arm.body, local, field, facts)
+                    _:
+                        match vtc_statement_block(statement):
+                            Expr.Block(body, value, _, _): sst_writes(body, local, field, facts) or sst_lends(value, local, facts)
+                            _: false
 
-        # Where BODY takes PARAM over into a `mutable` local whose storage it then writes, or
-        # a zero position.
-        def sst_taken_over(param: Ast::ParamDecl, body: darray[Ast::Stmt], facts: SharedStorageFacts&) -> Ast::Pos:
-            can Memory.Allocate, Abort.Panic:
-                none: Ast::Pos = Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
-                owner: sview = sst_array_owner(param.type_expression, facts)
-                return none if owner == "" and not sst_is_array(param.type_expression)
-                for statement in body:
+        # Whether one of STATEMENTS gives LOCAL another array for FIELD, as in
+        # `joined.items <- items.clone()`.
+        def sst_is_refilled(statements: darray[Ast::Stmt], local: sview, field: sview) -> bool:
+            can Abort.Panic:
+                for statement in statements |refilled: bool = false| -> refilled:
                     match statement:
-                        Stmt.VarDecl(local, Expr.Unary(TokenKind.Mutable, _, _), Expr.Ident(source, _), at):
-                            return at if source == param.name and sst_writes(body, local, owner, facts)
+                        Stmt.Assign(target, _, _, _):
+                            refilled <- refilled or sst_is_shared_array(target, local, field)
                         _:
                             pass
-                return none
+
+        # The index in BODY of the statement that takes PARAM over into a `mutable` local whose
+        # storage BODY then writes, or -1. A local that is given another array does not write
+        # PARAM's.
+        def sst_taken_over(param: Ast::ParamDecl, body: darray[Ast::Stmt], facts: SharedStorageFacts&) -> i64:
+            can Memory.Allocate, Abort.Panic:
+                fields: darray[sview @source] = sst_shared_fields(param.type_expression, facts)
+                for index, statement in body.enumerate():
+                    match statement:
+                        Stmt.VarDecl(local, Expr.Unary(TokenKind.Mutable, _, _), Expr.Ident(source, _), _):
+                            return index if source == param.name and any field in fields where sst_writes(body, local, field, facts) and not sst_is_refilled(body, local, field)
+                        _:
+                            pass
+                return -1
 
         def sst_operator_method(name: sview) -> bool:
             can Abort.Panic:
@@ -163,8 +187,9 @@ extend Semantic:
                         Decl.Func(name: name, params: params, body: body, pos: at, _):
                             continue if not sst_operator_method(name)
                             for param in params |table|:
-                                taken_at: Ast::Pos = at if param.value_thread else sst_taken_over(param, body, facts)
-                                table <- vtc_report(Diagnostic{kind: DiagnosticKind.OperatorWritesOperand, name: param.name, pos: taken_at, line: taken_at.line, actual: name, expected: ""}, table) if taken_at.line != 0
+                                taken: i64 = -1 if param.value_thread else sst_taken_over(param, body, facts)
+                                taken_at: Ast::Pos = Ast::stmt_pos(body[taken.usize()]) if taken >= 0 else at
+                                table <- vtc_report(Diagnostic{kind: DiagnosticKind.OperatorWritesOperand, name: param.name, pos: taken_at, line: taken_at.line, actual: name, expected: ""}, table) if param.value_thread or taken >= 0
                         Decl.Module(_, module_body, _) | Decl.Scoped(module_body, _):
                             table <- sst_check_operators(module_body, facts, table) can Global{Read,Write}
                         _:
@@ -181,22 +206,17 @@ extend Semantic:
                             for slot in 0..<params.count |writers|:
                                 param: Ast::ParamDecl = params[slot]
                                 continue if param.value_thread
-                                taken_at: Ast::Pos = sst_taken_over(param, body, facts)
-                                writers.push(Ast::ValueThreadFn{name: name, arity: params.count, slot: slot, tuple_slot: -2, param_name: param.name, param_type: param.type_expression, pos: taken_at, effect_sites: []}) if taken_at.line != 0
+                                taken: i64 = sst_taken_over(param, body, facts)
+                                writers.push(Ast::ValueThreadFn{name: name, arity: params.count, slot: slot, tuple_slot: -2, param_name: param.name, param_type: param.type_expression, pos: Ast::stmt_pos(body[taken.usize()]), effect_sites: []}) if taken >= 0
                         Decl.Module(_, module_body, _) | Decl.Scoped(module_body, _):
                             sst_collect_writers(module_body, facts, writers)
                         _:
                             pass
 
-        # The functions of FILE whose calls move an argument: the threaded ones, and those
-        # that write the storage of a by-value parameter and have a name of their own.
-        def sst_moving_functions(file: Ast::File&, threaded: darray[Ast::ValueThreadFn]& @source, table: lmut SymbolTable) -> darray[Ast::ValueThreadFn] @source:
+        # The functions of FILE whose calls move an argument: the THREADED ones, and those of
+        # WRITERS, which write the storage of a by-value parameter, that have a name of their own.
+        def sst_moving_functions(file: Ast::File&, threaded: darray[Ast::ValueThreadFn]& @source, writers: darray[Ast::ValueThreadFn]& @source) -> darray[Ast::ValueThreadFn] @source:
             can Memory.Allocate, Abort.Panic:
-                facts: mutable SharedStorageFacts = SharedStorageFacts{lending_functions: [], lending_slots: [], array_owners: [], array_fields: []}
-                sst_collect_facts(file.top_decls, &facts)
-                writers: mutable darray[Ast::ValueThreadFn] @source = []
-                table <- sst_check_operators(file.top_decls, facts, table) can Global{Read,Write}
-                sst_collect_writers(file.top_decls, facts, &writers)
                 moving: mutable darray[Ast::ValueThreadFn] @source = [function for function in threaded]
                 return moving if writers.count == 0
                 names: mutable darray[sview] = []

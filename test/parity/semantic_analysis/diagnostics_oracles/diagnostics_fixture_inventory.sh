@@ -625,3 +625,5 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_effects.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_growth.sh"
 # The fixtures of structs and optionals given by their address, and of names that externs share.
 source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_structs_and_externs.sh"
+# The fixtures of programs that once passed the check and were then declined or miscompiled.
+source "$(dirname -- "${BASH_SOURCE[0]}")/diagnostics_fixture_inventory_refused_bodies.sh"

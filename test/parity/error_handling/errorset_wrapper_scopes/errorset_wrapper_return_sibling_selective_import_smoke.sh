@@ -15,27 +15,27 @@ fail() {
     exit 1
 }
 
-FIXTURE="$REPO_ROOT/test/repro/error_handling/wrapper_return_visibility/errorset_wrapper_return_sibling_selective_import.elisa"
-set +e
-stage0_output="$("$ELISACORE_BIN" -emit semantic "$FIXTURE" 2>&1)"
-stage0_status=$?
-set -e
-[[ "$stage0_status" -ne 0 ]] || fail "Stage0 accepted the mismatched wrapper return"
-stage0_rows="$(printf '%s\n' "$stage0_output" \
-    | sed -E -n 's#^.*:([0-9]+):[0-9]+[^:]*: (cannot propagate|return type expects).*$#L\1#p' \
-    | LC_ALL=C sort)"
-stage1_output="$("$RPT" < "$FIXTURE")"
-stage1_rows="$(printf '%s\n' "$stage1_output" \
-    | sed -E -n 's#^[[:space:]]*L([0-9]+) (cannot propagate|return type expects error\[).*$#L\1#p' \
-    | LC_ALL=C sort)"
-expected_rows="$(cat <<'EOF'
-L21
-EOF
-)"
+# check_import FIXTURE LINE: both compilers refuse the wrapper return on LINE, and nothing else.
+check_import() {
+    local fixture="$REPO_ROOT/test/repro/error_handling/wrapper_return_visibility/$1.elisa" expected_rows="L$2"
+    local stage0_output stage0_status=0 stage0_rows stage1_output stage1_rows
+    stage0_output="$("$ELISACORE_BIN" -emit semantic "$fixture" 2>&1)" || stage0_status=$?
+    [[ "$stage0_status" -ne 0 ]] || fail "$1: Stage0 accepted the mismatched wrapper return"
+    stage0_rows="$(printf '%s\n' "$stage0_output" \
+        | sed -E -n 's#^.*:([0-9]+):[0-9]+[^:]*: (cannot propagate|return type expects).*$#L\1#p' \
+        | LC_ALL=C sort)"
+    stage1_output="$("$RPT" < "$fixture")"
+    stage1_rows="$(printf '%s\n' "$stage1_output" \
+        | sed -E -n 's#^[[:space:]]*L([0-9]+) (cannot propagate|return type expects error\[).*$#L\1#p' \
+        | LC_ALL=C sort)"
+    [[ "$stage0_rows" == "$expected_rows" ]] || fail "$1: Stage0 diagnostics changed: $stage0_rows"
+    [[ $(grep -cF "$fixture:" <<< "$stage0_output") == 1 ]] || fail "$1: Stage0 reported unexpected diagnostics: $stage0_output"
+    grep -q '^D 1$' <<< "$stage1_output" || fail "$1: Stage1 reported an unexpected diagnostic count: $stage1_output"
+    [[ "$stage1_rows" == "$expected_rows" ]] || fail "$1: Stage1 missed the target of the import: $stage1_output"
+}
 
-[[ "$stage0_rows" == "$expected_rows" ]] || fail "Stage0 diagnostics changed: $stage0_rows"
-[[ $(grep -cF "$FIXTURE:" <<< "$stage0_output") == 1 ]] || fail "Stage0 reported unexpected diagnostics: $stage0_output"
-grep -q '^D 1$' <<< "$stage1_output" || fail "Stage1 reported an unexpected diagnostic count: $stage1_output"
-[[ "$stage1_rows" == "$expected_rows" ]] || fail "Stage1 missed the sibling selective-import target: $stage1_output"
+check_import errorset_wrapper_return_sibling_selective_import 21
+# `using Services::member` looks its module up outwards from the module it stands in.
+check_import errorset_wrapper_return_using_member 20
 
 echo "errorset wrapper sibling selective-import smoke OK: an import resolves its provider path in the module that installs it"

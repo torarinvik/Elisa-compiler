@@ -10,20 +10,40 @@ extend Backend:
 
 
 
-        def header_public_struct_name(file: Ast::File&, internal_name: sview) -> sview can[Abort.Panic]:
-            for annotation in file.enum_annotations |internal_name|:
+        # The name that the header's tables know the struct at SLOT by: with its module's path,
+        # `Pairs::Pair`, where it has one, since two modules may each have a `Pair`.
+        def header_struct_key(structs: mutable StructTable&, slot: usize) -> sview @source can[Abort.Panic, Memory.Allocate]:
+            owner: sview = struct_owner_at(structs, slot)
+            return structs.records.names[slot] if owner == ""
+            path: mutable darray[u8] = []
+            path.extend(owner)
+            path.extend("::")
+            path.extend(structs.records.names[slot])
+            Parser::persist_name_bytes(&path, 0) can Global{Read,Write}
+
+        # The struct INTERNAL_NAME as C calls it: by the name it is exported with, or its own.
+        # C has no paths, so `Pairs::Pair` is `Pairs_Pair`.
+        def header_public_struct_name(file: Ast::File&, internal_name: sview) -> sview can[Abort.Panic, Memory.Allocate]:
+            leaf_start: usize = (position + 1 if internal_name[position] == 58 else found for position in 0..<internal_name.len with found: usize = 0)
+            for annotation in file.enum_annotations:
                 # Extern-return metadata also names a struct, but its owner
                 # (__extern_return) is not a public C alias. Only the explicit
                 # export-type marker carries the authoritative public name.
-                if annotation.owner == internal_name and annotation.name == "__export_type":
+                # `export type Pair` names the struct without the path of its module.
+                if annotation.name == "__export_type" and annotation.owner == internal_name[leaf_start:internal_name.len]:
                     return annotation.detail_name if annotation.detail_name != "" else internal_name
-            return internal_name
+            return internal_name if not sview_contains_scope(internal_name)
+            spelled: mutable darray[u8] = []
+            for position in 0..<internal_name.len |spelled|:
+                continue if position > 0 and internal_name[position - 1] == 58 and internal_name[position] == 58
+                spelled.push(95 if internal_name[position] == 58 else internal_name[position])
+            Parser::persist_name_bytes(&spelled, 0) can Global{Read,Write}
 
 
 
 
         def header_type_name(file: Ast::File&, value_type: ValueType, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate]:
-            can Abort.Panic, Memory.Allocate:
+            can Abort.Panic, Memory.Allocate, Global{Read,Write}:
                 if value_type.kind == TypeKind.Signed:
                     header_push(out, "intptr_t" if value_type.bits == 64 else ("int32_t" if value_type.bits == 32 else ("int16_t" if value_type.bits == 16 else "int8_t")))
                     return true
@@ -46,7 +66,7 @@ extend Backend:
                     header_push(out, "void" if value_type.bits != 0 else "const char")
                     return true
                 if value_type.kind == TypeKind.Struct:
-                    header_push(out, header_public_struct_name(file, structs.records.names[value_type.bits.usize()]))
+                    header_push(out, header_public_struct_name(file, header_struct_key(structs, value_type.bits.usize())))
                     return true
                 if value_type.kind == TypeKind.Ref:
                     # The `*` belongs to the DECLARATOR, not the type: stage0's formatCDecl
@@ -152,7 +172,18 @@ extend Backend:
         def header_field_source_type(file: Ast::File&, struct_name: sview, field_name: sview) -> sview can[Abort.Panic]:
             header_bare_type_name(header_field_annotation(file.top_decls, struct_name, field_name))
 
-        # The type of a struct field as it is written, and Absent where it is not found.
+        # STRUCT_NAME as it reads inside DECLARATION: without the first name of its path where that
+        # is the module's, "" for the path of another module, and otherwise as it is.
+        def header_name_below(struct_name: sview, declaration: Ast::Decl) -> sview can[Abort.Panic]:
+            module_name: sview = match declaration:
+                Decl.Module(name, _, _): name
+                _: ""
+            return struct_name if module_name == "" or not sview_contains_scope(struct_name)
+            return "" if struct_name.len <= module_name.len + 2 or struct_name[0:module_name.len] != module_name or struct_name[module_name.len] != 58
+            struct_name[module_name.len + 2:struct_name.len]
+
+        # The type of a struct field as it is written, and Absent where it is not found. The
+        # struct's name may start with the path of its module.
         def header_field_annotation(declarations: darray[Ast::Decl]&, struct_name: sview, field_name: sview) -> Ast::Expr can[Abort.Panic]:
             for declaration in declarations:
                 match declaration:
@@ -162,7 +193,8 @@ extend Backend:
                             return member.type_expression if member.name == field_name
                         return Expr.Absent
                     Decl.Module(_, body, _) | Decl.Scoped(body, _):
-                        nested: Ast::Expr = header_field_annotation(body, struct_name, field_name)
+                        inner: sview = header_name_below(struct_name, declaration)
+                        nested: Ast::Expr = header_field_annotation(body, inner, field_name) if inner != "" else Ast::Expr.Absent
                         return nested if not (nested is Expr.Absent)
                     _:
                         pass
@@ -175,7 +207,7 @@ extend Backend:
         # scalar. Falls back to the ValueType path for everything else (structs, refs,
         # arrays), which is where the source spelling carries no extra information.
         def header_field_decl(file: Ast::File&, value_type: ValueType, struct_name: sview, field_name: sview, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate]:
-            can Abort.Panic, Memory.Allocate:
+            can Abort.Panic, Memory.Allocate, Global{Read,Write}:
                 if value_type.kind == TypeKind.Signed or value_type.kind == TypeKind.Unsigned:
                     source_name: sview = header_field_source_type(file, struct_name, field_name)
                     if source_name != "" and header_c_name_for_source_type(source_name, out):
@@ -217,7 +249,7 @@ extend Backend:
         # represented as raw function pointers at a layout(c) boundary, so a field such
         # as `cb: fn(void&, i32) -> void` becomes `void (*cb)(void *, int32_t)`.
         def header_named_decl(file: Ast::File&, value_type: ValueType, name: sview, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate]:
-            can Abort.Panic, Memory.Allocate:
+            can Abort.Panic, Memory.Allocate, Global{Read,Write}:
                 if value_type.kind == TypeKind.Fn:
                     return header_function_pointer_decl(file, value_type, unknown_callback_source(), name, structs, out)
                 return false if not header_type_name(file, value_type, structs, out)
@@ -237,7 +269,7 @@ extend Backend:
 
 
         def header_decl(file: Ast::File&, value_type: ValueType, name: sview, structs: mutable StructTable&, out: mutable darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate]:
-            can Abort.Panic, Memory.Allocate:
+            can Abort.Panic, Memory.Allocate, Global{Read,Write}:
                 return false if not header_named_decl(file, value_type, name, structs, out)
                 out.push(59)
                 return true

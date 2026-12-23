@@ -33,4 +33,20 @@ fi
 valid=$(printf 'struct Vec[T] layout(c):\n    x: mutable T\nexport type Vec[i32] as Vec2i\nglobal seed: i32 = 7\nexport global seed as ctx_seed\n' | "$RPT")
 grep -q '^D 0$' <<< "$valid"
 
+# An export hands on what C gives it, so it takes and returns what its function does.
+SIGNATURES="$REPO_ROOT/test/parity/fixtures/export_signatures"
+expect_refusal() {
+    local report
+    report="$("$RPT" < "$SIGNATURES/$1.refused.elisa")"
+    grep -qF "$2" <<< "$report" || { echo "export boundary: $1 is not refused: $report" >&2; exit 1; }
+}
+expect_refusal parameters_of_the_function 'export func "add_numbers" and its target "Sums::add" do not take as many parameters: 1 against 2'
+expect_refusal result_of_the_function 'export func "counted_items" and its target "counted" differ in the type they return'
+expect_refusal of_a_function_that_raises 'export func "counted_items" cannot call "counted", which may raise an error'
+expect_refusal parameter_named_like_a_keyword '`error` is a reserved keyword and cannot be used as a name'
+for accepted in "$SIGNATURES"/*.accepted.elisa; do
+    report="$("$RPT" < "$accepted")"
+    grep -q '^P 0$' <<< "$report" && grep -q '^D 0$' <<< "$report" || { echo "export boundary: $(basename "$accepted") is refused: $report" >&2; exit 1; }
+done
+
 echo "export boundary smoke OK" >&2

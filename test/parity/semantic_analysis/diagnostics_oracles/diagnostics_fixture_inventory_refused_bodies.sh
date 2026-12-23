@@ -1,0 +1,27 @@
+# The fixtures of programs that the checker once let pass and the backend then declined, or
+# compiled into something else than they say, appended to the parallel NAMES and EXPECTS arrays
+# of diagnostics_fixture_inventory.sh, which sources this file.
+NAMES+=(
+    control_flow/value_blocks/absent_catch_arm
+    declarations/modules/module_in_two_static_branches
+    declarations/unknown_methods/method_of_no_type
+    functions/calls/no_fitting_overload
+    error_handling/catch_and_propagation/raise_alternative_dropped
+    control_flow/loop_variables/loop_variable_arguments
+    declarations/fields/same_named_structs
+    operators/comparisons/struct_without_equality
+    references/null_arguments/several_nulls
+    regions/destroy_statements/destroy_of_a_plain_value
+)
+EXPECTS+=(
+    'catch expression arms are incompatible: i64 and null'
+    'module "Sizes" is already declared'
+    'struct "Place" has no field "nonsense"'
+    'argument 1 to "least" expects Big, got f64'
+    'is a value here and is never raised'
+    'argument 2 to "longer" expects sview, got f64'
+    'cannot assign to read-only view index result'
+    'struct Place has no == operator'
+    'refers to overlapping memory'
+    '`destroy` takes a region or a value that owns one; "drawing" has type Drawing'
+)
