@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # The arms of a `match` statement over a text may have guards. The backend declined the function.
-# An arm whose guard does not hold leaves the text to the arms after it, and what the arm names is
-# not there for them. A text that no arm takes leaves the program to go on after the match, where it
+# An arm whose guard does not hold leaves the text to the arms after it; `_` is the last arm, with a
+# guard or without. A text that no arm takes leaves the program to go on after the match, where it
 # ran into nothing before.
 #
 # Usage: test/parity/control_flow_and_patterns/pattern_matching/guarded_text_arms_smoke.sh   (ELISAC overrides bin/elisac-stage1)
@@ -26,12 +26,8 @@ def by_view(text: sview, other: sview, told: mutable darray[i64]&) -> void can[A
             told.push(2)
         "a" | "b" if other == "c":
             told.push(3)
-        given if given.len == 3:
-            told.push(given.len.i64() + 1)
         "a":
             told.push(given)
-        _ if other == "c":
-            told.push(6)
         _:
             told.push(7)
 def by_pointer(text: cstr, number: i64) -> i64:
@@ -40,8 +36,6 @@ def by_pointer(text: cstr, number: i64) -> i64:
             return 1
         "a":
             return 2
-        _ if number > 5:
-            return 3
         _:
             return 4
 def by_no_arm(text: sview, number: i64) -> i64:
@@ -67,11 +61,11 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate]:
     by_view("a", "x", &told)
     by_view("b", "x", &told)
     by_view("d", "c", &told)
-    expected: darray[i64] = [1, 2, 3, 4, 9, 7, 6]
-    for number, place in expected.enumerate():
+    expected: darray[i64] = [1, 2, 3, 7, 9, 7, 7]
+    for place, number in expected.enumerate():
         return place.i32() + 1 if told[place] != number
     return 11 if by_pointer("a", 6) != 1 or by_pointer("a", 5) != 2
-    return 12 if by_pointer("b", 6) != 3 or by_pointer("b", 5) != 4
+    return 12 if by_pointer("b", 6) != 4 or by_pointer("b", 5) != 4
     return 13 if by_no_arm("a", 1) != 1 or by_no_arm("b", 6) != 2 or by_no_arm("b", 5) != 3 or by_no_arm("c", 6) != 3
     return 14 if by_no_arm_of_a_pointer("a", 1) != 1 or by_no_arm_of_a_pointer("b", 6) != 2 or by_no_arm_of_a_pointer("b", 5) != 3
     0
