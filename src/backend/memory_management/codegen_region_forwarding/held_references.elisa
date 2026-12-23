@@ -1,0 +1,204 @@
+# References that a value holds: `holder = Holder{items: edges}`, `pair = (edges, 3)`.
+#
+# What grows through `holder.items` belongs to whoever owns `edges`, not to `holder`. The table
+# of reference aliases therefore also has rows for a local that holds references, one for each
+# name that they may come from, and one with the local itself as the root, which tells it from a
+# local that is a reference.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Whether a value of this type holds a reference through which storage can grow. What a
+        # reference in it leads to is not part of the value.
+        def holds_growable_reference(value_type: ValueType, structs: mutable StructTable&, depth: u32 = 0) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return false if depth >= REGION_REFERENCE_FIELD_DEPTH
+            match value_type.kind:
+                TypeKind.Optional: holds_growable_reference(optional_payload_of(value_type, structs), structs, depth)
+                TypeKind.Array: holds_growable_part(array_element_of(value_type, structs), structs, depth)
+                TypeKind.DArray: holds_growable_part(darray_element_of(value_type, structs), structs, depth)
+                TypeKind.View: holds_growable_part(view_element_of(value_type, structs), structs, depth)
+                TypeKind.PayloadEnum if value_type.bits.usize() < structs.payload_enums.penum_variant_start.count:
+                    holds_growable_payload(value_type.bits.usize(), structs, depth)
+                TypeKind.Struct if value_type.bits.usize() < structs.records.names.count:
+                    holds_growable_field(value_type.bits.usize(), is_growable_container_struct(value_type, structs), structs, depth)
+                _: false
+
+        # The same for the fields of the struct that is registered as RECORD.
+        # A map or a set owns what its own fields point to, so what counts there is what it holds.
+        def holds_growable_field(record: usize, is_container: bool, structs: mutable StructTable&, depth: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for offset in 0..<structs.records.field_count[record] |structs|:
+                field: ValueType = copied_type(structs.records.field_types[structs.records.field_start[record] + offset])
+                part: ValueType = placement_type_behind(field, structs) if is_container else field
+                return true if holds_growable_part(part, structs, depth)
+            false
+
+        # The same for the payloads of the enum that is registered as RECORD.
+        def holds_growable_payload(record: usize, structs: mutable StructTable&, depth: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            first: usize = structs.payload_enums.penum_variant_start[record]
+            for variant in first..<first + structs.payload_enums.penum_variant_count[record] |structs|:
+                fields: usize = structs.payload_enums.penum_field_type_start[variant]
+                for field in fields..<fields + structs.payload_enums.penum_field_type_count[variant] |structs|:
+                    return true if holds_growable_part(copied_type(structs.payload_enums.penum_field_types[field]), structs, depth)
+            false
+
+        def holds_growable_part(part: ValueType, structs: mutable StructTable&, depth: u32) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return ref_type_can_grow(part, structs) if placement_type_is_reference(part, structs)
+            holds_growable_reference(part, structs, depth + 1)
+
+        # Whether NAME is in the table as a local that holds references.
+        def is_known_holder(name: sview, names: darray[sview]&, roots: darray[sview]&) -> bool can[Abort.Panic]:
+            any row in 0..<names.count where names[row] == name and roots[row] == name
+
+        # Whether VALUE holds references, for a local without a written type. GIVEN are the
+        # parameters that are references.
+        def value_holds_references(value: Expr, given: darray[sview]&, names: darray[sview]&, roots: darray[sview]&, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match value:
+                Expr.Array(parts, _):
+                    any_part_holds_references(parts, given, names, roots, structs)
+                Expr.Block(_, ending, _, _):
+                    value_holds_references(ending, given, names, roots, structs)
+                Expr.Construct(type_expression, _, _):
+                    holds_growable_reference(annotation_value_type(type_expression, structs), structs)
+                Expr.Tuple(parts, _):
+                    any_part_holds_references(parts, given, names, roots, structs)
+                Expr.Call(callee, _, _, _):
+                    region_gives_holder(region_callee_name(callee), structs)
+                Expr.Paren(inner, _) | Expr.Move(inner, _):
+                    value_holds_references(inner, given, names, roots, structs)
+                Expr.If(_, then_value, else_value, _):
+                    value_holds_references(then_value, given, names, roots, structs) or value_holds_references(else_value, given, names, roots, structs)
+                Expr.Ident(_, _) | Expr.Field(_, _, _) | Expr.Index(_, _, _):
+                    is_known_holder(region_growth_root(value), names, roots)
+                _: false
+
+        # The same for the PARTS of a tuple, one of which may be a reference itself.
+        def any_part_holds_references(parts: darray[Expr], given: darray[sview]&, names: darray[sview]&, roots: darray[sview]&, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for part in parts |structs|:
+                return true if region_value_is_reference(part, given, names, structs) or value_holds_references(part, given, names, roots, structs)
+            false
+
+        # Record that NAME holds what VALUE does.
+        def record_held_references(name: sview, value: Expr, names: mutable darray[sview]&, roots: mutable darray[sview]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            names.push(name)
+            roots.push(name)
+            for source in held_reference_sources(value, structs) |name, names, roots|:
+                ref_alias_record(name, source, names, roots)
+
+        # The locals holding references that a store to NAME reaches: NAME itself, or what it was
+        # made to refer to.
+        def reached_holders(name: sview, names: darray[sview]&, roots: darray[sview]&, depth: u32 = 0) -> darray[sview] can[Abort.Panic, Memory.Allocate]:
+            return [] if name == "" or name == "?" or depth >= REGION_REFERENCE_FIELD_DEPTH
+            return [name] if is_known_holder(name, names, roots)
+            leads_to: darray[sview] = [roots[row] for row in 0..<names.count if names[row] == name]
+            [holder for root in leads_to for holder in reached_holders(root, names, roots, depth + 1)]
+
+        # The receiver of a call, where it has one, and its ARGUMENTS.
+        def call_places(callee: Expr, arguments: darray[Expr]) -> darray[Expr] can[Abort.Panic, Memory.Allocate]:
+            receiver: Expr = region_call_receiver(callee)
+            places: darray[Expr] = [receiver, ...arguments]
+            places if not (receiver is Expr.Absent) else arguments.clone()
+
+        # Record what a call can store in a local that holds references: any reference among its
+        # other ARGUMENTS, as in `holders.push(Holder{items: edges})`.
+        def record_stored_by_call(callee: Expr, given_arguments: darray[Expr], given: darray[sview]&, names: mutable darray[sview]&, roots: mutable darray[sview]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            arguments: darray[Expr] = call_places(callee, given_arguments)
+            for target in arguments |given, names, roots, structs|:
+                for holder in reached_holders(region_growth_root(target), names, roots) |given, names, roots, structs|:
+                    for argument in arguments |holder, given, names, roots, structs|:
+                        continue if region_growth_root(argument) == holder
+                        gives: bool = region_value_is_reference(argument, given, names, structs) or value_holds_references(argument, given, names, roots, structs)
+                        continue if not gives
+                        for source in held_reference_sources(argument, structs) |holder, names, roots|:
+                            ref_alias_record(holder, source, names, roots)
+
+        # What the references in VALUE come from, one expression for each.
+        def held_reference_sources(value: Expr, structs: mutable StructTable&) -> darray[Expr] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match value:
+                Expr.Construct(type_expression, fields, _):
+                    built: ValueType = annotation_value_type(type_expression, structs)
+                    [source for field in fields if field_may_hold_reference(built, field.name, structs) for source in held_reference_sources(field.value, structs)]
+                Expr.Array(parts, _) | Expr.Tuple(parts, _) | Expr.SetLit(parts, _):
+                    [source for part in parts for source in held_reference_sources(part, structs)]
+                Expr.Block(_, ending, _, _) | Expr.Paren(ending, _) | Expr.Move(ending, _):
+                    held_reference_sources(ending, structs)
+                Expr.Call(callee, arguments, _, _):
+                    given: darray[Expr] = call_places(callee, arguments)
+                    given_sources: darray[Expr] = [source for argument in given for source in held_reference_sources(argument, structs)]
+                    given_sources if given_sources.count > 0 else [value]
+                Expr.If(_, then_value, else_value, _):
+                    [source for branch in [then_value, else_value] for source in held_reference_sources(branch, structs)]
+                Expr.IntLit(_, _) | Expr.FloatLit(_, _) | Expr.StringLit(_, _) | Expr.CharLit(_, _) | Expr.BoolLit(_, _) | Expr.Binary(_, _, _, _) | Expr.Lambda(_, _, _) | Expr.Absent:
+                    []
+                _:
+                    region_held_values(value)
+
+        # Whether the field called NAME of a struct of the type BUILT may lead elsewhere. One that
+        # is not found counts as well.
+        def field_may_hold_reference(built: ValueType, name: sview, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return true if built.kind != TypeKind.Struct or built.bits.usize() >= structs.records.names.count
+            position: i64 = field_index_of(structs, built.bits.usize(), name)
+            return true if position < 0
+            holds_growable_part(copied_type(structs.records.field_types[structs.records.field_start[built.bits.usize()] + position.usize()]), structs, 0)
+
+        # Record the names that PATTERN binds to parts of SCRUTINEE, which HOLDS references or not.
+        def record_bound_references(pattern: Pattern, scrutinee: Expr, holds: bool, names: mutable darray[sview]&, roots: mutable darray[sview]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for name in pattern_binders(pattern) |scrutinee, holds, names, roots, structs|:
+                if holds:
+                    record_held_references(name, scrutinee, names, roots, structs)
+                elif region_growth_root(scrutinee) != "":
+                    ref_alias_record(name, scrutinee, names, roots)
+
+        def pattern_binders(pattern: Pattern) -> darray[sview] can[Abort.Panic, Memory.Allocate]:
+            match pattern:
+                Pattern.Binding(name) | Pattern.TypeBind(_, name): [name]
+                Pattern.Variant(_, parts) | Pattern.Struct(_, parts) | Pattern.Field(_, parts) | Pattern.Tuple(parts) | Pattern.Or(parts):
+                    [name for part in parts for name in pattern_binders(part)]
+                Pattern.As(name, parts): [name, ...[inner for part in parts for inner in pattern_binders(part)]]
+                _: []
+
+        # Record what `first, second = value` names.
+        def record_taken_apart(targets: darray[Expr]&, value: Expr, given: darray[sview]&, names: mutable darray[sview]&, roots: mutable darray[sview]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return if not value_holds_references(value, given, names, roots, structs)
+            parts: darray[Expr] = written_parts(value)
+            for position in 0..<targets.count |targets, parts, value, names, roots, structs|:
+                if targets[position] is Expr.Ident(name, _):
+                    record_held_references(name, parts[position] if parts.count == targets.count else value, names, roots, structs)
+
+        # Whether PLACE, which starts at a value, goes through a reference that the value holds.
+        def place_leaves_value(place: Expr, local_scope: mutable Scope&, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match place:
+                Expr.Field(object, _, _) | Expr.Index(object, _, _):
+                    placement_type_is_reference(struct_chain_type(place, local_scope, structs), structs) or place_leaves_value(object, local_scope, structs)
+                Expr.Paren(inner, _) | Expr.Move(inner, _): place_leaves_value(inner, local_scope, structs)
+                Expr.Unary(operator, operand, _) if operator == TokenKind.Ampersand: place_leaves_value(operand, local_scope, structs)
+                _: false
+
+        # The arena for what grows through the references that the local NAME holds, or null when
+        # they lead into several arenas of this function.
+        def held_references_arena(name: sview, local_scope: mutable Scope&, runtime: Runtime&, structs: mutable StructTable&, depth: u32) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            known: bool = is_known_holder(name, local_scope.ref_alias_names, local_scope.ref_alias_roots) and not ref_local_referent_untracked(name, local_scope, 0)
+            local_scope.alias_growth_ambiguous <- true if not known and not runtime_arena_is_permanent(runtime)
+            return runtime.arena if not known
+            local_scope.alias_growth_ambiguous <- true if not leads_to_storage(name, local_scope) and not runtime_arena_is_permanent(runtime)
+            growth_arena_for_alias(name, local_scope, runtime, structs, depth)
+
+        # Whether something that can hold storage was ever put in the local NAME.
+        def leads_to_storage(name: sview, local_scope: mutable Scope&) -> bool can[Abort.Panic, Memory.Allocate]:
+            sources: darray[sview] = [local_scope.ref_alias_roots[row] for row in 0..<local_scope.ref_alias_names.count if local_scope.ref_alias_names[row] == name]
+            for source in sources |local_scope|:
+                continue if source == "" or source == "?" or source == name
+                return true if lookup_index(local_scope, source) < 0 or not loop_scratch_scalar_type(lookup_type(local_scope, source))
+            false
+
+        # The arena for what grows either in the local NAME itself, which is in the arena OWN, or
+        # through a reference that it holds: the one that lasts longest.
+        def longest_held_arena(name: sview, own: LLVMValueRef, local_scope: mutable Scope&, runtime: Runtime&, structs: mutable StructTable&, depth: u32) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if held_references_arena(name, local_scope, runtime, structs, depth) is held:
+                return held if held == own or runtime_is_caller_arena(held, runtime)
+            return local_scope.region_frame_outers[0] if local_scope.region_frame_outers.count > 0
+            runtime.arena
+
+        # Whether the local NAME is a value that holds references.
+        def is_value_with_references(name: sview, local_scope: mutable Scope&, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            holder: ValueType = lookup_type(local_scope, name)
+            not placement_type_is_reference(holder, structs) and holds_growable_reference(holder, structs)
