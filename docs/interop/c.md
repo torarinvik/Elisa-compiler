@@ -24,6 +24,10 @@ scripts/elisac_stage1.sh -emit header -o views.h views.elisa
 clang caller.c views.o build/runtime/elisacore_runtime.o -o caller
 ```
 
+C compilers for Linux and the BSDs make programs that the system may load at any address,
+unless `-no-pie` asks for a fixed one; the object fits both. A shared library needs an object
+made for it: see [From Python with ctypes](#from-python-with-ctypes).
+
 ## Names that C has too
 
 A function without an export or a `@link_name` belongs to its own object. It may go by the name
