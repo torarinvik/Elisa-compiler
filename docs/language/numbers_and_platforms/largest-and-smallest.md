@@ -49,6 +49,9 @@ A comparison with a NaN is always false. `max` and `min` therefore give their *s
 when either of the two is NaN, and `clamp` gives a NaN value back unchanged. To skip missing
 values, test for them first: `value != value` is true for a NaN only.
 
+A constant may hold such a value, as `const MISSING: f64 = 0.0 / 0.0` and
+`const LARGEST: f64 = 1.0 / 0.0` for the infinity above all numbers do.
+
 ## Your own functions of these names
 
 A function of your own named `max`, `min` or `clamp` is used wherever its parameter types fit
