@@ -1,0 +1,159 @@
+# What a function keeps of one parameter in another. `table.rows <- values` allocates nothing, so
+# the function needs no region for `table`. A caller that passes values which it allocated does:
+# they belong in the region of what it passes as `table`. A caller that passes on parameters of
+# its own keeps them in each other too, and tells its callers.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        def region_kept_parameters(row: usize, structs: StructTable&) -> darray[KeptParameter] can[Abort.Panic, Memory.Allocate]:
+            cursor: mutable i64 = structs.regions.kept.heads[row] if row < structs.regions.kept.heads.count else -1
+            while cursor >= 0 |cursor, pairs: mutable darray[KeptParameter] = []| -> pairs:
+                pairs.push(structs.regions.kept.pairs[cursor.usize()])
+                cursor <- structs.regions.kept.pairs[cursor.usize()].next
+
+        # Record a pair of the function with region-fact ROW. False when it was known.
+        def region_keep_parameter(row: usize, source: usize, target: usize, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if source == target or (any pair in region_kept_parameters(row, structs) where pair.source == source and pair.target == target)
+            while structs.regions.kept.heads.count <= row |structs, row|:
+                structs.regions.kept.heads.push(-1)
+            structs.regions.kept.pairs.push(KeptParameter{source: source, target: target, next: structs.regions.kept.heads[row]})
+            structs.regions.kept.heads[row] <- structs.regions.kept.pairs.count.i64() - 1
+            true
+
+        # The parameter that VALUE is, or is a part of, if it can hold storage; otherwise -1.
+        def region_source_parameter(value: Expr, params: darray[ParamDecl]&, structs: mutable StructTable&) -> i64 can[Abort.Panic, Memory.Allocate]:
+            root: sview = region_growth_root(value)
+            return -1 if root == ""
+            for position in 0..<params.count |params, structs, root|:
+                continue if params[position].name != root
+                return -1 if value_type_is_region_free(parameter_decl_value_type(params[position], params, structs), structs)
+                return position.i64()
+            -1
+
+        # The values whose storage VALUE holds: itself, or those it is put together from.
+        def region_held_values(value: Expr) -> darray[Expr] can[Abort.Panic, Memory.Allocate]:
+            match value:
+                Expr.Construct(_, fields, _): [held for field in fields for held in region_held_values(field.value)]
+                Expr.RecordUpdate(base, fields, _): [...region_held_values(base), ...[held for field in fields for held in region_held_values(field.value)]]
+                Expr.Tuple(elements, _): [held for element in elements for held in region_held_values(element)]
+                Expr.Unary(TokenKind.Ampersand, referent, _): region_held_values(referent)
+                _:
+                    yielded_values: darray[Expr] = Ast::yielded_values(value)
+                    return [value] if yielded_values.count == 0
+                    [held for yielded in yielded_values for held in region_held_values(yielded)]
+
+        # The call that PLACE is a part of the result of, or the name it starts with.
+        def region_place_base(place: Expr) -> Expr can[Abort.Panic]:
+            match place:
+                Expr.Paren(inner, _) | Expr.Move(inner, _): region_place_base(inner)
+                Expr.Unary(_, inner, _): region_place_base(inner)
+                Expr.Field(inner, _, _): region_place_base(inner)
+                Expr.Index(inner, _, _): region_place_base(inner)
+                Expr.Slice(inner, _, _, _): region_place_base(inner)
+                _: place
+
+        def region_call_receiver(callee: Expr) -> Expr:
+            match callee:
+                Expr.Field(object, _, _): object
+                _: Expr.Absent
+
+        def region_record_reference_givers(declarations: darray[Decl]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            for declaration in declarations |structs|:
+                match declaration:
+                    Decl.Func(name, _, result, _, _, _, _):
+                        gives: bool = result is written and placement_writes_reference(written)
+                        structs.regions.references.givers.push(name) if gives and not region_gives_reference(name, structs)
+                    Decl.Module(_, nested, _) | Decl.Scoped(nested, _):
+                        region_record_reference_givers(nested, structs)
+                    _:
+                        pass
+
+        def region_gives_reference(name: sview, structs: StructTable&) -> bool can[Abort.Panic]:
+            any giver in structs.regions.references.givers where giver == name
+
+        # Whether a local that is declared as VALUE, without a written type, is a reference.
+        def region_value_is_reference(value: Expr, structs: StructTable&) -> bool can[Abort.Panic]:
+            match value:
+                Expr.Unary(TokenKind.Ampersand, _, _): true
+                Expr.Paren(inner, _): region_value_is_reference(inner, structs)
+                Expr.If(_, then_value, else_value, _): region_value_is_reference(then_value, structs) or region_value_is_reference(else_value, structs)
+                Expr.Call(callee, _, _, _): region_gives_reference(region_callee_name(callee), structs)
+                _: false
+
+        # The parameters that PLACE may lead to and whose referents can grow. The reference that
+        # a call gives may lead to what any of its arguments refers to.
+        def region_parameters_behind(place: Expr, params: darray[ParamDecl]&, structs: mutable StructTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            base: Expr = region_place_base(place)
+            if base is Expr.Call(callee, arguments, _, _):
+                places: darray[Expr] = [region_call_receiver(callee), ...arguments]
+                return [position for argument in places for position in region_parameters_behind(argument, params, structs)]
+            flags: mutable darray[bool] = [false for _ in 0..<params.count]
+            region_mark_root(region_growth_root(base), params, flags, structs)
+            [position for position in 0..<params.count if flags[position]]
+
+        # A type parameter may stand for a type that holds storage, but is scanned as a number.
+        # Bind each to one whose elements hold storage too, for `place[0] <- value`, and give the
+        # types for region_restore_types.
+        def region_bind_holding_types(structs: mutable StructTable&) -> darray[ValueType] can[Abort.Panic, Memory.Allocate]:
+            bound: darray[ValueType] = [copied_type(binding) for binding in structs.bindings.binding_types]
+            return bound if bound.count == 0
+            element: ValueType = intern_darray_type(ValueType{kind: TypeKind.Signed, bits: 64}, structs)
+            holding: ValueType = intern_darray_type(element, structs)
+            for index in 0..<bound.count |structs, holding|:
+                structs.bindings.binding_types[index] <- copied_type(holding)
+            bound
+
+        def region_restore_types(bound: darray[ValueType]&, structs: mutable StructTable&) -> void can[Abort.Panic]:
+            for index in 0..<bound.count |structs, bound|:
+                structs.bindings.binding_types[index] <- copied_type(bound[index])
+
+        # Record what `TARGET <- VALUE` keeps, in the function whose region-fact row is next.
+        def region_record_kept(target: Expr, value: Expr, params: darray[ParamDecl]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            values: darray[Expr] = region_held_values(value)
+            return if not (any held in values where region_growth_root(held) != "")
+            bound: darray[ValueType] = region_bind_holding_types(structs)
+            region_record_kept_values(target, values, params, structs)
+            region_restore_types(&bound, structs)
+
+        def region_record_kept_values(target: Expr, values: darray[Expr]&, params: darray[ParamDecl]&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            sources: darray[i64] = [source for held in values for source in [region_source_parameter(held, params, structs)] if source >= 0]
+            return if sources.count == 0
+            store_scope: mutable Scope = region_store_scope(params, structs)
+            # The local references of a template were scanned with its type parameters as numbers.
+            root: i64 = lookup_index(store_scope, region_growth_root(target))
+            typed: bool = root >= 0 and (root < params.count.i64() or structs.bindings.binding_types.count == 0)
+            return if typed and not region_store_target_owns_storage(target, store_scope, structs)
+            for position in region_parameters_behind(target, params, structs) |sources, structs|:
+                for source in sources |structs, position|:
+                    _ = region_keep_parameter(structs.regions.region_fact_names.count, source.usize(), position, structs)
+
+        # The argument that a call gives for the parameter at POSITION. POSITIONS maps the
+        # arguments of a call with labels, and is empty for one without.
+        def region_argument_at(position: usize, receiver: Expr, arguments: darray[Expr]&, positions: darray[i64]&) -> Expr can[Abort.Panic]:
+            has_receiver: bool = not (receiver is Expr.Absent)
+            return receiver if has_receiver and position == 0
+            if positions.count > 0:
+                for index in 0..<arguments.count:
+                    return arguments[index] if index < positions.count and positions[index] == position.i64()
+                return Expr.Absent
+            index: usize = position - (1 if has_receiver else 0)
+            arguments[index] if index < arguments.count else Expr.Absent
+
+        # Apply what the function with region-fact ROW keeps to a call of it in the function with
+        # FACT_ROW: a parameter that keeps what the caller allocated needs its region.
+        def region_forward_kept(row: usize, callee: Expr, arguments: darray[Expr]&, positions: darray[i64]&, params: darray[ParamDecl]&, structs: mutable StructTable&, fact_row: usize, changed: mutable bool&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            receiver: Expr = region_call_receiver(callee)
+            bound: darray[ValueType] = region_bind_holding_types(structs)
+            for pair in region_kept_parameters(row, structs) |receiver, arguments, positions, params, structs, fact_row, changed|:
+                values: darray[Expr] = region_held_values(region_argument_at(pair.source, receiver, arguments, positions))
+                allocates: bool = any value in values where region_store_value_allocates(value, params)
+                sources: darray[i64] = [region_source_parameter(value, params, structs) for value in values]
+                for position in region_parameters_behind(region_argument_at(pair.target, receiver, arguments, positions), params, structs) |allocates, sources, structs, fact_row, changed|:
+                    slot: usize = structs.regions.region_fact_starts[fact_row] + position
+                    if allocates and not structs.regions.region_fact_params[slot]:
+                        structs.regions.region_fact_params[slot] <- true
+                        changed <- true
+                    for source in sources |structs, fact_row, position, changed|:
+                        changed <- true if source >= 0 and region_keep_parameter(fact_row, source.usize(), position, structs)
+            region_restore_types(&bound, structs)
