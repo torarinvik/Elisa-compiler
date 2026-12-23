@@ -34,7 +34,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/optional_errors.cpython-314-darwin.so" \
+    -o "$WORK/optional_errors.so" \
     "$ROOT/test/repro/python_modules/errors/pymodule_optional_errors.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

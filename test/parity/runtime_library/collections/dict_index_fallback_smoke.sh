@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Dictionary `get index else fallback`: Stage0/Stage1 compiled and runtime parity.
 set -euo pipefail
 
@@ -34,8 +35,8 @@ EOF
 
 source "$ROOT/test/parity/shared/native_optional_hook_objects.sh"
 elisa_native_optional_hook_objects "$WORK" "$ROOT"
-cc -std=c17 "$WORK/driver.c" "$WORK/stage0.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$WORK/stage0"
-cc -std=c17 "$WORK/driver.c" "$WORK/stage1.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$WORK/stage1"
+cc $ELISA_LINK_EXE_FLAGS -std=c17 "$WORK/driver.c" "$WORK/stage0.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$WORK/stage0"
+cc $ELISA_LINK_EXE_FLAGS -std=c17 "$WORK/driver.c" "$WORK/stage1.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$WORK/stage1"
 "$WORK/stage0"
 "$WORK/stage1"
 echo "dictionary checked-index fallback parity OK: hit and miss both match Stage0"

@@ -59,7 +59,7 @@ for fixture in ('block_optional_guard_match', 'block_expression_scope', 'block_e
             subprocess.run([compiler, '-emit', 'llvm', '-O0', '-o', str(ir), str(source)], check=True, timeout=60)
             text = ir.read_text()
             for function in functions:
-                match = re.search(rf'define[^\n]*@{function}\([^\n]*\)\s*#?\d*\s*\{{(.*?)\n\}}', text, re.S)
+                match = re.search(rf'define[^\n]*@{function}\([^\n]*\)\s*#?\d*\s*(?:align \d+\s*)?\{{(.*?)\n\}}', text, re.S)
                 assert match, (compiler, f'missing {function}() in LLVM IR')
                 body = match.group(1)
                 if fixture == 'with_collection_append':

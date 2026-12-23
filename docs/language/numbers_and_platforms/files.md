@@ -26,4 +26,12 @@ def saved(bytes: view[u8], path: cstr) -> bool can[Blocking.IO, Memory{Allocate,
 - `synchronize_parent(path)` brings the new name to the drive. On Windows `replace` has done
   so already.
 - `lock_shared` and `lock_exclusive` take advisory locks. They stop only programs that ask
-  for the lock too.
+  for the lock too. `try_lock_shared` and `try_lock_exclusive` do not wait: they answer false
+  where another holds a lock in the way.
+- `set_mode(path, mode)` sets who may read, write and run a file, in the numbers of POSIX.
+  Windows keeps of these only whether the owner may write.
+- `withhold(stream)` keeps an open file from programs that this one starts later, and
+  `descriptor(stream)` is the number by which one of them can be given it
+  ([child processes](child-processes.md)).
+
+The tests run on macOS and Linux. For FreeBSD and Windows they only compile the code.

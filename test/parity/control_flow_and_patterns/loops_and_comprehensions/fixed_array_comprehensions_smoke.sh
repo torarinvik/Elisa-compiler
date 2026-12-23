@@ -81,18 +81,23 @@ refused_namesakes.elisa:31:30-31: $no_region
 TEXT
 
 for program in refused refused_namesakes; do
-    LC_ALL=C sort "$WORK/$program.expected" >"$WORK/$program.sorted"
+    LC_ALL=C sort "$WORK/$program.expected" >"$WORK/$program.stage0.sorted"
+    # Stage1 builds what is given to a darray parameter in the region of the calling function.
+    case "$program" in
+        refused_namesakes) grep -v 'has no region to allocate in' "$WORK/$program.stage0.sorted" >"$WORK/$program.stage1.sorted" ;;
+        *) cp "$WORK/$program.stage0.sorted" "$WORK/$program.stage1.sorted" ;;
+    esac
     for compiler in stage0 stage1; do
         compile_object "$compiler" "$FIXTURES/$program.elisa" "$WORK/$program.$compiler.o" "$WORK/$program.$compiler.log" -O0 &&
             fail "$compiler accepted a comprehension a fixed-size array does not take in $program.elisa"
         grep -v 'warning:' "$WORK/$program.$compiler.log" | grep -o "$program\.elisa:.*" | LC_ALL=C sort >"$WORK/$program.$compiler.errors" || true
-        cmp -s "$WORK/$program.$compiler.errors" "$WORK/$program.sorted" || {
-            diff "$WORK/$program.sorted" "$WORK/$program.$compiler.errors" >&2 || true
+        cmp -s "$WORK/$program.$compiler.errors" "$WORK/$program.$compiler.sorted" || {
+            diff "$WORK/$program.$compiler.sorted" "$WORK/$program.$compiler.errors" >&2 || true
             fail "$compiler does not refuse each comprehension of $program.elisa in the expected words"
         }
     done
 done
-echo "  both compilers refuse each comprehension a fixed-size array does not take in the same words"
+echo "  each compiler refuses the comprehensions a fixed-size array does not take in the expected words"
 
 for program in filled filled_namesakes; do
     for compiler in stage0 stage1; do

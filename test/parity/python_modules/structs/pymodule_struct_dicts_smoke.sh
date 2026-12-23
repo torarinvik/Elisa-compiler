@@ -16,7 +16,7 @@ bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-c \
     -o "$WORK/struct_dicts.c" "$ROOT/test/repro/python_modules/dictionaries/pymodule_struct_dicts.elisa" >/dev/null
 grep -Fq 'Py_XDECREF(arg0_owned); Py_DECREF(field_obj); return -1;' "$WORK/struct_dicts.c"
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/struct_dicts.cpython-314-darwin.so" \
+    -o "$WORK/struct_dicts.so" \
     "$ROOT/test/repro/python_modules/dictionaries/pymodule_struct_dicts.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import struct_dicts

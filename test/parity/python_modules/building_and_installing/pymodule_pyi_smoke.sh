@@ -3,6 +3,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
@@ -171,7 +172,7 @@ PYTHON_BIN="$PYTHON_BIN" bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-py
     "$ROOT/test/repro/python_modules/default_values/pymodule_struct_defaults.elisa" >/dev/null
 grep -Fq 'retries: NotRequired[int]' "$WORK/struct_defaults.pyi"
 grep -Fq 'enabled: NotRequired[bool]' "$WORK/struct_defaults.pyi"
-! grep -Fq 'retries: NotRequired[int | None]' "$WORK/struct_defaults.pyi"
+must_fail grep -Fq 'retries: NotRequired[int | None]' "$WORK/struct_defaults.pyi"
 grep -Fq "# optional attribute 'retries': int" "$WORK/struct_defaults.pyi"
 grep -Fq 'class ConfigInput(Protocol):' "$WORK/struct_defaults.pyi"
 "$PYTHON_BIN" -m py_compile "$WORK/struct_defaults.pyi"

@@ -21,13 +21,21 @@ const module RegionUninferableField:
 
 extend Backend:
     private:
+        # Whether nothing but numbers says what the local reference NAME refers to, as in
+        # `r = at(address)`.
+        def ref_local_comes_from_numbers(name: sview, local_scope: mutable Scope&) -> bool can[Abort.Panic]:
+            for row in 0..<local_scope.ref_alias_names.count |local_scope, found: bool = false| -> found:
+                continue if local_scope.ref_alias_names[row] != name
+                return false if not loop_scratch_scalar_type(lookup_type(local_scope, local_scope.ref_alias_roots[row]))
+                found <- true
+
         # Whether the local reference NAME has a referent this function does not track: an
         # alias root that is not a named local ("?", a global, a call result), or one that is
         # itself an untracked local reference. A reference with no recorded alias is left to
         # the existing fallback.
         def ref_local_referent_untracked(name: sview, local_scope: mutable Scope&, depth: u32) -> bool can[Abort.Panic]:
             return true if depth >= 8
-            untracked: mutable bool = false
+            untracked: mutable bool = ref_local_comes_from_numbers(name, local_scope)
             for alias_index in 0..<local_scope.ref_alias_names.count |local_scope, name, depth, untracked|:
                 continue if local_scope.ref_alias_names[alias_index] != name
                 alias_root: sview = local_scope.ref_alias_roots[alias_index]
@@ -40,6 +48,53 @@ extend Backend:
                 continue if root_index.usize() < local_scope.source_parameter_count
                 untracked <- true if ref_local_referent_untracked(alias_root, local_scope, depth + 1)
             untracked
+
+        # The name under which the aliases of a call's reference are looked up.
+        const CALLED_REFERENCE: sview = "$called"
+
+        # Whether all that a value of VALUE_TYPE can grow lives in regions that the value owns,
+        # so that a function handed the value needs no region for it.
+        def grows_in_own_regions(value_type: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            behind: ValueType = placement_type_behind(value_type, structs)
+            return false if behind.kind != TypeKind.Struct or not aggregate_owns_region(behind, structs)
+            slot: usize = behind.bits.usize()
+            first: usize = structs.records.field_start[slot]
+            for position in first..<first + structs.records.field_count[slot] |behind, slot, structs|:
+                field: sview = structs.records.field_names[position]
+                continue if field_owns_region(structs, slot, field) or placement_region_of_field(behind, field, structs) != ""
+                field_type: ValueType = copied_type(structs.records.field_types[position])
+                return false if ref_type_can_grow(field_type, structs) and not grows_in_own_regions(field_type, structs)
+            true
+
+        # Whether EXPRESSION is a part of a holder, in a region of the holder, that is reached
+        # through the reference a call gives.
+        def reaches_owner_through_call(expression: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            call: Expr = growth_root_call(expression)
+            return false if call is Expr.Absent or structs.annotations.region_borne_fields.count == 0
+            holder: ValueType = expression_type(call, local_scope, fns, structs, generics)
+            placement_type_is_reference(holder, structs) and placement_region_of_field(holder, growth_first_field(expression), structs) != ""
+
+        # Whether an alias recorded since row FIRST leads to a value with regions of its own. The
+        # reference may then lead into any of them.
+        def ref_alias_names_owner(first: usize, local_scope: mutable Scope&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            for row in first..<local_scope.ref_alias_roots.count |local_scope, structs, found: bool = false| -> found:
+                found <- found or placement_type_has_owner(lookup_type(local_scope, local_scope.ref_alias_roots[row]), structs)
+
+        # The region for ARGUMENT, which is rooted at CALL, or null when it is not known. What
+        # a reference given by a call leads to is an owner that the call was seen to give, or
+        # else what the call's arguments name. Any other result is a value made here.
+        def called_reference_region(argument: Expr, call: Expr, local_scope: mutable Scope&, runtime: Runtime&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return runtime.arena if not placement_type_is_reference(expression_type(call, local_scope, fns, structs, generics), structs)
+            if reached_owner_region(argument, local_scope) is owner_region:
+                return owner_region
+            mark: usize = local_scope.ref_alias_names.count
+            ref_alias_record(CALLED_REFERENCE, call, local_scope.ref_alias_names, local_scope.ref_alias_roots)
+            known: bool = not ref_local_referent_untracked(CALLED_REFERENCE, local_scope, 0) and not ref_alias_names_owner(mark, local_scope, structs)
+            region: LLVMValueRef? = growth_arena_for_alias(CALLED_REFERENCE, local_scope, runtime, 0) if known else null
+            local_scope.ref_alias_names <- local_scope.ref_alias_names.truncate(mark)
+            local_scope.ref_alias_roots <- local_scope.ref_alias_roots.truncate(mark)
+            return region if region is not null or not known
+            runtime.arena
 
         # Whether ARGUMENT reads a handler's capture back from a suspended computation, which
         # does not record the region the captured storage grows in
@@ -60,22 +115,48 @@ extend Backend:
             root_index: i64 = lookup_index(local_scope, root)
             return false if root_index < 0 or root_index.usize() < local_scope.source_parameter_count
             return false if lookup_type(local_scope, root).kind != TypeKind.Ref
+            if holder_region_for(argument, root, local_scope) is owner_region:
+                return llvm_value_is_null(owner_region)
+            if local_scope.local_declared_arenas[root_index.usize()] is pinned_region:
+                return llvm_value_is_null(pinned_region)
             ref_local_referent_untracked(root, local_scope, 0)
 
+        # The region that a callee grows the storage of ARGUMENT in, or null when it is not
+        # known. A value that a call leads to and that grows in regions of its own needs none,
+        # wherever it is. An untracked argument inside a program-lifetime block (`in perm:`, a
+        # program region) takes the ambient arena, which outlives every referent, as stage0
+        # binds `perm`.
+        def grown_argument_region(argument: Expr, local_scope: mutable Scope&, runtime: Runtime&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            call: Expr = Expr.Absent if argument_is_resumed_capture(argument) else growth_root_call(argument)
+            if call is Expr.Absent:
+                return growth_arena_for(argument, local_scope, runtime) if not region_argument_untracked(argument, local_scope)
+            elif grows_in_own_regions(expression_type(argument, local_scope, fns, structs, generics), structs):
+                return runtime.arena
+            elif called_reference_region(argument, call, local_scope, runtime, fns, structs, generics) is region:
+                return region
+            any_region_will_do: bool = runtime_arena_is_permanent(runtime) or grows_in_own_regions(expression_type(argument, local_scope, fns, structs, generics), structs)
+            runtime.arena if any_region_will_do else null
+
+        # Whether what is allocated here lasts as long as the program.
+        def runtime_arena_is_permanent(runtime: Runtime&) -> bool can[Abort.Panic]:
+            not llvm_value_is_null(runtime.arena) and LLVMIsAGlobalVariable(runtime.arena) != null
+
         # The arena for the hidden region slot of the callee row's parameter POSITION, whose
-        # source argument is ARGUMENT. An untracked argument inside a program-lifetime block
-        # (`in perm:`, a program region) takes the ambient arena, which outlives every
-        # referent, as stage0 binds `perm`. Otherwise the call has no inferable region: the
-        # fact is recorded and the call declines.
-        def hidden_region_argument_arena(argument: Expr, fn_index: i64, position: usize, fns: FnTable&, local_scope: mutable Scope&, runtime: Runtime&, structs: mutable StructTable&) -> LLVMValueRef? can[Abort.Panic]:
-            return growth_arena_for(argument, local_scope, runtime) if not region_argument_untracked(argument, local_scope)
-            return runtime.arena if not llvm_value_is_null(runtime.arena) and LLVMIsAGlobalVariable(runtime.arena) != null
-            if structs.diagnostics.region_uninferable.callee == "":
-                row: usize = fn_index.usize()
-                structs.diagnostics.region_uninferable.owner <- fns.owners[row]
-                structs.diagnostics.region_uninferable.callee <- fns.names[row]
-                structs.diagnostics.region_uninferable.parameter <- fns.param_names[fns.param_start[row] + position]
+        # source argument is ARGUMENT. When the call has no inferable region, the fact is
+        # recorded and the call declines.
+        def hidden_region_argument_arena(argument: Expr, fn_index: i64, position: usize, fns: FnTable&, local_scope: mutable Scope&, runtime: Runtime&, structs: mutable StructTable&, generics: mutable GenericTable&) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if grown_argument_region(argument, local_scope, runtime, fns, structs, generics) is region:
+                return region
+            row: usize = fn_index.usize()
+            note_region_uninferable(fns.owners[row], fns.names[row], fns.param_names[fns.param_start[row] + position], structs)
             null
+
+        # Remember the first call without an inferable region for PARAMETER of CALLEE.
+        def note_region_uninferable(owner: sview @source, callee: sview @source, parameter: sview @source, structs: mutable StructTable&) -> void:
+            return if structs.diagnostics.region_uninferable.callee != ""
+            structs.diagnostics.region_uninferable.owner <- owner
+            structs.diagnostics.region_uninferable.callee <- callee
+            structs.diagnostics.region_uninferable.parameter <- parameter
 
         # The name a call expression calls: `f` for `f(...)`, `m` for `x.m(...)` and
         # `M.m(...)`, "" otherwise.

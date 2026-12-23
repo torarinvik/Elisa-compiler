@@ -25,7 +25,7 @@ for level in 0 2; do
     "$STAGE0" -emit llvm "-O$level" -o "$llvm" "$FIXTURE"
     "$OPT" -passes=verify -disable-output "$llvm"
     DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}" \
-        "$CLANG" "-O$level" -Wno-override-module -o "$WORK/stage0-O$level" "$llvm" "$STUB"
+        "$CLANG" $ELISA_LINK_EXE_FLAGS "-O$level" -Wno-override-module -o "$WORK/stage0-O$level" "$llvm" "$STUB"
 
     set +e
     "$WORK/stage0-O$level"

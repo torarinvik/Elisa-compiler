@@ -37,7 +37,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/constants.cpython-314-darwin.so" \
+    -o "$WORK/constants.so" \
     "$ROOT/test/repro/python_modules/exports_and_names/pymodule_constants.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
@@ -65,7 +65,7 @@ chmod +x "$NM_WRAPPER"
 if PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     ELISA_LLVM_NM="$NM_WRAPPER" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/missing/constants.cpython-314-darwin.so" \
+    -o "$WORK/missing/constants.so" \
     "$ROOT/test/repro/python_modules/exports_and_names/pymodule_constants.elisa" >"$WORK/missing.log" 2>&1; then
     echo "pymodule constant symbol audit accepted a missing accessor" >&2
     exit 1

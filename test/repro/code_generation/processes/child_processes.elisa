@@ -9,6 +9,15 @@ include "std:elisacore_directories.elisa"
 
 @link_name("getenv")
 extern variable_raw(name: cstr) -> u8&?
+static if ELISA_TARGET_OS_WINDOWS:
+    # A lock stays with the process that took it.
+    const LocksStay: bool = true
+    @link_name("_write")
+    extern bytes_written(descriptor: i32, bytes: u8&, count: u32) -> i32 can[Blocking.IO]
+static else:
+    const LocksStay: bool = false
+    @link_name("write")
+    extern bytes_written(descriptor: i32, bytes: u8&, count: usize) -> isize can[Blocking.IO]
 
 const HardArguments: sview[10] = ["say", "", "a b", "ends\\", "ends too \\", "a \"quoted\" word", "\\\\\"", "blåbær ✓", "tab\there", "*.elisa"]
 
@@ -29,10 +38,14 @@ def digits_of(number: u32) -> darray[u8] can[Memory.Allocate, Abort.Panic]:
     earlier
 
 # What the child whose arguments these are does, as its exit status.
-def child_status(arguments: view[cstr]) -> i32 can[Thread.Sleep, Abort.Panic, Unsafe.PointerCast]:
+def child_status(arguments: view[cstr]) -> i32 can[Thread.Sleep, Blocking.IO, Abort.Panic, Unsafe.PointerCast]:
     if arguments[1][:] == "wait":
         thread_sleep_usec(20000000)
         return 0
+    if arguments[1][:] == "tell":
+        _ = bytes_written(1, &"said"[0], 4)
+        _ = bytes_written(2, &"warned"[0], 6)
+        return 5
     return 21 if arguments.len != HardArguments[:].len + 1
     for index, expected in HardArguments[:].enumerate():
         return 22 + index.i32() if arguments[index + 1][:] != expected
@@ -82,18 +95,75 @@ def hard_child(group: ChildGroup[Held]&, own: sview) -> Child error[CheckFailure
         EnvironmentChange{name: "ELISA_PARENT", value: parent[:].sview()}]
     try started(group, command(arguments[:], changes[:], "written ✓.txt"), 3)
 
-def checked(group: ChildGroup[Held]&, own: sview) -> void error[CheckFailure] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Thread.Sleep]:
+def checked(group: ChildGroup[Held]&, own: sview) -> void error[CheckFailure] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Thread.Sleep, Unsafe.PointerCast]:
     _ =
         children: mutable Child[2] = [
             try waiting_child(group, own),
             try hard_child(group, own)]
         try waited_for(children[:])
+    try lease_kept(group, own, true)
+    try lease_kept(group, own, false)
     missing: sview[1] = ["elisa-no-such-program"]
     unchanged: darray[EnvironmentChange] = []
     refused = command(missing[:], unchanged[:], "")
     catch ChildProcesses::start(group, &refused):
         _: raise CheckFailure.Failed(8)
         error reason: try required(reason == ProcessError.NotFound, 9)
+
+# What a program writes comes back without a file of its own, and its errors apart.
+def told(own: sview) -> void error[CheckFailure] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Thread.Sleep]:
+    arguments: sview[2] = [own, "tell"]
+    unchanged: darray[EnvironmentChange] = []
+    telling = command(arguments[:], unchanged[:], "")
+    catch ChildProcesses::answer(&telling, 20000):
+        answer:
+            try required(exited_with(EndedChild{index: 0, end: answer.end}, 0, 5), 16)
+            try required(answer.output[:].sview() == "said" and answer.errors[:].sview() == "warned", 17)
+        error _: raise CheckFailure.Failed(16)
+
+# A program that runs for too long is stopped.
+def interrupted(own: sview) -> void error[CheckFailure] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Thread.Sleep]:
+    arguments: sview[2] = [own, "wait"]
+    unchanged: darray[EnvironmentChange] = []
+    waiting = command(arguments[:], unchanged[:], "")
+    catch ChildProcesses::answer(&waiting, 200):
+        _: raise CheckFailure.Failed(18)
+        error reason: try required(reason == ProcessError.TooLong, 18)
+
+def opened(path: cstr, number: i32) -> mutable heap void& error[CheckFailure] can[Memory.Allocate, Blocking.IO, Unsafe.PointerCast]:
+    get fopen(path.cast[u8&], "ab") else raise CheckFailure.Failed(number)
+
+# Whether nobody has the lock on the file of a path.
+def lock_free(path: cstr, number: i32) -> bool error[CheckFailure] can[Memory{Allocate,Release}, Blocking.IO, Unsafe.PointerCast]:
+    stream: mutable heap void& = try opened(path, number)
+    defer block:
+        _ = fclose(stream)
+    PosixFile::try_lock_exclusive(stream)
+
+# Starts a child that waits, while this process has a lock on a file. The child is given that file or not.
+def child_beside_lease(group: ChildGroup[Held]&, own: sview, given: bool) -> Child error[CheckFailure] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
+    lease: mutable heap void& = try opened("lease", 19)
+    defer block:
+        _ = fclose(lease)
+    try required(PosixFile::try_lock_exclusive(lease) and PosixFile::withhold(lease), 19)
+    try required(not (try lock_free("lease", 20)), 20)
+    arguments: sview[2] = [own, "wait"]
+    unchanged: darray[EnvironmentChange] = []
+    waiting = command(arguments[:], unchanged[:], "")
+    descriptors: i32[1] = [PosixFile::descriptor(lease)]
+    files = ChildFiles{output: null, errors: null, kept: descriptors[0:(1 if given else 0)]}
+    catch ChildProcesses::start_with(group, &waiting, &files):
+        child: child
+        error _: raise CheckFailure.Failed(24)
+
+# After this process has let go of the file, the lock is the child's if it was given the file, and nobody's otherwise.
+def lease_kept(group: ChildGroup[Held]&, own: sview, given: bool) -> void error[CheckFailure] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Thread.Sleep, Unsafe.PointerCast]:
+    free =
+        children: mutable Child[1] = [try child_beside_lease(group, own, given)]
+        defer block:
+            ChildProcesses::stop(children[:], 2000)
+        try lock_free("lease", 25)
+    try required(free == (not given or LocksStay) and (try lock_free("lease", 28)), 26 if given else 27)
 
 # A file is written under a temporary name and takes the place of another.
 def place_taken() -> void error[CheckFailure] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
@@ -112,6 +182,9 @@ def files_found(directory: Directory&) -> i32 can[Blocking.IO, Unsafe.PointerCas
 def files_checked() -> void error[CheckFailure] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Unsafe.PointerCast]:
     try place_taken()
     try place_taken()
+    # Only its owner may read a file so numbered. To take it away its owner needs no right to write it.
+    try required(PosixFile::set_mode("lease", 256) and not PosixFile::set_mode("no such file", 256), 29)
+    try required(PosixFile::set_mode("lease", 384) and unlink("lease".cast[u8&]) == 0, 29)
     catch Directories::open("."):
         directory: try required(files_found(&directory) == 3 and Directories::close(directory), 14)
         error _: raise CheckFailure.Failed(14)
@@ -127,6 +200,8 @@ def all_checked(own: sview) -> void error[CheckFailure] can[Memory{Allocate,Rele
             ChildProcesses::close(move group)
             try required(failure == 0, failure)
         error _: raise CheckFailure.Failed(1)
+    try told(own)
+    try interrupted(own)
     try files_checked()
 
 def main(argc: i64, argv: mutable void&) -> i32 can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO, Thread.Sleep, Unsafe{PointerCast,UncheckedIndex}]:

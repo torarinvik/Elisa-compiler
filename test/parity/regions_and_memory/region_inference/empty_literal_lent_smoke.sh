@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # An empty `[]` lent to a `darray[T]&` parameter needs no region: semantic accepts it, and the
 # backend passes an empty header in a stack slot instead of declining the call as an
-# "aggregate expression". A non-empty literal there still asks for a destination region.
+# "aggregate expression". A non-empty literal is built in the region of the calling function.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -37,8 +37,8 @@ def total(values: darray[i64]&) -> i64 can[Abort.Panic]:
 def main() -> i64 can[Memory.Allocate, Abort.Panic]:
     total([1, 2])
 ELISA
-if "$STAGE1" -emit obj -o "$WORK/filled.o" "$WORK/filled.elisa" >"$WORK/filled.log" 2>&1; then
-    fail "a non-empty literal lent to a darray reference compiled without a region"
-fi
-grep -Fq "darray literal has no region to allocate in" "$WORK/filled.log" || { cat "$WORK/filled.log" >&2; fail "a non-empty lent literal did not ask for a region"; }
+"$STAGE1" -emit exe -o "$WORK/filled" "$WORK/filled.elisa" >"$WORK/filled.log" 2>&1 || { cat "$WORK/filled.log" >&2; fail "a literal lent to a darray reference did not compile"; }
+status=0
+"$WORK/filled" || status=$?
+[[ $status -eq 3 ]] || fail "total([1, 2]) exited $status, not 3"
 echo "empty literal lent smoke OK"

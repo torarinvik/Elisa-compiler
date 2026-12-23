@@ -84,9 +84,9 @@ __int128 __multi3(__int128 left, __int128 right) {
   return (__int128)((unsigned __int128)high << 64 | other_middle << 32 | (uint32_t)low);
 }
 
-/* A failed check reports itself through these before it aborts. The compiler declares their
-   integers with 64 bits on every target. */
-int64_t printf(const char *format, ...) { (void)format; return 0; }
+/* A failed check reports itself through these before it aborts. The compiler declares the
+   integers of the last two with 64 bits on every target. */
+int printf(const char *format, ...) { (void)format; return 0; }
 int64_t backtrace(void **frames, int64_t capacity) { (void)frames; (void)capacity; return 0; }
 void backtrace_symbols_fd(void *const *frames, int64_t count, int64_t descriptor) { (void)frames; (void)count; (void)descriptor; }
 

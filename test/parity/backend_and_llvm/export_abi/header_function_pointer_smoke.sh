@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -28,7 +29,7 @@ c++ -x c++ -fsyntax-only "$WORK/stage1.h"
 CALLBACKS="$ROOT/test/repro/foreign_interfaces/exports_headers_and_linking/exported_callback_parameters.elisa"
 ELISA_STAGE1_BIN="$STAGE1" "$ROOT/scripts/elisac_stage1.sh" -emit header -o "$WORK/callbacks.h" "$CALLBACKS"
 ELISA_STAGE1_BIN="$STAGE1" "$ROOT/scripts/elisac_stage1.sh" -emit obj -o "$WORK/callbacks.o" "$CALLBACKS"
-cc -Wall -Werror -I "$WORK" -o "$WORK/caller" "${CALLBACKS%/*}/exported_callback_caller.c" "$WORK/callbacks.o" "$ROOT/build/runtime/elisacore_runtime.o"
+cc $ELISA_LINK_EXE_FLAGS -Wall -Werror -I "$WORK" -o "$WORK/caller" "${CALLBACKS%/*}/exported_callback_caller.c" "$WORK/callbacks.o" "$ROOT/build/runtime/elisacore_runtime.o"
 elisa_run_timeout 10 "$WORK/caller" || { echo "header_function_pointer_smoke FAIL: $? wrong answers from exported callbacks" >&2; exit 1; }
 c++ -x c++ -fsyntax-only "$WORK/callbacks.h"
 echo "header_function_pointer_smoke OK: stage0/stage1 C ABI headers agree, and C calls the exported callbacks"

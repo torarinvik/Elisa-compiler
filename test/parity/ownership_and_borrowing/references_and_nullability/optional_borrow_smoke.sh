@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Optional borrows (`T&?`): growth through a narrowed optional borrow parameter lands in the
 # caller's region (the fixture runs and must exit 0), and the reversed suffix `T?&` is
 # rejected with a message that names the `&?` spelling.
@@ -13,7 +14,7 @@ trap 'rm -rf "$work"' EXIT
 
 fail() { echo "optional borrow smoke FAIL: $1" >&2; exit 1; }
 "$ELISAC" -emit obj -o "$work/fixture.o" "$FIXTURE" > /dev/null 2>&1 || fail "fixture does not compile"
-cc "$work/fixture.o" "$REPO_ROOT/build/runtime/elisacore_runtime.o" -o "$work/fixture" || fail "fixture does not link"
+cc $ELISA_LINK_EXE_FLAGS "$work/fixture.o" "$REPO_ROOT/build/runtime/elisacore_runtime.o" -o "$work/fixture" || fail "fixture does not link"
 "$work/fixture" || fail "fixture exited $?"
 printf 'def count(edges: darray[usize]?&) -> usize:\n    0\n' > "$work/order.elisa"
 if "$ELISAC" -emit obj -o "$work/order.o" "$work/order.elisa" > "$work/order.log" 2>&1; then

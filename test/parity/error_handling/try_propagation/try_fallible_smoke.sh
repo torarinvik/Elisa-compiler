@@ -4,6 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 export REPO_ROOT
 export ELISA_CORE="${ELISA_CORE:-$REPO_ROOT/../../Go projects/Elisa-core}"
+source "$REPO_ROOT/test/parity/shared/assertions.sh"
 source "$REPO_ROOT/test/parity/shared/resolve_elisac.sh"
 source "$REPO_ROOT/test/parity/shared/build_parse_report.sh"
 python3 "$REPO_ROOT/test/proofs/semantic_error_handling/try_expressions/check_try_variant_alias_owner_identity.py"

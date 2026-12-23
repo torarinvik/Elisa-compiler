@@ -20,7 +20,7 @@ fi
 
 FIXTURE="$ROOT/test/repro/python_modules/owned_classes/pymodule_class_region_growth.elisa"
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
-    bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so -o "$WORK/region_growth.cpython-314-darwin.so" "$FIXTURE" >/dev/null
+    bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so -o "$WORK/region_growth.so" "$FIXTURE" >/dev/null
 
 MallocScribble=1 MallocPreScribble=1 MALLOC_PERTURB_=165 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import region_growth

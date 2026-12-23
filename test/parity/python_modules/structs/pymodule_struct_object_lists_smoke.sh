@@ -11,7 +11,7 @@ fi
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/struct_object_lists.cpython-314-darwin.so" \
+    -o "$WORK/struct_object_lists.so" \
     "$ROOT/test/repro/python_modules/object_semantics/pymodule_struct_object_lists.elisa" >/dev/null
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import struct_object_lists

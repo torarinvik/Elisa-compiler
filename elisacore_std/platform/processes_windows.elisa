@@ -28,6 +28,8 @@ static if ELISA_TARGET_OS_WINDOWS:
     @callconv(winapi)
     @link_name("GetStdHandle")
     extern windows_process_stream(which: u32) -> uintptr
+    @link_name("_get_osfhandle")
+    extern windows_process_handle(descriptor: i32) -> uintptr
     @callconv(winapi)
     @link_name("DuplicateHandle")
     extern windows_process_shared(from_process: uintptr, handle: uintptr, to_process: uintptr, copy: mutable uintptr&, access: u32, inherit: i32, options: u32) -> i32
@@ -139,20 +141,23 @@ static if ELISA_TARGET_OS_WINDOWS:
             def job_closed(job: uintptr) -> void:
                 _ = windows_process_released(job)
 
-            def started(job: uintptr, command: ProcessCommand&) -> Child error[ProcessError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO]:
+            def started(job: uintptr, command: ProcessCommand&, files: ChildFiles&) -> Child error[ProcessError] can[Memory{Allocate,Release}, Abort.Panic, Blocking.IO]:
                 line: mutable darray[u16] =
                     bytes: darray[u8] = get WindowsCommandLine::joined(command.arguments) else raise ProcessError.NotFound
                     # cmd.exe would read a batch file's arguments by rules of its own, which they could escape.
                     raise ProcessError.NotFound if batch_file(command.arguments[0])
                     WindowsText::wide(bytes[:])
                 environment: darray[u16] = changed_environment(command.changes)
-                streams = try opened(command)
-                catch created(job, line[:], environment[:], streams):
+                streams = try opened(command, files)
+                kept: darray[uintptr] = [shared(windows_process_handle(descriptor)) for descriptor in files.kept]
+                catch created(job, line[:], environment[:], streams, kept[:]):
                     child:
                         let_go(streams)
+                        released(kept[:])
                         child
                     error reason:
                         let_go(streams)
+                        released(kept[:])
                         raise reason
 
             def ended(child: mutable Child&) -> ProcessEnd? can[Blocking.IO]:
@@ -215,7 +220,10 @@ static if ELISA_TARGET_OS_WINDOWS:
 
             # This process's own stream, as a handle that a child inherits.
             def own_stream(which: u32) -> uintptr:
-                handle = windows_process_stream(which)
+                shared(windows_process_stream(which))
+
+            # A copy of a handle that a child inherits, or nought where there is none.
+            def shared(handle: uintptr) -> uintptr:
                 return 0 if handle == 0 or handle == NoHandle
                 copy: mutable uintptr = 0
                 # The same access as the handle has.
@@ -233,12 +241,22 @@ static if ELISA_TARGET_OS_WINDOWS:
                 raise ProcessError.Output if handle == NoHandle
                 handle
 
-            def opened(command: ProcessCommand&) -> Streams error[ProcessError] can[Memory.Allocate, Abort.Panic, Blocking.IO]:
-                output = try written_anew(command.output) if command.output.len > 0 else own_stream(4294967285)
+            # What the program writes to where no file that this process has open takes it.
+            def written_to(path: sview, own: u32) -> uintptr error[ProcessError] can[Memory.Allocate, Abort.Panic, Blocking.IO]:
+                try written_anew(path) if path.len > 0 else own_stream(own)
+
+            def opened(command: ProcessCommand&, files: ChildFiles&) -> Streams error[ProcessError] can[Memory.Allocate, Abort.Panic, Blocking.IO]:
+                output =
+                    if files.output is descriptor:
+                        shared(windows_process_handle(descriptor))
+                    else:
+                        try written_to(command.output, 4294967285)
                 errors =
-                    if command.errors.len == 0:
+                    if files.errors is descriptor:
+                        shared(windows_process_handle(descriptor))
+                    elif command.errors.len == 0:
                         own_stream(4294967284)
-                    elif command.errors == command.output:
+                    elif files.output == null and command.errors == command.output:
                         # One file for both takes them in the order they are written.
                         output
                     else:
@@ -248,6 +266,11 @@ static if ELISA_TARGET_OS_WINDOWS:
                                 let_go([0, output, 0])
                                 raise reason
                 [own_stream(4294967286), output, errors]
+
+            def released(handles: view[uintptr]) -> void:
+                for handle in handles:
+                    if handle != 0:
+                        _ = windows_process_released(handle)
 
             def let_go(streams: Streams) -> void:
                 for index, stream in streams[:].enumerate():
@@ -302,12 +325,14 @@ static if ELISA_TARGET_OS_WINDOWS:
                             block.push(0)
 
             # The handles the child inherits: each once, as Windows refuses a list that names one twice.
-            def inherited(streams: Streams) -> darray[uintptr] can[Memory.Allocate, Abort.Panic]:
-                [stream for index, stream in streams[:].enumerate() if stream != 0 and not (index == 2 and stream == streams[1])]
+            def inherited(streams: Streams, kept: view[uintptr]) -> darray[uintptr] can[Memory.Allocate, Abort.Panic]:
+                handles: mutable darray[uintptr] = [stream for index, stream in streams[:].enumerate() if stream != 0 and not (index == 2 and stream == streams[1])]
+                handles.extend([handle for handle in kept if handle != 0])
+                handles
 
-            # Start the child as a member of JOB from its first moment, with no handles but its streams.
-            def created(job: uintptr, line: mutable view[u16], environment: view[u16], streams: Streams) -> Child error[ProcessError] can[Memory.Allocate, Abort.Panic, Blocking.IO]:
-                handles: darray[uintptr] = inherited(streams)
+            # Start the child as a member of JOB from its first moment, with no handles but its streams and those KEPT.
+            def created(job: uintptr, line: mutable view[u16], environment: view[u16], streams: Streams, kept: view[uintptr]) -> Child error[ProcessError] can[Memory.Allocate, Abort.Panic, Blocking.IO]:
+                handles: darray[uintptr] = inherited(streams, kept)
                 # Room for two attributes takes 80 bytes or fewer; the system says so below where it does not.
                 attributes: mutable u64[32] = zeroed
                 room: mutable usize = 256

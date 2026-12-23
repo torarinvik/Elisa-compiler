@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Stage0/stage1 regression: inside a module, a bare call means that module's
 # own member -- even when a STDLIB GENERIC has the same name.
 #
@@ -9,6 +10,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
@@ -28,13 +30,13 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 # fails on _elisa_profile_* -- which is what kept this gate red.
 source "$ROOT/test/parity/shared/native_optional_hook_objects.sh"
 elisa_native_optional_hook_objects "$TMP_DIR" "$ROOT"
-cc "$TMP_DIR/stage0.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$TMP_DIR/stage0"
+cc $ELISA_LINK_EXE_FLAGS "$TMP_DIR/stage0.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$TMP_DIR/stage0"
 "$STAGE1" -emit exe -O2 -o "$TMP_DIR/stage1" "$FIXTURE" >/dev/null 2>&1
 
 # A declined function is the failure mode this guards, and stage1 can still
 # write an object while declining -- so check the marker, not just the status.
 "$STAGE1" -emit llvm -o "$TMP_DIR/stage1.ll" "$FIXTURE" >/dev/null 2>&1
-! rg -q '!elisa\.declined' "$TMP_DIR/stage1.ll"
+must_fail rg -q '!elisa\.declined' "$TMP_DIR/stage1.ll"
 
 set +e
 "$TMP_DIR/stage0"; stage0_status=$?

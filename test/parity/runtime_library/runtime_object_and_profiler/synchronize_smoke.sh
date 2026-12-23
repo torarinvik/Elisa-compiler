@@ -26,7 +26,7 @@ done
 grep -Eq "call i32 \(i32, i32, \.\.\.\) @fcntl\(i32 %[^,]*, i32 51" "$WORK/aarch64-apple-macosx13.0.ll" \
     || fail "macOS does not ask for F_FULLFSYNC"
 for triple in x86_64-unknown-linux-gnu x86_64-unknown-freebsd; do
-    ! grep -q "@fcntl(" "$WORK/$triple.ll" || fail "$triple asks for a Darwin-only fcntl command"
+    ! grep -Eq "@fcntl\(i32 %[^,]*, i32 51" "$WORK/$triple.ll" || fail "$triple asks for a Darwin-only fcntl command"
 done
 "$STAGE1" -emit llvm -O0 -target-triple aarch64-w64-windows-gnu -o "$WORK/windows.ll" "$SOURCE" >"$WORK/windows.out" 2>&1 \
     || fail "Windows did not compile: $(cat "$WORK/windows.out")"

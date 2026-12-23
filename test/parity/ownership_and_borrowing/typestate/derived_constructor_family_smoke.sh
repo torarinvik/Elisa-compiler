@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 source "$ROOT/test/parity/shared/run_timeout.sh"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
@@ -17,7 +18,7 @@ elisa_run_timeout 30 "$STAGE1" -emit llvm -o "$WORK/positive.ll" \
     cat "$WORK/positive.log" >&2
     exit 1
 }
-[[ -s "$WORK/positive.ll" ]]
+[[ -s "$WORK/positive.ll" ]] || failed_here
 set +e
 elisa_run_timeout 30 "$STAGE1" -emit llvm -o "$WORK/rejected.ll" \
     "$ROOT/test/repro/typestate_and_protocols/derived_constructors/derived_constructor_family.neg.elisa" >"$WORK/rejected.log" 2>&1

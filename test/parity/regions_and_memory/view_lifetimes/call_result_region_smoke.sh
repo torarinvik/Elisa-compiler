@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # A call that hands back a view of its argument borrows what the argument borrows. Returning
 # such a result from the `region` the argument lives in must be refused, however the function is
 # named (bare, imported, qualified, as a method, generic) and whatever holds the result (a local,
@@ -12,7 +13,7 @@
 # through to the backend, which then made invalid LLVM IR.
 #
 # Each reject_*.elisa has the sentences stage0 gives in reject_*.expected. It does not see the
-# programs of reject_left_loops.elisa yet.
+# programs of reject_left_loops.elisa yet, nor all of reject_yielded_storage.elisa.
 #
 # Calls are followed however many there are in between: the last part writes a chain and a circle
 # of 200 functions that hand their argument on.
@@ -42,7 +43,7 @@ for fixture in "$FIXTURES"/accept_*.elisa; do
   name="$(basename "$fixture" .elisa)"
   if ! "$ELISAC" -emit obj -o "$work/accept.o" "$fixture" > "$work/out.txt" 2>&1; then
     fail "$name: rejected: $(grep -v 'warning:' "$work/out.txt" | head -1 || true)"
-  elif ! cc "$work/accept.o" "$RUNTIME" -o "$work/accept" 2> "$work/link.txt"; then
+  elif ! cc $ELISA_LINK_EXE_FLAGS "$work/accept.o" "$RUNTIME" -o "$work/accept" 2> "$work/link.txt"; then
     fail "$name: does not link"
   else
     status=0

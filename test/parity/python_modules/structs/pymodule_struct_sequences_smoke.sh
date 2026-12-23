@@ -70,7 +70,7 @@ grep -Fq 'def identity_points(points: Sequence[Point | PointInput]) -> list[Poin
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/struct_sequences.cpython-314-darwin.so" \
+    -o "$WORK/struct_sequences.so" \
     "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_struct_sequences.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
@@ -106,7 +106,7 @@ PY
 # regress when a field changes from `Point` to `darray[Point]` or `view[Point]`.
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/struct_sequence_fields.cpython-314-darwin.so" \
+    -o "$WORK/struct_sequence_fields.so" \
     "$ROOT/test/repro/python_modules/structs_and_buffers/pymodule_struct_sequence_fields.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

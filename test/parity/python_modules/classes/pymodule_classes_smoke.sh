@@ -36,7 +36,7 @@ PY
 for fixture in classes:pymodule_classes storage:pymodule_class_storage; do
     PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
         bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-        -o "$WORK/${fixture%%:*}.cpython-314-darwin.so" "$FIXTURES/${fixture#*:}.elisa" >/dev/null
+        -o "$WORK/${fixture%%:*}.so" "$FIXTURES/${fixture#*:}.elisa" >/dev/null
 done
 grep -Fq "def add(counter: Counter, amount: int) -> None: ..." "$WORK/classes.pyi"
 grep -Fq "def start(total: int) -> Counter: ..." "$WORK/classes.pyi"

@@ -3,7 +3,7 @@
 # Signed-overflow mode: `-foverflow=trap` (the DEFAULT) and `-foverflow=wrap`.
 #
 # `i64::MAX + 1`, computed from a runtime value so neither compiler can fold it, must:
-#   - trap (SIGTRAP, exit 133) with no flag at -O0 AND -O2, and under an explicit
+#   - trap with no flag at -O0 AND -O2, and under an explicit
 #     `-foverflow=trap` -- including when `ELISACORE_OVERFLOW=wrap` is inherited;
 #   - wrap to i64::MIN under `-foverflow=wrap` or `ELISACORE_OVERFLOW=wrap`, at both levels,
 #     with no `with.overflow` intrinsic and no `nsw` on the arithmetic in the IR (a `nsw`
@@ -16,6 +16,7 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$REPO_ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$HOME/.elisac/elisac-stage0}"
 STAGE1="${ELISA_STAGE1_BIN:-$REPO_ROOT/bin/elisac-stage1}"
 RUNTIME="$REPO_ROOT/build/runtime/elisacore_runtime.o"
@@ -56,7 +57,7 @@ run() {
         failed=$((failed + 1)); return
     fi
     "$exe" >/dev/null 2>&1
-    local status=$? expected=133
+    local status=$? expected="$ELISA_TRAP_STATUS"
     [[ "$want" == wrap ]] && expected=7
     if [[ "$status" -ne "$expected" ]]; then
         echo "overflow smoke FAILED: $label exited $status, want $expected ($want)" >&2

@@ -21,7 +21,7 @@ ELISA_STAGE1_BIN="$STAGE1" bash "$ROOT/scripts/elisac_stage1.sh" -O0 -emit obj \
 if [[ "$(uname -s)" == Darwin ]]; then
     "$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS "$WORK/check.o" "$RUNTIME" -o "$WORK/check"
 else
-    "$CLANG" "$WORK/check.o" "$RUNTIME" -o "$WORK/check"
+    "$CLANG" $ELISA_LINK_EXE_FLAGS "$WORK/check.o" "$RUNTIME" -o "$WORK/check"
 fi
 actual=0
 "$WORK/check" || actual=$?

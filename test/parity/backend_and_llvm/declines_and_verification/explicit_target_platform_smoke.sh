@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:?set ELISACORE_BIN}"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0"
@@ -24,7 +25,7 @@ for row in x86_64-unknown-linux-gnu:linux:x86_64 aarch64-unknown-linux-gnu:linux
             "$compiler" -emit llvm -target-triple "$triple" \
             -o "$WORK/$stage-$triple.ll" \
             "$ROOT/test/repro/code_generation/gpu_and_host_targets/explicit_target_platform.elisa"
-        [[ -s "$WORK/$stage-$triple.ll" ]]
+        [[ -s "$WORK/$stage-$triple.ll" ]] || failed_here
         grep -Fq "@selected_${expected}_branch" "$WORK/$stage-$triple.ll"
         grep -Fq "@selected_${architecture}_arch" "$WORK/$stage-$triple.ll"
         for other in macos linux windows freebsd wasi unknown; do

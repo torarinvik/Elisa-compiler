@@ -2,9 +2,10 @@
 # Scalar constraints nested in packed AST patterns must retain their comparisons.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 source "$ROOT/scripts/platform.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
-[[ -x "$STAGE1" ]]
+[[ -x "$STAGE1" ]] || failed_here
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-nested-scalar.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
