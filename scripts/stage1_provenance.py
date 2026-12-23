@@ -120,6 +120,13 @@ def stage0_oracle_is_not_bootstrap(recorded):
         return False
 
 
+def recorded_artifact(recorded, exact, description):
+    """What a product was built with. An artifact that has been removed since cannot change the product."""
+    if not Path(recorded["path"]).exists() and valid_sha256(recorded.get("sha256")):
+        return recorded
+    return fingerprint_artifact(recorded["path"], recorded, exact=exact, description=description)
+
+
 def seed_configuration_fingerprint(previous=None, exact=False):
     previous = previous if isinstance(previous, dict) else {}
     previous_bootstrap = previous.get("bootstrap_compiler")
@@ -196,16 +203,12 @@ def seed_configuration_fingerprint(previous=None, exact=False):
         if recorded_kind in ("stage0", "stage1")
         else "recorded bootstrap compiler"
     )
-    current_bootstrap = fingerprint_artifact(
-        bootstrap["path"], bootstrap, exact=exact, description=bootstrap_description
-    )
+    current_bootstrap = recorded_artifact(bootstrap, exact, bootstrap_description)
     runtime_artifact = None
     if previous_runtime is not None:
         if not isinstance(previous_runtime, dict) or not isinstance(previous_runtime.get("path"), str):
             raise RuntimeError("Stage1 provenance has an invalid bootstrap runtime identity")
-        runtime_artifact = fingerprint_artifact(
-            previous_runtime["path"], previous_runtime, exact=exact, description="recorded bootstrap runtime object"
-        )
+        runtime_artifact = recorded_artifact(previous_runtime, exact, "recorded bootstrap runtime object")
         expected_runtime_sha = previous.get("bootstrap_runtime_expected_sha256")
         if expected_runtime_sha and runtime_artifact["sha256"] != expected_runtime_sha:
             raise RuntimeError(f"recorded bootstrap runtime SHA-256 mismatch: {previous_runtime['path']}")

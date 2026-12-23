@@ -255,6 +255,30 @@ rows packed_two_structs '    Two(one: Quad, two: Quad)' "$TWO" 'Two(one: quad(10
 rows packed_narrow_and_wide $'    One(one: Quad)\n    Two(one: Quad, two: Quad)' "$ONE"$'\n'"$TWO" \
   'Two(one: quad(10), two: quad(1))' 'One(one: quad(20))' 'Two(one: quad(30), two: quad(1))' 56086136
 
+# An error whose only content may be absent.
+runs error_with_optional <<'PROGRAM'
+error Missing:
+    Number(value: i64?)
+    Text(value: sview?)
+
+def fail(value: i64?) -> i64 error[Missing]:
+    raise Missing.Number(value)
+
+def fail_text(value: sview?) -> i64 error[Missing]:
+    raise Missing.Text(value)
+
+def main() -> i32:
+    number: i64 = catch fail(77):
+        result: result
+        Missing.Number(value): get value else 1
+        Missing.Text(_): 2
+    length: i64 = catch fail_text("absent"):
+        result: result
+        Missing.Number(_): 3
+        Missing.Text(value): (get value else "").len.i64()
+    0 if number == 77 and length == 6 else 1
+PROGRAM
+
 # What is compared with C has the size that the code uses.
 cat > "$work/model.h" <<'HEADER'
 #include <stdint.h>

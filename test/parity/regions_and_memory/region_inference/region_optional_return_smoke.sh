@@ -34,7 +34,8 @@ for entry in "${spellings[@]}"; do
   if "$ELISAC" -emit obj -o "$work/$name.o" "$work/$name.elisa" > "$work/$name.log" 2>&1; then
     fail "$name: returning out of the region block was accepted"
   fi
-  grep -q 'escapes via return' "$work/$name.log" || fail "$name: wrong rejection: $(grep -v warning "$work/$name.log" | head -1)"
+  # Both messages name the region that ends; which one comes depends on whether the value passed through a local.
+  grep -Eq 'region "scope" escapes via return|cannot return value: region dependency facts include local region "scope"' "$work/$name.log" || fail "$name: wrong rejection: $(grep -v warning "$work/$name.log" | head -1)"
 done
 program plain "if true:" "$(printf '        if failure(code) is found:\n            return found\n')"$'\n'
 "$ELISAC" -emit obj -o "$work/plain.o" "$work/plain.elisa" > "$work/plain.log" 2>&1 || fail "region-free form rejected: $(grep -v warning "$work/plain.log" | head -1)"
