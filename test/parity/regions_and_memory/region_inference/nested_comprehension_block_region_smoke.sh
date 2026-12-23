@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A comprehension with several `for` clauses takes its region from its destination like one
 # with a single clause: bound to a typed local inside a value block, it compiles and runs.
-# Passed straight as a call argument it still has no region and is refused.
+# Passed straight as a call argument it is built in the region of the calling function.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -44,14 +44,14 @@ set -e
 cat >"$WORK/argument.elisa" <<'ELISA'
 include "std:collections.elisa"
 
-def count(values: darray[i64]) -> i64:
+def size(values: darray[i64]) -> i64:
     values.count.i64()
 
 def main() -> i64 can[Memory.Allocate, Abort.Panic]:
-    count([row + column for row in 0..<2 for column in 0..<2])
+    size([row + column for row in 0..<2 for column in 0..<2])
 ELISA
-if "$STAGE1" -emit obj -o "$WORK/argument.o" "$WORK/argument.elisa" >"$WORK/argument.log" 2>&1; then
-    fail "a nested comprehension passed as an argument compiled without a region"
-fi
-grep -Fq "has no region to allocate in" "$WORK/argument.log" || { cat "$WORK/argument.log" >&2; fail "the argument was refused for another reason"; }
+"$STAGE1" -emit exe -o "$WORK/argument" "$WORK/argument.elisa" >"$WORK/argument.log" 2>&1 || { cat "$WORK/argument.log" >&2; fail "a nested comprehension passed as an argument did not compile"; }
+status=0
+"$WORK/argument" || status=$?
+[[ $status -eq 4 ]] || fail "the argument's program exited $status, not 4"
 echo "nested comprehension block region smoke OK"
