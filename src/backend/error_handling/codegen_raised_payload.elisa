@@ -1,0 +1,96 @@
+# Stage1 backend — the memory that a raised error refers to.
+# Part of `module Backend` (see codegen.elisa).
+#
+# A function whose errors refer to memory takes a region from its caller for them alone
+# (Runtime.raised_region). It builds everything else where it would without errors, mostly in a
+# region that ends with the call. An error that leaves the function has what it refers to copied
+# into the caller's region, before the deferred blocks run and the function's regions end.
+#
+# Some types have no copy: a dictionary, a view, an enum with such values. Then the function
+# builds everything in the caller's region instead.
+
+extend Backend:
+    private:
+        const RAISED_WITHOUT_REGION: sview = "error that refers to memory, raised in a function value"
+
+        # Whether an error of FAMILY that leaves a function is copied into the caller's region.
+        def raised_payload_is_copied(family: sview, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            family_index: i64 = penum_index_of(structs, family)
+            return false if family_index < 0
+            first_variant: usize = structs.payload_enums.penum_variant_start[family_index.usize()]
+            for variant in first_variant..<(first_variant + structs.payload_enums.penum_variant_count[family_index.usize()]) |structs|:
+                first_field: usize = structs.payload_enums.penum_field_type_start[variant]
+                for offset in 0..<structs.payload_enums.penum_field_type_count[variant] |first_field, structs|:
+                    field: ValueType = copied_type(structs.payload_enums.penum_field_types[first_field + offset])
+                    return false if raised_field_refers_to_memory(field, structs) and not global_rehome_clonable(field, structs, 0)
+            true
+
+        # Whether VARIANT carries a field that refers to memory.
+        def raised_variant_refers_to_memory(variant: usize, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            first_field: usize = structs.payload_enums.penum_field_type_start[variant]
+            for offset in 0..<structs.payload_enums.penum_field_type_count[variant] |first_field, structs|:
+                return true if raised_field_refers_to_memory(copied_type(structs.payload_enums.penum_field_types[first_field + offset]), structs)
+            false
+
+        # The region for what an error of FAMILY refers to, the last of the ARENA_COUNT that FUNCTION
+        # takes from FIRST_ARENA on, or null when its errors need none.
+        def raised_region_of(function: LLVMValueRef, family: sview, first_arena: u32, arena_count: usize, structs: mutable StructTable&) -> LLVMValueRef? can[Abort.Panic]:
+            return null if arena_count == 0 or not error_set_payload_needs_arena(structs, family)
+            LLVMGetParam(function, first_arena + (arena_count - 1).u32())
+
+        # Has the values of an error of FAMILY that is not copied when it leaves built in the
+        # caller's region from the start. RUNTIME is the emitter's state for these values.
+        def place_raised_payload(family: sview, runtime: mutable Runtime&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            return if not error_set_payload_needs_arena(structs, family) or raised_payload_is_copied(family, structs)
+            if runtime.raised_region is region:
+                runtime.arena <- region
+                runtime.placed_arena <- region
+                runtime.owns_arena <- false
+
+        # STATUS, an error of FAMILY about to leave the function, with what it refers to in the
+        # caller's region. Null when the function has no such region, which is a decline.
+        def keep_raised_payload(status: LLVMValueRef, family: sview, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return status if not error_set_payload_needs_arena(structs, family)
+            if runtime.raised_region is region:
+                return status if not raised_payload_is_copied(family, structs)
+                copying: mutable Runtime = copied_runtime(runtime, region)
+                copying.owns_arena <- false
+                copying.clone_copies_views <- true
+                copying.rehome_fns <- []
+                global_rehome_set_scratch(copying, null)
+                return copy_raised_payload(status, family, structs, copying, m, ctx, builder) can Global{Read,Write}
+            decline_with_reason(Ast::pos_at_line(runtime.function_line), RAISED_WITHOUT_REGION, structs)
+            null
+
+        # STATUS with the fields of its variant copied into the region of RUNTIME.
+        def copy_raised_payload(status: LLVMValueRef, family: sview, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            family_index: i64 = penum_index_of(structs, family)
+            return null if family_index < 0
+            status_type: LLVMTypeRef = error_set_llvm_type(structs, family, ctx)
+            status_slot: LLVMValueRef = build_entry_alloca(builder, status_type, "raised.kept.status")
+            _ = LLVMBuildStore(builder, status, status_slot)
+            code: LLVMValueRef = error_status_code(status, ctx, builder)
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            first_variant: usize = structs.payload_enums.penum_variant_start[family_index.usize()]
+            for variant_offset in 0..<structs.payload_enums.penum_variant_count[family_index.usize()] |status, status_type, status_slot, code, function, first_variant, family_index, structs, runtime, m, ctx, builder|:
+                variant: usize = first_variant + variant_offset
+                continue if not raised_variant_refers_to_memory(variant, structs)
+                raised_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "raised.keep")
+                next_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "raised.keep.next")
+                is_raised: LLVMValueRef = LLVMBuildICmp(builder, 32, code, llvm_constant_integer(LLVMInt32TypeInContext(ctx), (variant_offset + 1).u64(), 0), "raised.keep.variant")
+                _ = LLVMBuildCondBr(builder, is_raised, raised_block, next_block)
+                LLVMPositionBuilderAtEnd(builder, raised_block)
+                field_base: usize = error_set_variant_field_base(structs, family_index, variant_offset)
+                first_field: usize = structs.payload_enums.penum_field_type_start[variant]
+                for offset in 0..<structs.payload_enums.penum_field_type_count[variant] |status, status_type, status_slot, field_base, first_field, structs, runtime, m, ctx, builder|:
+                    field: ValueType = copied_type(structs.payload_enums.penum_field_types[first_field + offset])
+                    continue if not raised_field_refers_to_memory(field, structs)
+                    slot: u32 = (field_base + offset).u32()
+                    if (emit_clone_aggregate_value(LLVMBuildExtractValue(builder, status, slot, "raised.kept.field"), field, field, structs, runtime, m, ctx, builder) can Global{Read,Write}) is kept:
+                        with_field: LLVMValueRef = LLVMBuildInsertValue(builder, LLVMBuildLoad2(builder, status_type, status_slot, "raised.kept.partial"), kept, slot, "raised.kept.with.field")
+                        _ = LLVMBuildStore(builder, with_field, status_slot)
+                    else:
+                        return null
+                _ = LLVMBuildBr(builder, next_block)
+                LLVMPositionBuilderAtEnd(builder, next_block)
+            LLVMBuildLoad2(builder, status_type, status_slot, "raised.kept")

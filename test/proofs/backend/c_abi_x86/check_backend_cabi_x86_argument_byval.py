@@ -15,6 +15,7 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 CLASSIFIER = ROOT / "src/backend/foreign_interface/codegen_c_abi.elisa"
+SIGNATURE = ROOT / "src/backend/foreign_interface/c_calls/codegen_c_signature.elisa"
 DECLARATION = ROOT / "src/backend/declarations/codegen_declare_extern_body.elisa"
 DECLARATION_FACADE = ROOT / "src/backend/declarations/codegen_declare.elisa"
 POSITIVE = HERE / "backend_cabi_x86_argument_byval.elisa"
@@ -45,40 +46,40 @@ for path, expected in ((POSITIVE, POSITIVE_HASHES), (NEGATIVE, NEGATIVE_HASHES))
             raise SystemExit(f"{name} proof changed since source binding")
 if not NEGATIVE.read_text().startswith('include "./backend_cabi_x86_argument_byval.elisa"'):
     raise SystemExit("false controls must import the x86 argument model")
-classifier = compact(section(CLASSIFIER.read_text(), "cabi_classify_arg"))
+classifier = compact(section(CLASSIFIER.read_text(), "cabi_classify_arg_llvm"))
 ordered = (
-    "arg_is_aggregate:bool=cabi_is_aggregate(value_type)",
+    "returnCabiArgPlan{direct:true,byval:false,aggregate:false,parts:scalar_parts,offsets:scalar_offsets,value_type:llvm_value}ifnotarg_is_aggregate",
     "returnCabiArgPlan{direct:true,byval:false,aggregate:true,parts:scalar_parts,offsets:scalar_offsets,value_type:llvm_value}ifsize==0",
+    "target:CabiTarget=cabi_target(structs)",
     "flat_ok:bool=cabi_flatten(llvm_value,0,leaves,structs)",
     "returnCabiArgPlan{direct:false,byval:true,aggregate:true,parts:no_parts,offsets:no_offsets,value_type:llvm_value}ifflat_ok==false",
-    "target:i32=cabi_target(structs)",
-    "iftarget==2:",
-    "iftarget==0:",
-    "returnCabiArgPlan{direct:false,byval:true,aggregate:true,parts:no_parts,offsets:no_offsets,value_type:llvm_value}ifsize>16",
+    "iftarget==CabiTarget.WASM32:",
+    "iftarget==CabiTarget.ARM64:",
+    "returnCabiArgPlan{direct:false,byval:true,aggregate:true,parts:no_parts,offsets:no_offsets,value_type:llvm_value}ifsize>16ornotcabi_leaves_are_aligned(leaves)",
     "x86_parts:mutabledarray[LLVMTypeRef]=[]",
 )
 if any(part not in classifier for part in ordered) or [classifier.index(part) for part in ordered] != sorted(classifier.index(part) for part in ordered):
     raise SystemExit("C argument classifier no longer matches aggregate, flatten, target, and x86 size policy")
-declare = compact(section(DECLARATION.read_text(), "declare_extern"))
 if 'include "./codegen_declare_extern_body.elisa"' not in DECLARATION_FACADE.read_text():
     raise SystemExit("extern declaration body is no longer included by the production declaration facade")
-declare_steps = (
-    "ifextern_is_exportandcabi_is_aggregate(param_value_type):",
-    "export_arg_plan:CabiArgPlan=cabi_classify_arg(param_value_type,structs,ctx)",
-    "ifexport_arg_plan.direct:",
-    "export_arg_part_count:usize=export_arg_plan.parts.count",
-    "forexport_arg_part_indexin0..<export_arg_part_count|extern_param_types|:extern_param_types.push(export_arg_plan.parts[export_arg_part_index])",
-    "else:extern_param_types.push(LLVMPointerTypeInContext(ctx,0))",
+signature = compact(section(SIGNATURE.read_text(), "c_signature"))
+signature_steps = (
+    "parameter_types.extend(plan.parts)ifplan.direct",
+    "parameter_types.push(pointer_type)ifnotplan.direct",
+    "CSignature{function_type:LLVMFunctionType(return_type,types_pointer,parameter_types.count.u32(),0)",
 )
-if any(part not in declare for part in declare_steps) or [declare.index(part) for part in declare_steps] != sorted(declare.index(part) for part in declare_steps):
+if any(part not in signature for part in signature_steps) or [signature.index(part) for part in signature_steps] != sorted(signature.index(part) for part in signature_steps):
     raise SystemExit("exported aggregate arguments must use direct C parts or one byval pointer")
+declare = compact(section(DECLARATION.read_text(), "declare_extern"))
+if "fn_type<-export_signature.function_type" not in declare:
+    raise SystemExit("an export must be declared with the function type of its C signature")
 if args.source_only:
     print(f"source_bound=True positive={len(POSITIVE_HASHES)} false_controls={len(NEGATIVE_HASHES)}")
     raise SystemExit(0)
 product = require_current_product(BIN, PROVER)
 if product.get("compile_mode") != "strict":
     raise SystemExit("C ABI argument proof requires strict Elisa-Proof build")
-inputs = list(dict.fromkeys([BIN, BIN.with_name(BIN.name + ".manifest.json"), BIN.with_name(BIN.name + ".manifest.json.sha256"), PROVER / "ELISA_COMPILER_REV", Path(__file__), SHARED_HELPERS / "proof_product_gate.py", CLASSIFIER, DECLARATION, DECLARATION_FACADE, POSITIVE, NEGATIVE, *source_include_closure([POSITIVE, NEGATIVE])]))
+inputs = list(dict.fromkeys([BIN, BIN.with_name(BIN.name + ".manifest.json"), BIN.with_name(BIN.name + ".manifest.json.sha256"), PROVER / "ELISA_COMPILER_REV", Path(__file__), SHARED_HELPERS / "proof_product_gate.py", CLASSIFIER, SIGNATURE, DECLARATION, DECLARATION_FACADE, POSITIVE, NEGATIVE, *source_include_closure([POSITIVE, NEGATIVE])]))
 before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}
 def run(path: Path):
     result = subprocess.run([str(BIN), "--json", str(path)], capture_output=True, text=True, timeout=60)

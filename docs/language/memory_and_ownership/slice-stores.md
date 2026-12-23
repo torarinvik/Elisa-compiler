@@ -51,7 +51,14 @@ values[1:values.len] <- values[0:values.len - 1]   # moves every element up by o
 ## Computing: `output[a:b] <- [value for item in source]`
 
 The comprehension may go over whatever a `for` loop with a known number of steps goes over:
-an array, a view, a string, a range with or without a step, or `source.enumerate()`. Nested
+an array, a view, a string, a range with or without a step, `source.enumerate()`, or
+[several arrays at once](../types_and_control_flow/sequence-protocols.md#several-arrays-at-once):
+
+```elisa
+output[:] <- [byte ^ key for byte, key in input.zip(stream[0:input.len])]
+```
+
+Nested
 `for` clauses store the values in the order they are written:
 
 ```elisa
@@ -103,11 +110,12 @@ pair[0:2] <- [pair[1], pair[0]]
 ## Changing every element: `output[a:b] /= value`
 
 `/=`, `+=` and the other compound operators change the elements instead of replacing them. They
-take one value for all elements, or a comprehension or a list with a value for each:
+take one value for all elements, or a value for each from a slice, a comprehension or a list:
 
 ```elisa
 beliefs[start:start + states] /= total             # divides every element by `total`
 sums[:] += [value * weight for value in values]    # adds to each element its own value
+output[:] ^= stream[0:output.len]                  # combines each element with its own
 ```
 
 Every operator works that an element takes, with the same conversions as `x[i] /= value`.
@@ -118,8 +126,8 @@ its first step turns `values[0]` into 1, and it divides the others by that.
 `output[:] <- 0` is refused although `output[:] += 1` is not: `<-` replaces the elements by a
 list of as many values, while a compound store changes each element by an amount.
 
-A sequence without brackets is refused, as in `output[:] += places`: write
-`output[:] += [place for place in places]`.
+A sequence that is neither a slice nor in brackets is refused, as in `output[:] += places`: write
+`output[:] += places[:]`.
 
 ## What is refused
 
@@ -130,7 +138,7 @@ A sequence without brackets is refused, as in `output[:] += places`: write
 | `output[:] = places` | `` `=` gives a new name its value; write `<-` to store into the elements of a slice`` |
 | `rows[:] <- others`, where the elements are arrays that own their memory | `elements of type darray[i64] hold memory of their own, which a slice store would share` |
 | `flags[:] <- numbers`, with elements of another type | `the slice holds elements of type bool, got elements of type i64` |
-| `output[:] += places` | ``a compound store combines every element with one value, or each with its own from a list in brackets, `[value for value in source]` `` |
+| `output[:] += places` | ``a compound store combines every element with one value, or each with its own from a slice, `source[:]`, or a list in brackets, `[value for value in source]` `` |
 
 A view of something short-lived is refused as an element here wherever it is refused in
 `output[index] <- view`.

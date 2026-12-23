@@ -50,10 +50,10 @@ ordered = (
     "returnCabiRetPlan{direct:true,sret:false,ret_type:llvm_value,value_type:llvm_value}ifsize==0",
     "flat_ok:bool=cabi_flatten(llvm_value,0,leaves,structs)",
     "returnCabiRetPlan{direct:false,sret:true,ret_type:llvm_value,value_type:llvm_value}ifflat_ok==false",
-    "target:i32=cabi_target(structs)",
-    "iftarget==2:",
-    "iftarget==0:",
-    "returnCabiRetPlan{direct:false,sret:true,ret_type:llvm_value,value_type:llvm_value}ifsize>16",
+    "target:CabiTarget=cabi_target(structs)",
+    "iftarget==CabiTarget.WASM32:",
+    "iftarget==CabiTarget.ARM64:",
+    "returnCabiRetPlan{direct:false,sret:true,ret_type:llvm_value,value_type:llvm_value}ifsize>16ornotcabi_leaves_are_aligned(leaves)",
 )
 if any(part not in classifier for part in ordered) or [classifier.index(part) for part in ordered] != sorted(classifier.index(part) for part in ordered):
     raise SystemExit("C ABI return classification no longer matches aggregate, flatten, target, and x86 size policy")

@@ -5,68 +5,46 @@
 extend Backend:
     private:
 
-        # Small, target-data-driven C ABI lowering for same-name exports. The ordinary
-        # Stage1 export path historically required an Elisa implementation name different
-        # from the public name, so it never needed to materialize this boundary. Stage0 now
-        # permits `export fn point(...) = point`: scalar/pointer signatures can stay direct,
-        # while small aggregates cross the public boundary as an integer of their byte width.
-        def export_abi_packs_value(value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            aggregate: bool = value_type.kind == TypeKind.Struct or value_type.kind == TypeKind.Array or value_type.kind == TypeKind.PayloadEnum
-            return false if not aggregate
-            value_llvm: LLVMTypeRef = llvm_type_of(value_type, structs, ctx)
-            value_bytes: u64 = LLVMABISizeOfType(structs.target.target_data, value_llvm)
-            return value_bytes > 0 and value_bytes <= 8
+        # The function of an export with PARAMETERS and the result RETURNED. STATUS is the type
+        # of the status of one that may fail: the export returns that, and writes its value where
+        # a pointer that comes first says. One that passes a protocol's package is only for Elisa
+        # and takes everything as Elisa's own calls pass it.
+        def export_c_signature(parameters: darray[ValueType]&, returned: ValueType, status: LLVMTypeRef?, structs: mutable StructTable&, ctx: LLVMContextRef) -> CSignature can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for_elisa: bool = passes_protocol_package(parameters[:], returned, structs)
+            values: mutable darray[CrossingValue] = []
+            result: mutable CrossingValue = crossing_value(returned, structs, ctx)
+            if status is status_type:
+                values.push(crossing_plain(LLVMPointerTypeInContext(ctx, 0)))
+                form: CrossingForm = CrossingForm.STRUCT if LLVMGetTypeKind(status_type) == LLVMTypeKindValue::STRUCT else CrossingForm.VALUE
+                result <- CrossingValue{elisa_type: status_type, form: form, by_address: false, extension: CExtension.NONE, place_of: null}
+            elif for_elisa or result.form == CrossingForm.VALUE:
+                if value_type_uses_sret(returned, structs, ctx):
+                    values.push(crossing_place(llvm_type_of(returned, structs, ctx), ctx))
+                    result <- crossing_plain(LLVMVoidTypeInContext(ctx))
+                elif result.form == CrossingForm.STRUCT:
+                    result <- crossing_plain(result.elisa_type)
+            for parameter in parameters |values, structs|:
+                values.push(crossing_plain(elisa_passed_type(parameter, structs, ctx)) if for_elisa else exported_value(copied_type(parameter), structs, ctx))
+            c_signature(values, result, structs, ctx)
 
 
-
-        def export_abi_type(value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            if export_abi_packs_value(value_type, structs, ctx):
-                value_bytes: u64 = LLVMABISizeOfType(structs.target.target_data, llvm_type_of(value_type, structs, ctx))
-                return LLVMIntTypeInContext(ctx, value_bytes.u32() * 8)
-            return llvm_type_of(value_type, structs, ctx)
-
+        # An exported value as C passes it. A view is two parameters, `T *data, size_t len`.
+        def exported_value(value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> CrossingValue can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            value: CrossingValue = crossing_value(value_type, structs, ctx)
+            return value if value_type.kind != TypeKind.View
+            CrossingValue{elisa_type: value.elisa_type, form: CrossingForm.FIELDS, by_address: false, extension: CExtension.NONE, place_of: null}
 
 
-        def export_abi_unpack(value: LLVMValueRef, value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef, name: cstr) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            return value if not export_abi_packs_value(value_type, structs, ctx)
-            abi_type: LLVMTypeRef = export_abi_type(value_type, structs, ctx)
-            semantic_type: LLVMTypeRef = llvm_type_of(value_type, structs, ctx)
-            storage: LLVMValueRef = build_entry_alloca(builder, abi_type, name)
-            _ = LLVMBuildStore(builder, value, storage)
-            cast_storage: LLVMValueRef = LLVMBuildBitCast(builder, storage, LLVMPointerTypeInContext(ctx, 0), "export.arg.cast")
-            return LLVMBuildLoad2(builder, semantic_type, cast_storage, "export.arg.load")
+        # The type of the status that a function which may raise the errors of FAMILY returns.
+        def export_status_type(family: sview, structs: mutable StructTable&, ctx: LLVMContextRef) -> LLVMTypeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            error_set_llvm_type(structs, family, ctx) if error_set_has_payload(structs, family) else LLVMInt32TypeInContext(ctx)
 
 
-
-        def export_abi_pack(value: LLVMValueRef, value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            return value if not export_abi_packs_value(value_type, structs, ctx)
-            semantic_type: LLVMTypeRef = llvm_type_of(value_type, structs, ctx)
-            storage: LLVMValueRef = build_entry_alloca(builder, semantic_type, "export.ret.semantic")
-            _ = LLVMBuildStore(builder, value, storage)
-            cast_storage: LLVMValueRef = LLVMBuildBitCast(builder, storage, LLVMPointerTypeInContext(ctx, 0), "export.ret.cast")
-            return LLVMBuildLoad2(builder, export_abi_type(value_type, structs, ctx), cast_storage, "export.ret.load")
-
-
-
-        """
-        The C form of an exported parameter: an aggregate's target C ABI form
-        (cabi_classify_arg), and for a `view[T]` two parameters in its place,
-        `T *data, size_t len`. Each of the view's two fields is passed on its
-        own, never the pair as one aggregate, so the view takes registers and
-        stack slots exactly as a C pointer and a size_t do.
-        """
-        def export_parameter_plan(value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> CabiArgPlan can[Abort.Panic, Memory.Allocate]:
-            return cabi_classify_arg(value_type, structs, ctx) if value_type.kind != TypeKind.View
-            view_type: LLVMTypeRef = llvm_type_of(value_type, structs, ctx)
-            fields: darray[LLVMTypeRef] = [LLVMStructGetTypeAtIndex(view_type, 0), LLVMStructGetTypeAtIndex(view_type, 1)]
-            field_offsets: darray[u64] = [LLVMOffsetOfElement(structs.target.target_data, view_type, 0), LLVMOffsetOfElement(structs.target.target_data, view_type, 1)]
-            CabiArgPlan{direct: true, byval: false, aggregate: true, parts: fields, offsets: field_offsets, value_type: view_type}
-
-
-
-        # Whether an exported parameter crosses in a C form of its own (export_parameter_plan) rather than as its LLVM value.
-        def export_parameter_in_parts(value_type: ValueType) -> bool:
-            cabi_is_aggregate(value_type) or value_type.kind == TypeKind.View
+        def export_row_signature(row: usize, fns: FnTable&, structs: mutable StructTable&, ctx: LLVMContextRef) -> CSignature can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            parameters: darray[ValueType] = [row_parameter(row, position, fns) for position in 0..<fns.param_count[row]]
+            family: sview = resolved_error_family(line_error_set_name(structs.errors.error_fn_lines, structs.errors.error_fn_offsets, structs.errors.error_fn_set_names, fns.lines[row], fns.offsets[row]), structs) if fns.is_error[row] else ""
+            status: LLVMTypeRef? = export_status_type(family, structs, ctx) if fns.is_error[row] else null
+            export_c_signature(parameters, copied_type(fns.returns[row]), status, structs, ctx)
 
 
 
@@ -97,7 +75,10 @@ extend Backend:
             symbol: darray[u8] = export_symbol(export_name, structs)
             definition: LLVMValueRef = fns.handles[definition_row]
             wrapper: LLVMValueRef = fns.handles[export_row]
-            if LLVMGlobalGetValueType(definition) == LLVMGlobalGetValueType(wrapper):
+            signature: CSignature = export_row_signature(export_row, fns, structs, ctx)
+            takes_struct_from_stack: bool = any plan in signature.plans where plan.byval
+            if LLVMGlobalGetValueType(definition) == LLVMGlobalGetValueType(wrapper) and not takes_struct_from_stack:
+                extend_narrow_result(definition, signature.result.extension, ctx)
                 take_symbol(definition, symbol.as_sview(), m)
                 structs.annotations.direct_export_names.push(export_name)
                 structs.annotations.direct_export_handles.push(definition)
@@ -274,20 +255,11 @@ extend Backend:
             remove_noalias_parameter_attributes(target) if structs.target.noalias_mutable_refs
             entry: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, fn, "entry")
             LLVMPositionBuilderAtEnd(builder, entry)
-            first: usize = fns.param_start[export_row]
-            parameters: view[ValueType] = fns.param_types[first:first + fns.param_count[export_row]]
-            returned: ValueType = copied_type(fns.returns[export_row])
-            passes_like_c: bool = not row_passes_protocol_package(export_row, fns, structs)
-            result: ExportResult = export_result(export_row, passes_like_c, fns, structs, ctx)
-            arguments: mutable darray[LLVMValueRef] = []
-            # The target writes a large result through a pointer that comes first, as it does the
-            # value of a function that may fail.
-            result_slot: LLVMValueRef? = build_entry_alloca(builder, llvm_type_of(returned, structs, ctx), "export.result") if not fns.is_error[export_row] and value_type_uses_sret(returned, structs, ctx) else null
-            if result_slot is slot:
-                arguments.push(slot)
-            arguments.push(LLVMGetParam(fn, 1 if result.plan.sret else 0)) if fns.is_error[export_row]
-            first_parameter: u32 = (1 if result.plan.sret else 0) + (1 if fns.is_error[export_row] else 0)
-            arguments.extend(export_arguments(fn, first_parameter, parameters, passes_like_c, structs, m, ctx, builder))
+            signature: CSignature = export_row_signature(export_row, fns, structs, ctx)
+            # A large struct goes through the leading pointer on both sides.
+            arguments: mutable darray[LLVMValueRef] = [LLVMGetParam(fn, 0) for _ in 0..<(1 if signature.result.by_address else 0)]
+            trap_long_views(signature, fn, m, ctx, builder)
+            arguments.extend(values_from_c(signature, fn, structs, ctx, builder))
             export_arena_slot: mutable LLVMValueRef? = null
             export_threads_arena: bool = target_arena_count > 0
             if export_threads_arena:
@@ -302,91 +274,14 @@ extend Backend:
             # to be emitted, but its SSA name must be empty; the wrapper returns void directly
             # below. Scalar export wrappers keep the descriptive name for readable IR.
             target_type: LLVMTypeRef = LLVMGlobalGetValueType(target)
-            gives_nothing: bool = LLVMGetReturnType(target_type) == LLVMVoidTypeInContext(ctx)
-            call_name: cstr = "" if gives_nothing else "export.call"
-            arguments_pointer: mutable void&? = null
-            if arguments.count > 0:
-                arguments_pointer <- (&arguments[0]).cast[void&] can Unsafe.PointerCast
-            call_result: mutable LLVMValueRef = LLVMBuildCall2(builder, target_type, target, arguments_pointer, arguments.count.u32(), call_name)
-            if result_slot is slot:
-                add_call_type_attribute(call_result, 1, "sret", llvm_type_of(returned, structs, ctx), ctx)
-                call_result <- LLVMBuildLoad2(builder, llvm_type_of(returned, structs, ctx), slot, "export.result")
+            call_name: cstr = "" if LLVMGetReturnType(target_type) == LLVMVoidTypeInContext(ctx) else "export.call"
+            arguments_pointer: void&? = (&arguments[0]).cast[void&] if arguments.count > 0 else null can Unsafe.PointerCast
+            call_result: LLVMValueRef = LLVMBuildCall2(builder, target_type, target, arguments_pointer, arguments.count.u32(), call_name)
+            add_call_type_attribute(call_result, 1, "sret", place, ctx) if elisa_result_place(signature) is place
             if export_threads_arena:
                 if export_arena_slot is arena_slot:
                     export_free_args: mutable darray[LLVMValueRef] = [arena_slot]
                     export_free_pointer: void& = (&export_free_args[0]).cast[void&] can Unsafe.PointerCast
                     _ = LLVMBuildCall2(builder, runtime.arena_free_type, (runtime.arena_free can Global{Read,Write}), export_free_pointer, 1, "")
-            emit_export_return(fn, call_result, result, structs, ctx, builder)
+            return_to_c(signature, fn, call_result, structs, ctx, builder)
             true
-
-        # How an export returns what its target gives. IS_VOID where there is nothing.
-        struct ExportResult:
-            is_void: bool
-            plan: CabiRetPlan
-
-        # The result of the export in the row EXPORT_ROW: its aggregate, or the status of one that
-        # may fail, in C's form as declare_extern has it; anything else as it is.
-        def export_result(export_row: usize, passes_like_c: bool, fns: FnTable&, structs: mutable StructTable&, ctx: LLVMContextRef) -> ExportResult can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            returned: ValueType = copied_type(fns.returns[export_row])
-            if fns.is_error[export_row]:
-                family: sview = resolved_error_family(line_error_set_name(structs.errors.error_fn_lines, structs.errors.error_fn_offsets, structs.errors.error_fn_set_names, fns.lines[export_row], fns.offsets[export_row]), structs)
-                has_payload: bool = error_set_has_payload(structs, family)
-                status: LLVMTypeRef = error_set_llvm_type(structs, family, ctx) if has_payload else LLVMInt32TypeInContext(ctx)
-                return ExportResult{is_void: false, plan: cabi_classify_ret_llvm(status, has_payload, structs, ctx)}
-            value: LLVMTypeRef = llvm_type_of(returned, structs, ctx)
-            ExportResult{is_void: returned.kind == TypeKind.Void, plan: cabi_classify_ret_llvm(value, passes_like_c and cabi_is_aggregate(returned), structs, ctx)}
-
-        # Returns VALUE from the export FN in the form that RESULT has for it.
-        def emit_export_return(fn: LLVMValueRef, value: LLVMValueRef, result: ExportResult, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            if result.is_void:
-                _ = LLVMBuildRetVoid(builder)
-            elif result.plan.sret:
-                # Stored through the leading sret pointer; the wrapper returns nothing.
-                _ = LLVMBuildStore(builder, value, LLVMGetParam(fn, 0))
-                _ = LLVMBuildRetVoid(builder)
-            elif result.plan.ret_type != result.plan.value_type:
-                # Spill the struct and read it back at the ABI return type.
-                value_bytes: u64 = LLVMABISizeOfType(structs.target.target_data, result.plan.value_type)
-                abi_bytes: u64 = LLVMABISizeOfType(structs.target.target_data, result.plan.ret_type)
-                slot: LLVMValueRef = cabi_slot(abi_bytes if abi_bytes > value_bytes else value_bytes, ctx, builder)
-                _ = LLVMBuildStore(builder, value, slot)
-                _ = LLVMBuildRet(builder, LLVMBuildLoad2(builder, result.plan.ret_type, slot, "export.ret"))
-            else:
-                _ = LLVMBuildRet(builder, value)
-
-        # What the export FN hands to its target for PARAMETERS, the first of which arrives as FN's
-        # parameter FIRST_PARAMETER. An aggregate that C passes is rebuilt as the value the
-        # target takes: register parts are spilled into an aligned slot and read back as the struct
-        # (or the slot itself is handed over when the target takes the aggregate indirectly); an
-        # indirect parameter is loaded through the incoming pointer.
-        def export_arguments(fn: LLVMValueRef, first_parameter: u32, parameters: view[ValueType], passes_like_c: bool, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> darray[LLVMValueRef] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            arguments, _ =
-                for parameter in parameters |arguments: darray[LLVMValueRef] = [], cursor: u32 = first_parameter, structs| -> (arguments, cursor):
-                    if not passes_like_c or not export_parameter_in_parts(parameter):
-                        arguments.push(LLVMGetParam(fn, cursor))
-                        cursor <- cursor + 1
-                        continue
-                    plan: CabiArgPlan = export_parameter_plan(parameter, structs, ctx)
-                    slot: LLVMValueRef = export_parameter_slot(fn, cursor, plan, structs, ctx, builder)
-                    if parameter.kind == TypeKind.View:
-                        # No memory has more elements than the largest `isize`, and comparisons
-                        # of a length rely on it (codegen_integer_comparison.elisa).
-                        length: LLVMValueRef = LLVMGetParam(fn, cursor + plan.parts.count.u32() - 1)
-                        trap_where(LLVMBuildICmp(builder, LLVMIntPredicate::SLT, length, llvm_constant_integer(LLVMTypeOf(length), 0, 0), "view.length.too_large"), "view.length.trap", "view.length.ok", m, ctx, builder)
-                    takes_address: bool = value_type_uses_indirect_aggregate(parameter, structs, ctx)
-                    arguments.push(slot if takes_address else LLVMBuildLoad2(builder, plan.value_type, slot, "export.arg"))
-                    cursor <- cursor + (plan.parts.count.u32() if plan.direct else 1)
-            arguments
-
-        # Where the parameter that FN takes by PLAN lies in memory: the parts, which begin at FN's
-        # parameter FIRST_PART, stored in a slot, or what the pointer in their place refers to.
-        def export_parameter_slot(fn: LLVMValueRef, first_part: u32, plan: CabiArgPlan&, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            return LLVMGetParam(fn, first_part) if not plan.direct
-            bytes: u64 =
-                for index in 0..<plan.parts.count |bytes: u64 = LLVMABISizeOfType(structs.target.target_data, plan.value_type)| -> bytes:
-                    part_end: u64 = plan.offsets[index] + LLVMABISizeOfType(structs.target.target_data, plan.parts[index])
-                    bytes <- part_end if part_end > bytes
-            slot: LLVMValueRef = cabi_slot(bytes, ctx, builder)
-            for index in 0..<plan.parts.count:
-                _ = LLVMBuildStore(builder, LLVMGetParam(fn, first_part + index.u32()), cabi_ptr_at(slot, plan.offsets[index], ctx, builder))
-            slot

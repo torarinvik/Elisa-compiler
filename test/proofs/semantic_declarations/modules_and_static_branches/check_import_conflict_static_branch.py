@@ -46,7 +46,7 @@ if not all(fragment in unknown_siblings for fragment in (
         "left_chain == right_chain")):
     raise SystemExit("unresolved import conflicts must be suppressed only for distinct branches of one chain")
 checker = function_source(source, "check_import_conflict")
-if "pma_active_import_annotations(file, table)" not in checker:
+if "annotations: darray[Ast::EnumAnnotation] = table.active_annotations" not in checker:
     raise SystemExit("selective-import conflicts must use branch-filtered import annotations")
 if "from_import_source_of_position(annotations, current.module, current.line, current.offset)" not in checker:
     raise SystemExit("each selective-import row must use its exact source-module annotation")

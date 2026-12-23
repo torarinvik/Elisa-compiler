@@ -1,0 +1,95 @@
+# Stage1 backend — function values, which C may call and which C may have made.
+#
+# The value of a function is its address, and nothing tells whether C or Elisa will call it, or
+# whether C or Elisa made one that is called here. So a function value always has the form of
+# the C function of its type. A function of Elisa that passes a struct gets an entry in
+# that form for it; without one, both sides already agree. Only a closure, which C cannot hold,
+# is called in Elisa's own form (emit_fn_value_call).
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        const ENTRY_PREFIX: sview = "__elisa_c_entry."
+
+
+        # The value of the function in ROW.
+        def function_value_of_row(row: usize, fns: FnTable&, structs: mutable StructTable&, ctx: LLVMContextRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function: LLVMValueRef = fns.handles[row]
+            return function if is_defined_by_c(row, fns, structs)
+            parameters: darray[ValueType] = [copied_type(fns.param_types[fns.param_start[row] + position]) for position in 0..<fns.param_count[row]]
+            c_entry_of(function, parameters, copied_type(fns.returns[row]), fns.is_error[row], structs, ctx)
+
+
+        def is_defined_by_c(row: usize, fns: FnTable&, structs: StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not fns.is_extern[row] or is_function_of_elisa(row, fns, structs)
+            not any other in 0..<fns.handles.count where not fns.is_extern[other] and fns.handles[other] == fns.handles[row]
+
+
+        # The value of FUNCTION, an instance of a generic function, whose type is FUNCTION_TYPE.
+        def function_value_of_instance(function: LLVMValueRef, function_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            slot: usize = function_type.bits.usize()
+            return function if function_type.kind != TypeKind.Fn or slot >= structs.function_types.fn_pool_param_start.count
+            first: usize = structs.function_types.fn_pool_param_start[slot]
+            parameters: darray[ValueType] = [copied_type(structs.function_types.fn_pool_params[first + position]) for position in 0..<structs.function_types.fn_pool_param_count[slot]]
+            c_entry_of(function, parameters, fn_return_type_of(function_type, structs), structs.function_types.fn_pool_errors[slot], structs, ctx)
+
+
+        # The value of FUNCTION, the instance `HEAD[ARGUMENTS]`, where a value of the type EXPECTED
+        # is wanted, which tells its type when the generic function does not.
+        def generic_function_value(function: LLVMValueRef, head: Expr, arguments: darray[Expr]&, expected: ValueType, structs: mutable StructTable&, generics: mutable GenericTable&, ctx: LLVMContextRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            described: ValueType = generic_function_value_type(head, arguments, structs, generics)
+            function_value_of_instance(function, described if described.kind == TypeKind.Fn else expected, structs, ctx)
+
+
+        # The entry in C's form of FUNCTION, which Elisa defines with PARAMETERS and RETURNED, or
+        # FUNCTION itself where the two forms agree.
+        def c_entry_of(function: LLVMValueRef, parameters: darray[ValueType]&, returned: ValueType, returns_error: bool, structs: mutable StructTable&, ctx: LLVMContextRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            returns_struct: bool = cabi_is_aggregate(returned) and not returns_error
+            passes_struct: bool = returns_struct or (any parameter in parameters where cabi_is_aggregate(parameter))
+            if passes_struct:
+                return entry if existing_entry(function) is entry
+                emit_c_entry(function, parameters, returned, returns_error, structs, ctx)
+            else:
+                extend_narrow_result(function, c_extension(returned), ctx) if not returns_error
+                function
+
+
+        def existing_entry(function: LLVMValueRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for call in direct_calls_of(function):
+                caller: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInstructionParent(call))
+                length: mutable usize = 0
+                name: u8& = LLVMGetValueName2(caller, &length)
+                return caller if sview_starts_with(unsafe_sview_bounded_bytes(name, length), ENTRY_PREFIX)
+            null
+
+
+        def emit_c_entry(function: LLVMValueRef, parameters: darray[ValueType]&, returned: ValueType, returns_error: bool, structs: mutable StructTable&, ctx: LLVMContextRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function_type: LLVMTypeRef = LLVMGlobalGetValueType(function)
+            passed: mutable darray[LLVMTypeRef] = [LLVMPointerTypeInContext(ctx, 0) for _ in 0..<LLVMCountParamTypes(function_type)]
+            if passed.count > 0:
+                LLVMGetParamTypes(function_type, ((&passed[0]).cast[void&] can Unsafe.PointerCast))
+            returns_struct: bool = cabi_is_aggregate(returned) and not returns_error
+            # C may read the whole register of a narrow result, so the entry fills it. A function that
+            # may fail returns its status there.
+            result: CrossingValue = crossing_plain(LLVMGetReturnType(function_type)) if returns_error else crossing_result(returned, LLVMGetReturnType(function_type), structs, ctx)
+            # The pointers that Elisa adds stand before the parameters, for the place of a large
+            # result or of one beside an error, and after them, for a region.
+            returns_large: bool = not returns_error and value_type_uses_sret(returned, structs, ctx)
+            leading: usize = 1 if returns_error or returns_large else 0
+            values: darray[CrossingValue] =
+                for position in 0..<passed.count |values: darray[CrossingValue] = [], structs| -> values:
+                    is_declared: bool = position >= leading and position < leading + parameters.count
+                    if is_declared:
+                        values.push(crossing_value(copied_type(parameters[position - leading]), structs, ctx))
+                    elif position == 0 and returns_large:
+                        # The result of SIGNATURE itself says where a struct goes.
+                        values.push(crossing_place(llvm_type_of(returned, structs, ctx), ctx)) if not result.by_address
+                    else:
+                        values.push(crossing_plain(passed[position]))
+            signature: CSignature = c_signature(values, result, structs, ctx)
+            symbol: darray[u8] = symbol_after(ENTRY_PREFIX, function)
+            entry: LLVMValueRef = LLVMAddFunction(LLVMGetGlobalParent(function), ((&symbol[0]).cast[cstr] can Unsafe.PointerCast), signature.function_type)
+            LLVMSetLinkage(entry, LLVMLinkageValue::INTERNAL)
+            mark_c_definition(signature, entry, ctx)
+            emit_c_entry_body(signature, entry, function, structs, ctx)
+            entry
