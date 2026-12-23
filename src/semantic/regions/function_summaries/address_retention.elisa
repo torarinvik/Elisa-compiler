@@ -54,6 +54,46 @@ extend Semantic:
                     row <- table.symbol_name_next[row.usize()]
             false
 
+        # What `SymbolTable.ref_kind` holds for a name that is a parameter, and what is told of a
+        # name that has no row there.
+        const REFERENCE_IS_PARAMETER: u8 = 1
+        const REFERENCE_IS_UNKNOWN: u8 = 0
+
+        # Whether `RECEIVER.METHOD(...)` with SUPPLIED arguments at POSITION surely runs a built-in
+        # method: METHOD names one, RECEIVER is one of PARAMETERS and an array or a string, and the
+        # code there sees no function that may take it. UNSHADOWED: the parameters whose names
+        # nothing in the function binds again.
+        def sts_runs_built_in(receiver: Ast::Expr, method: sview, supplied: usize, position: Ast::Pos, parameters: darray[Ast::ParamDecl]&, unshadowed: darray[sview]&, function_owner: DeclId, reference_sites: mutable BorrowReferenceSites&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return false if not darray_builtin_method(method)
+                name: sview = ident_name_of(receiver)
+                # A loop or pattern variable may have a parameter's name. What a name in a loop
+                # that gives a value refers to is not recorded, so there no variable may have it.
+                kind: u8 = borrow_reference_site_kind(reference_sites, function_owner, Ast::expr_pos(receiver), table) if name != "" else REFERENCE_IS_UNKNOWN
+                return false if kind != REFERENCE_IS_PARAMETER and not (kind == REFERENCE_IS_UNKNOWN and (any known in unshadowed where known == name))
+                taken: CHVReceiver =
+                    for parameter in parameters |found: CHVReceiver = CHVReceiver{}| -> found:
+                        found <- CHVReceiver{head: sts_sequence_head(parameter.type_expression)} if parameter.name == name
+                return false if taken.head == ""
+                named: darray[u32] = rows_of_called(called_functions_in(method, supplied + 1, (false, ""), table), table)
+                not (any row in visible_functions(named, method, position, table) where not chv_takes_another_type(row, taken, table))
+
+        # What a type written as TYPE_EXPRESSION is called when it is a container or a string, `darray`
+        # for `darray[Row]&`, and "" for any other. It is read as written: other passes may add types
+        # to the table while this one runs.
+        def sts_sequence_head(type_expression: Ast::Expr) -> sview:
+            can Memory.Allocate, Abort.Panic:
+                match type_expression:
+                    Expr.Unary(TokenKind.Mutable, operand, _) | Expr.Unary(TokenKind.Ampersand, operand, _) | Expr.Paren(operand, _):
+                        sts_sequence_head(operand)
+                    Expr.Index(head, _, _) | Expr.IndexN(head, _, _):
+                        name: sview = ident_name_of(head)
+                        name if chv_is_collection_name(name) else ""
+                    Expr.Ident(name, _):
+                        name if name in {"sview", "cstr", "dstr"} else ""
+                    _:
+                        ""
+
         def sts_address_visit(expression: Ast::Expr, summary: StoreThroughSummary&, has_unreadable_binder: bool, function_owner: DeclId, reference_sites: mutable BorrowReferenceSites&, table: SymbolTable&, marked: mutable darray[sview]&, alias_names: mutable darray[sview]&, alias_roots: mutable darray[sview]&, parameters: darray[Ast::ParamDecl]&, returns_void: bool, receivers: (names: darray[sview], types: darray[sview])&) -> void:
             can Memory.Allocate, Abort.Panic, Global{Read,Write}:
                 match expression:
@@ -65,10 +105,10 @@ extend Semantic:
                                 callee_name <- sts_called_name(callee, arguments.count, declaring_module(function_owner, table), summary, table) if not has_unreadable_binder and not borrow_reference_site_is_local(reference_sites, function_owner, direct_position, table)
                             Expr.Scope(qualifier, scoped_name, _):
                                 callee_name <- sts_called_name(callee, arguments.count, declaring_module(function_owner, table), summary, table) if sts_qualified_function(qualifier, scoped_name, table)
-                            Expr.Field(receiver, method_name, _):
+                            Expr.Field(receiver, method_name, method_position):
                                 sts_address_visit(receiver, summary, has_unreadable_binder, function_owner, reference_sites, table, marked, alias_names, alias_roots, parameters, returns_void, receivers)
                                 # `r.f(x)` may be `f(r, x)`; a builtin method only keeps its arguments.
-                                if sts_is_declared(summary, method_name):
+                                if sts_is_declared(summary, method_name) and not sts_runs_built_in(receiver, method_name, arguments.count, method_position, parameters, receivers.names, function_owner, reference_sites, table):
                                     receiver_root: sview = sts_address_bare_root(receiver)
                                     marked.push(receiver_root) if receiver_root != "" and sts_retains_address(summary, method_name, 0)
                                     position_shift <- 1
@@ -82,6 +122,19 @@ extend Semantic:
                             sts_address_visit(argument, summary, has_unreadable_binder, function_owner, reference_sites, table, marked, alias_names, alias_roots, parameters, returns_void, receivers)
                             sts_collect_carried_addresses(argument, marked) if not known or sts_retains_address(summary, callee_name, position)
                             position <- position + 1
+                    Expr.StaticEffectCall(_, _, candidates, arguments, argument_names, _):
+                        # The handler's function takes what the handler holds before the arguments.
+                        in_order: bool = candidates.count > 0 and not (any argument_name in argument_names where argument_name != "")
+                        for argument in arguments |marked, alias_names, alias_roots, reference_sites|:
+                            sts_address_visit(argument, summary, has_unreadable_binder, function_owner, reference_sites, table, marked, alias_names, alias_roots, parameters, returns_void, receivers)
+                            sts_collect_carried_addresses(argument, marked) if not in_order
+                        for candidate in candidates |marked, alias_names, alias_roots, reference_sites|:
+                            known: bool = in_order and candidate.callee != "" and sts_is_declared(summary, candidate.callee)
+                            for place, held in candidate.captures.enumerate() |marked, alias_names, alias_roots, reference_sites|:
+                                sts_address_visit(held, summary, has_unreadable_binder, function_owner, reference_sites, table, marked, alias_names, alias_roots, parameters, returns_void, receivers)
+                                sts_collect_carried_addresses(held, marked) if not known or sts_retains_address(summary, candidate.callee, place)
+                            for place, argument in arguments.enumerate() |marked|:
+                                sts_collect_carried_addresses(argument, marked) if not known or sts_retains_address(summary, candidate.callee, candidate.captures.count + place)
                     Expr.Field(object, _, _):
                         sts_address_visit(object, summary, has_unreadable_binder, function_owner, reference_sites, table, marked, alias_names, alias_roots, parameters, returns_void, receivers)
                     Expr.Index(object, index, _):

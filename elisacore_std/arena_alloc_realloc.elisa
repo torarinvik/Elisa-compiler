@@ -155,6 +155,110 @@ def arena_region_is_tail_allocation(r: heap Region&, ptr: void&, size_bytes: usi
         return false if offset_bytes > used_bytes
         return size_bytes == used_bytes - offset_bytes
 
+# ------------------------------------------------------------
+# Lone arrays
+# ------------------------------------------------------------
+# An array that is not the last allocation of its arena is copied each time it grows, and the old
+# copy stays until the arena is freed: two arrays that grow in turns leave as much dead memory as
+# they hold. So a large array is moved once into a block of its own, where nothing is allocated
+# after it, and grows there in place. The block's spare room is address space only, because its
+# pages are committed when they are touched; that is why other backends copy as before.
+#
+# The block is an ordinary one that `a.end` has passed, so reset, rewind, adopt and free need to
+# know nothing of it, and after a reset it is used again.
+
+# Whether an array that grows to SLOTS in A belongs in a block of its own.
+@internal
+def arena_array_grows_alone(a: Arena&, slots: usize) -> bool:
+    static if ARENA_BACKEND == ARENA_BACKEND_LINUX_MMAP:
+        return a.strategy == ARENA_STRATEGY_CHAINED and slots >= ARENA_LONE_ARRAY_SLOTS and size_of(uintptr) == 8
+    static else:
+        return false
+
+# The block of A whose last allocation is the SIZE_BYTES at PTR, with room for GROWTH_SLOTS more.
+# A block with another owner is no place to grow in, except one adopted from another arena.
+@internal
+def arena_region_to_grow_in(a: Arena&, ptr: void&, size_bytes: usize, growth_slots: usize) -> mutable heap Region&?:
+    can Abort.Panic:
+        cursor: mutable heap Region&? = a.begin
+        trusted Unsafe.AssumeProgress:
+            while cursor is region:
+                if region.owner_tag <= 1.uintptr() and arena_region_is_tail_allocation(region, ptr, size_bytes):
+                    return region if arena_region_can_fit(region, growth_slots)
+                    return null
+                cursor <- region.next
+        return null
+
+# Makes REGION, the block after `a.end` in A's chain, the one that A allocates from.
+@internal
+def arena_enter_region(a: mutable Arena&, region: mutable heap Region&):
+    can Unsafe.Alias:
+        a.end as & <- region
+        a.end_index <- a.end_index + 1
+        region.global_index <- a.end_index
+
+# Puts a fresh block of CAPACITY slots after LAST, the last one of A's chain, and enters it.
+@internal
+def arena_append_region(a: mutable Arena&, last: mutable heap Region&, capacity: usize) -> mutable heap Region&:
+    can Abort.Panic, Atomics{Exchange,Load,Store}, Memory.Allocate, Unsafe{Alias,PointerCast,RawExtern}:
+        fresh: mutable heap Region& = (new_region_backend(capacity, a.strategy) can Global{Read,Write})
+        last.next as & <- fresh
+        arena_enter_region(a, fresh)
+        arena_profile_allocation_event(
+            ELISA_PROFILE_ALLOCATION_REGION_CREATE,
+            fresh.cast[uintptr],
+            arena_region_payload_bytes(fresh.capacity),
+            0.uintptr(),
+            0.usize(),
+            a.cast[uintptr],
+            a.end_index
+        ) can Global{Read,Write}, Atomics{Exchange,Load,Store}
+        return fresh
+
+# Enters the next block after CURRENT that nobody owns and that has room for SLOTS, which must be
+# empty where EMPTY says so, or else a fresh one of CAPACITY slots.
+@internal
+def arena_enter_block_with_room(a: mutable Arena&, current: mutable heap Region&, slots: usize, empty: bool, capacity: usize) -> mutable heap Region&:
+    can Abort.Panic, Atomics{Exchange,Load,Store}, Memory.Allocate, Unsafe{Alias,PointerCast,RawExtern}:
+        last: mutable heap Region& = current
+        trusted Unsafe.AssumeProgress:
+            while last.next is following:
+                arena_enter_region(a, following)
+                return following if following.owner_tag == 0.uintptr() and arena_region_can_fit(following, slots) and (following.count == 0 or not empty)
+                last as & <- following
+        return arena_append_region(a, last, capacity) can Global{Read,Write}
+
+# Allocates SLOTS for an array in a block of its own after CURRENT, which is `a.end`: an empty one
+# that a reset left, or a new one. `a.end` ends behind it, on a block that later allocations go to.
+@internal
+def arena_alloc_alone(a: mutable Arena&, current: mutable heap Region&, slots: usize) -> mutable heap void&:
+    can Abort.Panic, Atomics{Exchange,Load,Store}, Memory.Allocate, Unsafe{Alias,PointerCast,RawExtern}:
+        roomy: usize = arena_checked_mul_usize(slots, ARENA_LONE_ARRAY_ROOM)
+        lone: mutable heap Region& = (arena_enter_block_with_room(a, current, slots * 2, true, roomy) can Global{Read,Write})
+        (arena_profile_region_layout(a, lone) can Global{Read,Write})
+        lone.count <- slots
+        _ = (arena_enter_block_with_room(a, lone, 1, false, ARENA_REGION_DEFAULT_CAPACITY) can Global{Read,Write})
+        result: mutable heap void& = arena_heap_void_from_data_base(arena_heap_u8_from_region_data(lone), 0)
+        arena_profile_allocation_event(
+            ELISA_PROFILE_ALLOCATION_ALLOC,
+            result.cast[uintptr],
+            arena_region_payload_bytes(slots),
+            0.uintptr(),
+            0.usize(),
+            a.cast[uintptr],
+            lone.global_index
+        ) can Global{Read,Write}, Atomics{Exchange,Load,Store}
+        return result
+
+# Allocates SIZE_BYTES for an array that grows and cannot stay where it is.
+@internal
+def arena_alloc_moved_array(a: mutable Arena&, size_bytes: usize, grows_alone: bool) -> mutable heap void&:
+    can Abort.Panic, Atomics{Exchange,Load,Store}, Memory.Allocate, Unsafe{Alias,PointerCast,RawExtern}:
+        if grows_alone:
+            if a.end is current:
+                return arena_alloc_alone(a, current, arena_size_bytes_to_slots(size_bytes)) can Global{Read,Write}
+        return arena_alloc(a, size_bytes) can Global{Read,Write}, Atomics.Load
+
 def arena_realloc(a: mutable Arena&, oldptr: mutable void&, oldsz: usize, newsz: usize) -> mutable heap void&:
     can Abort.Panic, Atomics{Exchange,Load,Store}, Memory.Allocate, Unsafe{Alias,PointerCast,RawExtern}:
         return arena_heap_void_from_mutable(oldptr) if newsz <= oldsz
@@ -210,7 +314,22 @@ def arena_realloc(a: mutable Arena&, oldptr: mutable void&, oldsz: usize, newsz:
                 return arena_heap_void_from_mutable(oldptr)
             panic("reserve_commit/fixed array cannot grow in place: not the tail allocation")
 
-        newptr: mutable heap void& = (arena_alloc(a, newsz) can Global{Read,Write}, Atomics.Load)
+        grows_alone: bool = arena_array_grows_alone(a, new_slots)
+        if grows_alone:
+            if arena_region_to_grow_in(a, oldptr, allocation_bytes, growth_slots) is own_block:
+                own_block.count <- arena_checked_add_usize(own_block.count, growth_slots)
+                arena_profile_allocation_event(
+                    ELISA_PROFILE_ALLOCATION_REALLOC_IN_PLACE,
+                    oldptr.cast[uintptr],
+                    newsz,
+                    oldptr.cast[uintptr],
+                    oldsz,
+                    a.cast[uintptr],
+                    own_block.global_index
+                ) can Global{Read,Write}, Atomics{Exchange,Load,Store}
+                return arena_heap_void_from_mutable(oldptr)
+
+        newptr: mutable heap void& = (arena_alloc_moved_array(a, newsz, grows_alone) can Global{Read,Write})
 
         # memcpy, not a byte loop. Every darray relocation lands here, and the
         # element-per-iteration copy moved one byte per loop trip — megabytes per

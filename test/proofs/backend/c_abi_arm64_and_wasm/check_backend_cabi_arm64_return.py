@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 PROVER = Path(os.environ.get("ELISA_PROOF_ROOT", ROOT.parent / "elisa-proof")).resolve()
 BIN = Path(os.environ.get("ELISA_PROOF_BIN", PROVER / "build/elisa-proof")).resolve()
 CLASSIFIER = ROOT / "src/backend/foreign_interface/codegen_c_abi.elisa"
-WRAPPER = ROOT / "src/backend/foreign_interface/codegen_export_wrappers.elisa"
+CALLS = ROOT / "src/backend/foreign_interface/c_calls/codegen_c_calls.elisa"
 POSITIVE = HERE / "backend_cabi_arm64_return.elisa"
 NEGATIVE = HERE / "backend_cabi_arm64_return_rejected.elisa"
 POSITIVE_HASHES = {
@@ -52,8 +52,8 @@ ordered = (
     "returnCabiRetPlan{direct:true,sret:false,ret_type:llvm_value,value_type:llvm_value}ifsize==0",
     "flat_ok:bool=cabi_flatten(llvm_value,0,leaves,structs)",
     "returnCabiRetPlan{direct:false,sret:true,ret_type:llvm_value,value_type:llvm_value}ifflat_ok==false",
-    "target:i32=cabi_target(structs)",
-    "iftarget==0:",
+    "target:CabiTarget=cabi_target(structs)",
+    "iftarget==CabiTarget.ARM64:",
     "returnCabiRetPlan{direct:true,sret:false,ret_type:llvm_value,value_type:llvm_value}ifcabi_hfa_count(leaves)>0",
     "returnCabiRetPlan{direct:true,sret:false,ret_type:LLVMIntTypeInContext(ctx,(size*8).u32()),value_type:llvm_value}ifsize<=8",
     "returnCabiRetPlan{direct:true,sret:false,ret_type:LLVMArrayType(LLVMInt64TypeInContext(ctx),2),value_type:llvm_value}ifsize<=16",
@@ -63,14 +63,14 @@ if any(part not in classifier for part in ordered) or [classifier.index(part) fo
 size16_position = classifier.index("returnCabiRetPlan{direct:true,sret:false,ret_type:LLVMArrayType(LLVMInt64TypeInContext(ctx),2),value_type:llvm_value}ifsize<=16")
 if classifier.find("returnCabiRetPlan{direct:false,sret:true,ret_type:llvm_value,value_type:llvm_value}", size16_position) < 0:
     raise SystemExit("arm64 aggregate returns above sixteen bytes must use sret")
-wrapper = compact(section(WRAPPER.read_text(), "emit_export_wrapper_to"))
-if "llvm_param_cursor:mutableu32=1ifexport_ret_plan.sretelse0" not in wrapper:
-    raise SystemExit("export wrapper must reserve the leading sret parameter")
-sret_branch = wrapper[wrapper.find("elifexport_ret_plan.sret:"):]
-sret_steps = ("LLVMBuildStore(builder,call_result,LLVMGetParam(fn,0))", "LLVMBuildRetVoid(builder)")
+leaving = compact(section(CALLS.read_text(), "return_to_c"))
+sret_branch = leaving[leaving.find("elifplan.sret:"):]
+sret_steps = ("LLVMBuildStore(builder,value,LLVMGetParam(function,0))", "LLVMBuildRetVoid(builder)")
 if any(part not in sret_branch for part in sret_steps) or [sret_branch.index(part) for part in sret_steps] != sorted(sret_branch.index(part) for part in sret_steps):
-    raise SystemExit("sret wrapper must store through the leading pointer and return void")
-if 'elifcabi_is_aggregate(export_ret_declared)andexport_ret_plan.ret_type!=export_ret_plan.value_type:' not in wrapper or 'LLVMBuildRet(builder,LLVMBuildLoad2(builder,export_ret_plan.ret_type,export_ret_slot,"export.ret"))' not in wrapper:
+    raise SystemExit("a wrapper must store an sret result through the leading pointer and return void")
+if "parameter:u32=1ifsignature.result_plan.sretelse0" not in compact(section(CALLS.read_text(), "values_from_c")):
+    raise SystemExit("a wrapper must read its arguments after the leading sret pointer")
+if "elifplan.ret_type==plan.value_type:" not in leaving or 'LLVMBuildRet(builder,LLVMBuildLoad2(builder,plan.ret_type,slot,"c.return"))' not in leaving:
     raise SystemExit("direct lowered aggregate returns must be converted to the ABI return type")
 if args.source_only:
     print(f"source_bound=True positive={len(POSITIVE_HASHES)} false_controls={len(NEGATIVE_HASHES)}")
@@ -78,7 +78,7 @@ if args.source_only:
 product = require_current_product(BIN, PROVER)
 if product.get("compile_mode") != "strict":
     raise SystemExit("arm64 C ABI return proof requires strict Elisa-Proof build")
-inputs = list(dict.fromkeys([BIN, BIN.with_name(BIN.name + ".manifest.json"), BIN.with_name(BIN.name + ".manifest.json.sha256"), PROVER / "ELISA_COMPILER_REV", Path(__file__), SHARED_HELPERS / "proof_product_gate.py", CLASSIFIER, WRAPPER, POSITIVE, NEGATIVE, *source_include_closure([POSITIVE, NEGATIVE])]))
+inputs = list(dict.fromkeys([BIN, BIN.with_name(BIN.name + ".manifest.json"), BIN.with_name(BIN.name + ".manifest.json.sha256"), PROVER / "ELISA_COMPILER_REV", Path(__file__), SHARED_HELPERS / "proof_product_gate.py", CLASSIFIER, CALLS, POSITIVE, NEGATIVE, *source_include_closure([POSITIVE, NEGATIVE])]))
 before = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs}
 def run(path: Path):
     result = subprocess.run([str(BIN), "--json", str(path)], capture_output=True, text=True, timeout=60)

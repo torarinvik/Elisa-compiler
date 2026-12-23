@@ -1,0 +1,145 @@
+# Stage1 backend — code that crosses between Elisa and C: a call of a C function with Elisa's
+# values, and the values a function that C calls was given. Both follow the CSignature of the
+# C function (codegen_c_signature.elisa).
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # An 8-byte-aligned spill slot covering `bytes`, as an i64 array.
+        def cabi_slot(bytes: u64, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic]:
+            words: u64 = (bytes + 7) / 8
+            slot: LLVMValueRef = build_entry_alloca(builder, LLVMArrayType(LLVMInt64TypeInContext(ctx), (words if words > 0 else 1).u32()), "export.abi.slot")
+            LLVMSetAlignment(slot, 8)
+            return slot
+
+
+
+        def cabi_ptr_at(base: LLVMValueRef, offset: u64, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Unsafe.PointerCast]:
+            return base if offset == 0
+            index_values: mutable darray[LLVMValueRef] = [llvm_constant_integer(LLVMInt64TypeInContext(ctx), offset, 0)]
+            index_pointer: void& = (&index_values[0]).cast[void&] can Unsafe.PointerCast
+            return LLVMBuildGEP2(builder, LLVMInt8TypeInContext(ctx), base, index_pointer, 1, "export.abi.part")
+
+
+
+        # The bytes of memory from which the registers of a struct are loaded: the last of them
+        # may reach past its end.
+        def c_struct_bytes(value_type: LLVMTypeRef, parts: darray[LLVMTypeRef]&, offsets: darray[u64]&, structs: StructTable&) -> u64 can[Abort.Panic]:
+            for part in 0..<parts.count |bytes: u64 = LLVMABISizeOfType(structs.target.target_data, value_type)| -> bytes:
+                part_end: u64 = offsets[part] + LLVMABISizeOfType(structs.target.target_data, parts[part])
+                bytes <- part_end if part_end > bytes
+
+
+        # The arguments that a C function of SIGNATURE takes for VALUES, those of Elisa's own
+        # call. DESTINATION is where a result that C returns in memory goes.
+        def c_arguments(signature: CSignature&, values: darray[LLVMValueRef]&, destination: LLVMValueRef, structs: StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> darray[LLVMValueRef] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for position in 0..<signature.plans.count |arguments: darray[LLVMValueRef] = [destination for _ in 0..<(1 if signature.result_plan.sret else 0)]| -> arguments:
+                crossing: CrossingValue = signature.values[position]
+                plan: CabiArgPlan = signature.plans[position]
+                value: LLVMValueRef = values[position]
+                passes_as_is: bool = crossing.form == CrossingForm.VALUE or (crossing.by_address and plan.byval)
+                if passes_as_is:
+                    arguments.push(value)
+                else:
+                    slot: LLVMValueRef = cabi_slot(c_struct_bytes(plan.value_type, plan.parts, plan.offsets, structs), ctx, builder)
+                    if crossing.by_address:
+                        size: LLVMValueRef = llvm_constant_integer(LLVMInt64TypeInContext(ctx), LLVMABISizeOfType(structs.target.target_data, plan.value_type), 0)
+                        _ = LLVMBuildMemCpy(builder, slot, 8, value, 1, size)
+                    else:
+                        _ = LLVMBuildStore(builder, value, slot)
+                    # C may write to what a pointer refers to, so it gets this copy.
+                    arguments.push(slot) if not plan.direct
+                    for part in 0..<plan.parts.count |arguments|:
+                        arguments.push(LLVMBuildLoad2(builder, plan.parts[part], cabi_ptr_at(slot, plan.offsets[part], ctx, builder), "c.part"))
+
+
+        # Whether a call through SIGNATURE leaves its result in memory instead of returning it.
+        def c_result_in_memory(signature: CSignature&) -> bool:
+            signature.result.form == CrossingForm.STRUCT
+
+
+        # Call TARGET, a C function of SIGNATURE, with VALUES. A struct that it returns is in
+        # DESTINATION afterwards; any other result is what this returns.
+        def emit_c_call(signature: CSignature&, target: LLVMValueRef, values: darray[LLVMValueRef]&, destination: LLVMValueRef, structs: StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            arguments: darray[LLVMValueRef] = c_arguments(signature, values, destination, structs, ctx, builder)
+            arguments_pointer: void&? = (&arguments[0]).cast[void&] if arguments.count > 0 else null can Unsafe.PointerCast
+            returned: LLVMTypeRef = LLVMGetReturnType(signature.function_type)
+            result_name: cstr = "" if returned == LLVMVoidTypeInContext(ctx) else "c.result"
+            call: LLVMValueRef = LLVMBuildCall2(builder, signature.function_type, target, arguments_pointer, arguments.count.u32(), result_name)
+            for entry in c_call_attributes(signature, ctx):
+                LLVMAddCallSiteAttribute(call, entry.index, entry.attribute)
+            if c_result_in_memory(signature) and not signature.result_plan.sret:
+                # The registers may hold more bytes than the struct has.
+                slot: LLVMValueRef = cabi_slot(LLVMABISizeOfType(structs.target.target_data, returned), ctx, builder)
+                _ = LLVMBuildStore(builder, call, slot)
+                _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, signature.result_plan.value_type, slot, "c.struct"), destination)
+            call
+
+
+        # The arguments of Elisa's own call for those that FUNCTION, a C function of SIGNATURE,
+        # was called with.
+        def values_from_c(signature: CSignature&, function: LLVMValueRef, structs: StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> darray[LLVMValueRef] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for position in 0..<signature.plans.count |values: darray[LLVMValueRef] = [], parameter: u32 = 1 if signature.result_plan.sret else 0| -> values:
+                crossing: CrossingValue = signature.values[position]
+                plan: CabiArgPlan = signature.plans[position]
+                if crossing.form == CrossingForm.VALUE or not plan.direct:
+                    received: LLVMValueRef = LLVMGetParam(function, parameter)
+                    is_value: bool = crossing.form == CrossingForm.VALUE or crossing.by_address
+                    values.push(received if is_value else LLVMBuildLoad2(builder, plan.value_type, received, "c.struct"))
+                    parameter <- parameter + 1
+                else:
+                    slot: LLVMValueRef = cabi_slot(c_struct_bytes(plan.value_type, plan.parts, plan.offsets, structs), ctx, builder)
+                    for part in 0..<plan.parts.count:
+                        _ = LLVMBuildStore(builder, LLVMGetParam(function, parameter + part.u32()), cabi_ptr_at(slot, plan.offsets[part], ctx, builder))
+                    values.push(slot if crossing.by_address else LLVMBuildLoad2(builder, plan.value_type, slot, "c.struct"))
+                    parameter <- parameter + plan.parts.count.u32()
+
+
+        # Stop where C gives FUNCTION, an export of SIGNATURE, a view with a negative length: no
+        # memory has more elements than the largest `isize`, and comparisons of a length rely on
+        # it (codegen_integer_comparison.elisa).
+        def trap_long_views(signature: CSignature&, function: LLVMValueRef, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for position in 0..<signature.plans.count |parameter: u32 = 1 if signature.result_plan.sret else 0|:
+                plan: CabiArgPlan = signature.plans[position]
+                form: CrossingForm = signature.values[position].form
+                parameter <- parameter + (plan.parts.count.u32() if form != CrossingForm.VALUE and plan.direct else 1)
+                if form == CrossingForm.FIELDS:
+                    length: LLVMValueRef = LLVMGetParam(function, parameter - 1)
+                    is_negative: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::SLT, length, llvm_constant_integer(LLVMTypeOf(length), 0, 0), "view.length.too_large")
+                    trap_where(is_negative, "view.length.trap", "view.length.ok", m, ctx, builder)
+
+
+        # End FUNCTION, a C function of SIGNATURE, with VALUE, the result of Elisa's own call.
+        def return_to_c(signature: CSignature&, function: LLVMValueRef, value: LLVMValueRef, structs: StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            plan: CabiRetPlan = signature.result_plan
+            if LLVMTypeOf(value) == LLVMVoidTypeInContext(ctx):
+                _ = LLVMBuildRetVoid(builder)
+            elif plan.sret:
+                _ = LLVMBuildStore(builder, value, LLVMGetParam(function, 0))
+                _ = LLVMBuildRetVoid(builder)
+            elif plan.ret_type == plan.value_type:
+                _ = LLVMBuildRet(builder, value)
+            else:
+                returned_bytes: u64 = LLVMABISizeOfType(structs.target.target_data, plan.ret_type)
+                value_bytes: u64 = LLVMABISizeOfType(structs.target.target_data, plan.value_type)
+                slot: LLVMValueRef = cabi_slot(returned_bytes if returned_bytes > value_bytes else value_bytes, ctx, builder)
+                _ = LLVMBuildStore(builder, value, slot)
+                _ = LLVMBuildRet(builder, LLVMBuildLoad2(builder, plan.ret_type, slot, "c.return"))
+
+
+        # Fill in FUNCTION, a C function of SIGNATURE, with a call of TARGET, the function of
+        # Elisa that it stands for.
+        def emit_c_entry_body(signature: CSignature&, function: LLVMValueRef, target: LLVMValueRef, structs: StructTable&, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            builder: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
+            LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(ctx, function, "entry"))
+            # Both return a struct of this size through a pointer that comes first.
+            returns_through_pointer: bool = signature.result.by_address
+            values: mutable darray[LLVMValueRef] = [LLVMGetParam(function, 0) for _ in 0..<(1 if returns_through_pointer else 0)]
+            values.extend(values_from_c(signature, function, structs, ctx, builder))
+            values_pointer: void&? = (&values[0]).cast[void&] if values.count > 0 else null can Unsafe.PointerCast
+            target_type: LLVMTypeRef = LLVMGlobalGetValueType(target)
+            result_name: cstr = "" if LLVMGetReturnType(target_type) == LLVMVoidTypeInContext(ctx) else "entry.result"
+            call: LLVMValueRef = LLVMBuildCall2(builder, target_type, target, values_pointer, values.count.u32(), result_name)
+            add_call_type_attribute(call, 1, "sret", place, ctx) if elisa_result_place(signature) is place
+            return_to_c(signature, function, call, structs, ctx, builder)
+            LLVMDisposeBuilder(builder)

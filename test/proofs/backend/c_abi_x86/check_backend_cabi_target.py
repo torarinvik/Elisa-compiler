@@ -44,12 +44,13 @@ if not NEGATIVE.read_text().startswith('include "./backend_cabi_target.elisa"'):
     raise SystemExit("false controls must import the target-selection model")
 body = compact(section(SOURCE.read_text(), "cabi_target_from_environment"))
 ordered = (
-    "return2iftarget_triple_is_wasm()",
-    'return1ifgetenv("ELISA_STAGE1_X86_64")isx86_target',
-    "return0",
+    "returnCabiTarget.WASM32iftarget_triple_is_wasm()",
+    "returnCabiTarget.ARM64ifnottarget_triple_is_x86()",
+    "returnCabiTarget.WINDOWS_X86_64iftarget_is_windows()",
+    "CabiTarget.X86_64iftarget_pointer_bits==64elseCabiTarget.X86_32",
 )
 if any(part not in body for part in ordered) or [body.index(part) for part in ordered] != sorted(body.index(part) for part in ordered):
-    raise SystemExit("C ABI target selection must prioritize wasm, then x86 flag, then arm64 default")
+    raise SystemExit("C ABI target selection must prioritize wasm, then a processor other than x86, then Windows")
 if args.source_only:
     print(f"source_bound=True positive={len(POSITIVE_HASHES)} false_controls={len(NEGATIVE_HASHES)}")
     raise SystemExit(0)

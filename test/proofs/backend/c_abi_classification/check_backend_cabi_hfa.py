@@ -54,7 +54,7 @@ ordered = (
 )
 if any(part not in hfa for part in ordered) or [hfa.index(part) for part in ordered] != sorted(hfa.index(part) for part in ordered):
     raise SystemExit("HFA count must enforce size, floating leaf, uniform kind, and contiguous offsets")
-argument = compact(section(SOURCE.read_text(), "cabi_classify_arg"))
+argument = compact(section(SOURCE.read_text(), "cabi_classify_arg_llvm"))
 returned = compact(section(SOURCE.read_text(), "cabi_classify_ret_llvm"))
 if "hfa:usize=cabi_hfa_count(leaves)" not in argument or "ifhfa>0:" not in argument:
     raise SystemExit("aggregate argument classifier no longer prefers HFA register parts")

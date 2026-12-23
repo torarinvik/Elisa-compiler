@@ -295,12 +295,9 @@ extend Backend:
                         declined <- declined or param_value_type.kind == TypeKind.Unmodeled
                         declared_param_types.push(param_value_type)
                 return false if declined
-                # An exported aggregate crosses the boundary in the target's C ABI form
-                # (cabi_classify_arg): one or two register parts, or a pointer; an exported view
-                # as a pointer and a size_t (export_parameter_plan). C has no form for a
-                # protocol's package, so an export that passes one is only for Elisa.
-                is_c_export: bool = extern_is_export and not passes_protocol_package(declared_param_types[:], return_value_type, structs)
-                extern_param_types: mutable darray[LLVMTypeRef] = extern_parameter_llvm_types(extern_name, declared_param_types, is_c_export, structs, m, ctx) can Global{Read,Write}
+                # The types by which Elisa's own calls pass them. What C expects is settled for an
+                # export below, and for an extern by its calls (give_extern_calls_c_form).
+                extern_param_types: mutable darray[LLVMTypeRef] = [elisa_passed_type(declared_type, structs, ctx) for declared_type in declared_param_types]
                 full_param_types: darray[ValueType] = full_extern_parameters(extern_params, param_start.usize(), declared_param_types, structs)
                 # The C parameter order (docs/127 §3.3): `@bounds` recorded it as `__bounds_cpart`
                 # codes; otherwise each view splits adjacently. Rebuild the LLVM parameter list
@@ -362,11 +359,6 @@ extend Backend:
                     extern_error_params.extend(extern_param_types)
                     extern_param_types <- extern_error_params
                 extern_abi_arity: u32 = arity + (1 if extern_is_error else 0)
-                # An export's aggregate RETURN crosses the C ABI as the integer of its width
-                # (1/2/4/8 bytes), like a parameter; wider is declined as stage0 does. The
-                # wrapper packs the implementation's struct result into it.
-                # An exported aggregate RETURN takes the target's C ABI form: a register
-                # type, or sret through a leading pointer parameter.
                 llvm_return: mutable LLVMTypeRef = LLVMInt32TypeInContext(ctx) if extern_is_error else llvm_type_of(return_value_type, structs, ctx)
                 # Error-returning externs use the same result ABI as defined functions.
                 # Most sets return the historical i32 status, but payload-bearing sets
@@ -390,30 +382,31 @@ extend Backend:
                         error_sret_params: mutable darray[LLVMTypeRef] = [LLVMPointerTypeInContext(ctx, 0)]
                         error_sret_params.extend(extern_param_types)
                         extern_param_types <- error_sret_params
-                export_ret_sret: mutable bool = false
-                if is_c_export and cabi_is_aggregate(return_value_type):
-                    decline_half_export(extern_name, return_value_type, structs, m, ctx)
-                    export_ret_plan: CabiRetPlan = cabi_classify_ret(return_value_type, structs, ctx)
-                    llvm_return <- export_ret_plan.ret_type if export_ret_plan.direct
-                    if export_ret_plan.sret:
-                        llvm_return <- LLVMVoidTypeInContext(ctx)
-                        export_ret_sret <- true
-                        sret_params: mutable darray[LLVMTypeRef] = [LLVMPointerTypeInContext(ctx, 0)]
-                        sret_params.extend(extern_param_types)
-                        extern_param_types <- sret_params
-                # The LLVM parameter list is the LOWERED list, not the declared arity: an
-                # export's sret pointer is prepended and an x86-64 two-eightbyte aggregate
-                # is two parameters. Building the type from the declared count dropped the
-                # sret parameter (the wrapper then read a parameter that did not exist and
-                # the compiler died at teardown, after writing the object).
                 # An `extern resource` return crosses as the bare handle; inside it is the
                 # struct (or the aggregate optional of it), wrapped at the call site.
                 resource_return: mutable u32 = 0
                 can Global{Read,Write}:
                     resource_return <- extern_resource_return_kind(structs, annotations, extern_name, return_type_name, extern_line.line, extern_line.offset)
                 llvm_return <- LLVMPointerTypeInContext(ctx, 0) if resource_return != 0
+                # A large result goes through a leading pointer, as Elisa's own calls expect.
+                returns_through_pointer: bool = not extern_is_error and resource_return == 0 and value_type_uses_sret(return_value_type, structs, ctx)
+                if returns_through_pointer:
+                    llvm_return <- LLVMVoidTypeInContext(ctx)
+                    sret_params: mutable darray[LLVMTypeRef] = [LLVMPointerTypeInContext(ctx, 0)]
+                    sret_params.extend(extern_param_types)
+                    extern_param_types <- sret_params
+                export_status: LLVMTypeRef? = export_status_type(extern_error_family, structs, ctx) if extern_is_error else null
+                export_signature: CSignature = export_c_signature(declared_param_types, return_value_type, export_status, structs, ctx)
                 fn_type: mutable LLVMTypeRef = LLVMFunctionType(llvm_return, null, 0, 0)
-                if extern_param_types.count != 0:
+                if extern_is_export:
+                    # C has no form for a protocol's package, so an export that passes one is
+                    # only for Elisa.
+                    if not passes_protocol_package(declared_param_types[:], return_value_type, structs):
+                        refuse_without_c_form(extern_name, return_value_type, structs, m, ctx)
+                        for export_parameter in declared_param_types |structs|:
+                            refuse_without_c_form(extern_name, export_parameter, structs, m, ctx)
+                    fn_type <- export_signature.function_type
+                elif extern_param_types.count != 0:
                     extern_pointer: void& = (&extern_param_types[0]).cast[void&] can Unsafe.PointerCast
                     fn_type <- LLVMFunctionType(llvm_return, extern_pointer, extern_param_types.count.u32(), 1 if variadic else 0)
                 intrinsic_name: sview = intrinsic_under_fp_policy(extern_intrinsic_name(decorators, annotation_args))
@@ -484,13 +477,9 @@ extend Backend:
                         handle <- extern_symbol_function(extern_name, linker_name, extern_is_export, full_param_types, return_value_type, fn_type, fns, structs, m)
                         add_function_attribute(handle, "noreturn", ctx) if libc_noreturn_extern(linker_name, fn_type)
                         shares_symbol <- LLVMGlobalGetValueType(handle) != fn_type
-                extend_narrow_result(handle, return_value_type, ctx) if extern_is_export and not extern_is_error
-                # A call marks what an extern with a plan of its own takes.
-                if plan_codes.count == 0:
-                    add_type_parameter_attribute(handle, 1, "sret", llvm_type_of(return_value_type, structs, ctx), ctx) if export_ret_sret
-                    hidden_count: u32 = (1 if export_ret_sret or extern_error_sret else 0) + (1 if extern_is_error else 0)
-                    add_byval_attributes(handle, hidden_count + 1, declared_param_types, is_c_export, structs, ctx)
-                if extern_error_sret:
+                mark_c_definition(export_signature, handle, ctx) if extern_is_export
+                add_type_parameter_attribute(handle, 1, "sret", llvm_type_of(return_value_type, structs, ctx), ctx) if returns_through_pointer and not extern_is_export
+                if extern_error_sret and not extern_is_export:
                     extern_error_sret_type: LLVMTypeRef = error_set_llvm_type(structs, extern_error_family, ctx)
                     add_type_parameter_attribute(handle, 1, "sret", extern_error_sret_type, ctx)
                 apply_function_decorators(handle, decorators, annotation_args, false, extern_name, structs, ctx)
@@ -540,7 +529,6 @@ extend Backend:
                     fns.param_types <- fns.param_types.push(declared_param_types[parameter_index])
                     fns.param_region_slots <- fns.param_region_slots.push(false)
                     fns.param_may_change <- fns.param_may_change.push(true)
-                extend_extern_parameters(fns.handles.count - 1, fns, ctx) if not extern_is_export and not shares_symbol
                 # A file that CONSTRUCTS a ThreadPool needs `pool_shutdown` to close the
                 # `pool`/`scope` guard, and stage0 declares that companion IMPLICITLY — the
                 # backend corpus sources extern only `pool_new`, which is why every guard block

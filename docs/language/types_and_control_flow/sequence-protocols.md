@@ -22,6 +22,7 @@ function names `darray[i64]` or a type bound by `Seq[i64]`.
 | `set[T]` | yes | no: it has no positions | the element |
 | `dict[K, V]` | yes | no | `K` with one loop variable, `K` and `V` with two |
 | `source.enumerate()` | yes | no | a position and the element, as two loop variables |
+| `first.zip(second)` | yes | no | an element of each, as one loop variable each |
 | `rev(source)` | yes | no | the element |
 
 A reference to one of these types satisfies what the type satisfies.
@@ -30,6 +31,32 @@ A reference to one of these types satisfies what the type satisfies.
 `rev(source.enumerate())` each item keeps its own position, so the positions count down. A
 range is walked from its last value: `rev(0..<4)` gives 3, 2, 1, 0, and `rev(1..<9..3)` gives
 7, 4, 1.
+
+## Several arrays at once
+
+`first.zip(second)` goes over two arrays, views or strings of the same length together, and
+`first.zip(second, third)` over three, with as many more as the loop has names for. A `for`
+loop, a comprehension, a fold and a query take it:
+
+```elisa
+for name, count in names.zip(counts):
+    report(name, count)
+products: darray[f64] = [value * weight for value, weight in values.zip(weights)]
+total: f64 = (sum + value * weight for value, weight in values.zip(weights) with sum: f64 = 0.0)
+same: bool = all left, right in first.zip(second) where left == right
+```
+
+`first.zip(second).enumerate()` puts the position before the elements: `for place, left, right
+in first.zip(second).enumerate():`. `_` leaves out an element that is not needed.
+
+The lengths are compared once, before the first pass. When they are known while compiling, a
+difference is refused; otherwise it stops the program, as an index past the end does. To go
+over part of a longer array, say which: `input.zip(stream[0:input.len])`.
+
+`zip` makes no array and no pairs. The elements are read in place, and the loop is the one
+that indexes every array at the same position, without a check at each position. It is
+part of the loop and no value of its own, so it cannot be kept in a name. It goes neither
+with `mutable`, `by par` or `rev`, nor with a second `for` clause.
 
 ## One length
 

@@ -1,0 +1,77 @@
+# Stage1 backend — `==` between two values of an enum that is stored inline.
+# They are equal where they are the same variant and each field of it equals the other's by its own
+# `==`, so texts are compared by content. The payload's words cannot be compared instead, as Stage0
+# does: they may hold addresses, and what a wider variant left behind.
+
+extend Backend:
+    private:
+        # The locals that stand for the two values of a field. No name of a program has a space.
+        const LEFT_FIELD: sview = "left field"
+        const RIGHT_FIELD: sview = "right field"
+
+        # A variant with fields: its tag, and its row in the payload tables.
+        struct ComparedVariant:
+            tag: u64
+            slot: usize
+
+        def compared_variants(enumeration: ValueType, structs: StructTable&) -> darray[ComparedVariant] can[Abort.Panic, Memory.Allocate]:
+            first: usize = structs.payload_enums.penum_variant_start[enumeration.bits.usize()]
+            count: usize = structs.payload_enums.penum_variant_count[enumeration.bits.usize()]
+            [ComparedVariant{tag: tag.u64(), slot: first + tag} for tag in 0..<count if structs.payload_enums.penum_field_type_count[first + tag] > 0]
+
+        # Whether the fields of the variant at SLOT are equal in the payloads at LEFT and RIGHT: a
+        # store of the answer to ANSWER, then a branch to DONE. False where a field has no `==`.
+        def emit_fields_equal(slot: usize, left: LLVMValueRef, right: LLVMValueRef, answer: LLVMValueRef, done: LLVMBasicBlockRef, position: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            first: usize = structs.payload_enums.penum_field_type_start[slot]
+            count: usize = structs.payload_enums.penum_field_type_count[slot]
+            truth: ValueType = ValueType{kind: TypeKind.Bool, bits: 1}
+            for field in 0..<count:
+                field_type: ValueType = copied_type(structs.payload_enums.penum_field_types[first + field])
+                fields: LLVMTypeRef = penum_field_tuple_type(slot, structs, ctx)
+                mark: usize = scope_mark(local_scope)
+                declare_local(local_scope, LEFT_FIELD, LLVMBuildStructGEP2(builder, fields, left, field.u32(), "enum.eq.left.field"), field_type)
+                declare_local(local_scope, RIGHT_FIELD, LLVMBuildStructGEP2(builder, fields, right, field.u32(), "enum.eq.right.field"), field_type)
+                comparison: Expr = Expr.Binary(Expr.Ident(LEFT_FIELD, position), TokenKind.EqEq, Expr.Ident(RIGHT_FIELD, position), position)
+                compared: LLVMValueRef? = emit_expression(comparison, truth, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                scope_restore(local_scope, mark)
+                equal: LLVMValueRef = get compared else return false
+                _ = LLVMBuildStore(builder, equal, answer)
+                next: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "enum.eq.field")
+                _ = LLVMBuildCondBr(builder, equal, next, done)
+                LLVMPositionBuilderAtEnd(builder, next)
+            _ = LLVMBuildBr(builder, done)
+            true
+
+        # Whether LEFT and RIGHT, values of ENUMERATION, are equal, as an `i1`. Null where a field
+        # that may have to be compared has no `==`.
+        def emit_enum_equality(left: LLVMValueRef, right: LLVMValueRef, enumeration: ValueType, position: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            left_tag: LLVMValueRef = LLVMBuildExtractValue(builder, left, 0, "enum.eq.left.tag")
+            same_variant: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, left_tag, LLVMBuildExtractValue(builder, right, 0, "enum.eq.right.tag"), "enum.eq.tag")
+            variants: darray[ComparedVariant] = compared_variants(enumeration, structs)
+            return same_variant if variants.count == 0
+            stored: LLVMTypeRef = llvm_type_of(enumeration, structs, ctx)
+            left_slot: LLVMValueRef = build_entry_alloca(builder, stored, "enum.eq.left")
+            right_slot: LLVMValueRef = build_entry_alloca(builder, stored, "enum.eq.right")
+            answer: LLVMValueRef = build_entry_alloca(builder, LLVMInt1TypeInContext(ctx), "enum.eq.answer")
+            _ = LLVMBuildStore(builder, left, left_slot)
+            _ = LLVMBuildStore(builder, right, right_slot)
+            _ = LLVMBuildStore(builder, same_variant, answer)
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            done: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "enum.eq.done")
+            same: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "enum.eq.same")
+            _ = LLVMBuildCondBr(builder, same_variant, same, done)
+            LLVMPositionBuilderAtEnd(builder, same)
+            left_payload: LLVMValueRef = LLVMBuildStructGEP2(builder, stored, left_slot, 1, "enum.eq.left.payload")
+            right_payload: LLVMValueRef = LLVMBuildStructGEP2(builder, stored, right_slot, 1, "enum.eq.right.payload")
+            for variant in variants:
+                fields: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "enum.eq.fields")
+                other: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "enum.eq.other")
+                is_variant: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, left_tag, llvm_constant_integer(LLVMInt32TypeInContext(ctx), variant.tag, 0), "enum.eq.variant")
+                _ = LLVMBuildCondBr(builder, is_variant, fields, other)
+                LLVMPositionBuilderAtEnd(builder, fields)
+                return null if not (emit_fields_equal(variant.slot, left_payload, right_payload, answer, done, position, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+                LLVMPositionBuilderAtEnd(builder, other)
+            _ = LLVMBuildBr(builder, done)
+            LLVMPositionBuilderAtEnd(builder, done)
+            LLVMBuildLoad2(builder, LLVMInt1TypeInContext(ctx), answer, "enum.eq")
