@@ -26,8 +26,10 @@ function names `darray[i64]` or a type bound by `Seq[i64]`.
 
 A reference to one of these types satisfies what the type satisfies.
 
-`rev` walks a range from its last value to its first: `rev(0..<4)` gives 3, 2, 1, 0, and
-`rev(1..<9..3)` gives 7, 4, 1.
+`rev` walks an array, a view or a string from its last item to its first. In
+`rev(source.enumerate())` each item keeps its own position, so the positions count down. A
+range is walked from its last value: `rev(0..<4)` gives 3, 2, 1, 0, and `rev(1..<9..3)` gives
+7, 4, 1.
 
 ## One length
 
