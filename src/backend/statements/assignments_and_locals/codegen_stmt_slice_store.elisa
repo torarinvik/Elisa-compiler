@@ -11,6 +11,12 @@ extend Backend:
         # The slice being stored into, as a local. No name in a program holds a NUL.
         const SLICE_STORE_VIEW: sview = "__slice_store_view\0internal"
 
+        # Makes the slice TARGET a local with that name.
+        def declare_slice_store_view(target: EvaluatedSlice, local_scope: mutable Scope&, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate]:
+            view_slot: LLVMValueRef = build_entry_alloca(builder, LLVMTypeOf(target.view), "slice.store.view")
+            _ = LLVMBuildStore(builder, target.view, view_slot)
+            declare_local(local_scope, SLICE_STORE_VIEW, view_slot, target.view_type)
+
         # The slice a statement stores into, once evaluated: a view, its element type, where
         # the elements start and how many there are.
         struct EvaluatedSlice:
@@ -35,6 +41,8 @@ extend Backend:
                     emit_slice_copy(store, body[body.count - 1], local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                 Stmt.Block(_, clause, _, body, _) if store.form == SliceStores::FILL:
                     emit_slice_fill(store, clause, body[body.count - 1], return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                Stmt.Block(_, clause, _, body, _) if store.form == SliceStores::AMOUNT:
+                    emit_slice_amount(store, clause, body[body.count - 1], return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
                 _:
                     EmitStatus.Declined
             scope_restore(local_scope, mark)
@@ -175,9 +183,7 @@ extend Backend:
             moves: bool = slice_may_move(store, fill, local_scope, fns, structs, generics)
             if (evaluated_slice(store, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is target:
                 emit_slice_store_guard(emit_same_count(sequences.counts, target.length, ctx, builder), m, ctx, builder)
-                view_slot: LLVMValueRef = build_entry_alloca(builder, LLVMTypeOf(target.view), "slice.store.view")
-                _ = LLVMBuildStore(builder, target.view, view_slot)
-                declare_local(local_scope, SLICE_STORE_VIEW, view_slot, target.view_type)
+                declare_slice_store_view(target, local_scope, builder)
                 index_type: ValueType = ValueType{kind: TypeKind.Unsigned, bits: structs.target.target_pointer_bits}
                 first: Expr = Expr.IntLit(0, store.pos) if not moves or store.low is Expr.Absent else store.low
                 first_index: LLVMValueRef? = emit_expression_coerced(first, index_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
@@ -188,6 +194,35 @@ extend Backend:
                     place: Expr = store.target if moves else Expr.Ident(SLICE_STORE_VIEW, store.pos)
                     filled: Stmt = slice_store_loops(fill, sequences.iterables, 0, place)
                     return emit_statement(filled, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            EmitStatus.Declined
+
+        # `target[low:high] /= value`, where CHANGED is the assignment for one element and CLAUSE
+        # the names of the block. The value is computed once, before the first store, as the
+        # operand such an assignment takes. Each element is then changed by that assignment.
+        def emit_slice_amount(store: SliceStores::SliceStore, clause: darray[sview @source] @source, changed: Stmt, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if changed is Stmt.Assign(_, operator, value, pos):
+                name: sview = clause[SliceStores::FIRST_SEQUENCE_NAME]
+                element: ValueType = view_element_of(expression_type(Expr.Slice(store.target, store.low, store.high, store.pos), local_scope, fns, structs, generics), structs)
+                # A struct's operator says itself what it takes; a number is combined with its like.
+                amount_type: ValueType = expression_type(value, local_scope, fns, structs, generics) if element.kind == TypeKind.Struct else element
+                # A literal has the type of the place it is given for, here the operator's parameter.
+                is_literal: bool = amount_type.kind == TypeKind.Unmodeled and expression_is_bare_numeric_literal(value)
+                if not is_literal:
+                    allow_literal_operand(value, compound_operator_of(operator), structs)
+                    if (emit_expression(value, amount_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is computed:
+                        return EmitStatus.Declined if amount_type.kind == TypeKind.Unmodeled
+                        declare_evaluated(name, computed, amount_type, local_scope, builder)
+                    else:
+                        return EmitStatus.Declined
+                if (evaluated_slice(store, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is target:
+                    declare_slice_store_view(target, local_scope, builder)
+                    stored: Expr = Expr.Ident(SLICE_STORE_VIEW, pos)
+                    place: Expr = Expr.Index(stored, Expr.Ident(store.position_name, pos), pos)
+                    amount: Expr = value if is_literal else Expr.Ident(name, pos)
+                    change: darray[Stmt] @source = [Stmt.Assign(place, operator, amount, pos)]
+                    positions: darray[sview @source] @source = [store.position_name]
+                    every: Expr = Expr.Binary(Expr.IntLit(0, pos), TokenKind.RangeLt, Expr.Field(stored, "len", pos), pos)
+                    return emit_statement(Stmt.For("", positions, every, change, pos), return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
             EmitStatus.Declined
 
         # FILL with its loops going over ITERABLES, from LEVEL on, and its store into PLACE.

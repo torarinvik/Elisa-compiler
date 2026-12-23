@@ -66,13 +66,6 @@ A comprehension with an `if` filter is refused, because how many values it gives
 before it ran. Push the values into a `darray`, or choose between two values for each element:
 `[value if value > 0 else 0 for value in source]`.
 
-`+=` and the other compound operators combine each element with its value. They take a
-comprehension or a list, not a plain source:
-
-```elisa
-sums[:] += [value * weight for value in values]
-```
-
 ### Reading the target
 
 A value may read the element it replaces, and elements further on. They still hold what they
@@ -107,6 +100,27 @@ All values of a list are computed before the first is stored, so this exchanges 
 pair[0:2] <- [pair[1], pair[0]]
 ```
 
+## Changing every element: `output[a:b] /= value`
+
+`/=`, `+=` and the other compound operators change the elements instead of replacing them. They
+take one value for all elements, or a comprehension or a list with a value for each:
+
+```elisa
+beliefs[start:start + states] /= total             # divides every element by `total`
+sums[:] += [value * weight for value in values]    # adds to each element its own value
+```
+
+Every operator works that an element takes, with the same conversions as `x[i] /= value`.
+The one value is computed once, before the first store. So `values[:] /= values[0]` divides
+every element by what the first one held before. A loop with `values[i] /= values[0]` does not:
+its first step turns `values[0]` into 1, and it divides the others by that.
+
+`output[:] <- 0` is refused although `output[:] += 1` is not: `<-` replaces the elements by a
+list of as many values, while a compound store changes each element by an amount.
+
+A sequence without brackets is refused, as in `output[:] += places`: write
+`output[:] += [place for place in places]`.
+
 ## What is refused
 
 | Written | Refusal |
@@ -116,7 +130,7 @@ pair[0:2] <- [pair[1], pair[0]]
 | `output[:] = places` | `` `=` gives a new name its value; write `<-` to store into the elements of a slice`` |
 | `rows[:] <- others`, where the elements are arrays that own their memory | `elements of type darray[i64] hold memory of their own, which a slice store would share` |
 | `flags[:] <- numbers`, with elements of another type | `the slice holds elements of type bool, got elements of type i64` |
-| `output[:] += places` | a compound store takes a comprehension |
+| `output[:] += places` | ``a compound store combines every element with one value, or each with its own from a list in brackets, `[value for value in source]` `` |
 
 A view of something short-lived is refused as an element here wherever it is refused in
 `output[index] <- view`.

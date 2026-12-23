@@ -5,6 +5,7 @@
 # the statement. The programs are in test/parity/fixtures/slice_stores, built at -O0 and -O2:
 #   stored.elisa          every form, into every place that has elements
 #   against_loops.elisa   random lengths, offsets and overlaps, compared with plain loops
+#   amounts.elisa         compound stores of one value, computed once, for every element
 #   lengths_differ.elisa  lengths that differ when the program runs stop it
 #   refused_forms.elisa   what is refused before the types are known, with the message for each
 #   refused.elisa         what is refused for its types, with the message for each
@@ -35,7 +36,7 @@ run_program() {
 }
 
 for optimization in -O0 -O2; do
-    for program in stored against_loops; do
+    for program in stored against_loops amounts; do
         status=0
         run_program "$FIXTURES/$program.elisa" "$optimization" || status=$?
         [[ "$status" == 0 ]] || fail "$program at $optimization returned $status, not 0"
