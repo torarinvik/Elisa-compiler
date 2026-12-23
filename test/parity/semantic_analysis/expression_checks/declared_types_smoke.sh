@@ -45,7 +45,7 @@ cat >"$WORK/refused_addresses.expected" <<'TEXT'
 13:5-10: return type expects u8&, got u8
 TEXT
 REFUSED=(refused refused_addresses)
-ACCEPTED=(accepted accepted_byte_addresses)
+ACCEPTED=(accepted accepted_byte_addresses accepted_shared_fields)
 
 # Runs COMPILER's analysis of the fixture NAME, keeping what it prints.
 analyze() {
