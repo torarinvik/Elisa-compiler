@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Directories from elisacore_std/elisacore_directories.elisa: run the fixture on the host over
 # a directory holding two files and a directory (each name read once, `.` and `..` left out, a
-# missing directory reported as an error), and compile it for each other target it supports.
+# missing directory reported as an error) and making others beside it, and compile it for each other target it supports.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
@@ -18,6 +18,7 @@ mkdir -p "$WORK/listed/inner"
     || fail "the host build failed: $(cat "$WORK/host.out")"
 ! grep -q "warning" "$WORK/host.out" || fail "the host build warned: $(cat "$WORK/host.out")"
 "$WORK/probe" "$WORK/listed" || fail "check $? did not hold on the host"
+[[ "$(ls -ld "$WORK/listed-made/deep/inner" | cut -c1-10)" == "drwx------" ]] || fail "others may use a directory made for its owner"
 
 for triple in aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu x86_64-unknown-freebsd x86_64-apple-macosx13.0 aarch64-w64-windows-gnu; do
     "$STAGE1" -emit obj -O2 -target-triple "$triple" -o "$WORK/$triple.o" "$SOURCE" >"$WORK/$triple.out" 2>&1 \
