@@ -143,6 +143,35 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     0 if (all key in 0..<100 where doubled(&index.places, key) and index.members.contains(key)) else 2
 PROGRAM
 
+# In a `region` block too, a reference that a call gives may go to a function that grows nothing.
+with_owner_outside <<'PROGRAM' | runs passed_on_in_region
+def perhaps_at(address: uintptr) -> mutable Holder&? can[Unsafe.PointerCast]:
+    return null if address == 0
+    holder_at(address)
+
+def noted(holder: mutable Holder&, value: i64) -> usize can[Abort.Panic]:
+    holder.numbers[0] <- value
+    holder.numbers.count
+
+def copied(holder: mutable Holder&) -> darray[i64] can[Memory.Allocate, Abort.Panic]:
+    holder.numbers.clone()
+
+def used(address: uintptr) -> bool can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    region scratch:
+        holder: mutable Holder& = get perhaps_at(address) else return false
+        count: usize = noted(holder, 0)
+        copy: darray[i64] = copied(holder)
+        return false if count != 100 or not scribble() or not good(copy)
+    true
+
+def filled_at(address: uintptr) -> bool can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    filled(&holder_at(address).numbers)
+    used(address) and scribble() and good(&holder_at(address).numbers)
+
+def main() -> i32 can[Memory.Allocate, Memory.Release, Abort.Panic, Unsafe.PointerCast]:
+    0 if filled_at(placed()) else 1
+PROGRAM
+
 # The value is built before the call gives the reference to its owner.
 with_owner_outside <<'PROGRAM' | refused owner_without_name 'declare the owner or a reference to it first'
 def main() -> i32 can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast, Unsafe.Alias, Global{Read,Write}]:
