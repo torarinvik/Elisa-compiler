@@ -15,6 +15,8 @@
 # for a type of its own changes none of this, and neither does a struct with a view that nothing
 # uses: a call this check cannot follow stores a view only where the type of what it is given has
 # room for one.
+# A name that is also an alias of the type stands for that type, and numbers that a loop takes out
+# of an array in a `region` block may be stored outside it, while views may not.
 #
 # Usage: test/parity/regions_and_memory/escapes_and_growth/extend_escape_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -46,7 +48,7 @@ expect_rejection() {
   actual:   $actual"
 }
 
-for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers accept_bound_bytes accept_pushed_call accept_threaded_bytes accept_namesakes accept_local_elements accept_stored_views accept_unused_holder; do
+for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers accept_bound_bytes accept_pushed_call accept_threaded_bytes accept_namesakes accept_local_elements accept_stored_views accept_unused_holder accept_aliased_name accept_region_numbers; do
   expect_run "$fixture"
 done
 expect_rejection reject_local_rows 'reject_local_rows.elisa:9:23-27: value in region "<inferred>" is stored into longer-lived region "<region of buffer>"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "<region of buffer>" (or a region that outlives "<region of buffer>") before storing'
@@ -73,6 +75,8 @@ reject_stored_views.elisa:50:41-42: $through_argument"
 expect_rejection reject_called_holders "reject_called_holders.elisa:17:31-32: $through_argument
 reject_called_holders.elisa:21:41-42: $through_argument
 reject_called_holders.elisa:26:21-22: value in region \"<inferred>\" is stored into longer-lived region \"<region of names>\"; region \"<inferred>\" is freed first, leaving a dangling reference. Copy it into region \"<region of names>\" (or a region that outlives \"<region of names>\") before storing"
+expect_rejection reject_aliased_name "reject_aliased_name.elisa:22:39-40: $through_argument"
+expect_rejection reject_region_views 'reject_region_views.elisa:7:18-19: value in region "scope" is stored into "given", which outlives the region; region "scope" is freed first, leaving a dangling reference. Copy the value out of region "scope" (or declare "given" inside the region block) instead'
 
 [ "$failures" -eq 0 ] || { echo "extend escape smoke: $failures failure(s)" >&2; exit 1; }
 echo "extend escape smoke OK: 5 extends of returned darrays and a pushed call run; the local-rows and bound-views extends and the bound push match stage0; namesakes and copied elements are judged by their own declarations; views stored inside containers escape"
