@@ -27,6 +27,10 @@ def digest_of_two(first: view[u8], second: view[u8]) -> u8[64] can[Abort.Panic]:
 `update` and `finish` take the progress over. Give them `progress.clone()` to go on from the
 same point again. None of these calls allocates.
 
+On macOS `Sha256` is the system's own, CommonCrypto, which uses the processor's instructions for
+it and is about twelve times as fast. Elsewhere it is `PortableSha256` from
+`std:sha256_portable.elisa`, which has the same calls and gives the same digests on every system.
+
 ## Codes that only a key can make
 
 A hash shows that a message was not damaged, not that nobody replaced it: anyone can hash

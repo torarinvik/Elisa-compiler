@@ -13,6 +13,10 @@ positions supply one:
   (the compiler wraps such bodies in an automatic region);
 - anything inside a `region NAME(...):` block (see [regions](regions.md));
 - the argument of `xs.push(...)`, which is built in the region of `xs`;
+- an argument of a call whose parameter is written as a `darray`, `dict` or `set`:
+  `total([1, 2, 3])`. It is built in the region of the function that the call is written in, or,
+  if the callee hands it on in its result or stores it, where that result or owner lives. A
+  comprehension is taken where the parameter is a `darray` by value;
 - for a comprehension only, the single argument of `xs.extend(...)`, which appends straight
   into `xs`. `xs.extend(&[...])` still needs a destination.
 
@@ -21,7 +25,8 @@ destination. For example, `rows: darray[darray[i64]] = [[0 for _ in 0..<n] for _
 allocates the rows in the destination region. Iterables, filters and arguments
 to calls within an element expression do not inherit it.
 
-Everywhere else there is no destination, and both compilers reject the expression:
+Everywhere else there is no destination, and the expression is rejected (stage0 rejects it as
+an argument too):
 
 ```
 comprehension has no region to allocate in; it takes one from its destination: annotate the
@@ -30,14 +35,11 @@ binding, use a matching return type, or store it in a struct field (a call argum
 
 For a comprehension, that covers:
 
-- a call argument, by value or borrowed with `&`, for any callee (plain, module-qualified, a
-  method, or generic);
+- a call argument that is borrowed with `&`, or that goes to a generic parameter or a method;
 - a `for` iterable;
 - the receiver of a field or method access.
 
-For a literal, the check fires only where the parameter at that position is written as a
-`darray`, `dict` or `set`. A literal can also become a fixed `array[T, N]`, which needs no
-region.
+A literal can also become a fixed `array[T, N]`, which needs no region.
 
 ## Fix
 

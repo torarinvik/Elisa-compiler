@@ -119,6 +119,12 @@ fi
 case "${1:-}" in
   --seed|--rebuild|--emit-driver) export ELISACORE_STD_INTERNALS=1 ;;
 esac
+# Whether stage0 accepts a store through a call depends on how it deals the functions out to its
+# workers, so the same sources can pass with some counts and fail with others. One worker always
+# gives the same answer. It is no slower for this program and needs less memory.
+case "${1:-}" in
+  --seed|--emit-driver) export ELISA_PARALLEL_BODIES="${ELISA_PARALLEL_BODIES:-1}" ;;
+esac
 # Run this script's seed in a bounded process group that ends at the given deadline.
 seed_within() {
   ELISA_TIMEOUT_LIBRARY_PATH_SET="${LIBRARY_PATH+x}" \
