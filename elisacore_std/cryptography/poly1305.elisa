@@ -1,0 +1,100 @@
+"""
+Poly1305 (RFC 8439, section 2.5) as authenticated encryption needs it: every part of what it covers
+is followed by zeroes up to a multiple of 16 bytes. Its key serves for a single message. Whoever
+sees two messages under one key can make codes of their own, which is why this is a part for
+`std:cryptography/chacha20_poly1305.elisa` and offers no code for general use: for that, take HMAC.
+
+The code is a polynomial in the first half of the key, modulo 2^130 - 5, plus the second half. A
+number is three limbs of 44, 44 and 42 bits, the least significant first, of which the middle one
+may be slightly larger. The time depends on the lengths alone.
+"""
+include "./secrets.elisa"
+
+module Poly1305:
+    public:
+        const CODE_BYTES: usize = 16
+
+        struct Progress:
+            total: Secrets::Word[3]
+            factor: Secrets::Word[3]
+            # The second half of the key.
+            ending: Secrets::Word[2]
+
+        def begin(key: view[u8]) -> Progress can[Abort.Panic]:
+            requires key.len == 32
+            none: Secrets::Word = Secrets::word(0)
+            low: Secrets::Word = Secrets::loaded(key, 0)
+            high: Secrets::Word = Secrets::loaded(key, 8)
+            # The definition clears 22 bits of the first half.
+            factor: Secrets::Word[3] = [low & Secrets::word(0xffc0fffffff), ((low >> 44) | (high << 20)) & Secrets::word(0xfffffc0ffff), (high >> 24) & Secrets::word(0xffffffc0f)]
+            Progress{total: [none, none, none], factor: factor, ending: [Secrets::loaded(key, 16), Secrets::loaded(key, 24)]}
+
+        # `progress` with `bytes` after what it has seen, and zeroes up to a multiple of 16.
+        def update(progress: Progress, bytes: view[u8]) -> Progress can[Abort.Panic]:
+            whole: usize = bytes.len / 16
+            total: Secrets::Word[3] = (absorbed(total, progress.factor, Secrets::loaded(bytes, number * 16), Secrets::loaded(bytes, number * 16 + 8)) for number in 0..<whole with total: Secrets::Word[3] = progress.total)
+            return Progress{total: total, factor: progress.factor, ending: progress.ending} if bytes.len % 16 == 0
+            last: u8[16] = [bytes[whole * 16 + index] if index < bytes.len % 16 else 0 for index in 0..<16]
+            Progress{total: absorbed(total, progress.factor, Secrets::loaded(last[:], 0), Secrets::loaded(last[:], 8)), factor: progress.factor, ending: progress.ending}
+
+        # `progress` with two numbers of eight bytes after what it has seen.
+        def update_counts(progress: Progress, first: u64, second: u64) -> Progress:
+            Progress{total: absorbed(progress.total, progress.factor, Secrets::word(first), Secrets::word(second)), factor: progress.factor, ending: progress.ending}
+
+        # The code, as two little-endian words.
+        def finish(progress: Progress) -> Secrets::Word[2]:
+            total: Secrets::Word[3] = reduced(progress.total)
+            low: Secrets::Word = total[0] + (progress.ending[0] & mask_44())
+            middle: Secrets::Word = total[1] + (((progress.ending[0] >> 44) | (progress.ending[1] << 20)) & mask_44()) + (low >> 44)
+            high: Secrets::Word = total[2] + (progress.ending[1] >> 24) + (middle >> 44)
+            # What passes 2^128 is left out, as the definition says.
+            [(low & mask_44()) | (middle << 44), ((middle & mask_44()) >> 20) | (high << 24)]
+
+    private:
+        def mask_44() -> Secrets::Word:
+            Secrets::word(0xfffffffffff)
+
+        def mask_42() -> Secrets::Word:
+            Secrets::word(0x3ffffffffff)
+
+        # A sum of three products: `low` holds the low 44 bits of each and `high` the rest.
+        struct Column:
+            low: Secrets::Word
+            high: Secrets::Word
+
+        def column(a: Secrets::Word[3], b: Secrets::Word[3]) -> Column:
+            lows: Secrets::Word[3] = [a[place] * b[place] for place in 0..<3]
+            highs: Secrets::Word[3] = [(Secrets::multiply_high(a[place], b[place]) << 20) | (lows[place] >> 44) for place in 0..<3]
+            Column{low: (lows[0] & mask_44()) + (lows[1] & mask_44()) + (lows[2] & mask_44()), high: highs[0] + highs[1] + highs[2]}
+
+        # (total + block) * factor, where `block` is 16 bytes as two words and a one above them.
+        def absorbed(total: Secrets::Word[3], factor: Secrets::Word[3], low: Secrets::Word, high: Secrets::Word) -> Secrets::Word[3]:
+            sum: Secrets::Word[3] = [total[0] + (low & mask_44()), total[1] + (((low >> 44) | (high << 20)) & mask_44()), total[2] + (high >> 24) + Secrets::word(0x10000000000)]
+            # A product that passes 2^132 counts 20-fold, as 2^132 is 4 * 5 modulo 2^130 - 5. The limbs of
+            # `sum` stay below 2^46 and those of `factor` times 20 below 2^49, so every product stays
+            # below 2^95, its part above 44 bits below 2^51, and no sum here leaves its 64 bits.
+            wrapped: Secrets::Word[3] = [factor[index] * Secrets::word(20) for index in 0..<3]
+            first: Column = column(sum, [factor[0], wrapped[2], wrapped[1]])
+            second: Column = column(sum, [factor[1], factor[0], wrapped[2]])
+            third: Column = column(sum, [factor[2], factor[1], factor[0]])
+            middle: Secrets::Word = second.low + first.high + (first.low >> 44)
+            top: Secrets::Word = third.low + second.high + (middle >> 44)
+            bottom: Secrets::Word = (first.low & mask_44()) + ((top >> 42) + (third.high << 2)) * Secrets::word(5)
+            [bottom & mask_44(), (middle & mask_44()) + (bottom >> 44), top & mask_42()]
+
+        # The one number below 2^130 - 5 that `total` stands for.
+        def reduced(total: Secrets::Word[3]) -> Secrets::Word[3]:
+            carried: Secrets::Word[3] = passed_on(passed_on(total))
+            # Adding 5 passes 2^130 exactly when the number is 2^130 - 5 or more.
+            low: Secrets::Word = carried[0] + Secrets::word(5)
+            middle: Secrets::Word = carried[1] + (low >> 44)
+            high: Secrets::Word = carried[2] + (middle >> 44)
+            above: Secrets::Choice = Secrets::is_odd(high >> 42)
+            [Secrets::select(above, low & mask_44(), carried[0]), Secrets::select(above, middle & mask_44(), carried[1]), Secrets::select(above, high & mask_42(), carried[2])]
+
+        # The same number with the excess of every limb moved to the next, and from the last to the first.
+        def passed_on(total: Secrets::Word[3]) -> Secrets::Word[3]:
+            middle: Secrets::Word = total[1] + (total[0] >> 44)
+            high: Secrets::Word = total[2] + (middle >> 44)
+            low: Secrets::Word = (total[0] & mask_44()) + (high >> 42) * Secrets::word(5)
+            [low & mask_44(), (middle & mask_44()) + (low >> 44), high & mask_42()]
