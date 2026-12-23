@@ -7,6 +7,9 @@
 # is kept as a writable view and `mutable v: view[T]` takes one read-only view after another.
 # They also accept accepted_generic.elisa, a view of a generic struct written with the
 # callee's type parameter.
+# A name that a loop header declares is mutable without the keyword: loop_headers.elisa hands
+# such names on to be written, and returns 0 when each write arrived. A view or a reference
+# such a name holds, and a captured name, keep the access they have: loop_headers_refused.elisa.
 # Stage1 also refuses refused_in_second_branch.elisa: a conditional may give its second value.
 set -euo pipefail
 
@@ -14,12 +17,15 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
 ELISACORE_BIN="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 FIXTURES="$ROOT/test/parity/fixtures/view_access"
+CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
+RUNTIME="$ROOT/build/runtime/elisacore_runtime.o"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/view-access.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 
 fail() { echo "view access smoke FAIL: $1" >&2; exit 1; }
 [[ -x "${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}" ]] || fail "stage1 unavailable"
 [[ -x "$ELISACORE_BIN" ]] || fail "stage0 unavailable at $ELISACORE_BIN"
+[[ -x "$CLANG" && -f "$RUNTIME" ]] || fail "no clang or no runtime object to link the program with"
 
 cat >"$WORK/refused.expected" <<'TEXT'
 refused.elisa:100:10-15: argument 1 to "fill" expects mutable view[i64], got view[i64]
@@ -88,6 +94,16 @@ refused_in_second_branch.elisa:8:5-6: variable "v" expects mutable view[i64], go
 refused_in_second_branch.elisa:9:5-6: cannot assign view[i64] to mutable view[i64]
 TEXT
 
+cat >"$WORK/loop_headers_refused.expected" <<'TEXT'
+loop_headers_refused.elisa:10:28-33: argument 1 to "write_first" expects mutable view[i64], got view[i64]
+loop_headers_refused.elisa:14:32-33: argument 1 to "write_first" expects mutable view[i64], got view[i64]
+loop_headers_refused.elisa:20:32-33: argument 1 to "write_first" expects mutable view[i64], got view[i64]
+loop_headers_refused.elisa:27:32-33: argument 1 to "write_first" expects mutable view[i64], got view[i64]
+loop_headers_refused.elisa:33:33-34: argument 1 to "write_first" expects mutable view[i64], got view[i64]
+loop_headers_refused.elisa:39:29-30: argument 1 to "write_first" expects mutable view[i64], got view[i64]
+loop_headers_refused.elisa:9:34-35: argument 1 to "write_first" expects mutable view[i64], got view[i64]
+TEXT
+
 # Runs COMPILER's analysis of the fixture NAME, keeping what it prints in NAME.COMPILER.log.
 analyze() {
     local name="$1" compiler="$2"
@@ -111,7 +127,8 @@ expect_refusals() {
 
 for compiler in stage0 stage1; do
     expect_refusals refused "$compiler"
-    for accepted in accepted accepted_generic; do
+    expect_refusals loop_headers_refused "$compiler"
+    for accepted in accepted accepted_generic loop_headers; do
         analyze "$accepted" "$compiler" || {
             grep -v 'warning:' "$WORK/$accepted.$compiler.log" | head -n 20 >&2 || true
             fail "$compiler refused a view where what it allows is enough ($accepted)"
@@ -119,7 +136,21 @@ for compiler in stage0 stage1; do
     done
 done
 expect_refusals refused_in_second_branch stage1
+
+for optimization in -O0 -O2; do
+    program="$WORK/loop_headers"
+    "$STAGE1" -emit obj "$optimization" -o "$program.o" "$FIXTURES/loop_headers.elisa" >"$program.log" 2>&1 || {
+        cat "$program.log" >&2
+        fail "loop_headers.elisa does not compile at $optimization"
+    }
+    # shellcheck disable=SC2086  # several flags, or none
+    "$CLANG" $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$program" "$program.o" "$RUNTIME" || fail "loop_headers.elisa does not link at $optimization"
+    status=0
+    "$program" || status=$?
+    [[ "$status" == 0 ]] || fail "loop_headers.elisa at $optimization returned $status, not 0"
+done
 echo "  both compilers refuse a read-only view where a writable one is expected, in the same words"
 echo "  both compilers accept a writable view anywhere and a rebindable read-only one"
 echo "  stage1 refuses a conditional whose second value is a read-only view"
+echo "  a name declared by a loop header can be handed on to be written"
 echo "view access smoke OK"

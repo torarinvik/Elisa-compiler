@@ -64,6 +64,9 @@ def copied(part: view[i64]) -> darray[i64] can[Memory.Allocate]:
 A `view[T]` only reads the elements it sees. A `mutable view[T]` may write them too. A slice
 may write what its source may: a slice of a `mutable` local or of a `mutable darray[T]&`
 parameter is writable, and a slice of an array the function was only given to read is not.
+A name that a loop header declares is mutable without the keyword, so a slice of
+`room` in `for number in 0..<count |room: darray[i64] = [0, 0]| -> room:` is writable too.
+A captured name, `|room|`, stays what it is outside the loop.
 
 A writable view stands for a read-only one, but not the other way around. Otherwise a
 function could overwrite data it was only given to read:
