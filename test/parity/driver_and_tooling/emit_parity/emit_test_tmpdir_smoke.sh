@@ -58,13 +58,18 @@ passed_one() {
     [[ "$status" -eq 0 ]] && grep -Eq '^\[ SUMMARY +\] 1 test\(s\) selected; passed=1 skipped=0 failed=0$' "$WORK/report"
 }
 
+# Root may write into a locked folder, but nobody can create a folder below a file.
 mkdir "$WORK/locked"
 chmod 500 "$WORK/locked"
-run_product TMPDIR="$WORK/locked"
-if [[ "$status" -eq 0 ]] || ! grep -q "could not create a scratch folder in the temporary directory (TMPDIR)" "$WORK/stderr"; then
-    fail "an unwritable TMPDIR must stop -emit test (status $status)"
-    tail -n 4 "$WORK/stderr"
-fi
+: > "$WORK/a_file"
+for unwritable in "$WORK/a_file" "$WORK/locked"; do
+    [[ "$unwritable" != "$WORK/locked" || "$(id -u)" -ne 0 ]] || continue
+    run_product TMPDIR="$unwritable"
+    if [[ "$status" -eq 0 ]] || ! grep -q "could not create a scratch folder in the temporary directory (TMPDIR)" "$WORK/stderr"; then
+        fail "TMPDIR=${unwritable##*/}, where nothing can be written, must stop -emit test (status $status)"
+        tail -n 4 "$WORK/stderr"
+    fi
+done
 
 mkdir "$WORK/scratch space"
 run_with_tmpdir "$WORK/scratch space"
