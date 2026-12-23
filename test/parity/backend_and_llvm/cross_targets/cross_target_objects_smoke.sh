@@ -5,8 +5,9 @@
 #
 # A change of the code generator, the standard library or a program changes the digests:
 #   cross_target_objects_smoke.sh --update
-# writes them anew on one system. Only the check on another system shows that both agree. LLVM
-# writes the code, so the file names its version, and another version needs an update too.
+# writes them anew. Do that once per collected version on Linux, then run the check on the Mac: only
+# that shows that both agree. LLVM writes the code, so the file names its version, and another
+# version needs an update too.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 source "$ROOT/scripts/platform.sh"
@@ -45,7 +46,14 @@ if [[ "${1:-}" == --update ]]; then
     exit 0
 fi
 diff -u "$BASELINE" found || {
-    echo "cross-target objects FAIL: see the head of ${BASH_SOURCE[0]##*/}" >&2
+    cat >&2 <<'MESSAGE'
+cross-target objects FAIL: the digests are not those of cross_target_objects.sha256.
+A changed digest alone is no fault: every change of the code generator, the standard library, LLVM
+or one of the programs changes it. Renew the file once per collected version on Linux with
+    cross_target_objects_smoke.sh --update
+and run the check on the Mac with the same sources. Only a difference there is a fault: the
+compiler then writes other objects for one target on another system.
+MESSAGE
     exit 1
 }
 echo "cross-target objects smoke: OK (${#programs[@]} programs, ${#targets[@]} targets)"

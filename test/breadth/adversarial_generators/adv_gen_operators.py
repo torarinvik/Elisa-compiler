@@ -218,15 +218,10 @@ def main() -> i64:
 def gen_struct_compound_assign_declines():
     """`x op= v` (`+=`, `-=`, ...) on a STRUCT target. stage0 categorically rejects this
     ("augmented assignment requires numeric operands") even when the struct has a
-    matching `impl Add` -- there is no operator-protocol dispatch for the compound-assign
-    form, only for the plain binary operator. stage1 used to SEGFAULT here: the compound-
-    assign codegen path called the low-level `emit_binary` directly on a struct-typed
-    aggregate value without going through the protocol-rewrite that the plain `+` path
-    uses, and `emit_binary`'s signed-overflow-checked-arithmetic branch misused the LLVM
-    overflow intrinsic on a non-integer type. Fixed by declining early (matching stage0)
-    when the compound-assign target type is a Struct, before reaching emit_binary.
+    matching `impl Add`; it calls the method only for the plain binary operator. stage1
+    calls it for both forms, and refuses a struct without the method as stage0 does.
     """
-    yield ("struct_compound_assign_with_impl_still_declines", """
+    yield ("struct_compound_assign_calls_its_method", """
 protocol Add:
     def __add__(self: Self, other: Self) -> Self
 
@@ -276,7 +271,7 @@ def main() -> i64:
     bump(&c)
     return c.n
 """)
-    yield ("struct_field_compound_assign_struct_typed_field_declines", """
+    yield ("struct_typed_field_compound_assign_calls_its_method", """
 protocol Add:
     def __add__(self: Self, other: Self) -> Self
 
