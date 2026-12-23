@@ -47,10 +47,14 @@ if grep -q 'field access requires proven non-null reference' <<< "$nullable_whil
     exit 1
 fi
 
-# Rebinding the ROOT of a nullable copy revokes the copy's proof (stage0 rejects
-# this; an earlier stage1 accepted it).
-check_rejected $'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\ndef bad() -> i64:\n    box: mutable Box&? = maybe_box()\n    if box == null:\n        return 0\n    alias: Box&? = box\n    box <- null\n    return alias.field\n' 'field access requires proven non-null reference'
-check_rejected $'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\nextern other_box() -> Box&\ndef bad() -> i64:\n    box: mutable Box&? = maybe_box()\n    if box == null:\n        return 0\n    alias: Box&? = box\n    box <- other_box()\n    return alias.field\n' 'field access requires proven non-null reference'
+# A copy with storage of its own keeps the value it has when the name it was copied from is given
+# another one, so a test made before that still counts for the copy. Stage0 refuses the read.
+for value in 'null' 'other_box()'; do
+    kept_copy=$(printf 'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\nextern other_box() -> Box&\ndef ok() -> i64:\n    box: mutable Box&? = maybe_box()\n    if box == null:\n        return 0\n    alias: Box&? = box\n    box <- %s\n    return alias.field\n' "$value" | "$RPT")
+    grep -q '^D 0$' <<< "$kept_copy"
+done
+# A copy made before the change says nothing about the new value when it is tested after it.
+check_rejected $'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\ndef bad() -> i64:\n    box: mutable Box&? = maybe_box()\n    alias: Box&? = box\n    box <- maybe_box()\n    if alias == null:\n        return 0\n    return box.field\n' 'field access requires proven non-null reference'
 
 # A check through an alias proves its root ...
 alias_proves_root=$(printf 'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\ndef ok() -> i64:\n    box: mutable Box&? = maybe_box()\n    alias: Box&? = box\n    if alias == null:\n        return 0\n    return box.field\n' | "$RPT")
@@ -59,8 +63,9 @@ grep -q '^D 0$' <<< "$alias_proves_root"
 # stage0 accepts too,
 root_proves_copy=$(printf 'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\ndef ok() -> i64:\n    box: mutable Box&? = maybe_box()\n    alias: Box&? = box\n    if box == null:\n        return 0\n    return alias.field\n' | "$RPT")
 grep -q '^D 0$' <<< "$root_proves_copy"
-# and rebinding the alias withdraws the proof it lent the root.
-check_rejected $'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\nextern other_box() -> Box&\ndef bad() -> i64:\n    box: mutable Box&? = maybe_box()\n    alias: mutable Box&? = box\n    if alias == null:\n        return 0\n    alias <- other_box()\n    return box.field\n' 'field access requires proven non-null reference'
+# and rebinding the alias afterwards leaves the root what it was. Stage0 withdraws the proof.
+alias_rebound=$(printf 'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\nextern other_box() -> Box&\ndef ok() -> i64:\n    box: mutable Box&? = maybe_box()\n    alias: mutable Box&? = box\n    if alias == null:\n        return 0\n    alias <- other_box()\n    return box.field\n' | "$RPT")
+grep -q '^D 0$' <<< "$alias_rebound"
 
 # Rebinding the copied name must not revoke the original binding's non-null fact.
 rebound_alias=$(printf 'struct Box:\n    field: i64\nextern maybe_box() -> Box&?\ndef ok() -> i64:\n    box: mutable Box&? = maybe_box()\n    if box == null:\n        return 0\n    alias: mutable Box&? = box\n    alias <- null\n    return box.field\n' | "$RPT")

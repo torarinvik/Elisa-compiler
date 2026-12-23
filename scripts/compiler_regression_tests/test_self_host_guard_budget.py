@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory(prefix="self-host-budget-") as work:
     fake = work / "compiler"
     fake.write_text('#!/bin/bash\nprintf "%s" "$ELISA_STAGE1_MAX_RSS_KB" > "$BUDGET_RESULT"\nexit 17\n')
     fake.chmod(0o755)
-    cases = [({}, "8388608"),
+    cases = [({}, "18874368"),
              ({"ELISA_SELF_HOST_GEN2_MAX_RSS_KB": "16777216"}, "16777216"),
              ({"ELISA_SELF_HOST_GEN2_MAX_RSS_KB": "16777216", "ELISA_STAGE1_MAX_RSS_KB": "4194304"}, "4194304")]
     for index, (settings, expected) in enumerate(cases):

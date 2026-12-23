@@ -1,0 +1,138 @@
+"""
+X25519 (RFC 7748): two sides that know each other's public keys agree on a secret that nobody else
+can work out, not even one who sees everything they send.
+
+- It does not tell you whose public key you have. Whoever can change what is sent can put a key of
+  their own in its place and sit between the two sides. Check the other key by other means, such as
+  a signature of `std:cryptography/ed25519.elisa`.
+- Do not use what `agreed` gives as a key. Give it to HKDF, `std:cryptography/hkdf.elisa`, with
+  both public keys as part of the purpose.
+- Take a new key for every conversation and wipe it at once. Then nobody who gets hold of a device
+  later can read what was sent before.
+
+The time a call takes does not depend on any key. What it worked with is cleared from the stack.
+"""
+include "./secrets.elisa"
+include "./system_random.elisa"
+include "./curve25519_field.elisa"
+
+# The other side's key is one of the few that make the outcome known to everybody.
+error KeyAgreementError:
+    WeakKey
+
+module X25519:
+    public:
+        const KEY_BYTES: usize = 32
+
+        # One side's secret key. End it with `wipe`.
+        linear struct SecretKey:
+            private:
+                # The secret number and then the public key, 32 bytes each.
+                held: Secrets::Bytes
+
+        # A new key from the random bytes of the system.
+        def fresh_key() -> SecretKey error[RandomnessError] can[Randomness.Draw, Memory.Allocate, Memory.Release, Abort.Panic]:
+            bytes: Secrets::Bytes = try SystemRandom::secret(KEY_BYTES)
+            key: SecretKey = key_from_bytes(Secrets::exposed(&bytes))
+            Secrets::wipe(move bytes)
+            move key
+
+        # The key that 32 secret bytes stand for. They are copied, and the caller's own remain the
+        # caller's to clear.
+        def key_from_bytes(bytes: view[u8]) -> SecretKey can[Memory.Allocate, Abort.Panic]:
+            requires bytes.len == KEY_BYTES
+            key: mutable SecretKey = SecretKey{held: Secrets::zeroes(2 * KEY_BYTES)}
+            for index, byte in bytes.enumerate():
+                Secrets::writable(&key.held)[index] <- byte
+            base: u8[32] = [9 if index == 0 else 0 for index in 0..<32]
+            _ = multiply(bytes, base[:], Secrets::writable(&key.held)[KEY_BYTES:2 * KEY_BYTES])
+            Secrets::clear_stack()
+            move key
+
+        # The 32 bytes the key stands for, to store it. Whoever reads them can work out its secrets.
+        def exposed_bytes[@owner](key: SecretKey& @owner) -> view[u8] @owner:
+            Secrets::exposed(&key.held)[0:KEY_BYTES]
+
+        # The key to give to the other side.
+        def public_key(key: SecretKey&) -> u8[32]:
+            bytes: view[u8] = Secrets::exposed(&key.held)[KEY_BYTES:2 * KEY_BYTES]
+            [bytes[index] for index in 0..<32]
+
+        # The secret that this side shares with the holder of `other`, a public key: 32 bytes.
+        def agreed(key: SecretKey&, other: view[u8]) -> Secrets::Bytes error[KeyAgreementError] can[Memory.Allocate, Memory.Release, Abort.Panic]:
+            requires other.len == KEY_BYTES
+            secret: mutable Secrets::Bytes = Secrets::zeroes(KEY_BYTES)
+            weak: Secrets::Choice = multiply(exposed_bytes(key), other, Secrets::writable(&secret))
+            Secrets::clear_stack()
+            # RFC 7748, section 6.1: all zeroes for every secret key. That they are is no secret.
+            if Secrets::answer(weak):
+                Secrets::wipe(move secret)
+                raise KeyAgreementError.WeakKey
+            move secret
+
+        def wipe(key: SecretKey) -> void can[Memory.Release]:
+            Secrets::wipe(move key.held)
+
+    private:
+        # (486662 - 2) / 4, of the curve y^2 = x^3 + 486662 x^2 + x.
+        const CurveNumber: u64 = 121665
+
+        # The points n * P and (n + 1) * P, each as x / z.
+        struct Neighbours:
+            x_first: Curve25519Field::Element
+            z_first: Curve25519Field::Element
+            x_second: Curve25519Field::Element
+            z_second: Curve25519Field::Element
+
+        def four_words(bytes: view[u8]) -> Secrets::Word[4] can[Abort.Panic]:
+            requires bytes.len == KEY_BYTES
+            [Secrets::loaded(bytes, index * 8) for index in 0..<4]
+
+        # RFC 7748, section 5: the multiple of the point `other` by the number in `secret`, and whether
+        # it is nought. Computes in a frame that `clear_stack` clears after it.
+        @inline(never)
+        def multiply(secret: view[u8], other: view[u8], output: mutable view[u8]) -> Secrets::Choice can[Abort.Panic]:
+            requires secret.len == KEY_BYTES and other.len == KEY_BYTES and output.len == KEY_BYTES
+            number: Secrets::Word[4] =
+                words: Secrets::Word[4] = four_words(secret)
+                [words[0] & Secrets::word(0xfffffffffffffff8), words[1], words[2], (words[3] & Secrets::word(0x7fffffffffffffff)) | Secrets::word(0x4000000000000000)]
+            product: Secrets::Word[4] = ladder(number, Curve25519Field::decoded(four_words(other)))
+            for index in 0..<KEY_BYTES:
+                output[index] <- Secrets::byte_of(product[index / 8], index % 8)
+            Secrets::same(product[0] | product[1] | product[2] | product[3], Secrets::word(0))
+
+        # Goes through the bits from the highest down, with one doubling and one addition for each.
+        def ladder(number: Secrets::Word[4], x: Curve25519Field::Element) -> Secrets::Word[4]:
+            one: Curve25519Field::Element = Curve25519Field::element([1, 0, 0, 0, 0])
+            nought: Curve25519Field::Element = Curve25519Field::element([0, 0, 0, 0, 0])
+            last: Neighbours =
+                for step in 0..<255 |points: Neighbours = Neighbours{x_first: one, z_first: nought, x_second: x, z_second: one}| -> points:
+                    place: usize = 254 - step
+                    odd: Secrets::Choice = Secrets::is_odd(number[place / 64] >> (place % 64).u64())
+                    points <- exchanged(odd, stepped(exchanged(odd, points), x))
+            Curve25519Field::encoded(Curve25519Field::product(last.x_first, Curve25519Field::inverse(last.z_first)))
+
+        # The two points in the other order if `choice` says so.
+        def exchanged(choice: Secrets::Choice, points: Neighbours) -> Neighbours:
+            Neighbours{
+                x_first: Curve25519Field::select(choice, points.x_second, points.x_first),
+                z_first: Curve25519Field::select(choice, points.z_second, points.z_first),
+                x_second: Curve25519Field::select(choice, points.x_first, points.x_second),
+                z_second: Curve25519Field::select(choice, points.z_first, points.z_second)}
+
+        # From n * P and (n + 1) * P to 2n * P and (2n + 1) * P, where P has the coordinate x.
+        @inline(never)
+        def stepped(points: Neighbours, x: Curve25519Field::Element) -> Neighbours:
+            sum: Curve25519Field::Element = Curve25519Field::sum(points.x_first, points.z_first)
+            difference: Curve25519Field::Element = Curve25519Field::difference(points.x_first, points.z_first)
+            sum_squared: Curve25519Field::Element = Curve25519Field::square(sum)
+            difference_squared: Curve25519Field::Element = Curve25519Field::square(difference)
+            across: Curve25519Field::Element = Curve25519Field::product(Curve25519Field::difference(points.x_second, points.z_second), sum)
+            along: Curve25519Field::Element = Curve25519Field::product(Curve25519Field::sum(points.x_second, points.z_second), difference)
+            gap: Curve25519Field::Element = Curve25519Field::difference(sum_squared, difference_squared)
+            scaled: Curve25519Field::Element = Curve25519Field::product(gap, Curve25519Field::element([CurveNumber, 0, 0, 0, 0]))
+            Neighbours{
+                x_first: Curve25519Field::product(sum_squared, difference_squared),
+                z_first: Curve25519Field::product(gap, Curve25519Field::sum(sum_squared, scaled)),
+                x_second: Curve25519Field::square(Curve25519Field::sum(across, along)),
+                z_second: Curve25519Field::product(x, Curve25519Field::square(Curve25519Field::difference(across, along)))}

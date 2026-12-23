@@ -398,6 +398,7 @@ names by its earlier place directly in `test/parity/`.
 | [`backend_and_llvm/llvm_pass_probes/`](../../test/parity/backend_and_llvm/llvm_pass_probes/) | Other Stage1 LLVM passes: split halves, remainder reduction, zero forwarding and constant global ranges. |
 | [`backend_and_llvm/llvm_pass_qualification/`](../../test/parity/backend_and_llvm/llvm_pass_qualification/) | The optimisation pipeline on chosen programs: copy elision, bounds checks, floating point and hashing. |
 | [`backend_and_llvm/values_and_layout/`](../../test/parity/backend_and_llvm/values_and_layout/) | How values are laid out and copied: arrays, tuples, floats, bounds checks and enum payloads. |
+| [`backend_and_llvm/payload_sizes/`](../../test/parity/backend_and_llvm/payload_sizes/) | The size of an enum whose payload is a struct, a table or another enum, wherever it is stored. |
 | [`backend_and_llvm/export_abi/`](../../test/parity/backend_and_llvm/export_abi/) | Exported functions and the C headers the compiler writes for them. |
 | [`backend_and_llvm/extern_abi/`](../../test/parity/backend_and_llvm/extern_abi/) | Calls to C functions: views, enums, optional values and opaque fields. |
 | [`backend_and_llvm/packed_stores/`](../../test/parity/backend_and_llvm/packed_stores/) | Packed stores (dense, sparse and mixed profiles) and their bounds. |
@@ -490,7 +491,9 @@ The bootstrap script writes the compiler to `bin/elisac-stage1` and the
 runtime object to `build/runtime/`. Both directories contain generated
 files. Removing them from a checkout requires seeding Stage1 again before
 compiling there. A snapshot installed with `scripts/install_stage1.sh`
-keeps its own compiler and runtime.
+keeps its own compiler and runtime. The installer verifies the compiler against
+its receipt once; each compile then only checks that LLVM's release series is
+still the one the compiler was built with.
 
 A seed publishes the compiler and its runtime object together, and only
 after both are built. While Stage0 compiles the compiler's sources, the seed

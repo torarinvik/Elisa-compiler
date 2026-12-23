@@ -16,9 +16,9 @@ CLANG="${ELISA_CLANG:-$(command -v clang || true)}"
 if [[ "$(uname -s)" == "Darwin" ]]; then
     flags=(-bundle -undefined dynamic_lookup)
 else
-    flags=(-shared -fPIC -Wl,--unresolved-symbols=ignore-all)
+    flags=(-shared -fPIC -Wl,-z,defs)
 fi
-"$CLANG" "${flags[@]}" -o "$WORK/runtime.so" "$RUNTIME" >"$WORK/link.log" 2>&1 || {
+"$CLANG" "${flags[@]}" -o "$WORK/runtime.so" "$RUNTIME" -lm >"$WORK/link.log" 2>&1 || {
     cat "$WORK/link.log" >&2
     fail "the runtime object does not link into a shared object"
 }
