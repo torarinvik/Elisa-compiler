@@ -15,7 +15,7 @@
 # the program has a view as a field of its own. A library function named `push`, `extend` or `clone`
 # for a type of its own changes none of this, and neither does a struct with a view that nothing
 # uses: a call this check cannot follow stores a view only where the type of what it is given has
-# room for one. What a call gives back is judged part by part: a value threaded through it as
+# room for one: a number in a view of numbers has none. What a call gives back is judged part by part: a value threaded through it as
 # `lmut` holds what the function stores there, and each result what the function returns there.
 #
 # Usage: test/parity/regions_and_memory/escapes_and_growth/extend_escape_smoke.sh   (ELISAC overrides bin/elisac-stage1)
@@ -48,7 +48,7 @@ expect_rejection() {
   actual:   $actual"
 }
 
-for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers accept_bound_bytes accept_pushed_call accept_threaded_bytes accept_namesakes accept_local_elements accept_stored_views accept_bound_results accept_unused_holder; do
+for fixture in accept_returned_bytes accept_returned_rows accept_returned_views accept_two_receivers accept_bound_bytes accept_pushed_call accept_threaded_bytes accept_namesakes accept_local_elements accept_stored_views accept_bound_results accept_unused_holder accept_number_in_view; do
   expect_run "$fixture"
 done
 expect_rejection reject_local_rows 'reject_local_rows.elisa:9:23-27: value in region "<inferred>" is stored into longer-lived region "<region of buffer>"; region "<inferred>" is freed first, leaving a dangling reference. Copy it into region "<region of buffer>" (or a region that outlives "<region of buffer>") before storing'
