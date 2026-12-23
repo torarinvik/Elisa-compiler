@@ -114,6 +114,13 @@ generic helper may perform the effect at its own type parameter, as in
 `Arriving[Element].arrived(n)`, and each installation routes it by type to the
 handler instantiated for that installation's arguments; a bare effect name in
 the helper's module and the installation's qualified one name the same effect.
+
+A bare effect name means the effect of the nearest enclosing module that
+declares one, the top level included. The bare name of a private effect is not
+found outside its module, where it hides no other effect, enum or struct of
+that name; nor does an effect of another module stand before a type that is
+nearer.
+
 The functions generated for an installation inside
 a module belong to that module, so its handlers, operations and generators may
 use the module's private types. Captures, operation arguments, replies and
