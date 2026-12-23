@@ -64,7 +64,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/dict_optional_returns.cpython-314-darwin.so" \
+    -o "$WORK/dict_optional_returns.so" \
     "$ROOT/test/repro/python_modules/dictionaries/pymodule_dict_optional_returns.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

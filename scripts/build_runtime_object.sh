@@ -39,8 +39,7 @@ esac
 # to macOS/arm64 without them. Called directly on a Linux x86-64 host (a gate check, a smoke),
 # it built a DARWIN runtime: perf_cores referenced sysctlbyname and the arena mmap'd with
 # MAP_ANON=0x1000, so every region allocation panicked ("arena allocation failed", exit 134)
-# -- 20+ fabricated differential-corpus mismatches, hidden from the link by the Linux shim's
-# --unresolved-symbols=ignore-all.
+# -- 20+ fabricated differential-corpus mismatches.
 elisa_export_host_predicates
 # Position-independent on Linux. This object is linked into Python extension modules as well
 # as executables, and a Linux shared object accepts no other kind of code.

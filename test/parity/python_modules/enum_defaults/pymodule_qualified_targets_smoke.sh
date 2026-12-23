@@ -62,7 +62,7 @@ grep -Fq 'export target "Missing::add" is undefined' "$WORK/missing.err"
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/qualified_targets.cpython-314-darwin.so" \
+    -o "$WORK/qualified_targets.so" \
     "$ROOT/test/repro/python_modules/exports_and_names/pymodule_qualified_targets.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
@@ -75,7 +75,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/target_owner_line_zero.cpython-314-darwin.so" \
+    -o "$WORK/target_owner_line_zero.so" \
     "$ROOT/test/repro/python_modules/module_alias_lookup/pymodule_target_owner_line_zero.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
@@ -89,7 +89,7 @@ PY
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/qualified_struct.cpython-314-darwin.so" \
+    -o "$WORK/qualified_struct.so" \
     "$ROOT/test/repro/python_modules/exports_and_names/pymodule_qualified_struct.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

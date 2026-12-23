@@ -17,9 +17,18 @@ def half(x: i64) -> i64:
   module, private or not, neither adds a contract to the call nor takes one away, and what it
   promises proves nothing about the call.
 - `ensure` states a fact about `result`. Proving it needs the SMT tier.
-- `assert` adds a fact inside the body. Optimized builds leave the whole assertion out, so the
-  compiler warns when it contains a call that changes something. Make the call first and
-  assert on its result.
+- `assert` adds a fact inside the body.
+
+A contract is checked while the program runs in a build without optimization (`-O0`), where a
+broken one stops the program. An optimized build (`-O1` and above) leaves out `requires`,
+`ensure` and `assert`, so do not use them to check input. The compiler warns when an assertion
+contains a call that changes something: make the call first and assert on its result.
+
+One part of a contract stays in every build: a test that the compiler relies on afterwards. After
+`requires box != null`, `box.field` is read without a further check, so the test for `null` is
+kept, also as a part of a longer condition. Of `requires box != null and count > 0` an optimized
+build checks `box != null` and leaves out `count > 0`. Bounds checks are no part of a contract:
+`requires place < cells.len` does not remove the check of `cells[place]`.
 
 The SMT tier is opt-in: set `ELISA_STAGE1_SMT=1`, or put `# smt` on the file's first line. It
 proves more (`ensure` goals, relations between parameters), so some code that warns without

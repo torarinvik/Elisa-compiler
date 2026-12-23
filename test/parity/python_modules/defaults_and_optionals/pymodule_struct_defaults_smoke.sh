@@ -42,7 +42,7 @@ grep -F 'def point_roundtrip(point: Point | PointInput = {"x": 10, "y": 20}) -> 
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/struct_defaults.cpython-314-darwin.so" \
+    -o "$WORK/struct_defaults.so" \
     "$ROOT/test/repro/python_modules/default_values/pymodule_struct_defaults.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

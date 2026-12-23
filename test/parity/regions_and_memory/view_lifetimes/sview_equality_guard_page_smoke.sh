@@ -36,7 +36,9 @@ sview_guard_page_resolve_runtimes "$ROOT" "$BASELINE" "$CANDIDATE"
 
 case "$(uname -s)" in
   Darwin) LINK_FLAGS=(-Wl,-dead_strip) ;;
-  Linux) LINK_FLAGS=(-Wl,--gc-sections -no-pie) ;;
+  # The fixture's own runtime comes first and is the one in use, as on macOS, whose linker
+  # drops the second without being asked.
+  Linux) LINK_FLAGS=(-Wl,--gc-sections -Wl,--allow-multiple-definition -no-pie) ;;
   *) echo "unsupported guard-page host: $(uname -s)" >&2; exit 2 ;;
 esac
 

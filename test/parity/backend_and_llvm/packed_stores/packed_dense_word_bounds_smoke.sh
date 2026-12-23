@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 source "$ROOT/test/parity/shared/run_timeout.sh"
+source "$ROOT/test/parity/shared/stage0_programs.sh"
 
 [[ -x "$STAGE1" ]] || { echo "packed dense word bounds smoke: missing stage1 compiler: $STAGE1" >&2; exit 2; }
 [[ -x "$STAGE0" ]] || { echo "packed dense word bounds smoke: missing stage0 compiler: $STAGE0" >&2; exit 2; }
@@ -32,7 +34,7 @@ for case_name in valid oob oob_index; do
         cat "$log" >&2
         exit 1
     fi
-    if ! clang -o "$stage0_executable" "$stage0_archive" >"$log" 2>&1; then
+    if ! clang $ELISA_LINK_EXE_FLAGS -o "$stage0_executable" "$stage0_archive" >"$log" 2>&1; then
         echo "packed dense word bounds smoke: failed to link stage0 $case_name case" >&2
         cat "$log" >&2
         exit 1
@@ -46,11 +48,11 @@ elisa_run_timeout 10 "$WORK/oob" >"$WORK/oob.run.log" 2>&1
 oob_status=$?
 elisa_run_timeout 10 "$WORK/valid.stage0" >"$WORK/valid.stage0.run.log" 2>&1
 stage0_valid_status=$?
-elisa_run_timeout 10 "$WORK/oob.stage0" >"$WORK/oob.stage0.run.log" 2>&1
+run_program_of stage0 10 "$WORK/oob.stage0" >"$WORK/oob.stage0.run.log" 2>&1
 stage0_oob_status=$?
 elisa_run_timeout 10 "$WORK/oob_index" >"$WORK/oob_index.run.log" 2>&1
 oob_index_status=$?
-elisa_run_timeout 10 "$WORK/oob_index.stage0" >"$WORK/oob_index.stage0.run.log" 2>&1
+run_program_of stage0 10 "$WORK/oob_index.stage0" >"$WORK/oob_index.stage0.run.log" 2>&1
 stage0_oob_index_status=$?
 set -e
 

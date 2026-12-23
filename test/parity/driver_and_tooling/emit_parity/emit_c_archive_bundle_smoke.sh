@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # `-emit c-archive` — the C ABI delivery bundle: `<base>.a` plus three audit sidecars
 # (`.h`, `.unsafe.txt`, `.elisa-abi.json`).
 #
@@ -92,7 +93,7 @@ cat > "$WORK/e2e/use.c" <<'EOF'
 #include <stdio.h>
 int main(void){ printf("%lld %lld\n", (long long)lib_add(20, 22), (long long)lib_numbers_taken()); return 0; }
 EOF
-if ( cd "$WORK/e2e" && clang use.c lib.a -o use >/dev/null 2>&1 ); then
+if ( cd "$WORK/e2e" && clang $ELISA_LINK_EXE_FLAGS use.c lib.a -o use >/dev/null 2>&1 ); then
     out="$("$WORK/e2e/use" 2>&1)"
     if [[ "$out" == "42 10" ]]; then
         echo "END-TO-END: C consumer linked and printed 42 10"

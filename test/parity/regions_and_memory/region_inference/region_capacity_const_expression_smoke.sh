@@ -5,6 +5,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 STAGE1_ROOT="${ELISA_STAGE1_ROOT:-$ROOT}"
 STAGE1="${ELISA_STAGE1_BIN:-$STAGE1_ROOT/bin/elisac-stage1}"
@@ -19,8 +20,8 @@ trap 'rm -rf "$WORK"' EXIT
 ELISA_STAGE1_ROOT="$STAGE1_ROOT" ELISA_STAGE1_BIN="$STAGE1" \
     "$STAGE1_ROOT/scripts/elisac_stage1.sh" -emit llvm -O0 -o "$WORK/stage1.ll" "$FIXTURE" >/dev/null
 
-! rg -q '!elisa\.declined' "$WORK/stage0.ll"
-! rg -q '!elisa\.declined' "$WORK/stage1.ll"
+must_fail rg -q '!elisa\.declined' "$WORK/stage0.ll"
+must_fail rg -q '!elisa\.declined' "$WORK/stage1.ll"
 rg -q 'new_region_backend' "$WORK/stage1.ll"
 
 echo "region capacity expression parity OK: named, qualified, arithmetic, and parenthesized capacities"

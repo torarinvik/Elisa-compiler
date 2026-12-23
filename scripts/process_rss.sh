@@ -11,6 +11,13 @@
 #
 # Results come back in globals, never through $(...), which would fork a subshell.
 
+# The resident memory, in KB, that one Stage1 compile may use unless the caller sets
+# another limit. The largest input is the compiler itself: on Linux x86-64 (2026-12-23) its
+# build of itself peaks at 14.1 GB when Stage0 built the product and at 16.0 GB when Stage1
+# did, and the former 12 GiB stopped both. macOS counts no compressed pages, so the same build
+# stayed below that limit on a Mac with 24 GB. 18 GiB (19.3 GB) leave a fifth above the peak.
+PROCESS_STAGE1_MAX_RSS_KB=18874368
+
 elisa_rss_have_proc=0
 [[ -r /proc/self/status ]] && elisa_rss_have_proc=1
 elisa_rss_sleep_fd=""

@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # State markers have no runtime representation, but distinct generic identities.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-state-identity.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 for level in 0 2; do
     "$STAGE1" -emit obj "-O$level" -o "$WORK/state.o" "$ROOT/test/repro/structs_and_generics/generic_struct_identity/generic_builtin_state_identity.elisa"
-    "${ELISA_CLANG:-clang}" -o "$WORK/state" "$WORK/state.o"
+    "${ELISA_CLANG:-clang}" $ELISA_LINK_EXE_FLAGS -o "$WORK/state" "$WORK/state.o"
     set +e
     "$WORK/state"
     status=$?
@@ -27,5 +29,5 @@ for state in Local Frozen Joinable Pending Held; do
     rg -q "^%Token__$state = type \\{ i64 \\}" "$WORK/state.ll"
     rg -q "^define .*@identity__Token_$state\\(" "$WORK/state.ll"
 done
-! rg -q 'Token__unknown|identity__Token_unknown' "$WORK/state.ll"
+must_fail rg -q 'Token__unknown|identity__Token_unknown' "$WORK/state.ll"
 echo 'builtin state identity smoke OK: five distinct types and specializations; runtime=42 at O0/O2'

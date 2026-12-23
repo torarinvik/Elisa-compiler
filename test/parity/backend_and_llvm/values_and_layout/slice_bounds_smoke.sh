@@ -14,6 +14,7 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$REPO_ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$HOME/.elisac/elisac-stage0}"
 STAGE1="$REPO_ROOT/bin/elisac-stage1"
 RUNTIME="$REPO_ROOT/build/runtime/elisacore_runtime.o"
@@ -51,12 +52,13 @@ source_for() {
     esac
 }
 
-# shape a b want -- `want` is stage0 875d's exit code at -O0 and -O2 (133 = SIGTRAP).
+# shape a b want -- `want` is stage0 875d's exit code at -O0 and -O2; `trap` stands for the
+# status of a program that a trap ended.
 CASES='view_read 1 - 2
-view_read 5 - 133
-view_read 3 - 133
+view_read 5 - trap
+view_read 3 - trap
 view_store 1 - 9
-view_store 3 - 133
+view_store 3 - trap
 da_slice 2 1 0
 da_slice 1 10 2
 da_slice 0 3 3
@@ -92,6 +94,7 @@ run_one() {   # $1 = label, $2 = compiler, $3 = opt, $4 = source, $5 = exe; prin
 # to a file of its own, read once all four have ended.
 total=0
 while read -r shape a b want; do
+    [[ "$want" != trap ]] || want="$ELISA_TRAP_STATUS"
     name="${shape}_${a}_${b}"
     source_for "$shape" "$a" "$b" >"$WORK/$name.elisa"
     for opt in -O0 -O2; do

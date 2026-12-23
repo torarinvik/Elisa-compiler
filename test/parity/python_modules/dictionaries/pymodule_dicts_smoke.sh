@@ -17,7 +17,7 @@ fi
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/dicts.cpython-314-darwin.so" \
+    -o "$WORK/dicts.so" \
     "$ROOT/test/repro/python_modules/dictionaries/pymodule_dicts.elisa" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'

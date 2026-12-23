@@ -19,7 +19,8 @@ rg -q 'define ptr @optional_label\(' "$WORK/stage0.ll"
 rg -q 'define ptr @optional_label\(' "$WORK/stage1.ll"
 rg -q 'uint8_t \*export_optional_label\(' "$WORK/stage0.h"
 rg -q 'uint8_t \*export_optional_label\(' "$WORK/stage1.h"
-cmp "$WORK/stage0.h" "$WORK/stage1.h"
+# Stage0 does not say `const` where a reference is read only.
+cmp <(sed 's/const //g' "$WORK/stage0.h") <(sed 's/const //g' "$WORK/stage1.h")
 
 if command -v opt >/dev/null 2>&1; then
     opt -passes=verify "$WORK/stage0.ll" -disable-output

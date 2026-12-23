@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Extern-declared, fieldless error families must retain their error-set metadata
 # and lower catch-arm tags identically in Stage0 and Stage1.
 set -euo pipefail
@@ -40,8 +41,8 @@ EOF
 
 source "$ROOT/test/parity/shared/native_optional_hook_objects.sh"
 elisa_native_optional_hook_objects "$WORK" "$ROOT"
-cc -std=c17 -DSTAGE0 "$WORK/driver.c" "$WORK/stage0.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$WORK/stage0"
-cc -std=c17 "$WORK/driver.c" "$WORK/stage1.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$WORK/stage1"
+cc $ELISA_LINK_EXE_FLAGS -std=c17 -DSTAGE0 "$WORK/driver.c" "$WORK/stage0.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$WORK/stage0"
+cc $ELISA_LINK_EXE_FLAGS -std=c17 "$WORK/driver.c" "$WORK/stage1.o" "${ELISA_OPTIONAL_HOOK_OBJECTS[@]}" -o "$WORK/stage1"
 "$WORK/stage0"
 "$WORK/stage1"
 echo "extern fieldless error catch parity OK"

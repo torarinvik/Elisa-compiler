@@ -15,6 +15,7 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-json-opaque.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
+source "$ROOT/test/parity/shared/stage0_programs.sh"
 ulimit -c 0 || true
 
 POSITIVE="$ROOT/test/repro/collections/fixed_arrays_json_and_queries/json_safe_api.elisa"
@@ -34,7 +35,7 @@ for optimization in 0 2; do
         cat "$stage0.compile.log" >&2
         exit 1
     fi
-    if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$stage0" "$stage0_archive" >"$stage0.link.log" 2>&1; then
+    if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS $ELISA_STAGE0_ARCHIVE_FLAGS -o "$stage0" "$stage0_archive" >"$stage0.link.log" 2>&1; then
         echo "JSON opaque DOM smoke: failed to link stage0 at O$optimization" >&2
         cat "$stage0.link.log" >&2
         exit 1

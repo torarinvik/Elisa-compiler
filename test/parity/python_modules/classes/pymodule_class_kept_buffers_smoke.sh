@@ -21,7 +21,7 @@ fi
 
 FIXTURE="$ROOT/test/repro/python_modules/owned_classes/pymodule_class_kept_buffers.elisa"
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
-    bash "$ROOT/scripts/elisac_stage1.sh" -Wnever-leak=strict -emit pymodule-so -o "$WORK/keeping.cpython-314-darwin.so" "$FIXTURE" >/dev/null
+    bash "$ROOT/scripts/elisac_stage1.sh" -Wnever-leak=strict -emit pymodule-so -o "$WORK/keeping.so" "$FIXTURE" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import gc

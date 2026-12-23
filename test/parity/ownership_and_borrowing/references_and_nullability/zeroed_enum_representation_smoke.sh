@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+. "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # Only the payload selected by the zero discriminant must be zero-valid.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -23,7 +24,7 @@ for compiler in "${compilers[@]}"; do
             done
         done
         "$compiler" -emit obj "-O$level" -o "$WORK/valid.o" "$ROOT/test/repro/zeroed_initialization/enum_representation/zeroed_enum_valid_controls.elisa"
-        "${ELISA_CLANG:-clang}" -o "$WORK/valid" "$WORK/valid.o"
+        "${ELISA_CLANG:-clang}" $ELISA_LINK_EXE_FLAGS -o "$WORK/valid" "$WORK/valid.o"
         set +e
         "$WORK/valid"
         status=$?

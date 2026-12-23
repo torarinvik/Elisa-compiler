@@ -3,6 +3,7 @@
 # Protocol value parameters specialize by receiver; execute both compiler outputs.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 python3 "$ROOT/test/proofs/semantic_ownership/protocol_declarations/check_protocol_parameter_generic_owner_identity.py"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
@@ -158,7 +159,7 @@ ELISA
                 echo "$compiler accepted the invalid $form enum payload lifetime" >&2
                 exit 1
             fi
-            [[ ! -e "$output" ]]
+            [[ ! -e "$output" ]] || failed_here
             grep -q "$expected" "$WORK/enum.log" || { cat "$WORK/enum.log" >&2; exit 1; }
         done
     done

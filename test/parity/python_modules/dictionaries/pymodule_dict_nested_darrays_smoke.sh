@@ -44,7 +44,7 @@ grep -Fq 'def roundtrip_batches(values: Sequence[Mapping[int, Sequence[Mapping[s
 
 PYTHON_BIN="$PYTHON_BIN" PYTHON_CONFIG="$PYTHON_CONFIG" ELISA_CLANG="$CLANG" \
     bash "$ROOT/scripts/elisac_stage1.sh" -emit pymodule-so \
-    -o "$WORK/dict_nested_darrays.cpython-314-darwin.so" "$SOURCE" >/dev/null
+    -o "$WORK/dict_nested_darrays.so" "$SOURCE" >/dev/null
 
 PYTHONPATH="$WORK" "$PYTHON_BIN" -P - <<'PY'
 import dict_nested_darrays

@@ -6,7 +6,7 @@ static int32_t negated(int32_t value) { return -value; }
 static int64_t tripled(int64_t value) { return value * 3; }
 static int32_t is_large(uint64_t pass_number) { return pass_number == UINT64_C(1) << 40; }
 
-static void add_weighted(void *context, int64_t index, double *value) {
+static void add_weighted(void *context, int64_t index, const double *value) {
     *(double *)context += (double)index * *value;
 }
 

@@ -389,7 +389,8 @@ def write_record(binary, data):
     data["stage0_source_revision"] = recorded_stage0_revision(selected_seed_bootstrap())
     manifest = manifest_path(binary)
     temporary = manifest.with_name(f"{manifest.name}.tmp.{os.getpid()}")
-    temporary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+    # freeze_seed_inputs.sh reads this layout: one key to a line, paths as they are.
+    temporary.write_text(json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(temporary, manifest)
     print(f"stage1 provenance: recorded {data['source_revision']} for {binary}")
 

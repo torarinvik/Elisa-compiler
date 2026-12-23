@@ -15,6 +15,7 @@ bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-runtime-string-size.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
+source "$ROOT/test/parity/shared/stage0_programs.sh"
 ulimit -c 0 || true
 
 compile_case() {
@@ -35,7 +36,7 @@ compile_case() {
             cat "$log" >&2
             exit 1
         fi
-        if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$stem" "$archive" >"$log" 2>&1; then
+        if ! clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS $ELISA_STAGE0_ARCHIVE_FLAGS -o "$stem" "$archive" >"$log" 2>&1; then
             echo "runtime string allocation smoke: failed to link stage0 $case_name at O$optimization" >&2
             cat "$log" >&2
             exit 1
@@ -64,7 +65,7 @@ for optimization in 0 2; do
             executable="$WORK/${stage}-${case_name}-O${optimization}"
             log="$executable.run.log"
             set +e
-            elisa_run_timeout 10 "$executable" >"$log" 2>&1
+            run_program_of "$stage" 10 "$executable" >"$log" 2>&1
             run_status=$?
             set -e
             [[ "$run_status" -ne 0 ]] || { echo "runtime string allocation smoke: $case_name returned normally on $stage O$optimization" >&2; exit 1; }

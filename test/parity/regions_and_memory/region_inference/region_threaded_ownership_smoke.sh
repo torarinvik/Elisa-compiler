@@ -14,7 +14,7 @@ fi
 
 bash "$ROOT/scripts/elisac_stage1.sh" -emit obj -o "$WORK/threaded.o" \
     "$ROOT/test/repro/regions_and_arenas/region_blocks_and_growth/region_threaded_nested_temporary.elisa" >/dev/null
-"$CLANG" -fno-builtin -o "$WORK/threaded" "$WORK/threaded.o" \
+"$CLANG" $ELISA_LINK_EXE_FLAGS -fno-builtin -o "$WORK/threaded" "$WORK/threaded.o" \
     "$ROOT/build/runtime/elisacore_runtime.o" "$ROOT/scripts/pymodule_runtime_fallback.c"
 
 set +e
@@ -55,7 +55,7 @@ def main() -> i32 can[Memory.Allocate, Abort.Panic]:
 ELISA
 for opt in -O0 -O2; do
     bash "$ROOT/scripts/elisac_stage1.sh" -Wnever-leak=strict "$opt" -emit obj -o "$WORK/inferred.o" "$WORK/inferred.elisa"
-    "$CLANG" -o "$WORK/inferred" "$WORK/inferred.o" "$ROOT/build/runtime/elisacore_runtime.o"
+    "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/inferred" "$WORK/inferred.o" "$ROOT/build/runtime/elisacore_runtime.o"
     "$WORK/inferred"
 done
 
@@ -78,7 +78,7 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate]:
 ELISA
 for opt in -O0 -O2; do
     bash "$ROOT/scripts/elisac_stage1.sh" -Wnever-leak=strict "$opt" -emit obj -o "$WORK/explicit.o" "$WORK/explicit.elisa"
-    "$CLANG" -o "$WORK/explicit" "$WORK/explicit.o" "$ROOT/build/runtime/elisacore_runtime.o"
+    "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/explicit" "$WORK/explicit.o" "$ROOT/build/runtime/elisacore_runtime.o"
     "$WORK/explicit"
 done
 

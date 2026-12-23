@@ -33,6 +33,9 @@ The count of a shift takes no type from the value it shifts.
 
 A conversion that is written out, such as `4294967301.i32()`, keeps only the bits that fit.
 
+Integers of different types can be compared as they are
+([comparing integers](comparing-integers.md)).
+
 On wasm32 the same rule applies to the 32-bit `int`, `isize` and `usize`:
 
 ```text
