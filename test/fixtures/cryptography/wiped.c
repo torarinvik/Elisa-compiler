@@ -6,27 +6,42 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#define allocated malloc_size
+#else
+#include <malloc.h>
+#define allocated malloc_usable_size
+#endif
 
 typedef void operation(const unsigned char *secret, size_t secret_length, unsigned char *result, size_t result_length);
 
 operation wiped_after_use, wiped_from_stack, left_on_stack;
+operation wiped_codes_whole, wiped_codes_in_parts, traces_of_codes;
 
-enum { SECRET = 64, STACK = 1 << 20, PIECE = 8 };
+enum { SECRET = 64, STACK = 1 << 20, PIECE = 8, TRACES = 320 };
 
 static size_t released, released_unwiped;
 static unsigned char secret[SECRET];
+/* What an operation makes of the secret and must not leave behind either. */
+static unsigned char traces[TRACES];
 
+/* Whether `bytes` hold a piece of the secret or, starting at a whole word of 32 bits, of a trace. */
 static bool holds_piece(const unsigned char *bytes, size_t length) {
-    for (size_t place = 0; place + PIECE <= length; place++)
+    for (size_t place = 0; place + PIECE <= length; place++) {
         for (size_t first = 0; first + PIECE <= SECRET; first++)
             if (memcmp(bytes + place, secret + first, PIECE) == 0)
                 return true;
+        for (size_t first = 0; first + PIECE <= TRACES; first += 4)
+            if (memcmp(bytes + place, traces + first, PIECE) == 0)
+                return true;
+    }
     return false;
 }
 
 void inspected_free(void *place) {
     released++;
-    released_unwiped += holds_piece(place, SECRET);
+    released_unwiped += holds_piece(place, allocated(place));
     free(place);
 }
 
@@ -73,10 +88,16 @@ int main(void) {
     bool right = true;
 #define CHECK(condition) \
     do { if (!(condition)) { right = false; printf("does not hold: %s\n", #condition); } } while (0)
+    traces_of_codes(secret, SECRET, traces, TRACES);
     leaves_on_stack(wiped_after_use);
     CHECK(released == 1);
     CHECK(released_unwiped == 0);
     CHECK(!leaves_on_stack(wiped_from_stack));
+    CHECK(!leaves_on_stack(wiped_codes_whole));
+    released = 0;
+    CHECK(!leaves_on_stack(wiped_codes_in_parts));
+    CHECK(released == 2);
+    CHECK(released_unwiped == 0);
     /* Were this not found, the search above would prove nothing. */
     CHECK(leaves_on_stack(left_on_stack));
     return right ? 0 : 1;

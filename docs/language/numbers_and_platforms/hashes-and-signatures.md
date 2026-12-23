@@ -1,4 +1,4 @@
-# Hashes and signatures: `Sha256`, `Sha512`, `Ed25519`
+# Hashes, codes and signatures: `Sha256`, `Sha512`, `HmacSha256`, `HmacSha512`, `Ed25519`
 
 A hash turns a message of any length into a short digest that no other message is known to
 share. `std:sha256.elisa` gives 32 bytes and `std:sha512.elisa` 64:
@@ -27,6 +27,45 @@ def digest_of_two(first: view[u8], second: view[u8]) -> u8[64] can[Abort.Panic]:
 `update` and `finish` take the progress over. Give them `progress.clone()` to go on from the
 same point again. None of these calls allocates.
 
+## Codes that only a key can make
+
+A hash shows that a message was not damaged, not that nobody replaced it: anyone can hash
+another one. HMAC mixes a key into the hash, so only those who know the key can make the code of
+a message, or check it. `std:cryptography/hmac.elisa` has `HmacSha256`, whose codes are 32 bytes,
+and `HmacSha512` with 64:
+
+```elisa
+include "std:cryptography/hmac.elisa"
+
+def sent(key: view[u8], message: view[u8]) -> u8[32] can[Abort.Panic]:
+    HmacSha256::code(key, message)
+
+def genuine(key: view[u8], message: view[u8], code: view[u8]) -> bool can[Abort.Panic]:
+    HmacSha256::verified(key, message, code)
+```
+
+- The key may have any length. Take one from [`SystemRandom`](secrets-and-randomness.md), 32 or
+  64 bytes long. Whoever sees one code can try short keys and words against it.
+- Compare codes with `verified`. A loop that stops at the first difference tells a stranger, by
+  its time, how many bytes of a guess were right. A code of the wrong length is refused at once.
+- Two sides that share the key can both make codes, so a code does not show a third party who
+  made it. Sign for that.
+
+A message in parts goes through `begin`, `update` and `finish`, or `check` in place of `finish`
+to compare. The progress is a [secret](secrets-and-randomness.md) and the compiler insists that it
+ends: with one of the two, or with `abandon`.
+
+```elisa
+def sent_in_two(key: view[u8], first: view[u8], second: view[u8]) -> u8[32] can[Abort.Panic, Memory.Allocate, Memory.Release]:
+    progress: mutable HmacSha256::Progress = HmacSha256::begin(key)
+    progress <- HmacSha256::update(move progress, first)
+    progress <- HmacSha256::update(move progress, second)
+    HmacSha256::finish(move progress)
+```
+
+`begin` allocates one small piece of memory and the end frees it. `code` and `verified` allocate
+nothing.
+
 ## Checking a signature
 
 `std:ed25519.elisa` tells whether a message was signed by the holder of a key:
@@ -49,4 +88,11 @@ bit where x is zero. Only keys of small order can have a valid signature in such
 can sign for a key of small order, in its prescribed form too, so do not trust a key only
 because a signature verifies under it.
 
-Checked by the cases in `test/differential/cases/hashes_and_signatures`.
+## What is checked
+
+The cases in `test/differential/cases/hashes_and_signatures` and `cryptography` are published ones
+and ones at the edges; for HMAC those of RFC 4231. Before it was added, HMAC gave the same
+answers as OpenSSL, through the Python package `cryptography`, in 120,000 random cases for each
+function. That its time depends only on lengths, and that nothing of the key stays in memory, is
+checked as [the page on secrets](secrets-and-randomness.md) describes. Nobody independent has
+audited these modules.

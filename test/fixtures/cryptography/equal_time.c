@@ -10,12 +10,18 @@
 
 typedef void operation(const unsigned char *secret, size_t secret_length, unsigned char *result, size_t result_length);
 
-operation equal_time_words_chosen, equal_time_entry_read, equal_time_kept_and_wiped;
+operation equal_time_words_chosen, equal_time_entry_read, equal_time_kept_and_wiped, equal_time_codes_made;
 operation equal_time_branch_on_secret, equal_time_place_from_secret;
-bool equal_time_rows_compared(const unsigned char *secret, size_t secret_length);
+typedef bool comparison(const unsigned char *secret, size_t secret_length);
+comparison equal_time_rows_compared, equal_time_codes_checked;
 
 static void rows_compared(const unsigned char *secret, size_t secret_length, unsigned char *result, size_t result_length) {
     bool same = equal_time_rows_compared(secret, secret_length);
+    memcpy(result, &same, result_length);
+}
+
+static void codes_checked(const unsigned char *secret, size_t secret_length, unsigned char *result, size_t result_length) {
+    bool same = equal_time_codes_checked(secret, secret_length);
     memcpy(result, &same, result_length);
 }
 
@@ -29,6 +35,8 @@ static const struct {
     {"entry read", equal_time_entry_read, 8, 8, false},
     {"rows compared", rows_compared, 64, 1, false},
     {"kept and wiped", equal_time_kept_and_wiped, 48, 48, false},
+    {"HMAC made", equal_time_codes_made, 200, 96, false},
+    {"HMAC checked", codes_checked, 64, 1, false},
     {"control: branch on a secret", equal_time_branch_on_secret, 2, 1, true},
     {"control: place from a secret", equal_time_place_from_secret, 1, 8, true},
 };
