@@ -1,0 +1,262 @@
+# Stage1 backend — one function as C sees it: where each argument and the result travel.
+#
+# A C function finds its arguments by the rules of the platform. Elisa's own functions pass a
+# struct field by field, which agrees with those rules for some structs and not for others.
+# So whatever crosses between the two is described here and nowhere else: calls of an `extern`
+# (codegen_extern_calls.elisa), exports (codegen_export_wrappers.elisa) and function values
+# (codegen_fn_value_types.elisa). codegen_c_abi.elisa has the rule for one struct on its own;
+# this file adds what depends on the arguments before it.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # x86-64 passes this many integers or pointers, and this many floating point values, in
+        # registers (System V ABI, 3.2.3). Arguments after them go to the stack.
+        const X86_INTEGER_ARGUMENT_REGISTERS: u64 = 6
+        const X86_FLOAT_ARGUMENT_REGISTERS: u64 = 8
+
+        # The strictest alignment of a struct that each platform passes as described here.
+        const C_ARGUMENT_ALIGNMENT: u32 = 8
+
+        # How a value crosses. VALUE: as LLVM passes its type, each field of a view or an
+        # optional on its own. STRUCT: as C passes a struct. FIELDS: like VALUE, but declared
+        # as one parameter for each field, as a C header has a view.
+        const enum CrossingForm of u8:
+            VALUE
+            STRUCT
+            FIELDS
+
+        # What fills the rest of the register of an integer that is narrower than C's `int`.
+        const enum CExtension of u8:
+            NONE
+            SIGN
+            ZERO
+
+        # One argument or result. BY_ADDRESS: Elisa's own calls pass the address of the struct.
+        # PLACE_OF: the pointer is where a result of this type goes, one that is Elisa's own.
+        struct CrossingValue:
+            elisa_type: LLVMTypeRef
+            form: CrossingForm
+            by_address: bool
+            extension: CExtension
+            place_of: LLVMTypeRef?
+
+        struct RegisterCount:
+            integers: u64
+            floats: u64
+
+        struct CSignature:
+            function_type: LLVMTypeRef
+            values: darray[CrossingValue]
+            plans: darray[CabiArgPlan]
+            result: CrossingValue
+            result_plan: CabiRetPlan
+
+
+        # A value of the type LLVM_TYPE that both sides pass alike, such as a pointer that the
+        # compiler adds itself.
+        def crossing_plain(llvm_type: LLVMTypeRef) -> CrossingValue:
+            CrossingValue{elisa_type: llvm_type, form: CrossingForm.VALUE, by_address: false, extension: CExtension.NONE, place_of: null}
+
+
+        # The pointer to where a result of RESULT_TYPE, one of Elisa's own, goes.
+        def crossing_place(result_type: LLVMTypeRef, ctx: LLVMContextRef) -> CrossingValue:
+            CrossingValue{elisa_type: LLVMPointerTypeInContext(ctx, 0), form: CrossingForm.VALUE, by_address: false, extension: CExtension.NONE, place_of: result_type}
+
+
+        # How a value of VALUE_TYPE crosses. A struct or array of the source is C's; the other
+        # types that LLVM has as structs, such as optionals and enums with payloads, are
+        # Elisa's own and stay as Elisa passes them.
+        def crossing_value(value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> CrossingValue can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            is_struct: bool = cabi_is_aggregate(value_type)
+            by_address: bool = value_type_uses_indirect_aggregate(value_type, structs, ctx)
+            passed_type: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0) if by_address and not is_struct else llvm_type_of(value_type, structs, ctx)
+            CrossingValue{elisa_type: passed_type, form: CrossingForm.STRUCT if is_struct else CrossingForm.VALUE, by_address: by_address and is_struct, extension: c_extension(value_type), place_of: null}
+
+
+        def c_extension(value_type: ValueType) -> CExtension:
+            is_narrow: bool = value_type.bits < 32
+            when value_type.kind:
+                TypeKind.Bool -> CExtension.ZERO
+                TypeKind.Signed -> CExtension.SIGN if is_narrow else CExtension.NONE
+                TypeKind.Unsigned -> CExtension.ZERO if is_narrow else CExtension.NONE
+                _ -> CExtension.NONE
+
+
+        # The argument registers that a value of the LLVM type TY takes on x86-64.
+        def x86_registers_of(ty: LLVMTypeRef, structs: StructTable&) -> RegisterCount can[Abort.Panic]:
+            kind: u32 = LLVMGetTypeKind(ty)
+            if kind == LLVMTypeKindValue::STRUCT:
+                for element in 0..<LLVMCountStructElementTypes(ty) |integers: u64 = 0, floats: u64 = 0| -> RegisterCount{integers: integers, floats: floats}:
+                    needed: RegisterCount = x86_registers_of(LLVMStructGetTypeAtIndex(ty, element), structs)
+                    integers <- integers + needed.integers
+                    floats <- floats + needed.floats
+            elif kind == LLVMTypeKindValue::ARRAY:
+                element: RegisterCount = x86_registers_of(LLVMGetElementType(ty), structs)
+                RegisterCount{integers: element.integers * LLVMGetArrayLength2(ty), floats: element.floats * LLVMGetArrayLength2(ty)}
+            elif kind == LLVMTypeKindValue::INTEGER or kind == LLVMTypeKindValue::POINTER:
+                RegisterCount{integers: (LLVMABISizeOfType(structs.target.target_data, ty) + 7) / 8, floats: 0}
+            else:
+                RegisterCount{integers: 0, floats: 0 if kind == LLVMTypeKindValue::VOID else 1}
+
+
+        # What is left of AVAILABLE registers after NEEDED of them.
+        def registers_after(available: u64, needed: u64) -> u64:
+            available - needed if needed < available else 0
+
+
+        # The plan of an argument that waits on the stack, or that a pointer stands for.
+        def c_memory_plan(value_type: LLVMTypeRef, on_stack: bool) -> CabiArgPlan can[Memory.Allocate]:
+            CabiArgPlan{direct: false, byval: on_stack, aggregate: true, parts: [], offsets: [], value_type: value_type}
+
+
+        # The plan of the next argument, VALUE, when the ones before it left AVAILABLE registers,
+        # and the registers that it leaves. x86-64 never divides a struct or an i128 between
+        # registers and the stack; the other platforms' rules hold for each struct on its own, and
+        # there LLVM keeps the parts of one together.
+        def next_argument_plan(value: CrossingValue, available: RegisterCount, structs: mutable StructTable&, ctx: LLVMContextRef) -> (plan: CabiArgPlan, rest: RegisterCount) can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            needed: RegisterCount = x86_registers_of(value.elisa_type, structs)
+            rest: RegisterCount = RegisterCount{integers: registers_after(available.integers, needed.integers), floats: registers_after(available.floats, needed.floats)}
+            return (c_fields_plan(value.elisa_type, structs), rest) if value.form == CrossingForm.FIELDS
+            plan: CabiArgPlan = cabi_classify_arg_llvm(value.elisa_type, value.form == CrossingForm.STRUCT, structs, ctx)
+            waits_on_stack: bool = LLVMGetTypeKind(value.elisa_type) == LLVMTypeKindValue::INTEGER and needed.integers > available.integers
+            return (plan, available) if waits_on_stack
+            return (plan, rest) if value.form == CrossingForm.VALUE or cabi_target(structs) != CabiTarget.X86_64
+            # A struct that waits on the stack takes no register.
+            return (plan, available) if not plan.direct
+            taken: RegisterCount =
+                for part in plan.parts |integers: u64 = 0, floats: u64 = 0| -> RegisterCount{integers: integers, floats: floats}:
+                    part_registers: RegisterCount = x86_registers_of(part, structs)
+                    integers <- integers + part_registers.integers
+                    floats <- floats + part_registers.floats
+            return (c_memory_plan(value.elisa_type, true), available) if taken.integers > available.integers or taken.floats > available.floats
+            (plan, RegisterCount{integers: available.integers - taken.integers, floats: available.floats - taken.floats})
+
+
+        # Each of the two fields of a view as a parameter of its own, `T *data, size_t len`.
+        def c_fields_plan(view_type: LLVMTypeRef, structs: StructTable&) -> CabiArgPlan can[Abort.Panic, Memory.Allocate]:
+            fields: darray[LLVMTypeRef] = [LLVMStructGetTypeAtIndex(view_type, field) for field in 0.u32()..<2]
+            offsets: darray[u64] = [LLVMOffsetOfElement(structs.target.target_data, view_type, field) for field in 0.u32()..<2]
+            CabiArgPlan{direct: true, byval: false, aggregate: true, parts: fields, offsets: offsets, value_type: view_type}
+
+
+        # The C function that takes VALUES and returns RESULT.
+        def c_signature(values: darray[CrossingValue], result: CrossingValue, structs: mutable StructTable&, ctx: LLVMContextRef) -> CSignature can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            result_plan: CabiRetPlan = cabi_classify_ret_llvm(result.elisa_type, result.form == CrossingForm.STRUCT, structs, ctx)
+            integer_registers: u64 = X86_INTEGER_ARGUMENT_REGISTERS - 1 if result_plan.sret else X86_INTEGER_ARGUMENT_REGISTERS
+            pointer_type: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            plans, parameter_types =
+                for value in values |plans: darray[CabiArgPlan] = [], parameter_types: darray[LLVMTypeRef] = [pointer_type for _ in 0..<(1 if result_plan.sret else 0)], available: RegisterCount = RegisterCount{integers: integer_registers, floats: X86_FLOAT_ARGUMENT_REGISTERS}, structs| -> (plans, parameter_types):
+                    plan, rest = next_argument_plan(value, available, structs, ctx)
+                    available <- rest
+                    parameter_types.extend(plan.parts) if plan.direct
+                    parameter_types.push(pointer_type) if not plan.direct
+                    plans.push(plan)
+            return_type: LLVMTypeRef = LLVMVoidTypeInContext(ctx) if result_plan.sret else result_plan.ret_type
+            types_pointer: void&? = (&parameter_types[0]).cast[void&] if parameter_types.count > 0 else null can Unsafe.PointerCast
+            CSignature{function_type: LLVMFunctionType(return_type, types_pointer, parameter_types.count.u32(), 0), values: values, plans: plans, result: result, result_plan: result_plan}
+
+
+        # The type of the result for which Elisa's own form of SIGNATURE has a pointer in front.
+        def elisa_result_place(signature: CSignature&) -> LLVMTypeRef? can[Abort.Panic]:
+            return signature.result.elisa_type if signature.result.by_address
+            signature.values[0].place_of if signature.values.count > 0 else null
+
+
+        # An attribute of a function or a call, at an index of LLVMAttributeIndex.
+        struct IndexedAttribute:
+            index: u32
+            attribute: LLVMAttributeRef
+
+
+        def named_attribute(name: sview, attribute_type: LLVMTypeRef?, ctx: LLVMContextRef) -> LLVMAttributeRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            storage: mutable darray[u8] = []
+            kind: u32 = LLVMGetEnumAttributeKindForName(sview_to_cstr(name, storage), name.len)
+            return LLVMCreateTypeAttribute(ctx, kind, type) if attribute_type is type
+            LLVMCreateEnumAttribute(ctx, kind, 0)
+
+
+        def extension_attribute(extension: CExtension) -> sview:
+            "signext" if extension == CExtension.SIGN else "zeroext"
+
+
+        # What LLVM must know of the arguments besides their types: which pointer is the place of
+        # the result, which stands for a struct on the stack, and, when EXTENDS, how narrow
+        # integers fill their registers.
+        def c_argument_attributes(signature: CSignature&, extends: bool, ctx: LLVMContextRef) -> darray[IndexedAttribute] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            attributes: mutable darray[IndexedAttribute] = []
+            attributes.push(IndexedAttribute{index: 1, attribute: named_attribute("sret", signature.result_plan.value_type, ctx)}) if signature.result_plan.sret
+            for position in 0..<signature.plans.count |attributes, index: u32 = 2 if signature.result_plan.sret else 1| -> attributes:
+                plan: CabiArgPlan = signature.plans[position]
+                extension: CExtension = signature.values[position].extension
+                if signature.values[position].place_of is result_type:
+                    attributes.push(IndexedAttribute{index: index, attribute: named_attribute("sret", result_type, ctx)})
+                attributes.push(IndexedAttribute{index: index, attribute: named_attribute("byval", plan.value_type, ctx)}) if plan.byval
+                attributes.push(IndexedAttribute{index: index, attribute: named_attribute(extension_attribute(extension), null, ctx)}) if extends and extension != CExtension.NONE
+                index <- index + (plan.parts.count.u32() if plan.direct else 1)
+
+
+        def c_call_attributes(signature: CSignature&, ctx: LLVMContextRef) -> darray[IndexedAttribute] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            c_argument_attributes(signature, true, ctx)
+
+
+        # Make FUNCTION, which Elisa defines, one that C can call by SIGNATURE. It fills the
+        # register of a narrow result, and does not count on its callers to have filled those of
+        # the arguments.
+        def mark_c_definition(signature: CSignature&, function: LLVMValueRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for entry in c_argument_attributes(signature, false, ctx):
+                LLVMAddAttributeAtIndex(function, entry.index, entry.attribute)
+            extend_narrow_result(function, signature.result.extension, ctx)
+
+
+        def extend_narrow_result(function: LLVMValueRef, extension: CExtension, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            LLVMAddAttributeAtIndex(function, LLVMAttributeIndexValue::RETURN, named_attribute(extension_attribute(extension), null, ctx)) if extension != CExtension.NONE
+
+
+        # Why C cannot be given a value of VALUE_TYPE as described here, or "".
+        def c_form_problem(value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef) -> sview can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return "" if not cabi_is_aggregate(value_type) or cabi_target_is_gpu(structs)
+            llvm_type: LLVMTypeRef = llvm_type_of(value_type, structs, ctx)
+            return "an aggregate holding an f16 has no C ABI here outside a GPU kernel" if cabi_holds_half(llvm_type)
+            is_aligned_further: bool = LLVMABIAlignmentOfType(structs.target.target_data, llvm_type) > C_ARGUMENT_ALIGNMENT or declared_alignment(value_type, structs) > C_ARGUMENT_ALIGNMENT
+            "an aggregate aligned to more than 8 bytes has no C ABI here: pass a reference to it" if is_aligned_further else ""
+
+
+        # The strictest `@align` of a struct and of the structs it holds.
+        def declared_alignment(value_type: ValueType, structs: mutable StructTable&) -> u32 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return declared_alignment(array_element_of(value_type, structs), structs) if value_type.kind == TypeKind.Array
+            return 0 if value_type.kind != TypeKind.Struct
+            slot: usize = value_type.bits.usize()
+            first_field: usize = structs.records.field_start[slot]
+            for position in 0..<structs.records.field_count[slot] |structs, strictest: u32 = struct_alignment(value_type, structs)| -> strictest:
+                field_alignment: u32 = declared_alignment(copied_type(structs.records.field_types[first_field + position]), structs)
+                strictest <- field_alignment if field_alignment > strictest
+
+
+        # Names the function NAME among the backend's declines where C cannot be given a value of
+        # VALUE_TYPE, which it takes or returns, so that the driver refuses the unit by name and
+        # writes no artifact.
+        def refuse_without_c_form(name: sview, value_type: ValueType, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            problem: sview = c_form_problem(value_type, structs, ctx)
+            refuse_function(name, problem, m, ctx) if problem != ""
+
+
+        def refuse_function(name: sview, problem: sview, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            text: mutable darray[u8] = []
+            text.extend(name)
+            text.extend(" (")
+            text.extend(problem)
+            text.extend(")")
+            reason: sview = bytes_view_range(text, 0, text.count)
+            record_declined_function(reason, m, ctx) if not declined_name_recorded(reason, m)
+
+
+        # Whether the lowered type `ty` is or holds an LLVM `half`.
+        def cabi_holds_half(ty: LLVMTypeRef) -> bool can[Abort.Panic]:
+            kind: u32 = LLVMGetTypeKind(ty)
+            return true if kind == LLVMTypeKindValue::HALF
+            return cabi_holds_half(LLVMGetElementType(ty)) if kind == LLVMTypeKindValue::ARRAY
+            return false if kind != LLVMTypeKindValue::STRUCT
+            for element_index in 0..<LLVMCountStructElementTypes(ty).usize():
+                return true if cabi_holds_half(LLVMStructGetTypeAtIndex(ty, element_index.u32()))
+            false

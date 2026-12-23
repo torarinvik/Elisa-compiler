@@ -1,0 +1,216 @@
+# Stage1 backend — calls of an `extern`, whose C function takes and returns structs by C's rules.
+#
+# Many places of the backend call a function, all in Elisa's own way. So once the bodies are
+# emitted, each call of an extern that passes a struct is led to an adapter: a private
+# function with Elisa's signature that calls the C function by its CSignature. LLVM puts its
+# few instructions in the place of the call.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        const EXTERN_ADAPTER_PREFIX: sview = "__elisa_c_call."
+
+
+        # Pass the arguments of every call of a C function as C expects them.
+        def give_extern_calls_c_form(fns: mutable FnTable&, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for row in 0..<fns.handles.count |fns, structs|:
+                continue if not fns.is_extern[row] or not may_be_c_function(fns.handles[row]) or is_function_of_elisa(row, fns, structs)
+                passes_struct: bool = row_passes_struct(row, fns)
+                continue if not passes_struct and not row_passes_narrow_integer(row, fns)
+                calls: darray[LLVMValueRef] = [call for call in direct_calls_of(fns.handles[row]) if LLVMGetCalledFunctionType(call) == row_call_function_type(fns, row)]
+                is_used: bool = calls.count > 0 or function_is_used_as_value(fns.handles[row])
+                continue if not is_used
+                signature: CSignature = extern_c_signature(row, fns, structs, ctx)
+                if passes_struct:
+                    refuse_extern_without_c_form(row, fns, structs, m, ctx)
+                    declare_c_function(row, signature, fns, m, ctx)
+                    adapt_calls(row, signature, calls, fns, structs, m, ctx) if calls.count > 0
+                else:
+                    for call in calls:
+                        for entry in c_call_attributes(signature, ctx):
+                            LLVMAddCallSiteAttribute(call, entry.index, entry.attribute)
+                mark_c_declaration(fns.handles[row], signature, ctx)
+
+
+        # Whether the extern in ROW names a function that Elisa defines, whose callers keep to
+        # Elisa's own form: one of the runtime, or one that passes a protocol's package.
+        def is_function_of_elisa(row: usize, fns: FnTable&, structs: StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            name_is_runtime_provided(fns.names[row]) or protocol_library_entry(row, fns, structs)
+
+
+        def row_parameter(row: usize, position: usize, fns: FnTable&) -> ValueType can[Abort.Panic]:
+            copied_type(fns.param_types[fns.param_start[row] + position])
+
+
+        # Whether the C function of the extern in ROW returns a struct: a function with an error
+        # writes its result through a pointer, and a resource comes back as its handle.
+        def row_returns_struct(row: usize, fns: FnTable&) -> bool can[Abort.Panic]:
+            cabi_is_aggregate(fns.returns[row]) and not fns.is_error[row] and resource_return_kind_of(fns, fns.names[row]) == 0
+
+
+        def row_passes_struct(row: usize, fns: FnTable&) -> bool can[Abort.Panic]:
+            row_returns_struct(row, fns) or (any position in 0..<fns.param_count[row] where cabi_is_aggregate(row_parameter(row, position, fns)))
+
+
+        def row_passes_narrow_integer(row: usize, fns: FnTable&) -> bool can[Abort.Panic]:
+            any position in 0..<fns.param_count[row] where c_extension(row_parameter(row, position, fns)) != CExtension.NONE
+
+
+        """
+        The C function of the extern in ROW. Its values are the parameters of the type by which
+        Elisa calls it: the pointers the compiler adds before the declared ones, the first of
+        which may be the place of the result, then those in the order of the row's C plan, where
+        a view is two and a resource its handle.
+        """
+        def extern_c_signature(row: usize, fns: FnTable&, structs: mutable StructTable&, ctx: LLVMContextRef) -> CSignature can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            call_type: LLVMTypeRef = row_call_function_type(fns, row)
+            passed: mutable darray[LLVMTypeRef] = [LLVMPointerTypeInContext(ctx, 0) for _ in 0..<LLVMCountParamTypes(call_type)]
+            if passed.count > 0:
+                LLVMGetParamTypes(call_type, ((&passed[0]).cast[void&] can Unsafe.PointerCast))
+            result: CrossingValue = crossing_value(copied_type(fns.returns[row]), structs, ctx) if row_returns_struct(row, fns) else crossing_plain(LLVMGetReturnType(call_type))
+            plan: i64 = c_plan_index_of(fns, fns.names[row])
+            declared: usize = fns.c_plan_count[plan.usize()] if plan >= 0 else fns.param_count[row]
+            hidden: usize = passed.count - declared
+            place: LLVMTypeRef? = pointed_value_type(fns.handles[row], 0, "sret")
+            values: darray[CrossingValue] =
+                for position in (1.usize() if result.by_address else 0)..<passed.count |values: darray[CrossingValue] = [], structs| -> values:
+                    parameter: i64 = declared_parameter_at(position.i64() - hidden.i64(), plan, fns)
+                    if position == 0 and place is place_type:
+                        values.push(crossing_place(place_type, ctx))
+                    else:
+                        values.push(crossing_value(row_parameter(row, parameter.usize(), fns), structs, ctx) if parameter >= 0 else crossing_plain(passed[position]))
+            c_signature(values, result, structs, ctx)
+
+
+        # The declared parameter that is passed whole at POSITION among those of a row with the C
+        # plan PLAN, or -1 for a part of one or a pointer that the compiler adds.
+        def declared_parameter_at(position: i64, plan: i64, fns: FnTable&) -> i64 can[Abort.Panic]:
+            return position if position < 0 or plan < 0
+            code: u32 = fns.c_plan_codes[fns.c_plan_start[plan.usize()] + position.usize()]
+            (code / 8).i64() if code % 8 == 0 else -1
+
+
+        def refuse_extern_without_c_form(row: usize, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            refuse_without_c_form(fns.names[row], copied_type(fns.returns[row]), structs, m, ctx)
+            for position in 0..<fns.param_count[row] |structs|:
+                refuse_without_c_form(fns.names[row], row_parameter(row, position, fns), structs, m, ctx)
+            refuse_function(fns.names[row], "a variadic function that passes a struct by value has no C ABI here: pass a reference to it", m, ctx) if fns.is_variadic[row]
+
+
+        # Give the C function of the extern in ROW the type that SIGNATURE says, in all rows that
+        # share it. LLVM has no way to change a function's type, so another takes its name.
+        def declare_c_function(row: usize, signature: CSignature&, fns: mutable FnTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            declared: LLVMValueRef = fns.handles[row]
+            return if LLVMGlobalGetValueType(declared) == signature.function_type
+            symbol: darray[u8] = symbol_after("", declared)
+            LLVMSetValueName2(declared, "", 0)
+            function: LLVMValueRef = LLVMAddFunction(m, ((&symbol[0]).cast[cstr] can Unsafe.PointerCast), signature.function_type)
+            copy_function_attributes(declared, function, ctx)
+            LLVMReplaceAllUsesWith(declared, function)
+            for other in 0..<fns.handles.count |fns|:
+                fns.handles[other] <- function if fns.handles[other] == declared
+            LLVMDeleteFunction(declared)
+
+
+        # State on the declaration of FUNCTION how SIGNATURE passes the arguments, as its calls do.
+        # Another extern may have declared the same symbol with another type, which stays as it is.
+        def mark_c_declaration(function: LLVMValueRef, signature: CSignature&, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return if LLVMGlobalGetValueType(function) != signature.function_type
+            for entry in c_call_attributes(signature, ctx):
+                LLVMAddAttributeAtIndex(function, entry.index, entry.attribute)
+
+
+        # PREFIX and the symbol of FUNCTION, ended by a zero byte.
+        def symbol_after(prefix: sview, function: LLVMValueRef) -> darray[u8] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            length: mutable usize = 0
+            name: u8& = LLVMGetValueName2(function, &length)
+            symbol: mutable darray[u8] = []
+            symbol.extend(prefix)
+            symbol.extend(unsafe_sview_bounded_bytes(name, length))
+            symbol.push(0)
+            symbol
+
+
+        def copy_function_attributes(source: LLVMValueRef, target: LLVMValueRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            count: u32 = LLVMGetAttributeCountAtIndex(source, LLVMAttributeIndexValue::FUNCTION)
+            return if count == 0
+            # Any attribute fills the list until LLVM writes the real ones.
+            attributes: mutable darray[LLVMAttributeRef] = [LLVMCreateEnumAttribute(ctx, 1, 0) for _ in 0..<count]
+            LLVMGetAttributesAtIndex(source, LLVMAttributeIndexValue::FUNCTION, ((&attributes[0]).cast[void&] can Unsafe.PointerCast))
+            for attribute in attributes:
+                LLVMAddAttributeAtIndex(target, LLVMAttributeIndexValue::FUNCTION, attribute)
+
+
+        # Lead CALLS, which call the extern in ROW in Elisa's form, to an adapter.
+        def adapt_calls(row: usize, signature: CSignature&, calls: darray[LLVMValueRef]&, fns: FnTable&, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            symbol: darray[u8] = symbol_after(EXTERN_ADAPTER_PREFIX, fns.handles[row])
+            adapter: LLVMValueRef = LLVMAddFunction(m, ((&symbol[0]).cast[cstr] can Unsafe.PointerCast), LLVMGetCalledFunctionType(calls[0]))
+            LLVMSetLinkage(adapter, LLVMLinkageValue::INTERNAL)
+            add_function_attribute(adapter, "alwaysinline", ctx)
+            add_type_parameter_attribute(adapter, 1, "sret", place, ctx) if elisa_result_place(signature) is place
+            emit_adapter_body(adapter, signature, fns.handles[row], structs, ctx)
+            for call in calls:
+                # The callee is a call's last operand.
+                LLVMSetOperand(call, LLVMGetNumOperands(call) - 1, adapter)
+
+
+        def emit_adapter_body(adapter: LLVMValueRef, signature: CSignature&, target: LLVMValueRef, structs: mutable StructTable&, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            builder: LLVMBuilderRef = LLVMCreateBuilderInContext(ctx)
+            LLVMPositionBuilderAtEnd(builder, LLVMAppendBasicBlockInContext(ctx, adapter, "entry"))
+            returns_by_address: bool = signature.result.by_address
+            first: u32 = 1 if returns_by_address else 0
+            values: darray[LLVMValueRef] = [LLVMGetParam(adapter, parameter) for parameter in first..<LLVMCountParams(adapter)]
+            returns_struct: bool = c_result_in_memory(signature)
+            unused: LLVMValueRef = LLVMConstNull(LLVMPointerTypeInContext(ctx, 0))
+            destination: LLVMValueRef = LLVMGetParam(adapter, 0) if returns_by_address else (build_entry_alloca(builder, signature.result.elisa_type, "c.returned") if returns_struct else unused)
+            returned: LLVMValueRef = emit_c_call(signature, target, values, destination, structs, ctx, builder)
+            if returns_by_address or signature.result.elisa_type == LLVMVoidTypeInContext(ctx):
+                _ = LLVMBuildRetVoid(builder)
+            else:
+                _ = LLVMBuildRet(builder, LLVMBuildLoad2(builder, signature.result.elisa_type, destination, "c.struct") if returns_struct else returned)
+            LLVMDisposeBuilder(builder)
+
+
+        # Call a named extern error function and restore its C status to Elisa's internal
+        # error-set aggregate. C classifies the aggregate return independently of Elisa's
+        # internal representation: small statuses may return in registers, while larger
+        # statuses use a hidden sret pointer. Normalize register results through a
+        # target-aligned slot; for sret, pass an aligned internal status slot as the leading
+        # argument and attach the typed sret attribute. Unclassified or incompatible
+        # direct-return shapes decline before a call is formed.
+        def emit_error_status_call(target: LLVMValueRef, arguments: darray[LLVMValueRef]&, family: sview, is_extern: bool, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if is_extern and error_set_has_payload(structs, family):
+                internal_type: LLVMTypeRef = error_set_llvm_type(structs, family, ctx)
+                return_plan: CabiRetPlan = cabi_classify_ret_llvm(internal_type, true, structs, ctx)
+                if return_plan.sret:
+                    status_slot: LLVMValueRef = build_entry_alloca(builder, internal_type, "error.abi.sret")
+                    status_alignment: u32 = LLVMABIAlignmentOfType(structs.target.target_data, internal_type)
+                    LLVMSetAlignment(status_slot, status_alignment)
+                    sret_arguments: mutable darray[LLVMValueRef] = [status_slot]
+                    sret_arguments.extend(arguments)
+                    sret_argument_pointer: void& = (&sret_arguments[0]).cast[void&] can Unsafe.PointerCast
+                    sret_call: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(target), target, sret_argument_pointer, sret_arguments.count.u32(), "")
+                    add_call_type_attribute(sret_call, 1, "sret", internal_type, ctx)
+                    sret_result: LLVMValueRef = LLVMBuildLoad2(builder, internal_type, status_slot, "error.abi.status")
+                    LLVMSetAlignment(sret_result, status_alignment)
+                    return sret_result
+                return null if not return_plan.direct
+                raw_return_type: LLVMTypeRef = return_plan.ret_type
+                return null if LLVMABISizeOfType(structs.target.target_data, raw_return_type) != LLVMABISizeOfType(structs.target.target_data, internal_type)
+                raw_alignment: u32 = LLVMABIAlignmentOfType(structs.target.target_data, raw_return_type)
+                internal_alignment: u32 = LLVMABIAlignmentOfType(structs.target.target_data, internal_type)
+                transfer_alignment: u32 = raw_alignment if raw_alignment > internal_alignment else internal_alignment
+                argument_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
+                raw_result: LLVMValueRef = LLVMBuildCall2(builder, LLVMGlobalGetValueType(target), target, argument_pointer, arguments.count.u32(), "error.abi.raw")
+                return raw_result if LLVMTypeOf(raw_result) == internal_type
+                transfer_slot: LLVMValueRef = build_entry_alloca(builder, raw_return_type, "error.abi.transfer")
+                LLVMSetAlignment(transfer_slot, transfer_alignment)
+                _ = LLVMBuildStore(builder, raw_result, transfer_slot)
+                normalized: LLVMValueRef = LLVMBuildLoad2(builder, internal_type, transfer_slot, "error.abi.status")
+                LLVMSetAlignment(normalized, transfer_alignment)
+                return normalized
+            ordinary_fn_type: LLVMTypeRef = LLVMGlobalGetValueType(target)
+            if arguments.count == 0:
+                return LLVMBuildCall2(builder, ordinary_fn_type, target, null, 0, "error.status")
+            ordinary_argument_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
+            return LLVMBuildCall2(builder, ordinary_fn_type, target, ordinary_argument_pointer, arguments.count.u32(), "error.status")

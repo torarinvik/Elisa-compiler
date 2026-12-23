@@ -46,7 +46,8 @@ collides with existing func`.
 Scalars and references are passed as in C: an `f32` is a `float`, an `i64`
 an `int64_t`, a `T&` a pointer. A struct declared `layout(c)` and exported
 with `export type` is passed by value, exactly as the target's C compiler
-passes it.
+passes it; [a few kinds](../language/numbers_and_platforms/integer-types-and-c-abi.md#structs-by-value)
+are refused.
 
 A reference that is not `mutable` is a pointer to `const` in the header, as a
 parameter, a result, a struct's field or in a callback: `u64&` is
@@ -94,8 +95,9 @@ int64_t visit_callback(void (*arg0)(void *arg0, int64_t arg1, const double *arg2
 
 The C function that is passed must have exactly these types, with every `const`.
 
-A callback cannot take or return a struct by value, and it cannot be fallible; the header is
-refused then. Pass a reference to the struct instead.
+A callback may take and return a struct by value, under the same rules as an exported function.
+It cannot be fallible, and it cannot take a view; the header is refused then. Pass a pointer and a
+length instead of a view.
 
 ## From Python with ctypes
 

@@ -78,6 +78,52 @@ against both compilers, including signed C returns and generated JS bindings.
 `bash test/parity/webassembly_and_gpu/webassembly/wasm32_literal_width_smoke.sh` checks the literals on wasm32, and
 `bash test/parity/semantic_analysis/branch_checks/literal_width_smoke.sh` those of sized integers on this machine.
 
+## Structs by value
+
+A struct declared `layout(c)` may be passed to a C function, returned by one, and appear in a
+function type whose function is in C:
+
+```elisa
+struct Point layout(c):
+    x: f64
+    y: f64
+
+extern c_distance(first: Point, second: Point) -> f64
+extern c_nearest(points: view[Point], to: Point) -> Point
+```
+
+It travels as the C compiler of the target passes it: in registers, on the stack or through a
+pointer to a copy, whichever the platform's rules say for its size, its fields and the arguments
+before it. The same rules serve calls of an `extern`, exported functions, and
+[functions as values](#c-functions-as-values) in both directions.
+
+| Target | A struct of up to 16 bytes | A larger one |
+| --- | --- | --- |
+| x86-64, except Windows | by its fields, in integer and floating point registers | a copy on the stack |
+| ARM64 | in integer registers, or floating point ones if it has up to four fields of one such type | a pointer to a copy |
+| x86-64 Windows | 1, 2, 4 or 8 bytes in an integer register, other sizes through a pointer to a copy | a pointer to a copy |
+
+On ARM64 up to four `f64` travel in registers too, although they fill 32 bytes. The rule for
+Windows is compiled but has not been run there.
+
+What the compiler cannot pass as C does, it refuses when something calls the function, exports it
+or makes a value of it, instead of handing over other bytes:
+
+- a struct aligned to more than 8 bytes, such as one with `@align(32)`;
+- a struct that holds an `f16`, outside a GPU kernel;
+- a struct in a call of a variadic `extern`.
+
+```text
+declined 1: take_wide (an aggregate aligned to more than 8 bytes has no C ABI here: pass a reference to it)
+```
+
+A `view[T]` is a pointer and a `usize`, two C parameters in its place, in an `extern`, an export and a
+function type alike. Elisa has no `long double`, no vectors and no unions to pass.
+
+Validation: `bash test/parity/backend_and_llvm/extern_abi/random_signatures_smoke.sh` calls C functions,
+compiled by clang, in every direction, with random structs, numbers and views, and
+`bash test/parity/backend_and_llvm/extern_abi/struct_refusals_smoke.sh` checks the refusals.
+
 ## C functions as values
 
 An `extern` function can be used like any other function value: passed as an

@@ -371,19 +371,23 @@ extend Backend:
                         callee_param_offset <- callee_param_offset + 1
             argument_values: mutable darray[LLVMValueRef] = []
             argument_llvm_types: mutable darray[LLVMTypeRef] = []
-            argument_types: mutable darray[ValueType] = []
+            # The same arguments as a C function of this type takes them, for the raw path.
+            crossing_values: mutable darray[CrossingValue] = []
             arg_declined: mutable bool = false
             arg_index: mutable usize = 0
-            for call_argument in arguments |argument_values, argument_llvm_types, argument_types, arg_declined, arg_index, callee_param_types, local_scope, fns, structs, generics, runtime, m, ctx, builder|:
+            for call_argument in arguments |argument_values, argument_llvm_types, crossing_values, arg_declined, arg_index, callee_param_types, local_scope, fns, structs, generics, runtime, m, ctx, builder|:
                 continue if arg_declined
                 signature_arg_type: ValueType = copied_type(callee_param_types[arg_index]) if arg_index < callee_param_types.count else unmodeled_type()
                 inferred_arg_type: ValueType = expression_type(call_argument, local_scope, fns, structs, generics)
                 call_argument_type: ValueType = signature_arg_type if signature_arg_type.kind != TypeKind.Unmodeled else inferred_arg_type
-                argument_types.push(call_argument_type)
                 if local_scope.pool_names.count > 0 or local_scope.group_names.count > 0:
                     arg_declined <- true if backend_expression_may_contain_pool_lifetime_handle(call_argument, call_argument_type, local_scope, fns, structs, generics)
                 continue if arg_declined
-                if call_argument_type.kind == TypeKind.Unmodeled:
+                form_problem: sview = c_form_problem(call_argument_type, structs, ctx) if call_argument_type.kind != TypeKind.Unmodeled else ""
+                if form_problem != "":
+                    decline_with_reason(backend_expression_line(call_argument), form_problem, structs)
+                    arg_declined <- true
+                elif call_argument_type.kind == TypeKind.Unmodeled:
                     arg_declined <- true
                 elif value_type_uses_indirect_aggregate(call_argument_type, structs, ctx):
                     if (indirect_aggregate_argument_address(call_argument, call_argument_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is argument_address:
@@ -399,6 +403,7 @@ extend Backend:
                     argument_llvm_types.push(llvm_type_of(call_argument_type, structs, ctx))
                 else:
                     arg_declined <- true
+                crossing_values.push(crossing_value(call_argument_type, structs, ctx)) if not arg_declined
                 arg_index <- arg_index + 1
             return null if arg_declined
             if fn_value_takes_region(result_type, structs):
@@ -414,6 +419,7 @@ extend Backend:
                 else:
                     argument_values.push(runtime.arena)
                 argument_llvm_types.push(pointer_type)
+                crossing_values.push(crossing_plain(pointer_type))
             argument_count: usize = argument_values.count
             # A zero-argument function value (`f()`) is supported: LLVM ignores the args/types
             # base pointers when the count is 0, but Elisa cannot index `[0]` on an EMPTY darray,
@@ -476,23 +482,25 @@ extend Backend:
             raw_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "fnval.raw")
             closure_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, enclosing, "fnval.closure")
             _ = LLVMBuildCondBr(builder, is_closure, closure_block, raw_block)
-            # RAW: call the pointer as an ordinary `return_llvm (args…)` function.
+            # RAW: call the pointer as the C function of this type, which C may have defined.
             LLVMPositionBuilderAtEnd(builder, raw_block)
-            raw_dummy_value: darray[LLVMValueRef] = [synchronous_pointer]
-            raw_args_pointer: void& = (&raw_call_values[0]).cast[void&] can Unsafe.PointerCast if raw_count > 0 else (&raw_dummy_value[0]).cast[void&] can Unsafe.PointerCast
-            raw_result: LLVMValueRef = LLVMBuildCall2(builder, raw_fn_type, synchronous_pointer, raw_args_pointer, raw_count.u32(), "" if is_void_result or sret_return else "fnval.raw.call")
-            # The pointer may be that of a C function.
-            extend_narrow_arguments(raw_result, 1 if sret_return or is_error_result else 0, argument_types, ctx)
-            if sret_return:
-                add_call_type_attribute(raw_result, 1, "sret", llvm_type_of(result_type, structs, ctx), ctx)
-            elif not is_void_result:
-                if is_error_result:
-                    raw_union: mutable LLVMValueRef = LLVMGetUndef(llvm_type_of(result_type, structs, ctx))
-                    raw_union <- LLVMBuildInsertValue(builder, raw_union, raw_result, 0, "fnval.raw.status")
-                    raw_union <- LLVMBuildInsertValue(builder, raw_union, error_payload_slot, 1, "fnval.raw.payload")
-                    _ = LLVMBuildStore(builder, raw_union, result_slot)
-                else:
-                    _ = LLVMBuildStore(builder, raw_result, result_slot)
+            raw_returns_struct: bool = not is_error_result and cabi_is_aggregate(result_type)
+            raw_place: bool = sret_return and not raw_returns_struct
+            raw_crossing: mutable darray[CrossingValue] = []
+            raw_crossing.push(crossing_place(llvm_type_of(result_type, structs, ctx), ctx)) if raw_place
+            raw_crossing.push(crossing_plain(pointer_type)) if is_error_result
+            raw_crossing.extend(crossing_values)
+            raw_signature: CSignature = c_signature(raw_crossing, crossing_value(result_type, structs, ctx) if raw_returns_struct else crossing_plain(return_llvm), structs, ctx)
+            # C's form of a large struct result adds its pointer itself.
+            raw_values: darray[LLVMValueRef] = argument_values if raw_returns_struct else raw_call_values
+            raw_result: LLVMValueRef = emit_c_call(raw_signature, synchronous_pointer, raw_values, result_slot, structs, ctx, builder)
+            if is_error_result:
+                raw_union: mutable LLVMValueRef = LLVMGetUndef(llvm_type_of(result_type, structs, ctx))
+                raw_union <- LLVMBuildInsertValue(builder, raw_union, raw_result, 0, "fnval.raw.status")
+                raw_union <- LLVMBuildInsertValue(builder, raw_union, error_payload_slot, 1, "fnval.raw.payload")
+                _ = LLVMBuildStore(builder, raw_union, result_slot)
+            elif not is_void_result and not raw_returns_struct and not raw_place:
+                _ = LLVMBuildStore(builder, raw_result, result_slot)
             _ = LLVMBuildBr(builder, result_merge)
             # CLOSURE: remove the mark, load {code, env}, and call `code(env, args…)`.
             LLVMPositionBuilderAtEnd(builder, closure_block)
