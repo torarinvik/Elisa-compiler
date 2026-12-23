@@ -127,6 +127,43 @@ use the module's private types. Captures, operation arguments, replies and
 answers of any size are held by value in the suspended computation's records,
 also where the calling convention passes them by pointer.
 
+A clause may ask an effect of a handler further out. Its own row names that
+effect, as a function's does. The effect it handles does not, so an effect of a
+general library need not know what its handlers perform:
+
+```elisa
+effect Known:
+    def number(place: usize) -> i32
+
+effect Asked:
+    def number(place: usize) -> i32
+
+handler static Remembering(kept: mutable i32&) for Known:
+    def number(place: usize) -> i32 can[Asked]:
+        kept <- Asked.number(place) if kept == 0 else kept
+        kept
+
+def searched() -> i32 can[Known]:
+    Known.number(1) + Known.number(1)
+```
+
+The place that installs `Remembering` needs a handler of `Asked` around it. A
+function leaves that to its caller by naming `Asked` in its row, without a word
+of `Known`, which it handles itself:
+
+```elisa
+def whole() -> i32 can[Asked]:
+    kept: mutable i32 = 0
+    can Known with Remembering(&kept):
+        searched()
+
+def main() -> i32:
+    can Asked with Doubling(3):
+        whole() - 6
+```
+
+Checked by `test/parity/effects_and_concurrency/effects/handler_outer_effect_smoke.sh`.
+
 An installation names a handler declared in a module by its path, as in
 `with Generators::Each(...)`. `std:generators.elisa` provides generators and
 two-way coroutines on these handlers:
