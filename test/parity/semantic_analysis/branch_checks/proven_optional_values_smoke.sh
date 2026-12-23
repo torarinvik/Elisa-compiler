@@ -20,6 +20,9 @@
 # kept_past_branch_run.elisa has the blocks after which a test still counts, and
 # kept_through_loop_run.elisa the loops.
 #
+# A test in a contract proves a read only while the program runs it, so an optimized build of Stage1
+# keeps it: contracts_kept_when_read.elisa must stop there too. Stage0 does not read by a contract.
+#
 # Conditionals with an optional in a branch are owned_borrowed_branches_smoke.sh.
 set -euo pipefail
 
@@ -70,6 +73,21 @@ for level in -O0 -O2; do
         check_program stage1 "$program" "$level"
     done
     check_program stage1 copies_kept_run "$level"
+done
+
+for level in -O0 -O2; do
+    program=contracts_kept_when_read
+    compile_object stage1 "$program" "$level" || fail "stage1 $level refused $program: $(cat "$WORK/$program.stage1.log")"
+    [[ -x "$CLANG" && -f "$RUNTIME" ]] || continue
+    "$CLANG" -o "$WORK/program" "$WORK/$program.stage1.o" "$RUNTIME" || fail "stage1 $level: $program does not link"
+    "$WORK/program" || fail "stage1 $level: $program stops although it keeps its contracts"
+    arguments=()
+    for function in $(grep -o '^def \(required\|asserted\)[a-z_]*' "$FIXTURES/$program.elisa" | cut -d' ' -f2); do
+        arguments+=("$function")
+        status=0
+        ("$WORK/program" "${arguments[@]}") >/dev/null 2>&1 || status=$?
+        [[ "$status" == 134 ]] || fail "stage1 $level: $function ends with $status and not at its broken contract"
+    done
 done
 
 # The functions of FIXTURE that the checker named in LOG, in source order.
