@@ -5,6 +5,7 @@ unset ELISA_STAGE1_TIMINGS ELISA_STAGE1_TRACE
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$STAGE1"
+source "$ROOT/test/parity/shared/assertions.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-incremental-ga-cache.XXXXXX")"
 source "$ROOT/test/parity/shared/control_artifacts.sh"
 elisa_control_artifacts "$WORK"
@@ -140,7 +141,7 @@ grep -Eq 'incremental-ga-cache: input=ordinary prior=valid matched=2 eligible_bo
 assert_authority_skip_counters options-confirm-warm
 
 cache_file="$(find "$CACHE" -type f -name '*.elisa-semantic' -print -quit)"
-[[ -n "$cache_file" ]]
+[[ -n "$cache_file" ]] || failed_here
 python3 - "$cache_file" "$ROOT/src/semantic/incremental/incremental_semantic_options.elisa" <<'PY'
 from pathlib import Path
 import re
@@ -293,11 +294,11 @@ ELISA
 run_check cold "$WORK/errorful.elisa" errorful-cold
 run_check enabled "$WORK/errorful.elisa" errorful-first
 compare_without_cache_report errorful-cold errorful-first
-[[ "$(<"$WORK/errorful-first.status")" != 0 ]]
+[[ "$(<"$WORK/errorful-first.status")" != 0 ]] || failed_here
 grep -Eq 'incremental-ga-cache: input=ordinary prior=miss matched=0 eligible_bodies=2 matched_eligible_bodies=0 .*ga_walks_skipped=2 published=yes' "$WORK/errorful-first.err"
 run_check enabled "$WORK/errorful.elisa" errorful-warm
 compare_without_cache_report errorful-cold errorful-warm
-[[ "$(<"$WORK/errorful-warm.status")" != 0 ]]
+[[ "$(<"$WORK/errorful-warm.status")" != 0 ]] || failed_here
 grep -Eq 'incremental-ga-cache: input=ordinary prior=valid matched=2 eligible_bodies=2 matched_eligible_bodies=2 .*ga_walks_skipped=2 published=yes' "$WORK/errorful-warm.err"
 
 echo "incremental GA cache control OK: cold/warm diagnostic parity, direct-call replay, effect-source/panic/Global-permission skips, strict/permissive grant invalidation, forged-sidecar source revalidation, body/option invalidation, generated input, and corrupt-cache miss"

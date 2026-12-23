@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 source "$ROOT/scripts/compiler_regression_tests/sview_guard_page_runtime_inputs.sh"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-sview-runtime-inputs.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
@@ -26,12 +27,12 @@ ELISA_SVIEW_BASELINE_RUNTIME="$WORK/baseline-runtime.o"
 ELISA_SVIEW_CANDIDATE_RUNTIME="$WORK/candidate-runtime.o"
 unset ELISA_RUNTIME_OBJ || true
 sview_guard_page_resolve_runtimes /unused /unused /unused
-[[ "$SVIEW_BASELINE_RUNTIME" == "$WORK/baseline-runtime.o" ]]
-[[ "$SVIEW_CANDIDATE_RUNTIME" == "$WORK/candidate-runtime.o" ]]
+[[ "$SVIEW_BASELINE_RUNTIME" == "$WORK/baseline-runtime.o" ]] || failed_here
+[[ "$SVIEW_CANDIDATE_RUNTIME" == "$WORK/candidate-runtime.o" ]] || failed_here
 
 ELISA_SVIEW_CANDIDATE_RUNTIME="$WORK/baseline-runtime.o"
 sview_guard_page_resolve_runtimes /unused /unused /unused
-[[ "$SVIEW_BASELINE_RUNTIME" == "$SVIEW_CANDIDATE_RUNTIME" ]]
+[[ "$SVIEW_BASELINE_RUNTIME" == "$SVIEW_CANDIDATE_RUNTIME" ]] || failed_here
 
 # The legacy shared variable is deliberately refused, even if split variables
 # are also present; callers must make both runtime choices visible.

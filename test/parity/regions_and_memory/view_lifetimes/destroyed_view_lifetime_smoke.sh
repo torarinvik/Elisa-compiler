@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 source "$ROOT/test/parity/shared/run_timeout.sh"
 
@@ -101,7 +102,7 @@ for optimization in 0 2; do
             echo "accepted a borrowed enum array after destroying its $strategy backing region" >&2
             exit 1
         fi
-        [[ ! -e "$packed_output" ]]
+        [[ ! -e "$packed_output" ]] || failed_here
         rg -Fq 'value "entries" cannot be used: region dependency facts were invalidated by destroy of region "scratch"' "$WORK/packed-region.log" || {
             cat "$WORK/packed-region.log" >&2
             exit 1

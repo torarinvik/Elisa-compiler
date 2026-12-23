@@ -2,6 +2,7 @@
 # Corrupt/legacy object-cache entries must miss without corrupting compiler outputs.
 set -euo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 source "$ROOT/scripts/platform.sh"
 BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 bash "$ROOT/scripts/assert_stage1_fresh.sh" "$BIN"
@@ -21,7 +22,7 @@ fi
 grep -Eq '^\++ exit 0$' "$WORK/hit.trace"
 cmp "$WORK/cold.o" "$WORK/hit.o"
 entries=("$WORK/cache/"*.o)
-[[ ${#entries[@]} == 1 && -s "${entries[0]}" && -s "${entries[0]}.json" ]]
+[[ ${#entries[@]} == 1 && -s "${entries[0]}" && -s "${entries[0]}.json" ]] || failed_here
 printf 'corrupted cache fixture\n' > "${entries[0]}"
 bash "$ROOT/scripts/elisac_stage1.sh" -o "$WORK/recovered.o" "$WORK/fixture.elisa"
 cmp "$WORK/cold.o" "$WORK/recovered.o"
@@ -36,7 +37,7 @@ export ELISA_STAGE1_CACHE_DIR="$WORK/contract-cache"
 env -u ELISACORE_FORCE_CONTRACTS bash "$ROOT/scripts/elisac_stage1.sh" -O2 -o "$WORK/contracts-default.o" "$WORK/fixture.elisa"
 ELISACORE_FORCE_CONTRACTS=1 bash "$ROOT/scripts/elisac_stage1.sh" -O2 -o "$WORK/contracts-forced.o" "$WORK/fixture.elisa"
 contract_entries=("$WORK/contract-cache/"*.o)
-[[ ${#contract_entries[@]} == 2 ]]
+[[ ${#contract_entries[@]} == 2 ]] || failed_here
 # A transitive body edit must miss while the entry source and options stay fixed.
 export ELISA_STAGE1_CACHE_DIR="$WORK/dependency-cache"
 printf 'def leaf() -> i64:\n    return 42\n' > "$WORK/dependency.elisa"
@@ -49,7 +50,7 @@ if cmp -s "$WORK/dependency-before.o" "$WORK/dependency-after.o"; then
   exit 1
 fi
 dependency_entries=("$WORK/dependency-cache/"*.o)
-[[ ${#dependency_entries[@]} == 2 ]]
+[[ ${#dependency_entries[@]} == 2 ]] || failed_here
 # Profile contents are an auxiliary input, even when the path stays unchanged.
 export ELISA_STAGE1_CACHE_DIR="$WORK/profile-cache"
 printf 'ELISA_PGO_V1\n' > "$WORK/optimization.profile"
@@ -57,7 +58,7 @@ bash "$ROOT/scripts/elisac_stage1.sh" -O2 -fprofile-use "$WORK/optimization.prof
 printf 'ELISA_PGO_V1\nhot main\n' > "$WORK/optimization.profile"
 bash "$ROOT/scripts/elisac_stage1.sh" -O2 -fprofile-use "$WORK/optimization.profile" -o "$WORK/profile-after.o" "$WORK/fixture.elisa"
 profile_entries=("$WORK/profile-cache/"*.o)
-[[ ${#profile_entries[@]} == 2 ]]
+[[ ${#profile_entries[@]} == 2 ]] || failed_here
 printf 'invalid profile\n' > "$WORK/optimization.profile"
 if bash "$ROOT/scripts/elisac_stage1.sh" -O2 -fprofile-use "$WORK/optimization.profile" -o "$WORK/profile-invalid.o" "$WORK/fixture.elisa" >"$WORK/profile.stdout" 2>"$WORK/profile.stderr"; then
   echo 'invalid edited profile incorrectly reused a cached object' >&2
@@ -69,12 +70,12 @@ warning_fixture="$WORK/warning.elisa"
 printf 'def main() -> i64:\n    tmp: i64 = 1\n    result: i64 = tmp + 1\n    later: i64 = 3\n    return result + later\n' > "$warning_fixture"
 bash "$ROOT/scripts/elisac_stage1.sh" -Wnever-leak=strict -o "$WORK/warning-cold.o" "$warning_fixture" >"$WORK/cold.stdout" 2>"$WORK/cold.stderr"
 bash "$ROOT/scripts/elisac_stage1.sh" -Wnever-leak=strict -o "$WORK/warning-hit.o" "$warning_fixture" >"$WORK/hit.stdout" 2>"$WORK/hit.stderr"
-[[ -s "$WORK/cold.stderr" ]]
+[[ -s "$WORK/cold.stderr" ]] || failed_here
 cmp "$WORK/cold.stdout" "$WORK/hit.stdout"
 cmp "$WORK/cold.stderr" "$WORK/hit.stderr"
 cmp "$WORK/warning-cold.o" "$WORK/warning-hit.o"
 warning_entries=("$WORK/warning-cache/"*.o)
-[[ ${#warning_entries[@]} == 1 ]]
+[[ ${#warning_entries[@]} == 1 ]] || failed_here
 printf 'damaged warning stream\n' > "${warning_entries[0]}.stderr"
 bash "$ROOT/scripts/elisac_stage1.sh" -Wnever-leak=strict -o "$WORK/warning-recovered.o" "$warning_fixture" >"$WORK/recovered.stdout" 2>"$WORK/recovered.stderr"
 cmp "$WORK/cold.stdout" "$WORK/recovered.stdout"
@@ -87,5 +88,5 @@ if bash "$ROOT/scripts/elisac_stage1.sh" -o "$WORK/failure.o" "$WORK/failure.eli
   echo 'invalid fixture unexpectedly compiled' >&2
   exit 1
 fi
-[[ ! -d "$WORK/failure-cache" ]] || [[ -z "$(find "$WORK/failure-cache" -type f -print -quit)" ]]
+[[ ! -d "$WORK/failure-cache" ]] || [[ -z "$(find "$WORK/failure-cache" -type f -print -quit)" ]] || failed_here
 echo 'stage1_object_cache_integrity_smoke OK: objects and diagnostics match; damaged entries recompile; failures are not cached'

@@ -9,6 +9,7 @@
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+source "$ROOT/test/parity/shared/assertions.sh"
 STAGE0="${ELISACORE_BIN:-$ROOT/../../Go projects/Elisa-core/compiler/bin/elisac}"
 bash "$ROOT/scripts/assert_stage0_fresh.sh" "$STAGE0" || exit $?
 STAGE1="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
@@ -29,10 +30,10 @@ for optimization in 0 1 2 3; do
         [[ "$generation" != stage1 ]] || compiler="$STAGE1"
         output="$WORK/$generation-O$optimization.ll"
         "$compiler" -emit llvm "-O$optimization" -o "$output" "$SOURCE"
-        ! rg -q '!elisa\.declined|alloca void|load void|store void' "$output"
+        must_fail rg -q '!elisa\.declined|alloca void|load void|store void' "$output"
         paths_output="$WORK/$generation-paths-O$optimization.ll"
         "$compiler" -emit llvm "-O$optimization" -o "$paths_output" "$PATHS_SOURCE"
-        ! rg -q '!elisa\.declined|alloca void|load void|store void' "$paths_output"
+        must_fail rg -q '!elisa\.declined|alloca void|load void|store void' "$paths_output"
         executable="$WORK/$generation-paths-O$optimization"
         "$CLANG" -Wno-override-module "$paths_output" -o "$executable"
         "$executable"
