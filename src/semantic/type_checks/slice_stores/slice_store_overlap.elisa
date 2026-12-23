@@ -1,0 +1,182 @@
+# A comprehension stored into a slice computes each value right before it is stored:
+#
+#     values[:] <- [value * scale for value in values]
+#
+# reads each element at the moment it is replaced, and is right without a copy. A value that
+# reads another element of the same array would find it old or new, depending on the order:
+#
+#     values[1:] <- [value for value in values[:n - 1]]
+#
+# This file finds such a read. It goes by the names in the program: an element read through
+# another view of the array is read as it is at that moment, as in a loop written by hand.
+
+extend Semantic:
+    private:
+        # The slice a comprehension is stored into, and the names whose value is a known
+        # distance ahead of the count of stored values.
+        struct StoredSlice:
+            place: Ast::Expr
+            low: Ast::Expr
+            # The name of an index and the bound it starts from.
+            index_name: sview = ""
+            index_start: Ast::Expr = Ast::Expr.Absent
+
+        # Whether LEFT and RIGHT are the same name, field, element or integer, as written.
+        def names_same_place(left: Ast::Expr, right: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match left:
+                    Ast::Expr.Paren(inner, _):
+                        names_same_place(inner, right)
+                    Ast::Expr.Ident(name, _):
+                        right is Ast::Expr.Ident(other, _) and other == name
+                    Ast::Expr.IntLit(value, _):
+                        right is Ast::Expr.IntLit(other, _) and other == value
+                    Ast::Expr.Scope(object, name, _):
+                        right is Ast::Expr.Scope(other_object, other, _) and other == name and names_same_place(object, other_object)
+                    Ast::Expr.Field(object, name, _):
+                        right is Ast::Expr.Field(other_object, other, _) and other == name and names_same_place(object, other_object)
+                    Ast::Expr.Index(object, index, _):
+                        right is Ast::Expr.Index(other_object, other, _) and names_same_place(object, other_object) and names_same_place(index, other)
+                    Ast::Expr.Binary(first, operator, second, _):
+                        right is Ast::Expr.Binary(other_first, other, other_second, _) and other == operator and names_same_place(first, other_first) and names_same_place(second, other_second)
+                    _:
+                        false
+
+        # Whether the index START is certainly not before the index LOW; one left out is 0.
+        def starts_at_or_after(start: Ast::Expr, low: Ast::Expr, locals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if names_same_place(start, low)
+                first: (known: bool, value: i64) = known_integer(0) if start is Ast::Expr.Absent else constant_integer(start, locals, table)
+                bound: (known: bool, value: i64) = known_integer(0) if low is Ast::Expr.Absent else constant_integer(low, locals, table)
+                first.known and bound.known and first.value >= bound.value
+
+        # Whether going over ITERABLE while SLICE is stored reads an element that was stored
+        # already. A slice of the same array that starts no earlier is read ahead of the store.
+        def sequence_reads_stored(iterable: Ast::Expr, slice: StoredSlice&, is_nested: bool, locals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match iterable:
+                    Ast::Expr.Paren(inner, _):
+                        sequence_reads_stored(inner, slice, is_nested, locals, table)
+                    Ast::Expr.Call(Ast::Expr.Field(numbered, "enumerate", _), arguments, _, _) if arguments.count == 0:
+                        sequence_reads_stored(numbered, slice, is_nested, locals, table)
+                    Ast::Expr.Slice(sliced, low, _, _) if names_same_place(sliced, slice.place):
+                        is_nested or not starts_at_or_after(low, slice.low, locals, table)
+                    _:
+                        names_same_place(iterable, slice.place) and (is_nested or not starts_at_or_after(Ast::Expr.Absent, slice.low, locals, table))
+
+        # Whether INDEX is the place about to be stored, or one after it.
+        def is_index_at_store(index: Ast::Expr, slice: StoredSlice&, locals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if slice.index_name == ""
+                match index:
+                    Ast::Expr.Paren(inner, _):
+                        is_index_at_store(inner, slice, locals, table)
+                    Ast::Expr.Ident(name, _):
+                        name == slice.index_name and starts_at_or_after(slice.index_start, slice.low, locals, table)
+                    Ast::Expr.Binary(first, TokenKind.Plus, second, _):
+                        # `low + index`, for an index that starts at 0 or later.
+                        starts_first: bool = starts_at_or_after(slice.index_start, Ast::Expr.Absent, locals, table)
+                        counts: bool = (ident_name_of(first) == slice.index_name and names_same_place(second, slice.low)) or (ident_name_of(second) == slice.index_name and names_same_place(first, slice.low))
+                        return true if starts_first and counts
+                        ahead: (known: bool, value: i64) = constant_integer(second, locals, table)
+                        ahead.known and ahead.value >= 0 and is_index_at_store(first, slice, locals, table)
+                    _:
+                        false
+
+        # Whether a value computed by EXPRESSION reads an element of SLICE's array other than
+        # the one about to be stored.
+        def value_reads_stored(expression: Ast::Expr, slice: StoredSlice&, locals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if names_same_place(expression, slice.place)
+                match expression:
+                    Ast::Expr.Index(object, index, _):
+                        return true if value_reads_stored(index, slice, locals, table)
+                        return not is_index_at_store(index, slice, locals, table) if names_same_place(object, slice.place)
+                        value_reads_stored(object, slice, locals, table)
+                    Ast::Expr.Field(object, name, _):
+                        is_length: bool = name in {"len", "count"} and names_same_place(object, slice.place)
+                        not is_length and value_reads_stored(object, slice, locals, table)
+                    Ast::Expr.Paren(inner, _) | Ast::Expr.Unary(_, inner, _) | Ast::Expr.Move(inner, _):
+                        value_reads_stored(inner, slice, locals, table)
+                    Ast::Expr.Slice(object, low, high, _):
+                        value_reads_stored(object, slice, locals, table) or value_reads_stored(low, slice, locals, table) or value_reads_stored(high, slice, locals, table)
+                    Ast::Expr.Binary(first, _, second, _) | Ast::Expr.Refinement(first, second, _):
+                        value_reads_stored(first, slice, locals, table) or value_reads_stored(second, slice, locals, table)
+                    Ast::Expr.If(condition, then_value, else_value, _):
+                        value_reads_stored(condition, slice, locals, table) or value_reads_stored(then_value, slice, locals, table) or value_reads_stored(else_value, slice, locals, table)
+                    Ast::Expr.Call(callee, arguments, _, _):
+                        value_reads_stored(callee, slice, locals, table) or any_reads_stored(arguments, slice, locals, table)
+                    Ast::Expr.Array(elements, _) | Ast::Expr.Tuple(elements, _) | Ast::Expr.SetLit(elements, _):
+                        any_reads_stored(elements, slice, locals, table)
+                    Ast::Expr.IndexN(object, arguments, _):
+                        value_reads_stored(object, slice, locals, table) or any_reads_stored(arguments, slice, locals, table)
+                    Ast::Expr.Construct(_, fields, _):
+                        any field in fields where value_reads_stored(field.value, slice, locals, table)
+                    Ast::Expr.RecordUpdate(base, fields, _):
+                        value_reads_stored(base, slice, locals, table) or (any field in fields where value_reads_stored(field.value, slice, locals, table))
+                    Ast::Expr.Comprehension(variable, iterable, condition, body, _, _):
+                        inner: StoredSlice = StoredSlice{place: slice.place, low: slice.low, index_name: "" if variable == slice.index_name else slice.index_name, index_start: slice.index_start}
+                        value_reads_stored(iterable, slice, locals, table) or value_reads_stored(condition, inner, locals, table) or value_reads_stored(body, inner, locals, table)
+                    Ast::Expr.Block(statements, value, _, _):
+                        any_statement_reads_stored(statements, slice, locals, table) or value_reads_stored(value, slice, locals, table)
+                    Ast::Expr.GetElse(guarded, recovery, _):
+                        value_reads_stored(guarded, slice, locals, table) or any_statement_reads_stored(recovery, slice, locals, table)
+                    Ast::Expr.Match(scrutinee, arms, _) | Ast::Expr.Catch(scrutinee, arms, _):
+                        value_reads_stored(scrutinee, slice, locals, table) or (any arm in arms where value_reads_stored(arm.guard, slice, locals, table) or any_statement_reads_stored(arm.body, slice, locals, table))
+                    _:
+                        false
+
+        def any_reads_stored(expressions: darray[Ast::Expr], slice: StoredSlice&, locals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                any expression in expressions where value_reads_stored(expression, slice, locals, table)
+
+        # `value_reads_stored` for the statements of a block inside the value.
+        def any_statement_reads_stored(statements: darray[Ast::Stmt], slice: StoredSlice&, locals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                any statement in statements where statement_reads_stored(statement, slice, locals, table)
+
+        def statement_reads_stored(statement: Ast::Stmt, slice: StoredSlice&, locals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match statement:
+                    Ast::Stmt.Expr(expression, _) | Ast::Stmt.Contract(_, expression, _) | Ast::Stmt.VarDecl(_, _, expression, _):
+                        value_reads_stored(expression, slice, locals, table)
+                    Ast::Stmt.Assign(target, _, value, _):
+                        value_reads_stored(target, slice, locals, table) or value_reads_stored(value, slice, locals, table)
+                    Ast::Stmt.Return(returned, _):
+                        returned is value and value_reads_stored(value, slice, locals, table)
+                    Ast::Stmt.If(condition, then_body, else_body, _):
+                        value_reads_stored(condition, slice, locals, table) or any_statement_reads_stored(then_body, slice, locals, table) or any_statement_reads_stored(else_body, slice, locals, table)
+                    Ast::Stmt.While(condition, body, _) | Ast::Stmt.For(_, _, condition, body, _):
+                        value_reads_stored(condition, slice, locals, table) or any_statement_reads_stored(body, slice, locals, table)
+                    Ast::Stmt.Block(_, _, _, body, _):
+                        any_statement_reads_stored(body, slice, locals, table)
+                    Ast::Stmt.Match(scrutinee, arms, _):
+                        value_reads_stored(scrutinee, slice, locals, table) or (any arm in arms where value_reads_stored(arm.guard, slice, locals, table) or any_statement_reads_stored(arm.body, slice, locals, table))
+                    _:
+                        false
+
+        # The name in VARIABLES that counts with the stored values, when a comprehension has the
+        # single clause `for VARIABLES in ITERABLE`: a range's own, or the number `enumerate`
+        # gives, which starts at 0.
+        def counting_index(place: Ast::Expr, low: Ast::Expr, variables: darray[sview @source], iterable: Ast::Expr) -> StoredSlice:
+            can Abort.Panic:
+                match iterable:
+                    Ast::Expr.Binary(start, TokenKind.RangeLt, _, _) | Ast::Expr.Binary(start, TokenKind.RangeLe, _, _) if variables.count == 1:
+                        StoredSlice{place: place, low: low, index_name: variables[0], index_start: start}
+                    Ast::Expr.Call(Ast::Expr.Field(_, "enumerate", _), _, _, _) if variables.count == 2:
+                        StoredSlice{place: place, low: low, index_name: variables[0]}
+                    _:
+                        StoredSlice{place: place, low: low}
+
+        # Whether FILL, the loops of a comprehension stored into PLACE from LOW on, reads an
+        # element of PLACE other than the one about to be stored.
+        def fill_reads_stored(fill: Ast::Stmt, place: Ast::Expr, low: Ast::Expr, is_inner: bool, locals: darray[ViewArgumentLocal]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if fill is Ast::Stmt.For(_, variables, iterable, body, _):
+                    is_nested: bool = is_inner or body[0] is Ast::Stmt.For(_, _, _, _, _)
+                    slice: StoredSlice = StoredSlice{place: place, low: low} if is_nested else counting_index(place, low, variables, iterable)
+                    return true if sequence_reads_stored(iterable, slice, is_nested, locals, table)
+                    if body[0] is Ast::Stmt.Assign(_, _, value, _):
+                        return value_reads_stored(value, slice, locals, table)
+                    return fill_reads_stored(body[0], place, low, true, locals, table)
+                false
