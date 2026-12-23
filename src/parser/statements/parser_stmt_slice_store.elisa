@@ -1,0 +1,234 @@
+# Stage1 parser — storing into a slice: `target[low:high] <- source`. The statement becomes the
+# block of element stores that parser/ast/slice_stores.elisa describes. What the statement
+# cannot mean whatever the types are is refused here; the slice store check does the rest.
+
+extend Parser:
+    private:
+        # An assignment up to its value: the target, the operator, where the value starts and
+        # where the statement does. PROPAGATES_ABSENCE: the value is a `get` without an `else`.
+        # NAME_INDEX tells the names made for one slice store from those of the others.
+        struct AssignmentHead:
+            target: Ast::Expr
+            operator_token: Token
+            value_token: Token
+            pos: Ast::Pos
+            propagates_absence: bool = false
+            name_index: usize = 0
+
+        # `TARGET OPERATOR VALUE`: a slice store when TARGET is a slice, else an assignment.
+        def assignment_statement(parser: lmut Parser, head: AssignmentHead, value: Ast::Expr) -> Ast::Stmt:
+            can Abort.Panic, Memory.Allocate:
+                if head.target is Ast::Expr.Slice(_, _, _, _):
+                    if head.operator_token.kind == TokenKind.Assign:
+                        parser <- parser.error_removed(head.operator_token, "`=` gives a new name its value; write `<-` to store into the elements of a slice")
+                        return (Ast::Stmt.Expr(value, head.pos))
+                    if head.propagates_absence:
+                        parser <- parser.error_removed(head.value_token, "give the value of `get` a name first, and store that into the slice")
+                    rebind stored: Ast::Stmt, parser = parser.slice_store_statement(head, value)
+                    return stored
+                return (Ast::Stmt.Assign(head.target, head.operator_token.kind, keep_assigned_get(value, head.propagates_absence, head.value_token), head.pos))
+
+        # Refuses the comma-separated TARGETS of one assignment when a slice is among them.
+        def refuse_slice_among_targets(parser: lmut Parser, targets: darray[Ast::Expr]&, token: Token) -> void:
+            can Abort.Panic, Memory.Allocate:
+                for target in targets |parser|:
+                    if target is Ast::Expr.Slice(_, _, _, _):
+                        parser <- parser.error_removed(token, "a slice cannot be one of several targets; store into it in a statement of its own")
+                        return
+
+        # `output[key] <- value for value in values`: a `for` after the value of an assignment
+        # whose target is a slice or an element. Refuses it, naming the list to write instead.
+        def refuse_unbracketed_values(parser: lmut Parser, head: AssignmentHead) -> bool:
+            can Abort.Panic, Memory.Allocate:
+                for_token: Token = parser.cursor()
+                return false if parser.peek() != TokenKind.Ident or Lexer::text_or_empty(for_token, parser.source, parser.source_length) != "for"
+                stores_elements: bool = match head.target:
+                    Ast::Expr.Slice(_, _, _, _) | Ast::Expr.Index(_, _, _): true
+                    _: false
+                return false if not stores_elements
+                last: mutable Token = for_token
+                while parser.peek() != TokenKind.Newline and parser.peek() != TokenKind.Eof |parser, last|:
+                    rebind last, parser = parser.advance()
+                values: sview = Lexer::source_view_or_empty(parser.source, parser.source_length, head.value_token.start.usize(), last.start.usize() + last.length.usize())
+                stored: sview = parser.assigned_slice_text(head)
+                message: sview @source = parser.removed_sentence(["values made by a `for` are stored as a list, into a slice: write `", stored, " <- [", values, "]`"])
+                parser <- parser.error_removed(for_token, message)
+                return true
+
+        # The target of HEAD as it is written, or a slice in general when it is no slice.
+        def assigned_slice_text(parser: Parser&, head: AssignmentHead) -> sview:
+            can Abort.Panic:
+                return "target[low:high]" if not (head.target is Ast::Expr.Slice(_, _, _, _))
+                start: usize = head.pos.offset.usize()
+                text: sview = Lexer::source_view_or_empty(parser.source, parser.source_length, start, head.operator_token.start.usize())
+                length: usize = while length > 0 and text[length - 1] == ' ' |length: usize = text.len| -> length:
+                    length <- length - 1
+                return text[0:length]
+
+        # The block for the slice store WRITTEN with VALUE on the right.
+        def slice_store_statement(parser: lmut Parser, written: AssignmentHead, value: Ast::Expr) -> Ast::Stmt:
+            can Abort.Panic, Memory.Allocate:
+                head: AssignmentHead = AssignmentHead{..written, name_index: Ast::expr_pos(value).offset.usize()}
+                match value:
+                    Ast::Expr.Paren(inner, _):
+                        rebind stored: Ast::Stmt, parser = parser.slice_store_statement(head, inner)
+                        return stored
+                    Ast::Expr.If(condition, then_value, else_value, _):
+                        rebind then_store: Ast::Stmt, parser = parser.slice_store_statement(head, then_value)
+                        rebind else_store: Ast::Stmt, parser = parser.slice_store_statement(head, else_value)
+                        then_body: darray[Ast::Stmt] @source = [then_store]
+                        else_body: darray[Ast::Stmt] @source = [else_store]
+                        return (Ast::Stmt.If(condition, then_body, else_body, head.pos))
+                    Ast::Expr.Block(statements, block_value, _, _):
+                        rebind closing_store: Ast::Stmt, parser = parser.slice_store_statement(head, block_value)
+                        parser <- parser.refuse_hidden_target_names(head, statements)
+                        block_body: mutable darray[Ast::Stmt] @source = [statement for statement in statements]
+                        block_body.push(closing_store)
+                        no_else: darray[Ast::Stmt] @source = []
+                        return (Ast::Stmt.If((Ast::Expr.BoolLit(true, Ast::pos_at_line(0))), block_body, no_else, head.pos))
+                    Ast::Expr.Comprehension(_, _, _, _, comprehension_pos, scope_id) if parser.is_list_comprehension(comprehension_pos, scope_id):
+                        rebind filled: Ast::Stmt, parser = parser.slice_fill(head, value, scope_id)
+                        return filled
+                    Ast::Expr.Array(elements, _):
+                        rebind listed: Ast::Stmt, parser = parser.slice_store_of_values(head, elements)
+                        return listed
+                    _:
+                        pass
+                if for_iterable_has_range_shape(value):
+                    parser <- parser.error_removed(head.value_token, "a range is no list of values: write `[index for index in ...]` with the range in it")
+                    return (Ast::Stmt.Expr(value, head.pos))
+                if slice_store_literal(value):
+                    one_value: darray[Ast::Stmt] @source = [(Ast::Stmt.Expr(value, head.pos))]
+                    return parser.slice_store_block(head, SliceStores::ONE_VALUE, one_value, 0)
+                if head.operator_token.kind != TokenKind.LArrow:
+                    parser <- parser.error_removed(head.operator_token, "only a list of values can be combined with the elements of a slice: write `[value for value in ...]` with the sequence in it")
+                    return (Ast::Stmt.Expr(value, head.pos))
+                item: sview @source = parser.machine_generated_name(SliceStores::ITEM_PREFIX, head.name_index)
+                variables: darray[sview @source] @source = [item]
+                element: darray[Ast::Stmt] @source = parser.slice_store_element(head, (Ast::Expr.Ident(item, head.pos)))
+                copied: darray[Ast::Stmt] @source = [(Ast::Stmt.For("", variables, value, element, head.pos))]
+                return parser.slice_store_block(head, SliceStores::COPY, copied, 1)
+
+        # A number, a truth value or a character: one value, whatever the slice holds.
+        def slice_store_literal(value: Ast::Expr) -> bool:
+            match value:
+                Ast::Expr.IntLit(_, _) | Ast::Expr.FloatLit(_, _) | Ast::Expr.BoolLit(_, _) | Ast::Expr.CharLit(_, _): true
+                Ast::Expr.Unary(TokenKind.Minus, operand, _): slice_store_literal(operand)
+                _: false
+
+        # Whether the comprehension at COMPREHENSION_POS is a list in brackets, not a query, a
+        # set or a dict.
+        def is_list_comprehension(parser: Parser&, comprehension_pos: Ast::Pos, scope_id: u32) -> bool:
+            scope_id != Ast::query_scope_id_from_offset(comprehension_pos.offset) and not parser.comprehension_is_marked(scope_id, "__brace_comprehension")
+
+        # Whether the comprehension with SCOPE_ID has the annotation MARK.
+        def comprehension_is_marked(parser: Parser&, scope_id: u32, mark: sview) -> bool:
+            any row in parser.enum_annotations where row.owner == mark and Ast::query_scope_id_from_offset(row.offset) == scope_id
+
+        # The name of the count of stored values.
+        def slice_store_position(parser: mutable Parser&, head: AssignmentHead) -> sview @source can[Abort.Panic, Memory.Allocate]:
+            parser.machine_generated_name(SliceStores::POSITION_PREFIX, head.name_index)
+
+        # The statements that store VALUE as the next element and count it.
+        def slice_store_element(parser: mutable Parser&, head: AssignmentHead, value: Ast::Expr) -> darray[Ast::Stmt] @source:
+            can Abort.Panic, Memory.Allocate:
+                position: Ast::Expr = (Ast::Expr.Ident(parser.slice_store_position(head), head.pos))
+                next: Ast::Expr = (Ast::Expr.Binary(position, TokenKind.Plus, (Ast::Expr.IntLit(1, head.pos)), head.pos))
+                element: Ast::Expr = (Ast::Expr.Index(slice_store_place(head.target), position, head.pos))
+                return [
+                    (Ast::Stmt.Assign(element, head.operator_token.kind, value, head.pos)),
+                    (Ast::Stmt.Assign(position, TokenKind.LArrow, next, head.pos))
+                ]
+
+        # The place TARGET is a slice of.
+        def slice_store_place(target: Ast::Expr) -> Ast::Expr:
+            match target:
+                Ast::Expr.Slice(place, _, _, _): place
+                _: target
+
+        # The block that holds STORES, whose loops go over SEQUENCE_COUNT sequences.
+        def slice_store_block(parser: mutable Parser&, head: AssignmentHead, form: sview @source, stores: darray[Ast::Stmt] @source, sequence_count: usize) -> Ast::Stmt:
+            can Abort.Panic, Memory.Allocate:
+                position: sview @source = parser.slice_store_position(head)
+                clause: mutable darray[sview @source] @source = [form, position]
+                for sequence in 0..<sequence_count * SliceStores::NAMES_PER_SEQUENCE |parser, clause|:
+                    clause.push(parser.machine_generated_name(SliceStores::SEQUENCE_PREFIX, head.name_index + sequence))
+                position_type: Ast::Expr = (Ast::Expr.Unary(TokenKind.Mutable, (Ast::Expr.Ident("i64", head.pos)), head.pos))
+                body: mutable darray[Ast::Stmt] @source = [(Ast::Stmt.Expr(head.target, head.pos))]
+                body.push((Ast::Stmt.VarDecl(position, position_type, (Ast::Expr.IntLit(0, head.pos)), head.pos))) if sequence_count > 0
+                body.extend(stores)
+                return (Ast::Stmt.Block(SliceStores::BLOCK_KIND, clause, "", body, head.pos))
+
+        # Whether ELEMENT of a list is `...values`, which stands for any number of them.
+        def is_spread_element(element: Ast::Expr) -> bool:
+            match element:
+                Ast::Expr.Unary(TokenKind.Ellipsis, _, _): true
+                _: false
+
+        # The block for the array literal ELEMENTS: one store for each.
+        def slice_store_of_values(parser: lmut Parser, head: AssignmentHead, elements: darray[Ast::Expr]) -> Ast::Stmt:
+            can Abort.Panic, Memory.Allocate:
+                parser <- parser.error_removed(head.value_token, "an empty list stores nothing; to clear the elements, write `[0 for _ in output]` with the slice for `output`") if elements.count == 0
+                spreads: bool = any element in elements where is_spread_element(element)
+                if spreads:
+                    parser <- parser.error_removed(head.value_token, "a list with `...` in it has no length known here: store each part into a slice of its own")
+                stores: mutable darray[Ast::Stmt] @source = []
+                for index in 0..<elements.count |stores|:
+                    place: Ast::Expr = (Ast::Expr.Index(slice_store_place(head.target), slice_store_index(head.target, index.i64()), head.pos))
+                    stores.push((Ast::Stmt.Assign(place, head.operator_token.kind, elements[index], head.pos)))
+                return parser.slice_store_block(head, SliceStores::VALUES, stores, 0)
+
+        # The index the element OFFSET places into the slice TARGET has in what is sliced.
+        def slice_store_index(target: Ast::Expr, offset: i64) -> Ast::Expr:
+            match target:
+                Ast::Expr.Slice(_, Ast::Expr.IntLit(low, _), _, pos): (Ast::Expr.IntLit(low + offset, pos))
+                Ast::Expr.Slice(_, Ast::Expr.Absent, _, pos): (Ast::Expr.IntLit(offset, pos))
+                Ast::Expr.Slice(_, low, _, pos): (Ast::Expr.Binary(low, TokenKind.Plus, (Ast::Expr.IntLit(offset, pos)), pos))
+                _: target
+
+        # The block for the list comprehension VALUE: its `for` clauses as loops around the store.
+        def slice_fill(parser: lmut Parser, head: AssignmentHead, value: Ast::Expr, scope_id: u32) -> Ast::Stmt:
+            can Abort.Panic, Memory.Allocate:
+                parser <- parser.error_removed(head.value_token, "the values of a slice store are computed in order; `by par` cannot be part of it") if parser.comprehension_is_marked(scope_id, "__parallel_comprehension")
+                bound: mutable darray[sview @source] @source = []
+                rebind loops: Ast::Stmt, parser = parser.slice_fill_loops(head, value, &bound)
+                hides_target: bool = any name in bound where machine_expr_mentions_ident(slice_store_place(head.target), name)
+                parser <- parser.error_removed(head.value_token, "a name after `for` is also used in the slice that is stored into; give it another name") if hides_target
+                stores: darray[Ast::Stmt] @source = [loops]
+                return parser.slice_store_block(head, SliceStores::FILL, stores, slice_fill_clause_count(value))
+
+        # The number of `for` clauses of the comprehension VALUE.
+        def slice_fill_clause_count(value: Ast::Expr) -> usize:
+            match value:
+                Ast::Expr.Comprehension(body: Ast::Expr.Unary(TokenKind.Ellipsis, nested, _), _): 1 + slice_fill_clause_count(nested)
+                _: 1
+
+        # The loops of the comprehension VALUE. BOUND holds the names of the clauses around it
+        # and receives its own: a sequence that depends on one has no length known beforehand.
+        def slice_fill_loops(parser: lmut Parser, head: AssignmentHead, value: Ast::Expr, bound: mutable darray[sview @source]&) -> Ast::Stmt:
+            can Abort.Panic, Memory.Allocate:
+                if value is Ast::Expr.Comprehension(variable, iterable, condition, body, _, scope_id):
+                    parser <- parser.error_removed(head.value_token, "a filter leaves the number of values open, and a slice takes a known number; collect the values with `kept = [...]` first and store `kept[:]`") if not (condition is Ast::Expr.Absent)
+                    depends: bool = any name in bound where machine_expr_mentions_ident(iterable, name)
+                    parser <- parser.error_removed(head.value_token, "the length of an inner `for` depends on an outer one, so the number of values is not known beforehand; store each part into a slice of its own") if depends
+                    variables: mutable darray[sview @source] @source = [variable]
+                    variables.extend([row.owner for row in parser.enum_annotations if row.name == "__query_binder" and Ast::query_scope_id_from_offset(row.offset) == scope_id])
+                    bound.extend(variables)
+                    if body is Ast::Expr.Unary(operator, nested, _) and operator == TokenKind.Ellipsis:
+                        rebind inner: Ast::Stmt, parser = parser.slice_fill_loops(head, nested, bound)
+                        nested_body: darray[Ast::Stmt] @source = [inner]
+                        return (Ast::Stmt.For("", variables, iterable, nested_body, head.pos))
+                    return (Ast::Stmt.For("", variables, iterable, parser.slice_store_element(head, body), head.pos))
+                parser <- parser.error_removed(head.value_token, "a list with `...` in it has no length known here: store each part into a slice of its own")
+                return (Ast::Stmt.Expr(value, head.pos))
+
+        # Refuses a local of STATEMENTS, the lines before a value, that hides a name of the slice.
+        def refuse_hidden_target_names(parser: lmut Parser, head: AssignmentHead, statements: darray[Ast::Stmt]&) -> void:
+            can Abort.Panic, Memory.Allocate:
+                hides_target: bool = any statement in statements where slice_store_hides_target(statement, head.target)
+                parser <- parser.error_removed(head.value_token, "a local of this block has a name that the slice uses too; give it another name") if hides_target
+
+        def slice_store_hides_target(statement: Ast::Stmt, target: Ast::Expr) -> bool:
+            match statement:
+                Ast::Stmt.VarDecl(name, _, _, _): machine_expr_mentions_ident(target, name)
+                _: false

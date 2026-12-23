@@ -1,0 +1,180 @@
+# Stage1 backend — what a slice store reads: the views it copies from or goes over, the ranges
+# it counts through, and whether computing a value may move the elements being stored.
+# Continues codegen_stmt_slice_store.elisa.
+
+extend Backend:
+    private:
+        # The view the elements of SEQUENCE are read through: a `view[T]` of an array or a
+        # `darray`, a string's own `sview`. Unmodeled where they do not lie in a row.
+        def sequence_view_type(sequence: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            given: ValueType = expression_type(sequence, local_scope, fns, structs, generics)
+            held: ValueType = ref_target_of(given, structs) if given.kind == TypeKind.Ref else given
+            match held.kind:
+                TypeKind.View | TypeKind.SView: held
+                TypeKind.CStr: ValueType{kind: TypeKind.SView, bits: 0}
+                TypeKind.DArray: intern_view_type(darray_element_of(held, structs), structs)
+                TypeKind.Array: intern_view_type(array_element_of(held, structs), structs)
+                _: unmodeled_type()
+
+        def sequence_element_type(view_type: ValueType, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            ValueType{kind: TypeKind.Unsigned, bits: 8} if view_type.kind == TypeKind.SView else view_element_of(view_type, structs)
+
+        def emit_sequence_view(sequence: Expr, view_type: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if view_type.kind == TypeKind.Unmodeled
+            given: ValueType = expression_type(sequence, local_scope, fns, structs, generics)
+            is_view: bool = given.kind == TypeKind.View or given.kind == TypeKind.SView
+            whole: Expr = sequence if is_view else Expr.Slice(sequence, Expr.Absent, Expr.Absent, Ast::expr_pos(sequence))
+            emit_expression(whole, view_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+
+        # Makes VALUE a local called NAME.
+        def declare_evaluated(name: sview @source, value: LLVMValueRef, value_type: ValueType, local_scope: mutable Scope&, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate]:
+            slot: LLVMValueRef = build_entry_alloca(builder, LLVMTypeOf(value), "slice.store.sequence")
+            _ = LLVMBuildStore(builder, value, slot)
+            declare_local(local_scope, name, slot, value_type)
+
+        # Evaluates what the loops of FILL go over, the outer loop's first, into locals with the
+        # names in CLAUSE; false where one has no length.
+        def evaluate_sequences(fill: Stmt, clause: darray[sview @source] @source, sequences: mutable EvaluatedSequences&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if fill is Stmt.For(_, _, iterable, body, _):
+                first_name: usize = SliceStores::FIRST_SEQUENCE_NAME + sequences.iterables.count * SliceStores::NAMES_PER_SEQUENCE
+                return false if first_name + SliceStores::NAMES_PER_SEQUENCE > clause.count
+                names: darray[sview @source] @source = [clause[first_name + index] for index in 0..<SliceStores::NAMES_PER_SEQUENCE]
+                return false if not (evaluate_sequence(iterable, names, sequences, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+                return evaluate_sequences(body[0], clause, sequences, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            true
+
+        def evaluate_sequence(sequence: Expr, names: darray[sview @source] @source, sequences: mutable EvaluatedSequences&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match sequence:
+                Expr.Paren(inner, _):
+                    return evaluate_sequence(inner, names, sequences, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                Expr.Binary(Expr.Binary(low, operator, high, _), TokenKind.Range, step, pos):
+                    return evaluate_range(low, operator, high, step, pos, names, sequences, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                Expr.Binary(low, operator, high, pos) if operator == TokenKind.RangeLt or operator == TokenKind.RangeLe or operator == TokenKind.RangeGt:
+                    return evaluate_range(low, operator, high, Expr.Absent, pos, names, sequences, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                Expr.Call(Expr.Field(numbered, "enumerate", method_pos), arguments, labels, pos) if arguments.count == 0:
+                    counted: bool = evaluate_view(numbered, names[0], sequences, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                    return false if not counted
+                    last: usize = sequences.iterables.count - 1
+                    sequences.iterables[last] <- Expr.Call(Expr.Field(sequences.iterables[last], "enumerate", method_pos), arguments, labels, pos)
+                    return true
+                _:
+                    return evaluate_view(sequence, names[0], sequences, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+
+        def evaluate_view(sequence: Expr, name: sview @source, sequences: mutable EvaluatedSequences&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            view_type: ValueType = sequence_view_type(sequence, local_scope, fns, structs, generics)
+            if (emit_sequence_view(sequence, view_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is view:
+                declare_evaluated(name, view, view_type, local_scope, builder)
+                sequences.iterables.push(Expr.Ident(name, Ast::expr_pos(sequence)))
+                sequences.counts.push(darray_size_value_i64(LLVMBuildExtractValue(builder, view, 1, "slice.store.sequence.count"), ctx, builder, "slice.store.sequence.length"))
+                return true
+            false
+
+        # Evaluates the bounds of the range LOW OPERATOR HIGH and its STEP, Absent for one, in
+        # the type a `for` loop over it counts in.
+        def evaluate_range(low: Expr, operator: TokenKind, high: Expr, step: Expr, pos: Ast::Pos, names: darray[sview @source] @source, sequences: mutable EvaluatedSequences&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            counter: ValueType = ValueType{kind: TypeKind.Signed, bits: structs.target.target_pointer_bits, spelling: ScalarSpelling.Int}
+            resolved: ValueType = resolve_type(low, resolve_type(high, counter, local_scope, fns, structs, generics), local_scope, fns, structs, generics)
+            index_type: ValueType = ref_target_of(resolved, structs) if resolved.kind == TypeKind.Ref else resolved
+            return false if not is_integer_type(index_type)
+            has_step: bool = not (step is Expr.Absent)
+            written: darray[Expr] = [low, high, step] if has_step else [low, high]
+            bounds: mutable darray[LLVMValueRef] = []
+            for index in 0..<written.count |bounds, local_scope, structs, generics|:
+                computed: LLVMValueRef? = emit_expression_coerced(written[index], index_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                if computed is bound:
+                    bounds.push(bound)
+                    declare_evaluated(names[index], bound, index_type, local_scope, builder)
+                else:
+                    return false
+            range: Expr = Expr.Binary(Expr.Ident(names[0], pos), operator, Expr.Ident(names[1], pos), pos)
+            sequences.iterables.push(Expr.Binary(range, TokenKind.Range, Expr.Ident(names[2], pos), pos) if has_step else range)
+            sequences.counts.push(emit_range_count(bounds, operator, index_type, ctx, builder))
+            true
+
+        # How many integers the loop over a range visits, as an `i64`. BOUNDS are its low bound,
+        # its high bound and, where it has one, its step.
+        def emit_range_count(bounds: darray[LLVMValueRef]&, operator: TokenKind, index_type: ValueType, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate]:
+            is_signed: bool = index_type.kind == TypeKind.Signed
+            first: LLVMValueRef = bounds[1] if operator == TokenKind.RangeGt else bounds[0]
+            last: LLVMValueRef = bounds[0] if operator == TokenKind.RangeGt else bounds[1]
+            below: i32 = LLVMIntPredicate::SLT if is_signed else LLVMIntPredicate::ULT
+            not_above: i32 = LLVMIntPredicate::SLE if is_signed else LLVMIntPredicate::ULE
+            is_inclusive: bool = operator == TokenKind.RangeLe
+            wide: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
+            zero: LLVMValueRef = llvm_constant_integer(wide, 0, 0)
+            one: LLVMValueRef = llvm_constant_integer(wide, 1, 0)
+            runs: LLVMValueRef = LLVMBuildICmp(builder, not_above if is_inclusive else below, first, last, "slice.store.range.runs")
+            distance: LLVMValueRef = darray_size_value_i64(LLVMBuildSub(builder, last, first, "slice.store.range.distance"), ctx, builder, "slice.store.range.length")
+            # The last index visited is this far from the first at most.
+            span: LLVMValueRef = distance if is_inclusive else LLVMBuildSub(builder, distance, one, "slice.store.range.span")
+            if bounds.count < 3:
+                # `0..=MAX` visits more integers than an `i64` holds, and no slice is as long.
+                most: LLVMValueRef = llvm_constant_integer(wide, 18446744073709551615u64, 0)
+                is_most: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, span, most, "slice.store.range.most")
+                visited: LLVMValueRef = LLVMBuildSelect(builder, is_most, most, LLVMBuildAdd(builder, span, one, "slice.store.range.next"), "slice.store.range.visited")
+                return LLVMBuildSelect(builder, runs, visited, zero, "slice.store.range.count")
+            # The loop takes a step below zero for its size, and does not run with a step of zero.
+            step_zero: LLVMValueRef = llvm_constant_integer(LLVMTypeOf(bounds[2]), 0, 0)
+            is_negative: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::SLT, bounds[2], step_zero, "slice.store.step.negative")
+            size: LLVMValueRef = LLVMBuildSelect(builder, is_negative, LLVMBuildNeg(builder, bounds[2], "slice.store.step.negated"), bounds[2], "slice.store.step.size") if is_signed else bounds[2]
+            moves: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::NE, size, step_zero, "slice.store.step.moves")
+            divisor: LLVMValueRef = LLVMBuildSelect(builder, moves, darray_size_value_i64(size, ctx, builder, "slice.store.step.wide"), one, "slice.store.step.divisor")
+            steps: LLVMValueRef = LLVMBuildAdd(builder, LLVMBuildUDiv(builder, span, divisor, "slice.store.range.steps"), one, "slice.store.range.visited")
+            LLVMBuildSelect(builder, LLVMBuildAnd(builder, runs, moves, "slice.store.range.moves"), steps, zero, "slice.store.range.count")
+
+        # Whether the elements STORE writes may move while the values of FILL are computed: they
+        # lie in a `darray`, and a value calls something that might make that grow. Each store
+        # then finds the element anew, with the check an index has.
+        def slice_may_move(store: SliceStores::SliceStore, fill: Stmt, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if not lies_in_darray(store.target, local_scope, fns, structs, generics)
+            match SliceStores::element_store(fill):
+                Stmt.Assign(_, _, value, _): not computes_quietly(value, local_scope, fns, structs, generics)
+                _: true
+
+        # Whether PLACE is a `darray` or an element, or a part of an element, of one.
+        def lies_in_darray(place: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            given: ValueType = expression_type(place, local_scope, fns, structs, generics)
+            held: ValueType = ref_target_of(given, structs) if given.kind == TypeKind.Ref else given
+            return true if held.kind == TypeKind.DArray
+            return false if held.kind == TypeKind.View
+            match place:
+                Expr.Index(object, _, _) | Expr.Field(object, _, _) | Expr.Paren(object, _): lies_in_darray(object, local_scope, fns, structs, generics)
+                _: false
+
+        # Whether computing VALUE runs no code that could make an array grow.
+        def computes_quietly(value: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match value:
+                Expr.Absent | Expr.IntLit(_, _) | Expr.FloatLit(_, _) | Expr.StringLit(_, _) | Expr.CharLit(_, _) | Expr.BoolLit(_, _) | Expr.ShorthandMember(_, _) | Expr.Ident(_, _) | Expr.Scope(_, _, _):
+                    true
+                Expr.Field(inner, _, _) | Expr.Paren(inner, _) | Expr.Unary(_, inner, _) | Expr.Move(inner, _):
+                    computes_quietly(inner, local_scope, fns, structs, generics)
+                Expr.Index(first, second, _) | Expr.Binary(first, _, second, _):
+                    computes_quietly(first, local_scope, fns, structs, generics) and computes_quietly(second, local_scope, fns, structs, generics)
+                Expr.Slice(object, low, high, _) | Expr.If(object, low, high, _):
+                    computes_quietly(object, local_scope, fns, structs, generics) and computes_quietly(low, local_scope, fns, structs, generics) and computes_quietly(high, local_scope, fns, structs, generics)
+                Expr.Construct(_, fields, _):
+                    all field in fields where computes_quietly(field.value, local_scope, fns, structs, generics)
+                Expr.Call(Expr.Ident(name, _), arguments, _, _) | Expr.Call(Expr.Scope(_, name, _), arguments, _, _):
+                    keeps_arrays(name, fns, structs) and (all argument in arguments where passes_no_array(argument, local_scope, fns, structs, generics))
+                Expr.Call(Expr.Field(receiver, name, _), arguments, _, _):
+                    keeps_arrays(name, fns, structs) and passes_no_array(receiver, local_scope, fns, structs, generics) and (all argument in arguments where passes_no_array(argument, local_scope, fns, structs, generics))
+                _:
+                    false
+
+        # Whether ARGUMENT is computed quietly and gives its callee numbers or a view, through
+        # which no array can grow.
+        def passes_no_array(argument: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            given: ValueType = expression_type(argument, local_scope, fns, structs, generics)
+            is_harmless: bool = given.kind == TypeKind.SView or iteration_type_is_plain(view_element_of(given, structs) if given.kind == TypeKind.View else given, structs)
+            is_harmless and computes_quietly(argument, local_scope, fns, structs, generics)
+
+        # Whether every function called NAME leaves the global arrays alone. A number's own
+        # methods and conversions are no functions of the program.
+        def keeps_arrays(name: sview, fns: FnTable&, structs: StructTable&) -> bool can[Abort.Panic]:
+            while row >= 0 |row: i64 = first_function_named(fns, name)|:
+                index: usize = row.usize()
+                is_foreign: bool = index < fns.is_extern.count and fns.is_extern[index]
+                is_known: bool = index < structs.memory.local_scratch_bodies.count and structs.memory.local_scratch_bodies[index].known
+                return false if not is_foreign and (not is_known or structs.memory.local_scratch_bodies[index].writes_globals)
+                row <- next_function_named(fns, name, row)
+            true

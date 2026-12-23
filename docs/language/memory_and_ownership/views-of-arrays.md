@@ -84,6 +84,10 @@ either value of a conditional is read-only, so is the conditional.
 `mutable` before the name is something else: `mutable window: view[i64]` can be given another
 view later, but never writes the elements. Use it to move a read-only view along an array.
 
+To write many elements at once, store into a slice: `window[:] <- other` copies the elements of
+`other`, while `window <- other` makes the name `window` stand for another view (see
+[storing into a slice](slice-stores.md)).
+
 ## Strings as byte views
 
 A string view (`sview`) is a byte pointer and a length, the pair a view is, and nothing
