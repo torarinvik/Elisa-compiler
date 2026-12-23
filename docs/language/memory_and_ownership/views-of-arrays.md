@@ -97,6 +97,27 @@ To write many elements at once, store into a slice: `window[:] <- other` copies 
 `other`, while `window <- other` makes the name `window` stand for another view (see
 [storing into a slice](slice-stores.md)).
 
+## Views of constants
+
+A `const` array lies in the program's read-only data. A view of it is therefore good for as long
+as the program runs: a function may return it, and a struct, a list or a global may keep it.
+
+```elisa
+const SIZES: i64[3] = [4, 8, 16]
+
+struct Plan:
+    sizes: view[i64]
+
+def plan() -> Plan:
+    Plan{sizes: SIZES[:]}
+```
+
+In return nothing writes a constant or a part of one. `SIZES[0] <- 1`, `SIZES[:] <- other` and
+`for mutable size in SIZES:` are refused with `cannot write to constant "SIZES"`, a `mutable T&`
+made of a part of it, such as `&SIZES[0]`, with `a mutable reference cannot point into constant
+"SIZES"`, and its slice where a `mutable view[T]` is expected like that of any array which is
+only read. To change the values, copy them first: `sizes: mutable i64[3] = SIZES`.
+
 ## Strings as byte views
 
 A string view (`sview`) is a byte pointer and a length, the pair a view is, and nothing
