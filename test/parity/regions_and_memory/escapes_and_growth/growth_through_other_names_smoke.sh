@@ -31,7 +31,7 @@ check_program() {
     shift 3
     "$@" -emit obj "$level" -o "$WORK/program.o" "$FIXTURES/$program.elisa" > "$WORK/log" 2>&1 ||
         fail "$name $level refused $program: $(grep -v warning "$WORK/log" | head -3)"
-    "$CLANG" -o "$WORK/program" "$WORK/program.o" "$RUNTIME" || fail "$name $level: $program does not link"
+    "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/program" "$WORK/program.o" "$RUNTIME" || fail "$name $level: $program does not link"
     "$WORK/program" || status=$?
     [[ "$status" == 0 ]] || fail "$name $level: array $status of $program is wrong"
 }

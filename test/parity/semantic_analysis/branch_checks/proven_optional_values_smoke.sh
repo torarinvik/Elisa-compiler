@@ -62,7 +62,7 @@ check_program() {
         echo "  no runtime object to link: $program was not run"
         return
     fi
-    "$CLANG" -o "$WORK/program" "$WORK/$program.$compiler.o" "$RUNTIME" || fail "$compiler $level: $program does not link"
+    "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/program" "$WORK/$program.$compiler.o" "$RUNTIME" || fail "$compiler $level: $program does not link"
     "$WORK/program" || status=$?
     [[ "$status" == 0 ]] || fail "$compiler $level: check $status of $program is wrong"
 }
@@ -79,7 +79,7 @@ for level in -O0 -O2; do
     program=contracts_kept_when_read
     compile_object stage1 "$program" "$level" || fail "stage1 $level refused $program: $(cat "$WORK/$program.stage1.log")"
     [[ -x "$CLANG" && -f "$RUNTIME" ]] || continue
-    "$CLANG" -o "$WORK/program" "$WORK/$program.stage1.o" "$RUNTIME" || fail "stage1 $level: $program does not link"
+    "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/program" "$WORK/$program.stage1.o" "$RUNTIME" || fail "stage1 $level: $program does not link"
     "$WORK/program" || fail "stage1 $level: $program stops although it keeps its contracts"
     arguments=()
     for function in $(grep -o '^def \(required\|asserted\)[a-z_]*' "$FIXTURES/$program.elisa" | cut -d' ' -f2); do
