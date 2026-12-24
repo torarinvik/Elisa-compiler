@@ -49,7 +49,8 @@ for path in "$FIXTURES"/*.elisa; do
   bash "$ROOT/test/parity/region_ledger.sh" "$WORK/counted" "$WORK/program.elisa" >"$WORK/log" 2>&1 \
     || { fail "$program: not built to count its regions: $(grep -v 'warning:' "$WORK/log" | head -1)"; continue; }
   "$WORK/counted" >/dev/null 2>"$WORK/ledger" || fail "$program: a value refers to memory that was given back"
-  grep -q ' 0 given back more than once$' "$WORK/ledger" || fail "$program: $(tail -1 "$WORK/ledger")"
+  # A program without regions has no line.
+  [[ ! -s "$WORK/ledger" ]] || grep -q ' 0 given back more than once$' "$WORK/ledger" || fail "$program: $(tail -1 "$WORK/ledger")"
 done
 [[ "$failures" -eq 0 ]] || { echo "ended values smoke: $failures failure(s)" >&2; exit 1; }
 echo "ended values smoke OK: memory does not grow with the number of rounds"
