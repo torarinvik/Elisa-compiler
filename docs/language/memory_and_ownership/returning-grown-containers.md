@@ -60,3 +60,23 @@ and `buffer <- buffer.extend("abc")`. To append a borrowed `sview`,
 use `buffer <- buffer.extend(part)`. A single byte still appends one
 element. Take any views needed afterward from the updated buffer because
 growth can move its storage.
+
+## Adding several elements at once
+
+`extend` takes the elements written out, and a comprehension over a range or a list:
+
+```elisa
+known <- known.extend([first, second, third])
+known <- known.extend([value * 2 for value in values])
+```
+
+The elements of a written list are evaluated from left to right before `known` changes. Room for
+all of them is checked, and made, once; then they are stored behind the last element. No list of
+their own is made, so this is cheaper than a `push` for each.
+
+A comprehension that leaves nothing out, and whose element only reads (names, fields, indices,
+arithmetic on numbers and conversions between integers), is stored in place in the same way. Any
+other is made as a list first and then copied.
+
+In both forms an element that reads `known` sees it as it was before, also when it has to grow. If
+an element raises an error, `known` keeps the elements that it had.
