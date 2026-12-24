@@ -40,6 +40,6 @@ refused() {
     }
 }
 refused generic_range_length 'variable "made" expects usize[4], got darray[int]'
-refused generic_match_arm 'top-level integer match arm must use an integer literal or _'
+refused generic_match_arm '"Size" is a constant that a local or a parameter of the same name hides here'
 
 echo "value names smoke OK: generic parameters, qualified names, enclosing modules and imports"
