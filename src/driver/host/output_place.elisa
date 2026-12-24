@@ -1,0 +1,136 @@
+# Outputs that a tool must not remove or rename over: a device, a named pipe or a symbolic link
+# that is there before the compile. LLVM's code generator, the linkers and `ar` replace the name
+# they write, or remove it when they fail, which as root takes `/dev/null` away from the whole
+# machine. The tools write such an output in a scratch folder, and its bytes then go through the
+# name: into the device or the pipe, or into the file behind the link.
+static if ELISA_TARGET_OS_LINUX:
+    @link_name("statx")
+    extern output_place_status(directory: i32, path: cstr, flags: i32, wanted: u32, status: void&) -> i32
+static elif ELISA_TARGET_OS_MACOS:
+    static if ELISA_TARGET_ARCH_X86_64:
+        @link_name("lstat$INODE64")
+        extern output_place_status(path: cstr, status: void&) -> i32
+        @link_name("stat$INODE64")
+        extern output_place_target_status(path: cstr, status: void&) -> i32
+    static else:
+        @link_name("lstat")
+        extern output_place_status(path: cstr, status: void&) -> i32
+        @link_name("stat")
+        extern output_place_target_status(path: cstr, status: void&) -> i32
+
+static if not ELISA_TARGET_OS_WINDOWS:
+    @link_name("chmod")
+    extern output_place_set_mode(path: cstr, mode: u32) -> i32
+
+module OutputPlace:
+    public:
+        # Where the tools write an output.
+        struct Place:
+            # The file they write, without a terminator.
+            file: darray[u8]
+            # The scratch folder that holds it, empty where `file` is the output itself.
+            folder: darray[u8]
+
+        # The place for the output PATH, itself unless it has to stay as it is. Null, after the
+        # error, where no scratch folder can be made: the output is left alone then.
+        def prepare(path: darray[u8]&) -> Place? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
+            file: darray[u8] = [byte for byte in path if byte != 0]
+            return Place{file: file, folder: []} if not has_to_stay(file)
+            folder: mutable darray[u8] = []
+            if not HostProcess::make_private_directory("elisa-output-", &folder):
+                message: mutable darray[u8] = []
+                message.extend("error: could not make a scratch folder for the output\n")
+                write_stderr(message)
+                return null
+            Place{file: joined_path(folder, "output"), folder: folder}
+
+        # Ends the writing at PLACE: gives the output PATH the bytes where the tools SUCCEEDED,
+        # and removes the scratch folder. RUNNABLE: the output is a program. False where the
+        # tools or the writing failed.
+        def finish(place: Place&, path: darray[u8]&, succeeded: bool, runnable: bool) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
+            return succeeded if place.folder.count == 0
+            is_written: bool = succeeded and write_through(place.file, path, runnable)
+            command: mutable darray[u8] = []
+            command.extend("rm -rf ")
+            carchive_push_quoted(&command, place.folder)
+            _ = cbind_run(command) can Global{Read,Write}
+            is_written
+
+    private:
+        def write_through(source: darray[u8]&, path: darray[u8]&, runnable: bool) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast, Console]:
+            source_name: darray[u8] = terminated(source)
+            contents: darray[u8] = read_file((&source_name[0]).cast[cstr] can Unsafe.PointerCast)
+            destination: darray[u8] = [byte for byte in path if byte != 0]
+            if contents.count == 0 or not wasm_write_generated_file(destination, contents):
+                message: mutable darray[u8] = []
+                message.extend("error: could not write the output `")
+                message.extend(destination)
+                message.extend("`\n")
+                write_stderr(message)
+                return false
+            make_runnable(destination) if runnable
+            true
+
+        def terminated(path: darray[u8]&) -> darray[u8] can[Abort.Panic, Memory.Allocate]:
+            name: mutable darray[u8] = path.clone()
+            name.push(0)
+            name
+
+        const FILE_KINDS: u16 = 0xF000
+        const DIRECTORY: u16 = 0x4000
+        const REGULAR: u16 = 0x8000
+        # Room for either system's record.
+        const STATUS_BYTES: usize = 512
+        # The mode of a program, 0755.
+        const PROGRAM_MODE: u32 = 493
+
+        # Whether something is at PATH that is neither a file nor a folder. Windows has no such
+        # names in its folders.
+        def has_to_stay(path: darray[u8]&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            kind: u16 = kind_at(path, false)
+            kind != 0 and kind != REGULAR and kind != DIRECTORY
+
+        # Lets the file that PATH leads to be run. A device or a pipe keeps its mode.
+        def make_runnable(path: darray[u8]&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            static if not ELISA_TARGET_OS_WINDOWS:
+                name: darray[u8] = terminated(path)
+                name_text: cstr = (&name[0]).cast[cstr] can Unsafe.PointerCast
+                # 1 asks access(2) whether the file can be run.
+                return if kind_at(path, true) != REGULAR or access(name_text, 1) == 0
+                _ = output_place_set_mode(name_text, PROGRAM_MODE)
+
+        # The kind of what is at PATH, or 0 where nothing is. A link counts as what it leads to
+        # where FOLLOWS, and as a link otherwise.
+        static if ELISA_TARGET_OS_LINUX:
+            # AT_FDCWD, AT_SYMLINK_NOFOLLOW and STATX_TYPE; stx_mode is at byte 28 on every
+            # architecture.
+            const WORKING_DIRECTORY: i32 = -100
+            const NO_FOLLOW: i32 = 0x100
+            const KIND_WANTED: u32 = 1
+            const MODE_AT: usize = 28
+
+            def kind_at(path: darray[u8]&, follows: bool) -> u16 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+                name: darray[u8] = terminated(path)
+                name_text: cstr = (&name[0]).cast[cstr] can Unsafe.PointerCast
+                status: mutable darray[u8] = [0 for _ in 0..<STATUS_BYTES]
+                record: void& = (&status[0]).cast[void&] can Unsafe.PointerCast
+                flags: i32 = 0 if follows else NO_FOLLOW
+                kind_in(status) if output_place_status(WORKING_DIRECTORY, name_text, flags, KIND_WANTED, record) == 0 else 0
+        static elif ELISA_TARGET_OS_MACOS:
+            const MODE_AT: usize = 4
+
+            def kind_at(path: darray[u8]&, follows: bool) -> u16 can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+                name: darray[u8] = terminated(path)
+                name_text: cstr = (&name[0]).cast[cstr] can Unsafe.PointerCast
+                status: mutable darray[u8] = [0 for _ in 0..<STATUS_BYTES]
+                record: void& = (&status[0]).cast[void&] can Unsafe.PointerCast
+                found: i32 = output_place_target_status(name_text, record) if follows else output_place_status(name_text, record)
+                kind_in(status) if found == 0 else 0
+        static else:
+            const MODE_AT: usize = 0
+
+            def kind_at(path: darray[u8]&, follows: bool) -> u16:
+                0
+
+        def kind_in(status: darray[u8]&) -> u16 can[Abort.Panic]:
+            (status[MODE_AT].u16() | (status[MODE_AT + 1].u16() << 8)) & FILE_KINDS
