@@ -1,0 +1,123 @@
+"""
+What a call may do through the functions it is given. `sort(numbers, earlier)` runs `earlier`, and
+nothing else that is unknown here, so it ends a region only if `earlier` can. The summary of `sort`
+therefore says which of its parameters it calls, and the call looks at what it passes there.
+
+The answer leans towards yes: a function value from anywhere but a declaration or a plain
+expression may hold an owner of any region.
+"""
+extend Semantic:
+    private:
+        # A summary row with this added to a parameter's position: the function calls the parameter.
+        const ARENA_SUMMARY_CALLS: u32 = 2147483648
+
+        # Where the locals and parameters of the file are named.
+        struct LocalOccurrences:
+            # The value says whether the name is a parameter there.
+            exact: mutable dict[u64, bool] = {}
+            # The names that some occurrence without a position has.
+            unplaced: mutable darray[sview @source] = []
+
+        def collect_local_occurrences(table: SymbolTable&) -> LocalOccurrences:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                complete: bool = table.ref_pos.count == table.ref_name.count
+                for row, name in table.ref_name.enumerate() |found: LocalOccurrences = LocalOccurrences{}| -> found:
+                    if complete and table.ref_pos[row].offset != 0:
+                        found.exact <- found.exact.put(local_occurrence_key(name, table.ref_pos[row]), table.ref_kind[row] == 1)
+                    elif not any known in found.unplaced where known == name:
+                        found.unplaced.push(name)
+
+        def local_occurrence_key(name: sview, position: Ast::Pos) -> u64 can[Abort.Panic]:
+            local_binding_exact_hash(name, position.line, position.offset)
+
+        # Whether NAME at POSITION is a local or a parameter, or may be one.
+        def is_local_occurrence(name: sview, position: Ast::Pos, occurrences: LocalOccurrences&) -> bool can[Abort.Panic]:
+            return true if position.offset == 0 or (any known in occurrences.unplaced where known == name)
+            occurrences.exact.get(local_occurrence_key(name, position)) is known_kind
+
+        # Whether nothing can give PARAMETER another value: its type has no `mutable`, `lmut` or `&`.
+        def parameter_keeps_its_value(parameter: Ast::ParamDecl) -> bool:
+            not parameter.is_mutable and not (parameter.type_expression is Expr.Unary(_, _, _)) and not (parameter.type_expression is Expr.Paren(_, _))
+
+        # The position of the parameter that NAME at POSITION stands for, null where it is none or may
+        # have been given another value.
+        def parameter_occurrence(name: sview, position: Ast::Pos, params: darray[Ast::ParamDecl]&, occurrences: LocalOccurrences&) -> usize? can[Abort.Panic]:
+            is_parameter: bool = found if occurrences.exact.get(local_occurrence_key(name, position)) is found else false
+            return null if not is_parameter
+            for index, parameter in params.enumerate() |place: usize? = null| -> place:
+                place <- index if parameter.name == name and parameter_keeps_its_value(parameter)
+
+        # Whether CALLEE may name a local where it stands. A local that has ended does not hide a
+        # function of its name.
+        def calls_local_value(callee: Ast::Expr, occurrences: LocalOccurrences&) -> bool can[Abort.Panic]:
+            match callee:
+                Expr.Ident(name, position): is_local_occurrence(name, position, occurrences)
+                Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Index(inner, _, _) | Expr.IndexN(inner, _, _): calls_local_value(inner, occurrences)
+                Expr.Field(receiver, "cast", _): calls_local_value(receiver, occurrences)
+                _: true
+
+        # The summary row for a function with PARAMS that calls the parameter CALLEE.
+        def called_parameter_row(callee: Ast::Expr, params: darray[Ast::ParamDecl]&, occurrences: LocalOccurrences&) -> u32 can[Abort.Panic]:
+            match callee:
+                Expr.Ident(name, position):
+                    ARENA_SUMMARY_CALLS + place.u32() if parameter_occurrence(name, position, params, occurrences) is place else NO_ARENA_SUMMARY_PARAM
+                Expr.Paren(inner, _): called_parameter_row(inner, params, occurrences)
+                _: NO_ARENA_SUMMARY_PARAM
+
+        def called_value_of(expression: Ast::Expr) -> Ast::Expr:
+            match expression:
+                Expr.Call(callee, _, _, _): callee
+                Expr.Paren(inner, _) | Expr.Catch(inner, _, _) | Expr.GetElse(inner, _, _): called_value_of(inner)
+                _: expression
+
+        # Whether a call that runs GIVEN as a function can end a region. A declared function can if
+        # it has a row that says more than that it has no effect.
+        def given_function_may_end_region(given: Ast::Expr, summary_names: darray[sview]&, summary: ArenaInvalidationRows&, local_function_names: darray[sview]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            match given:
+                Expr.Paren(inner, _): given_function_may_end_region(inner, summary_names, summary, local_function_names)
+                Expr.Ident(name, position):
+                    is_declared: bool = not is_local_occurrence(name, position, summary.occurrences) and (any declared in local_function_names where declared == name)
+                    not is_declared or (any row in 0..<summary_names.count where summary_names[row] == name and summary.rows[row].parameter != NO_ARENA_SUMMARY_EFFECT)
+                Expr.Lambda(_, body, _): not (all statement in body where is_plain_statement(statement))
+                _: true
+
+        def is_plain_statement(statement: Ast::Stmt) -> bool can[Memory.Allocate, Abort.Panic]:
+            match statement:
+                Stmt.Expr(value, _): is_plain_expression(value)
+                Stmt.Return(returned, _): is_plain_expression(value) if returned is value else true
+                _: false
+
+        # Whether working EXPRESSION out runs no function that is written as a call.
+        def is_plain_expression(expression: Ast::Expr) -> bool can[Memory.Allocate, Abort.Panic]:
+            match expression:
+                Expr.IntLit(_, _) | Expr.FloatLit(_, _) | Expr.CharLit(_, _) | Expr.BoolLit(_, _) | Expr.StringLit(_, _) | Expr.Ident(_, _): true
+                Expr.Paren(inner, _) | Expr.Field(inner, _, _) | Expr.Unary(_, inner, _): is_plain_expression(inner)
+                Expr.Binary(left, _, right, _) | Expr.Index(left, right, _): is_plain_expression(left) and is_plain_expression(right)
+                Expr.If(condition, then_value, else_value, _): is_plain_expression(condition) and is_plain_expression(then_value) and is_plain_expression(else_value)
+                _: false
+
+        # The argument for the parameter that summary row INDEX says is called, null where the call
+        # does not show it.
+        def given_for_called_parameter(row: u32, formal: sview, arguments: darray[Ast::Expr], argument_names: darray[sview]) -> Ast::Expr? can[Abort.Panic]:
+            position: u32 = destroyed_summary_argument_index(formal, row - ARENA_SUMMARY_CALLS, arguments, argument_names)
+            arguments[position.usize()] if position != NO_ARENA_SUMMARY_PARAM and position.usize() < arguments.count else null
+
+        def summary_row_calls_parameter(row: u32) -> bool:
+            row >= ARENA_SUMMARY_CALLS and row != NO_ARENA_SUMMARY_PARAM and row != NO_ARENA_SUMMARY_EFFECT
+
+        # What a function with PARAMS does by a call whose summary row ROW calls a parameter: it
+        # calls its own parameter that it passes on, or anything, or nothing.
+        def called_parameter_effect(row: u32, formal: sview, arguments: darray[Ast::Expr], argument_names: darray[sview], params: darray[Ast::ParamDecl]&, summary_names: darray[sview]&, summary: ArenaInvalidationRows&, local_function_names: darray[sview]&) -> u32 can[Memory.Allocate, Abort.Panic]:
+            if given_for_called_parameter(row, formal, arguments, argument_names) is given:
+                if given is Expr.Ident(name, position):
+                    if parameter_occurrence(name, position, params, summary.occurrences) is passed_on:
+                        return ARENA_SUMMARY_CALLS + passed_on.u32()
+                return NO_ARENA_SUMMARY_PARAM if given_function_may_end_region(given, summary_names, summary, local_function_names)
+                return NO_ARENA_SUMMARY_EFFECT
+            NO_ARENA_SUMMARY_PARAM
+
+        # Whether the call that such a row belongs to may end any region of the caller.
+        def called_parameter_may_end_region(row: u32, formal: sview, arguments: darray[Ast::Expr], argument_names: darray[sview], summary_names: darray[sview]&, summary: ArenaInvalidationRows&, local_function_names: darray[sview]&) -> bool can[Memory.Allocate, Abort.Panic]:
+            if given_for_called_parameter(row, formal, arguments, argument_names) is given:
+                return given_function_may_end_region(given, summary_names, summary, local_function_names)
+            true

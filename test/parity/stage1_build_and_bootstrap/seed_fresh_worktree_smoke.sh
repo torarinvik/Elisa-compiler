@@ -34,6 +34,7 @@ for part in \
   assert_stage1_fresh.sh \
   elisac_stage1_seed.sh \
   stage1_build_support/elisac_stage1_seed_link.sh \
+  stage1_build_support/stage0_progress.sh \
   stage1_build_support/wait_for_files.py \
   write_profiler_hook_fallbacks.sh \
   profiler_hook_fallbacks.h \

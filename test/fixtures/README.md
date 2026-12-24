@@ -39,6 +39,7 @@ compiler area its fixtures exercise.
 | [`loops_and_comprehensions/`](loops_and_comprehensions/) | Loops, loop values, early exits, captured loops and comprehensions. | see below |
 | [`named_variant_patterns/`](named_variant_patterns/) | `Enum.Variant(field: p, _)` patterns compared with Stage0. | `test/parity/control_flow_and_patterns/pattern_matching/named_variant_pattern_smoke.sh` |
 | [`ownership/`](ownership/) | Borrow exclusivity, value threading, `lmut` fields and aliasing of references. | see below |
+| [`protocol_functions/`](protocol_functions/) | Functions of a protocol without `self`, called on a type parameter and on the type that implements them. | `test/parity/ownership_and_borrowing/protocols/protocol_functions_smoke.sh` |
 | [`referenced_text_views/`](referenced_text_views/) | Views of text a record only refers to, beside views of arrays it owns: growing the record ends only the latter. | `test/parity/regions_and_memory/view_lifetimes/referenced_text_views_smoke.sh` |
 | [`region_uninferable/`](region_uninferable/) | Calls whose region parameter cannot be inferred. | `test/parity/regions_and_memory/region_inference/region_param_uninferable_smoke.sh` |
 | [`same_named_calls/`](same_named_calls/) | Bare calls to a function whose name another module shares: which of the two decides whether arena values stay readable. | `test/parity/regions_and_memory/view_lifetimes/same_named_calls_smoke.sh` |
