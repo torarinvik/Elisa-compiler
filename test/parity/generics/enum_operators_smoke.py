@@ -77,7 +77,7 @@ def running_programs(declaration):
         "+= by __add__": ADD + main_with("tone: mutable Tone = Tone.Low", "tone += Tone.Low", high_if("tone")),
         "|= by __or__": implements("BitOr", "__or__") + main_with("tone: mutable Tone = Tone.Low", "tone |= Tone.Low", high_if("tone")),
         "+= in place": implements("AddAssign", "__iadd__", "self: mutable Tone&, other: Tone&", "void", "self <- Tone.High") + main_with("tone: mutable Tone = Tone.Low", "tone += Tone.Low", high_if("tone")),
-        "+= of the value itself": implements("AddAssign", "__iadd__", "self: mutable Tone&, other: Tone&", "void", "self <- Tone.Low if is_high(other) else Tone.High") + main_with("tone: mutable Tone = Tone.Low", "tone += tone", high_if("tone")),
+        "+= of the value itself": implements("AddAssign", "__iadd__", "self: mutable Tone&, other: Tone&", "void", "self <- Tone.Low if other == Tone.High else Tone.High") + main_with("tone: mutable Tone = Tone.Low", "tone += tone", high_if("tone")),
         "a type parameter": ADD + "\ndef twice[T: Add](value: T) -> T: value + value\n" + main_with(high_if("twice[Tone](Tone.Low)")),
         "an own order": implements("Ord", "__cmp__", result="i64", body=less) + main_with(f"return {ANSWER} if Tone.High < Tone.Low and Tone.Low > Tone.High and Tone.High <= Tone.High and not (Tone.Low < Tone.High) else 1"),
         "an own ==": implements("Eq", "__eq__", result="bool", body="true") + main_with(LOW, "high: Tone = Tone.High", f"return {ANSWER} if low == high and not (low != high) else 1"),
@@ -132,7 +132,7 @@ def constant_programs():
     refused = {
         "a constant": ("const SUM: u8 = Tone.Low + Tone.High", needs.format("+")),
         "a constant of the enum": ("const JOINED: Tone = Tone.Low | Tone.High", needs.format("|")),
-        "a global": ("sum: mutable u8 = Tone.Low + Tone.High", needs.format("+")),
+        "a global": ("global mutable sum: u8 = Tone.Low + Tone.High", needs.format("+")),
         "a member of another enum": ("const enum Next of u8:\n    First = Tone.Low + 1", needs.format("+")),
         "a comparison with a number": ("def is_low(tone: Tone) -> bool: tone == 3", "cannot compare Tone and int"),
     }
