@@ -224,7 +224,7 @@ def counted_in(given: Row&) -> i64 can[Memory.Allocate, Abort.Panic]:
     holder: Holder = holding(given.items)
     holder.numbers.count.i64()
 
-export fn put_items(holder: mutable Holder&, given: Row&) -> void = put
+export fn keep_items(holder: mutable Holder&, given: Row&) -> void = put
 export fn count_items(given: Row&) -> i64 = counted_in
 export pymodule holders:
     class Holder = Holder
@@ -237,13 +237,14 @@ def held_long() -> Holder can[Memory.Allocate, Abort.Panic]:
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     from_outside: mutable Holder = held_long()
     return 1 if not scribble() or not good(&from_outside.numbers)
-    put(&from_outside, &Row{items: counted(100)})
+    row: Row = Row{items: counted(100)}
+    put(&from_outside, &row)
     return 2 if not scribble() or not good(&from_outside.numbers)
     inside: mutable Holder = holding(counted(100))
     return 3 if not scribble() or not good(&inside.numbers)
     keep(&inside, counted(100))
     return 4 if not scribble() or not good(&inside.numbers)
-    0 if counted_in(&Row{items: counted(100)}) == 100 else 5
+    0 if counted_in(&row) == 100 else 5
 PROGRAM
 
 # Clones, what is built in the region, what another field of the holder has, and what a holder
