@@ -141,10 +141,20 @@ cp "$REPO_ROOT"/test/fixtures/effects/{handler_forwarding,unused_helpers}/*.neg.
 expect_rejection no_outer_handler.neg 'the clause "value" of an installed handler performs abstract effect "Ask", which requires an installed handler around it'
 expect_rejection recursive_installation.neg 'effectful helper "down" requires an installed handler for abstract effect "Ask"'
 expect_rejection permission_without_installer.neg 'requires can[Global] and has no explicit local effect grant'
-expect_rejection missing_on_a_call.neg 'effectful helper "answers_first" requires an installed handler for abstract effect "Second"'
-expect_rejection without_a_row.neg 'effectful helper "asks" requires an installed handler for abstract effect "Second"'
-expect_rejection partial_row.neg 'effectful helper "asks" requires an installed handler for abstract effect "Third"'
-if grep -qF 'abstract effect "Second"' "$work/out.txt"; then fail "partial_row.neg: refuses the effect that the row names"; fi
+# The refusal of a call names the effects that lack a handler, and no others.
+expect_missing() {
+  local effect
+  for effect in $3; do expect_rejection "$1" "effectful helper \"$2\" requires an installed handler for abstract effect \"$effect\""; done
+  for effect in First Second Third; do
+    case " $3 " in *" $effect "*) continue ;; esac
+    if grep -qF "abstract effect \"$effect\"" "$work/out.txt"; then fail "$1: names $effect, which has a handler"; fi
+  done
+}
+expect_missing missing_on_a_call.neg answers_first "Second Third"
+expect_missing without_a_row.neg asks "Second Third"
+expect_missing partial_row.neg asks "Third"
+expect_missing partial_row_beside_another.neg asks "Third"
+expect_missing served_around_the_call.neg asks "Second Third"
 
 [ "$failures" -eq 0 ] || { echo "handler outer effect smoke: $failures failure(s)" >&2; exit 1; }
 echo "handler outer effect smoke OK"
