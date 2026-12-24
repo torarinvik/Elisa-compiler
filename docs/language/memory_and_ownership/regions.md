@@ -135,6 +135,33 @@ through calls and refuses a program in which a region would end too early:
 
 Store or return a copy, made with `.clone()`, or open the holder first.
 
+### What a holder may keep
+
+A field that lives in the region of its holder keeps only what stands in that region, or in
+storage that outlives the holder:
+
+```
+struct Table:
+    memory: owned region
+    row: mutable Row @memory
+
+def opened(row: Row) -> Table:
+    region memory(4096)
+    Table{memory: move memory, row: row}            # refused: `row` is the caller's
+    Table{memory: move memory, row: row.clone()}    # its arrays stand in `memory`
+```
+
+Nothing tells how long the arrays of a parameter last, so the first line is refused, whoever
+calls the function: a caller in C or Python lets them go when the call returns. This holds for
+every array, view and reference in the value, also inside a struct, a tuple, an optional or the
+payload of an enum, and for every way into the field: a literal, an assignment to the field or
+to a part of it, `with`, an element added to a container there, and a function that stores its
+argument. No copy is made silently.
+
+A holder that ends with the function may keep a parameter, which lasts longer. So may any
+holder where the parameter names a region of the program (`row: Row @source`). What one field
+of a holder keeps may move to another field of the same holder.
+
 ### Storage reached through a reference
 
 A call may give a reference to a holder that no local names, for example one made from an
