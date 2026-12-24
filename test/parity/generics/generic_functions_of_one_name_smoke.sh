@@ -25,11 +25,19 @@ for name in generic_functions_of_one_name functions_beside_a_protocol functions_
     done
 done
 
-if bash "$STAGE1" -emit obj -o "$WORK/refused.o" "$FIXTURES/two_generic_functions_fit.elisa" > "$WORK/refused.log" 2>&1; then
-    fail "a call that fits two functions was accepted"
-fi
-grep -Eq 'two_generic_functions_fit.elisa:9:.*two functions of this name take these arguments equally well' "$WORK/refused.log" || fail "no message at the call" "$WORK/refused.log"
-for line in 2 5; do
-    grep -Eq "two_generic_functions_fit.elisa:$line:.*this is one of the functions" "$WORK/refused.log" || fail "the function in line $line is not named" "$WORK/refused.log"
-done
+# refused NAME CALLS FUNCTIONS: the lines of the calls that fit two functions, and those of the functions.
+refused() {
+    local name=$1 line
+    if bash "$STAGE1" -emit obj -o "$WORK/refused.o" "$FIXTURES/$name.elisa" > "$WORK/refused.log" 2>&1; then
+        fail "$name: a call that fits two functions was accepted"
+    fi
+    for line in $2; do
+        grep -Eq "$name.elisa:$line:.*two functions of this name take these arguments equally well" "$WORK/refused.log" || fail "$name: no message at the call in line $line" "$WORK/refused.log"
+    done
+    for line in $3; do
+        grep -Eq "$name.elisa:$line:.*this is one of the functions" "$WORK/refused.log" || fail "$name: the function in line $line is not named" "$WORK/refused.log"
+    done
+}
+refused two_generic_functions_fit "9" "2 5"
+refused function_beside_an_implementation "16 19" "9 12"
 echo "generic functions of one name smoke OK"

@@ -63,6 +63,10 @@ function whose first parameter fits the receiver most closely is called, whereve
 
 - A function that takes the receiver's own type comes before a generic one. The exception is
   one at the top of the file: a generic function of the module the code is in comes before it.
+- What the receiver's type has for a protocol, as in `impl Kept for Pear:`, is written for that type
+  and comes before a generic function too, in whatever module either of them stands. A bare call,
+  `visit(value)`, runs the same function here. Where a function that is not generic takes the same
+  arguments, neither says more, and both ways of writing the call are refused with the places of both.
 - Of two generic functions, the one that says more about the receiver comes first: `Box[T]`
   before `T`.
 
