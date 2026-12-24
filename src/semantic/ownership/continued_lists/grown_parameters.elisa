@@ -1,0 +1,373 @@
+"""
+What a function does with a list that it is given by value: whether it puts more behind it, and
+whether its result holds the list then.
+
+    def digits(text: mutable darray[u8], value: u64) -> darray[u8]:
+        written: mutable darray[u8] = digits(text, value / 10) if value >= 10 else text
+        written.push((48 + value % 10).u8())
+        written
+
+The list in the result goes on in the elements of `text`. Two calls that are given one list write to
+the same places behind it (check_continued_lists.elisa).
+
+A function is read when a call of it has to be judged, and once. The answer is `Yes` only where it
+holds on every way through the function: a branch, a loop or an earlier return makes it a `Maybe`, and
+so does a parameter that holds several lists. Functions that call each other are read until nothing
+changes. A function without a body here, as an `extern` or a function value, counts as doing neither.
+"""
+extend Semantic:
+    private:
+        const enum Certainty of u8:
+            # Not known yet, while the functions that call each other are read.
+            Unread
+            No
+            Yes
+            Maybe
+
+        # What is known of a value that is one of the two.
+        def either(first: Certainty, second: Certainty) -> Certainty:
+            return second if first == Certainty.Unread
+            return first if second == Certainty.Unread or first == second
+            Certainty.Maybe
+
+        # What is known of a thing that needs both.
+        def both(first: Certainty, second: Certainty) -> Certainty:
+            return Certainty.No if first == Certainty.No or second == Certainty.No
+            return Certainty.Unread if first == Certainty.Unread or second == Certainty.Unread
+            Certainty.Yes if first == Certainty.Yes and second == Certainty.Yes else Certainty.Maybe
+
+        # What is known of a thing that one of the two is enough for.
+        def any_of(first: Certainty, second: Certainty) -> Certainty:
+            return Certainty.Yes if first == Certainty.Yes or second == Certainty.Yes
+            return Certainty.Maybe if first == Certainty.Maybe or second == Certainty.Maybe
+            Certainty.Unread if first == Certainty.Unread or second == Certainty.Unread else Certainty.No
+
+        def is_possible(known: Certainty) -> bool:
+            known == Certainty.Yes or known == Certainty.Maybe
+
+        # What the function DECLARATION does with the lists that its parameter at POSITION holds.
+        struct GrownParameter:
+            declaration: u32
+            position: usize
+            # Whether the result holds one of the lists, and whether something is put behind it.
+            is_returned: mutable Certainty = Certainty.Unread
+            is_grown: mutable Certainty = Certainty.Unread
+            # The round in which the function was last read, and whether the answer stands.
+            round: mutable u32 = 0
+            is_settled: mutable bool = false
+
+        struct GrownParameters:
+            # The functions with a body, and where each is by the offset of its declaration.
+            declared: mutable darray[Ast::Decl] @source = []
+            places: mutable dict[u32, u32] = {}
+            # The hashed names of those that may hand back a list they are given (hands_back).
+            returning_names: mutable dict[u64, u32] = {}
+            known: mutable darray[GrownParameter] = []
+            rows: mutable dict[u64, u32] = {}
+            round: mutable u32 = 0
+            has_changed: mutable bool = false
+            is_reading: mutable bool = false
+
+        # The names of a function that may hold a list of the parameter being read, LISTS.
+        struct ListHolders:
+            names: mutable darray[sview @source] @source = []
+            holds: mutable darray[Certainty] = []
+            lists: darray[u32]
+
+        const MOST_ROUNDS: u32 = 8
+
+        def collect_function_bodies(declarations: darray[Ast::Decl], functions: mutable GrownParameters&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |functions|:
+                    match declaration:
+                        Decl.Func(body: body, pos: pos, _):
+                            if body.count > 0:
+                                functions.places <- functions.places.put(pos.offset, functions.declared.count.u32())
+                                functions.declared.push(declaration)
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            collect_function_bodies(body, functions)
+                        _:
+                            pass
+
+        # Appends the lists that a value of the row TYPE_ID holds itself, and not inside another list.
+        # AROUND has the types that lead to it.
+        def push_held_lists(type_id: u32, around: mutable darray[u32]&, lists: mutable darray[u32]&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                held: u32 = referenced_row(present_row(type_id, table), table)
+                return if held == 0 or any outer in around where outer == held
+                if is_dynamic_array_row(held, table):
+                    lists.push(held)
+                    return
+                kind: SemTypeKind = interned_kind(held, table)
+                return if kind != SemTypeKind.Named and kind != SemTypeKind.Tuple
+                around.push(held)
+                if kind == SemTypeKind.Named:
+                    for part in declared_field_types(interned_name(held, table), table) |around, lists|:
+                        push_held_lists(part, around, lists, table)
+                else:
+                    for position in 0..<interned_elem_count(held, table) |around, lists|:
+                        push_held_lists(interned_elem(held, position, table), around, lists, table)
+                _ = around.pop()
+
+        def held_lists(type_id: u32, table: SymbolTable&) -> darray[u32]:
+            can Memory.Allocate, Abort.Panic:
+                around: mutable darray[u32] = []
+                lists: mutable darray[u32] = []
+                push_held_lists(type_id, &around, &lists, table)
+                lists
+
+        def holds_one_of(type_id: u32, lists: darray[u32]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                any held in held_lists(type_id, table) where any list in lists where list == held
+
+        # Whether a field called NAME holds one of LISTS. The struct is not known, so where only some
+        # of the structs with such a field do, it may.
+        def field_holds(name: sview, lists: darray[u32]&, table: SymbolTable&) -> Certainty:
+            can Memory.Allocate, Abort.Panic:
+                for row in 0..<table.struct_field_name.count |known: Certainty = Certainty.Unread| -> known:
+                    continue if table.struct_field_name[row] != name
+                    known <- either(known, Certainty.Yes if holds_one_of(table.struct_field_type_id[row], lists, table) else Certainty.No)
+
+        def is_growing_method(method: sview, supplied: usize) -> bool:
+            supplied == 1 and method in {"push", "extend", "resize"}
+
+        # Whether EXPRESSION, a value that no branch hides, holds a list of the parameter.
+        def value_holds(expression: Ast::Expr, holders: ListHolders&, functions: mutable GrownParameters&, table: SymbolTable&) -> Certainty:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Ident(name, _):
+                        index: usize = place_of_name(holders.names, name)
+                        holders.holds[index] if index < holders.names.count else Certainty.No
+                    Expr.Field(object, field, _):
+                        held: Certainty = holds_list(object, holders, functions, table)
+                        return held if not is_possible(held)
+                        both(held, field_holds(field, holders.lists, table))
+                    Expr.Unary(TokenKind.Ampersand, operand, _):
+                        holds_list(operand, holders, functions, table)
+                    Expr.Construct(_, fields, _):
+                        any_holds_list([field.value for field in fields], holders, functions, table)
+                    Expr.Tuple(elements, _):
+                        any_holds_list(elements, holders, functions, table)
+                    Expr.Call(callee, arguments, _, _):
+                        if callee is Expr.Field(receiver, method, _) and is_growing_method(method, arguments.count):
+                            return holds_list(receiver, holders, functions, table)
+                        return Certainty.No if functions.returning_names.get(name_hash(called_name(callee))) is null
+                        for argument in call_arguments(expression) |known: Certainty = Certainty.No, functions| -> known:
+                            held: Certainty = holds_list(argument.value, holders, functions, table)
+                            known <- any_of(known, both(held, taken_list(expression, argument, functions, table).is_returned)) if held != Certainty.No else known
+                    _:
+                        Certainty.No
+
+        def holds_list(expression: Ast::Expr, holders: ListHolders&, functions: mutable GrownParameters&, table: SymbolTable&) -> Certainty:
+            can Memory.Allocate, Abort.Panic:
+                for value in possible_values(expression) |known: Certainty = Certainty.Unread, functions| -> known:
+                    known <- either(known, value_holds(value, holders, functions, table))
+
+        def any_holds_list(values: darray[Ast::Expr], holders: ListHolders&, functions: mutable GrownParameters&, table: SymbolTable&) -> Certainty:
+            can Memory.Allocate, Abort.Panic:
+                for value in values |known: Certainty = Certainty.No, functions| -> known:
+                    known <- any_of(known, holds_list(value, holders, functions, table))
+
+        # The same for the part at PLACE of a value that is taken apart.
+        def part_holds_list(expression: Ast::Expr, place: usize, holders: ListHolders&, functions: mutable GrownParameters&, table: SymbolTable&) -> Certainty:
+            can Memory.Allocate, Abort.Panic:
+                for value in possible_values(expression) |known: Certainty = Certainty.Unread, functions| -> known:
+                    known <- either(known, value_part_holds(value, place, holders, functions, table))
+
+        def value_part_holds(value: Ast::Expr, place: usize, holders: ListHolders&, functions: mutable GrownParameters&, table: SymbolTable&) -> Certainty:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Tuple(elements, _) | Expr.Array(elements, _):
+                        holds_list(elements[place], holders, functions, table) if place < elements.count else Certainty.No
+                    Expr.Call(callee, arguments, argument_names, _):
+                        rows: darray[u32] = callable_declarations(callee, arguments, argument_names, table)
+                        is_held: bool = any row in rows where holds_one_of(interned_elem(table.symbols[row.usize()].return_type_id, place.u32(), table), holders.lists, table)
+                        value_holds(value, holders, functions, table) if is_held else Certainty.No
+                    _:
+                        Certainty.No
+
+        # An argument of a call, or the value that a method is called on, and where it goes.
+        struct CallArgument:
+            value: Ast::Expr
+            position: usize
+            label: sview @source
+
+        def call_arguments(call: Ast::Expr) -> darray[CallArgument]:
+            can Memory.Allocate, Abort.Panic:
+                match call:
+                    Expr.Call(callee, values, labels, _):
+                        arguments: mutable darray[CallArgument] = []
+                        if called_function_head(callee) is Expr.Field(receiver, _, _):
+                            arguments.push(CallArgument{value: receiver, position: 0, label: ""})
+                        for index, value in values.enumerate() |arguments|:
+                            arguments.push(CallArgument{value: value, position: index + receivers_of(callee), label: labels[index] if index < labels.count else ""})
+                        arguments
+                    _:
+                        []
+
+        # What the functions that CALL can run do with the lists of ARGUMENT.
+        def taken_list(call: Ast::Expr, argument: CallArgument, functions: mutable GrownParameters&, table: SymbolTable&) -> TakenList:
+            can Memory.Allocate, Abort.Panic:
+                match call:
+                    Expr.Call(callee, values, labels, _):
+                        rows: darray[u32] = callable_declarations(callee, values, labels, table)
+                        taken: TakenList =
+                            for row in rows |taken: TakenList = TakenList{}, functions| -> taken:
+                                known: GrownParameter = grown_parameter(row, called_parameter(row, argument.position, argument.label, table), functions, table)
+                                taken <- TakenList{is_returned: either(taken.is_returned, known.is_returned), is_grown: either(taken.is_grown, known.is_grown)}
+                        taken if rows.count > 0 else TakenList{is_returned: Certainty.No, is_grown: Certainty.No}
+                    _:
+                        TakenList{is_returned: Certainty.No, is_grown: Certainty.No}
+
+        struct TakenList:
+            is_returned: Certainty = Certainty.Unread
+            is_grown: Certainty = Certainty.Unread
+
+        # Whether the function of the parameter in row PARAMETER takes a list by value and gives back something that may
+        # hold it, as far as its signature says.
+        def hands_back(parameter: usize, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if table.function_param_mutable_ref[parameter] or table.function_param_threaded[parameter]
+                taken: u32 = table.function_param_type_id[parameter]
+                return false if interned_kind(taken, table) == SemTypeKind.Ref
+                declaration: usize = table.function_param_declaration_id[parameter].value.usize()
+                returned: u32 = table.symbols[declaration].return_type_id if declaration < table.symbols.count else 0
+                return false if returned == 0
+                lists: darray[u32] = held_lists(taken, table)
+                holds_one_of(returned, lists, table)
+
+        def collect_returning_names(functions: mutable GrownParameters&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for parameter in 0..<table.function_param_type_id.count |functions|:
+                    if hands_back(parameter, table):
+                        functions.returning_names <- functions.returning_names.put(name_hash(table.function_param_owner[parameter]), 1)
+
+        def called_name(callee: Ast::Expr) -> sview @source:
+            match called_function_head(callee):
+                Expr.Ident(name, _) | Expr.Scope(_, name, _) | Expr.Field(_, name, _): name
+                _: ""
+
+        # What the function DECLARATION does with the lists of PARAMETER.
+        def grown_parameter(declaration: u32, parameter: CalledParameter, functions: mutable GrownParameters&, table: SymbolTable&) -> GrownParameter:
+            can Memory.Allocate, Abort.Panic:
+                neither: GrownParameter = GrownParameter{declaration: declaration, position: parameter.position, is_returned: Certainty.No, is_grown: Certainty.No, is_settled: true}
+                return neither if parameter.row == SYMBOL_INDEX_ROW_NONE
+                key: u64 = declaration.u64() << 32 | parameter.position.u64()
+                if functions.rows.get(key) is found:
+                    known: GrownParameter = functions.known[found.usize()]
+                    return known if known.is_settled or known.round == functions.round
+                    return read_function(found.usize(), functions, table)
+                lists: darray[u32] = held_lists(table.function_param_type_id[parameter.row.usize()], table)
+                has_body: bool = functions.places.get(table.symbols[declaration.usize()].offset) is found
+                return neither if lists.count == 0 or not has_body
+                index: usize = functions.known.count
+                functions.rows <- functions.rows.put(key, index.u32())
+                functions.known.push(GrownParameter{declaration: declaration, position: parameter.position})
+                return read_function(index, functions, table) if functions.is_reading
+                settle_function(index, functions, table)
+
+        # Reads the function at INDEX, and those it calls, until no answer changes.
+        def settle_function(index: usize, functions: mutable GrownParameters&, table: SymbolTable&) -> GrownParameter:
+            can Memory.Allocate, Abort.Panic:
+                functions.is_reading <- true
+                rounds: u32 =
+                    while rounds == 0 or (functions.has_changed and rounds < MOST_ROUNDS) |rounds: u32 = 0, functions| -> rounds:
+                        functions.has_changed <- false
+                        functions.round <- functions.round + 1
+                        _ = read_function(index, functions, table)
+                        rounds <- rounds + 1
+                functions.is_reading <- false
+                for place in 0..<functions.known.count |functions|:
+                    known: GrownParameter = functions.known[place]
+                    continue if known.is_settled
+                    functions.known[place].is_returned <- settled(known.is_returned, functions.has_changed)
+                    functions.known[place].is_grown <- settled(known.is_grown, functions.has_changed)
+                    functions.known[place].is_settled <- true
+                functions.known[index]
+
+        # The answer that stands for KNOWN. Where the rounds ran out it is not certain.
+        def settled(known: Certainty, has_changed: bool) -> Certainty:
+            return Certainty.No if known == Certainty.Unread
+            Certainty.Maybe if has_changed and known == Certainty.Yes else known
+
+        # Reads the function at INDEX of the known ones once, with what is known of those it calls.
+        def read_function(index: usize, functions: mutable GrownParameters&, table: SymbolTable&) -> GrownParameter:
+            can Memory.Allocate, Abort.Panic:
+                functions.known[index].round <- functions.round
+                before: GrownParameter = functions.known[index]
+                place: u32 = get functions.places.get(table.symbols[before.declaration.usize()].offset) else return before
+                match functions.declared[place.usize()]:
+                    Decl.Func(params: params, body: body, _):
+                        parameter: CalledParameter = called_parameter(before.declaration, before.position, "", table)
+                        return before if before.position >= params.count or parameter.row == SYMBOL_INDEX_ROW_NONE
+                        lists: darray[u32] = held_lists(table.function_param_type_id[parameter.row.usize()], table)
+                        parts: mutable BodyParts = BodyParts{}
+                        push_statement_parts(body, false, &parts)
+                        holders: ListHolders = list_holders(params[before.position].name, lists, parts, functions, table)
+                        may_return: bool = hands_back(parameter.row.usize(), table)
+                        returned: Certainty = returned_lists(body, parts, holders, functions, table) if may_return else Certainty.No
+                        grown: Certainty = grown_lists(parts, holders, functions, table)
+                        # With several lists, or a way out before the end, the two may not go together.
+                        ways_out: usize = parts.returned.count + (1 if last_values(body).count > 0 else 0)
+                        is_plain: bool = lists.count == 1 and ways_out <= 1
+                        is_grown: Certainty = grown if is_plain or grown != Certainty.Yes else Certainty.Maybe
+                        functions.has_changed <- functions.has_changed or before.is_returned != returned or before.is_grown != is_grown
+                        functions.known[index].is_returned <- returned
+                        functions.known[index].is_grown <- is_grown
+                    _:
+                        pass
+                functions.known[index]
+
+        # The names of a body with PARTS that hold a list of PARAMETER, wherever they are given one.
+        def list_holders(parameter: sview @source, lists: darray[u32], parts: BodyParts&, functions: mutable GrownParameters&, table: SymbolTable&) -> ListHolders:
+            can Memory.Allocate, Abort.Panic:
+                holders: mutable ListHolders = ListHolders{names: [parameter], holds: [Certainty.Yes], lists: lists}
+                for one in parts.given |holders|:
+                    if not vtc_listed(holders.names, one.name):
+                        holders.names.push(one.name)
+                        holders.holds.push(Certainty.Unread)
+                for _ in 0..<MOST_ROUNDS |holders, functions|:
+                    has_changed: bool =
+                        for one in parts.given |has_changed: bool = false, holders, functions| -> has_changed:
+                            index: usize = place_of_name(holders.names, one.name)
+                            known: Certainty = either(holders.holds[index], given_holds_list(one, holders, functions, table))
+                            has_changed <- has_changed or known != holders.holds[index]
+                            holders.holds[index] <- known
+                    break if not has_changed
+                holders
+
+        def given_holds_list(given: GivenValue, holders: ListHolders&, functions: mutable GrownParameters&, table: SymbolTable&) -> Certainty:
+            can Memory.Allocate, Abort.Panic:
+                return Certainty.No if given.value is Ast::Expr.Absent
+                return part_holds_list(given.value, place, holders, functions, table) if given.place is place
+                holds_list(given.value, holders, functions, table)
+
+        # Where NAME stands in NAMES, or their number where it does not.
+        def place_of_name(names: darray[sview]&, name: sview) -> usize:
+            can Abort.Panic:
+                for index, listed in names.enumerate():
+                    return index if listed == name
+                names.count
+
+        # Whether what BODY gives back holds a list of the parameter.
+        def returned_lists(body: darray[Ast::Stmt], parts: BodyParts&, holders: ListHolders&, functions: mutable GrownParameters&, table: SymbolTable&) -> Certainty:
+            can Memory.Allocate, Abort.Panic:
+                values: mutable darray[Ast::Expr] = [value for value in parts.returned]
+                values.extend(last_values(body))
+                return Certainty.No if values.count == 0
+                for value in values |known: Certainty = Certainty.Unread, functions| -> known:
+                    known <- either(known, holds_list(value, holders, functions, table))
+
+        # Whether something is put behind a list of the parameter in PARTS.
+        def grown_lists(parts: BodyParts&, holders: ListHolders&, functions: mutable GrownParameters&, table: SymbolTable&) -> Certainty:
+            can Memory.Allocate, Abort.Panic:
+                for part in parts.expressions |known: Certainty = Certainty.No, functions| -> known:
+                    if part.expression is Expr.Call(callee, arguments, _, _):
+                        reached: Certainty = Certainty.Maybe if part.is_conditional else Certainty.Yes
+                        if callee is Expr.Field(receiver, method, _) and is_growing_method(method, arguments.count):
+                            known <- any_of(known, both(reached, holds_list(receiver, holders, functions, table)))
+                        else:
+                            for argument in call_arguments(part.expression) |known, functions|:
+                                held: Certainty = holds_list(argument.value, holders, functions, table)
+                                continue if held == Certainty.No
+                                known <- any_of(known, both(reached, both(held, taken_list(part.expression, argument, functions, table).is_grown)))
