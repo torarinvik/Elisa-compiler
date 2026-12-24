@@ -32,9 +32,27 @@ fi
 echo "RUNTIME DRIFT DETECTED — vendored copy diverges from Elisa-core:" >&2
 cat "$DRIFT_REPORT" >&2
 echo >&2
-# `diff -rq` compares EVERY file in the directory, so the fix has to copy every
-# file too. The old advice here was `*.elisa`, which silently skips the emitted
-# `.elisai` interfaces -- following it left the drift in place and looked like
-# the guard was wrong.
-echo "Re-vendor with:  cp \"$CANONICAL\"/* \"$VENDORED\"/" >&2
+# Copying the whole folder would undo what was changed here and not in Elisa-core. A copy that
+# Elisa-core once had is only out of date and can be replaced; any other holds changes of its own.
+behind=() ahead=()
+while IFS= read -r file; do
+	[[ -f "$VENDORED/$file" ]] && cmp -s "$CANONICAL/$file" "$VENDORED/$file" && continue
+	if [[ ! -e "$VENDORED/$file" ]] ||
+		git -C "$ELISA_CORE" cat-file -e "$(git hash-object --no-filters "$VENDORED/$file")" 2>/dev/null; then
+		behind+=("$file")
+	else
+		ahead+=("$file")
+	fi
+done < <(cd "$CANONICAL" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
+
+if ((${#ahead[@]})); then
+	echo "Do NOT copy these from Elisa-core; they have changes that it lacks, which belong there first:" >&2
+	printf '  %s\n' "${ahead[@]}" >&2
+fi
+if ((${#behind[@]})); then
+	echo "Out of date or missing here; re-vendor with:" >&2
+	for file in "${behind[@]}"; do
+		echo "  cp \"$CANONICAL/$file\" \"$VENDORED/$file\"" >&2
+	done
+fi
 exit 1
