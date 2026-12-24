@@ -2,7 +2,8 @@
  * Counts how often every region block of a program is given back. The program calls
  * `counted_arena_free` in place of the runtime's `arena_free`: the block is overwritten and kept,
  * so its address stays unique, a second release of it is seen, and a use after the release reads
- * values that no program of the test makes.
+ * values that no program of the test makes. `counted_arena_reset` in place of `arena_reset`
+ * overwrites what the region held before the region starts anew.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -68,12 +69,23 @@ void elisa_profile_region_layout_v1(uintptr_t arena, size_t region, uintptr_t he
     blocks[block_count++] = (struct block){header, (unsigned char *)data, 0};
 }
 
-void counted_arena_free(struct arena *arena) {
+static void overwrite(struct arena *arena, unsigned releases) {
     for (struct region *region = arena->begin; region != NULL; region = region->next) {
         struct block *block = block_of((uintptr_t)region);
         if (block == NULL) continue;
-        block->releases++;
+        block->releases += releases;
         memset(block->data, 0xA5, region->used_words * sizeof(uintptr_t));
     }
+}
+
+void counted_arena_free(struct arena *arena) {
+    overwrite(arena, 1);
     memset(arena, 0, sizeof *arena);
+}
+
+extern void arena_reset(struct arena *arena);
+
+void counted_arena_reset(struct arena *arena) {
+    overwrite(arena, 0);
+    arena_reset(arena);
 }
