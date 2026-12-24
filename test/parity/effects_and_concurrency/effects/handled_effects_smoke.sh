@@ -89,6 +89,14 @@ judge other_handler "$worths$handlers"'def checked() -> i64 can[Worths, Abort.Pa
 judge clause_unserved "$worths$handlers"'def checked() -> i64 can[Worths, Abort.Panic]:
     can Books with Program(1):
         return Books.held(0)'"$place" "$needs"
+judge forwarding_handler "$worths$handlers"'handler static Doubled for Worths:
+    def answer(recorded: i64) -> i64 can[Worths]:
+        2 * Worths.answer(recorded)
+def asked(value: i64) -> i64 can[Worths, Abort.Panic]:
+    Worths.answer(value)
+def checked() -> i64 can[Worths, Abort.Panic]:
+    can Worths with Doubled():
+        return asked(1)'"$place" "$needs"
 judge other_module "$worths$handlers"'module Kept:
     public:
         effect Worths:
