@@ -1,0 +1,386 @@
+"""
+What is not declared `mutable` keeps its value. Where the program asks for the rule, with
+`-Wundeclared-change` or `-Werror=undeclared-change`, each way of changing it is named:
+
+    room: darray[i64] = [1]
+    room[0] <- 2             an element, a slice or a field, however deep
+    room.push(2)             a method that writes, called on the name or on a part of it
+    append(&room.items)      a part of it, given to a function that writes to what it is given
+    seen: mutable i64& = &room[0]      a reference or a view that writes, taken of a part of it
+
+A local, a parameter, a name from a pattern or taken out of a tuple, the element of a loop and a
+global are alike, and so is a field, whatever holds it: `all[1].name <- 9` needs a struct whose `name`
+is declared `mutable`. A name that a loop's header declares is mutable in the loop without the word.
+
+A place is changed in the name it begins at, as long as every step to it stays inside that name's
+value. A reference or a view leads out of it: what lies behind may be written where its own type
+says so (regions/views/view_access.elisa).
+"""
+extend Semantic:
+    private:
+        # How a name came to be, as far as the way to make it mutable depends on it. The ordinal
+        # is the refusal's `state_code`.
+        const enum NameOrigin of u8:
+            Declared
+            Pattern
+            TakenApart
+            LoopElement
+            Captured
+            # A field that is written itself, and one of which an element or a field is written.
+            Field
+            FieldPart
+
+        # Where a name was declared, and what its type does not say.
+        struct NameDeclaration:
+            line: mutable u32 = 0
+            origin: mutable NameOrigin = NameOrigin.Declared
+            # The type of a name from a pattern or a loop, 0 where it is not known.
+            bound_type: mutable u32 = 0
+            # A local that the compiler makes for what an installed handler is given, and the name
+            # that is not mutable whose value it was given, or "" (shared_arguments.elisa).
+            is_handed_over: bool = false
+            given_name: sview @source = ""
+            given_pos: Ast::Pos = Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
+
+        # A change that reaches the value of a name that is not mutable: the name, where the
+        # changed place writes it, and the declaration. Without a name there is none.
+        struct FixedName:
+            name: sview @source = ""
+            pos: Ast::Pos
+            spelling: sview @source = ""
+            line: u32 = 0
+            origin: NameOrigin = NameOrigin.Declared
+
+        def no_fixed_name(place: Ast::Expr) -> FixedName:
+            FixedName{pos: Ast::expr_pos(place)}
+
+        # Whether a value of the interned row TYPE_ID leads to a value kept elsewhere.
+        def leads_elsewhere(type_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                present: u32 = present_row(type_id, table)
+                is_view_row(present, table) or is_borrowed_row(present, table) or interned_kind(present, table) == SemTypeKind.Ref or string_kind_of_row(present, table) != StringValueKind.NotString
+
+        # Whether the local or global PLACE holds a value of its own that its declaration keeps
+        # as it is. A name of an unknown type may be a reference, so it is not refused.
+        def holds_fixed_value(place: ViewArgumentLocal, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return false if place.mutable_binding or place.writable or place.reference_marks != ""
+                type_id: u32 = place.type_id if place.type_id != 0 else place.declaration.bound_type
+                # A reference or view that a declaration makes says itself that it only reads.
+                is_declared: bool = place.type_id != 0 and place.declaration.origin in {NameOrigin.Declared, NameOrigin.Captured}
+                return not leads_elsewhere(type_id, table) or (is_declared and string_kind_of_row(present_row(type_id, table), table) == StringValueKind.NotString) if type_id != 0
+                kind: AssignmentTypeKind = assignment_type_kind(place.assignment_type, table)
+                kind not in {AssignmentTypeKind.Unknown, AssignmentTypeKind.Reference, AssignmentTypeKind.View, AssignmentTypeKind.StringView, AssignmentTypeKind.Optional}
+
+        # The name NAME, written at POS, where it is not mutable.
+        def fixed_name(name: sview @source, pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> FixedName:
+            can Memory.Allocate, Abort.Panic:
+                bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
+                place: ViewArgumentLocal = bound.place
+                return FixedName{pos: pos} if not bound.found or not holds_fixed_value(place, table)
+                type_id: u32 = place.type_id if place.type_id != 0 else place.declaration.bound_type
+                spelling: sview @source = element_row_spelling(type_id, table) can Global{Read,Write}
+                declaration: NameDeclaration = place.declaration
+                fixed: FixedName = FixedName{name: name, pos: pos, spelling: spelling if spelling != "" else place.spelling, line: declaration.line, origin: declaration.origin}
+                FixedName{..fixed, name: declaration.given_name, pos: declaration.given_pos} if declaration.is_handed_over else fixed
+
+        # The name whose value holds PLACE, where that name is not mutable.
+        def fixed_name_of(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> FixedName:
+            can Memory.Allocate, Abort.Panic:
+                match place:
+                    Expr.Ident(name, pos):
+                        fixed_name(name, pos, locals, globals, table) can Global{Read,Write}
+                    Expr.Paren(inner, _) | Expr.Unary(TokenKind.Ampersand, inner, _):
+                        fixed_name_of(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.Index(object, _, _) | Expr.IndexN(object, _, _) | Expr.Slice(object, _, _, _) | Expr.Field(object, _, _):
+                        fixed_holder_of(object, locals, globals, table) can Global{Read,Write}
+                    _:
+                        no_fixed_name(place)
+
+        # The same for a place inside the value of OBJECT.
+        def fixed_holder_of(object: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> FixedName:
+            can Memory.Allocate, Abort.Panic:
+                match object:
+                    Expr.Ident(_, _):
+                        fixed_name_of(object, locals, globals, table) can Global{Read,Write}
+                    Expr.Paren(inner, _):
+                        fixed_holder_of(inner, locals, globals, table) can Global{Read,Write}
+                    _:
+                        type_id: u32 = view_argument_value_row(object, locals, globals, table) can Global{Read,Write}
+                        return no_fixed_name(object) if type_id == 0 or leads_elsewhere(type_id, table)
+                        fixed_name_of(object, locals, globals, table) can Global{Read,Write}
+
+        # Refuses the change of FIXED, a name that is not mutable.
+        def refuse_changed_name(fixed: FixedName, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if fixed.name == "" or is_already_refused_at(fixed.pos, table)
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ChangedFixedName, name: fixed.name, pos: fixed.pos, line: fixed.pos.line, expected: fixed.spelling, actual: "", secondary_line: fixed.line, state_code: fixed.origin.u32()})
+
+        # Refuses the change of PLACE, or of a part of it where IS_PART, for each field on the way
+        # to it that is not declared `mutable` and whose own value the change reaches.
+        def check_changed_fields(place: Ast::Expr, is_part: bool, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match place:
+                    Expr.Paren(inner, _) | Expr.Unary(TokenKind.Ampersand, inner, _):
+                        table <- check_changed_fields(inner, is_part, locals, globals, table) can Global{Read,Write}
+                    Expr.Index(object, _, _) | Expr.IndexN(object, _, _) | Expr.Slice(object, _, _, _):
+                        held: u32 = view_argument_value_row(object, locals, globals, table) can Global{Read,Write}
+                        table <- check_changed_fields(object, true, locals, globals, table) can Global{Read,Write} if held != 0 and not leads_elsewhere(held, table)
+                    Expr.Field(object, field_name, pos):
+                        held: u32 = view_argument_value_row(object, locals, globals, table) can Global{Read,Write}
+                        return if held == 0
+                        owner: u32 = referenced_row(present_row(held, table), table)
+                        row: i64 = field_row_of_value(object, owner, field_name, locals, globals, table) can Global{Read,Write}
+                        # The flags of a bit group have no way to say `mutable`.
+                        is_bit_group: bool = row >= 0 and interned_name(table.struct_field_type_id[row.usize()], table) in {"bitset", "bitfield"}
+                        if row >= 0 and not is_bit_group and not table.struct_field_mutable[row.usize()]:
+                            spelling: sview @source = element_row_spelling(table.struct_field_type_id[row.usize()], table) can Global{Read,Write}
+                            table <- refuse_changed_field(interned_name(owner, table), field_name, spelling, is_part, pos, table)
+                        table <- check_changed_fields(object, true, locals, globals, table) can Global{Read,Write} if not leads_elsewhere(held, table)
+                    _:
+                        pass
+
+        # Refuses the change of the field FIELD_NAME of the struct OWNER, whose type is SPELLING.
+        def refuse_changed_field(owner: sview @source, field_name: sview @source, spelling: sview @source, is_part: bool, pos: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if is_already_refused_at(pos, table)
+                origin: NameOrigin = NameOrigin.FieldPart if is_part else NameOrigin.Field
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ChangedFixedName, name: field_name, pos: pos, line: pos.line, expected: spelling, actual: owner, state_code: origin.u32()})
+
+        # Whether another check refuses what stands at POS, so that this rule need not repeat it.
+        def is_refused_otherwise_at(pos: Ast::Pos, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                any refused in table.diagnostics where refused.kind != DiagnosticKind.ChangedFixedName and refused.pos.line == pos.line and refused.pos.column == pos.column and diagnostic_severity(refused) == SemanticDiagnosticSeverity::ERROR
+
+        # Checks a statement or call that changes PLACE: the name it begins at, and its fields.
+        def check_changed_place(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if place is Ast::Expr.Array(places, _):
+                    for part in places |table|:
+                        table <- check_changed_place(part, locals, globals, table) can Global{Read,Write}
+                    return
+                return if not table.names_undeclared_changes
+                table <- check_changed_fields(place, false, locals, globals, table) can Global{Read,Write}
+                table <- refuse_changed_name((fixed_name_of(place, locals, globals, table) can Global{Read,Write}), table)
+
+        # Whether VALUE is the address of a place that may be changed.
+        def is_changeable_address(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if value is Expr.Unary(operator, place, _) and operator == TokenKind.Ampersand:
+                    fixed: FixedName = fixed_name_of(place, locals, globals, table) can Global{Read,Write}
+                    return fixed.name == "" and (is_writable_path(place, locals, globals, table) can Global{Read,Write})
+                false
+
+        # The type of NAME in the test `... is VARIANT(NAME, ...)` of a value of the interned row
+        # SUBJECT, 0 where it is not known.
+        def tested_payload_type(tested: Ast::Expr, subject: u32, name: sview, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                enumeration: u32 = pag_pattern_aggregate_type_id(subject, table)
+                return 0 if interned_kind(enumeration, table) != SemTypeKind.Named
+                if tested is Expr.Call(callee, arguments, argument_names, _):
+                    variant: sview = match callee:
+                        Expr.Field(_, field, _) | Expr.Scope(_, field, _): field
+                        _: ident_name_of(callee)
+                    owner: sview = interned_name(enumeration, table)
+                    shared: usize = borrow_shared_payloads(owner, table)
+                    for index, argument in arguments.enumerate():
+                        label: sview = argument_names[index] if index < argument_names.count else ""
+                        return pag_enum_payload_type_id(owner, variant, shared + index, table, label) if ident_name_of(argument) == name
+                0
+
+        # The local NAME that takes the elements of ITERABLE in the loop on LINE.
+        def loop_element_local(name: sview @source, iterable: Ast::Expr, line: u32, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> ViewArgumentLocal:
+            can Memory.Allocate, Abort.Panic:
+                element: ViewArgumentLocal = iterated_view_argument_local(name, iterable, locals, globals, table) can Global{Read,Write}
+                ViewArgumentLocal{..element, declaration: NameDeclaration{line: line, origin: NameOrigin.LoopElement, bound_type: element.type_id}}
+
+        # Adds the names VARIABLES of the loop `for BIND VARIABLES in ITERABLE` on LINE. The
+        # element of a `for mutable` loop is a reference into the array. The second name of
+        # `source.enumerate()` holds an element, of which only its type is noted.
+        def push_loop_elements(bind: sview @source, variables: darray[sview @source] @source, iterable: Ast::Expr, line: u32, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                locals.push(unknown_view_argument_local(bind)) if bind != ""
+                if variables.count == 1:
+                    element: ViewArgumentLocal = loop_element_local(variables[0], iterable, line, locals, globals, table) can Global{Read,Write}
+                    locals.push(ViewArgumentLocal{..element, reference_marks: "mutable " if bind == "mutable" else "", nullable: nullable_kind_of_element(iterable, locals, globals, table) can Global{Read,Write}})
+                    return
+                numbered: Ast::Expr = match iterable:
+                    Expr.Call(Expr.Field(source, "enumerate", _), _, _, _): source
+                    _: Expr.Absent
+                bound_type: u32 = collection_element_row((view_argument_value_row(numbered, locals, globals, table) can Global{Read,Write}), table) if variables.count == 2 and bind != "mutable" else 0
+                for position, variable in variables.enumerate() |locals|:
+                    unknown: ViewArgumentLocal = unknown_view_argument_local(variable)
+                    locals.push(ViewArgumentLocal{..unknown, declaration: NameDeclaration{line: line, origin: NameOrigin.LoopElement, bound_type: bound_type if position == 1 else 0}})
+
+        # The interned row of PLACE's type, also where a pattern or a loop gives the name PLACE.
+        def changed_type_row(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                type_id: u32 = view_argument_value_row(place, locals, globals, table) can Global{Read,Write}
+                return type_id if type_id != 0
+                match place:
+                    Expr.Ident(name, _): view_argument_binding(name, locals, globals).place.declaration.bound_type
+                    Expr.Paren(inner, _): changed_type_row(inner, locals, globals, table) can Global{Read,Write}
+                    _: 0
+
+        # Whether VALUE is a dynamic array that it holds itself.
+        def is_dynamic_array(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                type_id: u32 = changed_type_row(value, locals, globals, table) can Global{Read,Write}
+                return is_dynamic_array_row(present_row(type_id, table), table) if type_id != 0
+                assigned: AssignmentType = assignment_type_at((assignment_value_type(value, locals, globals, table) can Global{Read,Write}), table)
+                assigned.kind == AssignmentTypeKind.Collection and assigned.name == "darray"
+
+        # Checks what a call CALLEE(ARGUMENTS) writes to: whole names, and parts of them.
+        def check_changed_arguments(callee: Ast::Expr, arguments: darray[Ast::Expr] @source, argument_names: darray[sview @source], locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table <- check_written_names(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
+                table <- check_changing_call(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
+
+        # Whether some function named NAME can change what one of its parameters is given: through a
+        # reference or a view that writes, or as a `mutable` value that shares its elements.
+        def may_change_arguments(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = function_param_chain_head(table, name)|:
+                    index: usize = row.usize()
+                    changes: bool = table.function_param_mutable_ref[index] or table.function_param_writable_view[index] or table.function_param_own_value[index]
+                    return true if changes and table.function_param_owner[index] == name
+                    row <- table.function_param_name_next[index]
+                false
+
+        # Checks a call CALLEE(ARGUMENTS): the receiver of a method that writes, and each part of
+        # a name that is given to a function that writes to it. A whole name is judged by
+        # written_names.elisa.
+        def check_changing_call(callee: Ast::Expr, arguments: darray[Ast::Expr] @source, argument_names: darray[sview @source], locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not table.names_undeclared_changes
+                if callee is Expr.Field(receiver, method, _) and rbm_darray_mutating_arity(method) == arguments.count.i64() and method != "as_cstr":
+                    is_array: bool = is_dynamic_array(receiver, locals, globals, table) can Global{Read,Write}
+                    if is_array:
+                        table <- check_stored_place(receiver, locals, globals, table) can Global{Read,Write}
+                        return
+                if callee is Expr.Field(receiver, method, _) and is_mutating_method(method):
+                    collection: u32 = present_row((changed_type_row(receiver, locals, globals, table) can Global{Read,Write}), table)
+                    if interned_kind(collection, table) == SemTypeKind.Container and interned_name(collection, table) in {"dict", "set"}:
+                        table <- check_changed_place(receiver, locals, globals, table) can Global{Read,Write}
+                        return
+                head: Ast::Expr = called_function_head(callee)
+                name: sview = match head:
+                    Expr.Ident(function_name, _) | Expr.Scope(_, function_name, _) | Expr.Field(_, function_name, _): function_name
+                    _: ""
+                is_method: bool = head is Expr.Field(_, _, _)
+                if name != "" and not is_method and function_param_chain_head(table, name) == SYMBOL_INDEX_ROW_NONE:
+                    table <- check_changed_by_signature(head, name, arguments, locals, globals, table) can Global{Read,Write}
+                    return
+                return if name == "" or not may_change_arguments(name, table)
+                functions: darray[u32] = possible_functions(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
+                return if functions.count == 0
+                if head is Expr.Field(receiver, _, _):
+                    table <- check_changed_argument(receiver, &functions, 0, "", locals, globals, table) can Global{Read,Write}
+                for argument_index, argument in arguments.enumerate() |table|:
+                    label: sview = argument_names[argument_index] if argument_index < argument_names.count else ""
+                    table <- check_changed_argument(argument, &functions, argument_index + receivers_of(callee), label, locals, globals, table) can Global{Read,Write}
+
+        # Whether the function value or `extern` CALLED, whose name is NAME, writes to the argument
+        # that it takes at POSITION. All that is known of either is its written signature.
+        def signature_writes(called: Ast::Expr, name: sview, position: usize, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                value: u32 = assignment_value_type(called, locals, globals, table) can Global{Read,Write}
+                signature: AssignmentType = assignment_type_at(value, table)
+                if signature.kind == AssignmentTypeKind.Function:
+                    return false if position + 1 >= signature.parts_count
+                    parameter: AssignmentType = assignment_type_at(assignment_type_part(value, position, table), table)
+                    return parameter.kind == AssignmentTypeKind.Reference and parameter.writable
+                return false if view_argument_binding(name, locals, globals).found
+                rows: darray[u32] = functions_called(name, "", 0, table) can Global{Read,Write}
+                for row in rows |table|:
+                    declared: FunctionParameters = table.assignment_types.function_parameters[row.usize()]
+                    return false if position >= declared.parameters.count
+                    return false if not declared.parameters[position].is_mutable
+                rows.count > 0
+
+        # Checks a call CALLED(ARGUMENTS) of a function value or an `extern` named NAME.
+        def check_changed_by_signature(called: Ast::Expr, name: sview, arguments: darray[Ast::Expr] @source, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for position, argument in arguments.enumerate() |table|:
+                    is_written: bool = signature_writes(called, name, position, locals, globals, table) can Global{Read,Write}
+                    table <- check_changed_place(argument, locals, globals, table) can Global{Read,Write} if is_written
+
+        # Checks ARGUMENT, given at POSITION or with LABEL to a call that runs one of FUNCTIONS.
+        def check_changed_argument(argument: Ast::Expr, functions: darray[u32]&, position: usize, label: sview, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                place: Ast::Expr = match argument:
+                    Expr.Unary(TokenKind.Ampersand, operand, _): operand
+                    _: argument
+                return if is_already_refused_at(Ast::expr_pos(argument), table)
+                table <- check_lent_argument(argument, functions, position, label, locals, globals, table) can Global{Read,Write}
+                if is_taken_to_change(functions, position, label, table):
+                    table <- check_shared_place(argument, locals, globals, table) can Global{Read,Write}
+                    return
+                type_id: u32 = changed_type_row(place, locals, globals, table) can Global{Read,Write}
+                # A reference or a view that is given lets the function write to what it leads to.
+                return if type_id != 0 and not is_written_address(argument) and leads_elsewhere(type_id, table)
+                is_written: bool = (writing_function(functions, position, label, type_id, table) can Global{Read,Write}).declaration != SYMBOL_INDEX_ROW_NONE if type_id != 0 else (place is Expr.Ident(_, _) and is_only_writer(functions, position, label, table))
+                table <- check_changed_place(place, locals, globals, table) can Global{Read,Write} if is_written
+
+        # Whether each of FUNCTIONS writes to the argument it takes at POSITION or with LABEL, for
+        # a name whose type is not known. Of anything else it may be a reference that is given.
+        def is_only_writer(functions: darray[u32]&, position: usize, label: sview, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in functions |table|:
+                    parameter: CalledParameter = called_parameter(declaration, position, label, table)
+                    return false if parameter.row == SYMBOL_INDEX_ROW_NONE or table.function_param_threaded[parameter.row.usize()] or not table.function_param_mutable_ref[parameter.row.usize()]
+                functions.count > 0
+
+        # The names CAPTURES of a loop's header or a block, declared further out. A change of one
+        # that is not mutable is refused where the header at POS names it.
+        def push_captured_locals(captures: darray[sview @source] @source, locals: mutable darray[ViewArgumentLocal]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for capture in captures |locals|:
+                    index: i64 = view_argument_local_index(locals, capture)
+                    continue if index < 0
+                    outer: ViewArgumentLocal = locals[index.usize()]
+                    locals.push(ViewArgumentLocal{..outer, declaration: NameDeclaration{..outer.declaration, origin: NameOrigin.Captured}}) if outer.declaration.origin == NameOrigin.Declared
+
+        # Appends the message of DIAGNOSTIC, whose kind is ChangedFixedName and whose name is
+        # declared at DECLARED_AT, `PATH:LINE`, which is empty where that is not known.
+        def push_changed_name_message(diagnostic: Diagnostic, declared_at: sview, buffer: mutable darray[u8]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                name: sview = diagnostic.name
+                spelling: sview = diagnostic.expected if diagnostic.expected != "" else "..."
+                origin: u32 = diagnostic.state_code
+                buffer.extend(rule_label(OptionalRule.UndeclaredChange))
+                buffer.extend(f"cannot change \"{name}\"")
+                buffer.extend(", whose elements a call shares with a `mutable` parameter") if diagnostic.expected_count == ChangeReach.SharedArgument.u32()
+                if origin == NameOrigin.Field.u32() or origin == NameOrigin.FieldPart.u32():
+                    owner: sview = diagnostic.actual
+                    buffer.extend(f", a field of \"{owner}\" that is not declared `mutable`")
+                    buffer.extend(", through a part of it") if origin == NameOrigin.FieldPart.u32()
+                    buffer.extend(f"; write `{name}: mutable {spelling}` in \"{owner}\"")
+                    return
+                is_pattern: bool = origin == NameOrigin.Pattern.u32()
+                is_loop: bool = origin == NameOrigin.LoopElement.u32()
+                is_captured: bool = origin == NameOrigin.Captured.u32()
+                relation: sview =
+                    if is_pattern:
+                        ": the pattern on line "
+                    elif is_loop:
+                        ", which the loop on line "
+                    elif is_captured:
+                        ", which is captured here and declared on line "
+                    else:
+                        ", which is declared on line "
+                buffer.extend(relation)
+                if declared_at.len > 0:
+                    buffer.extend(secondary_location_line(declared_at))
+                else:
+                    push_int(buffer, diagnostic.secondary_line.i64())
+                if is_pattern:
+                    buffer.extend(f" gives it a value that is not `mutable`; change one of its own, `changed: mutable {spelling} = {name}`")
+                elif is_loop:
+                    buffer.extend(" takes without `mutable`")
+                    buffer.extend(loop_reach_text(diagnostic.expected_count))
+                    buffer.extend(f"; to change the elements in place, write `for mutable {name} in ...`")
+                elif origin == NameOrigin.TakenApart.u32():
+                    buffer.extend(f" without `mutable`; write `rebind {name}: mutable {spelling}, ... = ...` there")
+                else:
+                    buffer.extend(f" without `mutable`; write `{name}: mutable {spelling}` there")
