@@ -33,6 +33,10 @@ mentions keeps that region too. So does anything the analysis does not model, su
 `catch`, dictionaries and calls to generic functions. Blocks with their own cleanup or region
 (`defer`, `region`, `nursery`, ...) switch it off for the whole loop.
 
+A call that can fail is divided like any other, with `try`, with `try ... else` and with
+`get ... else`. An error that leaves the loop has what it refers to copied out first, so only an
+error set whose values have no copy (a dictionary, a view) keeps such calls where they were.
+
 An accumulator that takes a new value each round still grows until the function returns:
 `sum <- sum + next` on a type that holds an array keeps every old sum. Update such a value in
 place instead. Memory used by a `while` condition is not reset either.
