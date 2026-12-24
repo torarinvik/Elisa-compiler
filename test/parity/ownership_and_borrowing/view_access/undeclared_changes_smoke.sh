@@ -14,7 +14,7 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-undeclared-changes.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT INT TERM HUP
 fail() { cat "$WORK/out.txt" >&2; echo "undeclared changes smoke: $1" >&2; exit 1; }
 
-grep -nE '# changes [a-z]+$' "$PROGRAMS/refused.elisa" | sed -E 's/^([0-9]+):.*# changes ([a-z]+)$/\1 \2/' >"$WORK/expected.txt"
+grep -nE '# changes [a-z]+(, [a-z]+)?$' "$PROGRAMS/refused.elisa" | sed -E 's/^([0-9]+):.*# changes ([a-z]+)(, [a-z]+)?$/\1 \2/' >"$WORK/expected.txt"
 for level in warn error; do
   flag=-Wundeclared-change
   severity='warning: '
@@ -23,6 +23,7 @@ for level in warn error; do
   sed -nE "s/^.*refused\.elisa:([0-9]+):[^ ]* ${severity}cannot change \"([a-z]+)\".*/\1 \2/p" "$WORK/out.txt" | sort -un >"$WORK/found.txt"
   diff "$WORK/expected.txt" "$WORK/found.txt" >&2 || fail "$flag names other changes than marked"
 done
+cp "$WORK/out.txt" "$WORK/refusals.txt"
 grep -Eq 'cannot change "room", which is declared on line 31 without `mutable`; write `room: mutable i64\[2\]` there$' "$WORK/out.txt" || fail "the error does not say where and how to declare the name"
 grep -Eq 'cannot change "marks", a field of "Thing" that is not declared `mutable`, through a part of it; write ' "$WORK/out.txt" || fail "the error does not name the field's struct"
 
@@ -31,8 +32,17 @@ grep -Eq 'cannot change "scores", whose elements a call shares with a `mutable` 
 "$STAGE1" -emit check "$PROGRAMS/refused.elisa" >"$WORK/out.txt" 2>&1 && fail "refused.elisa is accepted without the flag"
 grep -q 'cannot change' "$WORK/out.txt" && fail "the rule speaks without the flag"
 
+# A change of a loop's element says whether it is lost with the copy or reaches the original.
+for reach in 'lost:, as a copy: this change is lost and does not reach the original; to change ' 'reaches:, though this change reaches the original; to change '; do
+  grep -nE "# changes [a-z]+, ${reach%%:*}\$" "$PROGRAMS/refused.elisa" | cut -d: -f1 >"$WORK/expected.txt"
+  grep -F "${reach#*:}" "$WORK/refusals.txt" | sed -E 's/^.*refused\.elisa:([0-9]+):.*/\1/' | sort -un >"$WORK/found.txt"
+  diff "$WORK/expected.txt" "$WORK/found.txt" >&2 || fail "the changes of loop elements called \"${reach%%:*}\" are others than marked"
+done
+
 for level in O0 O2; do
   "$STAGE1" -Werror=undeclared-change "-$level" -emit exe -o "$WORK/program" "$PROGRAMS/accepted.elisa" >"$WORK/out.txt" 2>&1 || fail "accepted.elisa is refused at $level"
   "$WORK/program" || fail "accepted.elisa gives a wrong answer at $level"
+  "$STAGE1" "-$level" -emit exe -o "$WORK/copies" "$PROGRAMS/loop_element_copies.elisa" >"$WORK/out.txt" 2>&1 || fail "loop_element_copies.elisa is refused at $level"
+  "$WORK/copies" || fail "a change of a loop's element goes elsewhere than its refusal says at $level"
 done
 echo "undeclared changes smoke: OK"

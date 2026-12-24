@@ -44,6 +44,17 @@ A fixed array is copied, and so is a struct that holds only such values.
 A reference or a view leads out of the name that holds it. What it leads to may be changed where its
 own type says so: `all: view[mutable Thing&]` needs no `mutable` of its own, but the field does.
 
+The element name of a loop holds a copy and is not `mutable` by itself. What is changed in the copy
+alone is lost, and what the copy shares with the original is changed there too; the message says
+which it is. `for mutable row in rows:` changes the elements in place.
+
+```elisa
+for row in rows:
+    row.push(7)          # lost: the copy has a length of its own
+    row.count <- 0       # lost
+    row[0] <- 9          # reaches `rows`
+```
+
 A name that a loop's header declares is mutable in the loop without the word:
 
 ```elisa
