@@ -115,14 +115,16 @@ extend Semantic:
                 assignment_type_part(held, 0, table) if is_sequence else 0
 
         # What a slice of SLICED is: a view of its elements, which may write them where
-        # `has_writable_elements` says so. A slice of text or of bytes that may be text is left
+        # `has_writable_elements` says so, or where nothing is known of how SLICED may be used, as
+        # with a name that a pattern gives. A slice of text or of bytes that may be text is left
         # unknown.
         def slice_assignment_type(sliced: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> u32:
             can Memory.Allocate, Abort.Panic:
                 collection: u32 = assignment_value_type(sliced, locals, globals, table) can Global{Read,Write}
                 described: AssignmentType = assignment_type_at(referenced_assignment_type(collection, table), table)
                 return 0 if described.kind == AssignmentTypeKind.StringView or described.spelling == "darray[u8]"
-                writable: bool = has_writable_elements(sliced, locals, globals, table) can Global{Read,Write}
+                is_open: bool = (view_argument_value_row(sliced, locals, globals, table) can Global{Read,Write}) == 0
+                writable: bool = is_open or (has_writable_elements(sliced, locals, globals, table) can Global{Read,Write})
                 wrapping_assignment_type(AssignmentTypeKind.View, "view", "view[", element_assignment_type(collection, table), "]", writable, table)
 
         def is_byte_view_assignment(type_id: u32, table: SymbolTable&) -> bool:
@@ -135,12 +137,23 @@ extend Semantic:
                 described: AssignmentType = assignment_type_at(type_id, table)
                 described.kind == AssignmentTypeKind.StringView or described.spelling == "static u8&"
 
+        # Whether a value of the type OTHER takes the type TYPE_ID where both are branches of one
+        # value: `null` that of an optional, and a string literal that of a string.
+        def stands_beside(type_id: u32, other: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                kind: AssignmentTypeKind = assignment_type_kind(type_id, table)
+                return assignment_type_kind(other, table) == AssignmentTypeKind.Null if kind == AssignmentTypeKind.Optional
+                kind in {AssignmentTypeKind.StringView, AssignmentTypeKind.TerminatedString} and assignment_type_at(other, table).spelling == "static u8&"
+
         # What a conditional whose branches are of the types THEN_TYPE and ELSE_TYPE gives: a
         # view that one of them may only read is read-only, and text beside a `view[u8]` is
         # viewed as its bytes, which nobody may write.
         def joined_assignment_type(then_type: u32, else_type: u32, table: mutable SymbolTable&) -> u32:
             can Memory.Allocate, Abort.Panic:
                 return then_type if then_type == else_type
+                # `null` beside an optional is one, and a literal beside a string is that string.
+                return then_type if stands_beside(then_type, else_type, table)
+                return else_type if stands_beside(else_type, then_type, table)
                 then_view: u32 = read_only_assignment_type(then_type, table)
                 return then_view if assignment_type_kind(then_view, table) == AssignmentTypeKind.View and then_view == read_only_assignment_type(else_type, table)
                 return then_view if is_byte_view_assignment(then_view, table) and is_text_assignment(else_type, table)
@@ -200,7 +213,7 @@ extend Semantic:
                 match callee:
                     Ast::Expr.Ident(name, _):
                         return builtin_assignment_type("dstr", table) if name == "__fstr"
-                        return 0 if callee_is_lexical_binding(callee, table) or view_argument_binding(name, locals, globals).found
+                        return called_value_type(callee, locals, globals, table) can Global{Read,Write} if callee_is_lexical_binding(callee, table) or view_argument_binding(name, locals, globals).found
                         if direct_function_count(table, name) == 0:
                             constructed: u32 = assignment_type_of(callee, table.assignment_types.module, ASSIGNMENT_ALIAS_DEPTH, table)
                             return constructed if assignment_type_kind(constructed, table) == AssignmentTypeKind.Structure
@@ -210,6 +223,11 @@ extend Semantic:
                         return variant if variant != 0
                         converted: u32 = conversion_assignment_type(receiver, method, arguments, locals, globals, table) can Global{Read,Write}
                         return converted if converted != 0
+                        stored: u32 = called_value_type(callee, locals, globals, table) can Global{Read,Write}
+                        return stored if stored != 0
+                    Ast::Expr.Index(_, _, _) | Ast::Expr.Call(_, _, _, _) | Ast::Expr.Paren(_, _):
+                        given: u32 = called_value_type(callee, locals, globals, table) can Global{Read,Write}
+                        return given if given != 0
                     _:
                         pass
                 called: (row: u32, receivers: usize) = called_view_function(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
@@ -271,7 +289,7 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 type_id: u32 = unhandled_assignment_type(value, locals, globals, table) can Global{Read,Write}
                 return type_id if assignment_type_kind(type_id, table) != AssignmentTypeKind.ErrorUnion
-                assignment_type_part(type_id, 0, table) if is_propagating_at(Ast::expr_pos(value), table) else type_id
+                known_value_type(assignment_type_part(type_id, 0, table), table) if is_propagating_at(Ast::expr_pos(value), table) else type_id
 
         # The type of VALUE before any erased `try` around it has handled its failure.
         def unhandled_assignment_type(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> u32:
@@ -316,12 +334,12 @@ extend Semantic:
                         parts: darray[u32] = [assignment_value_type(element, locals, globals, table) for element in elements] can Global{Read,Write}
                         labels: darray[sview @source] = tuple_element_labels(elements, tuple_pos, table)
                         tuple_assignment_type(parts, labels, table)
-                    Ast::Expr.If(_, then_value, else_value, _):
-                        then_type: u32 = assignment_value_type(then_value, locals, globals, table) can Global{Read,Write}
-                        else_type: u32 = assignment_value_type(else_value, locals, globals, table) can Global{Read,Write}
-                        joined_assignment_type(then_type, else_type, table)
+                    Ast::Expr.If(condition, then_value, else_value, _):
+                        conditional_assignment_type(condition, then_value, else_value, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.Match(scrutinee, arms, _) | Ast::Expr.Catch(scrutinee, arms, _):
+                        arms_assignment_type(scrutinee, arms, locals, globals, table) can Global{Read,Write}
                     Ast::Expr.Block(statements, block_value, _, _):
-                        inner: darray[ViewArgumentLocal] = locals_inside_block(statements, locals)
+                        inner: darray[ViewArgumentLocal] = typed_locals_inside_block(statements, locals, globals, table) can Global{Read,Write}
                         assignment_value_type(block_value, inner, globals, table) can Global{Read,Write}
                     Ast::Expr.Refinement(_, guarded, _) | Ast::Expr.GetElse(guarded, _, _):
                         recovered_assignment_type(guarded, locals, globals, table) can Global{Read,Write}
@@ -338,19 +356,41 @@ extend Semantic:
         # The type of the local a declaration without a type, `NAME = VALUE`, makes of VALUE.
         def inferred_assignment_type(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> u32:
             can Memory.Allocate, Abort.Panic:
+                return (given_assignment_type(value, locals, globals, table) can Global{Read,Write}) if names_function(value, locals, globals)
                 made_assignment_type((assignment_value_type(value, locals, globals, table) can Global{Read,Write}), value, table)
 
+        # ASSIGNED, the local that `NAME = VALUE` makes, with its type and the function it is made
+        # from.
+        def made_local(assigned: ViewArgumentLocal, value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> ViewArgumentLocal:
+            can Memory.Allocate, Abort.Panic:
+                type_id: u32 = inferred_assignment_type(value, locals, globals, table) can Global{Read,Write}
+                is_function: bool = names_function(value, locals, globals) or is_function_literal(value)
+                made_from: Ast::Expr = value if is_function and not assigned.mutable_binding else (Ast::Expr.Absent)
+                ViewArgumentLocal{..assigned, assignment_type: type_id, made_from: made_from}
+
+        # Whether VALUE is a name that no local or global has: a function's, where it is a value.
+        def names_function(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&) -> bool:
+            can Abort.Panic:
+                match value:
+                    Ast::Expr.Paren(inner, _): names_function(inner, locals, globals)
+                    Ast::Expr.Ident(name, _): name != "null" and not view_argument_binding(name, locals, globals).found
+                    Ast::Expr.Scope(_, _, _): true
+                    _: false
+
         # The type of the local a loop over ITERABLE gives each item in turn: the bounds' for a
-        # range, and the element's for a sequence of numbers, `bool`s or text. An item of any
-        # other type may be a reference to it, and is left unknown.
+        # range, and the element's for any other. The item may be a reference to the element, which
+        # is not said here.
         def iterated_assignment_type(iterable: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> u32:
             can Memory.Allocate, Abort.Panic:
                 if iterable is Ast::Expr.Binary(first, operator, last, _):
                     return 0 if not (operator in {TokenKind.RangeLt, TokenKind.RangeLe, TokenKind.RangeGt})
                     return arithmetic_assignment_type(assignment_value_type(first, locals, globals, table), assignment_value_type(last, locals, globals, table), table) can Global{Read,Write}
-                element: u32 = element_assignment_type((assignment_value_type(iterable, locals, globals, table) can Global{Read,Write}), table)
-                is_copied: bool = assignment_type_kind(element, table) in {AssignmentTypeKind.Number, AssignmentTypeKind.Boolean, AssignmentTypeKind.StringView}
-                element if is_copied else 0
+                sliced: Ast::Expr = whole if iterable is Ast::Expr.Slice(whole, _, _, _) else iterable
+                collection: u32 = referenced_assignment_type((assignment_value_type(sliced, locals, globals, table) can Global{Read,Write}), table)
+                described: AssignmentType = assignment_type_at(collection, table)
+                return assignment_type_part(collection, 0, table) if described.kind == AssignmentTypeKind.Collection and described.name == "set"
+                element: u32 = element_assignment_type(collection, table)
+                element if element != 0 else protocol_item_type(collection, table)
 
         # Adds the locals that `TARGETS = VALUE` makes, as `count, name = pair()` does and
         # the parser does for a `rebind` whose value is no call.
@@ -371,7 +411,7 @@ extend Semantic:
                 for position in 0..<targets.count |locals|:
                     if targets[position] is Ast::Expr.Ident(name, _):
                         unknown: ViewArgumentLocal = unknown_view_argument_local(name)
-                        locals.push(ViewArgumentLocal{..unknown, assignment_type: made[position], nullable: kinds[position]}) if name != "_"
+                        locals.push(ViewArgumentLocal{..unknown, declaration: NameDeclaration{line: Ast::expr_pos(targets[position]).line, origin: NameOrigin.TakenApart}, assignment_type: made[position], nullable: kinds[position]}) if name != "_"
 
         # Element POSITION of VALUE where it is a tuple as written, with or without its
         # parentheses.
@@ -406,5 +446,11 @@ extend Semantic:
                     Ast::Expr.Invalid | Ast::Expr.Absent: true
                     _: false
                 return inferred_assignment_type(value, locals, globals, table) can Global{Read,Write} if untyped
+                written_local_type(type_expression, declaration_pos, table)
+
+        # The type TYPE_EXPRESSION of the local declared at DECLARATION_POS, with the error set
+        # written after it.
+        def written_local_type(type_expression: Ast::Expr, declaration_pos: Ast::Pos, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
                 payload: u32 = assignment_type_of(type_expression, table.assignment_types.module, ASSIGNMENT_ALIAS_DEPTH, table)
                 assignment_type_with_errors(payload, "__local_error_union", declaration_pos.line, declaration_pos.offset, table.assignment_types.module, table)

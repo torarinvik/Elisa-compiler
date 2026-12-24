@@ -64,7 +64,8 @@ grep -qE "(cannot assign (i64|int) to bool|expects bool, got (i64|int))" <<< "$o
 out=$(printf 'def f() -> void:\n    a: mutable darray[i64] = []\n    b: dict[cstr, i64] = {}\n    a <- b\n' | "$RPT")
 grep -q "cannot assign dict\[cstr, i64\] to darray\[i64\]" <<< "$out" || fail "generic container mismatch not flagged: $out"
 
-# An arity mismatch cannot borrow the signature of an inapplicable declaration.
+# A call with one argument too many is refused for that, and its first argument for its type too,
+# as Elisa-core does.
 out=$("$RPT" <<'ELISA'
 def consume(flag: bool) -> void:
     pass
@@ -76,7 +77,7 @@ ELISA
 )
 grep -q 'L6 function "consume" expects 1 arguments, got 2' <<< "$out" || fail "wrong-arity call diagnostic missing: $out"
 grep -Fq 'L4 argument 1 to "consume" expects bool, got darray[i64]' <<< "$out" || fail "matching-arity call type diagnostic missing: $out"
-grep -q 'L6 argument 1 to "consume"' <<< "$out" && fail "wrong-arity call used an inapplicable signature: $out"
+grep -Fq 'L6 argument 1 to "consume" expects bool, got darray[i64]' <<< "$out" || fail "argument type of the wrong-arity call not flagged: $out"
 
 # 10. A by-reference darray parameter must be compared by its referent element type.
 # Both outer types lower as references in the function body, but darray[i64]& cannot be

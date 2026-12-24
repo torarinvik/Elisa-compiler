@@ -271,6 +271,11 @@ the error into Python objects, and frees it. The compiler records for each
 export how many arguments the wrapper passes, builds the library's function by
 that record, and refuses the unit if the two differ.
 
+The memory of a call that returns a class value goes with the object: the value
+takes it into the region that it owns, and frees it with that. What a function
+builds before it opens that region is therefore there for as long as the object,
+as it is for a caller in Elisa.
+
 The wrapper gives every buffer and converted container back when its call
 returns, once the result is a Python object: a record, text or view that the
 function built is copied first. A function that takes a class by `mutable` reference therefore takes
@@ -278,7 +283,10 @@ no other argument whose memory the class could keep: a view, text or record of
 views when the class holds any of those, a list, dictionary or set when the
 class holds a growable container. Such an export is refused. Pass what the
 value must keep to the function that makes it, or write it into a
-[lent buffer](#lent-buffers). Each class is listed under `classes` in the manifest and
+[lent buffer](#lent-buffers). The function that makes the value stores a clone of it, or
+builds it in the value's region: [what a holder keeps of a caller outside
+Elisa](../language/memory_and_ownership/regions.md#what-a-holder-keeps-of-a-caller-outside-elisa).
+Each class is listed under `classes` in the manifest and
 declared as a `@final` class in the interface. Its struct is not also
 declared as a record.
 

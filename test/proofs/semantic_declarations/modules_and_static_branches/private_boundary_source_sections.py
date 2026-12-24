@@ -96,7 +96,7 @@ def pma_within_module(current_module: sview, owner: sview) -> bool:
     if not all(fragment in unqualified_owner for fragment in (
             "pma_has_global_value(table,member)",
             "pma_unqualified_private_import_owner(table,current_module,private_index,annotations,member)",
-            "pma_has_public_imported_function_value(table,private_index,annotations,current_module,member,owner)")) or \
+            "pma_has_public_imported_value(table,private_index,annotations,current_module,member,owner)")) or \
             not all(fragment in unqualified_call_owner for fragment in (
             "pma_has_global_non_callable_value(table,member)",
             "pma_unqualified_private_import_owner(table,current_module,private_index,annotations,member)")) or \
@@ -134,13 +134,14 @@ def pma_within_module(current_module: sview, owner: sview) -> bool:
     bare_owner_lookup = compact(function_section(consumer_text, "pma_unqualified_owner"))
     call_owner_lookup = compact(function_section(consumer_text, "pma_unqualified_call_owner"))
     private_import_owner_lookup = compact(function_section(consumer_text, "pma_unqualified_private_import_owner"))
-    public_imported_value = compact(function_section(consumer_text, "pma_has_public_imported_function_value"))
+    public_imported_value = compact(function_section(consumer_text, "pma_has_public_imported_value"))
     wildcard_index_build = compact(function_section(consumer_text, "pma_index_import_visibility_rows"))
     wildcard_visibility = compact(function_section(consumer_text, "pma_visible_wildcard_import"))
     private_import_visibility = compact(function_section(consumer_text, "pma_private_imported_module_member_visible"))
     public_import_visibility = compact(function_section(consumer_text, "pma_public_imported_module_member_visible"))
     imported_member_visibility = compact(function_section(consumer_text, "pma_imported_module_member_visible"))
     candidate_module_visibility = compact(function_section(consumer_text, "pma_unqualified_candidate_module_visible"))
+    private_module_component = compact(function_section(consumer_text, "pma_private_module_component"))
     selective_import_status = compact(function_section(consumer_text, "pma_selective_import_target_status"))
     selective_import_index = compact(function_section(consumer_text, "pma_build_selective_import_index"))
     import_source_hash = compact(function_section(consumer_text, "pma_import_source_hash"))
@@ -214,6 +215,7 @@ def pma_within_module(current_module: sview, owner: sview) -> bool:
     resolver_qualified_alias_uncertainty = compact(function_section(resolve_expr_walk_context_text, "walk_expression_inner_with_context"))
     binding_nominal_lookup = compact(function_section(resolve_binding_capabilities_text, "binding_nominal_declaration"))
     named_struct_lookup = compact(function_section(check_named_type_mismatch_text, "named_struct_target"))
+    named_type_lookup = compact(function_section(check_named_type_mismatch_text, "named_type_target_kind"))
     enum_owner_lookup = compact(function_section(resolve_enum_owners_text, "operator_named_type_symbol"))
     construct_call_lookup = compact(function_section(check_construct_field_type_text, "darray_call_declaration_id"))
     readonly_callee_lookup = compact(function_section(check_readonly_ref_text, "readonly_resolve_callee_owner"))
@@ -268,22 +270,22 @@ def pma_within_module(current_module: sview, owner: sview) -> bool:
     if not all(fragment in bare_owner_lookup for fragment in (
             "pma_has_global_value(table,member)",
             "pma_unqualified_private_import_owner(table,current_module,private_index,annotations,member)",
-            "pma_has_public_imported_function_value(table,private_index,annotations,current_module,member,owner)")) or not all(fragment in call_owner_lookup for fragment in (
+            "pma_has_public_imported_value(table,private_index,annotations,current_module,member,owner)")) or not all(fragment in call_owner_lookup for fragment in (
             "pma_has_global_non_callable_value(table,member)",
             "pma_unqualified_private_import_owner(table,current_module,private_index,annotations,member)")) or \
             "pma_has_global_value" in call_owner_lookup or "pma_has_global_non_callable_value" in bare_owner_lookup or \
             "pma_is_private" not in private_import_owner_lookup:
         raise SystemExit("bare global functions must shadow values while call lookup still checks imported private overloads")
     if not all(fragment in public_imported_value for fragment in (
-            "symbol.kind!=SymbolKind.Func",
+            "symbol.kind==SymbolKind.Module",
             "pma_module_owns(table,symbol.module_owner,member)",
             "pma_unqualified_candidate_module_visible(index,annotations,current_module,symbol.module_owner,member)",
-            "notpma_symbol_has_private_marker(index,symbol)")) or "pma_has_public_imported_function_value(table,private_index,annotations,current_module,member,owner)" not in bare_owner_lookup:
-        raise SystemExit("a visible public callable import must keep a same-name private wildcard function from blocking its value")
+            "pma_symbol_has_private_marker(index,symbol)ifsymbol.kind==SymbolKind.Funcelsepma_is_private(index,symbol.module_owner,member)")) or "pma_has_public_imported_value(table,private_index,annotations,current_module,member,owner)" not in bare_owner_lookup:
+        raise SystemExit("a visible public import must keep a same-name private wildcard member from blocking it")
     if "pma_public_imported_module_member_visible(index,annotations,current_module,owner,member)" not in imported_member_visibility or not all(fragment in candidate_module_visibility for fragment in (
             "pma_imported_module_member_visible(index,annotations,current_module,candidate_module,member)",
-            "pma_is_private(index,owner,segment)",
-            "notpma_within_module(current_module,owner)")):
+            "pma_private_module_component(index,current_module,candidate_module).end==0")) or \
+            "return(segment_start,segment_end)ifpma_is_private(index,owner,segment)andnotpma_within_module(current_module,owner)" not in private_module_component:
         raise SystemExit("public import alternatives must be visible in scope and outside every private module path")
 
     if not all(fragment in wildcard_index_build for fragment in (
@@ -491,6 +493,7 @@ def pma_within_module(current_module: sview, owner: sview) -> bool:
         'import_using_row_alias_pair': import_using_row_alias_pair,
         'module_alias_precedence_text': module_alias_precedence_text,
         'named_struct_lookup': named_struct_lookup,
+        'named_type_lookup': named_type_lookup,
         'named_type_spelling_unique': named_type_spelling_unique,
         'possible_import_alias': possible_import_alias,
         'possible_import_alias_branch': possible_import_alias_branch,
