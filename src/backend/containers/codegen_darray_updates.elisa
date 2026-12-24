@@ -133,6 +133,20 @@ extend Backend:
             while is_darray_address_update(receiver) |receiver: mutable Expr = expression| -> receiver:
                 receiver <- call_receiver(receiver)
 
+        # The view that a list written or made in SOURCE gives where it is sliced, as in
+        # `[0 for _ in 0..<count][:]`: its elements are those of TARGET_TYPE, as they are without
+        # the slice. Null for any other source.
+        def sliced_list_type(source: Expr, target_type: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType? can[Abort.Panic, Memory.Allocate]:
+            element: ValueType = darray_element_of(target_type, structs)
+            return null if element.kind == TypeKind.Unmodeled
+            match source:
+                Expr.Paren(inner, _):
+                    sliced_list_type(inner, target_type, local_scope, fns, structs, generics)
+                Expr.Slice(sliced, _, _, _) if written_collection_type(sliced, element, local_scope, fns, structs, generics).kind != TypeKind.Unmodeled:
+                    intern_view_type(element, structs)
+                _:
+                    null
+
         # `xs.extend(ys)` — append every element of the source darray to the
         # target. Lowered as a push loop over the source's elements (behaviourally
         # identical to stage0's grow+copy; exit-code-verified). The per-element
@@ -143,6 +157,8 @@ extend Backend:
         def emit_darray_extend(target: Expr, target_type: ValueType, source: Expr, line: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             ext_source_type: mutable ValueType = darray_type_behind_expr(source, local_scope, structs)
             ext_source_type <- expression_type(source, local_scope, fns, structs, generics) if ext_source_type.kind == TypeKind.Unmodeled
+            sliced_list: ValueType? = sliced_list_type(source, target_type, local_scope, fns, structs, generics)
+            ext_source_type <- get sliced_list else ext_source_type
             # A fixed-size array is copied through a view of all of it.
             return emit_darray_extend(target, target_type, Expr.Slice(source, Expr.Absent, Expr.Absent, line), line, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write} if ext_source_type.kind == TypeKind.Array and not (source is Expr.Array(_, _))
             # `darray[u8].extend(sview)` is the byte-copy form used by the
@@ -179,8 +195,9 @@ extend Backend:
                 return EmitStatus.Declined if ext_view_struct.kind == TypeKind.Unmodeled
                 if (darray_address_of_expr(target, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ext_view_target_slot:
                     ext_view_growth_runtime: Runtime = growth_runtime_for(target, local_scope, runtime, structs)
-                    # The branches of a conditional take the view itself: one may be text.
-                    ext_view_expected: ValueType = ext_source_type if source is Expr.If(_, _, _, _) or source is Expr.Match(_, _, _) else ext_view_struct
+                    # The branches of a conditional take the view itself, as one may be text, and
+                    # a list sliced where it is made takes the type of its elements from it.
+                    ext_view_expected: ValueType = ext_source_type if sliced_list != null or source is Expr.If(_, _, _, _) or source is Expr.Match(_, _, _) else ext_view_struct
                     if (emit_expression(source, ext_view_expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is ext_view_value:
                         ext_view_i64: LLVMTypeRef = LLVMInt64TypeInContext(ctx)
                         ext_view_len: LLVMValueRef = darray_size_value_i64(LLVMBuildExtractValue(builder, ext_view_value, 1, "extend.view.len.raw"), ctx, builder, "extend.view.len")
@@ -191,6 +208,9 @@ extend Backend:
                             return EmitStatus.Declined
                         ext_view_index_slot: LLVMValueRef = build_entry_alloca(builder, ext_view_i64, "extend.view.i")
                         _ = LLVMBuildStore(builder, llvm_constant_integer(ext_view_i64, 0, 0), ext_view_index_slot)
+                        # The view is made once and read from a local. Its expression may count the
+                        # target, build a list or call something, and the loop runs per element.
+                        declare_evaluated("__extend_view", ext_view_value, ext_source_type, local_scope, builder)
                         declare_local(local_scope, "__extend_view_idx", ext_view_index_slot, ValueType{kind: TypeKind.Signed, bits: 64})
                         ext_view_function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
                         ext_view_cond: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, ext_view_function, "extend.view.cond")
@@ -202,7 +222,7 @@ extend Backend:
                         ext_view_more: LLVMValueRef = LLVMBuildICmp(builder, 36, ext_view_index, ext_view_len, "extend.view.more")
                         _ = LLVMBuildCondBr(builder, ext_view_more, ext_view_body, ext_view_done)
                         LLVMPositionBuilderAtEnd(builder, ext_view_body)
-                        ext_view_index_expr: Expr = Expr.Index(source, Expr.Ident("__extend_view_idx", line), line)
+                        ext_view_index_expr: Expr = Expr.Index(Expr.Ident("__extend_view", line), Expr.Ident("__extend_view_idx", line), line)
                         if (emit_darray_push(ext_view_target_slot, target_type, ext_view_index_expr, local_scope, fns, structs, generics, &ext_view_growth_runtime, m, ctx, builder) can Global{Read,Write}):
                             ext_view_next: LLVMValueRef = LLVMBuildAdd(builder, ext_view_index, llvm_constant_integer(ext_view_i64, 1, 0), "extend.view.next")
                             _ = LLVMBuildStore(builder, ext_view_next, ext_view_index_slot)

@@ -12,9 +12,10 @@
 # The checks are in src/semantic/regions/automatic_regions/region_array_stores.
 #
 #   1. every test/repro/borrow_and_escape_suites/region_array_store/rejected/*.elisa is
-#      rejected by both compilers with the same error lines;
-#   2. every accepted/*.elisa is accepted by both, each writing a non-empty object;
-#   3. self_containing_struct.elisa is reported by both: the search for arrays inside a returned
+#      rejected with one error on each line marked `# refused`, two on each marked
+#      `# refused twice`, and none on any other line;
+#   2. every accepted/*.elisa is accepted and writes a non-empty object;
+#   3. self_containing_struct.elisa is reported: the search for arrays inside a returned
 #      struct must end in a struct that contains itself;
 #   4. accepted/caller_region.elisa, whose functions build arrays in the region their caller
 #      passes in, reads them back unharmed at -O0 and -O2 after freed memory was used again.
@@ -23,27 +24,20 @@ set -uo pipefail
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 FIXTURES="$ROOT/test/repro/borrow_and_escape_suites/region_array_store"
 
-ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
-source "$ROOT/test/parity/shared/resolve_elisac.sh"
-stage0="$ELISACORE_BIN"
-[[ -x "$stage0" ]] || { echo "region-array-store FAIL: missing stage0 at $stage0" >&2; exit 2; }
-
-# stage0 writes a ZERO-BYTE object for a source under /private/tmp; keep outputs under /tmp.
-work="$(mktemp -d /tmp/region_array_store.XXXXXX)"
+work="$(mktemp -d "${TMPDIR:-/tmp}/region_array_store.XXXXXX")"
 trap 'rm -rf "$work"' EXIT INT TERM HUP
 failed=0
 count=0
 fail() { echo "  FAIL $1"; failed=$((failed + 1)); }
 
-# compile NAME FIXTURE COMPILER...: prints "rejected" or "accepted", and leaves the error
-# lines, their source path stripped, in $work/NAME.errors. A compiler that fails but writes
-# an object, or succeeds without one, is "inconsistent".
+# compile FIXTURE: prints "rejected" or "accepted", and leaves the error lines, their source path
+# stripped, in $work/errors. A compiler that fails but writes an object, or succeeds without one,
+# is "inconsistent".
 compile() {
-    local name="$1" fixture="$2"; shift 2
-    local object="$work/$name.o" status
+    local object="$work/fixture.o" status
     rm -f "$object"
-    "$@" -emit obj -o "$object" "$fixture" > "$work/$name.log" 2>&1; status=$?
-    grep -v 'warning:' "$work/$name.log" | sed -E 's#^.*\.elisa:##' > "$work/$name.errors"
+    bash "$ROOT/scripts/elisac_stage1.sh" -emit obj -o "$object" "$1" > "$work/log" 2>&1; status=$?
+    grep -v 'warning:' "$work/log" | sed -E 's#^.*\.elisa:##' > "$work/errors"
     if [[ $status -ne 0 && ! -s "$object" ]]; then echo rejected
     elif [[ $status -eq 0 && -s "$object" ]]; then echo accepted
     else echo inconsistent; fi
@@ -53,26 +47,20 @@ for expected in rejected accepted; do
     for fixture in "$FIXTURES/$expected"/*.elisa; do
         name="$expected/$(basename "$fixture")"
         count=$((count + 1))
-        for compiler in stage0 stage1; do
-            command=("$stage0")
-            [[ "$compiler" == stage0 ]] || command=(bash "$ROOT/scripts/elisac_stage1.sh")
-            outcome="$(compile "$compiler" "$fixture" "${command[@]}")"
-            [[ "$outcome" == "$expected" ]] || { fail "$name: $compiler $outcome it"; head -3 "$work/$compiler.errors"; }
-        done
-        if [[ "$expected" == rejected ]] && ! diff "$work/stage0.errors" "$work/stage1.errors" > "$work/diff"; then
-            fail "$name: diagnostics differ (< stage0, > stage1)"; sed 's/^/      /' "$work/diff"
-        fi
+        outcome="$(compile "$fixture")"
+        [[ "$outcome" == "$expected" ]] || { fail "$name: $outcome"; head -3 "$work/errors"; }
+        [[ "$expected" == rejected ]] || continue
+        awk '/# refused twice$/ { print NR } /# refused( twice)?$/ { print NR }' "$fixture" > "$work/marked"
+        grep -oE '^[0-9]+:[0-9]' "$work/errors" | cut -d: -f1 | sort -n > "$work/refused"
+        diff "$work/marked" "$work/refused" > "$work/diff" ||
+            { fail "$name: refuses other lines (< marked, > refused)"; sed 's/^/      /' "$work/diff"; cat "$work/errors"; }
     done
 done
 
 count=$((count + 1))
-for compiler in stage0 stage1; do
-    command=("$stage0")
-    [[ "$compiler" == stage0 ]] || command=(bash "$ROOT/scripts/elisac_stage1.sh")
-    outcome="$(compile "$compiler" "$FIXTURES/self_containing_struct.elisa" "${command[@]}")"
-    [[ "$outcome" == rejected ]] && grep -q 'struct "Link" cannot contain "Link" by value' "$work/$compiler.errors" \
-        || { fail "self_containing_struct.elisa: $compiler does not report it"; head -3 "$work/$compiler.errors"; }
-done
+outcome="$(compile "$FIXTURES/self_containing_struct.elisa")"
+[[ "$outcome" == rejected ]] && grep -q 'struct "Link" cannot contain "Link" by value' "$work/errors" \
+    || { fail "self_containing_struct.elisa is not reported"; head -3 "$work/errors"; }
 
 for level in 0 2; do
     program="$work/caller_region.O$level"
@@ -88,4 +76,4 @@ if [[ $failed -ne 0 ]]; then
     echo "region-array-store: $failed checks of $count fixtures FAILED"
     exit 1
 fi
-echo "region-array-store OK ($count fixtures agree with stage0)"
+echo "region-array-store OK ($count fixtures)"

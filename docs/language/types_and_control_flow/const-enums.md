@@ -38,3 +38,38 @@ their members, name the one meant through its module.
 The other direction, `raw.Signal()`, does not check its operand: it reinterprets the
 integer as the enum, whether or not a member has that value. Use it only where the
 value is known to be a member, and `from_value` everywhere else.
+
+## Operators
+
+The members of an enum have no arithmetic, although those of a const enum have numbers: the sum of two
+members is seldom a member. Only `==` and `!=` work on their own. Any other operator is an error
+until the program gives it to the enum, by an `impl` of its protocol from `std:operators.elisa`:
+
+```elisa
+include "std:operators.elisa"
+
+const enum Access of u8:
+    Nothing = 0
+    Read = 1
+    Write = 2
+    Both = 3
+
+impl BitOr for Access:
+    def __or__(self: Access, other: Access) -> Access:
+        get Access.from_value(self.u8() | other.u8()) else Access.Both
+
+def may_change(access: Access) -> bool:
+    (access | Access.Read) == Access.Both
+```
+
+`access |= Access.Read` then works as well, and `Access` may stand for a type parameter with the bound
+`BitOr`. This holds for every enum, also one whose variants have fields. An operand of another type
+is a function of its own, such as `def __add__(self: Tone, other: i64) -> Tone`. An enum with its own
+`impl Eq` is compared by that.
+
+To calculate with the number of a member, convert it: `Tone.High.i64() - Tone.Low.i64()`. For a set of
+flags that are set one by one, `Flags[Access]` of `std:collections.elisa` holds any combination, while
+a value of `Access` always is one of its members.
+
+A constant is computed while compiling and calls no method, so an operator that the program declares is
+refused there. Write the value out, or calculate with the numbers.

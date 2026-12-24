@@ -46,6 +46,29 @@ every function would change, such as an `f32` beside a `usize` for `larger(usize
 of them is refused too: the message names the arguments that the closest function does not
 take, and a second one lists how the functions of that name are declared.
 
+## Texts that fit several parameters
+
+A text written in the call, `size("abcd")`, fits a `cstr`, a `u8&`, a `view[u8]` and a `sview`.
+Where several functions take one of these, the call goes to the first of them in that order, and
+never to a function that takes a number or a truth value instead.
+
+Elisa-core differs in two cases, without a message in either compiler. Beside a `u8&` it does not
+choose the `cstr`, and of a `cstr` and a `sview` it takes the function declared first.
+
+A name for such a text, as in `text = "abcd"` or `for text in ["abcd"]:`, is a `static u8&`. It fits
+only a parameter for an address. A call for which no function has one is refused:
+
+```elisa
+def size(text: sview) -> i64: text.len.i64()
+
+def size(number: i64) -> i64: number
+
+def main() -> i64:
+    text = "abcd"
+    size("abcd")        # size(sview)
+    size(text)          # refused: expects sview, got static u8&
+```
+
 ## Several generic functions
 
 Generic functions of one module may share a name as well. A call runs the one whose parameters take
@@ -70,8 +93,9 @@ Where several take the arguments, the first of these in which they differ decide
 1. A function that takes the numbers as they are comes before one that converts them.
 2. One whose types all follow from the arguments comes before one that needs the type of the result.
 3. One whose parameters have the very types of the arguments comes before another, such as one
-   with an `i32?` for an `i32`. A text such as `"abc"` is an `sview`.
-4. Of two that convert a number, the one with the closer type runs, as described above.
+   with an `i32?` for an `i32`. A text such as `"abc"` has the type of each parameter for texts.
+4. Of two that convert a number, the one with the closer type runs, and of two that take a text the
+   first in the order of the previous section. One such as `T` or `view[T]` comes after these.
 5. One that says more about the first parameter in which they differ runs: `Box[T]&` before `T&`.
 6. One that may change an argument, `mutable Box[T]&`, runs before one that only reads it.
 

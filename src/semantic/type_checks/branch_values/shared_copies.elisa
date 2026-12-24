@@ -1,0 +1,126 @@
+"""
+A copy of a collection shares its elements with the original, also inside a struct. Where the copy
+may be changed and the original may not, a change of what they share is one of the original:
+
+    joined: mutable darray[i64] = start                        no change yet
+    for row in rows |joined: darray[i64] = start| -> joined:   nor here
+        joined[0] <- row                                       changes `start` too
+    joined <- [row for row in rows]                            elements of its own from here on
+
+The first such change is named, and not the copy: one that is only given other elements as a whole
+does no harm. A push counts as well, since two copies of one list write to the same free places.
+What is the copy's alone, as its length or a number in a struct, may be changed.
+"""
+extend Semantic:
+    private:
+        # What a copy made of VALUE shares its elements with, where that is not mutable.
+        def shared_original_of(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> SharedOriginal:
+            can Memory.Allocate, Abort.Panic:
+                return SharedOriginal{} if not table.names_undeclared_changes
+                match value:
+                    Expr.Paren(inner, _):
+                        shared_original_of(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.If(_, then_value, else_value, _):
+                        original: SharedOriginal = shared_original_of(then_value, locals, globals, table) can Global{Read,Write}
+                        return original if original.name != ""
+                        shared_original_of(else_value, locals, globals, table) can Global{Read,Write}
+                    Expr.Ident(_, _) | Expr.Field(_, _, _) | Expr.Index(_, _, _) | Expr.IndexN(_, _, _):
+                        return SharedOriginal{} if not (is_shared_by_copies(value, locals, globals, table) can Global{Read,Write})
+                        field: SharedOriginal = undeclared_field_of(value, locals, globals, table) can Global{Read,Write}
+                        return field if field.name != ""
+                        holder: FixedName = fixed_name_of(value, locals, globals, table) can Global{Read,Write}
+                        # A copy of a copy shares the elements of the first original.
+                        return holder.original if holder.name == ""
+                        SharedOriginal{name: holder.name, spelling: holder.spelling, line: holder.line, origin: holder.origin}
+                    _:
+                        SharedOriginal{}
+
+        # Whether a copy of what PLACE holds shares elements with it.
+        def is_shared_by_copies(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                type_id: u32 = referenced_row(present_row((changed_type_row(place, locals, globals, table) can Global{Read,Write}), table), table)
+                seen: mutable darray[u32] = []
+                copy_shares_elements(type_id, &seen, table)
+
+        # The first field on the way to PLACE that is not declared `mutable`, inside the value that
+        # PLACE begins at.
+        def undeclared_field_of(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> SharedOriginal:
+            can Memory.Allocate, Abort.Panic:
+                match place:
+                    Expr.Paren(inner, _):
+                        undeclared_field_of(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.Index(object, _, _) | Expr.IndexN(object, _, _) | Expr.Slice(object, _, _, _):
+                        undeclared_field_of(object, locals, globals, table) can Global{Read,Write}
+                    Expr.Field(object, field_name, _):
+                        held: u32 = view_argument_value_row(object, locals, globals, table) can Global{Read,Write}
+                        owner: u32 = referenced_row(present_row(held, table), table)
+                        row: i64 = undeclared_field_row(object, owner, field_name, locals, globals, table) can Global{Read,Write}
+                        return undeclared_field_of(object, locals, globals, table) can Global{Read,Write} if row < 0
+                        SharedOriginal{name: field_name, spelling: element_row_spelling(table.struct_field_type_id[row.usize()], table), owner: interned_name(owner, table), origin: NameOrigin.Field}
+                    _:
+                        SharedOriginal{}
+
+        # Takes what each of TARGETS shares from the VALUE that `TARGET <- VALUE` or
+        # `[TARGET, ...] <- VALUE` gives it whole. A branch forgets it at its end, as its names.
+        def push_reassigned_copies(target: Ast::Expr, value: Ast::Expr, locals: mutable darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not table.names_undeclared_changes
+                match target:
+                    Expr.Ident(name, _):
+                        index: i64 = view_argument_local_index(locals, name)
+                        return if index < 0
+                        reassigned: ViewArgumentLocal = locals[index.usize()]
+                        original: SharedOriginal = shared_original_of(value, locals, globals, table) can Global{Read,Write}
+                        locals.push(ViewArgumentLocal{..reassigned, declaration: NameDeclaration{..reassigned.declaration, original: original}}) if original.name != "" or reassigned.declaration.original.name != ""
+                    Expr.Array(targets, _):
+                        for part in targets |locals|:
+                            push_reassigned_copies(part, Expr.Absent, locals, globals, table) can Global{Read,Write}
+                    _:
+                        pass
+
+        # Whether a store to PLACE, a part of a copy, writes to an element that the original holds.
+        def store_reaches_original(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match place:
+                    Expr.Paren(inner, _) | Expr.Field(inner, _, _) | Expr.Unary(TokenKind.Ampersand, inner, _):
+                        store_reaches_original(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.Index(object, _, _) | Expr.IndexN(object, _, _) | Expr.Slice(object, _, _, _):
+                        type_id: u32 = present_row((changed_type_row(object, locals, globals, table) can Global{Read,Write}), table)
+                        is_copied: bool = interned_kind(type_id, table) == SemTypeKind.Container and interned_name(type_id, table) == "array"
+                        type_id != 0 and (not is_copied or (store_reaches_original(object, locals, globals, table) can Global{Read,Write}))
+                    _:
+                        false
+
+        # Checks a change of PLACE, which lies in the copy FIXED of a value that is not mutable: a
+        # store where IS_STORE, else what a method or a function does to it.
+        def check_change_through_copy(place: Ast::Expr, fixed: FixedName, is_store: bool, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if fixed.name != "" or fixed.original.name == "" or is_already_refused_at(fixed.pos, table)
+                reaches: bool = (store_reaches_original(place, locals, globals, table) can Global{Read,Write}) or (not is_store and (is_shared_by_copies(place, locals, globals, table) can Global{Read,Write}))
+                return if not reaches
+                original: SharedOriginal = fixed.original
+                return if any known in table.diagnostics where known.kind == DiagnosticKind.ChangedFixedName and known.expected_count == ChangeReach.ThroughCopy.u32() and known.name == fixed.copy_name and known.detail == original.name and known.secondary_line == original.line
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ChangedFixedName, name: fixed.copy_name, pos: fixed.pos, line: fixed.pos.line, expected: original.spelling, actual: original.owner, detail: original.name, secondary_line: original.line, state_code: original.origin.u32(), expected_count: ChangeReach.ThroughCopy.u32()})
+
+        # Appends what the message of DIAGNOSTIC, a change through a copy, says after the copy's
+        # name: the original, which is declared at DECLARED_AT, and the two ways out.
+        def push_shared_copy_message(diagnostic: Diagnostic, declared_at: sview, buffer: mutable darray[u8]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                original: sview = diagnostic.detail
+                spelling: sview = diagnostic.expected if diagnostic.expected != "" else "..."
+                origin: u32 = diagnostic.state_code
+                buffer.extend(f", which shares its elements with \"{original}\"")
+                if origin == NameOrigin.Field.u32():
+                    owner: sview = diagnostic.actual
+                    buffer.extend(f", a field of \"{owner}\" that is not declared `mutable`; write `{original}: mutable {spelling}` in \"{owner}\", or give")
+                elif origin == NameOrigin.Pattern.u32() or origin == NameOrigin.LoopElement.u32():
+                    buffer.extend(", which the pattern on line ") if origin == NameOrigin.Pattern.u32()
+                    buffer.extend(", which the loop on line ") if origin == NameOrigin.LoopElement.u32()
+                    push_declared_line(diagnostic, declared_at, buffer)
+                    buffer.extend(" takes without `mutable`; give")
+                else:
+                    buffer.extend(", which is declared on line ")
+                    push_declared_line(diagnostic, declared_at, buffer)
+                    buffer.extend(f" without `mutable`; write `{original}: mutable {spelling}` there, or give") if origin != NameOrigin.TakenApart.u32()
+                    buffer.extend(f" without `mutable`; write `rebind {original}: mutable {spelling}, ... = ...` there, or give") if origin == NameOrigin.TakenApart.u32()
+                buffer.extend(f" the copy elements of its own, `{original}.clone()`")

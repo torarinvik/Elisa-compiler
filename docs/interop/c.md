@@ -94,6 +94,16 @@ and stack slots exactly as a C pointer and a `size_t` do, however many
 parameters come before them. The caller keeps the memory; the view borrows
 it for the call only.
 
+A function whose result or argument keeps what C gives says so with a
+[region parameter](../language/memory_and_ownership/regions.md#what-a-holder-keeps-of-a-caller-outside-elisa),
+as in `def bind[@r](weight: f32& @r) -> Bound[r]`. The header repeats it above the
+prototype, since only the C program can see to it:
+
+```c
+// What arg0 points to must outlive the result, which refers to it.
+Bound bound_bind(const float *arg0);
+```
+
 An exported function may grow a container only in a value that owns the region
 the container lives in ([owned regions](../language/memory_and_ownership/regions.md#a-region-that-a-value-owns)).
 The memory an export allocates otherwise ends with the call, so growing a

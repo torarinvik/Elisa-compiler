@@ -27,4 +27,19 @@ they hold is to walk both trees. Compare them with `match`, field by field.
 An enum declared `packed`, or in a family with `layout(handle: ...)`, says itself that a value is a
 handle. There `==` asks whether both are the same node, not whether two nodes hold the same.
 
+An enum with an `impl Eq` of its own is compared by its `__eq__`, whichever of these it is.
+
 Enums with fields cannot be keys of a `dict` or elements of a `set`, nor stand before `in`.
+
+**Lists, fixed arrays and views** have no `==`. The standard library's `equal_elements` compares two
+of them, given as views. They are equal when they are as long as each other and each element equals
+the other's by its own `==`:
+
+```elisa
+include "std:collections.elisa"
+
+def same_start(first: darray[i64], second: i64[4]) -> bool:
+    equal_elements(first[0:2], second[0:2])
+```
+
+Bytes are compared as memory, and take no longer than two texts do.
