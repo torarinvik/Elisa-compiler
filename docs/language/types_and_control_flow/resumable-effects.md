@@ -221,6 +221,14 @@ inside too where the handler asks for nothing.
 
 Checked by `test/parity/effects_and_concurrency/effects/handler_outer_effect_smoke.sh`.
 
+A call inside an installation means the function that it means anywhere else, whatever other
+modules name alike: that of its own module, then of the file, of the enclosing modules and of the
+imported ones. Overloads with different numbers of arguments are told apart. Overloads that differ
+only in the types of their parameters are not: where one of them asks for the effect, the call is
+refused, and one of the two needs a name of its own.
+
+Checked by `test/parity/effects_and_concurrency/effects/helper_names_smoke.sh`.
+
 An installation names a handler declared in a module by its path, as in
 `with Generators::Each(...)`. `std:generators.elisa` provides generators and
 two-way coroutines on these handlers:

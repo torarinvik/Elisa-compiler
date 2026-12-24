@@ -69,6 +69,7 @@ compiler area its fixtures exercise.
 | `effects/handler_declarations/` | Handler signatures, captures, specialization and missing operations. |
 | `effects/handler_targets_and_modules/` | Which effect a handler targets across modules and aliases. |
 | `effects/helper_calls/` | Calls to effectful helpers: chains, captures, recursion and error unions. |
+| `effects/helper_names/` | Effectful helpers that share their name with other functions. |
 | `effects/nested_handlers_and_resume/` | Nested handlers, forwarding and `resume`. |
 | `effects/permissions_and_global_authority/` | Permission rows, aliases and global authority. |
 | `effects/resumable/` | Handlers that suspend, resume and cancel the rest of a computation, and the C host that runs them on WebAssembly. |

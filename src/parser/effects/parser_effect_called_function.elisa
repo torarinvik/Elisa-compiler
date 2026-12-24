@@ -1,0 +1,149 @@
+# Which function a call runs, for the lowering of effectful helpers.
+#
+# The lowering replaces a call of a helper by a call of the helper's copy for the handlers around
+# the call. The parser has no symbol table, so it finds the function here, by the rules that name
+# lookup follows later. The name alone never decides, for modules may each have a function of it:
+#
+#     module Steps:
+#         private:
+#             def followed(x: i64) -> i64 can[Ask]: ...
+#
+#     def followed() -> i64 can[Ask]: ...
+extend Parser:
+    private:
+        # The module of a call whose function is not found. No declaration has it.
+        const UNRESOLVED_EFFECT_OWNER: sview = "__unresolved_effect_owner"
+
+        # A function that shares its name with a helper that performs an abstract effect.
+        struct EffectFunction:
+            name: sview @source
+            module: sview @source
+            position: Ast::Pos
+            required: usize
+            count: usize
+
+        struct EffectCallScope:
+            functions: mutable darray[EffectFunction] @source = []
+            # The rows of `using MODULE` and `from MODULE import NAME`, and of the branches of
+            # `static if` that hold them.
+            imports: mutable darray[Ast::EnumAnnotation] @source = []
+
+        def is_effect_import_row(row: Ast::EnumAnnotation) -> bool:
+            row.name == "__binding_wildcard_import" or row.owner == "__from_member" or row.owner == "__from_src" or (row.owner == "__static_if_branch" and (row.name == "__binding_wildcard_import_static_branch" or row.name == "__from_member_static_branch"))
+
+        # Note what the calls of HELPERS among DECLARATIONS are resolved with.
+        def collect_effect_call_scope(parser: lmut Parser, declarations: darray[Ast::Decl]&, helpers: view[AbstractHelper]) -> void:
+            parser.effect_call_scope <- EffectCallScope{}
+            return if helpers.len == 0
+            parser <- parser.collect_effect_functions(declarations, "", helpers) can Global{Read,Write}
+            imports: darray[Ast::EnumAnnotation] @source = [row for row in parser.enum_annotations if is_effect_import_row(row)]
+            parser.effect_call_scope.imports <- imports
+
+        def collect_effect_functions(parser: lmut Parser, declarations: darray[Ast::Decl]&, module: sview @source, helpers: view[AbstractHelper]) -> void:
+            for declaration in declarations |parser|:
+                match declaration:
+                    Decl.Module(name, members, _):
+                        parser <- parser.collect_effect_functions(members, name, helpers) can Global{Read,Write}
+                    Decl.Scoped(members, _):
+                        parser <- parser.collect_effect_functions(members, module, helpers) can Global{Read,Write}
+                    Decl.Func(name, parameters, _, _, _, _, position):
+                        # A method of a protocol's implementation is chosen by its receiver.
+                        is_method: bool = any row in parser.enum_annotations where row.owner == "__protocol_impl_method" and row.name == name and row.line == position.line and row.offset == position.offset
+                        if not is_method and (any helper in helpers where helper.name == name):
+                            parser.effect_call_scope.functions <- parser.effect_call_scope.functions.push(EffectFunction{name: name, module: module, position: position, required: effect_required_parameters(parameters), count: parameters.count})
+                    _:
+                        pass
+
+        # The module of the function that CALLEE names in module PLACE.
+        def effect_called_module(parser: Parser&, callee: Ast::Expr, place: sview) -> sview:
+            match callee:
+                Expr.Ident(name, position): parser.effect_bare_module(name, place, position)
+                Expr.Scope(path, name, position): parser.effect_qualified_module(path, name, place, position)
+                Expr.Index(base, _, _): parser.effect_called_module(base, place)
+                Expr.IndexN(base, _, _): parser.effect_called_module(base, place)
+                _: UNRESOLVED_EFFECT_OWNER
+
+        def effect_module_declares(parser: Parser&, module: sview, name: sview) -> bool:
+            any function in parser.effect_call_scope.functions where function.name == name and function.module == module
+
+        # A bare name means the function of its own module, or else the one at the file's level, that
+        # of the nearest module around, or an imported one: the order of lexical_call_rank.
+        def effect_bare_module(parser: Parser&, name: sview, place: sview, position: Ast::Pos) -> sview:
+            return UNRESOLVED_EFFECT_OWNER if not (any function in parser.effect_call_scope.functions where function.name == name)
+            return place if parser.effect_module_declares(place, name)
+            return "" if parser.effect_module_declares("", name)
+            around: mutable sview = effect_module_around(place)
+            while around != "" |around|:
+                return around if parser.effect_module_declares(around, name)
+                around <- effect_module_around(around)
+            importing: mutable sview = place
+            while true |importing|:
+                imported: sview = parser.effect_imported_module(name, importing, position)
+                return imported if imported != ""
+                return UNRESOLVED_EFFECT_OWNER if importing == ""
+                importing <- effect_module_around(importing)
+
+        def effect_module_around(module: sview) -> sview:
+            separator: usize = last_path_separator(module)
+            module[0:separator] if separator < module.len else ""
+
+        # The module from which SCOPE imports NAME before POSITION: "" where it does not, and
+        # unresolved where several could be meant or a `static if` decides.
+        def effect_imported_module(parser: Parser&, name: sview, scope: sview, position: Ast::Pos) -> sview:
+            for row in parser.effect_call_scope.imports |found: sview = ""| -> found:
+                continue if row.module != scope or row.offset >= position.offset
+                source: sview = parser.effect_import_source(row, name)
+                continue if source == "" or not parser.effect_module_declares(source, name)
+                return UNRESOLVED_EFFECT_OWNER if parser.effect_import_is_conditional(row) or (found != "" and found != source)
+                found <- source
+
+        # The module that the import ROW takes NAME from, or "" where it does not import it.
+        def effect_import_source(parser: Parser&, row: Ast::EnumAnnotation, name: sview) -> sview:
+            return row.owner if row.name == "__binding_wildcard_import"
+            return "" if row.owner != "__from_member" or row.name != name
+            for source in parser.effect_call_scope.imports:
+                return source.name if source.owner == "__from_src" and source.module == row.module and source.line == row.line and source.offset == row.offset
+            ""
+
+        def effect_import_is_conditional(parser: Parser&, row: Ast::EnumAnnotation) -> bool:
+            any branch in parser.effect_call_scope.imports where branch.owner == "__static_if_branch" and branch.module == row.module and branch.line == row.line and branch.offset == row.offset
+
+        # The module with a function NAME that PATH reaches from module PLACE: from the nearest
+        # enclosing module that has such a path, or else by an alias or from the file's level.
+        def effect_qualified_module(parser: Parser&, path: Ast::Expr, name: sview, place: sview, position: Ast::Pos) -> sview:
+            enclosing: mutable sview = place
+            while enclosing != "" |enclosing|:
+                for function in parser.effect_call_scope.functions |enclosing|:
+                    return function.module if function.name == name and path_reaches_module(path, function.module, enclosing)
+                enclosing <- effect_module_around(enclosing)
+            for function in parser.effect_call_scope.functions:
+                return function.module if function.name == name and parser.effect_path_names_module(path, function.module, place, position)
+            UNRESOLVED_EFFECT_OWNER
+
+        # Whether PATH, written at POSITION in module PLACE, spells MODULE, its first name perhaps
+        # being an alias.
+        def effect_path_names_module(parser: Parser&, path: Ast::Expr, module: sview, place: sview, position: Ast::Pos) -> bool:
+            match path:
+                Expr.Ident(name, _):
+                    named: (known: bool, matches: bool, used_alias: bool) = parser.effect_alias_path_matches_owner(name, module, place, position.offset)
+                    return named.known and named.matches
+                Expr.Scope(base, name, _):
+                    separator: usize = last_path_separator(module)
+                    return separator < module.len and module[separator + 2:module.len] == name and parser.effect_path_names_module(base, module[0:separator], place, position)
+                _:
+                    return false
+
+        # Whether another function than the one at POSITION has the NAME in MODULE and takes
+        # ARITY arguments too. Their types tell the two apart, which the parser does not know.
+        def effect_call_is_undecided(parser: Parser&, name: sview, module: sview, arity: usize, line: u32, offset: u32) -> bool:
+            any function in parser.effect_call_scope.functions where function.name == name and function.module == module and arity >= function.required and arity <= function.count and (function.position.line != line or function.position.offset != offset)
+
+        # Mark each template that shares its name, module and an argument count with another
+        # function, so that the check of a call that stays unlowered can say why.
+        def mark_undecided_effect_calls(parser: lmut Parser) -> void:
+            for function in parser.effect_call_scope.functions |parser|:
+                line: u32 = function.position.line
+                offset: u32 = function.position.offset
+                shares_count: bool = any arity in function.required..=function.count where parser.effect_call_is_undecided(function.name, function.module, arity, line, offset)
+                is_template: bool = shares_count and (any row in parser.enum_annotations where row.owner == "__effect_template" and row.name == function.name and row.line == line and row.offset == offset)
+                parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__effect_call_undecided", name: function.name, module: function.module, line: line, offset: offset}) if is_template
