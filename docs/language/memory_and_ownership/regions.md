@@ -135,32 +135,58 @@ through calls and refuses a program in which a region would end too early:
 
 Store or return a copy, made with `.clone()`, or open the holder first.
 
-### What a holder may keep
+### What a holder keeps of a caller outside Elisa
 
-A field that lives in the region of its holder keeps only what stands in that region, or in
-storage that outlives the holder:
+A field that lives in the region of its holder may keep what a caller gives without a copy:
 
 ```
 struct Table:
     memory: owned region
-    row: mutable Row @memory
+    rows: mutable darray[i64] @memory
 
-def opened(row: Row) -> Table:
+def opened(rows: darray[i64]) -> Table:
     region memory(4096)
-    Table{memory: move memory, row: row}            # refused: `row` is the caller's
-    Table{memory: move memory, row: row.clone()}    # its arrays stand in `memory`
+    Table{memory: move memory, rows: rows}
 ```
 
-Nothing tells how long the arrays of a parameter last, so the first line is refused, whoever
-calls the function: a caller in C or Python lets them go when the call returns. This holds for
-every array, view and reference in the value, also inside a struct, a tuple, an optional or the
-payload of an enum, and for every way into the field: a literal, an assignment to the field or
-to a part of it, `with`, an element added to a container there, and a function that stores its
-argument. No copy is made silently.
+The compiler checks each call in Elisa: it makes `rows` where the table can keep it, or refuses
+the call. A caller in C or Python lends its values for the call and is not checked. A function
+that it can call is therefore refused where it leaves such a value in a holder that outlives the
+call:
 
-A holder that ends with the function may keep a parameter, which lasts longer. So may any
-holder where the parameter names a region of the program (`row: Row @source`). What one field
-of a holder keeps may move to another field of the same holder.
+```
+def loaded(rows: darray[i64]) -> Table:
+    opened(rows)                         # refused: Python's rows end with this call
+
+def loaded(rows: darray[i64]) -> Table:
+    table: mutable Table = opened(rows)
+    table.rows <- table.rows.clone()     # the clone stands in the table's region
+    move table
+
+export pymodule tables:
+    class Table = Table
+    fn loaded
+```
+
+This holds for the targets of `export fn` and of a Python module, for a function with a
+`@link_name`, and for one that is given to a function in C, itself or in a `layout(c)`
+struct, which calls it back. It holds for
+every array, view and reference in the value, also inside a struct, a tuple, an optional or the
+payload of an enum. The refusal stands in the function that outside code can call, where it
+stores the value or hands it on. `opened`, which any code in Elisa may use, is not refused, and no
+copy is made silently.
+
+What a function builds outside the region of the holder is made where its caller says. An object
+of a Python class takes that memory into its region when it is made, so such a function needs no
+change. A C caller has no place to give: a function that leaves such a value behind a reference
+from C, or in a class value with several regions, is refused too.
+
+A holder that ends with the function may keep a parameter. So may any holder where the parameter
+names a region of the program (`rows: darray[i64] @source`), or one that the holder names too, as in
+`def bind[@r](rows: view[f32] @r) -> Bound[r]`: a Python object
+[keeps those buffers](../../interop/python.md#kept-buffers) for as long as it lasts, and a C program
+has to keep them as long, as the [generated header](../../interop/c.md) says. What one field of a holder keeps may move to another field of the
+same holder.
 
 ### Storage reached through a reference
 

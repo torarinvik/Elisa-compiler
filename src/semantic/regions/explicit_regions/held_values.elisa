@@ -9,25 +9,51 @@ A value that is stored in a field of a region its struct owns, and stands somewh
         region memory(4096)
         Kept{memory: move memory, numbers: given}
 
-The arrays of `given` stand where the caller made them, and nothing tells how long that lasts,
-while the result keeps them for as long as it lives. A value that is built in the literal, or
-after `region memory(4096)`, stands in that region, and so does a copy made with `given.clone()`.
+A caller in Elisa is checked: where it puts `given` and what it does with the result are known
+there. A caller outside is not. What a C program or a Python module gives such a function lasts
+for the call, while the holder is kept for longer. What the function makes outside the region of
+the holder is made where its caller says, and C has no such place to give. A Python module gives
+the memory of the call and leaves it to the region of the class value that the function returns
+(backend/foreign_interface/codegen_pymodule_classes.elisa), if that owns one alone.
 
 The call result check (call_results/check_region_call_results.elisa) knows what each value
-borrows. It notes here every store into such a field, and refuses those of a holder that leaves
-the function: in its result, or because it is the caller's. One that ends with the function
-ends before anything the caller has.
+borrows. It notes here every store into such a field by a holder that leaves the function: in
+its result, behind a reference it was given, or in memory that it only has the address of. The
+notes about a function are carried to those that call it, and a function that outside code can
+call (offered_functions.elisa) is refused where it stores such a value or hands it on.
 """
 extend Semantic:
     private:
-        # A store that is wrong if its holder leaves the function.
+        # Where the holder of a store is: a value of the function's own, memory that is not, or,
+        # from this one on, behind the parameter with that number.
+        const HELD_BY_OWN_VALUE: usize = 0
+        const HELD_OUTSIDE: usize = 1
+        const HELD_BY_PARAMETER: usize = 2
+
+        # A store that is wrong if its holder leaves the function and the call.
         struct HeldStore:
+            function: usize
             field: sview @source
             region: sview @source
             position: Ast::Pos
             # What the value borrows that the holder can outlive.
             elsewhere: u64
-            leaves: mutable bool = false
+            holder: mutable usize = HELD_BY_OWN_VALUE
+            in_result: mutable bool = false
+            by: HeldStoredBy = HeldStoredBy.Itself
+
+        # Who puts the value in the holder: the function being read, a function it calls that makes
+        # the holder, or one that is given the holder.
+        const enum HeldStoredBy of u8:
+            Itself
+            Maker
+            Keeper
+
+        # What a call does to a holder.
+        const enum HeldKeeping of u8:
+            Unknown
+            Keeps
+            Nothing
 
         # A region that a literal takes over: the field it goes to, and its name before.
         struct HeldRegion:
@@ -56,21 +82,6 @@ extend Semantic:
                     return true if table.struct_field_owner[index] == owner and table.struct_field_name[index] == region and type_is_owned_region(table.private_field_types[index])
                 false
 
-        # NAMES without the structs whose containers all live in a region that the struct owns:
-        # what such a function makes does not depend on the region that is current at the call.
-        def held_without_holders(names: darray[sview @source]&, table: SymbolTable&) -> darray[sview @source]:
-            can Memory.Allocate, Abort.Panic:
-                [name for name in names if not held_keeps_containers(name, table)]
-
-        def held_keeps_containers(owner: sview, table: SymbolTable&) -> bool:
-            can Memory.Allocate, Abort.Panic:
-                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = struct_field_owner_head(table, owner), found: bool = false| -> found:
-                    index: usize = row.usize()
-                    row <- table.struct_field_owner_next[index]
-                    continue if table.struct_field_owner[index] != owner or not (interned_name(table.struct_field_type_id[index], table) in {"darray", "dict", "set", "dstr"})
-                    return false if held_field_region(owner, table.struct_field_name[index], table) == ""
-                    found <- true
-
         # The first field on the way to PLACE that lives in a region its struct owns.
         def held_field_on_way(place: BorrowPlace, state: BorrowState&, table: SymbolTable&) -> (field: sview @source, region: sview @source):
             can Memory.Allocate, Abort.Panic:
@@ -92,38 +103,129 @@ extend Semantic:
                 parts: darray[BorrowParameterPart]& = &state.functions[state.frame.function].parts
                 (bits | borrow_parameter_facts(state.frame.parameter_count + offset).mask for offset in 0..<parts.count if parts[offset].parameter == position with bits: u64 = own)
 
-        # Those of the parameters at LINE that name a region of the program, which outlives
-        # every holder.
-        def held_lasting_bits(parameters: darray[Ast::ParamDecl]&, line: u32, state: BorrowState&, file: Ast::File&) -> u64:
-            can Abort.Panic:
-                return 0 if state.notes.program_regions.count == 0
+        # Those of the parameters at LINE that name a region which outlives every holder: one of the
+        # program, or one that the holder names too, as in `def bind[@r](rows: view[f64] @r) ->
+        # Bound[r]`. A Python object keeps the buffers of that region for as long as it lasts, and a C
+        # program has to.
+        def held_lasting_bits(parameters: darray[Ast::ParamDecl]&, return_type: Ast::Expr, line: u32, state: BorrowState&, file: Ast::File&, table: SymbolTable&) -> u64:
+            can Memory.Allocate, Abort.Panic:
                 for position in 0..<parameters.count |bits: u64 = 0| -> bits:
-                    tied: sview @source = param_view_store_tie(parameters[position].name, line, file.local_region_annotations)
-                    bits <- bits | held_parameter_bits(position, state) if tied != "" and (any region in state.notes.program_regions where region == tied)
+                    tied: sview @source = Ast::region_of_parameter(parameters[position].name, line, file.local_region_annotations)
+                    continue if tied == ""
+                    lasts: bool = (any region in state.notes.program_regions where region == tied) or held_names_region(return_type, tied, state, table) or any parameter in parameters where held_names_region(parameter.type_expression, tied, state, table)
+                    bits <- bits | held_parameter_bits(position, state) if lasts
 
-        # A value that borrows MASK is stored in FIELD of a holder, which lives in REGION. LEAVES:
-        # the holder is the caller's.
-        def held_note_store(field: sview @source, region: sview @source, position: Ast::Pos, mask: u64, leaves: bool, state: mutable BorrowState&) -> void:
+        # WRITTEN is the type of a holder of the region NAMED, as `Bound[r]` is of `r`.
+        def held_names_region(written: Ast::Expr, named: sview, state: BorrowState&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if Ast::applied_region(written).region != named
+                seen: mutable darray[u32] = []
+                held_type_owns_region(region_escape_annotation_type_id(written, table), &seen, state, table)
+
+        # A value that borrows MASK is stored in FIELD of a holder, which lives in REGION. HOLDER
+        # says where that is.
+        def held_note_store(field: sview @source, region: sview @source, position: Ast::Pos, mask: u64, holder: usize, by: HeldStoredBy, state: mutable BorrowState&) -> void:
             can Memory.Allocate, Abort.Panic:
                 # Parameters have the same bits in every window.
                 return if state.frame.window > 0
                 outside: u64 = mask & (BORROW_PARAMETERS | BORROW_UNNAMED_STORAGE)
                 elsewhere: u64 = outside - (outside & state.frame.lasting_parameters)
-                state.held_stores.push(HeldStore{field: field, region: region, position: position, elsewhere: elsewhere, leaves: leaves}) if elsewhere != 0
+                state.held_stores.push(HeldStore{function: state.frame.function, field: field, region: region, position: position, elsewhere: elsewhere, holder: holder, by: by}) if elsewhere != 0
+
+        # Where what PLACE names is.
+        def held_holder_at(place: BorrowPlace, state: BorrowState&, table: SymbolTable&) -> usize:
+            can Abort.Panic:
+                position: usize = place.row - state.frame.first_local
+                return HELD_BY_PARAMETER + position if position < state.frame.parameter_count and state.locals[place.row].is_lent
+                # A reference that names no place of the function.
+                HELD_OUTSIDE if interned_kind(state.locals[place.row].type_id, table) == SemTypeKind.Ref else HELD_BY_OWN_VALUE
+
+        # The bits of the parameter that PLACE is behind. What it keeps in one field may go to
+        # another.
+        def held_own_bits(place: BorrowPlace, state: BorrowState&) -> u64:
+            can Abort.Panic:
+                position: usize = place.row - state.frame.first_local
+                held_parameter_bits(position, state) if position < state.frame.parameter_count else 0
 
         # Something that borrows STORED is put in PLACE, or in what it names.
         def held_note_place(place: BorrowPlace, stored: BorrowFacts, state: mutable BorrowState&, table: SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
                 return if not place.found or stored.mask == 0
+                held_note_moving(place, stored.mask, state, table)
                 held: (field: sview @source, region: sview @source) = held_field_on_way(place, state, table)
                 stored_id: u32 = borrow_place_type_id(place, state, table)
                 return if held.region == "" or (stored_id != 0 and not borrow_type_carries(stored_id, state, table))
-                position: usize = place.row - state.frame.first_local
-                # What a parameter keeps in one field may go to another. What the function makes
-                # for a holder that is there already is made in the region of that holder.
-                own: u64 = held_parameter_bits(position, state) if position < state.frame.parameter_count else 0
-                borrowed: u64 = stored.mask - (stored.mask & (own | BORROW_UNNAMED_STORAGE))
-                held_note_store(held.field, held.region, borrow_given_position(borrowed, state), borrowed, state.locals[place.row].is_lent, state)
+                # What the function makes for a holder that is there already is made in the region
+                # of that holder.
+                borrowed: u64 = stored.mask - (stored.mask & (held_own_bits(place, state) | BORROW_UNNAMED_STORAGE))
+                held_note_store(held.field, held.region, borrow_given_position(borrowed, state), borrowed, held_holder_at(place, state, table), HeldStoredBy.Itself, state)
+
+        # A value that borrows MASK is put in PLACE, and may be a holder that a store was noted of.
+        def held_note_moving(place: BorrowPlace, mask: u64, state: mutable BorrowState&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if state.held_stores.count == state.frame.first_held
+                holder: usize = held_holder_at(place, state, table)
+                return if holder == HELD_BY_OWN_VALUE
+                seen: mutable darray[u32] = []
+                return if not held_type_owns_region(borrow_place_type_id(place, state, table), &seen, state, table)
+                for row in state.frame.first_held..<state.held_stores.count |state|:
+                    moves: bool = state.held_stores[row].holder == HELD_BY_OWN_VALUE and (state.held_stores[row].elsewhere & mask) != 0
+                    state.held_stores[row].holder <- holder if moves else state.held_stores[row].holder
+
+        # The function in row CANDIDATE is called at POSITION with ARGUMENTS, which borrow GIVEN,
+        # the receiver first. What it stores in a holder that outlives it is stored by this call.
+        def held_note_call(candidate: usize, called: BorrowCallee, arguments: darray[Ast::Expr], argument_names: darray[sview @source], given: darray[BorrowFacts]&, position: Ast::Pos, state: mutable BorrowState&, file: Ast::File&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return if state.frame.window > 0 or not held_function_keeps(candidate, state, table)
+                _ = borrow_summary(candidate, state, file, table)
+                return if state.functions[candidate].held.count == 0
+                receivers: usize = 1 if called.has_receiver else 0
+                ordered: darray[BorrowFacts] = borrow_parameter_arguments(state.functions[candidate].declaration, given, argument_names, receivers, state)
+                pairs: usize = state.functions[candidate].parameter_count + state.functions[candidate].parts.count
+                for row in 0..<state.functions[candidate].held.count |state|:
+                    store: HeldStore = state.functions[candidate].held[row]
+                    made: u64 = borrow_current_storage(state) if (store.elsewhere & BORROW_UNNAMED_STORAGE) != 0 else 0
+                    passed: u64 = borrow_passed_mask(candidate, pairs, store.elsewhere & BORROW_PARAMETERS, 0, &ordered, 0, state, table)
+                    keeper: (holder: usize, own: u64) = held_called_holder(candidate, store.holder, called, arguments, argument_names, state, table)
+                    # An argument that is made for a holder behind a parameter is made in the
+                    # region of that holder.
+                    kept: u64 = passed if store.holder == HELD_BY_OWN_VALUE else passed - (passed & (keeper.own | BORROW_UNNAMED_STORAGE))
+                    by: HeldStoredBy = HeldStoredBy.Maker if store.holder == HELD_BY_OWN_VALUE else HeldStoredBy.Keeper
+                    held_note_store(store.field, store.region, held_argument_position(called, arguments, given, kept, position), made | kept, keeper.holder, by, state)
+
+        # Where the holder is for the function that makes the call, if the one in row CANDIDATE
+        # says HOLDER, and the bits it has there.
+        def held_called_holder(candidate: usize, holder: usize, called: BorrowCallee, arguments: darray[Ast::Expr], argument_names: darray[sview @source], state: mutable BorrowState&, table: SymbolTable&) -> (holder: usize, own: u64):
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return (holder, 0) if holder < HELD_BY_PARAMETER
+                receivers: usize = 1 if called.has_receiver else 0
+                for index in 0..<arguments.count + receivers |state|:
+                    label: sview = argument_names[index - receivers] if index >= receivers and index - receivers < argument_names.count else ""
+                    continue if borrow_argument_position(candidate, index, label, state) != holder - HELD_BY_PARAMETER
+                    argument: Ast::Expr = called.receiver if index < receivers else arguments[index - receivers]
+                    place: BorrowPlace = borrow_place_of(argument, state)
+                    return (held_holder_at(place, state, table), held_own_bits(place, state)) if place.found
+                    is_reference: bool = interned_kind(borrow_value_type_id(argument, state, table), table) == SemTypeKind.Ref
+                    return (HELD_OUTSIDE if is_reference else HELD_BY_OWN_VALUE, 0)
+                (HELD_BY_OWN_VALUE, 0)
+
+        # Where the argument that borrows some of MASK is written, or POSITION, that of the call.
+        def held_argument_position(called: BorrowCallee, arguments: darray[Ast::Expr], given: darray[BorrowFacts]&, mask: u64, position: Ast::Pos) -> Ast::Pos:
+            can Abort.Panic:
+                receivers: usize = 1 if called.has_receiver else 0
+                for index in 0..<arguments.count:
+                    borrows: bool = index + receivers < given.count and (given[index + receivers].mask & mask) != 0
+                    return region_escape_value_position(arguments[index]) if borrows
+                position
+
+        # A call of the function in row CANDIDATE may keep something in a holder: it takes or
+        # returns one, or takes an address, which may be that of one.
+        def held_function_keeps(candidate: usize, state: mutable BorrowState&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if state.functions[candidate].keeping == HeldKeeping.Unknown:
+                    keeps: bool = held_handles_holder(state.functions[candidate].declaration, state.functions[candidate].return_type_id, state, table)
+                    state.functions[candidate].keeping <- HeldKeeping.Keeps if keeps else HeldKeeping.Nothing
+                state.functions[candidate].keeping == HeldKeeping.Keeps
 
         # What FIELD of a literal of OWNER is given. A container that is written there is made in
         # the region of the field, if TAKEN, the regions that the literal takes over, has it.
@@ -135,7 +237,7 @@ extend Semantic:
                     state.regions.push(BorrowRegion{name: "", home_name: given.name, mask: borrow_region_mask(given.name, state), opened: false})
                     facts: BorrowFacts = borrow_field_value(owner, field, state, file, table)
                     state.regions <- state.regions.truncate(state.regions.count - 1)
-                    held_note_store(field.name, region, Ast::expr_pos(field.value), facts.mask, false, state)
+                    held_note_store(field.name, region, Ast::expr_pos(field.value), facts.mask, HELD_BY_OWN_VALUE, HeldStoredBy.Itself, state)
                     return facts
                 borrow_field_value(owner, field, state, file, table)
 
@@ -146,15 +248,15 @@ extend Semantic:
                     if field.value is Expr.Move(moved, _):
                         taken.push(HeldRegion{field: field.name, name: ident_name_of(moved)}) if ident_name_of(moved) != ""
 
-        # A value that borrows MASK leaves the function: in its result, of type TYPE_ID, or
-        # behind a parameter where that is 0.
+        # A value that borrows MASK leaves the function in its result, of type TYPE_ID.
         def held_note_leaving(mask: u64, type_id: u32, state: mutable BorrowState&, table: SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
                 return if state.held_stores.count == state.frame.first_held
                 seen: mutable darray[u32] = []
-                return if type_id != 0 and not held_type_owns_region(type_id, &seen, state, table)
+                return if not held_type_owns_region(type_id, &seen, state, table)
                 for row in state.frame.first_held..<state.held_stores.count |state|:
-                    state.held_stores[row].leaves <- state.held_stores[row].leaves or (state.held_stores[row].elsewhere & mask) != 0
+                    leaves: bool = state.held_stores[row].holder == HELD_BY_OWN_VALUE and (state.held_stores[row].elsewhere & mask) != 0
+                    state.held_stores[row].in_result <- state.held_stores[row].in_result or leaves
 
         # A value of TYPE_ID can hold a struct that owns a region. SEEN has the types whose parts
         # were searched already.
@@ -171,7 +273,8 @@ extend Semantic:
                     return true if table.struct_field_owner[index] == name and held_field_region(name, table.struct_field_name[index], table) != ""
                 any part in borrow_declared_makeup(name, state, table).held where held_type_owns_region(part, seen, state, table)
 
-        # DECLARATION, which returns a value of TYPE_ID, has a holder of its caller or gives it one.
+        # DECLARATION, which returns a value of TYPE_ID, has a holder of its caller or gives it
+        # one, or has an address of its caller.
         def held_handles_holder(declaration: Ast::Decl, type_id: u32, state: BorrowState&, table: SymbolTable&) -> bool:
             can Memory.Allocate, Abort.Panic:
                 visited: mutable darray[u32] = []
@@ -179,22 +282,69 @@ extend Semantic:
                 if declaration is Decl.Func(_, parameters, _, _, _, _, _):
                     for parameter in parameters:
                         seen: mutable darray[u32] = []
-                        return true if held_type_owns_region(region_escape_annotation_type_id(parameter.type_expression, table), &seen, state, table)
+                        parameter_id: u32 = region_escape_annotation_type_id(parameter.type_expression, table)
+                        return true if interned_name(borrow_stripped_type_id(parameter_id, table), table) in {"uintptr", "void"} or held_type_owns_region(parameter_id, &seen, state, table)
                 false
 
-        # Keep what is wrong of the stores that the function just read made.
-        def held_settle(state: mutable BorrowState&) -> void:
+        # Keep what is wrong of the stores that the function in row INDEX made while it was read,
+        # and tell its callers.
+        def held_settle(index: usize, state: mutable BorrowState&) -> void:
             can Memory.Allocate, Abort.Panic:
+                return if state.frame.window > 0
                 kept: usize = for row in state.frame.first_held..<state.held_stores.count |kept: usize = state.frame.first_held, state| -> kept:
-                    continue if not state.held_stores[row].leaves
+                    continue if state.held_stores[row].holder == HELD_BY_OWN_VALUE and not state.held_stores[row].in_result
                     state.held_stores[kept] <- state.held_stores[row]
                     kept <- kept + 1
                 state.held_stores <- state.held_stores.truncate(kept)
+                told: mutable darray[HeldStore] = []
+                if borrow_only_adds(state):
+                    for store in state.functions[index].held |told|:
+                        told.push(store)
+                for row in state.frame.first_held..<state.held_stores.count |told|:
+                    store: HeldStore = state.held_stores[row]
+                    told.push(store) if not held_is_told(store, &told)
+                same: bool = told.count == state.functions[index].held.count and all position in 0..<told.count where held_is_told(told[position], &state.functions[index].held)
+                return if same
+                state.functions[index].held.truncate(0)
+                for store in told |state|:
+                    state.functions[index].held.push(store)
+                state.requests.grew <- true
+
+        # STORES has one that means the same as STORE for a caller.
+        def held_is_told(store: HeldStore, stores: darray[HeldStore]&) -> bool:
+            can Abort.Panic:
+                any known in stores where known.elsewhere == store.elsewhere and known.holder == store.holder and known.in_result == store.in_result and known.field == store.field and known.region == store.region
+
+        # Whether outside code can call the function of STORE, and nothing keeps what it stores.
+        def held_is_refused(store: HeldStore, state: BorrowState&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                offered: OfferedTo = state.functions[store.function].offered
+                return true if offered.c
+                return offered.python if (store.elsewhere & BORROW_PARAMETERS) != 0 or not store.in_result
+                offered.python and held_region_count(state.functions[store.function].return_type_id, 0, table) != 1
+
+        # How many regions a value of TYPE_ID owns, itself or in a struct that it holds. Those of
+        # holders behind anything else are not told apart.
+        def held_region_count(type_id: u32, depth: usize, table: SymbolTable&) -> usize:
+            can Memory.Allocate, Abort.Panic:
+                return 0 if depth > 32
+                name: sview = interned_name(type_id, table)
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = struct_field_owner_head(table, name), regions: usize = 0| -> regions:
+                    index: usize = row.usize()
+                    row <- table.struct_field_owner_next[index]
+                    continue if table.struct_field_owner[index] != name
+                    is_region: bool = type_is_owned_region(table.private_field_types[index])
+                    regions <- regions + 1 if is_region else regions + held_region_count(table.struct_field_type_id[index], depth + 1, table)
 
         # A loop is read more than once, and another check may tell about a view.
         def held_report(store: HeldStore, table: mutable SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic:
                 return if any diagnostic in table.diagnostics where diagnostic.kind in {DiagnosticKind.CallerViewInOwnedRegion, DiagnosticKind.HeldValueElsewhere} and diagnostic.pos.offset == store.position.offset and diagnostic.line == store.position.line
-                # State code 1 words the sentence for storage of the function itself.
+                # State code 1 words the sentence for storage of the function itself, 2 for a call
+                # that makes the holder, and 3 for one that is given it.
                 own: bool = (store.elsewhere & BORROW_PARAMETERS) == 0
-                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.HeldValueElsewhere, name: store.field, pos: store.position, line: store.position.line, expected: store.region, actual: "", state_code: 1 if own else 0})
+                code: u32 = match store.by:
+                    HeldStoredBy.Itself: 1 if own else 0
+                    HeldStoredBy.Maker: 2
+                    HeldStoredBy.Keeper: 3
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.HeldValueElsewhere, name: store.field, pos: store.position, line: store.position.line, expected: store.region, actual: "", state_code: code})

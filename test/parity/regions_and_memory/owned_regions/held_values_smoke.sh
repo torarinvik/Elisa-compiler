@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# A holder that owns a region keeps in the fields of that region only what stands there. A value
-# whose arrays, views or references a caller made is refused in a holder that leaves the
-# function: nothing says that they last as long as it does. A clone is not.
+# What a holder keeps in the fields of a region it owns, where the value comes from outside Elisa.
+# A caller in C or Python lends its values for the call, and nothing checks how long they last,
+# so a function that it can call may not leave them in a holder that lasts longer, nor hand them
+# on to a function that does. A clone it may. Callers in Elisa are checked where they call.
 #
 # Usage: test/parity/regions_and_memory/owned_regions/held_values_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -31,8 +32,8 @@ def total(items: darray[i64]&) -> i64:
 
 PROGRAM
 
-caller="but something in this value lives in a region the caller provides"
-own="but something in this value lives in storage that this function made outside it"
+caller="but something in this value is only lent for the call"
+own="but something in this value was made outside it and ends with the call"
 
 # refused_in NAME TYPE VALUE GIVEN: a literal that takes over its region is given VALUE for a field
 # of TYPE by a function with the parameter GIVEN.
@@ -46,8 +47,9 @@ def made($4) -> Keeper can[Memory.Allocate, Abort.Panic]:
     region memory(4096)
     Keeper{memory: move memory, kept: $3}
 
-def main() -> i32:
-    0
+export pymodule holders:
+    class Keeper = Keeper
+    fn made
 PROGRAM
 }
 refused_in array 'darray[i64]' given 'given: darray[i64]'
@@ -68,8 +70,9 @@ refused_store() {
 def put(holder: mutable Holder&, $3) -> void can[Memory.Allocate, Abort.Panic]:
     $2
 
-def main() -> i32:
-    0
+export pymodule holders:
+    class Holder = Holder
+    fn put
 PROGRAM
 }
 refused_store assignment 'holder.row <- given' 'given: Row'
@@ -92,23 +95,155 @@ def filled(given: Row) -> Holder can[Memory.Allocate, Abort.Panic]:
     holder.row <- given
     move holder
 
-def main() -> i32:
-    0
+export pymodule holders:
+    class Holder = Holder
+    fn filled
 PROGRAM
 
-# What the function itself makes outside the region ends with it, or with a region of its caller.
+# What the function itself makes outside the region is made where its caller says. C has no place
+# to give, and of a value with two regions Python does not know which one takes it. A class value
+# with one takes it along (python_modules/classes/pymodule_class_call_memory_smoke.sh).
 refused made_before "$own" <<'PROGRAM'
 struct Keeper:
     memory: owned region
+    spare: owned region
     kept: mutable Row @memory
 
 def made() -> Keeper can[Memory.Allocate, Abort.Panic]:
     row: Row = Row{items: counted(100)}
     region memory(4096)
-    Keeper{memory: move memory, kept: row}
+    region spare(4096)
+    Keeper{memory: move memory, spare: move spare, kept: row}
 
-def main() -> i32:
+export pymodule holders:
+    class Keeper = Keeper
+    fn made
+PROGRAM
+
+# Functions that keep what they are given, which any caller in Elisa may use.
+cat >> "$work/prelude" <<'PROGRAM'
+struct Pair:
+    first: mutable Holder
+    second: mutable Holder
+
+extern visit(call: fn(uintptr, Row&) -> void, holder: uintptr) -> void
+
+def holding(items: darray[i64]) -> Holder can[Memory.Allocate, Abort.Panic]:
+    region memory(4096)
+    Holder{memory: move memory, numbers: items, row: Row{items: []}, rows: [], table: {}}
+
+def keep(holder: mutable Holder&, items: darray[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+    holder.numbers <- items
+
+def keep_first(pair: mutable Pair&, items: darray[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+    keep(&pair.first, items)
+
+def holder_at(address: uintptr) -> mutable Holder& can[Unsafe.PointerCast]:
+    address.cast[mutable Holder&] can Unsafe.PointerCast
+
+PROGRAM
+
+made_here="the holder that this call makes keeps something in its field \"numbers\" that ends with the call"
+handed_on="this call keeps the value in field \"numbers\" of region \"memory\", but something in it is only lent for the call"
+
+# refused_offer NAME MESSAGE EXPORT: the function on standard input, which EXPORT offers.
+refused_offer() { { cat; printf '\n%b\n' "$3"; } | refused "$1" "$2"; }
+
+refused_offer handed_to_maker "$made_here" 'export pymodule holders:\n    class Holder = Holder\n    fn made' <<'PROGRAM'
+def made(given: darray[i64]) -> Holder can[Memory.Allocate, Abort.Panic]:
+    holding(given)
+PROGRAM
+refused_offer made_for_maker "$made_here" 'export fn put_made(pair: mutable Pair&) -> void = put' <<'PROGRAM'
+def made(count: i64) -> Holder can[Memory.Allocate, Abort.Panic]:
+    holder: Holder = holding(counted(count))
+    move holder
+
+def put(pair: mutable Pair&) -> void can[Memory.Allocate, Abort.Panic]:
+    pair.first <- made(100)
+PROGRAM
+refused_offer handed_to_keeper "$handed_on" 'export pymodule holders:\n    class Holder = Holder\n    fn put = Holders::put' <<'PROGRAM'
+module Holders:
+    def put(holder: mutable Holder&, given: darray[i64]) -> void can[Memory.Allocate, Abort.Panic]:
+        keep(holder, given)
+PROGRAM
+refused_offer offered_by_a_wildcard "$caller" 'export pymodule holders:\n    class Holder = Holder\n    fn *' <<'PROGRAM'
+def nothing() -> i64:
     0
+PROGRAM
+refused_offer kept_in_a_part "$handed_on" 'export fn put_first(pair: mutable Pair&, given: Row&) -> void = put' <<'PROGRAM'
+def put(pair: mutable Pair&, given: Row&) -> void can[Memory.Allocate, Abort.Panic]:
+    keep_first(pair, given.items)
+PROGRAM
+refused_offer moved_into_a_part "$made_here" 'export fn put_second(pair: mutable Pair&, given: Row&) -> void = put' <<'PROGRAM'
+def put(pair: mutable Pair&, given: Row&) -> void can[Memory.Allocate, Abort.Panic]:
+    pair.second <- holding(given.items)
+PROGRAM
+refused_offer kept_at_an_address "$handed_on" 'export fn put_at(holder: uintptr, given: Row&) -> void = put' <<'PROGRAM'
+def put(holder: uintptr, given: Row&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    keep(holder_at(holder), given.items)
+PROGRAM
+refused_offer kept_by_a_callback "$handed_on" '' <<'PROGRAM'
+def called(holder: uintptr, given: Row&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    place: mutable Holder& = holder_at(holder)
+    keep(place, given.items)
+
+def walk(holder: uintptr) -> void:
+    visit(called, holder)
+PROGRAM
+refused_offer kept_by_a_table_for_c "$handed_on" '' <<'PROGRAM'
+struct Visitor layout(c):
+    call: fn(uintptr, Row&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]
+
+extern visit_by(visitor: Visitor&, holder: uintptr) -> void
+
+def called(holder: uintptr, given: Row&) -> void can[Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+    keep(holder_at(holder), given.items)
+
+def walk(holder: uintptr) -> void:
+    visitor: Visitor = Visitor{call: called}
+    visit_by(&visitor, holder)
+PROGRAM
+refused_offer kept_under_a_symbol "$handed_on" '' <<'PROGRAM'
+@link_name("put_items")
+def put(holder: mutable Holder&, given: Row&) -> void can[Memory.Allocate, Abort.Panic]:
+    keep(holder, given.items)
+PROGRAM
+
+# The advice of each message, in functions that C can call, and the same functions called from
+# Elisa with values that they keep without a copy.
+runs handed_on_safely <<'PROGRAM'
+def made(given: Row&) -> Holder can[Memory.Allocate, Abort.Panic]:
+    holder: mutable Holder = holding(given.items)
+    holder.numbers <- holder.numbers.clone()
+    move holder
+
+def put(holder: mutable Holder&, given: Row&) -> void can[Memory.Allocate, Abort.Panic]:
+    keep(holder, given.items.clone())
+
+def counted_in(given: Row&) -> i64 can[Memory.Allocate, Abort.Panic]:
+    holder: Holder = holding(given.items)
+    holder.numbers.count.i64()
+
+export fn put_items(holder: mutable Holder&, given: Row&) -> void = put
+export fn count_items(given: Row&) -> i64 = counted_in
+export pymodule holders:
+    class Holder = Holder
+    fn made
+
+def held_long() -> Holder can[Memory.Allocate, Abort.Panic]:
+    row: Row = Row{items: counted(100)}
+    made(&row)
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    from_outside: mutable Holder = held_long()
+    return 1 if not scribble() or not good(&from_outside.numbers)
+    put(&from_outside, &Row{items: counted(100)})
+    return 2 if not scribble() or not good(&from_outside.numbers)
+    inside: mutable Holder = holding(counted(100))
+    return 3 if not scribble() or not good(&inside.numbers)
+    keep(&inside, counted(100))
+    return 4 if not scribble() or not good(&inside.numbers)
+    0 if counted_in(&Row{items: counted(100)}) == 100 else 5
 PROGRAM
 
 # Clones, what is built in the region, what another field of the holder has, and what a holder
@@ -157,11 +292,18 @@ def total_here(given: Row) -> i64 can[Memory.Allocate, Abort.Panic]:
     keeper: Keeper = Keeper{memory: move memory, kept: given, other: given, items: [], orders: []}
     total(&keeper.kept.items)
 
-# The region of the row ends before the keeper does.
 def kept_longer() -> Keeper can[Memory.Allocate, Abort.Panic]:
-    region short(4096):
-        row: Row = Row{items: counted(100)}
-        return made(&row)
+    row: Row = Row{items: counted(100)}
+    made(&row)
+
+export pymodule holders:
+    class Keeper = Keeper
+    class Holder = Holder
+    fn made
+    fn swapped
+    fn put
+    fn filled
+    fn total_here
 
 def main() -> i32 can[Memory.Allocate, Abort.Panic]:
     keeper: mutable Keeper = kept_longer()

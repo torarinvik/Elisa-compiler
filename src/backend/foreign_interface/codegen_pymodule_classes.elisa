@@ -59,6 +59,47 @@ extend Backend:
             _ = LLVMBuildRetVoid(builder)
             true
 
+        # An Elisa caller gives the function a region for what goes with its result. The memory
+        # CALL_ARENA of a call from Python is such a region, and ends with the call, so the class
+        # value at RESULT, if the call has STATUS 0, takes it into the region that it owns. A value
+        # with several regions takes nothing, and the semantic check refuses a function that needs it
+        # to (held_values.elisa).
+        def leave_call_memory(call_arena: LLVMValueRef, result: LLVMValueRef, value_type: ValueType, status: LLVMValueRef, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return if owned_region_count(value_type, structs) != 1
+            region: LLVMValueRef = owned_region_place(result, value_type, structs, ctx, builder)
+            pointer: LLVMTypeRef = LLVMPointerTypeInContext(ctx, 0)
+            # A call that failed made no value.
+            unused: LLVMValueRef = build_entry_alloca_zeroed(builder, arena_llvm_type(ctx, structs.target.target_pointer_bits), "pymodule.class.unused")
+            succeeded: LLVMValueRef = LLVMBuildICmp(builder, 32, status, LLVMConstNull(LLVMTypeOf(status)), "pymodule.class.succeeded")
+            taker: LLVMValueRef = LLVMBuildSelect(builder, succeeded, region, unused, "pymodule.class.region")
+            adopt_parameters: darray[LLVMTypeRef] = [pointer, pointer]
+            adopt_type: LLVMTypeRef = LLVMFunctionType(LLVMVoidTypeInContext(ctx), (&adopt_parameters[0]).cast[void&], 2, 0) can Unsafe.PointerCast
+            adopt_arguments: darray[LLVMValueRef] = [taker, call_arena]
+            _ = LLVMBuildCall2(builder, adopt_type, declare_or_get_named(m, "arena_adopt", adopt_type), (&adopt_arguments[0]).cast[void&], 2, "") can Unsafe.PointerCast
+            release_arguments: darray[LLVMValueRef] = [unused]
+            _ = LLVMBuildCall2(builder, runtime.arena_free_type, (runtime.arena_free can Global{Read,Write}), (&release_arguments[0]).cast[void&], 1, "") can Unsafe.PointerCast
+
+        # How many regions a value of VALUE_TYPE owns, itself or in a struct that it holds.
+        def owned_region_count(value_type: ValueType, structs: StructTable&, depth: usize = 0) -> usize can[Abort.Panic]:
+            return 0 if value_type.kind != TypeKind.Struct or value_type.bits.usize() >= structs.records.names.count or depth > 32
+            slot: usize = value_type.bits.usize()
+            start: usize = structs.records.field_start[slot]
+            (regions + (1 if field_owns_region(structs, slot, structs.records.field_names[position]) else owned_region_count(structs.records.field_types[position], structs, depth + 1)) for position in start..<start + structs.records.field_count[slot] with regions: usize = 0)
+
+        # The place of the first region that the value of VALUE_TYPE at PLACE owns, or PLACE.
+        def owned_region_place(place: LLVMValueRef, value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate]:
+            return place if owned_region_count(value_type, structs) == 0
+            slot: usize = value_type.bits.usize()
+            start: usize = structs.records.field_start[slot]
+            for offset in 0..<structs.records.field_count[slot] |structs|:
+                field_type: ValueType = copied_type(structs.records.field_types[start + offset])
+                owns: bool = field_owns_region(structs, slot, structs.records.field_names[start + offset])
+                continue if not owns and owned_region_count(field_type, structs) == 0
+                field: LLVMValueRef = LLVMBuildStructGEP2(builder, llvm_type_of(value_type, structs, ctx), place, offset.u32(), "pymodule.class.owner")
+                return field if owns
+                return owned_region_place(field, field_type, structs, ctx, builder)
+            place
+
         # Whether VALUE_TYPE is, or borrows, the struct of an exported class. A borrowed class
         # value (`T&`, `mutable T&`) crosses as the address of the value inside its Python object,
         # which the bridge forwards unchanged.
