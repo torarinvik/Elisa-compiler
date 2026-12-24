@@ -104,7 +104,7 @@ def check_private_visibility_fixtures(
     if not all(fragment in facts['public_call_sibling_rank'] for fragment in (
             "pma_argument_type_name(arguments[0],bound,bound_types)",
             "pma_symbol_has_private_marker(index,symbol)",
-            "ifnotunqualified_call:continueifsymbol.module_owner!=owner",
+            "continueifnotunqualified_callandsymbol.module_owner!=owner",
             "pma_unqualified_candidate_module_visible(index,annotations,current_module,symbol.module_owner,member)",
             "first_parameter.name==actual_type",
             "actual_type==\"int\"and(first_parameter.kind==SemTypeKind.Intorfirst_parameter.kind==SemTypeKind.Char)",

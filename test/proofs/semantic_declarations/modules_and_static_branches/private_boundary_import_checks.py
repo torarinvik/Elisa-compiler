@@ -277,9 +277,9 @@ def check_private_import_resolution(
         raise SystemExit("resolver name and wildcard ambiguity paths must account conservatively for possible imports")
     if not all(fragment in facts['binding_nominal_lookup'] for fragment in (
             'semantic_possible_import_may_select_type(table,name,SymbolKind.Struct,scope,include_constants)',
-            'possible_import_match')) or not all(fragment in facts['named_struct_lookup'] for fragment in (
+            'possible_import_match')) or "named_type_target_kind(type_name,table)==SymbolKind.Struct" not in facts['named_struct_lookup'] or not all(fragment in facts['named_type_lookup'] for fragment in (
             'semantic_possible_import_may_select_type(table,type_name,SymbolKind.Struct,table.current_module)',
-            'possible_import_matchandbest_rank==0')) or not all(fragment in facts['enum_owner_lookup'] for fragment in (
+            'returnSymbolKind.Unknownif(possible_import_matchandbest_rank==0)ornotbest_foundorbest_ambiguous')) or not all(fragment in facts['enum_owner_lookup'] for fragment in (
             'semantic_possible_import_may_select_type(table,name,kind,context_module)')):
         raise SystemExit("exact nominal and enum-owner selection must decline when a possible import can change the winner")
     if not all(fragment in facts['construct_call_lookup'] for fragment in ('semantic_possible_import_name_visible(table,name,table.current_module)',)) or not all(fragment in facts['readonly_callee_lookup'] for fragment in (
