@@ -431,7 +431,7 @@ call_holder_view_store already write only diagnostics.
 
 Tried this round and backed out: splitting region_storage_stability into a collect pass and
 a check walk. Its summary rows (`view_fns`) are sviews built in the pass's own inferred region
-(`storage_owned_fn_rows`, the sort), and stage0's region checker rightly rejects storing them
+(`add_fresh_rows`, the sort), and stage0's region checker rightly rejects storing them
 in the table for a later pass. A collect step has to copy such rows into table-owned storage
 (as the param-growth rows already are, via `text_storage`), which is step 3 below.
 
