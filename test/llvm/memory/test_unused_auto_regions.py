@@ -92,11 +92,13 @@ for pass_name, cases in (('unused-auto-regions', CASES), ('tentative-auto-region
         print('PASS', name)
 
 # Compiled: the helper keeps its growable list in a stack block region of its own, so its
-# auto region holds nothing and only the block region's release is left.
+# auto region holds nothing and only the block region's release is left. The elements are
+# i32: a short list of i64 gets a plain stack buffer instead, and names the auto region as the
+# place to grow in.
 SOURCE = '''def buffer(x: i64) -> i64:
     can Memory.Allocate, Abort.Panic:
-        values: darray[i64] = [x, x + 1]
-        values[1]
+        values: darray[i32] = [x.i32(), 7]
+        values[1].i64()
 
 export fn buffer_value(x: i64) -> i64 = buffer
 '''
