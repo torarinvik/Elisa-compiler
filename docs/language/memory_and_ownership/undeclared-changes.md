@@ -28,7 +28,7 @@ value or an `extern` that writes, or taking a `mutable` reference or view of it,
 local, a field, an argument or a result.
 
 A collection given by value shares its elements with the parameter that takes it, also inside a
-struct, a tuple, an optional or an enum. So giving one to a `mutable` parameter changes it:
+struct, a tuple or an optional. So giving one to a `mutable` parameter changes it:
 
 ```elisa
 def clear_first(room: mutable darray[i64]) -> void:
@@ -39,7 +39,8 @@ clear_first(numbers)              # error: `numbers` is not declared mutable
 clear_first(numbers.clone())      # a value of the call's own
 ```
 
-A fixed array is copied, and so is a struct that holds only such values.
+A fixed array is copied, and so is a struct that holds only such values. An enum can only be replaced
+as a whole: the names that a pattern gives to what it holds are not mutable.
 
 A copy that is declared `mutable`, or by a loop's header, shares its elements in the same way. The
 first change of them through the copy is named, and not the copy itself, which may be given other
