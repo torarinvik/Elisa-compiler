@@ -1,13 +1,15 @@
 extend Semantic:
     private:
         # Named types whose values can NEVER carry a borrow, transitively: every field (and every
-        # enum payload field) is a builtin scalar, another such type, or a `darray[...]` of one.
+        # enum payload field) is a builtin scalar, another such type, a collection, tuple or
+        # optional of them, or an `owned region`, which the value takes along with the storage of
+        # its other fields.
         # A least fixpoint over the file's struct/enum declarations, so a self-recursive or
         # generic type, an sview/cstr/slice/ref field at any depth, or a name declared twice with
         # one view-carrying declaration all stay OUT (conservative). Used to tell an owned
         # by-value return (`args: darray[ValueType] = infer(scope)`) from one that may hold a
         # view of its arguments.
-        def storage_owned_type_names(file: Ast::File&) -> darray[sview]:
+        def storage_owned_type_names(file: Ast::File&) -> NameSet:
             can Memory.Allocate, Abort.Panic:
                 names: mutable darray[sview] = []
                 fields: mutable darray[Ast::Expr] = []
@@ -29,25 +31,23 @@ extend Semantic:
                         group: usize = group_index.usize()
                         group_next[group_tails[group]] <- index
                         group_tails[group] <- index
-                owned: mutable darray[sview] = []
-                owned_index: mutable NameSet = empty_name_set()
+                owned: mutable NameSet = empty_name_set()
                 changed: mutable bool = true
-                while changed |changed, owned, owned_index, groups, group_heads, group_next, names, fields, starts, generic|:
+                while changed |changed, owned, groups, group_heads, group_next, names, fields, starts, generic|:
                     changed <- false
                     # Groups retain declaration order. This avoids rescanning all declarations
                     # for every candidate while keeping the sequential fixpoint: later types in
                     # a round can use types already added earlier in that same round.
-                    for group in 0..<group_heads.count |changed, owned, owned_index, groups, group_heads, group_next, names, fields, starts, generic|:
+                    for group in 0..<group_heads.count |changed, owned, groups, group_heads, group_next, names, fields, starts, generic|:
                         name: sview = groups.names[group]
-                        continue if name_set_contains(&owned_index, name)
+                        continue if name_set_contains(&owned, name)
                         same_ok: mutable bool = true
                         row: mutable usize = group_heads[group]
-                        while row < names.count |same_ok, row, owned_index, names, fields, starts, generic|:
-                            same_ok <- false if generic[row] or not storage_owned_fields_free_indexed(fields, starts[row], starts[row + 1], &owned_index)
+                        while row < names.count |same_ok, row, owned, names, fields, starts, generic|:
+                            same_ok <- false if generic[row] or not storage_owned_fields_free_indexed(fields, starts[row], starts[row + 1], &owned)
                             row <- group_next[row]
                         if same_ok:
-                            owned.push(name)
-                            name_set_add(&owned_index, name)
+                            name_set_add(&owned, name)
                             changed <- true
                 return owned
 
@@ -88,43 +88,32 @@ extend Semantic:
         def storage_owned_fields_free_indexed(fields: darray[Ast::Expr]&, first: usize, last: usize, owned: NameSet&) -> bool:
             can Memory.Allocate, Abort.Panic:
                 for index in first..<last |fields, owned|:
-                    return false if not storage_owned_type_free_indexed(fields[index], owned)
+                    return false if not storage_owned_type_free(fields[index], owned)
                 return true
 
-        # The fixpoint evaluates many field expressions against the same growing set. Use the
-        # collision-safe name index there instead of a linear scan of OWNED for each field.
-        def storage_owned_type_free_indexed(type_expression: Ast::Expr, owned: NameSet&) -> bool:
-            can Memory.Allocate, Abort.Panic:
-                match type_expression:
-                    Expr.Unary(TokenKind.Mutable, operand, _) | Expr.Paren(operand, _):
-                        return storage_owned_type_free_indexed(operand, owned)
-                    Expr.Ident(name, _):
-                        return storage_view_type_is_scalar_copy(type_expression) or name_set_contains(owned, name)
-                    Expr.Index(head, argument, _):
-                        return ident_name_of(head) == "darray" and storage_owned_type_free_indexed(argument, owned)
-                    Expr.Scope(_, name, _):
-                        return name_set_contains(owned, name)
-                    _:
-                        return false
-
         # Whether a TYPE expression is borrow-free under OWNED: a builtin scalar, an owned named
-        # type, or `darray[T]` of one (an optional `mutable` binding qualifier is ignored).
-        def storage_owned_type_free(type_expression: Ast::Expr, owned: darray[sview]&) -> bool:
+        # type, or a collection, tuple or optional of them (`mutable` is ignored).
+        def storage_owned_type_free(type_expression: Ast::Expr, owned: NameSet&) -> bool:
             can Memory.Allocate, Abort.Panic:
                 match type_expression:
-                    Expr.Unary(TokenKind.Mutable, operand, _) | Expr.Paren(operand, _):
+                    Expr.Unary(TokenKind.Mutable, operand, _) | Expr.Unary(TokenKind.Question, operand, _) | Expr.Paren(operand, _):
                         return storage_owned_type_free(operand, owned)
                     Expr.Ident(name, _):
-                        return storage_view_type_is_scalar_copy(type_expression) or hce_contains(owned, name)
+                        return storage_view_type_is_scalar_copy(type_expression) or name_set_contains(owned, name)
+                    # An owned type in front of brackets is that of the elements of a fixed array.
                     Expr.Index(head, argument, _):
-                        return ident_name_of(head) == "darray" and storage_owned_type_free(argument, owned)
+                        return storage_owned_type_free(head, owned) or (ident_name_of(head) in {"darray", "set"} and storage_owned_type_free(argument, owned))
+                    Expr.IndexN(head, arguments, _):
+                        return ident_name_of(head) == "dict" and all argument in arguments where storage_owned_type_free(argument, owned)
+                    Expr.Tuple(elements, _):
+                        return all element in elements where storage_owned_type_free(element, owned)
                     # `Geometry::Transform`: OWNED holds bare names, and a name stays out of it
                     # while any same-named declaration may carry a borrow, so the last segment
                     # is enough.
                     Expr.Scope(_, name, _):
-                        return hce_contains(owned, name)
+                        return name_set_contains(owned, name)
                     _:
-                        return false
+                        return type_is_owned_region(type_expression)
 
         # Recover the exact lexical type of a borrowed identifier. No file-wide
         # spelling lookup is allowed: shadowed bindings have independent IDs.

@@ -177,7 +177,7 @@ refused variant_left_out 'missing variants: Plain.Two' '        error reason:
             match reason:
                 Plain.One: 1
                 Other second: 2'
-refused family_left_out_of_a_catch 'missing variants: Other.Three' '        Plain first: 1'
+refused family_left_out_of_a_catch 'non-exhaustive catch over Other; missing Other.Four, Other.Three' '        Plain first: 1'
 refused foreign_family 'catch arm "Round" does not match' '        error reason:
             match reason:
                 Round first: 1

@@ -45,7 +45,26 @@ def told(place: i64) -> i64:
         Parsing.Unknown(position): 300 + position
 ```
 
-The arm stands in a `catch` as above, or in a `match` over the error. An enum hierarchy has the same
+`error Family:` takes the same errors without a name for them:
+
+```elisa
+def exit_code(place: i64) -> i64:
+    catch number_in(place):
+        _: 0
+        Reading.Missing: 1
+        error Reading: 2
+        error Parsing: 3
+```
+
+The name decides which arm it is. Where it is a family that can be named there, declared around the
+`catch` or imported, or is written with its module, as in `error Files::Reading:`, the arm takes that
+family. Any other name, as in `error reason:`, is a new one for whatever error is left.
+
+An arm that can take nothing any more is refused: one for a variant whose family has had its arm, one
+for a family whose variants all have, and any after `error reason:`. So is an arm for a family that the
+call cannot raise. A last `error reason:` may stand although nothing is left for it.
+
+These arms stand in a `catch` as above, or in a `match` over the error. An enum hierarchy has the same
 arm for each of its categories. A `match` over a caught error names every variant, or its family, or
 ends with `_:`; one that leaves an error out is refused and the message names it.
 
@@ -53,4 +72,5 @@ ends with `_:`; one that leaves an error out is refused and the message names it
 whole family is told apart with an arm.
 
 `test/parity/error_handling/catch_arms/match_error_families_smoke.sh` runs such matches as a statement
-and as a value, and whole families as well.
+and as a value, and whole families as well;
+`test/parity/error_handling/whole_error_sets/error_set_arms_smoke.sh` runs the arms for a whole family.

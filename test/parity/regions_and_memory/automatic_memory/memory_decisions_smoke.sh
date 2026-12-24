@@ -29,6 +29,17 @@ PY
     cmp "$WORK/output0" "$WORK/output1"
     echo "$fixture: stage0/stage1 runtime PASS"
 done
+# The program includes this checkout's library, also where stage0 compiles it.
+for stage in 0 1; do
+    compiler="$STAGE0"
+    [[ "$stage" == 0 ]] || compiler="$STAGE1"
+    "$compiler" -emit obj -O2 -o "$WORK/kept.o" "$ROOT/test/parity/regions_and_memory/automatic_memory/kept_collection_reservations.elisa"
+    runtime=()
+    [[ "$stage" == 0 ]] || runtime=("$ROOT/build/runtime/elisacore_runtime.o")
+    clang $ELISA_LD_DEAD_STRIP $ELISA_LINK_EXE_FLAGS -o "$WORK/kept-$stage" "$WORK/kept.o" "$WORK/hooks.o" ${runtime[@]+"${runtime[@]}"}
+    "$WORK/kept-$stage" || { echo "stage$stage: kept collections use up the addresses" >&2; exit 1; }
+done
+echo 'kept collection reservations: stage0/stage1 runtime PASS'
 # Cached blocks can exceed the explicit request, so a region-create event's capacity and the
 # runtime's layout callback can disagree about the same block.
 #

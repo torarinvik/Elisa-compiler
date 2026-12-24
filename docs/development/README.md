@@ -442,6 +442,10 @@ under [`elisacore_std/`](../../elisacore_std/) against it:
 scripts/check_runtime_drift.sh
 ```
 
+It fails on any difference and tells the files that are only out of date, which
+it gives a command to copy, from those with changes that Elisa-core lacks.
+Never copy the whole folder: that would undo the changes made here.
+
 The vendored copy keeps Elisa-core's layout file for file, so `elisacore_std/`
 is the one folder of this repository that holds more than 20 files. The drift
 check compares the two trees file by file, Stage0 recognizes a standard-library
