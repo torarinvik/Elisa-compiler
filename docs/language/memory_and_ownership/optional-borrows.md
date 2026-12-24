@@ -83,6 +83,8 @@ nothing: `fault() == Fault.Plain` is refused, and so is a comparison of two of t
 `if fault() is found:` and compare `found`. Two optional borrows may be compared; they are equal where
 they lead to the same place, or are both null.
 
+The test may also be written `held is null`, and `held is not null` for `held != null`.
+
 `found = held` gives `found` the type of the value, here `i64&`. The same holds for an optional
 value (`i64?`, `Pair?`), and for a field: `if holder.held != null:` narrows `holder.held`. A copy
 (`other: i64&? = held`) has the same value as the original, so a test of either narrows both,

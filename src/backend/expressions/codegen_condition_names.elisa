@@ -1,0 +1,102 @@
+# Stage1 backend — the types of the names that a condition binds, for the branch it guards.
+#
+# In `known if found() is known else 7` the branch reads the `known` of the condition, not one
+# declared outside of it. The emitter binds that name as it emits the condition; the type of the
+# whole conditional is asked for before, and is read here. Without it the branch had the type of the
+# outer name: an `i32` was widened as the `u32` it hides, and an `i64` cut to a `u8`.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Whether CONDITION holds an `is` test that may bind a name for the branch it guards.
+        def binds_names(condition: Expr) -> bool can[Abort.Panic]:
+            match condition:
+                Expr.Paren(inner, _): binds_names(inner)
+                Expr.Binary(_, TokenKind.Is, _, _): true
+                Expr.Binary(left, TokenKind.And, right, _): binds_names(left) or binds_names(right)
+                Expr.Binary(left, TokenKind.Or, right, _): binds_names(left) or binds_names(right)
+                _: false
+
+        # The type that BRANCH gives to a conditional, read where CONDITION holds.
+        def guarded_branch_type(condition: Expr, branch: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, depth: i64) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            return branch_type(branch, local_scope, fns, structs, generics, depth) if not binds_names(condition)
+            # The scope holds them for this one question. A question for a type reads no slots.
+            names: usize = local_scope.names.count
+            types: usize = local_scope.types.count
+            push_condition_names(condition, local_scope, fns, structs, generics, depth)
+            result: ValueType = branch_type(branch, local_scope, fns, structs, generics, depth)
+            local_scope.names <- local_scope.names.truncate(names)
+            local_scope.types <- local_scope.types.truncate(types)
+            result
+
+        # Adds the names that CONDITION binds where it holds to SCOPE, each with its type.
+        def push_condition_names(condition: Expr, scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, depth: i64) -> void can[Abort.Panic, Memory.Allocate]:
+            match condition:
+                Expr.Paren(inner, _):
+                    push_condition_names(inner, scope, fns, structs, generics, depth)
+                Expr.Binary(left, TokenKind.And, right, _) | Expr.Binary(left, TokenKind.Or, right, _):
+                    push_condition_names(left, scope, fns, structs, generics, depth)
+                    push_condition_names(right, scope, fns, structs, generics, depth)
+                Expr.Binary(tested, TokenKind.Is, pattern, _):
+                    tested_type: ValueType = expression_type_depth(tested, scope, fns, structs, generics, depth)
+                    held: ValueType = optional_payload_of(tested_type, structs) if tested_type.kind == TypeKind.Optional else tested_type
+                    push_pattern_names(pattern, held, scope, structs)
+                _:
+                    pass
+
+        # Adds the names that PATTERN binds in a value of the type HELD to SCOPE.
+        def push_pattern_names(pattern: Expr, held: ValueType, scope: mutable Scope&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            # Only a value that is there matches a pattern with fields.
+            inner: ValueType = optional_payload_of(held, structs) if held.kind == TypeKind.Optional else held
+            match pattern:
+                Expr.Ident(name, _):
+                    if name != "_" and name != "null":
+                        scope.names.push(name)
+                        scope.types.push(copied_type(held))
+                Expr.Construct(_, fields, _):
+                    for place, field in fields.enumerate() |scope, structs|:
+                        push_pattern_names(field.value, record_field_type(inner, field.name, place, structs), scope, structs)
+                # `Token(kind: held)` says the same as `Token{kind: held}`.
+                Expr.Call(Expr.Ident(record, _), fields, labels, _):
+                    return if labels.count != fields.count or struct_index_of(structs, record) < 0 or any label in labels where label == ""
+                    for place, field in fields.enumerate() |scope, structs|:
+                        push_pattern_names(field, record_field_type(inner, labels[place], place, structs), scope, structs)
+                Expr.Call(Expr.Field(_, variant, _), fields, _, _):
+                    for place, field in fields.enumerate() |scope, structs|:
+                        push_pattern_names(field, variant_field_type(inner, variant, place, fields.count, structs), scope, structs)
+                Expr.Call(Expr.ShorthandMember(parts, _), fields, _, _):
+                    for place, field in fields.enumerate() |scope, structs|:
+                        push_pattern_names(field, variant_field_type(inner, parts[parts.count - 1], place, fields.count, structs), scope, structs)
+                _:
+                    pass
+
+        # The type of the field NAME of a struct RECORD, or of the field at PLACE where a pattern
+        # leaves the name out; unmodeled where RECORD is no struct or has no such field.
+        def record_field_type(record: ValueType, name: sview, place: usize, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            return unmodeled_type() if record.kind != TypeKind.Struct
+            slot: usize = record.bits.usize()
+            position: i64 = place.i64() if name == "" else field_index_of(structs, slot, name)
+            return unmodeled_type() if position < 0 or position.usize() >= structs.records.field_count[slot]
+            copied_type(structs.records.field_types[structs.records.field_start[slot] + position.usize()])
+
+        # The type of the field at PLACE of the COUNT fields that VARIANT of the enum OWNER holds;
+        # unmodeled where OWNER is no such enum.
+        def variant_field_type(owner: ValueType, variant: sview, place: usize, count: usize, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            enumeration: i64 = owner.bits.i64()
+            match owner.kind:
+                TypeKind.PayloadEnum:
+                    tag: i64 = penum_variant_index(structs, enumeration, variant)
+                    return unmodeled_type() if tag < 0
+                    slot: usize = structs.payload_enums.penum_variant_start[owner.bits.usize()] + tag.usize()
+                    return unmodeled_type() if count != structs.payload_enums.penum_field_type_count[slot]
+                    copied_type(structs.payload_enums.penum_field_types[structs.payload_enums.penum_field_type_start[slot] + place])
+                TypeKind.PackedEnum:
+                    local: i64 = packed_variant_local_index(structs, enumeration, variant)
+                    return unmodeled_type() if local < 0
+                    slot: usize = structs.packed_enums.packed_variant_start[owner.bits.usize()] + local.usize()
+                    return unmodeled_type() if not structs.packed_enums.packed_has_payload[slot]
+                    return copied_type(structs.packed_enums.packed_payloads[slot]) if count == 1
+                    return unmodeled_type() if count != structs.packed_enums.packed_field_type_count[slot]
+                    copied_type(structs.packed_enums.packed_field_types[structs.packed_enums.packed_field_type_start[slot] + place])
+                _:
+                    unmodeled_type()
