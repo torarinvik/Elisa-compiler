@@ -35,7 +35,7 @@ done
 # What the error for a program says to write. Before the dot of a method only the owner may move.
 advice() {
   case "$1" in
-    method | method_with_a_type | move_of_the_result) echo '(move kept).taken()`' ;;
+    method | method_with_a_type | move_of_the_result | method_in_an_arm) echo '(move kept).taken()`' ;;
     receiver_with_arguments) echo '(move kept).taken(...)`' ;;
     *) echo 'move ' ;;
   esac
