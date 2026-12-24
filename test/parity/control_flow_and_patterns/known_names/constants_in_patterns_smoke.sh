@@ -222,4 +222,77 @@ def main() -> i32:
     return 2 if answer(4) != 34
     0
 PROGRAM
+# The first arm of a `catch` names the result, also with the name of a type, and the names of the
+# language's own collections are free in every pattern.
+runs names_of_types <<'PROGRAM'
+error Lost:
+    Gone
+
+struct Row:
+    number: i64
+
+struct Kept:
+    values: darray[i64]
+
+enum Shape:
+    Dot
+    Round(size: i64)
+
+def row(number: i64) -> Row error[Lost]:
+    raise Lost.Gone if number < 0
+    Row{number: number}
+
+def kept(number: i64) -> Kept error[Lost] can[Abort.Panic, Memory.Allocate]:
+    raise Lost.Gone if number < 0
+    Kept{values: [number, number]}
+
+def moved(number: i64) -> Kept error[Lost] can[Abort.Panic, Memory.Allocate]:
+    catch kept(number):
+        set: return move set
+        error _: raise Lost.Gone
+
+def total(number: i64) -> i64 can[Abort.Panic, Memory.Allocate]:
+    catch moved(number):
+        dict: return dict.values[0] + dict.values[1]
+        error _: return -1
+
+def viewed(number: i64) -> i64:
+    catch row(number):
+        view: return view.number
+        error _: return -1
+
+def named(number: i64) -> i64:
+    catch row(number):
+        Row: return Row.number
+        error _: return -1
+
+def chosen(number: i64) -> i64:
+    found: Row = catch row(number):
+        array: array
+        error _: Row{number: 50}
+    found.number
+
+def size(shape: Shape) -> i64:
+    match shape:
+        Shape.Round(set): set
+        Shape.Dot: 0
+
+def field(number: i64) -> i64:
+    match Row{number: number}:
+        Row{number: darray}: darray + 1
+
+def tested(shape: Shape) -> i64:
+    return dict if shape is Shape.Round(dict)
+    0
+
+def main() -> i32 can[Abort.Panic, Memory.Allocate]:
+    return 1 if total(4) != 8 or total(-1) != -1
+    return 2 if viewed(5) != 5 or viewed(-1) != -1
+    return 3 if named(6) != 6 or named(-1) != -1
+    return 4 if chosen(7) != 7 or chosen(-1) != 50
+    return 5 if size(Shape.Round(8)) != 8 or size(Shape.Dot) != 0
+    return 6 if field(9) != 10
+    return 7 if tested(Shape.Round(3)) != 3 or tested(Shape.Dot) != 0
+    0
+PROGRAM
 echo "constants in patterns smoke OK: the name of a constant compares, in every part of a pattern"
