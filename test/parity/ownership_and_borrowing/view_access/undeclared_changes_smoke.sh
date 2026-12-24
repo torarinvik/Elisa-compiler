@@ -28,6 +28,10 @@ grep -Eq 'cannot change "room", which is declared on line 31 without `mutable`; 
 grep -Eq 'cannot change "marks", a field of "Thing" that is not declared `mutable`, through a part of it; write ' "$WORK/out.txt" || fail "the error does not name the field's struct"
 
 grep -Eq 'cannot change "scores", whose elements a call shares with a `mutable` parameter, which is declared on line ' "$WORK/out.txt" || fail "the error does not say that the elements are shared"
+given="$(grep -nE '^def of_copies\(given' "$PROGRAMS/refused.elisa" | cut -d: -f1)"
+grep -Eq "cannot change \"copy\", which shares its elements with \"given\", which is declared on line $given without \`mutable\`; write \`given: mutable darray\[i64\]\` there, or give the copy elements of its own, \`given\.clone\(\)\`\$" "$WORK/out.txt" || fail "the error does not say what a copy shares its elements with"
+grep -Eq 'cannot change "books", which shares its elements with "books", a field of "Shelf" that is not declared `mutable`; write ' "$WORK/out.txt" || fail "the error does not name the field that a copy shares its elements with"
+grep -Eq 'cannot change "sides": the pattern on line [0-9]+ gives it a value that is not `mutable`; change one of its own, `changed: mutable darray\[i64\] = sides\.clone\(\)`$' "$WORK/out.txt" || fail "the error advises a copy that shares its elements"
 
 "$STAGE1" -emit check "$PROGRAMS/refused.elisa" >"$WORK/out.txt" 2>&1 && fail "refused.elisa is accepted without the flag"
 grep -q 'cannot change' "$WORK/out.txt" && fail "the rule speaks without the flag"

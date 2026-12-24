@@ -30,6 +30,16 @@ extend Semantic:
             Field
             FieldPart
 
+        # The name or field that a mutable copy shares its elements with although it is not mutable
+        # itself, and where and how it was declared (shared_copies.elisa). Without a name there is none.
+        struct SharedOriginal:
+            name: sview @source = ""
+            spelling: sview @source = ""
+            # The struct of a field.
+            owner: sview @source = ""
+            line: u32 = 0
+            origin: NameOrigin = NameOrigin.Declared
+
         # Where a name was declared, and what its type does not say.
         struct NameDeclaration:
             line: mutable u32 = 0
@@ -41,6 +51,8 @@ extend Semantic:
             is_handed_over: bool = false
             given_name: sview @source = ""
             given_pos: Ast::Pos = Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
+            # For a copy that shares its elements with a place that is not mutable: that place.
+            original: SharedOriginal = SharedOriginal{}
 
         # A change that reaches the value of a name that is not mutable: the name, where the
         # changed place writes it, and the declaration. Without a name there is none.
@@ -50,6 +62,11 @@ extend Semantic:
             spelling: sview @source = ""
             line: u32 = 0
             origin: NameOrigin = NameOrigin.Declared
+            # Whether a copy of the value shares its elements.
+            is_shared: bool = false
+            # For a mutable copy that shares the elements of what is not mutable: its name and that.
+            copy_name: sview @source = ""
+            original: SharedOriginal = SharedOriginal{}
 
         def no_fixed_name(place: Ast::Expr) -> FixedName:
             FixedName{pos: Ast::expr_pos(place)}
@@ -77,11 +94,13 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 bound: (found: bool, place: ViewArgumentLocal) = view_argument_binding(name, locals, globals)
                 place: ViewArgumentLocal = bound.place
-                return FixedName{pos: pos} if not bound.found or not holds_fixed_value(place, table)
+                return FixedName{pos: pos} if not bound.found
+                return FixedName{pos: pos, copy_name: name, original: place.declaration.original} if not holds_fixed_value(place, table)
                 type_id: u32 = place.type_id if place.type_id != 0 else place.declaration.bound_type
                 spelling: sview @source = element_row_spelling(type_id, table) can Global{Read,Write}
                 declaration: NameDeclaration = place.declaration
-                fixed: FixedName = FixedName{name: name, pos: pos, spelling: spelling if spelling != "" else place.spelling, line: declaration.line, origin: declaration.origin}
+                seen: mutable darray[u32] = []
+                fixed: FixedName = FixedName{name: name, pos: pos, spelling: spelling if spelling != "" else place.spelling, line: declaration.line, origin: declaration.origin, is_shared: copy_shares_elements(present_row(type_id, table), &seen, table)}
                 FixedName{..fixed, name: declaration.given_name, pos: declaration.given_pos} if declaration.is_handed_over else fixed
 
         # The name whose value holds PLACE, where that name is not mutable.
@@ -110,11 +129,14 @@ extend Semantic:
                         return no_fixed_name(object) if type_id == 0 or leads_elsewhere(type_id, table)
                         fixed_name_of(object, locals, globals, table) can Global{Read,Write}
 
+        # The refusal's `detail` where a copy of the name's value shares its elements.
+        const SharedByCopies: sview = "shared by copies"
+
         # Refuses the change of FIXED, a name that is not mutable.
         def refuse_changed_name(fixed: FixedName, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 return if fixed.name == "" or is_already_refused_at(fixed.pos, table)
-                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ChangedFixedName, name: fixed.name, pos: fixed.pos, line: fixed.pos.line, expected: fixed.spelling, actual: "", secondary_line: fixed.line, state_code: fixed.origin.u32()})
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ChangedFixedName, name: fixed.name, pos: fixed.pos, line: fixed.pos.line, expected: fixed.spelling, actual: "", secondary_line: fixed.line, detail: SharedByCopies if fixed.is_shared else "", state_code: fixed.origin.u32()})
 
         # Refuses the change of PLACE, or of a part of it where IS_PART, for each field on the way
         # to it that is not declared `mutable` and whose own value the change reaches.
@@ -130,15 +152,21 @@ extend Semantic:
                         held: u32 = view_argument_value_row(object, locals, globals, table) can Global{Read,Write}
                         return if held == 0
                         owner: u32 = referenced_row(present_row(held, table), table)
-                        row: i64 = field_row_of_value(object, owner, field_name, locals, globals, table) can Global{Read,Write}
-                        # The flags of a bit group have no way to say `mutable`.
-                        is_bit_group: bool = row >= 0 and interned_name(table.struct_field_type_id[row.usize()], table) in {"bitset", "bitfield"}
-                        if row >= 0 and not is_bit_group and not table.struct_field_mutable[row.usize()]:
+                        row: i64 = undeclared_field_row(object, owner, field_name, locals, globals, table) can Global{Read,Write}
+                        if row >= 0:
                             spelling: sview @source = element_row_spelling(table.struct_field_type_id[row.usize()], table) can Global{Read,Write}
                             table <- refuse_changed_field(interned_name(owner, table), field_name, spelling, is_part, pos, table)
                         table <- check_changed_fields(object, true, locals, globals, table) can Global{Read,Write} if not leads_elsewhere(held, table)
                     _:
                         pass
+
+        # The row of the field FIELD_NAME of OBJECT, a value of the interned row OWNER, where that is
+        # not declared `mutable`, else -1. The flags of a bit group have no way to say it.
+        def undeclared_field_row(object: Ast::Expr, owner: u32, field_name: sview, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> i64:
+            can Memory.Allocate, Abort.Panic:
+                row: i64 = field_row_of_value(object, owner, field_name, locals, globals, table) can Global{Read,Write}
+                return -1 if row < 0 or table.struct_field_mutable[row.usize()] or interned_name(table.struct_field_type_id[row.usize()], table) in {"bitset", "bitfield"}
+                row
 
         # Refuses the change of the field FIELD_NAME of the struct OWNER, whose type is SPELLING.
         def refuse_changed_field(owner: sview @source, field_name: sview @source, spelling: sview @source, is_part: bool, pos: Ast::Pos, table: lmut SymbolTable) -> void:
@@ -152,16 +180,19 @@ extend Semantic:
             can Abort.Panic:
                 any refused in table.diagnostics where refused.kind != DiagnosticKind.ChangedFixedName and refused.pos.line == pos.line and refused.pos.column == pos.column and diagnostic_severity(refused) == SemanticDiagnosticSeverity::ERROR
 
-        # Checks a statement or call that changes PLACE: the name it begins at, and its fields.
-        def check_changed_place(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+        # Checks a statement or call that changes PLACE: the name it begins at, its fields, and what
+        # a copy shares with another name. IS_STORE says that it is the target of an assignment.
+        def check_changed_place(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable, is_store: bool = false) -> void:
             can Memory.Allocate, Abort.Panic:
                 if place is Ast::Expr.Array(places, _):
                     for part in places |table|:
-                        table <- check_changed_place(part, locals, globals, table) can Global{Read,Write}
+                        table <- check_changed_place(part, locals, globals, table, is_store) can Global{Read,Write}
                     return
                 return if not table.names_undeclared_changes
                 table <- check_changed_fields(place, false, locals, globals, table) can Global{Read,Write}
-                table <- refuse_changed_name((fixed_name_of(place, locals, globals, table) can Global{Read,Write}), table)
+                fixed: FixedName = fixed_name_of(place, locals, globals, table) can Global{Read,Write}
+                table <- refuse_changed_name(fixed, table)
+                table <- check_change_through_copy(place, fixed, is_store, locals, globals, table) can Global{Read,Write}
 
         # Whether VALUE is the address of a place that may be changed.
         def is_changeable_address(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
@@ -341,6 +372,14 @@ extend Semantic:
                     outer: ViewArgumentLocal = locals[index.usize()]
                     locals.push(ViewArgumentLocal{..outer, declaration: NameDeclaration{..outer.declaration, origin: NameOrigin.Captured}}) if outer.declaration.origin == NameOrigin.Declared
 
+        # Appends the line of the declaration that DIAGNOSTIC tells of, from DECLARED_AT where known.
+        def push_declared_line(diagnostic: Diagnostic, declared_at: sview, buffer: mutable darray[u8]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if declared_at.len > 0:
+                    buffer.extend(secondary_location_line(declared_at))
+                else:
+                    push_int(buffer, diagnostic.secondary_line.i64())
+
         # Appends the message of DIAGNOSTIC, whose kind is ChangedFixedName and whose name is
         # declared at DECLARED_AT, `PATH:LINE`, which is empty where that is not known.
         def push_changed_name_message(diagnostic: Diagnostic, declared_at: sview, buffer: mutable darray[u8]&) -> void:
@@ -350,6 +389,9 @@ extend Semantic:
                 origin: u32 = diagnostic.state_code
                 buffer.extend(rule_label(OptionalRule.UndeclaredChange))
                 buffer.extend(f"cannot change \"{name}\"")
+                if diagnostic.expected_count == ChangeReach.ThroughCopy.u32():
+                    push_shared_copy_message(diagnostic, declared_at, buffer)
+                    return
                 buffer.extend(", whose elements a call shares with a `mutable` parameter") if diagnostic.expected_count == ChangeReach.SharedArgument.u32()
                 if origin == NameOrigin.Field.u32() or origin == NameOrigin.FieldPart.u32():
                     owner: sview = diagnostic.actual
@@ -370,12 +412,11 @@ extend Semantic:
                     else:
                         ", which is declared on line "
                 buffer.extend(relation)
-                if declared_at.len > 0:
-                    buffer.extend(secondary_location_line(declared_at))
-                else:
-                    push_int(buffer, diagnostic.secondary_line.i64())
+                push_declared_line(diagnostic, declared_at, buffer)
                 if is_pattern:
-                    buffer.extend(f" gives it a value that is not `mutable`; change one of its own, `changed: mutable {spelling} = {name}`")
+                    buffer.extend(f" gives it a value that is not `mutable`; change one of its own, `changed: mutable {spelling} = {name}")
+                    buffer.extend(".clone()") if diagnostic.detail == SharedByCopies
+                    buffer.extend("`")
                 elif is_loop:
                     buffer.extend(" takes without `mutable`")
                     buffer.extend(loop_reach_text(diagnostic.expected_count))
