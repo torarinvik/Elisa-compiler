@@ -47,7 +47,7 @@ export ELISA_CLANG="$FIXTURE/tools/clang"
 export ELISA_RUNTIME_OBJ="$WORK/output/runtime.o"
 export RUNTIME_TEST_LOG="$WORK/compiles"
 export RUNTIME_TEST_INCLUDE="$FIXTURE/elisacore_std/arena.elisa"
-unset ELISA_RUNTIME_FORCE RUNTIME_TEST_FAIL RUNTIME_TEST_MUTATE
+unset ELISACORE_TARGET_CPU ELISA_STAGE1_TRIPLE ELISA_RUNTIME_FORCE RUNTIME_TEST_FAIL RUNTIME_TEST_MUTATE
 build() { bash "$FIXTURE/scripts/build_runtime_object.sh" > "$WORK/build.log" 2>&1; }
 expect_compiles() { [[ "$(wc -l < "$RUNTIME_TEST_LOG" | tr -d ' ')" == "$1" ]]; }
 
@@ -93,6 +93,17 @@ for tool in "$ELISA_STAGE1_BIN" "$ELISA_CLANG" "$FIXTURE/scripts/build_runtime_o
   build
 done
 expect_compiles 13
+# An object built for one processor is not the one for another, and `native` is this machine's.
+ELISACORE_TARGET_CPU=x86-64-v2 build
+expect_compiles 14
+ELISACORE_TARGET_CPU=x86-64-v2 build
+expect_compiles 14
+ELISACORE_TARGET_CPU=x86-64-v3 build
+expect_compiles 15
+build
+expect_compiles 16
+ELISACORE_TARGET_CPU=Native build
+expect_compiles 16
 if find "$WORK/output" -type f ! -name runtime.o ! -name runtime.o.inputs.sha256 | read -r unused; then
   echo 'runtime build leaked temporary files' >&2
   exit 1
