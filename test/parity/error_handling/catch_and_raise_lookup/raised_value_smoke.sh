@@ -109,7 +109,7 @@ wrong.elisa:18:5-10: raise expects Trouble, got Other
 wrong.elisa:20:5-10: raise expects Trouble, got Other
 wrong.elisa:22:5-10: raise expects error[Trouble, Third], got Other
 EOF
-ELISA_DIAGNOSTIC_STYLE=plain "$ELISAC" -emit check "$work/wrong.elisa" 2>&1 | grep -v 'warning:' | sed "s|^$work/||" > "$work/actual" || true
+ELISA_DIAGNOSTIC_STYLE=plain "$ELISAC" -emit check "$work/wrong.elisa" 2>&1 | grep -v 'warning:' | sed "s|^[^:]*/||" > "$work/actual" || true
 diff -u "$work/expected" "$work/actual" >&2 || { echo "raised value smoke FAIL: other raises refused" >&2; exit 1; }
 # An error of a set that nothing declares stays refused where a module's name stands before it.
 cat > "$work/unknown.elisa" <<'EOF'

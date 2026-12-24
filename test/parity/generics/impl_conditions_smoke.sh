@@ -51,6 +51,6 @@ cat > "$work/expected" <<'EOF'
 conditions.elisa:22: impl method "counted" for protocol "Counted" on Loud strengthens the precondition: the impl declares a `requires` the protocol method does not
 conditions.elisa:29: impl method "counted" for protocol "Counted" on Silent weakens the postcondition: it does not guarantee an `ensure` the protocol method declares
 EOF
-ELISA_DIAGNOSTIC_STYLE=plain "$ELISAC" -emit check "$work/conditions.elisa" 2>&1 | grep -v 'warning:' | sed "s|^$work/||" > "$work/actual" || true
+ELISA_DIAGNOSTIC_STYLE=plain "$ELISAC" -emit check "$work/conditions.elisa" 2>&1 | grep -v 'warning:' | sed "s|^[^:]*/||" > "$work/actual" || true
 diff -u "$work/expected" "$work/actual" >&2 || { echo "impl conditions smoke FAIL: other impls blamed" >&2; exit 1; }
 echo "impl conditions smoke OK"
