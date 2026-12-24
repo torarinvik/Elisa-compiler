@@ -40,6 +40,9 @@ def larger() -> i64:
 Stage0 has no method calls of functions that lie in a module and are not imported, so it refuses
 `3.i64().doubled()` whether `doubled` is private or not.
 
+An operation belongs to its effect: `Clock.doubled(3)` and `Clock[i64].doubled(3)` perform the
+operation of the effect `Clock`, whatever functions are called `doubled`.
+
 ## A public declaration shows no private type
 
 What a module offers must be usable with what it offers. A public function may not have a type
