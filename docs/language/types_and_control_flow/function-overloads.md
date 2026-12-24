@@ -46,6 +46,29 @@ every function would change, such as an `f32` beside a `usize` for `larger(usize
 of them is refused too: the message names the arguments that the closest function does not
 take, and a second one lists how the functions of that name are declared.
 
+## Texts that fit several parameters
+
+A text written in the call, `size("abcd")`, fits a `cstr`, a `u8&`, a `view[u8]` and a `sview`.
+Where several functions take one of these, the call goes to the first of them in that order, and
+never to a function that takes a number or a truth value instead.
+
+Elisa-core differs in two cases, without a message in either compiler. Beside a `u8&` it does not
+choose the `cstr`, and of a `cstr` and a `sview` it takes the function declared first.
+
+A name for such a text, as in `text = "abcd"` or `for text in ["abcd"]:`, is a `static u8&`. It fits
+only a parameter for an address. A call for which no function has one is refused:
+
+```elisa
+def size(text: sview) -> i64: text.len.i64()
+
+def size(number: i64) -> i64: number
+
+def main() -> i64:
+    text = "abcd"
+    size("abcd")        # size(sview)
+    size(text)          # refused: expects sview, got static u8&
+```
+
 ## A generic function beside a plain one
 
 A generic function and a plain one may share a name too. The plain one runs when its

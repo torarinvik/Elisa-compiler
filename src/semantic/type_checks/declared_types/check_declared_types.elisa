@@ -38,6 +38,14 @@ extend Semantic:
                     Ast::Expr.Scope(_, _, _) | Ast::Expr.Construct(_, _, _): nl_expr_start(value)
                     _: Ast::expr_pos(value)
 
+        # As find_type_clash, for a VALUE that is given where CONDITION holds, with the names that the
+        # condition gives.
+        def find_clash_where_true(condition: Ast::Expr, value: Ast::Expr, destination: u32, pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> TypeClash:
+            can Memory.Allocate, Abort.Panic:
+                return find_type_clash(value, destination, pos, locals, globals, table) can Global{Read,Write} if not has_tested_pattern(condition)
+                inner: darray[ViewArgumentLocal] = locals_where_true(condition, locals, globals, table) can Global{Read,Write}
+                find_type_clash(value, destination, pos, inner, globals, table) can Global{Read,Write}
+
         # Where VALUE, given at POS for DESTINATION, or a value it is made of, never stands for
         # what is expected of it.
         def find_type_clash(value: Ast::Expr, destination: u32, pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> TypeClash:
@@ -46,23 +54,24 @@ extend Semantic:
                 match value:
                     Ast::Expr.Paren(inner, _):
                         return find_type_clash(inner, destination, pos, locals, globals, table) can Global{Read,Write}
-                    Ast::Expr.If(_, then_value, else_value, _):
-                        chosen: TypeClash = find_type_clash(then_value, destination, pos, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.If(condition, then_value, else_value, _):
+                        chosen: TypeClash = find_clash_where_true(condition, then_value, destination, pos, locals, globals, table) can Global{Read,Write}
                         return chosen if chosen.source != 0
                         otherwise: TypeClash = find_type_clash(else_value, destination, pos, locals, globals, table) can Global{Read,Write}
                         unraised: (family: sview @source, path: sview @source, tag: sview @source) = raise_variant_source(else_value, table)
                         return TypeClash{..otherwise, pos: Ast::expr_pos(else_value), unraised: unraised.path, unraised_tag: unraised.tag} if is_raise_expression(then_value) and unraised.family != ""
                         return otherwise
-                    Ast::Expr.Match(_, arms, _) | Ast::Expr.Catch(_, arms, _):
-                        return find_arm_clash(arms, destination, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.Match(scrutinee, arms, _) | Ast::Expr.Catch(scrutinee, arms, _):
+                        return find_arm_clash(scrutinee, arms, destination, locals, globals, table) can Global{Read,Write}
                     Ast::Expr.Block(statements, block_value, _, _):
-                        inner: darray[ViewArgumentLocal] = locals_inside_block(statements, locals)
+                        inner: darray[ViewArgumentLocal] = typed_locals_inside_block(statements, locals, globals, table) can Global{Read,Write}
                         return find_type_clash(block_value, destination, pos, inner, globals, table) can Global{Read,Write}
                     Ast::Expr.Array(elements, _):
                         return find_element_clash(elements, held_type_of_sequence(destination, table), locals, globals, table) can Global{Read,Write}
-                    Ast::Expr.Comprehension(variable, iterable, _, element, _, _):
+                    Ast::Expr.Comprehension(variable, iterable, condition, element, _, scope_id):
                         inner: mutable darray[ViewArgumentLocal] = locals.clone()
-                        inner.push(iterated_view_argument_local(variable, iterable, locals, globals, table) can Global{Read,Write})
+                        push_comprehension_locals(variable, iterable, scope_id, inner, globals, table) can Global{Read,Write}
+                        push_condition_binders(condition, inner, globals, table) can Global{Read,Write}
                         return find_element_clash([element], held_type_of_sequence(destination, table), inner, globals, table) can Global{Read,Write}
                     Ast::Expr.Tuple(elements, _):
                         return find_tuple_clash(elements, bare_assignment_type(destination, table), locals, globals, table) can Global{Read,Write}
@@ -70,14 +79,17 @@ extend Semantic:
                         source: u32 = given_assignment_type(value, locals, globals, table) can Global{Read,Write}
                         TypeClash{source: source, destination: destination, pos: pos} if never_stands_for(destination, source, table) else TypeClash{}
 
-        # The first value that one of ARMS gives for DESTINATION and that clashes with it.
-        def find_arm_clash(arms: darray[Ast::MatchArm] @source, destination: u32, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> TypeClash:
+        # The first value that one of ARMS, matched with SCRUTINEE, gives for DESTINATION and that clashes with it.
+        def find_arm_clash(scrutinee: Ast::Expr, arms: darray[Ast::MatchArm] @source, destination: u32, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> TypeClash:
             can Memory.Allocate, Abort.Panic:
+                subjects: darray[u32] = matched_types(scrutinee, locals, globals, table) can Global{Read,Write}
                 for arm in arms |table, found: TypeClash = TypeClash{}| -> found:
                     break if found.source != 0
                     continue if arm.body.count == 0
-                    inner: mutable darray[ViewArgumentLocal] = locals_inside_block(arm.body, locals)
-                    push_matched_locals(arm.pattern, 0, inner, table)
+                    matched: mutable darray[ViewArgumentLocal] = locals.clone()
+                    push_arm_locals(arm.pattern, 0, subjects, matched, table)
+                    push_condition_binders(arm.guard, matched, globals, table) can Global{Read,Write}
+                    inner: darray[ViewArgumentLocal] = typed_locals_inside_block(arm.body, matched, globals, table) can Global{Read,Write}
                     match arm.body[arm.body.count - 1]:
                         Ast::Stmt.Expr(value, _):
                             found <- find_type_clash(value, destination, given_value_pos(value), inner, globals, table) can Global{Read,Write}
@@ -168,6 +180,7 @@ extend Semantic:
                 several: bool = candidates.count > 1
                 refused: mutable (clash: TypeClash, row: u32, number: usize) = (TypeClash{}, 0, 0)
                 for row in candidates |refused, table|:
+                    continue if several and (wants_struct_for_scalar(row, given, locals, globals, table) can Global{Read,Write})
                     clashing: (clash: TypeClash, number: usize) = find_argument_clash(row, given, 0, several, type_arguments, locals, globals, table) can Global{Read,Write}
                     return if clashing.clash.source == 0
                     refused <- (clashing.clash, row, clashing.number) if refused.clash.source == 0 or clashing.number >= refused.number
@@ -183,6 +196,28 @@ extend Semantic:
                 table <- refuse_type_clash(refused.clash, TypedPlace{destination: refused.clash.destination, form: ValueDestination.Argument, name: spelled, number: refused.number + 1}, table)
                 table <- refuse_other_arguments(refused.row, given, refused.number + 1, spelled, type_arguments, locals, globals, table) can Global{Read,Write} if several
                 table <- name_candidates(candidates, spelled, refused.clash.pos, table) if several
+
+        # Whether the generic function at ROW has a struct such as `InlineVec[T, N]&` for a parameter
+        # where GIVEN has a number, a truth value or a text. The parameter's type is not known
+        # without the type arguments, but that it is a struct is.
+        def wants_struct_for_scalar(row: u32, given: GivenArguments&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if not is_generic_function(row, table)
+                parameters: darray[Ast::ParamDecl] @source = table.assignment_types.function_parameters[row.usize()].parameters
+                for position, value in given.values.enumerate() |table, found: bool = false| -> found:
+                    break if found
+                    number: usize = position if given.labels[position] == "" else labelled_parameter(parameters, given.labels[position])
+                    continue if number >= parameters.count or not names_parameterised_struct(applied_type_name(parameters[number].type_expression), table)
+                    source: u32 = given_number_type(value, locals, globals, table) can Global{Read,Write}
+                    found <- value_form(assignment_type_kind(bare_assignment_type(source, table), table)) in {ValueForm.Number, ValueForm.Truth, ValueForm.Text}
+
+        # The name `InlineVec` of the type `InlineVec[T, N]&`, and "" for one without arguments.
+        def applied_type_name(type_expression: Ast::Expr) -> sview @source:
+            can Abort.Panic:
+                match type_expression:
+                    Ast::Expr.Paren(inner, _) | Ast::Expr.Unary(_, inner, _): applied_type_name(inner)
+                    Ast::Expr.Index(head, _, _) | Ast::Expr.IndexN(head, _, _): ident_name_of(head)
+                    _: ""
 
         # Refuses the arguments of GIVEN from FIRST on that the function at ROW, called NAME, does
         # not take either.
@@ -201,8 +236,9 @@ extend Semantic:
                 table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NoFittingCandidate, name: name, pos: pos, line: pos.line, expected: listed, actual: ""})
 
         # The argument of GIVEN, the first from position FIRST on, that clashes with its parameter
-        # of the function at ROW. Where that is one of SEVERAL, a number given for a struct counts
-        # too: for a function that is alone of its name other checks refuse it.
+        # of the function at ROW. A text of another kind than the parameter's counts too, and where
+        # the function is one of SEVERAL a number given for a struct: for a function that is alone
+        # of its name another check refuses that.
         def find_argument_clash(row: u32, given: GivenArguments&, first: usize, several: bool, type_arguments: darray[Ast::Expr]&, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> (clash: TypeClash, number: usize):
             can Memory.Allocate, Abort.Panic:
                 for position in first..<given.values.count |table, found: (clash: TypeClash, number: usize) = (TypeClash{}, 0)| -> found:
@@ -210,10 +246,11 @@ extend Semantic:
                     parameter: (type_id: u32, number: usize) = given_parameter_type(row, given, position, type_arguments, table)
                     value: Ast::Expr = given.values[position]
                     found <- (find_type_clash(value, parameter.type_id, given_value_pos(value), locals, globals, table), parameter.number) can Global{Read,Write}
-                    continue if found.clash.source != 0 or not several
+                    continue if found.clash.source != 0
                     source: u32 = given_number_type(value, locals, globals, table) can Global{Read,Write}
                     clash: TypeClash = TypeClash{source: source, destination: parameter.type_id, pos: given_value_pos(value)}
-                    found <- (clash, parameter.number) if are_struct_and_scalar(parameter.type_id, source, table)
+                    is_clash: bool = (several and are_struct_and_scalar(parameter.type_id, source, table)) or is_other_text_argument(value, parameter.type_id, source, several, table)
+                    found <- (clash, parameter.number) if is_clash
 
         # Checks ARGUMENTS against the parameters of the function type CALLED_TYPE.
         def check_function_value_types(called_type: u32, arguments: darray[Ast::Expr] @source, name: sview @source, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
@@ -377,6 +414,7 @@ extend Semantic:
                         table <- check_call_types(callee, arguments, labels, call_pos, locals, globals, table) can Global{Read,Write}
                     Ast::Expr.Binary(left, TokenKind.EqEq, right, position) | Ast::Expr.Binary(left, TokenKind.BangEq, right, position):
                         table <- check_compared_structs(left, right, position, locals, globals, table) can Global{Read,Write}
+                        table <- check_compared_errors(left, right, position, locals, globals, table) can Global{Read,Write}
                     Ast::Expr.Unary(TokenKind.Ampersand, place, _):
                         table <- check_borrowed_result(place, locals, globals, table) can Global{Read,Write}
                     Ast::Expr.Construct(type_expression, fields, _):
