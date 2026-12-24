@@ -24,7 +24,22 @@ cannot change "name", a field of "Thing" that is not declared `mutable`; write `
 
 It does not matter how the change is written: a store or a compound store to the name, to an element,
 a slice or a field of it however deep, a method that writes, giving it to a function, a function
-value or an `extern` that writes, or taking a `mutable` reference or view of it.
+value or an `extern` that writes, or taking a `mutable` reference or view of it, for a
+local, a field, an argument or a result.
+
+A collection given by value shares its elements with the parameter that takes it, also inside a
+struct, a tuple, an optional or an enum. So giving one to a `mutable` parameter changes it:
+
+```elisa
+def clear_first(room: mutable darray[i64]) -> void:
+    room[0] <- 0
+
+numbers: darray[i64] = [1, 2]
+clear_first(numbers)              # error: `numbers` is not declared mutable
+clear_first(numbers.clone())      # a value of the call's own
+```
+
+A fixed array is copied, and so is a struct that holds only such values.
 
 A reference or a view leads out of the name that holds it. What it leads to may be changed where its
 own type says so: `all: view[mutable Thing&]` needs no `mutable` of its own, but the field does.
@@ -38,7 +53,7 @@ total: i64 = for value in values |total: i64 = 0| -> total:
 
 A name that the header only takes in, as `|room|`, is declared further out and needs the word there.
 
-Not covered: memory reached through a cast address, as in `(&room).cast[mutable void&]`, and the
-elements of an array given by value to a parameter `mutable darray[T]`, which shares them.
+Not covered: memory reached through a cast address, as in `(&room).cast[mutable void&]`, and a
+collection given by value to a function value.
 
 Checked by `undeclared_changes_smoke.sh` in `test/parity/ownership_and_borrowing/view_access/`.

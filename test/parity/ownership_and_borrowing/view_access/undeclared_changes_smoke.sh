@@ -26,6 +26,8 @@ done
 grep -Eq 'cannot change "room", which is declared on line 31 without `mutable`; write `room: mutable i64\[2\]` there$' "$WORK/out.txt" || fail "the error does not say where and how to declare the name"
 grep -Eq 'cannot change "marks", a field of "Thing" that is not declared `mutable`, through a part of it; write ' "$WORK/out.txt" || fail "the error does not name the field's struct"
 
+grep -Eq 'cannot change "scores", whose elements a call shares with a `mutable` parameter, which is declared on line ' "$WORK/out.txt" || fail "the error does not say that the elements are shared"
+
 "$STAGE1" -emit check "$PROGRAMS/refused.elisa" >"$WORK/out.txt" 2>&1 && fail "refused.elisa is accepted without the flag"
 grep -q 'cannot change' "$WORK/out.txt" && fail "the rule speaks without the flag"
 

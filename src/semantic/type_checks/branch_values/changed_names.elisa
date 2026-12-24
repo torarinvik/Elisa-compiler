@@ -36,6 +36,11 @@ extend Semantic:
             origin: mutable NameOrigin = NameOrigin.Declared
             # The type of a name from a pattern or a loop, 0 where it is not known.
             bound_type: mutable u32 = 0
+            # A local that the compiler makes for what an installed handler is given, and the name
+            # that is not mutable whose value it was given, or "" (shared_arguments.elisa).
+            is_handed_over: bool = false
+            given_name: sview @source = ""
+            given_pos: Ast::Pos = Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
 
         # A change that reaches the value of a name that is not mutable: the name, where the
         # changed place writes it, and the declaration. Without a name there is none.
@@ -75,7 +80,9 @@ extend Semantic:
                 return FixedName{pos: pos} if not bound.found or not holds_fixed_value(place, table)
                 type_id: u32 = place.type_id if place.type_id != 0 else place.declaration.bound_type
                 spelling: sview @source = element_row_spelling(type_id, table) can Global{Read,Write}
-                FixedName{name: name, pos: pos, spelling: spelling if spelling != "" else place.spelling, line: place.declaration.line, origin: place.declaration.origin}
+                declaration: NameDeclaration = place.declaration
+                fixed: FixedName = FixedName{name: name, pos: pos, spelling: spelling if spelling != "" else place.spelling, line: declaration.line, origin: declaration.origin}
+                FixedName{..fixed, name: declaration.given_name, pos: declaration.given_pos} if declaration.is_handed_over else fixed
 
         # The name whose value holds PLACE, where that name is not mutable.
         def fixed_name_of(place: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> FixedName:
@@ -229,6 +236,17 @@ extend Semantic:
                 table <- check_written_names(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
                 table <- check_changing_call(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
 
+        # Whether some function named NAME can change what one of its parameters is given: through a
+        # reference or a view that writes, or as a `mutable` value that shares its elements.
+        def may_change_arguments(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = function_param_chain_head(table, name)|:
+                    index: usize = row.usize()
+                    changes: bool = table.function_param_mutable_ref[index] or table.function_param_writable_view[index] or table.function_param_own_value[index]
+                    return true if changes and table.function_param_owner[index] == name
+                    row <- table.function_param_name_next[index]
+                false
+
         # Checks a call CALLEE(ARGUMENTS): the receiver of a method that writes, and each part of
         # a name that is given to a function that writes to it. A whole name is judged by
         # written_names.elisa.
@@ -253,7 +271,7 @@ extend Semantic:
                 if name != "" and not is_method and function_param_chain_head(table, name) == SYMBOL_INDEX_ROW_NONE:
                     table <- check_changed_by_signature(head, name, arguments, locals, globals, table) can Global{Read,Write}
                     return
-                return if name == "" or not may_write_arguments(name, table)
+                return if name == "" or not may_change_arguments(name, table)
                 functions: darray[u32] = possible_functions(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
                 return if functions.count == 0
                 if head is Expr.Field(receiver, _, _):
@@ -294,6 +312,10 @@ extend Semantic:
                     Expr.Unary(TokenKind.Ampersand, operand, _): operand
                     _: argument
                 return if is_already_refused_at(Ast::expr_pos(argument), table)
+                table <- check_lent_argument(argument, functions, position, label, locals, globals, table) can Global{Read,Write}
+                if is_taken_to_change(functions, position, label, table):
+                    table <- check_shared_place(argument, locals, globals, table) can Global{Read,Write}
+                    return
                 type_id: u32 = changed_type_row(place, locals, globals, table) can Global{Read,Write}
                 # A reference or a view that is given lets the function write to what it leads to.
                 return if type_id != 0 and not is_written_address(argument) and leads_elsewhere(type_id, table)
@@ -308,16 +330,6 @@ extend Semantic:
                     parameter: CalledParameter = called_parameter(declaration, position, label, table)
                     return false if parameter.row == SYMBOL_INDEX_ROW_NONE or table.function_param_threaded[parameter.row.usize()] or not table.function_param_mutable_ref[parameter.row.usize()]
                 functions.count > 0
-
-        # Checks the reference or view VALUE that a local of the type TYPE_EXPRESSION keeps: one
-        # that writes is not taken of what is not mutable.
-        def check_lent_value(type_expression: Ast::Expr, value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
-                return if not table.names_undeclared_changes or not is_written_mutable(type_expression)
-                declared: u32 = annotation_type_id(type_expression, table) can Global{Read,Write}
-                is_view: bool = is_view_row(declared, table) and value is Expr.Slice(_, _, _, _)
-                is_reference: bool = is_borrowed_row(declared, table) and is_written_address(value)
-                table <- check_changed_place(value, locals, globals, table) can Global{Read,Write} if is_view or is_reference
 
         # The names CAPTURES of a loop's header or a block, declared further out. A change of one
         # that is not mutable is refused where the header at POS names it.
@@ -338,6 +350,7 @@ extend Semantic:
                 origin: u32 = diagnostic.state_code
                 buffer.extend(rule_label(OptionalRule.UndeclaredChange))
                 buffer.extend(f"cannot change \"{name}\"")
+                buffer.extend(", whose elements a call shares with a `mutable` parameter") if diagnostic.expected_count == SHARED_ARGUMENT
                 if origin == NameOrigin.Field.u32() or origin == NameOrigin.FieldPart.u32():
                     owner: sview = diagnostic.actual
                     buffer.extend(f", a field of \"{owner}\" that is not declared `mutable`")
@@ -347,7 +360,16 @@ extend Semantic:
                 is_pattern: bool = origin == NameOrigin.Pattern.u32()
                 is_loop: bool = origin == NameOrigin.LoopElement.u32()
                 is_captured: bool = origin == NameOrigin.Captured.u32()
-                buffer.extend(": the pattern on line " if is_pattern else ", which the loop on line " if is_loop else ", which is captured here and declared on line " if is_captured else ", which is declared on line ")
+                relation: sview =
+                    if is_pattern:
+                        ": the pattern on line "
+                    elif is_loop:
+                        ", which the loop on line "
+                    elif is_captured:
+                        ", which is captured here and declared on line "
+                    else:
+                        ", which is declared on line "
+                buffer.extend(relation)
                 if declared_at.len > 0:
                     buffer.extend(secondary_location_line(declared_at))
                 else:
