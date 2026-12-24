@@ -1,0 +1,124 @@
+include "./posix_file.elisa"
+include "./platform/file_status.elisa"
+
+"""
+Files that are written whole and read whole. Whoever opens a file that this module writes, also after a power cut, finds either
+what stood there before or all of the new content.
+"""
+
+error WholeFileError:
+    # The path is empty or has a zero byte inside.
+    Path
+    # There is no file to read at the path, or none that this user may look up.
+    Missing
+    # Something has the name of the file to be created already.
+    Taken
+    # The file holds more than may be read.
+    TooLong
+    # The file could not be opened or read to its end.
+    Unreadable
+    # The content could not be written or could not get its name. What stood at the path stands there as before.
+    Unwritten
+    # The new content is in place, but the system did not confirm that the drive has its name. After a power cut the path may
+    # hold what stood there before.
+    Uncertain
+
+module WholeFiles:
+    public:
+        # Puts CONTENT at PATH in place of any earlier file. The new file has the permissions MODE, in the numbers of POSIX.
+        # Without them it keeps those of the earlier file, and where there was none only its owner may read and write it (384).
+        # Where PATH is a symbolic link the file that it leads to is replaced, and the link stays, save on Windows, which replaces
+        # the link.
+        def replaced(path: sview, content: view[u8], mode: u32? = null) -> void error[WholeFileError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic]:
+            place: darray[u8] = try followed(try terminated(path))
+            staged: darray[u8] = try staged_beside(place[:], content, get mode else (try permissions(place[:])))
+            if not PosixFile::replace(name_of(staged[:]), name_of(place[:])):
+                _ = remove_file(name_of(staged[:]))
+                raise WholeFileError.Unwritten
+            raise WholeFileError.Uncertain if not PosixFile::synchronize_parent(name_of(place[:]))
+
+        # Puts CONTENT at PATH, where nothing may stand yet, not even a link. Of several programs that create the same file
+        # one does, and the others get `Taken`. The file system has to know hard links.
+        def created(path: sview, content: view[u8], mode: u32 = OwnerOnly) -> void error[WholeFileError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic]:
+            place: darray[u8] = try terminated(path)
+            raise WholeFileError.Taken if taken(place[:])
+            linked: bool =
+                staged: darray[u8] = try staged_beside(place[:], content, mode)
+                defer block:
+                    _ = remove_file(name_of(staged[:]))
+                PosixFile::link_exclusive(name_of(staged[:]), name_of(place[:]))
+            raise (WholeFileError.Taken if taken(place[:]) else WholeFileError.Unwritten) if not linked
+            raise WholeFileError.Uncertain if not PosixFile::synchronize_parent(name_of(place[:]))
+
+        # All that the file at PATH holds, which is at most MOST bytes. The limit holds for what is read, whatever size the file
+        # had before, so that one that grows, or a device without an end, fills no memory.
+        def read(path: sview, most: usize) -> darray[u8] error[WholeFileError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic]:
+            place: darray[u8] = try terminated(path)
+            trusted Unsafe.PointerCast:
+                stream: mutable heap void& = get fopen(&place[0], "rb") else raise (WholeFileError.Unreadable if file_status(name_of(place[:])) is _ else WholeFileError.Missing)
+                defer block:
+                    _ = fclose(stream)
+                return try poured(stream, most)
+
+    private:
+        const OwnerOnly: u32 = 384
+        const Permissions: u32 = 511
+        # The bits that tell what kind of file one is, and those of an ordinary one.
+        const Kind: u32 = 61440
+        const Ordinary: u32 = 32768
+        const Room: usize = 65536
+
+        # A path as the system's calls read it, with a zero at the end.
+        def terminated(path: sview) -> darray[u8] error[WholeFileError] can[Memory.Allocate, Abort.Panic]:
+            raise WholeFileError.Path if path.len == 0 or (any byte in path[:] where byte == 0)
+            place: mutable darray[u8] = path[:].clone()
+            place <- place.push(0)
+            place
+
+        def name_of(place: view[u8]) -> cstr:
+            requires place.len > 0
+            trusted Unsafe.PointerCast:
+                return (&place[0]).cast[cstr]
+
+        # Where a file at PLACE is to be replaced: there, or where a link leads. A link that leads nowhere is left alone.
+        def followed(place: darray[u8]) -> darray[u8] error[WholeFileError] can[Blocking.IO, Memory.Allocate, Abort.Panic]:
+            return place if not file_link(name_of(place[:]))
+            get file_followed(name_of(place[:])) else raise WholeFileError.Unwritten
+
+        # The permissions that a file keeps when it is replaced.
+        def permissions(place: view[u8]) -> u32 error[WholeFileError] can[Blocking.IO]:
+            status: u32 = get file_status(name_of(place)) else return OwnerOnly
+            status & Permissions
+
+        def taken(place: view[u8]) -> bool can[Blocking.IO]:
+            file_link(name_of(place)) or file_status(name_of(place)) != null
+
+        # Writes a new file in the directory of PLACE, with all its content on the drive, and gives its path. None is left
+        # where that fails. No directory or device is ever to be replaced.
+        def staged_beside(place: view[u8], content: view[u8], mode: u32) -> darray[u8] error[WholeFileError] can[Blocking.IO, Memory{Allocate,Release}, Abort.Panic]:
+            if file_status(name_of(place)) is status:
+                raise WholeFileError.Unwritten if (status & Kind) != Ordinary
+            staged: mutable darray[u8] = PosixFile::temporary_name(name_of(place))
+            stream: mutable heap void& = get PosixFile::create_temporary(staged[:]) else raise WholeFileError.Unwritten
+            whole: bool = filled(stream, content) and PosixFile::set_mode(name_of(staged[:]), mode) and PosixFile::synchronize(stream)
+            if fclose(stream) != 0 or not whole:
+                _ = remove_file(name_of(staged[:]))
+                raise WholeFileError.Unwritten
+            staged
+
+        def filled(stream: void&, content: view[u8]) -> bool can[Blocking.IO]:
+            return true if content.len == 0
+            trusted Unsafe.PointerCast:
+                return fwrite((&content[0]).cast[void&], 1, content.len, stream) == content.len
+
+        # Everything that is left of a stream, where that is at most MOST bytes.
+        def poured(stream: void&, most: usize) -> darray[u8] error[WholeFileError] can[Blocking.IO, Memory.Allocate, Abort.Panic, Unsafe.PointerCast]:
+            buffer: mutable u8[Room] = zeroed
+            while true |bytes: mutable darray[u8] = [], buffer| -> bytes:
+                # At the limit one byte more tells whether the file ends there.
+                left: usize = most - bytes.count
+                count: usize = fread((&buffer[0]).cast[mutable void&], 1, 1 if left == 0 else left if left < Room else Room, stream)
+                raise WholeFileError.Unreadable if ferror(stream) != 0
+                break if count == 0
+                raise WholeFileError.TooLong if left == 0
+                bytes <- bytes.extend(buffer[0:count])

@@ -1,0 +1,101 @@
+# The name of a constant or of a type is never a new name in a pattern. The parser turns a constant
+# into the test that it stands for where it can (parser/patterns/constants_in_patterns.elisa); here
+# every other place where a pattern or an `is` would give what is matched such a name is refused.
+#
+# The `name` of the diagnostic is the name, and `expected` says what is wrong:
+#   constant  a constant where the pattern can only give a new name
+#   test      a constant as a new name after `is`
+#   type      a type
+#   hidden    a constant that a local or a generic parameter of the same name hides
+#   value     a constant whose value a pattern cannot compare with
+
+extend Semantic:
+    private:
+        # Checks the names that PATTERN, of the arm at ARM_POSITION, gives: those of BOUND from
+        # START on.
+        def check_known_names_in_arm(pattern: Ast::Pattern, bound: darray[sview @source]&, start: usize, arm_position: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for index in start..<bound.count |table|:
+                    name: sview @source = bound[index]
+                    meaning: sview @source = known_meaning(name, bound[0:start], table)
+                    continue if meaning == ""
+                    is_whole_pattern: bool = pattern is Pattern.Binding(_)
+                    continue if is_whole_pattern and is_new_name_in_catch(meaning, arm_position, table)
+                    table <- report_name_in_pattern(name, meaning, arm_position, table)
+                is_written: bool = arm_position.line != 0
+                hidden: darray[sview @source] = [compared.name for compared in table.compared_constants if is_written and compared.arm_offset == arm_position.offset and is_hidden_here(compared.name, bound[0:start], table)]
+                for name in hidden |table|:
+                    table <- report_name_in_pattern(name, "hidden", arm_position, table)
+                table <- check_pinned_constants(pattern, bound[0:start], arm_position, table)
+
+        # Checks the names that `VALUE is TARGET` gives. A bare type there asks for that type.
+        def check_known_names_in_test(target: Ast::Expr, bound: darray[sview @source]&, position: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                given: mutable darray[sview @source] = []
+                gather_is_target(target, given)
+                for name in given |table|:
+                    meaning: sview @source = known_meaning(name, bound[0:bound.count], table)
+                    continue if meaning == "" or (meaning == "type" and target is Expr.Ident(_, _))
+                    table <- report_name_in_pattern(name, "test" if meaning == "constant" else meaning, position, table)
+
+        # "constant" or "type" where the bare NAME means one and none of LOCALS hides it, else "".
+        # The language's own collections, as `set`, are no family of variants and stay free as names.
+        def known_meaning(name: sview @source, locals: view[sview @source], table: SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                return "" if name == "" or name == "_" or chv_is_collection_name(name) or symbol_chain_head(table, name) == SYMBOL_INDEX_ROW_NONE
+                row: u32 = binding_nominal_declaration(Expr.Ident(name, Ast::pos_at_line(0)), table.current_module, table, true)
+                return "" if row == SYMBOL_INDEX_ROW_NONE or is_hidden_here(name, locals, table)
+                match table.symbols[row.usize()].kind:
+                    SymbolKind.Const: "constant" if any constant_row in table.immutable_const_rows where constant_row == row else ""
+                    SymbolKind.Enum | SymbolKind.Struct | SymbolKind.Alias: "type"
+                    _: ""
+
+        def is_hidden_here(name: sview, locals: view[sview @source], table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                return true if any local in locals where local == name
+                row: usize = table.current_function_decl_id.value.usize()
+                row < table.symbols.count and function_generic_param_named(table, table.symbols[row].line, table.symbols[row].offset, name)
+
+        # Whether the arm at ARM_POSITION belongs to a `catch` that takes a bare name of MEANING there:
+        # the first arm names the result, whatever type has that name, and in the others a bare
+        # name is a variant of the error.
+        def is_new_name_in_catch(meaning: sview, arm_position: Ast::Pos, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                first: usize = 0 if meaning == "type" else 1
+                for pending in table.pending_catches:
+                    for index in first..<pending.arms.count:
+                        return true if pending.arms[index].pos.offset == arm_position.offset
+                false
+
+        # Refuses `^NAME` for a constant that is no whole number, no character and no enum's value.
+        def check_pinned_constants(pattern: Ast::Pattern, locals: view[sview @source], arm_position: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match pattern:
+                    Pattern.Pin(name):
+                        return if known_meaning(name, locals, table) != "constant" or constant_is_whole_number(name, table)
+                        table <- report_name_in_pattern(name, "value", arm_position, table)
+                    Pattern.Variant(_, parts) | Pattern.Struct(_, parts) | Pattern.Field(_, parts) | Pattern.Tuple(parts) | Pattern.Or(parts) | Pattern.As(_, parts):
+                        for part in parts |table|:
+                            table <- check_pinned_constants(part, locals, arm_position, table)
+                    _:
+                        pass
+
+        # Whether the constant NAME can be a whole number; only a type that is known says no.
+        def constant_is_whole_number(name: sview @source, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                row: u32 = binding_nominal_declaration(Expr.Ident(name, Ast::pos_at_line(0)), table.current_module, table, true)
+                declared_id: u32 = table.symbols[row.usize()].return_type_id
+                declared: SemTypeKind = interned_kind(declared_id, table)
+                return false if declared == SemTypeKind.Named and struct_named_alone(table, interned_name(declared_id, table))
+                kind: SemTypeKind =
+                    if declared != SemTypeKind.Unknown:
+                        declared
+                    else:
+                        for index, constant_row in table.immutable_const_rows.enumerate() |inferred: SemTypeKind = SemTypeKind.Unknown| -> inferred:
+                            empty: darray[sview @source] = []
+                            inferred <- infer_expression_type(table.immutable_const_values[index.usize()], empty, empty, table).kind if constant_row == row
+                kind in {SemTypeKind.Int, SemTypeKind.Char, SemTypeKind.Named, SemTypeKind.Unknown}
+
+        def report_name_in_pattern(name: sview @source, problem: sview @source, position: Ast::Pos, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.KnownNameInPattern, name: name, line: position.line, pos: position, expected: problem, actual: ""})

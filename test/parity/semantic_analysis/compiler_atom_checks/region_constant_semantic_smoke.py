@@ -15,7 +15,7 @@ for name, rejection in (
     ("region_only_generic_name_collision", None),
     ("scalar_named_constant_match", None),
     ("ordinary_function_region_arg.neg", 'function "ordinary" is not generic'),
-    ("scalar_constant_local_shadow.neg", "integer match arm"),
+    ("scalar_constant_local_shadow.neg", "a local or a parameter of the same name hides here"),
 ):
     source = ROOT / "test/fixtures/self_parse_syntax" / (name + ".elisa")
     try:

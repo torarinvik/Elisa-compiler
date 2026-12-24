@@ -26,6 +26,8 @@ for src in "$DIR"/*.elisa "$REPO_ROOT/test/fixtures/loops_and_comprehensions/loo
 		message="$(grep -m1 -o 'match arm .*' <<< "$s0_out")"
 		# stage1 has no file positions to name the first duplicate with.
 		message="${message%% (first at*}"
+		# Stage1 names what hides the constant.
+		[[ "$name" != scalar_constant_local_shadow.neg ]] || message='"SELECTOR" is a constant that a local or a parameter of the same name hides here'
 		grep -qF "$message" <<< "$s1_out" || fail "$name: stage1 lacks \"$message\": $s1_out"
 		continue
 	fi

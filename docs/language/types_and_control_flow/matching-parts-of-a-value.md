@@ -27,11 +27,45 @@ def summed(number: i64) -> i64:
 `_` as the last field of a struct pattern stands for the fields that it does not name. A field can
 hold another pattern: a struct, a variant of an enum, a literal or `A or B`.
 
+## Names in a pattern
+
+A new name in a pattern names the part that stands there. The name of a constant is no new name: it
+compares with the constant, in every part of a pattern and in the arms of a `when`:
+
+```elisa
+const LOW: i64 = 3
+const HIGH: i64 = 7
+
+def place(first: i64, second: i64) -> i64:
+    match first, second:
+        LOW, HIGH: 1
+        LOW, other: other
+        _, _: 0
+```
+
+The nearest declaration of the name counts, then a selective `using`, then one of a whole module. A
+name that a pattern cannot compare with is refused, so that no arm takes every value by mistake:
+
+- the name of a type. A whole family of variants is written with a name or `_`: `Round shape:` or
+  `Round _:`, not `Round:`. The names of the language's own collections, `set`, `dict`, `view`,
+  `array` and `darray`, are free;
+- a constant where the pattern only names parts, as in `let Point{across: LIMIT} = point` and after
+  `is`;
+- a constant that is no number, text, character, truth value or variant of an enum;
+- a constant that a local or a parameter of the same name hides.
+
+The first arm of a `catch` names the result, and may use the name of any type for it. The other arms
+may name an error by its bare variant, also where a constant has that name.
+
+## Complete matches
+
 A `match` over a bool has the arms `true:` and `false:`, and is complete with both. A `match` that
-gives a value and may leave one out is refused; a last arm `_:` completes it.
+gives a value and may leave one out is refused; a last arm `_:` completes it. This holds wherever the `match` stands,
+also as an argument, an operand or the value of another arm.
 
 A function that may raise is matched with `match try f(x):`, where an error leaves the function, or
 with `catch f(x):`, which has arms for the errors. `match f(x):` alone is refused.
 
 `test/parity/control_flow_and_patterns/pattern_matching/match_by_parts_smoke.sh` runs such matches and
-checks what is refused.
+checks what is refused. The names are checked by the two smokes in
+`test/parity/control_flow_and_patterns/known_names`.

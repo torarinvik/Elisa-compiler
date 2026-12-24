@@ -1,0 +1,91 @@
+# Stage1 backend — the elements of a written list added to a darray, as in
+# `known.extend([first, second])` and `known.push([first, second])`: all of them are complete before
+# the darray changes, room for them is made once, and they are stored at its end.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Where the next elements of a darray go: the place COUNT behind ITEMS, the count once they are
+        # there, and the slot that keeps it, which is a counted fill's own while FILL_CURSOR tells so.
+        struct AppendPlace:
+            items: LLVMValueRef
+            count: LLVMValueRef
+            count_after: LLVMValueRef
+            count_slot: LLVMValueRef
+            fill_cursor: bool
+
+        # Adds ELEMENTS, those of the list WRITTEN, to the darray of ARRAY_TYPE at the place TARGET. An
+        # element that reads the darray sees it as it was, and one that fails leaves it so. False
+        # when a part declines.
+        def emit_written_elements_added(target: Expr, array_type: ValueType, written: Expr, elements: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return true if elements.count == 0
+            element_type: ValueType = darray_element_of(array_type, structs)
+            return false if element_type.kind == TypeKind.Unmodeled
+            mark: usize = scope_mark(local_scope)
+            # The indices of TARGET come first, and its address after the elements, which may move it.
+            place: Expr = target if not is_place_in_a_container(target) else (get (hold_place(target, written, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return false)
+            growth: Runtime = growth_runtime_for(place, local_scope, runtime, structs)
+            if elements.count == 1 and not is_place_in_a_container(target):
+                only_slot: LLVMValueRef = get (darray_address_of_expr(place, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return false
+                return emit_darray_push(only_slot, array_type, elements[0], local_scope, fns, structs, generics, &growth, m, ctx, builder) can Global{Read,Write}
+            values: darray[LLVMValueRef] =
+                for element in elements |values: darray[LLVMValueRef] = [], local_scope, structs, generics| -> values:
+                    value: LLVMValueRef = get (emit_expression(element, element_type, local_scope, fns, structs, generics, &growth, m, ctx, builder) can Global{Read,Write}) else return false
+                    return false if LLVMTypeOf(value) == LLVMVoidTypeInContext(ctx)
+                    values.push(value)
+            array_slot: LLVMValueRef = get (darray_address_of_expr(place, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return false
+            scope_restore(local_scope, mark)
+            emit_values_added(array_slot, element_type, values, structs, &growth, m, ctx, builder) can Global{Read,Write}
+
+        # Stores VALUES, all of ELEMENT_TYPE, at the end of the darray at ARRAY_SLOT.
+        def emit_values_added(array_slot: LLVMValueRef, element_type: ValueType, values: darray[LLVMValueRef]&, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            place: AppendPlace = get (emit_room_for(array_slot, element_type, llvm_constant_integer(LLVMInt64TypeInContext(ctx), values.count.u64(), 0), structs, runtime, m, ctx, builder) can Global{Read,Write}) else return false
+            element_llvm_type: LLVMTypeRef = llvm_type_of(element_type, structs, ctx)
+            first: LLVMValueRef = element_place(place.items, place.count, element_llvm_type, ctx, builder)
+            for position, value in values.enumerate():
+                index: LLVMValueRef = llvm_constant_integer(LLVMInt64TypeInContext(ctx), position.u64(), 0)
+                _ = LLVMBuildStore(builder, value, element_place(first, index, element_llvm_type, ctx, builder))
+            if place.fill_cursor:
+                _ = LLVMBuildStore(builder, place.count_after, place.count_slot)
+            else:
+                darray_store_size(builder, place.count_after, place.count_slot, ctx, structs.target.target_pointer_bits)
+            true
+
+        # The address of the element at INDEX, counted from FIRST.
+        def element_place(first: LLVMValueRef, index: LLVMValueRef, element_llvm_type: LLVMTypeRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            indices: mutable darray[LLVMValueRef] = [index]
+            indices_pointer: void& = (&indices[0]).cast[void&] can Unsafe.PointerCast
+            LLVMBuildGEP2(builder, element_llvm_type, first, indices_pointer, 1, "add.slot")
+
+        # Makes sure that the darray at ARRAY_SLOT has room for ADDED more elements, with one check,
+        # and tells where they go. Inside a counted fill that has reserved it already, nothing is checked.
+        def emit_room_for(array_slot: LLVMValueRef, element_type: ValueType, added: LLVMValueRef, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> AppendPlace? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            for cursor in structs.memory.memory_fast_push_cursors:
+                if cursor.array_slot == array_slot:
+                    filled: LLVMValueRef = LLVMBuildLoad2(builder, LLVMInt64TypeInContext(ctx), cursor.cursor_slot, "add.cursor")
+                    return AppendPlace{items: cursor.items, count: filled, count_after: LLVMBuildAdd(builder, filled, added, "add.count"), count_slot: cursor.cursor_slot, fill_cursor: true}
+            pointer_bits: u32 = structs.target.target_pointer_bits
+            header: LLVMTypeRef = darray_llvm_type(structs, ctx)
+            items_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, header, array_slot, 0, "add.items.ptr")
+            count_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, header, array_slot, 1, "add.count.ptr")
+            count: LLVMValueRef = darray_load_size_i64(count_pointer, ctx, builder, "add.count.old", pointer_bits)
+            needed: LLVMValueRef = get emit_checked_reserve_binary(count, added, false, m, ctx, builder, pointer_bits) else return null
+            if not (any reserved in structs.memory.memory_fast_push_slots where reserved == array_slot):
+                capacity_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, header, array_slot, 2, "add.cap.ptr")
+                capacity: LLVMValueRef = darray_load_size_i64(capacity_pointer, ctx, builder, "add.cap", pointer_bits)
+                function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+                grow_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "add.grow")
+                store_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "add.store")
+                # 35 = UGE: capacities are unsigned.
+                enough: LLVMValueRef = LLVMBuildICmp(builder, 35, capacity, needed, "add.fits")
+                _ = LLVMBuildCondBr(builder, enough, store_block, grow_block)
+                LLVMPositionBuilderAtEnd(builder, grow_block)
+                # The capacities that as many pushes would have given.
+                grow_function: LLVMValueRef = get (darray_grow_callee(true, structs, runtime, ctx, builder) can Global{Read,Write}) else return null
+                arguments: mutable darray[LLVMValueRef] = [array_slot, needed, element_stride(element_type, structs, ctx), runtime.arena]
+                arguments_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
+                _ = LLVMBuildCall2(builder, LLVMGlobalGetValueType(grow_function), grow_function, arguments_pointer, 4, "")
+                _ = LLVMBuildBr(builder, store_block)
+                LLVMPositionBuilderAtEnd(builder, store_block)
+            items: LLVMValueRef = LLVMBuildLoad2(builder, LLVMPointerTypeInContext(ctx, 0), items_pointer, "add.items")
+            AppendPlace{items: items, count: count, count_after: needed, count_slot: count_pointer, fill_cursor: false}

@@ -31,7 +31,7 @@ cases = (
     ("self_parse_syntax/region_only_generic_name_collision.elisa", True, ""),
     ("self_parse_syntax/scalar_named_constant_match.elisa", True, ""),
     ("self_parse_syntax/ordinary_function_region_arg.neg.elisa", False, "is not generic"),
-    ("self_parse_syntax/scalar_constant_local_shadow.neg.elisa", False, "integer match arm"),
+    ("self_parse_syntax/scalar_constant_local_shadow.neg.elisa", False, "a local or a parameter of the same name hides here"),
 )
 
 for name, accepted, expected in cases:

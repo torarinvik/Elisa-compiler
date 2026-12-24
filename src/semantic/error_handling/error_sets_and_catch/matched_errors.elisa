@@ -16,7 +16,7 @@ extend Semantic:
             can Memory.Allocate, Abort.Panic:
                 table <- note_matched_call(scrutinee, table)
                 if named_binding(scrutinee, names, binding_ids) is binding_id:
-                    table.matched_names <- table.matched_names.push(MatchedName{binding_id: binding_id, arms: arms, pos: position})
+                    table.matched_names <- table.matched_names.push(MatchedName{binding_id: binding_id, arms: arms, pos: position, is_catch: ident_name_of(scrutinee) == Ast::CAUGHT_ERROR_NAME})
 
         # Keep `TESTED is TARGET` until then, and refuse a TARGET that names a whole family.
         def note_tested_value(tested: Ast::Expr, target: Ast::Expr, names: darray[sview @source]&, binding_ids: darray[BindingId]&, table: lmut SymbolTable) -> void:
@@ -61,10 +61,15 @@ extend Semantic:
                     caught: CaughtName = table.caught_names[index]
                     errors: mutable darray[CaughtVariant] = []
                     known: bool = collect_caught_variants(file, caught.guarded, errors, 1, table) can Global{Read,Write}
-                    continue if not known or not (any error_variant in errors where error_variant.family != errors[0].family or error_variant.module != errors[0].module)
+                    continue if not known or errors.count == 0
                     for matched_index in 0..<table.matched_names.count |table|:
                         matched: MatchedName = table.matched_names[matched_index]
-                        table <- judge_match_of_errors(matched, errors, table) if ownership_binding_ids_equal(matched.binding_id, caught.binding_id)
+                        table <- judge_arms_for_sets(matched, errors, table) if ownership_binding_ids_equal(matched.binding_id, caught.binding_id)
+                    # The errors of a single set are judged as the variants of an enum are.
+                    continue if not (any error_variant in errors where error_variant.family != errors[0].family or error_variant.module != errors[0].module)
+                    for matched_index in 0..<table.matched_names.count |table|:
+                        matched: MatchedName = table.matched_names[matched_index]
+                        table <- judge_match_of_errors(matched, errors, table) can Global{Read,Write} if ownership_binding_ids_equal(matched.binding_id, caught.binding_id)
                     for tested_index in 0..<table.tested_names.count |table|:
                         tested: TestedName = table.tested_names[tested_index]
                         table <- judge_test_of_errors(tested, errors, table) if ownership_binding_ids_equal(tested.binding_id, caught.binding_id)
@@ -76,12 +81,58 @@ extend Semantic:
         def judge_match_of_errors(matched: MatchedName, errors: darray[CaughtVariant], table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
                 for arm in matched.arms |table|:
-                    table <- report_arm_outside_errors(arm.pattern, errors, matched.pos.line, table)
+                    table <- report_arm_outside_errors(arm.pattern, errors, arm.pos if arm.pos.line != 0 else matched.pos, table) if not takes_whole_set(arm.pattern)
                 return if match_has_catch_all(matched.arms)
+                if matched.is_catch:
+                    missing: darray[CaughtVariant] = [error_variant for error_variant in errors if not (any arm in matched.arms where arm_takes_error(arm, error_variant, table.current_module))]
+                    table <- report_missing_errors(missing, matched.pos.line, table) can Global{Read,Write} if missing.count > 0
+                    return
                 for error_variant in errors |table|:
                     continue if any arm in matched.arms where arm_takes_error(arm, error_variant, table.current_module)
                     table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NonExhaustiveMatch, name: error_variant.family, pos: matched.pos, line: matched.pos.line, expected: error_variant.name, actual: "variants", detail: error_variant.family})
                     return
+
+        # Whether PATTERN names a whole error set, as `First name` and `error First` do.
+        def takes_whole_set(pattern: Ast::Pattern) -> bool:
+            can Abort.Panic:
+                match pattern:
+                    Ast::Pattern.TypeBind(family, _): family != "error"
+                    Ast::Pattern.Or(options): any option in options where takes_whole_set(option)
+                    _: false
+
+        # Report the arms of a `match` or `catch` with an arm for a whole error set that name a set
+        # which none of ERRORS is of, and those that can take nothing any more. An arm for whatever
+        # is left may stand last although nothing is.
+        def judge_arms_for_sets(matched: MatchedName, errors: darray[CaughtVariant], table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if not (any arm in matched.arms where takes_whole_set(arm.pattern))
+                for index in 0..<matched.arms.count |table|:
+                    arm: Ast::MatchArm = matched.arms[index]
+                    position: Ast::Pos = arm.pos if arm.pos.line != 0 else matched.pos
+                    table <- report_arm_outside_errors(arm.pattern, errors, position, table) if takes_whole_set(arm.pattern)
+                    earlier: darray[Ast::MatchArm] = [matched.arms[place] for place in 0..<index]
+                    named: darray[CaughtVariant] = [error_variant for error_variant in errors if may_take_error(arm.pattern, error_variant, table.current_module)]
+                    is_left: bool = any error_variant in named where not (any other in earlier where arm_takes_error(other, error_variant, table.current_module))
+                    is_covered: bool = match_has_catch_all(earlier) or (named.count > 0 and not is_left)
+                    continue if not is_covered or is_already_refused_at(position, table)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.UnreachableMatchArm, name: written_error_pattern(arm.pattern), pos: position, line: position.line, expected: "", actual: ""})
+
+        # Whether PATTERN takes ERROR_VARIANT for some values of its fields.
+        def may_take_error(pattern: Ast::Pattern, error_variant: CaughtVariant, module: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match pattern:
+                    Ast::Pattern.Variant(path, _): progress_catch_variant_path_matches(path, error_variant.module, error_variant.family, error_variant.name, error_variant.allow_short, module)
+                    Ast::Pattern.TypeBind(family, _): names_family_of_module(family, error_variant.family, error_variant.module)
+                    Ast::Pattern.Or(options) | Ast::Pattern.As(_, options): any option in options where may_take_error(option, error_variant, module)
+                    _: false
+
+        # What a message calls the arm PATTERN.
+        def written_error_pattern(pattern: Ast::Pattern) -> sview @source:
+            can Abort.Panic:
+                match pattern:
+                    Ast::Pattern.Variant(path, _) | Ast::Pattern.TypeBind(path, _) | Ast::Pattern.Binding(path): path
+                    Ast::Pattern.Or(options) | Ast::Pattern.As(_, options): written_error_pattern(options[0]) if options.count > 0 else "_"
+                    _: "_"
 
         def arm_takes_error(arm: Ast::MatchArm, error_variant: CaughtVariant, module: sview) -> bool:
             can Memory.Allocate, Abort.Panic:
