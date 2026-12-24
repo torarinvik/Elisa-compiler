@@ -65,7 +65,8 @@ owner_identity = function_source(semantic, "generic_owner_identity_is_unique")
 owner_bounds = function_source(semantic, "generic_owner_has_interface_bounds")
 caller_bound = function_source(semantic, "type_param_satisfies_bound")
 inferred_check = function_source(semantic, "check_inferred_protocol_argument")
-specialization_check = function_source(semantic, "check_interface_specialization")
+specialization_check = function_source(semantic, "unmet_interfaces")
+specialization_walk = function_source(semantic, "walk_specialised_function")
 expression_walk = function_source(semantic, "walk_interface_bound_expression")
 statement_walk = function_source(semantic, "walk_interface_bound_statements")
 firm_generic = function_source(firm_argument_check, "firm_parameter_type_is_generic")
@@ -97,11 +98,14 @@ if not all(fragment in inferred_check for fragment in (
     "caller_offset: u32",
 )) or not all(fragment in specialization_check for fragment in (
     "generic_owner_identity_is_unique(symbol.line, symbol.offset, table)",
-    "generic_param_owner_offsets[bound_index] == symbol.offset",
+    "generic_param_owner_offsets[index] == symbol.offset",
     "caller_offset: u32",
 )) or not all(fragment in expression_walk for fragment in (
     "caller_offset: u32",
-    "check_interface_specialization(object, argument, 0, line.line, caller_line, caller_offset",
+    "walk_specialised_function(callee, expression, annotations, locals, caller_line, caller_offset, table)",
+)) or not all(fragment in specialization_walk for fragment in (
+    "check_interface_specialization(functions, argument, 0, caller_line, caller_offset, annotations, table)",
+    "check_interface_specialization(functions, argument, index, caller_line, caller_offset, annotations, table)",
     "walk_interface_bound_expression(object, annotations, locals, caller_line, caller_offset, table)",
 )) or not all(fragment in statement_walk for fragment in (
     "caller_offset: u32",
@@ -109,13 +113,13 @@ if not all(fragment in inferred_check for fragment in (
 )) or "walk_interface_bound_statements(body, annotations, binders.names, line.line, line.offset, table)" not in semantic:
     raise SystemExit("specialization checks and recursive source walks must carry exact caller and target offsets")
 if not all(fragment in firm_generic for fragment in (
-    "table.generic_param_lines.count != table.generic_param_owner_offsets.count",
-    "table.generic_param_owner_offsets[generic_index] == symbol.offset",
+    "function: Symbol& = &table.symbols[declaration.usize()]",
+    "function_generic_param_named(table, function.line, function.offset, ",
 )) or not all(fragment in firm_argument_check for fragment in (
     "caller_line: mutable u32 = 2147483648",
     "caller_offset: mutable u32 = 0",
     "caller_offset <- table.symbols[caller_id.usize()].offset",
-    "call_pos, caller_line, caller_offset, unique_direct_function",
+    "call_pos, caller_line, caller_offset, declaration",
 )):
     raise SystemExit("inferred protocol checks must receive the active caller function's declaration offset")
 
