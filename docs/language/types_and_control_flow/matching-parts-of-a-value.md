@@ -66,9 +66,16 @@ A `match` over a bool has the arms `true:` and `false:`, and is complete with bo
 gives a value and may leave one out is refused; a last arm `_:` completes it. This holds wherever the `match` stands,
 also as an argument, an operand or the value of another arm.
 
+`_ if CONDITION:` leaves what its condition refuses to the arms after it. Without a condition `_` takes
+everything, so it must be the last arm.
+
+`match first, second:` and `match node in store:`, for a node of a packed enum, give a value like any
+other `match`: `result: i64 = match first, second:`.
+
 A function that may raise is matched with `match try f(x):`, where an error leaves the function, or
 with `catch f(x):`, which has arms for the errors. `match f(x):` alone is refused.
 
 `test/parity/control_flow_and_patterns/pattern_matching/match_by_parts_smoke.sh` runs such matches and
 checks what is refused. The names are checked by the two smokes in
-`test/parity/control_flow_and_patterns/known_names`.
+`test/parity/control_flow_and_patterns/known_names`, and the values and conditions by those in
+`test/parity/control_flow_and_patterns/match_forms`.
