@@ -4,6 +4,11 @@ are stage0's:
 
     return text_of(bytes[0:])    `region dependency facts include`, at the return
     return made(3)               `value allocated in region`, at the value: the call made it there
+
+An error leaves the function too. `raise` copies the arrays and structs of an error for the caller,
+but not what a text, a view or a reference that is a value of the error itself points at:
+
+    raise Refusal.Named(bytes[0:].sview())
 """
 extend Semantic:
     private:
@@ -15,6 +20,8 @@ extend Semantic:
             Storage
             # A container that is made where the function returns.
             Made
+            # A text, a view or a reference in an error.
+            Raised
 
         # RETURNED leaves the function being read by the `return` at POSITION.
         def borrow_return(returned: Ast::Expr, position: Ast::Pos, state: mutable BorrowState&, file: Ast::File&, table: SymbolTable&) -> void:
@@ -36,6 +43,65 @@ extend Semantic:
                 made: (found: bool, position: Ast::Pos) = borrow_made_position(returned, state, table) if region != "" else (false, position)
                 kind: BorrowReturned = BorrowReturned.Made if made.found else BorrowReturned.Storage if borrow_returns_storage(returned, false) else BorrowReturned.Handed
                 borrow_add_finding(BorrowFinding{region: region, position: made.position if made.found else position, destination: "", returns_reference: interned_kind(return_type_id, table) == SemTypeKind.Ref, returned: kind}, state)
+
+        # The values that `raise`, `panic` or `error`, which CALLEE names, is given at POSITION.
+        def borrow_leaving_values(callee: Ast::Expr, arguments: darray[Ast::Expr], position: Ast::Pos, state: mutable BorrowState&, file: Ast::File&, table: SymbolTable&) -> BorrowFacts:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                return borrow_values_union(arguments, state, file, table) if arguments.count != 1 or not region_escape_provenance_catchable_raise_callee(callee)
+                raised: BorrowFacts = borrow_made_value(arguments[0], state, file, table)
+                borrow_check_raised(arguments[0], raised, position, state, table)
+                raised
+
+        # Note the first text, view or reference in ERROR, which borrows FACTS, that ends with the function.
+        def borrow_check_raised(error_value: Ast::Expr, facts: BorrowFacts, position: Ast::Pos, state: mutable BorrowState&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic, Global{Read, Write}:
+                match error_value:
+                    Expr.Paren(inner, _):
+                        borrow_check_raised(inner, facts, position, state, table)
+                    Expr.Call(head, arguments, labels, _):
+                        variant: BorrowVariant = borrow_called_variant(head, state, table)
+                        for index, argument in arguments.enumerate() |state|:
+                            offset: usize = borrow_payload_position(variant, index, labels[index] if index < labels.count else "", table)
+                            continue if offset >= variant.count or not raised_value_is_lent(table.enum_payload_type_id[variant.first + offset], table)
+                            held: u64 = borrow_part_facts(facts, borrow_variant_part(variant, offset, state, table), state.pool).mask
+                            region: sview @source = borrow_named_region(held, state.frame.first_region, state)
+                            continue if region == "" and (held & BORROW_UNNAMED_STORAGE) == 0 and not borrow_shows_frame(borrow_place_of(borrow_text_source(argument), state), state, table)
+                            borrow_add_finding(BorrowFinding{region: region, position: position, destination: "", returned: BorrowReturned.Raised}, state)
+                            break
+                    _:
+                        pass
+
+        # What `bytes[0:].sview()` or `sview(bytes[0:])` makes a text of.
+        def borrow_text_source(value: Ast::Expr) -> Ast::Expr:
+            match value:
+                Expr.Paren(inner, _): borrow_text_source(inner)
+                Expr.Call(Expr.Field(bytes, "sview", _), arguments, _, _) if arguments.count == 0: bytes
+                Expr.Call(Expr.Ident("sview", _), arguments, _, _) if arguments.count == 1: arguments[0]
+                _: value
+
+        # Whether PLACE is a fixed array in the frame of the function, or a local view of one. Those
+        # have no storage of their own that BorrowFacts could name.
+        def borrow_shows_frame(place: BorrowPlace, state: BorrowState&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if not place.found
+                local: BorrowLocal = state.locals[place.row]
+                return borrow_shows_frame(borrow_aliased_place(local.views, place.steps, state), state, table) if local.views.found
+                # What an element or a reference leads to may lie elsewhere.
+                return false if any step in place.steps where step == BORROW_ELEMENTS
+                for count in 0..<place.steps.count:
+                    holder: BorrowPlace = BorrowPlace{found: true, row: place.row, steps: place.steps[0:count].clone()}
+                    return false if interned_kind(borrow_place_type_id(holder, state, table), table) == SemTypeKind.Ref
+                type_id: u32 = borrow_place_type_id(place, state, table)
+                interned_kind(type_id, table) == SemTypeKind.Container and interned_name(type_id, table) == "array"
+
+        # Whether `raise` hands on a value of type TYPE_ID without a copy of what it points at.
+        def raised_value_is_lent(type_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                match interned_kind(type_id, table):
+                    SemTypeKind.String | SemTypeKind.Ref: true
+                    SemTypeKind.Container: interned_name(type_id, table) == "view"
+                    SemTypeKind.Optional: raised_value_is_lent(interned_elem(type_id, 0, table), table)
+                    _: false
 
         # Where VALUE is written, if it is a container that is made there: a literal, a call whose
         # function makes its result for the caller, or a choice that may end in one.
@@ -94,6 +160,7 @@ extend Semantic:
         def borrow_return_diagnostic(finding: BorrowFinding) -> Diagnostic:
             can Memory.Allocate, Abort.Panic:
                 return Diagnostic{kind: DiagnosticKind.RegionReturnEscape, name: "", pos: finding.position, line: finding.position.line, expected: "", actual: finding.region} if finding.returned == BorrowReturned.Made
+                return Diagnostic{kind: DiagnosticKind.RaisedTextEscapes, name: finding.region, pos: finding.position, line: finding.position.line, expected: "", actual: ""} if finding.returned == BorrowReturned.Raised
                 # State code 2 words the sentence for storage that no region block names, and 1
                 # keeps the other sentence about the return.
                 Diagnostic{kind: DiagnosticKind.RegionReturnDependency, name: finding.region, pos: finding.position, line: finding.position.line, expected: "", actual: "", state_code: 2 if finding.region == "" else 1 if finding.returned == BorrowReturned.Storage else 0}
