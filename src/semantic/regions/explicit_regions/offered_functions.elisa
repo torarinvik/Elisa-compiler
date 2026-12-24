@@ -1,0 +1,160 @@
+"""
+The functions that something outside Elisa can call: the targets of `export fn`, those that a
+Python module offers, those with a symbol of their own (`@link_name`), and those that are given
+to a function in C, themselves or in a struct laid out for C, which calls them back. No caller
+of theirs is checked, so what they are given lasts for the call and nothing says that it lasts
+longer.
+"""
+extend Semantic:
+    private:
+        # Who outside Elisa can call a function.
+        struct OfferedTo:
+            c: bool = false
+            python: bool = false
+
+        struct OfferedFunctions:
+            # The names as an export writes them, with or without a module path.
+            c_targets: darray[Ast::EnumAnnotation] = []
+            python_targets: darray[Ast::EnumAnnotation] = []
+            # `fn *` in a Python module offers every function outside the modules.
+            offers_all: bool = false
+            given_to_c: set[sview @source] = {}
+
+        # Mark each function that is offered.
+        def mark_offered_functions(file: Ast::File&, state: mutable BorrowState&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                declared: mutable darray[sview @source] = []
+                collect_called_externs(file.top_decls, &declared)
+                for annotation in file.enum_annotations |declared|:
+                    declared.push(annotation.owner) if annotation.name == "__layout_c"
+                takers: set[sview @source] = {name for name in declared}
+                given: mutable darray[sview @source] = []
+                collect_functions_given(file.top_decls, takers, &given)
+                offered: OfferedFunctions = OfferedFunctions{c_targets: [annotation for annotation in file.enum_annotations if annotation.name == "__export_target_ref" or annotation.name == "__export_fn"], python_targets: [annotation for annotation in file.enum_annotations if annotation.name == "__pymodule_target_ref"], offers_all: any annotation in file.enum_annotations where annotation.name == "__pymodule_fn_all", given_to_c: {name for name in given}}
+                for function in 0..<state.functions.count |state|:
+                    name: sview = state.functions[function].name
+                    module: sview = state.functions[function].module
+                    in_python: bool = (module == "" and offered.offers_all) or any target in offered.python_targets where export_target_names(target.owner, module, name)
+                    in_c: bool = name in offered.given_to_c or function_has_symbol(state.functions[function].declaration) or any target in offered.c_targets where export_target_names(target.owner, module, name)
+                    state.functions[function].offered <- OfferedTo{c: in_c, python: in_python}
+
+        def function_has_symbol(declaration: Ast::Decl) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                if declaration is Decl.Func(_, _, _, _, _, decorators, _):
+                    return any decorator in decorators where decorator.name == "link_name"
+                false
+
+        def collect_called_externs(declarations: darray[Ast::Decl], externs: mutable darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |externs|:
+                    match declaration:
+                        Decl.Extern(name, _, _, _, callable, _, _, _):
+                            externs.push(name) if callable
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            collect_called_externs(body, externs)
+                        _:
+                            pass
+
+        # The names of the functions that DECLARATIONS give, as values, to one of TAKERS: functions in C, or
+        # structs laid out for C.
+        def collect_functions_given(declarations: darray[Ast::Decl], takers: set[sview @source], given: mutable darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |given|:
+                    match declaration:
+                        Decl.Func(_, _, _, body, _, _, _):
+                            functions_given_by_body(body, takers, given)
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            collect_functions_given(body, takers, given)
+                        _:
+                            pass
+
+        def functions_given_by_body(statements: darray[Ast::Stmt], takers: set[sview @source], given: mutable darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |given|:
+                    match statement:
+                        Stmt.Expr(value, _):
+                            functions_given_by(value, takers, given)
+                        Stmt.VarDecl(_, _, value, _) | Stmt.Assign(_, _, value, _):
+                            functions_given_by(value, takers, given)
+                        Stmt.Return(value, _):
+                            functions_given_by(returned, takers, given) if value is returned
+                        Stmt.If(condition, then_body, else_body, _):
+                            functions_given_by(condition, takers, given)
+                            functions_given_by_body(then_body, takers, given)
+                            functions_given_by_body(else_body, takers, given)
+                        Stmt.While(condition, body, _):
+                            functions_given_by(condition, takers, given)
+                            functions_given_by_body(body, takers, given)
+                        Stmt.For(_, _, iterable, body, _):
+                            functions_given_by(iterable, takers, given)
+                            functions_given_by_body(body, takers, given)
+                        Stmt.Block(_, _, _, body, _):
+                            functions_given_by_body(body, takers, given)
+                        Stmt.Match(tested, arms, _):
+                            functions_given_by(tested, takers, given)
+                            functions_given_by_arms(arms, takers, given)
+                        _:
+                            pass
+
+        def functions_given_by_arms(arms: darray[Ast::MatchArm], takers: set[sview @source], given: mutable darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for arm in arms |given|:
+                    functions_given_by_body(arm.body, takers, given)
+
+        def functions_given_by_each(values: darray[Ast::Expr], takers: set[sview @source], given: mutable darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for value in values |given|:
+                    functions_given_by(value, takers, given)
+
+        def functions_given_by(value: Ast::Expr, takers: set[sview @source], given: mutable darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Call(callee, arguments, _, _):
+                        if last_path_name(callee) in takers:
+                            for argument in arguments |given|:
+                                push_named_value(argument, given)
+                        functions_given_by(callee, takers, given)
+                        functions_given_by_each(arguments, takers, given)
+                    Expr.Field(inner, _, _) | Expr.Paren(inner, _) | Expr.Unary(_, inner, _) | Expr.Move(inner, _):
+                        functions_given_by(inner, takers, given)
+                    Expr.Binary(left, _, right, _) | Expr.Refinement(left, right, _) | Expr.Index(left, right, _):
+                        functions_given_by(left, takers, given)
+                        functions_given_by(right, takers, given)
+                    Expr.If(condition, then_value, else_value, _):
+                        functions_given_by(condition, takers, given)
+                        functions_given_by(then_value, takers, given)
+                        functions_given_by(else_value, takers, given)
+                    Expr.Match(tested, arms, _) | Expr.Catch(tested, arms, _):
+                        functions_given_by(tested, takers, given)
+                        functions_given_by_arms(arms, takers, given)
+                    Expr.GetElse(guarded, recovery, _):
+                        functions_given_by(guarded, takers, given)
+                        functions_given_by_body(recovery, takers, given)
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _):
+                        functions_given_by_each(elements, takers, given)
+                    Expr.Construct(made_type, fields, _):
+                        is_for_c: bool = last_path_name(made_type) in takers
+                        for field in fields |given|:
+                            push_named_value(field.value, given) if is_for_c
+                            functions_given_by(field.value, takers, given)
+                    Expr.Lambda(_, body, _):
+                        functions_given_by_body(body, takers, given)
+                    Expr.Block(body, result, _, _):
+                        functions_given_by_body(body, takers, given)
+                        functions_given_by(result, takers, given)
+                    _:
+                        pass
+
+        def push_named_value(value: Ast::Expr, given: mutable darray[sview @source]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                named: sview @source = last_path_name(value)
+                given.push(named) if named != ""
+
+        # `visit` of `visit` and of `Trees::visit`, and "" of anything else.
+        def last_path_name(value: Ast::Expr) -> sview @source:
+            can Abort.Panic:
+                match value:
+                    Expr.Ident(name, _): name
+                    Expr.Scope(_, name, _): name
+                    Expr.Paren(inner, _): last_path_name(inner)
+                    _: ""
