@@ -33,6 +33,10 @@ grep -Eq 'public field "Shelf\.price" shows "Price"' "$WORK/out.txt" || fail "th
 grep -q 'is private to module' "$WORK/out.txt" && fail "the rule speaks without the flag"
 "$STAGE1" -W private-in-public -emit check "$PROGRAMS/refused.elisa" >"$WORK/out.txt" 2>&1 || fail "a warning refuses the program"
 grep -q 'warning: public function "by_result" shows "Price"' "$WORK/out.txt" || fail "-W private-in-public does not warn"
+for output in exe obj; do
+  "$STAGE1" -Wprivate-in-public -emit "$output" -o "$WORK/built" "$PROGRAMS/refused.elisa" >"$WORK/out.txt" 2>&1 || fail "a warning refuses the build of an $output"
+  grep -q 'warning: public function "by_result" shows "Price"' "$WORK/out.txt" || fail "-emit $output does not print the warnings"
+done
 
 for level in O0 O2; do
   "$STAGE1" -Werror=private-in-public "-$level" -emit exe -o "$WORK/program" "$PROGRAMS/accepted.elisa" >"$WORK/out.txt" 2>&1 || fail "accepted.elisa is refused at $level"

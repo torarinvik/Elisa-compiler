@@ -39,6 +39,12 @@ for reach in 'lost:, as a copy: this change is lost and does not reach the origi
   diff "$WORK/expected.txt" "$WORK/found.txt" >&2 || fail "the changes of loop elements called \"${reach%%:*}\" are others than marked"
 done
 
+# A build tells what it finds as well, not only a check.
+for output in exe obj; do
+  "$STAGE1" -Wundeclared-change -emit "$output" -o "$WORK/built" "$PROGRAMS/loop_element_copies.elisa" >"$WORK/out.txt" 2>&1 || fail "a warning refuses the build of an $output"
+  grep -q 'warning: cannot change "row", which the loop on line ' "$WORK/out.txt" || fail "-emit $output does not print the warnings"
+done
+
 for level in O0 O2; do
   "$STAGE1" -Werror=undeclared-change "-$level" -emit exe -o "$WORK/program" "$PROGRAMS/accepted.elisa" >"$WORK/out.txt" 2>&1 || fail "accepted.elisa is refused at $level"
   "$WORK/program" || fail "accepted.elisa gives a wrong answer at $level"

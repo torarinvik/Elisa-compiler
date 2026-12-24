@@ -64,7 +64,14 @@ total: i64 = for value in values |total: i64 = 0| -> total:
 
 A name that the header only takes in, as `|room|`, is declared further out and needs the word there.
 
-Not covered: memory reached through a cast address, as in `(&room).cast[mutable void&]`, and a
-collection given by value to a function value.
+A build prints the warnings as a check does. No warning is no proof that nothing undeclared is
+changed. The compiler says nothing of these:
+
+- A plain copy that is declared `mutable`: after `copy: mutable darray[i64] = room`, a store to
+  `copy[0]` changes `room` too. `room.clone()` makes elements of its own.
+- A collection given by value to a function value whose parameter is `mutable`.
+- A field that is not declared `mutable`, given to a handler: `with Handler(one.room)`.
+- Memory reached through a cast address, as in `(&room).cast[mutable void&]`.
+- A name whose type the compiler does not know.
 
 Checked by `undeclared_changes_smoke.sh` in `test/parity/ownership_and_borrowing/view_access/`.
