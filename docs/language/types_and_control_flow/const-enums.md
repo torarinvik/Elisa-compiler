@@ -71,5 +71,5 @@ To calculate with the number of a member, convert it: `Tone.High.i64() - Tone.Lo
 flags that are set one by one, `Flags[Access]` of `std:collections.elisa` holds any combination, while
 a value of `Access` always is one of its members.
 
-A constant is computed while compiling and calls no method, so it needs the numbers even where the
-enum has the operator.
+A constant is computed while compiling and calls no method, so an operator that the program declares is
+refused there. Write the value out, or calculate with the numbers.

@@ -128,17 +128,30 @@ def constant_programs():
     """The same in constants and globals, which are computed while compiling."""
     declaration = KINDS["const enum"]
     needs = "Tone has no {}; write `.i64()` for its number"
-    runs = {"numbers of members": declaration + "\nconst SUM: u8 = Tone.Low.u8() + Tone.High.u8()\n" + main_with("return (SUM - 5).i32()")}
+    same = "\nconst SAME: bool = Tone.Low == Tone.High\n" + main_with(f"return 1 if SAME else {ANSWER}")
+    runs = {"the built-in == in a constant": declaration + same, "numbers of members": declaration + "\nconst SUM: u8 = Tone.Low.u8() + Tone.High.u8()\n" + main_with("return (SUM - 5).i32()")}
     refused = {
         "a constant": ("const SUM: u8 = Tone.Low + Tone.High", needs.format("+")),
         "a constant of the enum": ("const JOINED: Tone = Tone.Low | Tone.High", needs.format("|")),
         "a global": ("global mutable sum: u8 = Tone.Low + Tone.High", needs.format("+")),
+        "an operator of its own in a constant": (JOINS + "\nconst JOINED: Tone = Tone.Low | Tone.High", "cannot call the | of Tone (`__or__`); write its value out, or calculate with `.i64()`"),
+        "an operator of its own in a global": (JOINS + "\nglobal mutable joined: Tone = Tone.Low | Tone.High", "cannot call the | of Tone (`__or__`)"),
+        "an own == in a constant": (implements("Eq", "__eq__", result="bool", body="true") + "\nconst SAME: bool = Tone.Low == Tone.High", "cannot call the == of Tone (`__eq__`)"),
+        "an operator of a struct in a constant": (MONEY + "\nconst ONE: Money = Money{cents: 1}\nconst TWO: Money = ONE + ONE", "cannot call the + of Money (`__add__`); write its value out"),
         "a member of another enum": ("const enum Next of u8:\n    First = Tone.Low + 1", needs.format("+")),
         "a comparison with a number": ("def is_low(tone: Tone) -> bool: tone == 3", "cannot compare Tone and int"),
     }
     return runs, {name: (f"{declaration}\n{text}\n{main_with('return 0')}", message) for name, (text, message) in refused.items()}
 
 
+JOINS = implements("BitOr", "__or__")
+MONEY = """
+struct Money:
+    cents: i64
+
+impl Add for Money:
+    def __add__(self: Money, other: Money) -> Money: Money{cents: self.cents + other.cents}
+"""
 MODULE = """
 module Sounds:
     public:
