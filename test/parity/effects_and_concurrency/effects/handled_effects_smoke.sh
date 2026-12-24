@@ -119,7 +119,7 @@ def checked() -> i64 can[Kept::Worths, Abort.Panic]:
 printf '%s\n' "$worths$handlers"'def checked() -> i64 can[Abort.Panic]:
     can Worths with Recorded():
         return decided(5) + idle(2)'"$place" > "$work/runs.elisa"
-if "$ELISAC" -o "$work/runs" "$work/runs.elisa" > "$work/runs.out" 2>&1; then
+if "$ELISAC" -emit exe -o "$work/runs" "$work/runs.elisa" > "$work/runs.out" 2>&1; then
     result=0
     "$work/runs" || result=$?
     [[ "$result" -eq 7 ]] || { echo "handled effects smoke FAIL: runs: 7 expected, got $result" >&2; failed=$((failed + 1)); }
