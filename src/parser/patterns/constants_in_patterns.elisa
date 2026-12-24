@@ -1,0 +1,172 @@
+# A constant's name in a pattern selects by the value of the constant; it gives no new name to
+# what is matched. A constant whose value is one written literal becomes that literal, any other
+# becomes the pin `^NAME`, so that every later pass sees a test. Names are looked up as in
+# docs/language/types_and_control_flow/imports.md: a declaration on the way out first, then a
+# selective import, then a wildcard import.
+#
+# A constant can be declared after the pattern that names it, so this takes the second parse of
+# Parser::parse_file. A file whose patterns name no constant is parsed once.
+
+extend Ast:
+    # How a constant's bare name comes to mean it in a module.
+    const enum ConstantReach of u8:
+        WildcardImport = 1
+        SelectiveImport = 2
+        Declaration = 3
+
+    # A constant and a module in which its bare name means it.
+    struct NamedConstant:
+        name: sview @source
+        module: sview @source
+        # The literal that its value is written as; without one `has_literal` is false.
+        literal: sview @source
+        has_literal: bool
+        reach: ConstantReach = ConstantReach.Declaration
+
+    # A constant that a pattern compares with, in the arm whose head starts at `arm_offset`.
+    struct ComparedConstant:
+        name: sview @source
+        arm_offset: u32
+
+    # What the parser knows of the bare names in patterns.
+    struct PatternNames:
+        # The constants of the file and the bare names in its patterns, from the first parse.
+        constants: mutable darray[NamedConstant] @source = []
+        written: mutable darray[sview @source] @source = []
+        # The constants among those names, given to the second parse, and what it made of them.
+        selecting: mutable darray[NamedConstant] @source = []
+        compared: mutable darray[ComparedConstant] @source = []
+        # Where the arm that is being read starts, and whether a `catch` has it.
+        arm_offset: mutable u32 = 0
+        in_catch: mutable bool = false
+        # Inside a destructuring, where every name is a new one.
+        are_new: mutable bool = false
+
+extend Parser:
+    private:
+        # Notes the constant NAME. Its value was written from the token VALUE_START to the cursor.
+        def record_named_constant(parser: lmut Parser, name: sview @source, value_start: usize) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if parser.named_pattern_seeded
+                literal: (known: bool, text: sview @source) = parser.literal_written_at(value_start)
+                parser.pattern_names.constants <- parser.pattern_names.constants.push(Ast::NamedConstant{name: name, module: parser.current_module, literal: literal.text, has_literal: literal.known})
+
+        # The text that a pattern has for the one literal written from the token START to the cursor.
+        def literal_written_at(parser: Parser&, start: usize) -> (known: bool, text: sview @source):
+            can Memory.Allocate, Abort.Panic:
+                none: (known: bool, text: sview @source) = (false, "")
+                return none if start >= parser.position
+                negative: bool = parser.tokens[start].kind == TokenKind.Minus
+                last: usize = start + 1 if negative else start
+                return none if last + 1 != parser.position
+                token: Token = parser.tokens[last]
+                written: sview @source = Lexer::text_or_empty(token, parser.source, parser.source_length)
+                is_number: bool = token.kind in {TokenKind.IntLit, TokenKind.HexLit, TokenKind.FloatLit}
+                # A suffix gives the number a type of its own, which the text of a pattern lacks.
+                return none if is_number and token.kind != TokenKind.FloatLit and not when_is_integer_text(written)
+                return (true, parser.span_view(parser.tokens[start].start.usize(), token.start.usize() + token.length.usize())) if negative and is_number
+                return none if negative
+                match token.kind:
+                    TokenKind.CharLit: (true, parser.span_view(token.start.usize() - 1, token.start.usize() + token.length.usize() + 1))
+                    TokenKind.StringLit | TokenKind.True | TokenKind.False: (true, written)
+                    _: (is_number, written)
+
+        # PATTERN, or the test that its bare name stands for.
+        def pattern_of_name(parser: lmut Parser, pattern: Ast::Pattern) -> Ast::Pattern:
+            can Memory.Allocate, Abort.Panic:
+                match pattern:
+                    Ast::Pattern.Binding(name) if not parser.pattern_names.are_new:
+                        rebind meant: Ast::Pattern, parser = parser.pattern_of_bare_name(name)
+                        meant
+                    _: pattern
+
+        # The patterns of `let`, `move … as` and `expect … as`, whose names are all new ones.
+        def parse_patterns_of_new_names(parser: lmut Parser, out: mutable darray[Ast::Pattern]&) -> void:
+            parser.pattern_names.are_new <- true
+            parser <- parser.parse_top_level_patterns(out)
+            parser.pattern_names.are_new <- false
+
+        # `{name}` in a pattern for a struct: the field and the new name for it are one word.
+        def parse_field_named_alike(parser: lmut Parser) -> Ast::Pattern:
+            outer: bool = parser.pattern_names.are_new
+            parser.pattern_names.are_new <- true
+            rebind field: Ast::Pattern, parser = parser.parse_pattern_or()
+            parser.pattern_names.are_new <- outer
+            field
+
+        def pattern_of_bare_name(parser: lmut Parser, name: sview @source) -> Ast::Pattern:
+            can Memory.Allocate, Abort.Panic:
+                if not parser.named_pattern_seeded:
+                    parser.pattern_names.written <- parser.pattern_names.written.push(name)
+                    return Ast::Pattern.Binding(name)
+                found: Ast::NamedConstant = get constant_named(parser.pattern_names.selecting, name, parser.current_module) else return Ast::Pattern.Binding(name)
+                parser.pattern_names.compared <- parser.pattern_names.compared.push(Ast::ComparedConstant{name: name, arm_offset: parser.pattern_names.arm_offset})
+                Ast::Pattern.Literal(found.literal) if found.has_literal else Ast::Pattern.Pin(name)
+
+        # The constant that the bare NAME means inside MODULE, among CONSTANTS. Where two are equally
+        # near, as in the branches of a `static if`, no literal stands for both.
+        def constant_named(constants: darray[Ast::NamedConstant]&, name: sview, module: sview) -> Ast::NamedConstant?:
+            can Abort.Panic:
+                for constant in constants |nearest: Ast::NamedConstant? = null| -> nearest:
+                    continue if constant.name != name or not is_inside_module(constant.module, module)
+                    nearest <-
+                        if nearest is other:
+                            if constant.reach == other.reach and constant.module.len == other.module.len:
+                                Ast::NamedConstant{..other, has_literal: false}
+                            elif constant.reach.u8() > other.reach.u8() or (constant.reach == other.reach and constant.module.len > other.module.len):
+                                constant
+                            else:
+                                other
+                        else:
+                            constant
+
+        # Whether what is written inside MODULE is inside OUTER too. The top of the file is "".
+        def is_inside_module(outer: sview, module: sview) -> bool:
+            outer.len == 0 or module_encloses(outer, module)
+
+        # Whether TARGET, written in an import inside MODULE, names the module OWNER.
+        def import_names_module(target: sview, module: sview, owner: sview) -> bool:
+            can Abort.Panic:
+                return true if owner == target
+                return false if owner.len < target.len + 3
+                outer_length: usize = owner.len - target.len - 2
+                owner[outer_length:outer_length + 2] == "::" and owner[outer_length + 2:owner.len] == target and is_inside_module(owner[0:outer_length], module)
+
+        # The constants whose names the patterns of the file write, wherever each can be meant.
+        def constants_named_in_patterns(parser: Parser&) -> darray[Ast::NamedConstant] @source:
+            can Memory.Allocate, Abort.Panic, Global{Read,Write}:
+                return [] if parser.pattern_names.written.count == 0 or parser.pattern_names.constants.count == 0
+                known: set[sview @source] = {constant.name for constant in parser.pattern_names.constants}
+                written: darray[sview @source] = [name for name in parser.pattern_names.written if name in known]
+                return [] if written.count == 0
+                named: darray[Ast::NamedConstant] @source = [constant for constant in parser.pattern_names.constants if any name in written where name == constant.name]
+                [...named, ...parser.imported_constants(named)]
+
+        # CONSTANTS once more for each import that makes one of them known by its bare name.
+        def imported_constants(parser: Parser&, constants: darray[Ast::NamedConstant]&) -> darray[Ast::NamedConstant] @source:
+            can Memory.Allocate, Abort.Panic:
+                for row in parser.enum_annotations |imported: darray[Ast::NamedConstant] @source = []| -> imported:
+                    is_wildcard: bool = row.name == "__binding_wildcard_import"
+                    is_selective: bool = row.owner == "__from_src"
+                    continue if not is_wildcard and not is_selective
+                    target: sview = row.owner if is_wildcard else row.name
+                    reach: Ast::ConstantReach = Ast::ConstantReach.WildcardImport if is_wildcard else Ast::ConstantReach.SelectiveImport
+                    for constant in constants |imported|:
+                        continue if constant.module == "" or not import_names_module(target, row.module, constant.module)
+                        continue if is_selective and not parser.import_selects(constant.name, row)
+                        continue if parser.is_private_member(constant)
+                        imported.push(Ast::NamedConstant{..constant, module: row.module, reach: reach})
+
+        # Whether the selective import whose source is the row SOURCE brings in NAME.
+        def import_selects(parser: Parser&, name: sview, source: Ast::EnumAnnotation) -> bool:
+            can Abort.Panic:
+                any row in parser.enum_annotations where row.owner == "__from_member" and row.name == name and row.module == source.module and row.line == source.line and row.offset == source.offset
+
+        def is_private_member(parser: Parser&, constant: Ast::NamedConstant) -> bool:
+            can Abort.Panic:
+                for index in 1..<parser.enum_annotations.count:
+                    module_row: Ast::EnumAnnotation = parser.enum_annotations[index]
+                    continue if module_row.owner != "__private_member_module" or module_row.name != constant.module
+                    member_row: Ast::EnumAnnotation = parser.enum_annotations[index - 1]
+                    return true if member_row.owner == "__private_member" and member_row.name == constant.name
+                false
