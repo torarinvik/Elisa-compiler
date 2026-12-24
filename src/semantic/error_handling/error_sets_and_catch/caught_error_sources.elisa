@@ -1,6 +1,6 @@
 # The errors a `catch` must handle when the name of the callee does not decide them: the callee
-# is overloaded, or the caught value is an error union that a local, a parameter, a field or an
-# element stores.
+# is overloaded, a method, a function with its type written out or an operation of an effect, or the
+# caught value is an error union that a local, a parameter, a field or an element stores.
 extend Semantic:
     private:
         # Values stored from other stored values are followed this far.
@@ -13,13 +13,25 @@ extend Semantic:
                 for index in 0..<table.pending_catches.count |table|:
                     pending: PendingCatch = table.pending_catches[index]
                     variants: mutable darray[CaughtVariant] = []
-                    continue if not collect_caught_variants(file, pending.guarded, variants, 0, table) can Global{Read,Write}
+                    if not (collect_caught_variants(file, pending.guarded, variants, 0, table) can Global{Read,Write}):
+                        table <- note_untold_catch(file, pending, table) can Global{Read,Write}
+                        continue
                     missing: darray[CaughtVariant] = [variant for variant in variants if not progress_catch_arms_cover_variant(pending.arms, variant, table.current_module)]
-                    table.resolved_catches <- table.resolved_catches.push(ResolvedCatch{module: table.current_module, line: pending.pos.line, offset: pending.pos.offset, total: missing.count == 0})
+                    table.resolved_catches <- table.resolved_catches.push(ResolvedCatch{module: table.current_module, line: pending.pos.line, offset: pending.pos.offset, coverage: CatchCoverage.Whole if missing.count == 0 else CatchCoverage.Partial})
                     for arm_index in 1..<pending.arms.count |table|:
                         table <- report_arm_outside_errors(pending.arms[arm_index].pattern, variants, Ast::pos_at_line(pending.pos.line), table)
                     table <- report_missing_errors(missing, pending.pos.line, table) can Global{Read,Write} if missing.count > 0 and not catch_has_unconditional_handler(pending.arms)
                 table.pending_catches <- table.pending_catches.truncate(0)
+
+        # Remember a `catch` whose errors nothing tells, unless it takes every error anyway, or a
+        # check of its own decides it. check_catch_exhaustive reports it.
+        def note_untold_catch(file: Ast::File&, pending: PendingCatch, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if catch_has_unconditional_handler(pending.arms)
+                followed: mutable darray[CaughtVariant] = []
+                return if collect_caught_variants(file, pending.guarded, followed, 1, table) can Global{Read,Write}
+                return if raises_nothing(file, pending.guarded, table) can Global{Read,Write}
+                table.resolved_catches <- table.resolved_catches.push(ResolvedCatch{module: table.current_module, line: pending.pos.line, offset: pending.pos.offset, coverage: CatchCoverage.Untold})
 
         def report_missing_errors(missing: darray[CaughtVariant], line: u32, table: lmut SymbolTable) -> void:
             can Memory.Allocate, Abort.Panic:
@@ -70,22 +82,14 @@ extend Semantic:
                         return collect_stored_union_variants(file, guarded, variants, depth, table) can Global{Read,Write}
                     Expr.Call(callee, arguments, argument_names, position):
                         return false if forwarding_marker_matches(table.forward_arg_lines, table.forward_arg_offsets, position)
-                        match callee:
-                            Expr.Ident(name, name_position):
-                                return collect_function_value_variants(file, callee, variants, depth, table) can Global{Read,Write} if ownership_binding_at_position(table, table.current_function_decl_id, name_position).known
-                                return collect_call_variants(file, name, "", Ast::Expr.Absent, arguments, argument_names, position, variants, depth > 0, table) can Global{Read,Write}
-                            Expr.Scope(_, name, _):
-                                qualifier: sview @source = lrc_callee_qualifier(callee, table)
-                                return false if qualifier == ""
-                                return collect_call_variants(file, name, qualifier, Ast::Expr.Absent, arguments, argument_names, position, variants, depth > 0, table) can Global{Read,Write}
-                            Expr.Field(receiver, name, _):
-                                # A field of that name may hold the function called.
-                                return collect_function_value_variants(file, callee, variants, depth, table) can Global{Read,Write} if any field_name in table.struct_field_name where field_name == name
-                                if receiver is Expr.Ident(type_name, type_position) and names_no_value(type_name, type_position, table):
-                                    return true if collect_type_call_variants(type_name, name, variants, table)
-                                return collect_call_variants(file, name, "", receiver, arguments, argument_names, position, variants, depth > 0, table) can Global{Read,Write}
-                            _:
-                                return collect_function_value_variants(file, callee, variants, depth, table) can Global{Read,Write}
+                        kind: CalleeKind = callee_kind(file, callee, depth, table) can Global{Read,Write}
+                        if called_function_head(callee) is Expr.Field(Expr.Ident(type_name, type_position), name, _) and kind == CalleeKind.Function and names_no_value(type_name, type_position, table):
+                            return true if collect_type_call_variants(type_name, name, variants, table)
+                        return match kind:
+                            CalleeKind.Function: collect_call_variants(file, callee, arguments, argument_names, variants, depth > 0, table) can Global{Read,Write}
+                            CalleeKind.Operation: collect_operation_variants(callee, variants, table)
+                            CalleeKind.HeldFunction: collect_function_value_variants(file, callee, variants, depth, table) can Global{Read,Write}
+                            CalleeKind.Unknown: false
                     _:
                         return false
 
@@ -132,25 +136,39 @@ extend Semantic:
                     variants.push(CaughtVariant{module: family_module.module, family: family, name: variant, allow_short: true})
                 return variants.count > declared_count
 
-        # The same for a call of NAME. RECEIVER is the value before the dot of a method call, else
-        # Absent. Overloads that the receiver's type leaves possible must declare the same errors.
-        # STORED tells that the value went through a binding, which no check by name follows.
-        def collect_call_variants(file: Ast::File&, name: sview @source, qualifier: sview @source, receiver: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview @source], position: Ast::Pos, variants: mutable darray[CaughtVariant]&, stored: bool, table: mutable SymbolTable&) -> bool:
+        # The same for a call of the function CALLEE. Functions that the call leaves possible must
+        # declare the same errors. STORED tells that no check by the name of the callee follows it.
+        def collect_call_variants(file: Ast::File&, callee: Ast::Expr, arguments: darray[Ast::Expr], argument_names: darray[sview @source], variants: mutable darray[CaughtVariant]&, stored: bool, table: mutable SymbolTable&) -> bool:
             can Memory.Allocate, Abort.Panic:
-                is_method: bool = not (receiver is Ast::Expr.Absent)
-                named: (known: bool, module: sview @source, line: u32, offset: u32, identity_id: u32, occurrence_offset: u32) = caught_method_declaration(table.protocol_annotations, name, table.current_module, table) if is_method else catch_error_declaration_with_occurrence(table.protocol_annotations, name, table.current_module, qualifier, position.line, position.offset, table)
-                return false if named.known and not stored
-                candidates: darray[u32] = caught_call_candidates(file, name, qualifier, is_method, arguments.count.u32() + (1 if is_method else 0), table)
-                # The one function NAME that can fail, unless the call may mean one that cannot.
-                if named.known and all row in candidates where declared_error_return(name, table.symbols[row.usize()], table).known:
-                    return progress_catch_collect_declared_variants(table, name, named.module, named.line, named.offset, named.identity_id, named.occurrence_offset, variants)
+                candidates: darray[u32] = caught_call_candidates(file, callee, arguments, argument_names, table)
+                return false if not stored and is_judged_by_name(callee, candidates.count, table)
+                receiver: Ast::Expr = match called_function_head(callee):
+                    Expr.Field(object, _, _): object
+                    _: Ast::Expr.Absent
                 selected: darray[u32] = caught_call_overloads(file, candidates, receiver, arguments, argument_names, table) can Global{Read,Write}
-                return false if selected.count == 0 or not collect_overload_variants(name, table.symbols[selected[0].usize()], variants, table)
+                return false if selected.count == 0
+                name: sview = table.symbols[selected[0].usize()].name
+                return false if not collect_overload_variants(name, table.symbols[selected[0].usize()], variants, table)
                 for row in selected[1:selected.count] |variants, table, name|:
                     other_variants: mutable darray[CaughtVariant] = []
                     return false if not collect_overload_variants(name, table.symbols[row.usize()], other_variants, table)
                     return false if not caught_variants_equal(variants, other_variants)
                 return true
+
+        # Whether check_catch_exhaustive_rows finds the function by the name of CALLEE, which has
+        # CANDIDATE_COUNT functions to choose from. Of several methods only the receiver's type tells.
+        def is_judged_by_name(callee: Ast::Expr, candidate_count: usize, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match callee:
+                    Expr.Ident(name, position):
+                        catch_error_declaration_with_occurrence(table.protocol_annotations, name, table.current_module, "", position.line, position.offset, table).known
+                    Expr.Scope(_, name, position):
+                        qualifier: sview @source = lrc_callee_qualifier(callee, table)
+                        qualifier != "" and catch_error_declaration_with_occurrence(table.protocol_annotations, name, table.current_module, qualifier, position.line, position.offset, table).known
+                    Expr.Field(_, name, _):
+                        candidate_count < 2 and caught_method_declaration(table.protocol_annotations, name, table.current_module, table).known
+                    _:
+                        false
 
         # Append to VARIANTS each error that `symbol`, a function NAME, declares. False when they
         # cannot be told, and for a function that cannot fail.
@@ -165,28 +183,23 @@ extend Semantic:
 
         # The row of `symbol` in the error declarations: unknown for a function that cannot fail.
         def declared_error_return(name: sview, symbol: Symbol, table: SymbolTable&) -> (known: bool, identity_id: u32, occurrence_offset: u32):
-            can Abort.Panic:
-                for annotation in table.protocol_annotations |name, symbol|:
-                    if annotation.owner == name and annotation.name == "__error_return" and annotation.line == symbol.line and annotation.offset == symbol.offset:
-                        return (true, annotation.identity_id, annotation.occurrence_offset)
+            can Memory.Allocate, Abort.Panic:
+                for annotation in annotations_at(symbol.line, symbol.offset, table):
+                    return (true, annotation.identity_id, annotation.occurrence_offset) if annotation.owner == name and annotation.name == "__error_return"
                 return (false, 0, 0)
 
-        # Every function NAME that the call can see and that takes ARITY arguments, as rows of
-        # `table.symbols`. Empty when an undecided `static if` may remove one of them.
-        def caught_call_candidates(file: Ast::File&, name: sview @source, qualifier: sview @source, is_method: bool, arity: u32, table: SymbolTable&) -> darray[u32]:
+        # The functions that a call of CALLEE may run, as rows of `table.symbols`. Empty when an
+        # undecided `static if` may remove one of several.
+        def caught_call_candidates(file: Ast::File&, callee: Ast::Expr, arguments: darray[Ast::Expr]&, argument_names: darray[sview]&, table: SymbolTable&) -> darray[u32]:
             can Memory.Allocate, Abort.Panic:
+                named: darray[u32] = callable_declarations(callee, arguments, argument_names, table)
+                return named if named.count < 2
                 candidates: mutable darray[u32] = []
-                row: mutable u32 = symbol_chain_head(table, name)
-                while row != SYMBOL_INDEX_ROW_NONE |row, candidates, file, name, qualifier, arity, table|:
-                    symbol: Symbol = table.symbols[row.usize()]
-                    candidate: u32 = row
-                    row <- table.symbol_name_next[row.usize()]
-                    continue if symbol.kind != SymbolKind.Func or symbol.name != name
-                    branch: (known: bool, active: bool) = pma_static_if_function_branch_selection(file, name, symbol, table, 0)
+                for row in named |candidates|:
+                    branch: (known: bool, active: bool) = pma_static_if_function_branch_selection(file, table.symbols[row.usize()].name, table.symbols[row.usize()], table, 0)
                     return [] if not branch.known
-                    visible: bool = ufa_owner_visible(symbol.module_owner, name, table.current_module, table) if qualifier == "" else callable_row_in_scope_with_owner(table.protocol_annotations, name, symbol.module_owner, symbol.offset, symbol.line, table.current_module, qualifier, table)
-                    candidates.push(candidate) if branch.active and visible and callable_symbol_core_accepts_receiver_arity(table, symbol, arity)
-                return candidates
+                    candidates.push(row) if branch.active
+                candidates
 
         # The CANDIDATES that the type of the receiver leaves, ranked as a call ranks them: the
         # most specific match wins. All of them when a type involved is unknown.

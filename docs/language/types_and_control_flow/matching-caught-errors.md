@@ -71,6 +71,21 @@ ends with `_:`; one that leaves an error out is refused and the message names it
 `reason is Reading.Short(length)` tests for a single variant. `reason is Reading` is refused, since a
 whole family is told apart with an arm.
 
+## Which errors a call may raise
+
+A `catch`, a `match`, an `is` and a `try` count with the errors of the function that the call runs,
+whatever else has its name. `checked[i64](1, n)` is judged like `checked(1, n)`, `value.name(x)` by the
+method for the type of `value`, or by the function that its field `name` holds, and
+`Effect.operation(x)` by what the operation declares in its effect.
+
+`match f(x):` and `f(x) is Variant` have no place for an error, so both are refused where `f` may raise.
+Write `match try f(x):`, `catch f(x):`, or give the value a name with `try` first.
+
+Where the compiler cannot tell which function a `catch` calls, it asks for an arm `error reason:` and
+says that the gap is its own.
+
 `test/parity/error_handling/catch_arms/match_error_families_smoke.sh` runs such matches as a statement
 and as a value, and whole families as well;
 `test/parity/error_handling/whole_error_sets/error_set_arms_smoke.sh` runs the arms for a whole family.
+`test/parity/error_handling/error_sets_and_unions/errors_of_a_call_smoke.sh` holds each form of call
+against functions, fields and operations of the same name.
