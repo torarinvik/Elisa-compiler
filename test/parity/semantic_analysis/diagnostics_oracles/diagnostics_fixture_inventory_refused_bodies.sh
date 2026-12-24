@@ -35,7 +35,7 @@ EXPECTS+=(
     'operator requires numeric operands'
     'field access requires struct type, got Box&?'
     'view "held" cannot be used'
-    'cannot compare (i64, i64) and (i64, i64, i64)'
+    'cannot compare (first: i64, second: i64) and (first: i64, second: i64, third: i64)'
     'variable "LONG" expects u8[8], got u8[4]'
     'cannot compare Fault? and Fault?: unwrap the optional first'
 )

@@ -24,6 +24,9 @@ def summed(number: i64) -> i64:
         first, second: first + second
 ```
 
+The type of a tuple names its parts, as `(first: i64, second: i64)`; `(i64, i64)` is refused. A tuple
+that is written out may leave the names away.
+
 `_` as the last field of a struct pattern stands for the fields that it does not name. A field can
 hold another pattern: a struct, a variant of an enum, a literal or `A or B`.
 
