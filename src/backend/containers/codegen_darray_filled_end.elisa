@@ -1,0 +1,105 @@
+# Stage1 backend — a comprehension of known length added to a darray, as in
+# `known.extend([value * 2 for value in values])`: room for all elements is made once, and each is
+# stored at its place there. The darray's count changes when all of them are complete, so one that
+# reads the darray sees it as it was, and one that fails leaves it so.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Adds the elements of SOURCE to the darray of ARRAY_TYPE at the place TARGET. Null when SOURCE
+        # is no such comprehension, and false when a part of it declines.
+        def emit_comprehension_added(target: Expr, array_type: ValueType, source: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if not fills_its_places(source, growth_root_name(target), local_scope, fns, structs, generics)
+            return null if darray_element_of(array_type, structs).kind == TypeKind.Unmodeled
+            array_slot: LLVMValueRef = get (darray_address_of_expr(target, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return false
+            return null if darray_count_kept_elsewhere(array_slot, structs)
+            growth: Runtime = growth_runtime_for(target, local_scope, runtime, structs)
+            structs.memory.memory_filled_end <- FilledEnd{array_slot: array_slot, arena: growth.arena}
+            added: LLVMValueRef? = emit_expression(source, array_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            count: LLVMValueRef? = structs.memory.memory_filled_count
+            _ = take_filled_end(structs)
+            structs.memory.memory_filled_count <- null
+            return false if added == null
+            filled_count: LLVMValueRef = get count else return false
+            count_pointer: LLVMValueRef = LLVMBuildStructGEP2(builder, darray_llvm_type(structs, ctx), array_slot, 1, "filled.count.ptr")
+            darray_store_size(builder, filled_count, count_pointer, ctx, structs.target.target_pointer_bits)
+            true
+
+        # The end that the comprehension being emitted has to fill. Only the outermost one has it.
+        def take_filled_end(structs: mutable StructTable&) -> FilledEnd?:
+            end: FilledEnd? = structs.memory.memory_filled_end
+            structs.memory.memory_filled_end <- null
+            end
+
+        # Room for COUNT more elements at END, and where the first of them goes. The count of the darray
+        # with them is kept until they are complete.
+        def emit_filled_places(end: FilledEnd, element_type: ValueType, count: LLVMValueRef, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            growth: Runtime = copied_runtime(runtime, end.arena)
+            place: AppendPlace = get (emit_room_for(end.array_slot, element_type, count, structs, &growth, m, ctx, builder) can Global{Read,Write}) else return null
+            structs.memory.memory_filled_count <- place.count_after
+            element_place(place.items, place.count, llvm_type_of(element_type, structs, ctx), ctx, builder)
+
+        # Where the COUNT elements of a comprehension go, which take BYTES: at END if there is one,
+        # and otherwise in storage of their own.
+        def emit_places_of_comprehension(end: FilledEnd?, element_type: ValueType, count: LLVMValueRef, bytes: LLVMValueRef, structs: mutable StructTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if end is filled:
+                return emit_filled_places(filled, element_type, count, structs, runtime, m, ctx, builder) can Global{Read,Write}
+            arguments: mutable darray[LLVMValueRef] = [runtime.arena, runtime_size_argument(bytes, ctx, builder, structs.target.target_pointer_bits)]
+            arguments_pointer: void& = (&arguments[0]).cast[void&] can Unsafe.PointerCast
+            LLVMBuildCall2(builder, runtime.arena_alloc_type, (runtime.arena_alloc can Global{Read,Write}), arguments_pointer, 2, "comp.alloc")
+
+        # Whether SOURCE is a comprehension over a range or a list that leaves nothing out, and whose
+        # elements only read. ROOT holds the darray that they are added to.
+        def fills_its_places(source: Expr, root: sview, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match source:
+                Expr.Comprehension(variable, iterable, Expr.Absent, body, _, scope_id):
+                    return false if:
+                        body is Expr.Absent or scope_id == 0
+                        parallel_comprehension_at(scope_id, structs) or brace_comprehension_at(scope_id, structs) or query_has_guard_at(scope_id, structs) or query_guard_dropped_at(scope_id, structs)
+                        value_may_change(iterable, root, local_scope, fns, structs, generics)
+                    enumerated: Expr = query_enumerate_receiver(iterable)
+                    walked: Expr = iterable if enumerated is Expr.Absent else enumerated
+                    is_range: bool = match walked:
+                        Expr.Binary(_, operator, _, _): operator == TokenKind.RangeLt or operator == TokenKind.RangeLe
+                        _: false
+                    return false if not is_range and query_source_type(walked, local_scope, fns, structs, generics).kind != TypeKind.DArray
+                    binders: darray[sview @source] = clause_binders(variable, scope_id, structs)
+                    return false if binders.count != (1 if enumerated is Expr.Absent else 2)
+                    binder_types: darray[ValueType] = bound_types(binders, iterable, local_scope, fns, structs, generics)
+                    return false if binder_types.count != binders.count or (any binder_type in binder_types where binder_type.kind == TypeKind.Unmodeled)
+                    mark: usize = scope_mark(local_scope)
+                    declare_for_a_question(binders, binder_types, local_scope)
+                    only_reads: bool = only_reads_values(body, local_scope, fns, structs, generics)
+                    scope_restore(local_scope, mark)
+                    only_reads
+                _:
+                    false
+
+        # Whether evaluating EXPRESSION calls nothing that was written by a user, so it changes nothing.
+        def only_reads_values(expression: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match expression:
+                Expr.IntLit(_, _) | Expr.FloatLit(_, _) | Expr.CharLit(_, _) | Expr.BoolLit(_, _) | Expr.StringLit(_, _):
+                    true
+                Expr.Ident(name, _):
+                    lookup_index(local_scope, name) >= 0
+                Expr.Paren(inner, _) | Expr.Field(inner, _, _):
+                    only_reads_values(inner, local_scope, fns, structs, generics)
+                Expr.Index(object, index, _):
+                    kind: TypeKind = expression_type(object, local_scope, fns, structs, generics).kind
+                    is_plain: bool = kind == TypeKind.DArray or kind == TypeKind.View or kind == TypeKind.Array
+                    is_plain and only_reads_values(object, local_scope, fns, structs, generics) and only_reads_values(index, local_scope, fns, structs, generics)
+                Expr.Unary(operator, operand, _):
+                    is_plain: bool = operator == TokenKind.Minus or operator == TokenKind.Not or operator == TokenKind.Tilde
+                    is_plain and is_plain_number(operand, local_scope, fns, structs, generics) and only_reads_values(operand, local_scope, fns, structs, generics)
+                Expr.Binary(left, _, right, _):
+                    are_plain: bool = is_plain_number(left, local_scope, fns, structs, generics) and is_plain_number(right, local_scope, fns, structs, generics)
+                    are_plain and only_reads_values(left, local_scope, fns, structs, generics) and only_reads_values(right, local_scope, fns, structs, generics)
+                Expr.If(condition, first, second, _):
+                    only_reads_values(condition, local_scope, fns, structs, generics) and only_reads_values(first, local_scope, fns, structs, generics) and only_reads_values(second, local_scope, fns, structs, generics)
+                Expr.Call(Expr.Field(receiver, method, _), arguments, _, _):
+                    arguments.count == 0 and prereserve_builtin_integer_conversion(receiver, method, local_scope, fns, structs, generics) and only_reads_values(receiver, local_scope, fns, structs, generics)
+                _:
+                    false
+
+        def is_plain_number(expression: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            loop_scratch_scalar_type(expression_type(expression, local_scope, fns, structs, generics))
