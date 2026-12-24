@@ -5,7 +5,7 @@
 # another module on an `Orders::Item` as if it were its own `Item`. Both compilers refuse each
 # line of `refuse` in test/parity/fixtures/declared_types/refused.elisa, in the same words
 # (Elisa-core also says where a reference points, `stack Item&`), and those of
-# refused_addresses.elisa, and accept each accepted*.elisa, which Stage1 builds and runs. Where
+# refused_addresses.elisa and refused_forms.elisa, and accept each accepted*.elisa, which Stage1 builds and runs. Where
 # only code generation knows the type, as in refused_elements.elisa, Stage1 declines each function
 # instead of building it.
 set -euo pipefail
@@ -60,8 +60,31 @@ cat >"$WORK/refused_enums.expected" <<'TEXT'
 58:5-10: return type expects i64, got Shape
 60:5-11: return type expects bool, got High
 TEXT
-REFUSED=(refused refused_addresses refused_enums)
-ACCEPTED=(accepted accepted_byte_addresses accepted_shared_fields accepted_broader_functions)
+cat >"$WORK/refused_forms.expected" <<'TEXT'
+25:16-21: argument 1 to "listed" expects darray[sview], got i64
+26:14-19: argument 1 to "lent" expects view[sview], got f64
+27:15-20: argument 1 to "keyed" expects dict[i64, i64], got bool
+28:16-21: argument 1 to "called" expects fn(i64) -> i64, got i64
+31:16-20: argument 1 to "listed" expects darray[sview], got sview
+32:16-20: argument 1 to "stored" expects darray[u8], got cstr
+33:16-20: argument 1 to "paired" expects i64[2], got sview
+34:15-19: argument 1 to "keyed" expects dict[i64, i64], got sview
+37:21-22: argument 1 to "listed" expects darray[sview], got sview
+38:18-19: argument 1 to "lent" expects view[sview], got darray[u8]
+39:21-22: argument 1 to "stored" expects darray[u8], got i64[2]
+40:21-22: argument 1 to "shown" expects sview, got dict[i64, i64]
+43:17-20: argument 1 to "present" expects i64?, got Row
+44:17-21: argument 1 to "present" expects i64?, got sview
+45:17-22: argument 1 to "present" expects i64?, got Shade
+46:17-22: argument 1 to "present" expects i64?, got bool
+47:17-22: argument 1 to "present" expects i64?, got darray[sview]
+48:20-21: argument 1 to "present" expects i64?, got darray[sview]
+51:16-23: argument 1 to "listed" expects darray[sview], got fn(i64) -> i64
+52:16-19: argument 1 to "called" expects fn(i64) -> i64, got Row
+53:19-20: argument 1 to "called" expects fn(i64) -> i64, got i64
+TEXT
+REFUSED=(refused refused_addresses refused_enums refused_forms)
+ACCEPTED=(accepted accepted_forms accepted_byte_addresses accepted_shared_fields accepted_broader_functions)
 
 # Runs COMPILER's analysis of the fixture NAME, keeping what it prints.
 analyze() {

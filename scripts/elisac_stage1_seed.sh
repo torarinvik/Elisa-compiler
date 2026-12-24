@@ -10,6 +10,7 @@
 # after the compiler exits is the part that needs the linked product: building the runtime
 # object with it.
 . "$(dirname "${BASH_SOURCE[0]}")/stage1_build_support/elisac_stage1_seed_link.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/stage1_build_support/stage0_progress.sh"
 
 watch_seed_memory() {
   local pid="$1" limit="$2" interval="$3" marker="$4"
@@ -400,7 +401,8 @@ seed_build() {
   ELISACORE_SMT_CACHE_DECLINED="$seed_smt_cache_declined" \
   ELISACORE_RETAINED_SERVER="$seed_retained_server" \
   ELISACORE_TRUSTED_RUNTIME_SOURCE="$ROOT/elisacore_std/elisacore_runtime_concurrency.elisa" \
-    "$seed_compiler" -emit obj "$seed_opt_level" -o "$seed_object" "$ROOT/src/driver/elisac.elisa" &
+    "$seed_compiler" -emit obj "$seed_opt_level" -o "$seed_object" "$ROOT/src/driver/elisac.elisa" \
+      2> >(tee "$ELISA_SEED_STAGE_DIR/stage0-messages" >&2) &
   seed_pid=$!
   echo "seed: bootstrap compiler SHA-256 $(elisa_sha256 "$BOOTSTRAP_BIN" | awk '{print $1}')" >&2
   local seed_rss_limit_marker="$ELISA_SEED_STAGE_DIR/rss-limit"
@@ -487,6 +489,10 @@ seed_build() {
   stop_seed_memory_watch
   if [[ -e "$seed_rss_limit_marker" ]]; then
     exit 125
+  fi
+  # How far the analysis came is for the loop in elisac_stage1.sh, which starts the next run.
+  if [[ "$seed_status" -eq 75 && -n "${ELISA_STAGE1_SEED_PROGRESS:-}" ]]; then
+    stage0_progress "$ELISA_SEED_STAGE_DIR/stage0-messages" > "$ELISA_STAGE1_SEED_PROGRESS"
   fi
   if [[ "$seed_status" -ne 0 ]]; then
     if [[ "$seed_status" -gt 128 ]]; then

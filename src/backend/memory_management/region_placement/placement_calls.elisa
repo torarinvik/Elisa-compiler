@@ -10,6 +10,9 @@ extend Backend:
             labels: darray[sview @source]
             held: mutable darray[usize] = []
             held_start: mutable darray[usize] = [0]
+            # For each argument, the part of the named value that it is, `parts` for
+            # `&described.parts`.
+            parts: mutable darray[sview @source] = []
             # What the arguments hold that own regions, `holder` or `&holder`.
             owners: mutable darray[usize] = []
 
@@ -29,9 +32,86 @@ extend Backend:
                 held: darray[usize] = placement_values(argument, walk, fns, structs, generics)
                 call.held.extend(held)
                 call.held_start.push(call.held.count)
+                call.parts.push(placement_part_of(argument, &walk.scope, structs))
                 call.owners.extend(held) if growth_first_field(argument) == "" and placement_type_has_owner(lookup_type(&walk.scope, region_growth_root(argument)), structs)
                 placement_end_argument(argument, walk, structs)
             call
+
+        # The part of the value of a local that EXPRESSION names, through fields that hold structs
+        # themselves: "" for the whole value, and "?" where the way leads through anything else.
+        def placement_part_of(expression: Expr, scope: mutable Scope&, structs: mutable StructTable&) -> sview @source can[Abort.Panic, Memory.Allocate]:
+            return "" if structs.annotations.region_borne_fields.count == 0
+            placement_part_reached(expression, scope, structs).part
+
+        def placement_part_reached(expression: Expr, scope: mutable Scope&, structs: mutable StructTable&) -> (part: sview @source, value_type: ValueType) can[Abort.Panic, Memory.Allocate]:
+            match expression:
+                Expr.Paren(inner, _) | Expr.Move(inner, _): placement_part_reached(inner, scope, structs)
+                Expr.Unary(operator, operand, _) if operator == TokenKind.Ampersand: placement_part_reached(operand, scope, structs)
+                Expr.Ident(name, _): ("", placement_type_behind(lookup_type(scope, name), structs))
+                Expr.Field(object, field, _):
+                    holder: (part: sview @source, value_type: ValueType) = placement_part_reached(object, scope, structs)
+                    is_struct: bool = holder.value_type.kind == TypeKind.Struct and holder.value_type.bits.usize() < structs.records.names.count
+                    return ("?", unmodeled_type()) if holder.part == "?" or not is_struct
+                    slot: usize = holder.value_type.bits.usize()
+                    position: i64 = field_index_of(structs, slot, field)
+                    return ("?", unmodeled_type()) if position < 0 or placement_region_of_field(holder.value_type, field, structs) != ""
+                    (part_region_name(holder.part, field, structs), copied_type(structs.records.field_types[structs.records.field_start[slot] + position.usize()]))
+                _: ("?", unmodeled_type())
+
+        # The name of the region that EXPRESSION leads into and that its root, or a part of it, owns:
+        # `last.memory` for `holder.last.table.slots`. Empty where it leads into none.
+        def owned_region_reached(expression: Expr, scope: mutable Scope&, structs: mutable StructTable&) -> sview @source can[Abort.Panic, Memory.Allocate]:
+            return "" if structs.annotations.region_borne_fields.count == 0
+            match expression:
+                Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Unary(_, inner, _) | Expr.Index(inner, _, _) | Expr.Slice(inner, _, _, _):
+                    owned_region_reached(inner, scope, structs)
+                Expr.Field(object, field, _):
+                    outer: sview @source = owned_region_reached(object, scope, structs)
+                    return outer if outer != ""
+                    holder: (part: sview @source, value_type: ValueType) = placement_part_reached(object, scope, structs)
+                    region: sview @source = placement_region_of_field(holder.value_type, field, structs)
+                    return "" if holder.part == "?" or region == ""
+                    part_region_name(holder.part, region, structs)
+                _: ""
+
+        # The region of an owner on the way to the place EXPRESSION, where a reference on that way
+        # leads to a value without a name: `memory` for `owners[0].table.slots`, and for
+        # `owner.tables[0]` if the tables are references. It is not known here in which region
+        # such a place grows. Empty where no reference or no owner is on the way.
+        def region_behind_reference(expression: Expr, scope: mutable Scope&, structs: mutable StructTable&) -> sview @source can[Abort.Panic, Memory.Allocate]:
+            return "" if structs.annotations.region_borne_fields.count == 0
+            passed: sview @source = region_passed(expression, scope, structs)
+            passed if passed != "" and place_leaves_value(expression, scope, structs) else ""
+
+        # Whether EXPRESSION is in a region of what the reference ROOT leads to.
+        def is_unrecorded_owner(expression: Expr, root: sview, scope: mutable Scope&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            root_type: ValueType = lookup_type(scope, root)
+            placement_type_is_reference(root_type, structs) and placement_region_of_field(root_type, growth_first_field(expression), structs) != ""
+
+        # The region of the last owner that the place EXPRESSION leads through, or "".
+        def region_passed(expression: Expr, scope: mutable Scope&, structs: mutable StructTable&) -> sview @source can[Abort.Panic, Memory.Allocate]:
+            match expression:
+                Expr.Paren(inner, _) | Expr.Move(inner, _) | Expr.Unary(_, inner, _) | Expr.Index(inner, _, _) | Expr.Slice(inner, _, _, _):
+                    region_passed(inner, scope, structs)
+                Expr.Field(object, field, _):
+                    owner_type: ValueType = placement_type_behind(struct_chain_type(object, scope, structs), structs)
+                    region: sview @source = placement_region_of_field(owner_type, field, structs)
+                    region if region != "" else region_passed(object, scope, structs)
+                _: ""
+
+        # The region that a part of the local ROOT owns, where EXPRESSION leads into it. Null where
+        # it leads into none.
+        def owned_part_region(expression: Expr, root: sview, local_scope: mutable Scope&, structs: mutable StructTable&) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate]:
+            name: sview @source = owned_region_reached(expression, local_scope, structs)
+            index: i64 = lookup_index(local_scope, root)
+            return null if name == "" or index < 0
+            known: LLVMValueRef? =
+                for row in local_scope.holder_regions |newest: LLVMValueRef? = null| -> newest:
+                    newest <- row.region if row.holder == root and row.region_field == name and row.slot == local_scope.slots[index.usize()] else newest
+            # A region of the root itself was looked for before.
+            is_of_part: bool = any place in 0..<name.len where name[place] == '.'
+            local_scope.alias_growth_ambiguous <- true if known is null and is_of_part
+            known
 
         # The argument for the parameter at POSITION of a function whose parameters have these
         # NAMES, or -1 when it is left to its default.
@@ -40,30 +120,31 @@ extend Backend:
             named_argument_index(call.labels, names, 0, names.count, 0, position)
 
         # The nodes of one side of a contract in this call.
-        def placement_contract_side(position: i64, region: sview @source, names: darray[sview @source]&, call: PlacementCall&, walk: mutable PlacementWalk&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+        def placement_contract_side(position: i64, region: sview @source, names: darray[sview @source]&, call: PlacementCall&, walk: mutable PlacementWalk&, structs: mutable StructTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
             argument: i64 = placement_argument_at(call, names, position.usize())
             return [] if argument < 0 or argument.usize() >= call.arguments.count
             held: darray[usize] = placement_held(call, argument.usize())
             return held if region == ""
-            [placement_owned(node, region, &walk.graph) for node in held]
+            owned: sview @source = part_region_name(call.parts[argument.usize()], region, structs)
+            [placement_owned(node, owned, &walk.graph) for node in held]
 
         # Apply what is known of the callee with KEY to the call at EXPRESSION, and give what its
         # result holds.
         def placement_apply_contract(expression: Expr, key: usize, names: darray[sview @source]&, call: PlacementCall&, walk: mutable PlacementWalk&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             placement_require_contract(key, fns, structs, generics)
             result: mutable darray[usize] = []
-            for kept in placement_contract_rows(key, structs) |expression, result, names, call, walk|:
+            for kept in placement_contract_rows(key, structs) |expression, result, names, call, walk, structs|:
                 if kept.source == PLACEMENT_ALLOCATED:
                     result.extend(placement_with_fresh([], walk))
                     continue
-                sources: darray[usize] = placement_contract_side(kept.source, kept.source_region, names, call, walk)
+                sources: darray[usize] = placement_contract_side(kept.source, kept.source_region, names, call, walk, structs)
                 if kept.sink == PLACEMENT_UNNAMED:
                     unnamed: darray[usize] = [placement_lent(expression, walk)] if sources.count > 0 else []
                     placement_connect(sources, unnamed, &walk.graph)
                 elif kept.sink < 0:
                     result.extend(sources)
                 else:
-                    sinks: darray[usize] = placement_contract_side(kept.sink, kept.sink_region, names, call, walk)
+                    sinks: darray[usize] = placement_contract_side(kept.sink, kept.sink_region, names, call, walk, structs)
                     placement_connect(sources, sinks, &walk.graph)
             result
 

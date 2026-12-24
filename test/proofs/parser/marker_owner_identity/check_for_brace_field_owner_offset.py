@@ -10,6 +10,7 @@ def read(path: str) -> str:
 
 
 parser = read("src/parser/statements/parser_stmt_for.elisa")
+finished_loops = read("src/parser/statements/parser_zipped_loops.elisa")
 side_tables = read("src/backend/types/registry/codegen_struct_table_side_tables.elisa")
 collector = read("src/backend/module_emission/codegen_module.elisa") + read("src/backend/module_emission/codegen_module_emit.elisa")
 lookup_source = read("src/backend/module_emission/codegen_env.elisa")
@@ -20,7 +21,10 @@ smoke = read("test/parity/control_flow_and_patterns/loops_and_comprehensions/for
 if "consume_for_brace_pattern(variables_buffer, for_token.line, for_token.start)" not in parser or \
         "consume_for_brace_member(variables, for_line, for_offset)" not in parser or \
         'name: "__for_brace_field", line: for_line, offset: for_offset' not in parser or \
-        "Ast::Stmt.For(bind, variables_buffer, iterable_expression, body, Ast::pos_of_token(for_token))" not in parser:
+        "parser.finished_loop(bind, variables_buffer, iterable_expression, body, loop_label, for_token, &before_loop)" not in parser or \
+        "parser.finished_loop(bind, variables_buffer, iterable_expression, nested, loop_label, for_token, &before_nested)" not in parser or \
+        "pos: Ast::Pos = Ast::pos_of_token(for_token)" not in finished_loops or \
+        "Ast::Stmt.For(bind, variables, iterable, body, pos)" not in finished_loops:
     raise SystemExit("parser must attach every field row to its owning for-token offset")
 if "for_brace_field_offsets: mutable darray[u32] = []" not in side_tables or \
         "for_brace_field_offsets <- structs.queries.for_brace_field_offsets.push(annotation.offset)" not in collector:

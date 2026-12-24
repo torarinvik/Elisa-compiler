@@ -60,7 +60,21 @@ chosen = whole if flag else part    # an i64 beside an f64: chosen is an f64
 ```
 
 Declare the type where the branches are integers of two widths, as in
-`size: i64 = small if flag else large`.
+`size: i64 = small if flag else large`. Without it the value would have the type of the first
+branch, so a wider integer after it is refused.
+
+The elements of a list that is written without a type follow the same rules. A number written
+out takes the type of the others, and a string literal beside an `sview` is one:
+
+```elisa
+values = [1, part]                # part: f64, so both are f64
+for text in ["name", name]:       # name: sview, so both are sviews
+    print(text)
+sizes = [small, large]            # refused: a u8 is too narrow for this i64
+sizes: i64[2] = [small, large]    # the declared type decides
+```
+
+Tuples in such a list do so part by part: `[(1, 1), (2, part)]` holds an integer and an f64 each.
 
 ## `null` beside a value
 

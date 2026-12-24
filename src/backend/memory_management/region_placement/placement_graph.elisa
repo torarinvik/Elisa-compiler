@@ -187,6 +187,11 @@ extend Backend:
             for row in structs.annotations.region_borne_fields |region: sview @source = ""| -> region:
                 region <- row.region if row.owner == owner and row.field == field else region
 
+        # The region of a field called FIELD in any struct, for a value whose type is not known.
+        def region_named_like(field: sview, structs: StructTable&) -> sview @source can[Abort.Panic]:
+            for row in structs.annotations.region_borne_fields |region: sview @source = ""| -> region:
+                region <- row.region if row.field == field else region
+
         def placement_owned(owner: usize, region: sview @source, graph: mutable PlacementGraph&) -> usize can[Abort.Panic, Memory.Allocate]:
             placement_intern(PlacementNode{kind: PlacementKind.Owned, name: region, owner: owner.i64()}, graph)
 
@@ -200,12 +205,25 @@ extend Backend:
             placement_declare(name, unmodeled_type(), opened.i64(), walk)
             walk.ambient <- opened.i64()
 
+        # What the local NODE was given to hold.
+        def placement_given_to(node: usize, graph: PlacementGraph&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            given: darray[usize] = [edge.source for holder in placement_referents(node, graph) for edge in graph.edges if edge.target == holder]
+            given if given.count > 0 else [node]
+
         # The nodes whose storage the place EXPRESSION names is part of.
         def placement_place(expression: Expr, walk: mutable PlacementWalk&, structs: mutable StructTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
             index: i64 = lookup_index(&walk.scope, region_growth_root(expression))
-            return [] if index < 0 or walk.scope_nodes[index.usize()] < 0
-            bases: darray[usize] = placement_referents(walk.scope_nodes[index.usize()].usize(), &walk.graph)
-            region: sview @source = placement_region_of_field(walk.scope.types[index.usize()], growth_first_field(expression), structs)
+            return [] if index < 0
+            is_open: bool = walk.scope.types[index.usize()].kind == TypeKind.Unmodeled
+            unnamed: sview @source = region_named_like(growth_first_field(expression), structs) if is_open else region_behind_reference(expression, &walk.scope, structs)
+            return [placement_owned(placement_lent(Expr.Absent, walk), unnamed, &walk.graph)] if unnamed != ""
+            return [] if walk.scope_nodes[index.usize()] < 0
+            node: usize = walk.scope_nodes[index.usize()].usize()
+            first: sview @source = placement_region_of_field(walk.scope.types[index.usize()], growth_first_field(expression), structs)
+            region: sview @source = first if first != "" else owned_region_reached(expression, &walk.scope, structs)
+            # `holder.items` leads to what the holder was given, not into the holder.
+            leaves: bool = not placement_type_is_reference(walk.scope.types[index.usize()], structs) and place_leaves_value(expression, &walk.scope, structs)
+            bases: darray[usize] = placement_given_to(node, &walk.graph) if leaves else placement_referents(node, &walk.graph)
             return bases if region == ""
             [placement_owned(base, region, &walk.graph) for base in bases]
 
@@ -233,21 +251,66 @@ extend Backend:
         # Declare NAME, which stands for storage of the nodes in VALUES.
         def placement_bind(name: sview @source, value_type: ValueType, values: darray[usize]&, offset: u32, walk: mutable PlacementWalk&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
             return if name == "" or name == "_"
-            if values.count == 0 or not placement_type_carries(value_type, structs):
+            # What a reference to an owner is given goes into the owner's region, wherever the
+            # owner comes from.
+            is_owner: bool = values.count == 0 and placement_is_owner_reference(value_type, structs)
+            if (values.count == 0 and not is_owner) or not placement_type_carries(value_type, structs):
                 placement_declare(name, value_type, -1, walk)
                 return
             node: usize = placement_intern(PlacementNode{kind: PlacementKind.Local, name: name, offset: offset, line: walk.line, depth: walk.depth, ambient: walk.ambient}, &walk.graph)
-            placement_add_referents(node, values, walk)
+            if is_owner:
+                unknown: darray[usize] = [placement_intern(PlacementNode{kind: PlacementKind.Lent, name: name, offset: offset, line: walk.line}, &walk.graph)]
+                placement_add_referents(node, unknown, walk)
+            else:
+                placement_add_referents(node, values, walk)
             placement_declare(name, value_type, node.i64(), walk)
+
+        def placement_is_owner_reference(value_type: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            placement_type_is_reference(value_type, structs) and placement_type_has_owner(value_type, structs)
 
         def placement_add_referents(node: usize, values: darray[usize]&, walk: mutable PlacementWalk&) -> void can[Abort.Panic, Memory.Allocate]:
             for value in values |walk|:
                 continue if value == node or (any alias in walk.graph.aliases where alias.name == node and alias.referent == value)
                 walk.graph.aliases.push(PlacementAlias{name: node, referent: value})
 
+        # The type of PART, which is at POSITION of what PATTERN matches in a value of the type
+        # WHOLE, if the part leads to an owner. Any other type is left open.
+        def placement_pattern_type(pattern: Ast::Pattern, part: Ast::Pattern, position: usize, whole: ValueType, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            label: sview = match part:
+                Pattern.Field(name, _): name
+                _: ""
+            part_type: ValueType = match pattern:
+                Pattern.Variant(path, _):
+                    placement_payload_type(penum_slot_of_path(path, structs), label, position, structs)
+                Pattern.Or(_) | Pattern.Field(_, _): whole
+                Pattern.Tuple(_) | Pattern.Struct(_, _): placement_field_type(whole, label, position.i64(), structs)
+                _: unmodeled_type()
+            part_type if placement_is_owner_reference(part_type, structs) else unmodeled_type()
+
+        # The type of the payload LABEL, or at POSITION where it has no label, of the enum variant in
+        # row VARIANT.
+        def placement_payload_type(variant: i64, label: sview, position: usize, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            return unmodeled_type() if variant < 0
+            count: usize = structs.payload_enums.penum_field_type_count[variant.usize()]
+            first: usize = structs.payload_enums.penum_field_type_start[variant.usize()]
+            place: usize =
+                for candidate in 0..<count |structs, place: usize = position if label == "" else count| -> place:
+                    place <- candidate if label != "" and structs.payload_enums.penum_field_names[first + candidate] == label
+            copied_type(structs.payload_enums.penum_field_types[first + place]) if place < count else unmodeled_type()
+
+        # The type of the field LABEL, or at POSITION where it has no label, of a struct or a tuple.
+        def placement_field_type(whole: ValueType, label: sview, position: i64, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            behind: ValueType = placement_type_behind(whole, structs)
+            row: usize = behind.bits.usize()
+            return unmodeled_type() if behind.kind != TypeKind.Struct or row >= structs.records.field_count.count
+            place: i64 = position if label == "" else field_index_of(structs, row, label)
+            return unmodeled_type() if place < 0 or place.usize() >= structs.records.field_count[row]
+            copied_type(structs.records.field_types[structs.records.field_start[row] + place.usize()])
+
         # Every name PATTERN binds stands for a part of the matched value, and one that binds all of
         # it has the type WHOLE.
         def placement_bind_pattern(pattern: Ast::Pattern, whole: ValueType, values: darray[usize]&, offset: u32, walk: mutable PlacementWalk&, structs: mutable StructTable&) -> void can[Abort.Panic, Memory.Allocate]:
+            given: Ast::Pattern = pattern
             match pattern:
                 Pattern.Binding(name):
                     placement_bind(name, whole, values, offset, walk, structs)
@@ -256,8 +319,8 @@ extend Backend:
                 Pattern.TypeBind(_, binder):
                     placement_bind(binder, unmodeled_type(), values, offset, walk, structs)
                 Pattern.Variant(_, parts) | Pattern.Struct(_, parts) | Pattern.Field(_, parts) | Pattern.Tuple(parts) | Pattern.Or(parts):
-                    for part in parts |values, offset, walk, structs|:
-                        placement_bind_pattern(part, unmodeled_type(), values, offset, walk, structs)
+                    for position, part in parts.enumerate() |given, whole, values, offset, walk, structs|:
+                        placement_bind_pattern(part, placement_pattern_type(given, part, position, whole, structs), values, offset, walk, structs)
                 Pattern.As(name, parts):
                     placement_bind(name, whole, values, offset, walk, structs)
                     for part in parts |values, offset, walk, structs|:

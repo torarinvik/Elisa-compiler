@@ -1,0 +1,129 @@
+"""
+Functions whose result is a fresh value that shares storage with nothing: `args: darray[Kind] =
+infer(scope)` owns its elements, so growing `scope` afterwards leaves them alone. The result type
+holds no borrow at any depth (check_region_storage_owned_types.elisa) and has no `-> T @r` tie, and
+the function is not generic. A by-value return cannot be a parameter's storage without such a tie.
+
+It can share the buffer of a global: `return NAMES`, or `rows.push(NAMES[0])` first. A function that
+mentions such a global anywhere, or a function that does, is not fresh. Both are known by their
+declarations (shared_mentions.elisa): a local, a field or a function of another module that is spelled
+like one of them changes nothing.
+"""
+extend Semantic:
+    private:
+        # The declarations found to matter, each by its row of `table.symbols`.
+        struct SharedGlobals:
+            # Globals that hold a buffer.
+            buffers: mutable darray[bool]
+            # Functions that mention such a global, or a function that does.
+            sharing: mutable darray[bool]
+
+        # Append a `[fresh]` row (vro row width, so view-summary lookups skip it), with the key of
+        # the declaration, per function whose result is fresh.
+        def add_fresh_rows(file: Ast::File&, rows: mutable darray[sview @source]&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                owned: darray[sview] = storage_owned_type_names(file)
+                functions: mutable darray[Ast::Decl] = []
+                pgs_functions(file.top_decls, functions)
+                shared: mutable SharedGlobals = SharedGlobals{buffers: [false for _ in table.symbols], sharing: [false for _ in table.symbols]}
+                types: BufferTypes = buffer_types(file, table)
+                collect_global_buffers(file.top_decls, types, table, shared)
+                find_sharing_functions(functions, table, shared) if any buffer in shared.buffers where buffer
+                for function in functions |rows|:
+                    if function is Decl.Func(name, _, declared_return, _, _, _, position):
+                        if declared_return is return_type:
+                            fresh: bool = storage_owned_type_free(return_type, &owned) and function_return_region(file.local_region_annotations, position.line, position.offset) == "" and not storage_owner_is_generic(file.generic_param_lines, file.generic_param_names, file.generic_param_owner_offsets, position.line, position.offset)
+                            declaration: u32 = function_declaration_row(name, position, table)
+                            if fresh and declaration != SYMBOL_INDEX_ROW_NONE and not shared.sharing[declaration.usize()]:
+                                rows.push("[fresh]")
+                                rows.push(called_function_key(declaration, table))
+                                rows.push("")
+                                rows.push("")
+                                rows.push("")
+
+        # A global whose type leads to no array (buffer_types.elisa) has nothing to share.
+        def collect_global_buffers(declarations: darray[Ast::Decl]&, types: BufferTypes&, table: SymbolTable&, shared: mutable SharedGlobals&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |shared|:
+                    match declaration:
+                        Decl.Const(name, type_expression, value, _, position):
+                            continue if not global_leads_to_buffer(type_expression, value, types, table)
+                            while row != SYMBOL_INDEX_ROW_NONE |row: u32 = symbol_chain_head(table, name), shared|:
+                                symbol: Symbol& = &table.symbols[row.usize()]
+                                if symbol.kind == SymbolKind.Const and symbol.name == name and symbol.line == position.line and symbol.offset == position.offset:
+                                    shared.buffers[row.usize()] <- true
+                                row <- table.symbol_name_next[row.usize()]
+                        Decl.Module(_, body, _):
+                            collect_global_buffers(body, types, table, shared)
+                        Decl.Scoped(body, _):
+                            collect_global_buffers(body, types, table, shared)
+                        _:
+                            pass
+
+        # Marks the functions that mention a global with a buffer, until no mention adds another.
+        def find_sharing_functions(functions: darray[Ast::Decl]&, table: SymbolTable&, shared: mutable SharedGlobals&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                changed: mutable bool = true
+                while changed |changed, shared|:
+                    changed <- false
+                    for function in functions |changed, shared|:
+                        if function is Decl.Func(name, parameters, _, body, _, _, position):
+                            declaration: u32 = function_declaration_row(name, position, table)
+                            continue if declaration == SYMBOL_INDEX_ROW_NONE or shared.sharing[declaration.usize()]
+                            around: mutable MentionScope = MentionScope{module: table.symbols[declaration.usize()].module_owner, bound: [parameter.name for parameter in parameters]}
+                            if statements_mention_shared(body, around, shared, table):
+                                shared.sharing[declaration.usize()] <- true
+                                changed <- true
+
+        # Whether VALUE is a call whose result is fresh, whichever function it runs. A method may be
+        # a built-in one of the value's type, of which the rows know nothing.
+        def gives_fresh_value(value: Ast::Expr, rows: darray[sview @source]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        return gives_fresh_value(inner, rows, table)
+                    Expr.Call(callee, arguments, argument_names, _):
+                        return false if called_function_head(callee) is Expr.Field(_, _, _)
+                        named: darray[u32] = callable_declarations(callee, arguments, argument_names, table)
+                        declarations: darray[u32] = [declaration for declaration in named if named.count == 1 or not takes_other_types(declaration, arguments, argument_names, table)]
+                        return declarations.count > 0 and all declaration in declarations where has_fresh_row(called_function_key(declaration, table), rows)
+                    _:
+                        return false
+
+        def has_fresh_row(key: sview, rows: darray[sview @source]&) -> bool:
+            can Abort.Panic:
+                row: mutable usize = vro_scan_start(rows, "[fresh]", key)
+                while vro_scan_live(rows, row, "[fresh]", key) |row|:
+                    return true if rows[row] == "[fresh]" and rows[row + 1] == key
+                    row <- row + vro_row()
+                return false
+
+        # Whether the function DECLARATION cannot take ARGUMENTS: it has a struct where one of them
+        # is an array or another struct. Aliases, unknown types and structs of one name in several
+        # modules are not ruled out.
+        def takes_other_types(declaration: u32, arguments: darray[Ast::Expr]&, argument_names: darray[sview @source]&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for index in 0..<arguments.count:
+                    label: sview = argument_names[index] if index < argument_names.count else ""
+                    wanted: u32 = struct_of_type(called_parameter_type(declaration, index, label, table), table)
+                    continue if wanted == SYMBOL_INDEX_ROW_NONE
+                    given: u32 = storage_owned_argument_type(arguments[index], table)
+                    given_struct: u32 = struct_of_type(given, table)
+                    return true if is_array_type(given, table) or (given_struct != SYMBOL_INDEX_ROW_NONE and given_struct != wanted)
+                return false
+
+        def is_array_type(type_id: u32, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                type_id != 0 and interned_kind(type_id, table) == SemTypeKind.Container and interned_name(type_id, table) in {"darray", "array"}
+
+        # The row of the struct that TYPE_ID names, seen through references, or
+        # SYMBOL_INDEX_ROW_NONE for any other type.
+        def struct_of_type(type_id: u32, table: SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                referent: u32 =
+                    while pointee != 0 and interned_kind(pointee, table) == SemTypeKind.Ref |pointee: u32 = type_id| -> pointee:
+                        pointee <- interned_elem(pointee, 0, table)
+                return SYMBOL_INDEX_ROW_NONE if referent == 0 or interned_kind(referent, table) != SemTypeKind.Named
+                nominal: u32 = binding_nominal_declaration(Expr.Ident(interned_name(referent, table), Ast::pos_at_line(0)), "", table)
+                return SYMBOL_INDEX_ROW_NONE if nominal == SYMBOL_INDEX_ROW_NONE or table.symbols[nominal.usize()].kind != SymbolKind.Struct
+                return nominal

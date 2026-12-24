@@ -28,6 +28,7 @@ BUILD_RECIPES = (
     "scripts/stage1_object_cache/stage1_object_cache_merger.py",
     "scripts/elisac_stage1_seed.sh",
     "scripts/stage1_build_support/elisac_stage1_seed_link.sh",
+    "scripts/stage1_build_support/stage0_progress.sh",
     "scripts/stage1_build_support/wait_for_files.py",
     "scripts/stage1_build_support/stage0_provenance.py",
     "scripts/assert_stage0_fresh.sh",

@@ -202,6 +202,28 @@ The implementation is in `src/parser/core/parser_core.elisa`,
 `src/parser/statements/parser_stmt.elisa`, `src/parser/statements/parser_stmt_control.elisa`, and
 `src/semantic/resolution/control_flow/resolve_value_blocks.elisa`.
 
+## Order of an assignment
+
+`PLACE <- VALUE` evaluates the indices of `PLACE` first, from left to right,
+then `VALUE`, and takes the address of the place last. The value may therefore
+make the container grow that the place lies in:
+
+```elisa
+kept.values[next_index()] <- added(&kept)   # stored in the grown array
+```
+
+An index is checked against the length that the container has when the value is
+complete. `PLACE += VALUE` is `PLACE <- PLACE + VALUE` with the indices
+evaluated once: it reads the old number before `VALUE` runs, so
+`total += changed(&total)` adds to what `total` was. The same order holds for
+the updates of a container inside another one: in
+`rows[0].push(added(&rows))` the row is looked up once the argument is
+complete, and the element is appended behind whatever the argument appended.
+
+Stage0 takes the address of an element before the value runs, so such a store
+is lost there when the container moves. Write the value to a local first in
+code that Stage0 has to compile.
+
 ## Collection updates in `with`
 
 `darray += element` appends exactly one element in place. It is a statement,

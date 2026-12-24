@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../../../../scripts/platform.sh"  # host flags/paths: scripts/platform.sh
 # The arms of a `match` statement over a text may have guards. The backend declined the function.
-# An arm whose guard does not hold leaves the text to the arms after it, and what the arm names is
-# not there for them. A text that no arm takes leaves the program to go on after the match, where it
+# An arm whose guard does not hold leaves the text to the arms after it; `_` is the last arm, with a
+# guard or without. A text that no arm takes leaves the program to go on after the match, where it
 # ran into nothing before.
 #
 # Usage: test/parity/control_flow_and_patterns/pattern_matching/guarded_text_arms_smoke.sh   (ELISAC overrides bin/elisac-stage1)
@@ -18,6 +18,7 @@ cat > "$work/run.elisa" <<'EOF'
 include "std:elisacore_runtime_prelude.elisa"
 
 def by_view(text: sview, other: sview, told: mutable darray[i64]&) -> void can[Abort.Panic, Memory.Allocate]:
+    given: i64 = 9
     match text:
         "" if other == "":
             told.push(1)
@@ -26,11 +27,9 @@ def by_view(text: sview, other: sview, told: mutable darray[i64]&) -> void can[A
         "a" | "b" if other == "c":
             told.push(3)
         "a":
-            told.push(4)
-        "b" if other == "d" and told.count == 4:
-            told.push(5)
+            told.push(given)
         _:
-            told.push(6)
+            told.push(7)
 def by_pointer(text: cstr, number: i64) -> i64:
     match text:
         "a" if number > 5:
@@ -58,11 +57,11 @@ def main() -> i32 can[Abort.Panic, Memory.Allocate]:
     by_view("", "", &told)
     by_view("", "x", &told)
     by_view("b", "c", &told)
+    by_view("abc", "x", &told)
     by_view("a", "x", &told)
-    by_view("b", "d", &told)
-    by_view("b", "d", &told)
+    by_view("b", "x", &told)
     by_view("d", "c", &told)
-    expected: darray[i64] = [1, 2, 3, 4, 5, 6, 6]
+    expected: darray[i64] = [1, 2, 3, 7, 9, 7, 7]
     for place, number in expected.enumerate():
         return place.i32() + 1 if told[place] != number
     return 11 if by_pointer("a", 6) != 1 or by_pointer("a", 5) != 2
