@@ -157,6 +157,7 @@ NAMES=(
     types/tuples/tuple_scalar_element_mismatch
     pattern_matching/patterns/tuple_pattern_arity
     pattern_matching/patterns/or_pattern_binding_mismatch
+    pattern_matching/patterns/variant_of_other_enum_in_pattern
     types/tuples/tuple_var_scalar_mismatch
     types/tuples/tuple_return_scalar_mismatch
     types/tuples/tuple_arg_scalar_mismatch
@@ -465,6 +466,7 @@ EXPECTS=(
     "darray literal element expects i64, got (_0: int, _1: int)"
     "tuple pattern expects 2 elements, got 3"
     "or-pattern alternatives must bind the same names"
+    'nested match pattern expects enum "Right.Message", got "Wrong.Message"'
     "variable \"x\" expects i64, got (first: i64, second: i64)"
     "return type expects i64, got (first: i64, second: i64)"
     "argument 1 to \"g\" expects i64, got (first: i64, second: i64)"

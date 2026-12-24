@@ -28,7 +28,8 @@ The type of a tuple names its parts, as `(first: i64, second: i64)`; `(i64, i64)
 that is written out may leave the names away.
 
 `_` as the last field of a struct pattern stands for the fields that it does not name. A field can
-hold another pattern: a struct, a variant of an enum, a literal or `A or B`.
+hold another pattern: a struct, a variant of an enum, a literal or `A or B`. The variant has to be of the
+enum that the field has: a variant of another enum is refused, even where both share their names.
 
 ## Names in a pattern
 
