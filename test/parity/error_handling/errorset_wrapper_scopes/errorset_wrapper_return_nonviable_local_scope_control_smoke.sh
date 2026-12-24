@@ -34,7 +34,7 @@ stage1_rows="$(printf '%s\n' "$stage1_output" \
   | sed -E -n 's#^[[:space:]]*L([0-9]+) cannot propagate.*$#L\1#p' \
   | LC_ALL=C sort)"
 stage1_argument_rows="$(printf '%s\n' "$stage1_output" \
-  | sed -E -n 's#^[[:space:]]*L([0-9]+) argument [0-9]+ to "(choose|plain)" expects bool, got i64.*$#L\1#p' \
+  | sed -E -n 's#^[[:space:]]*L([0-9]+) argument [0-9]+ to "Consumer\.(choose|plain)" expects bool, got i64.*$#L\1#p' \
   | LC_ALL=C sort)"
 
 [[ -z "$stage0_rows" ]] || {
