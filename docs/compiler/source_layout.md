@@ -93,7 +93,7 @@ Name resolution and every semantic check. `semantic.elisa` is the hub, and the e
 | `lints` | 0 | Warnings about code that compiles but is likely a mistake or poor style. |
 | `lints/expressions` | 16 | Suspicious expressions: constant or self comparisons, redundant arithmetic or casts, float equality and unused expressions. |
 | `lints/flow_shapes` | 7 | The opt-in structured-control-flow lints (`# flow`): flow flags, nesting depth, loop progress, classifier folds and machine tag coverage. |
-| `lints/optional_rules` | 1 | Rules of the language that a program is held to only where it asks for them (`-Wprivate-in-public`). |
+| `lints/optional_rules` | 1 | Rules of the language that a program is held to only where it asks for them (`-Wprivate-in-public`, `-Wundeclared-change`). |
 | `lints/never_leak` | 9 | The opt-in never-leak lint (`-Wnever-leak`): every local must be used in the last statement of the block that declares it. |
 | `lints/statements` | 13 | Suspicious statements: self-assignment, immediate overwrites, discarded results, duplicate literal keys, empty loops, unused imports and growth of by-value container parameters. |
 | `ownership` | 0 | Checks that values are owned, moved, borrowed and threaded correctly: affine and linear values, borrows, aliasing, references, value threading and typestate. |
