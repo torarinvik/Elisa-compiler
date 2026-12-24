@@ -40,7 +40,8 @@ def after_a_number(a: u64) -> bool can[Memory.Allocate, Abort.Panic]:
 def numbers() -> bool can[Memory.Allocate, Abort.Panic]:
     [1, 2][0] < [1, 2][1]
 def beside_a_fraction(a: f32) -> bool can[Memory.Allocate, Abort.Panic]:
-    [0.1, a][0] == [a, 0.1][1]
+    # A list that begins with a fraction written out holds `f64`, one that begins with an `f32` holds that.
+    [0.1, a][0] != 0.1.f32() and [a, 0.1][1] == 0.1.f32()
 def whole_and_fraction() -> bool can[Memory.Allocate, Abort.Panic]:
     [1, 0.5][1] < [1, 0.5][0]
 def lanes_of[Lanes: usize](limit: usize) -> usize:
