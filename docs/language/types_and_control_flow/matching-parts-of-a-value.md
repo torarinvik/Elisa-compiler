@@ -47,13 +47,15 @@ The nearest declaration of the name counts, then a selective `using`, then one o
 name that a pattern cannot compare with is refused, so that no arm takes every value by mistake:
 
 - the name of a type. A whole family of variants is written with a name or `_`: `Round shape:` or
-  `Round _:`, not `Round:`;
+  `Round _:`, not `Round:`. The names of the language's own collections, `set`, `dict`, `view`,
+  `array` and `darray`, are free;
 - a constant where the pattern only names parts, as in `let Point{across: LIMIT} = point` and after
   `is`;
 - a constant that is no number, text, character, truth value or variant of an enum;
 - a constant that a local or a parameter of the same name hides.
 
-An arm of a `catch` may name an error by its bare variant, also where a constant has that name.
+The first arm of a `catch` names the result, and may use the name of any type for it. The other arms
+may name an error by its bare variant, also where a constant has that name.
 
 ## Complete matches
 
