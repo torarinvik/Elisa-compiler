@@ -16,6 +16,9 @@ NAMES+=(
     operators/aggregate_operands/aggregate_operand
     types/referenced_optionals/field_of_referenced_optional
     storage_dependencies/invalidation/storage_dependency_generic_number
+    operators/tuple_comparisons/compared_tuples
+    collections/constant_texts/text_of_an_array
+    types/optionals_and_null/optional_compared_with_value
 )
 EXPECTS+=(
     'catch expression arms are incompatible: i64 and null'
@@ -32,4 +35,7 @@ EXPECTS+=(
     'operator requires numeric operands'
     'field access requires struct type, got Box&?'
     'view "held" cannot be used'
+    'cannot compare (i64, i64) and (i64, i64, i64)'
+    'variable "LONG" expects u8[8], got u8[4]'
+    'cannot compare Fault? and Fault?: unwrap the optional first'
 )

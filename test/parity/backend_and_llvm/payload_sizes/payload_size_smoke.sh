@@ -146,6 +146,74 @@ struct Box[T]:
 
 PROGRAM
 
+# A payload that may be absent, alone and beside another field.
+outer optional_number 'value: i64?' 'value: 77' 'value): get value else -1' 31 < /dev/null
+outer optional_text 'text: sview?' 'text: "present"' 'text): (get text else "").len.i64() * 10' 24 < /dev/null
+outer optional_struct 'one: Quad?' 'one: quad(10)' 'one): total(get one else quad(0))' 0 < /dev/null
+outer optional_enum 'inner: Part?' "inner: $SOME" 'inner): read(get inner else Part.None)' 0 < /dev/null
+outer number_and_optional 'number: i64, one: Quad?' 'number: 4, one: quad(10)' \
+  'number, one): number + total(get one else quad(0))' 4 < /dev/null
+outer optional_and_number 'text: sview?, number: i64' 'text: "present", number: 39' \
+  'text, number): (get text else "").len.i64() + number' 0 < /dev/null
+runs optional_payloads <<'PROGRAM'
+include "std:collections.elisa"
+
+struct Place:
+    line: i64
+    name: sview
+
+enum Part:
+    None
+    Number(value: i64?)
+    Flag(value: bool?)
+    Text(value: sview?)
+    At(place: Place?)
+    Rows(rows: darray[i64]?)
+    Named(name: sview, value: i64?)
+
+def read(part: Part) -> i64:
+    match part:
+        Part.Number(value): get value else -1
+        Part.Flag(value): (1 if value else 0) if value != null else -2
+        Part.Text(value): value.len.i64() if value != null else -3
+        Part.At(place): place.line + place.name.len.i64() if place != null else -4
+        Part.Rows(rows): rows.count.i64() if rows != null else -5
+        Part.Named(name, value): name.len.i64() * 100 + (get value else -6)
+        Part.None: -7
+
+def number_of(part: Part) -> i64:
+    if part is Part.Number(value):
+        return get value else -1
+    -8
+
+def print_number(part: Part) -> i64:
+    match part:
+        Part.Number(value):
+            return -1 if value == null
+            return value
+        Part.Named(_, value):
+            return get value else -6
+        _:
+            return -9
+
+def number(present: bool) -> i64?:
+    12 if present else null
+
+def main() -> i32 can[Memory.Allocate, Abort.Panic]:
+    parts: Part[7] = [Part.None, Part.Number(number(true)), Part.Flag(false), Part.Text("four"), Part.At(Place{line: 20, name: "abc"}), Part.Rows([1, 2, 3]), Part.Named("ab", 5)]
+    expected: i64[7] = [-7, 12, 0, 4, 23, 3, 205]
+    for index in 0..<7:
+        return index.i32() + 1 if read(parts[index]) != expected[index]
+    absent: darray[Part] = [Part.Number(number(false)), Part.Flag(null), Part.Text(null), Part.At(null), Part.Rows(null), Part.Named("ab", null)]
+    missing: i64[6] = [-1, -2, -3, -4, -5, 194]
+    for index in 0..<6:
+        return index.i32() + 11 if read(absent[index]) != missing[index]
+    return 21 if number_of(parts[1]) != 12 or number_of(absent[0]) != -1 or number_of(parts[2]) != -8
+    return 22 if print_number(parts[1]) != 12 or print_number(absent[0]) != -1
+    return 23 if print_number(parts[6]) != 5 or print_number(absent[5]) != -6 or print_number(parts[0]) != -9
+    0
+PROGRAM
+
 # The same with the types declared first, in a module, and in another file.
 READ='read(built.part)'
 { echo 'include "std:collections.elisa"'; echo; cat "$work/quad" "$work/part"; model_of Part; checks Part "$SOME" "$READ"; } | runs types_first
@@ -260,6 +328,11 @@ runs error_with_optional <<'PROGRAM'
 error Missing:
     Number(value: i64?)
     Text(value: sview?)
+    Place(line: i64, name: Name?)
+
+struct Name:
+    text: sview
+    length: i64
 
 def fail(value: i64?) -> i64 error[Missing]:
     raise Missing.Number(value)
@@ -267,16 +340,25 @@ def fail(value: i64?) -> i64 error[Missing]:
 def fail_text(value: sview?) -> i64 error[Missing]:
     raise Missing.Text(value)
 
+def fail_place(name: Name?) -> i64 error[Missing]:
+    raise Missing.Place(8, name)
+
 def main() -> i32:
     number: i64 = catch fail(77):
         result: result
         Missing.Number(value): get value else 1
         Missing.Text(_): 2
+        Missing.Place(_, _): 4
     length: i64 = catch fail_text("absent"):
         result: result
         Missing.Number(_): 3
         Missing.Text(value): (get value else "").len.i64()
-    0 if number == 77 and length == 6 else 1
+        Missing.Place(_, _): 4
+    place: i64 = catch fail_place(Name{text: "abc", length: 30}):
+        result: result
+        Missing.Place(line, name): line + (name.length + name.text.len.i64() if name != null else 0)
+        error _: 5
+    0 if number == 77 and length == 6 and place == 41 else 1
 PROGRAM
 
 # What is compared with C has the size that the code uses.

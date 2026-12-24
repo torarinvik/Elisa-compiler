@@ -1,0 +1,125 @@
+# Stage1 backend — an arm for a whole family, `Reading first:`. It takes every variant of one part
+# of an enum hierarchy, or of one family of an error that holds several, and its name has that value.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Whether the matched value, whose tag is TAG, belongs to the family WRITTEN. Null where no
+        # value of MATCHED_TYPE does.
+        def emit_family_test(written: sview, tag: LLVMValueRef, matched_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if matched_type.kind != TypeKind.PayloadEnum:
+                # A value of a single fieldless family is a plain number.
+                return null if matched_type.enum_id == 0 or structs.const_enums.enum_names[matched_type.enum_id.usize() - 1] != family_leaf(written)
+                return llvm_constant_integer(LLVMInt1TypeInContext(ctx), 1, 0)
+            return emit_family_of_error_test(written, tag, matched_type.bits.usize(), structs, ctx, builder) if is_union_of_error_families(matched_type.bits, structs)
+            first: mutable i64 = 0
+            count: mutable i64 = 0
+            return null if not penum_category_tag_range(structs, matched_type.bits.i64(), written, first, count)
+            tag_type: LLVMTypeRef = LLVMInt32TypeInContext(ctx)
+            above_first: LLVMValueRef = LLVMBuildSub(builder, tag, llvm_constant_integer(tag_type, first.u64(), 0), "family.offset") if first != 0 else tag
+            LLVMBuildICmp(builder, LLVMIntPredicate::ULT, above_first, llvm_constant_integer(tag_type, count.u64(), 0), "family.hit")
+
+        # The same for the error of several families in ROW, which numbers all variants anew.
+        def emit_family_of_error_test(written: sview, tag: LLVMValueRef, row: usize, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            tags: darray[usize] = family_tags(written, row, structs)
+            return null if tags.count == 0
+            for family_tag in tags |hit: LLVMValueRef = llvm_constant_integer(LLVMInt1TypeInContext(ctx), 0, 0)| -> hit:
+                is_variant: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, tag, llvm_constant_integer(LLVMInt32TypeInContext(ctx), family_tag.u64(), 0), "family.variant")
+                hit <- LLVMBuildOr(builder, hit, is_variant, "family.hit")
+
+        # The tags that the variants of the family WRITTEN have in the error of several families in ROW.
+        def family_tags(written: sview, row: usize, structs: StructTable&) -> darray[usize] can[Abort.Panic, Memory.Allocate]:
+            start: usize = structs.payload_enums.penum_variant_start[row]
+            [offset for offset in 0..<structs.payload_enums.penum_variant_count[row] if names_family(written, structs.payload_enums.penum_variant_owners[start + offset], structs.payload_enums.penum_variant_modules[start + offset])]
+
+        # Whether WRITTEN, `Family` or `Module::Family`, names FAMILY of MODULE.
+        def names_family(written: sview, family: sview, module: sview) -> bool can[Abort.Panic]:
+            leaf: sview = family_leaf(written)
+            return false if leaf != family
+            return true if leaf.len == written.len
+            qualifier: sview = written[0:written.len - leaf.len - 2]
+            return false if module.len < qualifier.len or module[module.len - qualifier.len:module.len] != qualifier
+            module.len == qualifier.len or module[module.len - qualifier.len - 1] == 58
+
+        # The name after the last `::` or `.` of WRITTEN.
+        def family_leaf(written: sview) -> sview can[Abort.Panic]:
+            start: usize =
+                for index in 0..<written.len |after: usize = 0| -> after:
+                    after <- index + 1 if written[index] == 58 or written[index] == 46
+            written[start:written.len]
+
+        # Declare NAME as VALUE, a value of MATCHED_TYPE that belongs to the family WRITTEN. Of an
+        # error of several families it is a value of that family alone. False where it has no type.
+        def bind_family(name: sview @source, written: sview, value: LLVMValueRef, matched_type: ValueType, local_scope: mutable Scope&, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            is_joined: bool = matched_type.kind == TypeKind.PayloadEnum and is_union_of_error_families(matched_type.bits, structs)
+            family_type: ValueType = family_value_type(written, matched_type.bits.usize(), structs) if is_joined else copied_type(matched_type)
+            return false if family_type.kind == TypeKind.Unmodeled
+            narrowed: LLVMValueRef = emit_value_of_family(written, value, matched_type, family_type, structs, ctx, builder) if is_joined else value
+            name_bytes: mutable darray[u8] = []
+            slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(family_type, structs, ctx), sview_to_cstr(name, name_bytes))
+            _ = LLVMBuildStore(builder, narrowed, slot)
+            declare_value(local_scope, name, slot, family_type, structs, ctx, builder)
+            true
+
+        # The type of a value of the family WRITTEN, one of those in ROW: an enum with fields, or the
+        # number of a fieldless one.
+        def family_value_type(written: sview, row: usize, structs: mutable StructTable&) -> ValueType can[Abort.Panic, Memory.Allocate]:
+            tags: darray[usize] = family_tags(written, row, structs)
+            return unmodeled_type() if tags.count == 0
+            slot: usize = structs.payload_enums.penum_variant_start[row] + tags[0]
+            family: sview = structs.payload_enums.penum_variant_owners[slot]
+            module: sview = structs.payload_enums.penum_variant_modules[slot]
+            with_fields: i64 = penum_index_of_owned(structs, module, family)
+            return ValueType{kind: TypeKind.PayloadEnum, bits: with_fields.u32()} if with_fields >= 0
+            fieldless: i64 = enum_index_of_owned(structs, module, family)
+            return unmodeled_type() if fieldless < 0
+            backing: ValueType = copied_type(structs.const_enums.enum_backings[fieldless.usize()])
+            ValueType{kind: backing.kind, bits: backing.bits, enum_id: (fieldless + 1).u32()}
+
+        # VALUE, an error of several families that holds a variant of the family WRITTEN, as a value of
+        # that family: with the tag that the variant has there, and with the same fields.
+        def emit_value_of_family(written: sview, value: LLVMValueRef, joined_type: ValueType, family_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            row: usize = joined_type.bits.usize()
+            joined_tag: LLVMValueRef = LLVMBuildExtractValue(builder, value, 0, "family.joined.tag")
+            tag_type: LLVMTypeRef = LLVMInt32TypeInContext(ctx)
+            own_tag: LLVMValueRef =
+                for offset in family_tags(written, row, structs) |own: LLVMValueRef = llvm_constant_integer(tag_type, 0, 0), structs| -> own:
+                    declared: u64 = declared_variant_number(structs.payload_enums.penum_variant_start[row] + offset, family_type, structs)
+                    is_variant: LLVMValueRef = LLVMBuildICmp(builder, LLVMIntPredicate::EQ, joined_tag, llvm_constant_integer(tag_type, offset.u64(), 0), "family.variant")
+                    own <- LLVMBuildSelect(builder, is_variant, llvm_constant_integer(tag_type, declared, 0), own, "family.tag")
+            return LLVMBuildIntCast2(builder, own_tag, llvm_type_of(family_type, structs, ctx), 0, "family.number") if family_type.kind != TypeKind.PayloadEnum
+            joined_llvm: LLVMTypeRef = llvm_type_of(joined_type, structs, ctx)
+            family_llvm: LLVMTypeRef = llvm_type_of(family_type, structs, ctx)
+            # Every variant keeps its fields at the start of the shared area, which the joined error
+            # has at least as large as each of its families.
+            joined_slot: LLVMValueRef = build_entry_alloca(builder, joined_llvm, "family.joined")
+            _ = LLVMBuildStore(builder, value, joined_slot)
+            area_type: LLVMTypeRef = LLVMArrayType(LLVMInt64TypeInContext(ctx), structs.payload_enums.penum_payload_words[family_type.bits.usize()])
+            fields: LLVMValueRef = LLVMBuildLoad2(builder, area_type, LLVMBuildStructGEP2(builder, joined_llvm, joined_slot, 1, "family.fields.ptr"), "family.fields")
+            with_tag: LLVMValueRef = LLVMBuildInsertValue(builder, LLVMConstNull(family_llvm), own_tag, 0, "family.with.tag")
+            LLVMBuildInsertValue(builder, with_tag, fields, 1, "family.value")
+
+        # The number that the variant in SLOT, a row of an error of several families, has in
+        # FAMILY_TYPE, the type of the family that declares it.
+        def declared_variant_number(slot: usize, family_type: ValueType, structs: mutable StructTable&) -> u64 can[Abort.Panic]:
+            variant: sview = structs.payload_enums.penum_variants[slot]
+            return enum_ordinal_of(structs, family_type.enum_id.usize() - 1, variant).u64() if family_type.kind != TypeKind.PayloadEnum
+            error_set_variant_offset(family_type.bits.i64(), structs.payload_enums.penum_variant_owners[slot], structs.payload_enums.penum_variant_modules[slot], variant, structs).u64()
+
+        # An arm for a whole family where the match gives one value into RESULT_SLOT. False where it
+        # cannot be lowered.
+        def emit_family_value_arm(arm: MatchArm, value: LLVMValueRef, tag: LLVMValueRef, matched_type: ValueType, arm_block: LLVMBasicBlockRef, expected: ValueType, result_slot: LLVMValueRef, done_block: LLVMBasicBlockRef, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if arm.pattern is Pattern.TypeBind(written, name):
+                if emit_family_test(written, tag, matched_type, structs, ctx, builder) is hit:
+                    if arm_value_expression(arm.body) is arm_expression:
+                        next_block: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder)), "match.next")
+                        _ = LLVMBuildCondBr(builder, hit, arm_block, next_block)
+                        LLVMPositionBuilderAtEnd(builder, arm_block)
+                        return false if not bind_family(name, written, value, matched_type, local_scope, structs, ctx, builder)
+                        return false if not (emit_catch_arm_guard(arm.guard, next_block, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+                        if (emit_slot_value(arm_expression, result_slot, expected, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is arm_value:
+                            _ = LLVMBuildStore(builder, arm_value, result_slot)
+                            _ = LLVMBuildBr(builder, done_block)
+                            LLVMPositionBuilderAtEnd(builder, next_block)
+                            return true
+            false

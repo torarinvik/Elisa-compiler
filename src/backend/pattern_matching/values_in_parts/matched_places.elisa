@@ -1,0 +1,252 @@
+# Stage1 backend — the patterns of a `match` over a value that lies in memory: a struct, a tuple,
+# a bool, or the columns of a `when`. A pattern is tested part by part, each part where it lies,
+# and the names in it are bound on the way. Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # A matched value, or a part of one, and where it lies.
+        struct MatchedPlace:
+            address: LLVMValueRef
+            value_type: ValueType
+
+        # The type of a part once a reference to a struct or an enum is followed.
+        def followed_type(value_type: ValueType, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            return value_type if value_type.kind != TypeKind.Ref
+            target: ValueType = ref_target_of(value_type, structs)
+            target if target.kind == TypeKind.Struct or target.kind == TypeKind.PayloadEnum else value_type
+
+        def followed_place(place: MatchedPlace, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> MatchedPlace can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            target: ValueType = followed_type(place.value_type, structs)
+            return place if target.kind == place.value_type.kind
+            MatchedPlace{address: LLVMBuildLoad2(builder, llvm_type_of(place.value_type, structs, ctx), place.address, "match.behind"), value_type: target}
+
+        def field_type_at(structure: ValueType, position: usize, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            copied_type(structs.records.field_types[structs.records.field_start[structure.bits.usize()] + position])
+
+        def field_place(place: MatchedPlace, position: usize, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> MatchedPlace can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            address: LLVMValueRef = LLVMBuildStructGEP2(builder, llvm_type_of(place.value_type, structs, ctx), place.address, position.u32(), "match.field")
+            MatchedPlace{address: address, value_type: field_type_at(place.value_type, position, structs)}
+
+        # The one pattern that `field: PATTERN` or `field` holds, or PATTERN itself.
+        def pattern_of_field(pattern: Pattern) -> Pattern can[Abort.Panic]:
+            match pattern:
+                Pattern.Field(_, inner) if inner.count == 1: inner[0]
+                _: pattern
+
+        # The place in STRUCTURE of the field that PATTERN names, or -1. `_` stands for no field.
+        def field_named_by(pattern: Pattern, structure: ValueType, structs: mutable StructTable&) -> i64 can[Abort.Panic]:
+            match pattern:
+                Pattern.Field(name, _): field_index_of(structs, structure.bits.usize(), name)
+                _: -1
+
+        # Whether matches_part can test PATTERN on a part of the type VALUE_TYPE. SOURCE_OFFSET is
+        # where the arm stands, which decides what an enum's name means there.
+        def can_match_part(pattern: Pattern, value_type: ValueType, source_offset: u32, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            held: ValueType = followed_type(value_type, structs)
+            match struct_shaped_pattern(pattern, structs):
+                Pattern.Wildcard | Pattern.Binding(_):
+                    return true
+                Pattern.As(_, inner):
+                    return inner.count == 1 and can_match_part(inner[0], value_type, source_offset, structs)
+                Pattern.Struct(path, fields):
+                    return false if held.kind != TypeKind.Struct or struct_index_of(structs, path) != held.bits.i64()
+                    for field in fields |structs|:
+                        inner: Pattern = pattern_of_field(field)
+                        continue if inner is Pattern.Wildcard
+                        position: i64 = field_named_by(field, held, structs)
+                        return false if position < 0 or inner is Pattern.Field(_, _)
+                        return false if not can_match_part(inner, field_type_at(held, position.usize(), structs), source_offset, structs)
+                    return true
+                Pattern.Tuple(columns):
+                    return false if held.kind != TypeKind.Struct or structs.records.field_count[held.bits.usize()] != columns.count
+                    for column_index, column in columns.enumerate() |structs|:
+                        return false if not can_match_part(column, field_type_at(held, column_index.usize(), structs), source_offset, structs)
+                    return true
+                Pattern.Variant(path, fields) if held.kind == TypeKind.PayloadEnum:
+                    return can_match_payload(path, fields, held, source_offset, structs)
+                Pattern.Literal(_):
+                    return is_integer_type(held) or held.kind in {TypeKind.Bool, TypeKind.Float, TypeKind.CStr, TypeKind.SView}
+                Pattern.Or(options):
+                    return options.count > 0 and all option in options where not pattern_binds(option) and can_match_part(option, value_type, source_offset, structs)
+                Pattern.Variant(_, fields):
+                    return is_integer_type(held) and fields.count == 0
+                Pattern.Range(_, _, _):
+                    return is_integer_type(held)
+                Pattern.Pin(_):
+                    return is_integer_type(held) or held.kind == TypeKind.Bool
+                _:
+                    return false
+
+        # Whether PATTERN gives a name to what it matches. In `A | B` no option may.
+        def pattern_binds(pattern: Pattern) -> bool can[Abort.Panic]:
+            match pattern:
+                Pattern.Binding(_) | Pattern.As(_, _) | Pattern.TypeBind(_, _): true
+                Pattern.Field(_, parts) | Pattern.Struct(_, parts) | Pattern.Variant(_, parts) | Pattern.Tuple(parts) | Pattern.Or(parts): any part in parts where pattern_binds(part)
+                _: false
+
+        # The types that the FIELDS of a pattern for the variant PATH stand for, in order: those of
+        # its payload, or the whole payload where one pattern stands for several fields. Empty where
+        # they do not fit the variant.
+        def payload_part_types(path: sview @source, fields: darray[Pattern], source_offset: u32, structs: mutable StructTable&) -> darray[ValueType] can[Abort.Panic, Memory.Allocate]:
+            slot: i64 = penum_slot_of_path_at(path, source_offset, structs)
+            return [] if slot < 0
+            start: usize = structs.payload_enums.penum_field_type_start[slot.usize()]
+            count: usize = structs.payload_enums.penum_field_type_count[slot.usize()]
+            return [penum_payload_of_path_at(path, source_offset, structs)] if fields.count == 1 and count != 1
+            return [] if fields.count != count
+            [copied_type(structs.payload_enums.penum_field_types[start + index]) for index in 0..<count]
+
+        # FIELDS of a pattern for the variant PATH in the order in which they are declared, where some
+        # carry a label. A field that none of them names is not tested; none come back where a label
+        # names no field.
+        def fields_in_order(path: sview @source, fields: darray[Pattern], source_offset: u32, structs: mutable StructTable&) -> darray[Pattern] @source can[Abort.Panic, Memory.Allocate]:
+            return [field for field in fields] if not any field in fields where field is Pattern.Field(_, _)
+            slot: i64 = penum_slot_of_path_at(path, source_offset, structs)
+            return [] if slot < 0
+            start: usize = structs.payload_enums.penum_field_type_start[slot.usize()]
+            count: usize = structs.payload_enums.penum_field_type_count[slot.usize()]
+            names: darray[sview] = [structs.payload_enums.penum_field_flat_names[start + index] for index in 0..<count]
+            return [] if any field in fields where not is_known_label(field, names)
+            [field_labelled(names[index], index, fields) for index in 0..<count]
+
+        def is_known_label(field: Pattern, names: darray[sview]) -> bool can[Abort.Panic]:
+            match field:
+                Pattern.Field(label, _): any name in names where name == label
+                _: true
+
+        # What FIELDS test the field NAME with, the one at POSITION.
+        def field_labelled(name: sview, position: usize, fields: darray[Pattern]) -> Pattern can[Abort.Panic]:
+            for field in fields:
+                return pattern_of_field(field) if field is Pattern.Field(label, _) and label == name
+            return fields[position] if position < fields.count and not (fields[position] is Pattern.Field(_, _))
+            Pattern.Wildcard
+
+        def can_match_payload(path: sview @source, written: darray[Pattern], matched_type: ValueType, source_offset: u32, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            return false if matched_variant_index(path, matched_type, source_offset, structs) < 0
+            return true if variant_fields_all_wildcard(written)
+            fields: darray[Pattern] = fields_in_order(path, written, source_offset, structs)
+            types: darray[ValueType] = payload_part_types(path, fields, source_offset, structs)
+            return false if types.count != fields.count
+            for index, field in fields.enumerate() |structs|:
+                return false if types[index.usize()].kind == TypeKind.Unmodeled
+                return false if not can_match_part(field, types[index.usize()], source_offset, structs)
+            true
+
+        # Goes on only where HIT holds, and to NEXT otherwise.
+        def match_goes_on_where(hit: LLVMValueRef, next: LLVMBasicBlockRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic]:
+            matched: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder)), "match.part")
+            _ = LLVMBuildCondBr(builder, hit, matched, next)
+            LLVMPositionBuilderAtEnd(builder, matched)
+
+        # Gives NAME a copy of what lies at PLACE.
+        def bind_matched(name: sview @source, place: MatchedPlace, local_scope: mutable Scope&, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            storage: mutable darray[u8] = []
+            held_type: LLVMTypeRef = llvm_type_of(place.value_type, structs, ctx)
+            slot: LLVMValueRef = build_entry_alloca(builder, held_type, sview_to_cstr(name, storage))
+            _ = LLVMBuildStore(builder, LLVMBuildLoad2(builder, held_type, place.address, "match.bound"), slot)
+            declare_value(local_scope, name, slot, place.value_type, structs, ctx, builder)
+
+        # Whether PATTERN tests parts of its own within an option of `A | B`.
+        def tests_parts(pattern: Pattern) -> bool can[Abort.Panic]:
+            match pattern:
+                Pattern.Variant(_, parts) | Pattern.Struct(_, parts) | Pattern.Tuple(parts): parts.count > 0
+                _: false
+
+        # Tests PATTERN on what lies at PLACE and binds its names: control goes on where it
+        # matches, and to NEXT where it does not. False where there is no test for it, which
+        # can_match_part tells beforehand.
+        def matches_part(pattern: Pattern, place: MatchedPlace, next: LLVMBasicBlockRef, source_offset: u32, local_scope: mutable Scope&, structs: mutable StructTable&, runtime: Runtime&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            tested: Pattern = struct_shaped_pattern(pattern, structs)
+            match tested:
+                Pattern.Wildcard:
+                    return true
+                Pattern.Binding(name):
+                    bind_matched(name, place, local_scope, structs, ctx, builder)
+                    return true
+                Pattern.As(name, inner):
+                    return false if inner.count != 1 or not matches_part(inner[0], place, next, source_offset, local_scope, structs, runtime, ctx, builder)
+                    bind_matched(name, place, local_scope, structs, ctx, builder)
+                    return true
+                Pattern.Struct(_, fields):
+                    structure: MatchedPlace = followed_place(place, structs, ctx, builder)
+                    for field in fields |local_scope, structs|:
+                        inner: Pattern = pattern_of_field(field)
+                        continue if inner is Pattern.Wildcard
+                        check_lowered_private_field(structure.value_type, field_name_in(field), structs.diagnostics.statement_position.line, structs)
+                        position: i64 = field_named_by(field, structure.value_type, structs)
+                        return false if position < 0
+                        part: MatchedPlace = field_place(structure, position.usize(), structs, ctx, builder)
+                        return false if not matches_part(inner, part, next, source_offset, local_scope, structs, runtime, ctx, builder)
+                    return true
+                Pattern.Tuple(columns):
+                    tuple: MatchedPlace = followed_place(place, structs, ctx, builder)
+                    for index, column in columns.enumerate() |local_scope, structs|:
+                        part: MatchedPlace = field_place(tuple, index.usize(), structs, ctx, builder)
+                        return false if not matches_part(column, part, next, source_offset, local_scope, structs, runtime, ctx, builder)
+                    return true
+                Pattern.Or(options) if any option in options where tests_parts(option):
+                    return matches_an_option(options, place, next, source_offset, local_scope, structs, runtime, ctx, builder)
+                Pattern.Variant(_, _) | Pattern.Or(_) if followed_type(place.value_type, structs).kind == TypeKind.PayloadEnum:
+                    return matches_variant(tested, followed_place(place, structs, ctx, builder), next, source_offset, local_scope, structs, runtime, ctx, builder)
+                _:
+                    value: LLVMValueRef = LLVMBuildLoad2(builder, llvm_type_of(place.value_type, structs, ctx), place.address, "match.value")
+                    hit: LLVMValueRef? = value_hit(tested, value, place.value_type, source_offset, local_scope, structs, runtime, ctx, builder)
+                    if hit is found:
+                        match_goes_on_where(found, next, ctx, builder)
+                        return true
+                    return false
+
+        # The same for `A | B`, whose OPTIONS are tried in order. None of them binds a name.
+        def matches_an_option(options: darray[Pattern], place: MatchedPlace, next: LLVMBasicBlockRef, source_offset: u32, local_scope: mutable Scope&, structs: mutable StructTable&, runtime: Runtime&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            function: LLVMValueRef = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+            matched: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "match.option")
+            for option in options |local_scope, structs|:
+                other: LLVMBasicBlockRef = LLVMAppendBasicBlockInContext(ctx, function, "match.other")
+                return false if not matches_part(option, place, other, source_offset, local_scope, structs, runtime, ctx, builder)
+                _ = LLVMBuildBr(builder, matched)
+                LLVMPositionBuilderAtEnd(builder, other)
+            _ = LLVMBuildBr(builder, next)
+            LLVMPositionBuilderAtEnd(builder, matched)
+            true
+
+        def field_name_in(pattern: Pattern) -> sview @source can[Abort.Panic]:
+            match pattern:
+                Pattern.Field(name, _): name
+                _: ""
+
+        # Whether VALUE, no struct and no enum with a payload, passes the test PATTERN.
+        def value_hit(pattern: Pattern, value: LLVMValueRef, value_type: ValueType, source_offset: u32, local_scope: mutable Scope&, structs: mutable StructTable&, runtime: Runtime&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return payload_pattern_hit(pattern, value, value_type, structs, runtime, ctx, builder) if tests_literal(pattern)
+            compared_as: LLVMTypeRef = llvm_type_of(value_type, structs, ctx)
+            match pattern:
+                Pattern.Or(options): emit_or_pattern_hit(options, value, value_type, false, compared_as, local_scope, structs, ctx, builder, source_offset)
+                _: emit_simple_pattern_hit(pattern, value, value_type, false, compared_as, local_scope, structs, ctx, builder, source_offset)
+
+        # The same for a part that is an enum with a payload: its tag, and then the fields that a
+        # single variant names.
+        def matches_variant(pattern: Pattern, place: MatchedPlace, next: LLVMBasicBlockRef, source_offset: u32, local_scope: mutable Scope&, structs: mutable StructTable&, runtime: Runtime&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            enum_type: LLVMTypeRef = llvm_type_of(place.value_type, structs, ctx)
+            tag_type: LLVMTypeRef = LLVMInt32TypeInContext(ctx)
+            tag: LLVMValueRef = LLVMBuildLoad2(builder, tag_type, LLVMBuildStructGEP2(builder, enum_type, place.address, 0, "match.tag"), "match.tag.value")
+            tag_hit: LLVMValueRef? = match pattern:
+                Pattern.Variant(path, _): emit_simple_pattern_hit(Pattern.Variant(path, []), tag, place.value_type, true, tag_type, local_scope, structs, ctx, builder, source_offset)
+                Pattern.Or(options): emit_or_pattern_hit(options, tag, place.value_type, true, tag_type, local_scope, structs, ctx, builder, source_offset)
+                _: null
+            if tag_hit is hit:
+                match_goes_on_where(hit, next, ctx, builder)
+            else:
+                return false
+            match pattern:
+                Pattern.Variant(path, written) if not variant_fields_all_wildcard(written):
+                    fields: darray[Pattern] = fields_in_order(path, written, source_offset, structs)
+                    payload: LLVMValueRef = LLVMBuildStructGEP2(builder, enum_type, place.address, 1, "match.payload")
+                    types: darray[ValueType] = payload_part_types(path, fields, source_offset, structs)
+                    return false if types.count != fields.count
+                    return matches_part(fields[0], MatchedPlace{address: payload, value_type: types[0]}, next, source_offset, local_scope, structs, runtime, ctx, builder) if fields.count == 1
+                    fields_type: LLVMTypeRef = penum_field_tuple_type(penum_slot_of_path_at(path, source_offset, structs).usize(), structs, ctx)
+                    for index, field in fields.enumerate() |local_scope, structs|:
+                        part: MatchedPlace = MatchedPlace{address: LLVMBuildStructGEP2(builder, fields_type, payload, index.u32(), "match.payload.field"), value_type: types[index.usize()]}
+                        return false if not matches_part(field, part, next, source_offset, local_scope, structs, runtime, ctx, builder)
+                _:
+                    pass
+            true

@@ -1,0 +1,237 @@
+# Stage1 backend — why a function was declined, and where. The dispatchers note the innermost
+# expression or statement without native code; an emitter that knows better says so with
+# decline_with_reason. The module keeps one note for each declined function, which the driver
+# prints with its place in the source.
+# Part of `module Backend` (see codegen.elisa).
+
+const module DeclineNoteField:
+    # The six numbers of the place come first (recorded_position_fields).
+    MESSAGE: u32 = 6
+    COUNT: u32 = 7
+
+extend Backend:
+    private:
+        # Declines with a reason the reader can act on. The first such reason counts; it takes the
+        # place of an expression or a statement noted before it, which may belong to an attempt
+        # that another one replaced.
+        def decline_with_reason(position: Ast::Pos, reason: sview, structs: mutable StructTable&) -> void:
+            return if structs.diagnostics.declined_part.explained
+            structs.diagnostics.decline_line <- position.line
+            structs.diagnostics.decline_kind <- reason
+            structs.diagnostics.declined_part <- DeclinedPart{position: position, explained: true}
+
+        def forget_decline(structs: mutable StructTable&) -> void:
+            structs.diagnostics.decline_line <- 0
+            structs.diagnostics.decline_kind <- ""
+            structs.diagnostics.declined_part <- DeclinedPart{}
+
+        # Notes EXPRESSION, of which a value of type EXPECTED was wanted, unless a part of it has
+        # been noted already.
+        def remember_expression_decline(expression: Expr, expected: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            remember_region_uninferable_call(expression, structs)
+            return if structs.diagnostics.decline_line != 0
+            if expression is Expr.StaticEffectCall(_, _, _, _, _, _):
+                decline_with_reason(Ast::expr_pos(expression), backend_expression_kind(expression), structs)
+                return
+            structs.diagnostics.decline_line <- backend_expression_line(expression)
+            structs.diagnostics.decline_kind <- backend_expression_kind(expression)
+            _ = dbg_expression_decline(expression, structs.diagnostics.decline_line, structs.diagnostics.decline_kind)
+            operand: Expr = declined_operand(expression)
+            operand_type: ValueType = unmodeled_type() if operand is Expr.Absent else expression_type(operand, local_scope, fns, structs, generics)
+            structs.diagnostics.declined_part <- DeclinedPart{position: Ast::expr_pos(expression), action: declined_action(expression), name: declined_name(expression), operand_type: operand_type, expected: copied_type(expected)}
+
+        def remember_statement_decline(statement: Stmt, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            # A call statement can decline without passing through expression dispatch; it
+            # still names the call an uninferable region was recorded for.
+            if statement is Stmt.Expr(statement_expression, _):
+                remember_region_uninferable_call(statement_expression, structs)
+            # Preserve the first leaf expression when one has already identified the actual
+            # backend gap: `x[i] <- f(y)` is not actionable when the failure is the call or the
+            # index expression inside it.
+            return if structs.diagnostics.decline_line != 0
+            structs.diagnostics.decline_line <- backend_statement_line(statement)
+            structs.diagnostics.decline_kind <- backend_statement_kind(statement)
+            operand: Expr = match statement:
+                Stmt.Match(scrutinee, _, _): scrutinee
+                Stmt.For(_, _, iterable, _, _): iterable
+                Stmt.Assign(target, _, _, _): target
+                _: Expr.Absent
+            action: sview = match statement:
+                Stmt.Match(_, _, _): "it matches"
+                Stmt.For(_, _, _, _, _): "it goes through"
+                Stmt.Assign(_, _, _, _): "it writes to"
+                _: ""
+            operand_type: ValueType = unmodeled_type() if operand is Expr.Absent else expression_type(operand, local_scope, fns, structs, generics)
+            structs.diagnostics.declined_part <- DeclinedPart{position: backend_statement_position(statement), action: action, operand_type: operand_type}
+
+        # The part of EXPRESSION whose type says most about why it has no native code.
+        def declined_operand(expression: Expr) -> Expr:
+            match expression:
+                Expr.Index(object, _, _) | Expr.IndexN(object, _, _) | Expr.Slice(object, _, _, _) | Expr.Field(object, _, _): object
+                Expr.Binary(left, _, _, _): left
+                Expr.Unary(_, operand, _) | Expr.Paren(operand, _) | Expr.Move(operand, _): operand
+                Expr.Match(scrutinee, _, _) | Expr.Catch(scrutinee, _, _): scrutinee
+                _: Expr.Absent
+
+        # What EXPRESSION does with that part, or "" where it has none.
+        def declined_action(expression: Expr) -> sview:
+            match expression:
+                Expr.Index(_, _, _) | Expr.IndexN(_, _, _): "it indexes"
+                Expr.Slice(_, _, _, _): "it takes a slice of"
+                Expr.Field(_, _, _): "it reads a field of"
+                Expr.Binary(_, _, _, _): "its left side is"
+                Expr.Unary(_, _, _) | Expr.Paren(_, _) | Expr.Move(_, _): "its operand is"
+                Expr.Match(_, _, _): "it matches"
+                Expr.Catch(_, _, _): "it catches the errors of"
+                _: ""
+
+        # The name that EXPRESSION calls or reads, or "".
+        def declined_name(expression: Expr) -> sview:
+            match expression:
+                Expr.Call(_, _, _, _) | Expr.Ident(_, _) | Expr.Field(_, _, _) | Expr.Scope(_, _, _): called_name(expression)
+                _: ""
+
+        # `the index expression has no native code: it indexes a value of type `usize[3]`` for
+        # what is noted, or the reason that an emitter gave.
+        def append_decline_reason(structs: mutable StructTable&, out: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            part: DeclinedPart = structs.diagnostics.declined_part
+            if structs.diagnostics.decline_kind == "":
+                out.extend("the backend declined it without noting which part it has no native code for")
+                return
+            if part.explained:
+                out.extend(structs.diagnostics.decline_kind)
+                return
+            out.extend("this ")
+            out.extend(structs.diagnostics.decline_kind)
+            if part.name != "":
+                out.extend(", `")
+                out.extend(part.name)
+                out.extend("`,")
+            out.extend(" has no native code")
+            if part.action != "":
+                out.extend(": ")
+                out.extend(part.action)
+                out.extend(" a value ")
+                append_type_or_unknown(part.operand_type, structs, out)
+            if part.expected.kind != TypeKind.Unmodeled:
+                if part.action != "":
+                    out.extend(", and")
+                else:
+                    out.extend(":")
+                out.extend(" its result is to be ")
+                append_type_or_unknown(part.expected, structs, out)
+
+        def append_type_or_unknown(value_type: ValueType, structs: mutable StructTable&, out: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            if value_type.kind == TypeKind.Unmodeled:
+                out.extend("whose type the backend cannot tell")
+                return
+            out.extend("of type `")
+            append_type_spelling(value_type, structs, out)
+            out.extend("`")
+
+        # VALUE_TYPE as a program writes it, such as `darray[(count: i64, ready: bool)]`.
+        def append_type_spelling(value_type: ValueType, structs: mutable StructTable&, out: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            if is_const_enum_type(value_type) and value_type.enum_id.usize() <= structs.const_enums.enum_names.count:
+                out.extend(structs.const_enums.enum_names[value_type.enum_id.usize() - 1])
+                return
+            match value_type.kind:
+                TypeKind.Array:
+                    append_type_spelling(array_element_of(value_type, structs), structs, out)
+                    out.extend("[")
+                    append_usize_decimal(structs.interned_types.array_extents[value_type.bits.usize()].usize(), out)
+                    out.extend("]")
+                TypeKind.DArray:
+                    append_wrapped_type("darray[", darray_element_of(value_type, structs), "]", structs, out)
+                TypeKind.View:
+                    append_wrapped_type("view[", view_element_of(value_type, structs), "]", structs, out)
+                TypeKind.Ref:
+                    append_wrapped_type("", ref_target_of(value_type, structs), "&", structs, out)
+                TypeKind.Optional:
+                    append_wrapped_type("", optional_payload_of(value_type, structs), "?", structs, out)
+                TypeKind.ErrorUnion:
+                    append_wrapped_type("", error_union_payload_of(value_type, structs), " error[", structs, out)
+                    out.extend(error_union_family_of(value_type, structs))
+                    out.extend("]")
+                TypeKind.Struct if is_tuple_type(value_type, structs):
+                    append_tuple_spelling(value_type.bits.usize(), structs, out)
+                TypeKind.PayloadEnum:
+                    out.extend(structs.payload_enums.penum_names[value_type.bits.usize()])
+                TypeKind.PackedEnum:
+                    out.extend(structs.packed_enums.packed_names[value_type.bits.usize()])
+                TypeKind.PackedStore:
+                    out.extend(structs.packed_enums.packed_names[value_type.bits.usize()])
+                    out.extend(".Store")
+                TypeKind.Arena: out.extend("Arena")
+                TypeKind.CStr: out.extend("cstr")
+                TypeKind.SView: out.extend("sview")
+                TypeKind.Void: out.extend("void")
+                TypeKind.PyObject: out.extend("py::Object")
+                TypeKind.Fn: out.extend("fn")
+                _: packed_elisa_type_name(value_type, structs, out)
+
+        def append_wrapped_type(before: sview, inner: ValueType, after: sview, structs: mutable StructTable&, out: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            out.extend(before)
+            append_type_spelling(inner, structs, out)
+            out.extend(after)
+
+        def append_tuple_spelling(slot: usize, structs: mutable StructTable&, out: mutable darray[u8]&) -> void can[Abort.Panic, Memory.Allocate]:
+            start: usize = structs.records.field_start[slot]
+            out.extend("(")
+            for position in 0..<structs.records.field_count[slot] |structs, out|:
+                out.extend(", ") if position > 0
+                label: sview = structs.records.field_names[start + position]
+                if label != positional_tuple_label(position):
+                    out.extend(label)
+                    out.extend(": ")
+                append_type_spelling(copied_type(structs.records.field_types[start + position]), structs, out)
+            out.extend(")")
+
+        # `!elisa.decline_note`: the place and the reason of the decline of the body of NAME.
+        def record_decline_note(name: sview, structs: mutable StructTable&, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            reason: mutable darray[u8] = []
+            append_decline_reason(structs, reason)
+            place: Ast::Pos = structs.diagnostics.declined_part.position if structs.diagnostics.declined_part.position.line != 0 else structs.diagnostics.declaration_position
+            record_note_at(place, name, bytes_view_range(reason, 0, reason.count), m, ctx)
+
+        # A function that has no entry to call, because its declaration could not be translated.
+        def record_declined_declaration(name: sview, position: Ast::Pos, reason: sview, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            record_declined_function(name, m, ctx)
+            record_note_at(position, name, reason, m, ctx)
+
+        def record_note_at(position: Ast::Pos, name: sview, reason: sview, m: LLVMModuleRef, ctx: LLVMContextRef) -> void can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            message: mutable darray[u8] = []
+            message.extend("note: `")
+            message.extend(name)
+            message.extend("` is declined: ")
+            message.extend(reason)
+            fields: mutable darray[LLVMValueRef] = recorded_position_fields(position, ctx)
+            fields.push(region_uninferable_text(bytes_view_range(message, 0, message.count), ctx))
+            add_recorded_node(m, "elisa.decline_note", fields, ctx)
+
+        const SIGNATURE_NOT_TRANSLATED: sview = "a type in its signature has no native form"
+        const VARIANT_OF_OTHER_TYPE: sview = "this variant does not belong to the type of the value that is tested"
+        const VALUE_OF_OTHER_ENUM: sview = "a value of another enum is needed here"
+        const EXPORT_WITHOUT_TARGET: sview = "it exports a function that has no native entry"
+        const EXPORT_NOT_WRAPPED: sview = "its signature or that of its target has no form in the C interface"
+
+    public:
+        # The first part of a function that the backend had no native code for.
+        struct DeclinedPart:
+            position: mutable Ast::Pos = Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
+            # What it does with a value of OPERAND_TYPE, such as "it indexes", or "".
+            action: mutable sview = ""
+            name: mutable sview = ""
+            operand_type: mutable ValueType = ValueType{kind: TypeKind.Unmodeled, bits: 0}
+            expected: mutable ValueType = ValueType{kind: TypeKind.Unmodeled, bits: 0}
+            # Whether an emitter gave the reason itself, in decline_kind.
+            explained: mutable bool = false
+
+        def decline_note_count(m: LLVMModuleRef) -> u32:
+            LLVMGetNamedMetadataNumOperands(m, "elisa.decline_note")
+
+        # Note INDEX (below decline_note_count): its text, appended to MESSAGE, and its place.
+        def decline_note_entry(m: LLVMModuleRef, index: u32, message: mutable darray[u8]&) -> Ast::Pos can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            fields: darray[LLVMValueRef] = recorded_node_fields(recorded_node(m, "elisa.decline_note", index), DeclineNoteField::COUNT)
+            return Ast::pos_at_line(0) if fields.count == 0
+            append_region_uninferable_text(fields[DeclineNoteField::MESSAGE.usize()], message)
+            recorded_position(fields)

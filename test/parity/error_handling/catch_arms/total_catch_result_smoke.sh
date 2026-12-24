@@ -69,6 +69,7 @@ unrelated='catch arm "Problem.Odd" does not match'
 expect_refusal incomplete_stored_union_catch "$incomplete"
 expect_refusal incomplete_stored_union_statement_catch "$incomplete"
 expect_refusal incomplete_overloaded_callee_catch "$incomplete"
+expect_refusal incomplete_function_value_catch "$incomplete"
 expect_refusal guarded_payload_arm_catch "$incomplete"
 expect_refusal unrelated_arm_stored_union_catch "$unrelated"
 expect_refusal unrelated_arm_overloaded_callee_catch "$unrelated"

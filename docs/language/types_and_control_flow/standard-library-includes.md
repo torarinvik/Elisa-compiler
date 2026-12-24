@@ -29,6 +29,26 @@ point into its own copy.
 
 Checked by `test/parity/driver_and_tooling/intermediate_formats_and_projects/std_include_prefix_smoke.sh`.
 
+## Infinities and numbers that are none
+
+`std:elisacore_float_kinds.elisa` holds the infinities and tells what a floating-point number is,
+for `f64` and `f32`:
+
+```elisa
+include "std:elisacore_float_kinds.elisa"
+
+def least(losses: view[f64]) -> f64:
+    for loss in losses |best: f64 = Floats::INFINITY| -> best:
+        best <- loss if Floats::is_finite(loss) and loss < best
+```
+
+The constants are `INFINITY`, `NEGATIVE_INFINITY`, `INFINITY_F32` and `NEGATIVE_INFINITY_F32`; the
+functions are `is_finite` and `is_nan`. The functions read the bits of the number, so their answers
+stay right under `-ffast-math`, which drops a comparison such as `value != value`. They call no
+library function and work the same in a WebAssembly module.
+
+Checked by `test/parity/runtime_library/numbers/float_kinds_smoke.sh`.
+
 ## Including a library installed elsewhere
 
 A library of Elisa sources that is installed apart from the program, such as a package's

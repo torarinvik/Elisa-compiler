@@ -1,0 +1,99 @@
+# `match reason:` and `reason is Family.Variant`, where `catch f(): … error reason:` caught REASON
+# from a function that raises errors of several families. The arms may name only some of the
+# families, so they are judged against the errors that `f` can raise.
+extend Semantic:
+    private:
+        # Remember that the arm PATTERN of a `catch` over GUARDED gives the whole error a name, the
+        # binding in ROW.
+        def note_caught_name(pattern: Ast::Pattern, guarded: Ast::Expr, binding_ids: darray[BindingId]&, row: usize, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if pattern is Ast::Pattern.TypeBind(type_name, _) and type_name == "error" and row < binding_ids.count:
+                    table.caught_names <- table.caught_names.push(CaughtName{binding_id: binding_ids[row], guarded: guarded})
+
+        # Keep a `match` over SCRUTINEE until the function is resolved: over a call, or over a name
+        # in scope, the last of NAMES that is spelled so.
+        def note_matched_value(scrutinee: Ast::Expr, arms: darray[Ast::MatchArm], position: Ast::Pos, names: darray[sview @source]&, binding_ids: darray[BindingId]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                table <- note_matched_call(scrutinee, table)
+                if named_binding(scrutinee, names, binding_ids) is binding_id:
+                    table.matched_names <- table.matched_names.push(MatchedName{binding_id: binding_id, arms: arms, pos: position})
+
+        # Keep `TESTED is TARGET` until then, and refuse a TARGET that names a whole family.
+        def note_tested_value(tested: Ast::Expr, target: Ast::Expr, names: darray[sview @source]&, binding_ids: darray[BindingId]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match target:
+                    Expr.Paren(inner, _):
+                        table <- note_tested_value(tested, inner, names, binding_ids, table)
+                    Expr.Binary(left, TokenKind.Pipe | TokenKind.Or, right, _):
+                        table <- note_tested_value(tested, left, names, binding_ids, table)
+                        table <- note_tested_value(tested, right, names, binding_ids, table)
+                    Expr.Ident(name, position) | Expr.Scope(_, name, position):
+                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ErrorFamilyTest, name: name, pos: position, line: position.line, expected: "", actual: ""}) if is_error_family(name, table)
+                    Expr.Call(callee, _, _, _) if callee is Ast::Expr.Field(_, _, _):
+                        table <- note_tested_value(tested, callee, names, binding_ids, table)
+                    Expr.Field(_, _, position):
+                        if named_binding(tested, names, binding_ids) is binding_id:
+                            table.tested_names <- table.tested_names.push(TestedName{binding_id: binding_id, target: target, pos: position})
+                    _:
+                        pass
+
+        # The binding that VALUE names, the innermost of that name.
+        def named_binding(value: Ast::Expr, names: darray[sview @source]&, binding_ids: darray[BindingId]&) -> BindingId?:
+            can Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _):
+                        return named_binding(inner, names, binding_ids)
+                    Expr.Ident(name, _):
+                        for index in 0..<binding_ids.count |found: BindingId? = null| -> found:
+                            found <- binding_ids[index] if index < names.count and names[index] == name
+                    _:
+                        return null
+
+        # Whether NAME, `Family` or `Module::Family`, is declared as `error Family:`.
+        def is_error_family(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                any annotation in table.protocol_annotations where annotation.owner == "__error_set_decl" and names_family_of_module(name, annotation.name, annotation.module)
+
+        # Judge what was kept in the function just resolved.
+        def resolve_matched_errors(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for index in 0..<table.caught_names.count |table|:
+                    caught: CaughtName = table.caught_names[index]
+                    errors: mutable darray[CaughtVariant] = []
+                    known: bool = collect_caught_variants(file, caught.guarded, errors, 1, table) can Global{Read,Write}
+                    continue if not known or not (any error_variant in errors where error_variant.family != errors[0].family or error_variant.module != errors[0].module)
+                    for matched_index in 0..<table.matched_names.count |table|:
+                        matched: MatchedName = table.matched_names[matched_index]
+                        table <- judge_match_of_errors(matched, errors, table) if ownership_binding_ids_equal(matched.binding_id, caught.binding_id)
+                    for tested_index in 0..<table.tested_names.count |table|:
+                        tested: TestedName = table.tested_names[tested_index]
+                        table <- judge_test_of_errors(tested, errors, table) if ownership_binding_ids_equal(tested.binding_id, caught.binding_id)
+                table.caught_names <- table.caught_names.truncate(0)
+                table.matched_names <- table.matched_names.truncate(0)
+                table.tested_names <- table.tested_names.truncate(0)
+
+        # Report the arms that no error of ERRORS takes, and the first error that no arm takes.
+        def judge_match_of_errors(matched: MatchedName, errors: darray[CaughtVariant], table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for arm in matched.arms |table|:
+                    table <- report_arm_outside_errors(arm.pattern, errors, matched.pos.line, table)
+                return if match_has_catch_all(matched.arms)
+                for error_variant in errors |table|:
+                    continue if any arm in matched.arms where arm_takes_error(arm, error_variant, table.current_module)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.NonExhaustiveMatch, name: error_variant.family, pos: matched.pos, line: matched.pos.line, expected: error_variant.name, actual: "variants", detail: error_variant.family})
+                    return
+
+        def arm_takes_error(arm: Ast::MatchArm, error_variant: CaughtVariant, module: sview) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return false if not (arm.guard is Ast::Expr.Absent or arm.guard is Ast::Expr.Invalid)
+                progress_catch_pattern_covers_declared_variant(arm.pattern, error_variant.module, error_variant.family, error_variant.name, error_variant.allow_short, module)
+
+        # Report a test for a variant that none of ERRORS is.
+        def judge_test_of_errors(tested: TestedName, errors: darray[CaughtVariant], table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if tested.target is Ast::Expr.Field(family, variant, _):
+                    family_name: sview @source = match family:
+                        Expr.Ident(name, _) | Expr.Scope(_, name, _): name
+                        _: ""
+                    is_held: bool = any error_variant in errors where error_variant.name == variant and error_variant.family == family_name
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.ErrorNeverHeld, name: variant, pos: tested.pos, line: tested.pos.line, expected: family_name, actual: ""}) if is_error_family(family_name, table) and not is_held

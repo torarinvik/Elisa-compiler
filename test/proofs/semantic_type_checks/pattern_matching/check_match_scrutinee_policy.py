@@ -85,9 +85,9 @@ negative_text = NEGATIVE.read_text()
 
 expected_policy = '''
 def kind_is_unmatchable(kind: Semantic::SemTypeKind) -> bool:
-    ensure result == (kind == Semantic::SemTypeKind.Float or kind == Semantic::SemTypeKind.Bool)
+    ensure result == (kind == Semantic::SemTypeKind.Float)
     return match kind:
-        Semantic::SemTypeKind.Float | Semantic::SemTypeKind.Bool: true
+        Semantic::SemTypeKind.Float: true
         _: false
 '''
 if "moduleSemanticMatchScrutineePolicy:" not in compact(policy_text):
@@ -227,22 +227,22 @@ if 'include "../../../../src/semantic/symbol_table/semantic_types.elisa"' not in
     raise SystemExit("match-scrutinee fixtures must import the production type and policy")
 positive_names = {
     "unmatchable_kind_classifier_is_exact",
-    "float_and_bool_kinds_are_unmatchable",
-    "integer_string_char_and_named_kinds_are_not_in_this_classifier",
+    "float_kind_is_unmatchable",
+    "integer_bool_string_char_and_named_kinds_are_not_in_this_classifier",
     "void_stays_with_its_separate_scrutinee_diagnostic",
 }
 negative_names = {
     "false_claim_float_scrutinee_is_matchable",
-    "false_claim_bool_scrutinee_is_matchable",
+    "false_claim_bool_scrutinee_is_unmatchable",
     "false_claim_integer_scrutinee_is_unmatchable",
 }
 if declarations(positive_text) != positive_names or declarations(negative_text) != negative_names:
     raise SystemExit("match-scrutinee proof declaration inventory changed")
 
 positive_claims = {
-    "unmatchable_kind_classifier_is_exact": 'SemanticMatchScrutineePolicy::kind_is_unmatchable(kind)==(kind==Semantic::SemTypeKind.Floatorkind==Semantic::SemTypeKind.Bool)',
-    "float_and_bool_kinds_are_unmatchable": 'SemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Float)andSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Bool)',
-    "integer_string_char_and_named_kinds_are_not_in_this_classifier": 'notSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Int)andnotSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.String)andnotSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Char)andnotSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Named)',
+    "unmatchable_kind_classifier_is_exact": 'SemanticMatchScrutineePolicy::kind_is_unmatchable(kind)==(kind==Semantic::SemTypeKind.Float)',
+    "float_kind_is_unmatchable": 'SemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Float)',
+    "integer_bool_string_char_and_named_kinds_are_not_in_this_classifier": 'notSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Int)andnotSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Bool)andnotSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.String)andnotSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Char)andnotSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Named)',
     "void_stays_with_its_separate_scrutinee_diagnostic": 'notSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Void)',
 }
 for name, claim in positive_claims.items():
@@ -251,7 +251,7 @@ for name, claim in positive_claims.items():
         raise SystemExit(f"positive proof {name} no longer establishes its source-bound claim")
 negative_claims = {
     "false_claim_float_scrutinee_is_matchable": 'notSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Float)',
-    "false_claim_bool_scrutinee_is_matchable": 'notSemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Bool)',
+    "false_claim_bool_scrutinee_is_unmatchable": 'SemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Bool)',
     "false_claim_integer_scrutinee_is_unmatchable": 'SemanticMatchScrutineePolicy::kind_is_unmatchable(Semantic::SemTypeKind.Int)',
 }
 for name, claim in negative_claims.items():

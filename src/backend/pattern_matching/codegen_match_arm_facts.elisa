@@ -28,6 +28,7 @@ extend Backend:
         # here (aggregates) -- the caller declines rather than treating it as `_`.
         def payload_literal_hit(text: sview, value: LLVMValueRef, value_type: ValueType, structs: mutable StructTable&, runtime: Runtime&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return sview_literal_hit(text, value, value_type, structs, runtime, ctx, builder) if value_type.kind == TypeKind.SView
+            return cstr_literal_hit(text, value, runtime, ctx, builder) if value_type.kind == TypeKind.CStr
             if value_type.kind == TypeKind.Bool:
                 return null if text != "true" and text != "false"
                 return LLVMBuildICmp(builder, 32, value, llvm_constant_integer(LLVMTypeOf(value), 1 if text == "true" else 0, 0), "match.lit.bool")
@@ -42,15 +43,42 @@ extend Backend:
             note_literal_width(literal, value_type, structs.diagnostics.statement_position, false, structs)
             return LLVMBuildICmp(builder, 32, value, llvm_constant_integer(LLVMTypeOf(value), literal.u64(), 1), "match.lit.eq")
 
+        # Whether the text VALUE reads as the literal TEXT does.
+        def cstr_literal_hit(text: sview, value: LLVMValueRef, runtime: Runtime&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            storage: mutable darray[u8] = []
+            if string_pattern_content_cstr(text, storage) is written:
+                arguments: mutable darray[LLVMValueRef] = [value, LLVMBuildGlobalStringPtr(builder, written, "match.lit.text")]
+                is_equal: LLVMValueRef = LLVMBuildCall2(builder, runtime.streq_type, runtime.streq, (&arguments[0]).cast[void&], 2, "match.lit.streq") can Unsafe.PointerCast
+                return LLVMBuildICmp(builder, LLVMIntPredicate::NE, is_equal, LLVMConstNull(LLVMTypeOf(is_equal)), "match.lit.cstr")
+            null
+
         # Whether PATTERN compares a payload field with a literal, or with any of several, as
-        # `"null" | "zeroed"` does. It binds nothing.
+        # `"null" | "zeroed"` and `Color.Red | Color.Green` do. It binds nothing.
         def tests_literal(pattern: Pattern) -> bool can[Abort.Panic]:
             return match pattern:
                 Pattern.Literal(_): true
-                Pattern.Or(options): options.count > 0 and all option in options where option is Pattern.Literal(_)
+                Pattern.Or(options): options.count > 0 and all option in options where names_bare_variant(option) or option is Pattern.Literal(_)
                 _: false
 
-        # ARMS with one arm for each choice between alternatives within a payload that bind names:
+        def names_bare_variant(pattern: Pattern) -> bool can[Abort.Panic]:
+            match pattern:
+                Pattern.Variant(_, fields): fields.count == 0
+                _: false
+
+        # Whether VALUE is the variant PATH of a const enum, or has its tag in an enum with a
+        # payload; null for a value of any other type.
+        def bare_variant_hit(path: sview @source, value: LLVMValueRef, value_type: ValueType, structs: mutable StructTable&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate]:
+            if value_type.kind == TypeKind.PayloadEnum:
+                tag: i64 = matched_variant_index(path, value_type, structs.diagnostics.statement_position.offset, structs)
+                return null if tag < 0
+                return LLVMBuildICmp(builder, LLVMIntPredicate::EQ, LLVMBuildExtractValue(builder, value, 0, "match.variant.tag"), llvm_constant_integer(LLVMInt32TypeInContext(ctx), tag.u64(), 0), "match.variant")
+            is_member: mutable bool = false
+            member: i64 = const_enum_value_of_dotted_path(path, structs, is_member)
+            return null if not is_member or not is_integer_type(value_type)
+            LLVMBuildICmp(builder, LLVMIntPredicate::EQ, value, llvm_constant_integer(llvm_type_of(value_type, structs, ctx), member.u64(), 0), "match.member")
+
+        # ARMS with one arm for each choice between alternatives within a payload that bind names
+        # or are nodes of their own:
         # `Node.Call(Node.Name(text) | Node.Field(_, text), _)` becomes two arms with the same
         # guard and body, each of which reads `text` where its own variant holds it. Arms are
         # tested in order, so the first that fits still decides.
@@ -77,7 +105,7 @@ extend Backend:
         # arm of its own for each alternative.
         def payload_choices(pattern: Pattern, structs: mutable StructTable&) -> darray[Pattern] @source can[Abort.Panic, Memory.Allocate]:
             match pattern:
-                Pattern.Or(options) if any option in options where binds_a_name(option):
+                Pattern.Or(options) if any option in options where binds_a_name(option) or names_packed_node(option, structs):
                     choices: mutable darray[Pattern] @source = []
                     for option in options |choices, structs|:
                         choices.extend(alternatives_apart(option, structs))
@@ -102,6 +130,7 @@ extend Backend:
         # test or the field's type has no literal compare.
         def payload_pattern_hit(pattern: Pattern, value: LLVMValueRef, value_type: ValueType, structs: mutable StructTable&, runtime: Runtime&, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             return payload_literal_hit(text, value, value_type, structs, runtime, ctx, builder) if pattern is Pattern.Literal(text)
+            return bare_variant_hit(path, value, value_type, structs, ctx, builder) if pattern is Pattern.Variant(path, _) and names_bare_variant(pattern)
             if pattern is Pattern.Or(options):
                 combined: mutable LLVMValueRef = llvm_constant_integer(LLVMInt1TypeInContext(ctx), 0, 0)
                 for option in options |combined, value, value_type, structs, runtime, ctx, builder|:
@@ -111,6 +140,11 @@ extend Backend:
                         return null
                 return combined
             null
+
+        def names_packed_node(pattern: Pattern, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            match pattern:
+                Pattern.Variant(path, _): packed_slot_of_path(path, structs) >= 0
+                _: false
 
         # LITERAL sub-pattern tests for a payload-enum arm whose tag already matched: load
         # each listed field at its declared type and compare, falling through to
@@ -199,13 +233,28 @@ extend Backend:
 
 
 
-        # Close a `match` that has no `_` arm. Nothing matching means the frontend's
-        # exhaustiveness proof was wrong, so `unreachable` is the honest terminator —
-        # inventing a default value would hide the gap. A guard helper, not a ternary: a
-        # VOID ternary ICEs stage0 (`%termp = phi void`).
-        def terminate_if_no_default(saw_default: bool, builder: LLVMBuilderRef) -> void can[Abort.Panic]:
+        # Close a `match` over ARMS that has no `_` arm. The check has every variant named, so nothing
+        # comes here, unless an arm takes only some values of its variant, as `Box(_, 3)` does: what
+        # such arms leave out stops the program. A guard helper, not a ternary: a VOID ternary ICEs
+        # stage0 (`%termp = phi void`).
+        def terminate_if_no_default(saw_default: bool, arms: darray[MatchArm]&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> void can[Abort.Panic, Unsafe.PointerCast]:
             return if saw_default
-            _ = LLVMBuildUnreachable(builder)
+            if any arm in arms where narrows_variant(arm.pattern):
+                emit_trap_unreachable(m, ctx, builder)
+            else:
+                _ = LLVMBuildUnreachable(builder)
+
+        # Whether PATTERN takes only some values of a variant that it names.
+        def narrows_variant(pattern: Pattern) -> bool can[Abort.Panic]:
+            match pattern:
+                Pattern.Variant(_, fields):
+                    for field in fields:
+                        part: Pattern = pattern_of_field(field)
+                        return true if not (part is Pattern.Wildcard or part is Pattern.Binding(_))
+                    false
+                Pattern.Or(options): any option in options where narrows_variant(option)
+                Pattern.As(_, inner): any part in inner where narrows_variant(part)
+                _: false
 
 
 
