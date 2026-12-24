@@ -92,6 +92,23 @@ Growing `holder.values` allocates in the holder's region. The region is freed on
 `destroy holder` or when the holder goes out of scope. The holder is move-only, and a
 value read out of its region may not be used after the holder is destroyed.
 
+### Matching a holder
+
+`match`, `if ... is` and `get` may look at a holder where it is: in a local, a parameter, a field
+or an optional. The name in the arm then refers to it, and the holder stays the owner. To give the
+holder away, or a part of it, write `move` before what is matched:
+
+```
+match holder:
+    held: held.values[0]         # looks at it; `held: held` is refused here
+
+match move holder:
+    held: held                   # hands it on
+```
+
+After `match move`, and when a call has just made the value, each arm owns what it matched. What
+the arm does not hand on is freed at its end, also when the arm raises or gives it no name.
+
 ## Where a function builds its values
 
 A function builds each value in the region of whatever keeps it:
