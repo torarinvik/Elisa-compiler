@@ -133,21 +133,24 @@ esac
 case "${1:-}" in
   --seed|--emit-driver) export ELISA_PARALLEL_BODIES="${ELISA_PARALLEL_BODIES:-1}" ;;
 esac
-# Run this script's seed in a bounded process group that ends at the given deadline.
+# Run this script's seed in a bounded process group: seed_within GUARD_SECONDS EXPECTED_SECONDS ARGUMENTS...
+# It is stopped at the guard. When it passes the expected time it says so and goes on.
 seed_within() {
   ELISA_TIMEOUT_LIBRARY_PATH_SET="${LIBRARY_PATH+x}" \
   ELISA_TIMEOUT_LIBRARY_PATH_VALUE="${LIBRARY_PATH-}" \
   ELISA_TIMEOUT_SDKROOT_SET="${SDKROOT+x}" \
   ELISA_TIMEOUT_SDKROOT_VALUE="${SDKROOT-}" \
-    "$ELISA_TOOL_PYTHON" "$ROOT/scripts/run_with_timeout.py" "$1" -- "$BASH" "${BASH_SOURCE[0]}" "${@:2}"
+    "$ELISA_TOOL_PYTHON" "$ROOT/scripts/run_with_timeout.py" \
+      --say-after "$2" "seed: the seed after edits takes more than ${2}s; it goes on" \
+      "$1" -- "$BASH" "${BASH_SOURCE[0]}" "${@:3}"
 }
 # An outer rebuild supervisor owns the process group and its deadline.
 if [[ "${1:-}" == "--seed" && "${ELISA_STAGE1_SEED_TIMEOUT_WRAPPED:-0}" != "1" &&
       "${ELISA_REBUILD_SUPERVISED:-0}" != "1" ]]; then
   # setup_local_compilers.sh supplies this marker so aggregate RSS/footprint
   # accounting includes every child in its bounded process group. Direct
-  # developer-script invocations get the deadline of stage1_seed_deadline.py:
-  # five seconds after edits, an hour from cold caches.
+  # developer-script invocations get an hour as a guard against hangs. A seed after edits
+  # should take five seconds (stage1_seed_deadline.py) and says so when it takes longer.
   export ELISA_STAGE1_SEED_TIMEOUT_WRAPPED=1
   # The deadline bounds the build, not the wait for another seed's turn: wait for the host
   # lock first. The seed waits again if another one takes the lock in between.
@@ -162,46 +165,17 @@ if [[ "${1:-}" == "--seed" && "${ELISA_STAGE1_SEED_TIMEOUT_WRAPPED:-0}" != "1" &
     fi
     sleep 5
   done
-  seed_deadline="$("$ELISA_TOOL_PYTHON" "$ROOT/scripts/stage1_build_support/stage1_seed_deadline.py" "$BIN" "$BOOTSTRAP_BIN" "$LLVM_CONFIG")" ||
-    seed_deadline=5
-  # A seed stops at each checkpoint Stage0 saves (status 75), at the latest when its slice
-  # ends: five seconds after edits, the whole hour from cold caches. Resume it from the
-  # checkpoint until it finishes or the hour is spent, so a seed after edits that misses
-  # five seconds says so and goes on instead of handing the resume to its caller. When a run
-  # comes no further than the one before it, the next one does not stop.
+  seed_expected="$("$ELISA_TOOL_PYTHON" "$ROOT/scripts/stage1_build_support/stage1_seed_deadline.py" "$BIN" "$BOOTSTRAP_BIN" "$LLVM_CONFIG")" ||
+    seed_expected=5
   . "$ROOT/scripts/stage1_build_support/stage0_progress.sh"
   export ELISA_STAGE1_SEED_PROGRESS="$(mktemp "${TMPDIR:-/tmp}/elisac-stage1-progress.XXXXXX")"
   trap 'rm -f "$ELISA_STAGE1_SEED_PROGRESS"' EXIT
-  seed_reached=""
-  seed_budget=3600
-  seed_started="$SECONDS"
-  seed_status=75
-  seed_slow_announced=0
-  while [[ "$seed_status" == 75 ]]; do
-    seed_remaining=$((seed_budget - (SECONDS - seed_started)))
-    if [[ "$seed_remaining" -le 0 ]]; then
-      echo "seed: the seed did not finish within ${seed_budget}s" >&2
-      exit 124
-    fi
-    seed_slice=$((seed_deadline < seed_remaining ? seed_deadline : seed_remaining))
-    seed_status=0
-    seed_within "$seed_slice" "$@" || seed_status=$?
-    if [[ "$seed_status" == 75 && "$seed_deadline" -le 5 && "$seed_slow_announced" == 0 ]]; then
-      echo "seed: the seed after edits took more than ${seed_deadline}s; resuming from its checkpoint" >&2
-      seed_slow_announced=1
-    elif [[ "$seed_status" == 75 ]]; then
-      echo "seed: resuming the seed from its saved checkpoint" >&2
-    fi
-    if [[ "$seed_status" == 75 ]]; then
-      seed_progress="$(<"$ELISA_STAGE1_SEED_PROGRESS")"
-      if ! stage0_got_further "$seed_reached" "$seed_progress"; then
-        echo "seed: Stage0 stopped where it had stopped before; the next run goes on to the end" >&2
-        export ELISACORE_ANALYSIS_BOOTSTRAP=0
-        seed_deadline="$seed_budget"
-      fi
-      seed_reached="${seed_progress:-$seed_reached}"
-    fi
-  done
+  # Stage0 would save its analysis and stop every half minute, for callers that kill it soon after.
+  # Nothing here does, and saving and reading it back makes a first seed almost twice as slow.
+  # ELISACORE_ANALYSIS_BOOTSTRAP= (empty) brings the checkpoints back.
+  export ELISACORE_ANALYSIS_BOOTSTRAP="${ELISACORE_ANALYSIS_BOOTSTRAP-0}"
+  seed_status=0
+  seed_until_complete 3600 "$seed_expected" "$@" || seed_status=$?
   exit "$seed_status"
 fi
 # Host predicates for the product's `static if ELISA_TARGET_OS_*` / `PLATFORM_*` consts and
