@@ -71,10 +71,12 @@ for field in 'values: mutable view[i64]' 'values: (mutable view[i64])' 'mutable 
     out=$(printf 'struct Rows:\n    %s\ndef f(r: mutable Rows&) -> void:\n    r.values[0] <- 1\n' "$field" | "$RPT")
     [[ "$out" == $'P 0\nD 0' ]] || fail "writable elements in $field: $out"
 done
-out=$(printf 'struct Rows:\n    mutable values: view[i64]\ndef f(r: mutable Rows&, src: view[i64]) -> void:\n    r.values <- src\n' | "$RPT")
-[[ "$out" == $'P 0\nD 0' ]] || fail "replaceable field: $out"
-out=$(printf 'struct Rows:\n    mutable values: view[i64]\ndef f(r: mutable Rows&) -> void:\n    r.values[0] <- 1\n' | "$RPT")
-grep -q "cannot assign to read-only view index result" <<< "$out" || fail "read-only field elements: $out"
+for field in 'mutable values: view[i64]' 'values: mutable (view[i64])'; do
+    out=$(printf 'struct Rows:\n    %s\ndef f(r: mutable Rows&, src: view[i64]) -> void:\n    r.values <- src\n' "$field" | "$RPT")
+    [[ "$out" == $'P 0\nD 0' ]] || fail "replaceable field in $field: $out"
+    out=$(printf 'struct Rows:\n    %s\ndef f(r: mutable Rows&) -> void:\n    r.values[0] <- 1\n' "$field" | "$RPT")
+    grep -q "cannot assign to read-only view index result" <<< "$out" || fail "read-only field elements in $field: $out"
+done
 out=$(printf 'struct Rows:\n    values: mutable view[i64]\ndef f(r: mutable Rows&, src: mutable view[i64]) -> void:\n    r.values <- src\n' | "$RPT")
 grep -q 'field "values" is immutable' <<< "$out" || fail "immutable view field: $out"
 for half in left right; do

@@ -49,9 +49,7 @@ view[i64]`, `variable "part" expects darray[i64], got view[i64]`, `cannot assign
 darray[i64]`, `return type expects darray[i64], got view[i64]` and `struct literal field
 "values" expects darray[i64], got view[i64]`. A method call on a view whose function takes an
 array is `struct "DynArrayView" has no field "total"`. A slice of something writable is
-spelled `mutable view[i64]`. A field that is given another view to read is spelled
-`mutable (view[i64])`, and one that may hold none `mutable (view[i64]?)`: the brackets give
-`mutable` to the field instead of the view.
+spelled `mutable view[i64]`.
 
 Take a view in the function when it only reads the elements. When it needs an array of its
 own, copy them into one:
@@ -93,7 +91,9 @@ darray[i64]&`. The method `values.view()` always gives a read-only view; write `
 where the elements are to be written.
 
 `mutable` before the name is something else: `mutable window: view[i64]` can be given another
-view later, but never writes the elements. Use it to move a read-only view along an array.
+view later, but never writes the elements. Use it to move a read-only view along an array. In a
+struct, `window: mutable (view[i64])` says the same, and `mutable window: view[i64]?` may also
+hold none.
 
 To write many elements at once, store into a slice: `window[:] <- other` copies the elements of
 `other`, while `window <- other` makes the name `window` stand for another view (see
