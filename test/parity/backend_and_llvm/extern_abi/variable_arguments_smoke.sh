@@ -62,4 +62,16 @@ for level in -O0 -O2; do
     printed="$("$WORK/program")"
     [[ "$printed" == "7 eleven 19 2.50 4 5 6 123456789012 8 9.5" ]] || fail "printed at $level: $printed"
 done
+
+# A `va_list` is one pointer large only on some targets. Where it is larger, an Elisa function that
+# starts to read its own variable arguments must not compile; elsewhere it must work.
+definition="$ROOT/test/fixtures/backend/foreign_interface/variadic_definition.elisa"
+if [[ "$ELISA_HOST_OS" == Darwin && "$(uname -m)" == arm64 ]]; then
+    "$STAGE1" -emit obj -o "$WORK/definition.o" "$definition" >"$WORK/definition.log" 2>&1 || fail "an Elisa function with variable arguments does not compile"
+    "${ELISA_CLANG:-clang}" -o "$WORK/definition" "$WORK/hooks.c" "$WORK/definition.o" "${link_flags[@]}"
+    [[ "$("$WORK/definition")" == "value=42 word=hello" ]] || fail "an Elisa function reads its variable arguments wrongly"
+else
+    if "$STAGE1" -emit obj -o "$WORK/definition.o" "$definition" >"$WORK/definition.log" 2>&1; then fail "an Elisa function with variable arguments compiles"; fi
+    grep -q "reads C's variable arguments" "$WORK/definition.log" || fail "the refusal does not name the variable arguments"
+fi
 echo "variable arguments smoke OK"
