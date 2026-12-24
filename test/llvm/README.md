@@ -15,5 +15,8 @@ used by the compiler:
 LLVM_CONFIG="$(command -v llvm-config)" python3 test/llvm/loops/range_checks/test_even_range.py
 ```
 
+The parity gate runs all of them through
+[`llvm_pass_tests_smoke.sh`](../parity/backend_and_llvm/llvm_pass_probes/llvm_pass_tests_smoke.sh).
+
 Some tests also require Z3 or an AArch64 host. Tests look for their SMT inputs
 next to the Python harness.
