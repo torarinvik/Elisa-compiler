@@ -41,6 +41,25 @@ clear_first(numbers.clone())      # a value of the call's own
 
 A fixed array is copied, and so is a struct that holds only such values.
 
+A copy that is declared `mutable`, or by a loop's header, shares its elements in the same way. The
+first change of them through the copy is named, and not the copy itself, which may be given other
+elements as a whole:
+
+```elisa
+start: darray[i64] = [1, 2]
+kept: darray[i64] = [3, 4]
+longer: darray[i64] =
+    for value in kept |joined: darray[i64] = start| -> joined:
+        joined.push(value)           # error: `joined` shares its elements with `start`
+copy: mutable darray[i64] = start
+copy <- [value + 1 for value in copy]   # elements of its own
+copy[0] <- 9
+```
+
+Either `start` is declared `mutable`, or the copy begins with `start.clone()`. A push counts as a
+change although the original keeps its length: two copies of one list write to the same free places
+behind it.
+
 A reference or a view leads out of the name that holds it. What it leads to may be changed where its
 own type says so: `all: view[mutable Thing&]` needs no `mutable` of its own, but the field does.
 
@@ -67,8 +86,8 @@ A name that the header only takes in, as `|room|`, is declared further out and n
 A build prints the warnings as a check does. No warning is no proof that nothing undeclared is
 changed. The compiler says nothing of these:
 
-- A plain copy that is declared `mutable`: after `copy: mutable darray[i64] = room`, a store to
-  `copy[0]` changes `room` too. `room.clone()` makes elements of its own.
+- A copy that is made inside something else, as in `Shelf{rows: room}`, or that a block, a pattern
+  or a tuple gives.
 - A collection given by value to a function value whose parameter is `mutable`.
 - A field that is not declared `mutable`, given to a handler: `with Handler(one.room)`.
 - Memory reached through a cast address, as in `(&room).cast[mutable void&]`.

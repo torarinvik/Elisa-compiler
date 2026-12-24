@@ -165,6 +165,10 @@ def main() -> i32:
         whole() - 6
 ```
 
+The row names every effect that is left open. That holds for a function that
+nothing calls as well: it is accepted with a complete row, and refused where it
+performs an effect that neither its row nor a handler in it serves.
+
 A clause runs outside its own installation. So its request goes to the next
 handler further out that serves the effect, and never back to itself. That also
 holds where the clause asks for the effect that it handles:
