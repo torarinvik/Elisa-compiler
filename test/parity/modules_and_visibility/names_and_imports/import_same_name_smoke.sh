@@ -73,8 +73,8 @@ expect_refusal() {
 expect_refusal ambiguous_wildcard_call_import '\.elisa:17:.*ambiguous reference "visit"'
 expect_refusal ambiguous_generic_call_import '\.elisa:17:.*ambiguous reference "pick"'
 expect_refusal ambiguous_method_call_import '\.elisa:17:.*UFCS call "visit" .*is ambiguous'
-# Stage1 finds this one only when it lowers the call, so it names the function and not the cause.
-expect_refusal ambiguous_generic_method_import 'UFCS call "pick" .*is ambiguous|declined 1: run@18 \(call expression\)'
+# Stage1 finds this one only when it lowers the call, and names the call and both functions.
+expect_refusal ambiguous_generic_method_import 'UFCS call "pick" .*is ambiguous|\.elisa:18:.*two functions of this name take these arguments equally well'
 
 expect_refusal caught_import_missing_variant '\.elisa:23:.*non-exhaustive catch over Problem; missing Problem\.Even' "$ROOT/test/repro/modules_and_visibility/imports_and_aliases"
 
