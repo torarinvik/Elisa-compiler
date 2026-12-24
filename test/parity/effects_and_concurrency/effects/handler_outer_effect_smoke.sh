@@ -7,6 +7,8 @@
 # The programs in test/fixtures/effects/handler_forwarding cover the effect that the clause itself
 # handles: through several levels, in loops, across modules, for a generic handler, with an operation
 # that raises, with captures that change or grow, and with two effects that ask for each other.
+# Those in test/fixtures/effects/unused_helpers have a function that answers one effect, leaves the
+# others to its caller, and that nothing calls.
 #
 # Usage: test/parity/effects_and_concurrency/effects/handler_outer_effect_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -124,7 +126,7 @@ sed 's/i32 can\[Asked\]:$/i32:/' "$work/memories.elisa" > "$work/undeclared.elis
 printf 'def main() -> i32:\n    0\n' >> "$work/undeclared.elisa"
 expect_rejection undeclared 'abstract effect operation Asked.number requires an installed handler; if an outer handler serves it, write can[Asked] on this clause'
 
-for source in "$REPO_ROOT"/test/fixtures/effects/handler_forwarding/*.elisa; do
+for source in "$REPO_ROOT"/test/fixtures/effects/{handler_forwarding,unused_helpers}/*.elisa; do
   name="$(basename "$source" .elisa)"
   case "$name" in *.neg) continue ;; esac
   for level in -O0 -O2; do
@@ -135,10 +137,14 @@ for source in "$REPO_ROOT"/test/fixtures/effects/handler_forwarding/*.elisa; do
     fi
   done
 done
-cp "$REPO_ROOT"/test/fixtures/effects/handler_forwarding/*.neg.elisa "$work"
+cp "$REPO_ROOT"/test/fixtures/effects/{handler_forwarding,unused_helpers}/*.neg.elisa "$work"
 expect_rejection no_outer_handler.neg 'the clause "value" of an installed handler performs abstract effect "Ask", which requires an installed handler around it'
 expect_rejection recursive_installation.neg 'effectful helper "down" requires an installed handler for abstract effect "Ask"'
 expect_rejection permission_without_installer.neg 'requires can[Global] and has no explicit local effect grant'
+expect_rejection missing_on_a_call.neg 'effectful helper "answers_first" requires an installed handler for abstract effect "Second"'
+expect_rejection without_a_row.neg 'effectful helper "asks" requires an installed handler for abstract effect "Second"'
+expect_rejection partial_row.neg 'effectful helper "asks" requires an installed handler for abstract effect "Third"'
+if grep -qF 'abstract effect "Second"' "$work/out.txt"; then fail "partial_row.neg: refuses the effect that the row names"; fi
 
 [ "$failures" -eq 0 ] || { echo "handler outer effect smoke: $failures failure(s)" >&2; exit 1; }
 echo "handler outer effect smoke OK"
