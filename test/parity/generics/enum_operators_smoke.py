@@ -152,6 +152,43 @@ struct Money:
 impl Add for Money:
     def __add__(self: Money, other: Money) -> Money: Money{cents: self.cents + other.cents}
 """
+# Enums that have no `==` of their own accord: one with an array in a variant, and a recursive one.
+EQUAL_BY_COUNT = """
+enum Row:
+    Empty
+    Full(items: darray[i64])
+
+impl Eq for Row:
+    def __eq__(self: Row, other: Row) -> bool: length_of(self) == length_of(other)
+
+def length_of(row: Row) -> usize:
+    match row:
+        Row.Full(items): items.count
+        Row.Empty: 0
+
+def main() -> i32:
+    left: Row = Row.Full([1, 2])
+    right: Row = Row.Full([3, 4])
+    return 7 if left == right and left != Row.Empty else 1
+"""
+EQUAL_BY_DEPTH = """
+enum Tree:
+    Leaf
+    Node(inner: Tree)
+
+impl Eq for Tree:
+    def __eq__(self: Tree, other: Tree) -> bool: depth_of(self) == depth_of(other)
+
+def depth_of(tree: Tree) -> i64:
+    match tree:
+        Tree.Node(inner): 1 + depth_of(inner)
+        Tree.Leaf: 0
+
+def main() -> i32:
+    left: Tree = Tree.Node(Tree.Leaf)
+    right: Tree = Tree.Node(Tree.Leaf)
+    return 7 if left == right and left != Tree.Leaf else 1
+"""
 MODULE = """
 module Sounds:
     public:
@@ -203,7 +240,7 @@ class Checker:
 
 def main():
     runs, refused = constant_programs()
-    runs["an enum of a module"] = MODULE
+    runs |= {"an enum of a module": MODULE, "an enum with an array": EQUAL_BY_COUNT, "a recursive enum": EQUAL_BY_DEPTH}
     for kind, declaration in KINDS.items():
         runs |= {f"{kind}: {name}": text for name, text in running_programs(declaration).items()}
         refused |= {f"{kind}: {name}": case for name, case in refused_programs(declaration, kind).items()}

@@ -27,4 +27,6 @@ they hold is to walk both trees. Compare them with `match`, field by field.
 An enum declared `packed`, or in a family with `layout(handle: ...)`, says itself that a value is a
 handle. There `==` asks whether both are the same node, not whether two nodes hold the same.
 
+An enum with an `impl Eq` of its own is compared by its `__eq__`, whichever of these it is.
+
 Enums with fields cannot be keys of a `dict` or elements of a `set`, nor stand before `in`.
