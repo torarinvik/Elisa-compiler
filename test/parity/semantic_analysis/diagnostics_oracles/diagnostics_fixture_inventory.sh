@@ -481,7 +481,7 @@ EXPECTS=(
     "escapes via return; the region is freed at scope exit"
     "cannot return value: region dependency facts include local region"
     "cannot return value: region dependency facts include local region"
-    "match requires an enum"
+    "cannot return value: region dependency facts include local region \"scratch\""
     "value backed by scope-owned region \"scratch\" escapes via return; the region is freed at block exit"
     "variable \"x\" expects i64, got darray[i64]"
     "comparison requires numeric operands"
