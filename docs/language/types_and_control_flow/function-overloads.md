@@ -46,6 +46,45 @@ every function would change, such as an `f32` beside a `usize` for `larger(usize
 of them is refused too: the message names the arguments that the closest function does not
 take, and a second one lists how the functions of that name are declared.
 
+## Several generic functions
+
+Generic functions of one module may share a name as well. A call runs the one whose parameters take
+the arguments, whether the call writes the types, as in `taken[Pear](pear, 4)`, or leaves them to
+the arguments. Which one is declared first decides nothing:
+
+```elisa
+def taken[T](value: T&, count: i32) -> i64:
+    return 1
+
+def taken[T](value: T&, count: u32) -> i64:
+    return 2
+
+def main() -> i64:
+    flag: bool = true
+    count: u32 = 4
+    return taken[bool](&flag, count) + taken(&flag, count)    # 2 + 2
+```
+
+Where several take the arguments, the first of these in which they differ decides:
+
+1. A function that takes the numbers as they are comes before one that converts them.
+2. One whose types all follow from the arguments comes before one that needs the type of the result.
+3. One whose parameters have the very types of the arguments comes before another, such as one
+   with an `i32?` for an `i32`. A text such as `"abc"` is an `sview`.
+4. Of two that convert a number, the one with the closer type runs, as described above.
+5. One that says more about the first parameter in which they differ runs: `Box[T]&` before `T&`.
+6. One that may change an argument, `mutable Box[T]&`, runs before one that only reads it.
+
+A function that may change an argument takes no part where the caller may not change that argument.
+So a call with a `Box` that is not mutable runs the function that reads it, and a call with a mutable
+one runs the function that changes it.
+
+The compiler refuses a call that still fits two functions equally well, and names both. It does the
+same where only the right to change an argument tells them apart and it cannot see that right, as for
+the variable of a loop or the result of another call.
+Elisa-core compares the first parameters and the number of arguments only, and otherwise takes the
+function that is declared first.
+
 ## A generic function beside a plain one
 
 A generic function and a plain one may share a name too. The plain one runs when its
@@ -137,6 +176,11 @@ that name: the module the call is in, the top level, the modules around it from 
 out, and then its [imports](imports.md). An `extern` in a module's private part is found like
 any other function there, and a function of a module that the call neither is in nor imports
 takes no part, whatever its parameters are.
+
+The same holds for a method call, `value.keep(path)`: a function `keep` of a module that the call
+neither is in nor imports takes no part, private or not. In a generic function with `Value: Kept`,
+the call runs the `keep` that the type has for the protocol `Kept`, whatever other functions of
+that name are in sight.
 
 ## Parameter names alone do not make a different function
 

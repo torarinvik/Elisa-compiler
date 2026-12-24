@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Of several functions with one name a call runs the one whose parameters take its arguments. That
+# another one is declared first, or stands in a module that the call cannot see, decides nothing. A
+# call that two of them take equally well is refused with the place of both.
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)"
+STAGE1="$ROOT/scripts/elisac_stage1.sh"
+FIXTURES="$ROOT/test/repro/functions_and_calls/overloads_and_arguments"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/elisa-functions-of-one-name.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT INT TERM HUP
+
+fail() {
+    printf 'generic functions of one name: %s\n' "$1" >&2
+    [[ $# -lt 2 ]] || cat "$2" >&2
+    exit 1
+}
+
+for name in generic_functions_of_one_name functions_beside_a_protocol functions_that_may_change; do
+    for level in -O0 -O2; do
+        bash "$STAGE1" "$level" -emit exe -o "$WORK/$name" "$FIXTURES/$name.elisa" > "$WORK/build.log" 2>&1 || fail "$name does not build at $level" "$WORK/build.log"
+        status=0
+        "$WORK/$name" || status=$?
+        [[ "$status" == 0 ]] || fail "$status calls of $name run the wrong function at $level"
+    done
+done
+
+if bash "$STAGE1" -emit obj -o "$WORK/refused.o" "$FIXTURES/two_generic_functions_fit.elisa" > "$WORK/refused.log" 2>&1; then
+    fail "a call that fits two functions was accepted"
+fi
+grep -Eq 'two_generic_functions_fit.elisa:9:.*two functions of this name take these arguments equally well' "$WORK/refused.log" || fail "no message at the call" "$WORK/refused.log"
+for line in 2 5; do
+    grep -Eq "two_generic_functions_fit.elisa:$line:.*this is one of the functions" "$WORK/refused.log" || fail "the function in line $line is not named" "$WORK/refused.log"
+done
+echo "generic functions of one name smoke OK"
