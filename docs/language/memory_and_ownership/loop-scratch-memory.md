@@ -29,13 +29,16 @@ for round in 0..<rounds |total, rows|:
 A statement keeps the region that was active before the loop when it could pass storage on:
 by assigning or pushing it to something outside the loop, returning it, or handing it to a
 function that may store it, write a global, or is foreign. Every local such a statement
-mentions keeps that region too. So does anything the analysis does not model, such as `match`,
-`catch`, dictionaries and calls to generic functions. Blocks with their own cleanup or region
+mentions keeps that region too. So does anything the analysis does not model, such as
+dictionaries and calls to generic functions. Blocks with their own cleanup or region
 (`defer`, `region`, `nursery`, ...) switch it off for the whole loop.
 
 A call that can fail is divided like any other, with `try`, with `try ... else` and with
 `get ... else`. An error that leaves the loop has what it refers to copied out first, so only an
 error set whose values have no copy (a dictionary, a view) keeps such calls where they were.
+
+What the arms of a `match` or a `catch` build ends with the round too, also in an arm that takes an
+error. The value of an arm that refers to memory may not leave the round.
 
 An accumulator that takes a new value each round still grows until the function returns:
 `sum <- sum + next` on a type that holds an array keeps every old sum. Update such a value in
