@@ -149,7 +149,7 @@ grep -n '# refused$' "$work/ended.elisa" | cut -d: -f1 | diff - "$work/lines" >&
 if "$ELISAC" -emit check "$work/refused.elisa" > "$work/log" 2>&1; then fail "a text of another type is accepted"; fi
 sed -nE 's/.*refused\.elisa:([0-9]+):.*argument 1 to "[a-z]+" expects sview, got (static u8&|cstr).*/\1/p' "$work/log" | sort -n > "$work/lines"
 grep -n '# refused$' "$work/refused.elisa" | cut -d: -f1 | diff - "$work/lines" >&2 || fail "other lines are refused: $(grep -v warning: "$work/log")"
-sed 's/^\( *\).*# refused$/\10/; s/^def of_a_cstr.*/def of_a_cstr(given: cstr) -> i64: 0/; s/^0$/0/' "$work/refused.elisa" > "$work/accepted.elisa"
+sed 's/^def of_a_cstr.*/def of_a_cstr(given: cstr) -> i64: 0/; s/^\( *\).*# refused$/\10/' "$work/refused.elisa" > "$work/accepted.elisa"
 "$ELISAC" -emit check "$work/accepted.elisa" > "$work/log" 2>&1 || fail "the rest is refused: $(grep -v warning: "$work/log" | head -3)"
 
 echo "texts for several functions smoke OK"

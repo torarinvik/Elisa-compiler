@@ -5,7 +5,7 @@
 # another module on an `Orders::Item` as if it were its own `Item`. Both compilers refuse each
 # line of `refuse` in test/parity/fixtures/declared_types/refused.elisa, in the same words
 # (Elisa-core also says where a reference points, `stack Item&`), and those of
-# refused_addresses.elisa and refused_forms.elisa, and accept each accepted*.elisa, which Stage1 builds and runs. Where
+# refused_addresses.elisa, refused_forms.elisa and refused_items.elisa, and accept each accepted*.elisa, which Stage1 builds and runs. Where
 # only code generation knows the type, as in refused_elements.elisa, Stage1 declines each function
 # instead of building it.
 set -euo pipefail
@@ -83,7 +83,11 @@ cat >"$WORK/refused_forms.expected" <<'TEXT'
 52:16-19: argument 1 to "called" expects fn(i64) -> i64, got Row
 53:19-20: argument 1 to "called" expects fn(i64) -> i64, got i64
 TEXT
-REFUSED=(refused refused_addresses refused_enums refused_forms)
+cat >"$WORK/refused_items.expected" <<'TEXT'
+15:33-38: argument 1 to "weight" expects Parcel&, got Order
+18:32-37: list comprehension element expects Parcel, got Order
+TEXT
+REFUSED=(refused refused_addresses refused_enums refused_forms refused_items)
 ACCEPTED=(accepted accepted_forms accepted_byte_addresses accepted_shared_fields accepted_broader_functions)
 
 # Runs COMPILER's analysis of the fixture NAME, keeping what it prints.
@@ -121,7 +125,7 @@ for name in "${ACCEPTED[@]}"; do
 done
 
 ! "$STAGE1" -O0 -emit obj -o "$WORK/elements.o" "$FIXTURES/refused_elements.elisa" >"$WORK/elements.log" 2>&1 || fail "stage1 built refused_elements.elisa"
-for function in of_loop of_comprehension of_dictionary of_generic; do
+for function in of_dictionary of_generic; do
     grep -q "$function@[0-9]* (this value has another type than the place it is given for)" "$WORK/elements.log" || {
         grep -v 'warning:' "$WORK/elements.log" | head -n 5 >&2 || true
         fail "stage1 did not refuse the value in $function"
