@@ -390,6 +390,17 @@ seed_build() {
   # The seed joins it before it accepts a link, and cleanup kills it on every early exit.
   seed_build_llvm_bridge &
   ELISA_SEED_BRIDGE_PID=$!
+  # Stage0 finds the analysis, the proofs and the objects of the last seed by a key that holds
+  # every ELISA_* variable it is given, since it cannot know which ones matter. The variables of
+  # these scripts mean nothing to it, and some differ on every run, such as the name of a
+  # temporary file: with them in the key no seed would ever find what the one before it stored.
+  local -a seed_environment=(env)
+  if [[ "$seed_bootstrap_kind" == stage0 ]]; then
+    local seed_variable
+    for seed_variable in "${!ELISA_STAGE1_@}" "${!ELISA_TIMEOUT_@}" ELISA_NPROC; do
+      seed_environment+=(-u "$seed_variable")
+    done
+  fi
   # Stage1 includes its own standard-library copy; authorize only that exact file. The
   # bootstrap loader still requires it to appear in the expanded include set.
   GOMEMLIMIT="$seed_heap_limit" \
@@ -401,7 +412,7 @@ seed_build() {
   ELISACORE_SMT_CACHE_DECLINED="$seed_smt_cache_declined" \
   ELISACORE_RETAINED_SERVER="$seed_retained_server" \
   ELISACORE_TRUSTED_RUNTIME_SOURCE="$ROOT/elisacore_std/elisacore_runtime_concurrency.elisa" \
-    "$seed_compiler" -emit obj "$seed_opt_level" -o "$seed_object" "$ROOT/src/driver/elisac.elisa" \
+    "${seed_environment[@]}" "$seed_compiler" -emit obj "$seed_opt_level" -o "$seed_object" "$ROOT/src/driver/elisac.elisa" \
       2> >(tee "$ELISA_SEED_STAGE_DIR/stage0-messages" >&2) &
   seed_pid=$!
   echo "seed: bootstrap compiler SHA-256 $(elisa_sha256 "$BOOTSTRAP_BIN" | awk '{print $1}')" >&2

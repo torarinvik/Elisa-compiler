@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Run one command in an owned process group with a wall-clock deadline."""
+"""Run one command in an owned process group with a wall-clock deadline.
+
+`--say-after SECONDS MESSAGE` prints MESSAGE when the command still runs after that time and lets it go on.
+"""
 from __future__ import annotations
 
 import argparse
@@ -67,11 +70,22 @@ def _wait_for_exit(process: subprocess.Popen[bytes], deadline: float) -> int:
     return process.wait(timeout=max(0.0, deadline - time.monotonic()))
 
 
+def _wait_and_say(process: subprocess.Popen[bytes], deadline: float, say_after: tuple[float, str] | None) -> int:
+    if say_after is not None:
+        try:
+            return _wait_for_exit(process, min(deadline, time.monotonic() + say_after[0]))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() < deadline:
+                print(say_after[1], file=sys.stderr, flush=True)
+    return _wait_for_exit(process, deadline)
+
+
 def run(
     command: list[str],
     timeout_seconds: float,
     *,
     on_start: Callable[[subprocess.Popen[bytes]], None] | None = None,
+    say_after: tuple[float, str] | None = None,
 ) -> int:
     if not command or not command[0]:
         print("run_with_timeout: missing command", file=sys.stderr)
@@ -91,7 +105,7 @@ def run(
     try:
         if on_start is not None:
             on_start(process)
-        return_code = _wait_for_exit(process, deadline)
+        return_code = _wait_and_say(process, deadline, say_after)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(process.pid, signal.SIGKILL)
@@ -146,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
             os.environ.pop(name, None)
 
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--say-after", nargs=2, metavar=("SECONDS", "MESSAGE"))
     parser.add_argument("timeout_seconds", type=float)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     arguments = parser.parse_args(argv)
@@ -153,12 +168,13 @@ def main(argv: list[str] | None = None) -> int:
     if command and command[0] == "--":
         command = command[1:]
     if not command:
-        print("usage: run_with_timeout.py TIMEOUT_SECONDS -- COMMAND [ARG ...]", file=sys.stderr)
+        print("usage: run_with_timeout.py [--say-after SECONDS MESSAGE] TIMEOUT_SECONDS -- COMMAND [ARG ...]", file=sys.stderr)
         return 2
     if arguments.timeout_seconds <= 0:
         print("run_with_timeout: timeout must be positive", file=sys.stderr)
         return 2
-    return run(command, arguments.timeout_seconds)
+    say_after = (float(arguments.say_after[0]), arguments.say_after[1]) if arguments.say_after else None
+    return run(command, arguments.timeout_seconds, say_after=say_after)
 
 
 if __name__ == "__main__":
