@@ -106,6 +106,14 @@ judge other_module "$worths$handlers"'module Kept:
 def checked() -> i64 can[Kept::Worths, Abort.Panic]:
     can Worths with Recorded():
         return Kept::idle(1)'"$place" 'argument 1 to "run"'
+judge other_module_extern "$worths$handlers"'module Kept:
+    public:
+        effect Worths:
+            def answer(recorded: i64) -> i64
+        extern def outer_idle(value: i64) -> i64 can[Worths, Abort.Panic]
+def checked() -> i64 can[Kept::Worths, Abort.Panic]:
+    can Worths with Recorded():
+        return Kept::outer_idle(1)'"$place" 'argument 1 to "run"'
 
 # The value is right too.
 printf '%s\n' "$worths$handlers"'def checked() -> i64 can[Abort.Panic]:
