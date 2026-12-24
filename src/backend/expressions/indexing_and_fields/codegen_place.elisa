@@ -19,6 +19,30 @@ extend Backend:
                     return false
 
 
+        # The local NAME as what a function returns. One that owns a region is moved out, so it is not
+        # freed with the locals.
+        def given_away(name: sview @source, position: Ast::Pos, local_scope: mutable Scope&, structs: StructTable&) -> Expr can[Abort.Panic]:
+            named: Expr = Expr.Ident(name, position)
+            Expr.Move(named, position) if aggregate_owns_region(lookup_type(local_scope, name), structs) else named
+
+        # `move holder.part`: the owner of a region that a field or element holds is given away,
+        # and what stays behind owns nothing, so it is not freed again with the rest.
+        def take_owner_from_place(place: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match place:
+                Expr.Paren(inner, _):
+                    return take_owner_from_place(inner, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                Expr.Field(_, _, _) | Expr.Index(_, _, _):
+                    owner_type: ValueType = expression_type(place, local_scope, fns, structs, generics)
+                    return null if not aggregate_owns_region(owner_type, structs)
+                    if (struct_chain_address(place, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) is address:
+                        layout: LLVMTypeRef = llvm_type_of(owner_type, structs, ctx)
+                        value: LLVMValueRef = LLVMBuildLoad2(builder, layout, address, "holder.taken")
+                        _ = LLVMBuildStore(builder, LLVMConstNull(layout), address)
+                        return value
+                _:
+                    pass
+            null
+
         def struct_chain_address(object: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             # A struct VALUE returned by a call has no source-level address, but field
             # projection still needs one for the ordinary GEP/load path. Spill the rvalue
@@ -175,24 +199,9 @@ extend Backend:
                     # full expression typer can, and the address resolver below will spill that
                     # result before applying this field's GEP.
                     inner_type <- expression_type(chain_inner, local_scope, fns, structs, generics) if inner_type.kind == TypeKind.Unmodeled
-                    # The inner expression's type BEFORE unwrapping, and whether it is itself a
-                    # FIELD. A ref/optional-ref FIELD's slot holds a POINTER, so the GEP below has to
-                    # start from the loaded pointer — see the dereference beneath. Only for a field:
-                    # for an Ident struct_address_of already resolved the binding to the pointee, and
-                    # for an Index the element address is likewise final.
-                    chain_inner_declared: ValueType = copied_type(inner_type)
-                    chain_inner_is_field: mutable bool = false
-                    match chain_inner:
-                        Expr.Field(chain_probe_head, chain_probe_name, chain_probe_line):
-                            chain_inner_is_field <- true
-                        _:
-                            pass
-                    chain_inner_is_ref: bool = inner_type.kind == TypeKind.Ref and chain_inner_is_field
-                    chain_inner_is_optional_ref: mutable bool = false
                     inner_type <- ref_target_of(inner_type, structs) if inner_type.kind == TypeKind.Ref
                     if inner_type.kind == TypeKind.Optional:
                         inner_payload: ValueType = optional_payload_of(inner_type, structs)
-                        chain_inner_is_optional_ref <- inner_payload.kind == TypeKind.Ref and chain_inner_is_field
                         inner_type <- ref_target_of(inner_payload, structs) if inner_payload.kind == TypeKind.Ref
                     inner_type <- arena_user_struct(structs) if inner_type.kind == TypeKind.Arena
                     # The ADDRESS of the darray header's `items` pointer (field 0) — the slot
@@ -217,14 +226,8 @@ extend Backend:
                         # (codegen_stmt_assign_flow). Reached by the nested chain and by the
                         # `place as & <- v` reborrow form, which is how stores_core installs a new
                         # Region (`a.end.next as & <- new_region_with_owner(...)`).
-                        chain_base: mutable LLVMValueRef = inner_address
-                        if chain_inner_is_ref:
-                            chain_base <- LLVMBuildLoad2(builder, LLVMPointerTypeInContext(ctx, 0), inner_address, "chain.ref.base")
-                        elif chain_inner_is_optional_ref:
-                            chain_opt_llvm: LLVMTypeRef = llvm_type_of(chain_inner_declared, structs, ctx)
-                            chain_opt_value: LLVMValueRef = LLVMBuildLoad2(builder, chain_opt_llvm, inner_address, "chain.opt")
-                            chain_base <- optional_payload_value_of(chain_opt_value, chain_inner_declared, structs, ctx, builder)
-                        emit_pointer_deref_guard(chain_base, runtime, m, ctx, builder) if chain_inner_is_ref or chain_inner_is_optional_ref
+                        chain_base: LLVMValueRef = receiver_address(chain_inner, inner_address, local_scope, structs, ctx, builder)
+                        emit_pointer_deref_guard(chain_base, runtime, m, ctx, builder) if chain_base != inner_address
                         return LLVMBuildStructGEP2(builder, inner_llvm, chain_base, position.u32(), "field.chain.ptr")
                     return null
                 _:

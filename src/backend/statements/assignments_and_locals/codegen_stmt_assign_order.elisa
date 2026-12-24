@@ -1,0 +1,176 @@
+# Stage1 backend — the order of an assignment. In `values[place()] <- found()` the index comes
+# first, then the value, and the address of the element last: `found` may push to `values`, and
+# the elements then lie elsewhere. `total += found()` is `total <- total + found()`, so it reads
+# `total` before `found` runs, which may change it.
+#
+# An assignment whose value may do this is lowered in steps, each held in a hidden local. Every
+# other one keeps its place in the paths of the assignment emitter.
+# Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # Whether the address of PLACE is that of an element, which moves when its container
+        # grows, or lies behind a call such as `pool.at(handle)`.
+        def is_place_in_a_container(place: Expr) -> bool can[Abort.Panic]:
+            match place:
+                Expr.Field(object, _, _) | Expr.Paren(object, _): is_place_in_a_container(object)
+                Expr.Index(_, _, _) | Expr.IndexN(_, _, _) | Expr.Call(_, _, _, _): true
+                _: false
+
+        def is_named_in(name: sview, expression: Expr) -> bool can[Abort.Panic]:
+            submit_group_expression_mentions_names(expression, SubmitGroupNameSet{first: name, second: "", third: "", fail_closed_nested_scopes: false}, true)
+
+        # Whether the call that takes ARGUMENT may change what ROOT holds through it. A number is
+        # a copy; anything else may refer to ROOT.
+        def argument_may_reach(argument: Expr, root: sview, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            is_a_copy: bool = is_scalar_type(expression_type(argument, local_scope, fns, structs, generics))
+            (not is_a_copy and is_named_in(root, argument)) or value_may_change(argument, root, local_scope, fns, structs, generics)
+
+        # Whether evaluating VALUE may change what ROOT holds: a local of the function, or a
+        # global, which any call may change.
+        def value_may_change(value: Expr, root: sview, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match value:
+                Expr.Ident(_, _) | Expr.IntLit(_, _) | Expr.FloatLit(_, _) | Expr.StringLit(_, _) | Expr.CharLit(_, _) | Expr.BoolLit(_, _) | Expr.ShorthandMember(_, _) | Expr.Scope(_, _, _) | Expr.Absent | Expr.Invalid:
+                    false
+                Expr.Paren(inner, _) | Expr.Unary(_, inner, _) | Expr.Move(inner, _) | Expr.Field(inner, _, _):
+                    value_may_change(inner, root, local_scope, fns, structs, generics)
+                Expr.Index(first, second, _) | Expr.Binary(first, _, second, _):
+                    value_may_change(first, root, local_scope, fns, structs, generics) or value_may_change(second, root, local_scope, fns, structs, generics)
+                Expr.If(condition, first, second, _):
+                    value_may_change(condition, root, local_scope, fns, structs, generics) or value_may_change(first, root, local_scope, fns, structs, generics) or value_may_change(second, root, local_scope, fns, structs, generics)
+                Expr.Call(callee, arguments, _, _):
+                    return true if lookup_index(local_scope, root) < 0
+                    receives_it: bool = match callee:
+                        Expr.Field(receiver, _, _): argument_may_reach(receiver, root, local_scope, fns, structs, generics)
+                        # A function held in a local may have ROOT within its reach.
+                        Expr.Ident(name, _): lookup_index(local_scope, name) >= 0
+                        _: false
+                    receives_it or (any argument in arguments where argument_may_reach(argument, root, local_scope, fns, structs, generics))
+                _:
+                    lookup_index(local_scope, root) < 0 or is_named_in(root, value)
+
+        # Whether the value of INDEX, a part of a place, is the same after VALUE ran.
+        def index_stays(index: Expr, value: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match index:
+                Expr.IntLit(_, _) | Expr.StringLit(_, _) | Expr.CharLit(_, _) | Expr.BoolLit(_, _) | Expr.ShorthandMember(_, _) | Expr.Scope(_, _, _):
+                    true
+                Expr.Ident(name, _):
+                    is_local: bool = lookup_index(local_scope, name) >= 0
+                    not is_local or (lookup_type(local_scope, name).kind != TypeKind.Ref and not value_may_change(value, name, local_scope, fns, structs, generics))
+                Expr.Paren(inner, _) | Expr.Unary(_, inner, _):
+                    index_stays(inner, value, local_scope, fns, structs, generics)
+                Expr.Binary(left, _, right, _):
+                    index_stays(left, value, local_scope, fns, structs, generics) and index_stays(right, value, local_scope, fns, structs, generics)
+                _:
+                    false
+
+        # Evaluates EXPRESSION as a HELD_TYPE into the hidden local NAME, and gives the name;
+        # null when it declines.
+        def hold_in_local(expression: Expr, held_type: ValueType, name: sview @source, position: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> Expr? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return null if held_type.kind == TypeKind.Unmodeled or held_type.kind == TypeKind.Void
+            value: LLVMValueRef = get (emit_expression_coerced(expression, held_type, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+            slot: LLVMValueRef = build_entry_alloca(builder, llvm_type_of(held_type, structs, ctx), "held")
+            _ = LLVMBuildStore(builder, value, slot)
+            declare_local(local_scope, name, slot, held_type)
+            Expr.Ident(name, position)
+
+        # Whether VALUE is a call that may raise an error, which `try` passes on.
+        def is_propagating_call(value: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate]:
+            match value:
+                Expr.Call(callee, arguments, _, _):
+                    match try_callee_as_ident_with_generics(callee, fns, structs, generics):
+                        Expr.Ident(name, _): error_callee_is(fns, structs, generics, local_scope, name, arguments, try_callee_owner_with_generics(callee, fns, structs, generics))
+                        _: false
+                _: false
+
+        # Evaluates VALUE, which a VALUE_TYPE is stored of, into the hidden local for it.
+        def hold_value(value: Expr, value_type: ValueType, position: Ast::Pos, return_type: ValueType, loops: mutable LoopStack&, regions: mutable RegionStack&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> Expr? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            if is_propagating_call(value, local_scope, fns, structs, generics):
+                declaration: Stmt = Stmt.VarDecl(".held.value", Expr.Invalid, value, position)
+                status: EmitStatus = emit_statement(declaration, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+                return null if status != EmitStatus.Open
+                return (Expr.Ident(".held.value", position))
+            hold_in_local(value, value_type, ".held.value", position, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+
+        # The hidden local for the index that stands DEPTH places above the root, or "" for one
+        # deeper than any program nests them.
+        def held_index_name(depth: usize) -> sview @source:
+            when depth:
+                0 -> ".held.index.0"
+                1 -> ".held.index.1"
+                2 -> ".held.index.2"
+                3 -> ".held.index.3"
+                4 -> ".held.index.4"
+                5 -> ".held.index.5"
+                6 -> ".held.index.6"
+                7 -> ".held.index.7"
+                _ -> ""
+
+        # INDEX, or the hidden local that now holds what it was before VALUE runs.
+        def hold_index(index: Expr, value: Expr, depth: usize, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> Expr? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return index if index_stays(index, value, local_scope, fns, structs, generics)
+            name: sview @source = held_index_name(depth)
+            return null if name == ""
+            given: ValueType = expression_type(index, local_scope, fns, structs, generics)
+            index_type: ValueType = ValueType{kind: TypeKind.Signed, bits: 64} if given.kind == TypeKind.Unmodeled else (ref_target_of(given, structs) if given.kind == TypeKind.Ref else given)
+            hold_in_local(index, index_type, name, Ast::expr_pos(index), local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+
+        # PLACE with each of its indices held that VALUE may change or that runs code itself, the
+        # outermost container's first; null when one declines.
+        def hold_place(place: Expr, value: Expr, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef) -> Expr? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            depth: usize = place_depth(place)
+            match place:
+                Expr.Field(object, field, position):
+                    held_object: Expr = get (hold_place(object, value, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+                    return (Expr.Field(held_object, field, position))
+                Expr.Paren(inner, position):
+                    held_inner: Expr = get (hold_place(inner, value, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+                    return (Expr.Paren(held_inner, position))
+                Expr.Index(object, index, position):
+                    held_container: Expr = get (hold_place(object, value, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+                    held_index: Expr = get (hold_index(index, value, depth, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+                    return (Expr.Index(held_container, held_index, position))
+                Expr.Call(Expr.Field(object, method, method_position), arguments, labels, position) if arguments.count == 1:
+                    held_receiver: Expr = get (hold_place(object, value, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+                    held_argument: Expr = get (hold_index(arguments[0], value, depth, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return null
+                    return (Expr.Call(Expr.Field(held_receiver, method, method_position), [held_argument], labels, position))
+                _:
+                    return place
+
+        # How many indices, fields and calls lead from the root of PLACE to it.
+        def place_depth(place: Expr) -> usize can[Abort.Panic]:
+            match place:
+                Expr.Field(object, _, _) | Expr.Index(object, _, _) | Expr.Call(Expr.Field(object, _, _), _, _, _): place_depth(object) + 1
+                Expr.Paren(inner, _): place_depth(inner)
+                _: 0
+
+        # Whether VALUE updates in place the array that TARGET is, as in
+        # `rows[0] <- rows[0].push(found)`. That is one update, not a store.
+        def is_update_of_target(value: Expr, target: Expr) -> bool can[Abort.Panic]:
+            is_darray_address_update(value) and same_assign_place(target, threaded_chain_receiver(value))
+
+        # Lowers `TARGET OPERATOR VALUE` step by step where VALUE may move the place TARGET, or
+        # change the number there that a compound assignment reads. MATCHED tells whether this
+        # was such an assignment.
+        def emit_assignment_in_order(target: Expr, operator: TokenKind, value: Expr, position: Ast::Pos, return_type: ValueType, local_scope: mutable Scope&, loops: mutable LoopStack&, regions: mutable RegionStack&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, runtime: Runtime&, m: LLVMModuleRef, ctx: LLVMContextRef, builder: LLVMBuilderRef, matched: mutable bool&) -> EmitStatus can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            compound: TokenKind = compound_operator_of(operator)
+            moves: bool = is_place_in_a_container(target)
+            return EmitStatus.Declined if compound == TokenKind.Eof and (operator != TokenKind.LArrow or not moves)
+            return EmitStatus.Declined if is_update_of_target(value, target) or not value_may_change(value, growth_root_name(target), local_scope, fns, structs, generics)
+            stored: ValueType = expression_type(target, local_scope, fns, structs, generics)
+            place_type: ValueType = ref_target_of(stored, structs) if stored.kind == TypeKind.Ref else stored
+            adds_number: bool = compound != TokenKind.Eof and is_numeric_type(place_type)
+            # A reference is stored as such, and an array may be added to one by one.
+            return EmitStatus.Declined if not adds_number and (not moves or stored.kind == TypeKind.Ref or stored.kind == TypeKind.Unmodeled)
+            value_type: ValueType = place_type if adds_number or compound == TokenKind.Eof else operand_value_type(value, local_scope, fns, structs, generics)
+            return EmitStatus.Declined if value_type.kind == TypeKind.Unmodeled
+            matched <- true
+            mark: usize = scope_mark(local_scope)
+            place: Expr = get (hold_place(target, value, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return EmitStatus.Declined
+            before: Expr? = null if not adds_number else (hold_in_local(place, place_type, ".held.before", position, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write})
+            return EmitStatus.Declined if adds_number and before == null
+            held: Expr = get (hold_value(value, value_type, position, return_type, loops, regions, local_scope, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}) else return EmitStatus.Declined
+            assignment: Stmt = Stmt.Assign(place, TokenKind.LArrow, Expr.Binary(number, compound, held, position), position) if before is number else Stmt.Assign(place, operator, held, position)
+            status: EmitStatus = emit_statement(assignment, return_type, local_scope, loops, regions, fns, structs, generics, runtime, m, ctx, builder) can Global{Read,Write}
+            scope_restore(local_scope, mark)
+            status

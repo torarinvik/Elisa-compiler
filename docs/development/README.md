@@ -363,7 +363,8 @@ names by its earlier place directly in `test/parity/`.
 | [`ownership_and_borrowing/affine_and_linear/`](../../test/parity/ownership_and_borrowing/affine_and_linear/) | Affine and linear values, borrows and reborrows, exclusive access, and ownership through control flow. |
 | [`ownership_and_borrowing/typestate/`](../../test/parity/ownership_and_borrowing/typestate/) | Typestate and derived (state-carrying) types: constructors, record updates and the owner a name belongs to. |
 | [`ownership_and_borrowing/protocols/`](../../test/parity/ownership_and_borrowing/protocols/) | Protocols and their state graphs: declarations, parameters, transitions and state boundaries. |
-| [`ownership_and_borrowing/references_and_nullability/`](../../test/parity/ownership_and_borrowing/references_and_nullability/) | References, optional and nullable values, value threading and the never-leak checks. |
+| [`ownership_and_borrowing/references_and_nullability/`](../../test/parity/ownership_and_borrowing/references_and_nullability/) | References, optional and nullable values and value threading. |
+| [`ownership_and_borrowing/never_leak/`](../../test/parity/ownership_and_borrowing/never_leak/) | The `-Wnever-leak` lint: its findings, and its suggested rewrites, each pasted, compiled and run. |
 | [`ownership_and_borrowing/view_access/`](../../test/parity/ownership_and_borrowing/view_access/) | Views that may only read, and their refusal where a view that may write is expected. |
 | [`ownership_and_borrowing/global_authority/`](../../test/parity/ownership_and_borrowing/global_authority/) | Mutable globals and the permissions ("authority") a function needs to read or change them. |
 | [`ownership_and_borrowing/unsafe_capabilities/`](../../test/parity/ownership_and_borrowing/unsafe_capabilities/) | `unsafe` grants, casts, and the rules for calling C (`extern`) functions. |

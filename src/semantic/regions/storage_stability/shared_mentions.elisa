@@ -1,0 +1,191 @@
+"""
+Whether the code of a function mentions a global that holds a buffer, or a function known to mention
+one. A name counts when it stands for that declaration, not when it is merely spelled alike: names that
+the function binds are followed through their scopes.
+"""
+extend Semantic:
+    private:
+        # Where a mention stands: the module, and the names bound around it, the innermost last.
+        struct MentionScope:
+            module: sview @source
+            bound: mutable darray[sview @source]
+
+        def statements_mention_shared(statements: darray[Ast::Stmt]&, around: mutable MentionScope&, shared: SharedGlobals&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                outside: usize = around.bound.count
+                found: bool = any statement in statements where statement_mentions_shared(statement, around, shared, table)
+                around.bound.truncate(outside)
+                return found
+
+        # Also binds the names that STATEMENT declares for the ones after it.
+        def statement_mentions_shared(statement: Ast::Stmt, around: mutable MentionScope&, shared: SharedGlobals&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match statement:
+                    Stmt.Expr(value, _) | Stmt.Contract(_, value, _):
+                        return mentions_shared(value, around, shared, table)
+                    Stmt.Return(value, _):
+                        return mentions_shared(returned, around, shared, table) if value is returned else false
+                    Stmt.VarDecl(name, _, value, _):
+                        found: bool = mentions_shared(value, around, shared, table)
+                        around.bound.push(name)
+                        return found
+                    Stmt.Assign(target, operator, value, _):
+                        return true if mentions_shared(value, around, shared, table)
+                        bind_names(target, around) if operator == TokenKind.Assign
+                        return mentions_shared(target, around, shared, table)
+                    Stmt.Block(body: body, _):
+                        return statements_mention_shared(body, around, shared, table)
+                    Stmt.If(condition, then_body, else_body, _):
+                        return mentions_shared(condition, around, shared, table) or statements_mention_shared(then_body, around, shared, table) or statements_mention_shared(else_body, around, shared, table)
+                    Stmt.While(condition, body, _):
+                        return mentions_shared(condition, around, shared, table) or statements_mention_shared(body, around, shared, table)
+                    Stmt.For(variable, variables, iterable, body, _):
+                        return true if mentions_shared(iterable, around, shared, table)
+                        outside: usize = around.bound.count
+                        around.bound.push(variable)
+                        for name in variables |around|:
+                            around.bound.push(name)
+                        found: bool = statements_mention_shared(body, around, shared, table)
+                        around.bound.truncate(outside)
+                        return found
+                    Stmt.Match(scrutinee, arms, _):
+                        return mentions_shared(scrutinee, around, shared, table) or arms_mention_shared(arms, around, shared, table)
+                    _:
+                        return false
+
+        def arms_mention_shared(arms: darray[Ast::MatchArm]&, around: mutable MentionScope&, shared: SharedGlobals&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for arm in arms |around|:
+                    outside: usize = around.bound.count
+                    region_escape_collect_pattern_binding_names(arm.pattern, &around.bound)
+                    found: bool = mentions_shared(arm.guard, around, shared, table) or statements_mention_shared(arm.body, around, shared, table)
+                    around.bound.truncate(outside)
+                    return true if found
+                return false
+
+        # The names that an assignment target or the pattern of `is` binds.
+        def bind_names(target: Ast::Expr, around: mutable MentionScope&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match target:
+                    Expr.Ident(name, _):
+                        around.bound.push(name)
+                    Expr.Paren(inner, _):
+                        bind_names(inner, around)
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _) | Expr.Call(_, elements, _, _):
+                        for element in elements |around|:
+                            bind_names(element, around)
+                    _:
+                        pass
+
+        def mentions_shared(value: Ast::Expr, around: mutable MentionScope&, shared: SharedGlobals&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Ident(name, _):
+                        return not (any bound in around.bound where bound == name) and names_shared(value, around.module, shared, table)
+                    Expr.Scope(_, _, _):
+                        return names_shared(value, around.module, shared, table)
+                    Expr.Call(callee, arguments, argument_names, _):
+                        return true if any argument in arguments where mentions_shared(argument, around, shared, table)
+                        return true if any declaration in callable_declarations(callee, arguments, argument_names, table) where shared.sharing[declaration.usize()]
+                        # What a method is called on; the name of a function has been judged.
+                        return match called_function_head(callee):
+                            Expr.Ident(_, _) | Expr.Scope(_, _, _): false
+                            _: mentions_shared(callee, around, shared, table)
+                    Expr.StaticEffectCall(_, _, candidates, arguments, _, _):
+                        return true if any argument in arguments where mentions_shared(argument, around, shared, table)
+                        return any candidate in candidates where function_is_shared(candidate.callee, shared, table)
+                    Expr.Field(inner, _, _) | Expr.Unary(_, inner, _) | Expr.Move(inner, _) | Expr.RegionNew(inner, _, _) | Expr.Paren(inner, _):
+                        return mentions_shared(inner, around, shared, table)
+                    Expr.Binary(tested, operator, right, _):
+                        return true if mentions_shared(tested, around, shared, table)
+                        bind_names(right, around) if operator == TokenKind.Is
+                        return mentions_shared(right, around, shared, table)
+                    Expr.Index(left, right, _) | Expr.Refinement(left, right, _):
+                        return mentions_shared(left, around, shared, table) or mentions_shared(right, around, shared, table)
+                    Expr.Slice(first, second, third, _) | Expr.If(first, second, third, _):
+                        return mentions_shared(first, around, shared, table) or mentions_shared(second, around, shared, table) or mentions_shared(third, around, shared, table)
+                    Expr.IndexN(inner, arguments, _):
+                        return mentions_shared(inner, around, shared, table) or any argument in arguments where mentions_shared(argument, around, shared, table)
+                    Expr.Array(elements, _) | Expr.Tuple(elements, _) | Expr.SetLit(elements, _):
+                        return any element in elements where mentions_shared(element, around, shared, table)
+                    Expr.DictLit(entries, _):
+                        return any entry in entries where mentions_shared(entry.key, around, shared, table) or mentions_shared(entry.value, around, shared, table)
+                    Expr.Construct(_, fields, _):
+                        return any field in fields where mentions_shared(field.value, around, shared, table)
+                    Expr.RecordUpdate(base, fields, _):
+                        return mentions_shared(base, around, shared, table) or any field in fields where mentions_shared(field.value, around, shared, table)
+                    Expr.Match(guarded, arms, _) | Expr.Catch(guarded, arms, _):
+                        return mentions_shared(guarded, around, shared, table) or arms_mention_shared(arms, around, shared, table)
+                    Expr.Comprehension(variable, iterable, condition, body, _, query):
+                        return true if mentions_shared(iterable, around, shared, table)
+                        outside: usize = around.bound.count
+                        around.bound.push(variable)
+                        # The table has the variables after the first.
+                        for row in 0..<table.query_binder_offsets.count |around|:
+                            around.bound.push(table.query_binder_names[row]) if query != 0 and Ast::query_scope_id_from_offset(table.query_binder_offsets[row]) == query
+                        found: bool = mentions_shared(condition, around, shared, table) or mentions_shared(body, around, shared, table)
+                        around.bound.truncate(outside)
+                        return found
+                    Expr.GetElse(guarded, recovery, _):
+                        return mentions_shared(guarded, around, shared, table) or statements_mention_shared(recovery, around, shared, table)
+                    Expr.Lambda(parameters, body, _):
+                        outside: usize = around.bound.count
+                        for parameter in parameters |around|:
+                            around.bound.push(parameter)
+                        found: bool = statements_mention_shared(body, around, shared, table)
+                        around.bound.truncate(outside)
+                        return found
+                    Expr.Block(statements, last, _, _):
+                        outside: usize = around.bound.count
+                        found: bool = any statement in statements where statement_mentions_shared(statement, around, shared, table)
+                        found_last: bool = found or mentions_shared(last, around, shared, table)
+                        around.bound.truncate(outside)
+                        return found_last
+                    _:
+                        return false
+
+        # Whether PLACE, a name that nothing in the function binds, is a global with a buffer or a
+        # function that mentions one, taken as a value.
+        def names_shared(place: Ast::Expr, module: sview, shared: SharedGlobals&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if global_holds_buffer(place, module, shared, table)
+                return match place:
+                    Expr.Ident(name, _) | Expr.Scope(_, name, _): function_is_shared(name, shared, table)
+                    _: false
+
+        # Whether some function NAME mentions a global with a buffer. The function that a value or
+        # an effect stands for is not told apart from others of its name.
+        def function_is_shared(name: sview, shared: SharedGlobals&, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = symbol_chain_head(table, name)|:
+                    return true if table.symbols[row.usize()].name == name and shared.sharing[row.usize()]
+                    row <- table.symbol_name_next[row.usize()]
+                return false
+
+        # Whether PLACE, `NAMES` or `Words::NAMES` in MODULE, is a global with a buffer: the one of
+        # the nearest module around it, else any that it may name.
+        def global_holds_buffer(place: Ast::Expr, module: sview, shared: SharedGlobals&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                name: sview = match place:
+                    Expr.Ident(bare, _) | Expr.Scope(_, bare, _): bare
+                    _: ""
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = symbol_chain_head(table, name), nearest: i64 = -2, holds: bool = false| -> holds:
+                    symbol: Symbol& = &table.symbols[row.usize()]
+                    if symbol.kind == SymbolKind.Const and symbol.name == name:
+                        distance: i64 = global_nearness(place, symbol.module_owner, module)
+                        if distance > nearest:
+                            nearest <- distance
+                            holds <- shared.buffers[row.usize()]
+                        elif distance == nearest and distance > -2:
+                            holds <- holds or shared.buffers[row.usize()]
+                    row <- table.symbol_name_next[row.usize()]
+
+        # How near a global of module OWNER is to MODULE, where PLACE names it: the length of OWNER
+        # where it lies around MODULE, -1 where PLACE may name it all the same, -2 where it cannot.
+        def global_nearness(place: Ast::Expr, owner: sview, module: sview) -> i64:
+            can Abort.Panic:
+                match place:
+                    Expr.Scope(path, _, _):
+                        return -1 if module_prefix_before_path(owner, path, true) >= 0 else -2
+                    _:
+                        return owner.len.i64() if semantic_import_scope_visible(owner, module) else -1

@@ -41,6 +41,9 @@ the same handler may reply immediately. Stage1 implements this subset:
 
 - The installation body is one `return helper(arguments)` statement, outside
   any other installation. The answer type is the helper's return type.
+- The helper performs the handler's effect and declares no other abstract
+  effect. It may install handlers for others itself, around a call of the
+  function that performs both.
 - The helper and the functions it calls through the effect are compiled as
   LLVM switched-resume coroutines, at every optimization level. Handlers
   without a `Resume` clause keep their direct calls.
@@ -127,6 +130,97 @@ use the module's private types. Captures, operation arguments, replies and
 answers of any size are held by value in the suspended computation's records,
 also where the calling convention passes them by pointer.
 
+A clause may ask an effect of a handler further out. Its own row names that
+effect, as a function's does. The effect it handles does not, so an effect of a
+general library need not know what its handlers perform:
+
+```elisa
+effect Known:
+    def number(place: usize) -> i32
+
+effect Asked:
+    def number(place: usize) -> i32
+
+handler static Remembering(kept: mutable i32&) for Known:
+    def number(place: usize) -> i32 can[Asked]:
+        kept <- Asked.number(place) if kept == 0 else kept
+        kept
+
+def searched() -> i32 can[Known]:
+    Known.number(1) + Known.number(1)
+```
+
+The place that installs `Remembering` needs a handler of `Asked` around it. A
+function leaves that to its caller by naming `Asked` in its row, without a word
+of `Known`, which it handles itself:
+
+```elisa
+def whole() -> i32 can[Asked]:
+    kept: mutable i32 = 0
+    can Known with Remembering(&kept):
+        searched()
+
+def main() -> i32:
+    can Asked with Doubling(3):
+        whole() - 6
+```
+
+A clause runs outside its own installation. So its request goes to the next
+handler further out that serves the effect, and never back to itself. That also
+holds where the clause asks for the effect that it handles:
+
+```elisa
+effect Asked:
+    def number(place: usize) -> i32
+
+handler static Counting(count: mutable view[i32]) for Asked:
+    def number(place: usize) -> i32 can[Asked]:
+        count[0] <- count[0] + 1
+        Asked.number(place)
+
+def counted(count: mutable view[i32]) -> i32 can[Asked]:
+    can Asked with Counting(count):
+        return Asked.number(1) + Asked.number(2)
+```
+
+What a clause needs a permission for, such as `Global.Read` or one of the
+program's own, concerns the function that installs the handler. That function
+names the permission in its row, or grants it at the call. The functions between
+the installation and the request name the effect alone. Stage0 asks each of them
+for a grant as well.
+
+```elisa
+extern getenv(name: cstr) -> cstr can[Global.Read]
+
+effect Serving:
+    def serve(left: i64) -> i64
+
+handler static Reading() for Serving:
+    def serve(left: i64) -> i64:
+        _ = getenv("PATH") can Global.Read
+        left
+
+def asked(left: i64) -> i64 can[Serving]:
+    Serving.serve(left)
+
+def main() -> i32 can[Global.Read]:
+    can Serving with Reading():
+        return (asked(1) - 1).i32()
+```
+
+A function that serves an effect inside does not have it in its type. So
+a pointer to it can be kept in a field, or handed to a function that knows
+nothing of the effect.
+
+Each request is a direct call: the compiler makes a copy of a clause, as of a
+helper, for the handlers around each place that installs its handler. Therefore
+a function may not call itself inside its own installation of a handler that asks
+for the same effect again. Each round would add one more handler, and the call is
+refused as one without a handler. Outside of that block it may call itself, and
+inside too where the handler asks for nothing.
+
+Checked by `test/parity/effects_and_concurrency/effects/handler_outer_effect_smoke.sh`.
+
 An installation names a handler declared in a module by its path, as in
 `with Generators::Each(...)`. `std:generators.elisa` provides generators and
 two-way coroutines on these handlers:
@@ -212,6 +306,9 @@ failure separately from a yield or successful completion.
 
 Installation delimits the protected expression. Resolve each operation to
 the innermost matching instantiated effect, including its type arguments.
+That holds as well in a function that names the effect in its own row: a request
+in the block of its handler is answered there, and one outside of the block by
+the caller's.
 Capture the pending work through that installation, including intervening
 handlers. Execute the operation clause outside the captured prefix. An
 operation performed by the clause therefore reaches the next enclosing

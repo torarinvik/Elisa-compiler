@@ -429,7 +429,7 @@ return GLOBAL_AUTHORITY_UNKNOWN_ALIAS if:
         "continueifstate.field_owners[field_index]!=state.struct_names[owner]orstate.field_scopes[field_index]!=state.struct_scopes[owner]",
         'returntrueifinitializer.name==""andnotinitializer.is_copy_base',
         "found<-trueifinitializer.name==state.field_names[field_index]",
-        "returntrueifnotfound",
+        "returntrueifnotfoundandnotga_names_nothing(state.field_defaults[field_index])",
     ):
         if fragment not in constructor_coverage:
             raise SystemExit("constructor completeness must fail closed on omitted or unresolved reference fields")

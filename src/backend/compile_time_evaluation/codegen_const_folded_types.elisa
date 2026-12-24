@@ -1,0 +1,93 @@
+# The types that constants have while the compiler computes them. The folder holds every integer as
+# an `i64`: one of 64 bits without a sign above the largest `i64` is there as its bits, which read
+# as a number below zero, and one of a narrower type is cut to it after each step, as it is when
+# the program computes it.
+# Part of `module Backend` (see codegen.elisa).
+extend Backend:
+    private:
+        def is_unsigned_word(value_type: ValueType) -> bool:
+            value_type.kind == TypeKind.Unsigned and value_type.bits == 64 and value_type.enum_id == 0
+
+        # The integer type that the constant EXPRESSION is computed in, unmodeled where it is no
+        # integer or made of written numbers alone, which take the type of their place.
+        def folded_type(expression: Expr, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            match expression:
+                Expr.IntLit(value, _):
+                    ValueType{kind: TypeKind.Unsigned, bits: 64} if value < 0 else unmodeled_type()
+                Expr.Paren(inner, _):
+                    folded_type(inner, structs)
+                Expr.Unary(operator, inner, _):
+                    folded_type(inner, structs) if operator != TokenKind.Not else unmodeled_type()
+                Expr.Binary(left, operator, right, _):
+                    folded_binary_type(left, operator, right, structs)
+                Expr.Call(Expr.Field(_, type_name, _), arguments, _, _) if arguments.count == 0:
+                    named_type: ValueType = scalar_type_of_name(type_name, structs.target.target_pointer_bits)
+                    named_type if is_integer_type(named_type) else unmodeled_type()
+                Expr.Ident(name, _):
+                    row: i64 = const_index_of(structs, name)
+                    named: ValueType = copied_type(structs.constants.const_types[row.usize()]) if row >= 0 else unmodeled_type()
+                    named if is_integer_type(named) and named.enum_id == 0 else unmodeled_type()
+                Expr.Scope(base, name, pos):
+                    owner: sview = get constant_owner(base, name, structs) else return unmodeled_type()
+                    reader: ReaderPlace = enter_declaration(structs, owner)
+                    type_there: ValueType = folded_type(Expr.Ident(name, pos), structs)
+                    leave_declaration(structs, reader)
+                    type_there
+                _:
+                    unmodeled_type()
+
+        # The integer type of `LEFT OPERATOR RIGHT`: that of the operand with a type of its own,
+        # the left one's where both have one, and always the left one's for a shift.
+        def folded_binary_type(left: Expr, operator: TokenKind, right: Expr, structs: mutable StructTable&) -> ValueType can[Abort.Panic]:
+            return unmodeled_type() if int_predicate_of(operator) >= 0 or operator == TokenKind.And or operator == TokenKind.Or
+            left_type: ValueType = folded_type(left, structs)
+            is_shift: bool = operator == TokenKind.LShift or operator == TokenKind.RShift
+            folded_type(right, structs) if left_type.kind == TypeKind.Unmodeled and not is_shift else left_type
+
+        # Whether the constant EXPRESSION has a type of 64 bits without a sign.
+        def is_unsigned_constant(expression: Expr, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            is_unsigned_word(folded_type(expression, structs))
+
+        # The module that declares the constant `BASE::NAME`, null where none is found.
+        def constant_owner(base: Expr, name: sview, structs: StructTable&) -> sview? can[Abort.Panic]:
+            if base is Expr.Ident(module_name, _):
+                return scoped_owner_or_named(structs, base, module_name, name)
+            scoped_value_owner(structs, base, name)
+
+        # Whether VALUE, which EXPRESSION folds to, stands for a number above the largest `i64`.
+        def is_large_unsigned(expression: Expr, value: i64, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            value < 0 and is_unsigned_constant(expression, structs)
+
+        # The constant EXPRESSION, which folds to VALUE, as a float.
+        def constant_as_float(expression: Expr, value: i64, structs: mutable StructTable&) -> f64 can[Abort.Panic]:
+            value.u64().f64() if is_large_unsigned(expression, value, structs) else value.f64()
+
+        # The constant EXPRESSION, computed as an integer, as a float.
+        def fold_const_integer_as_float(expression: Expr, structs: mutable StructTable&, ok: mutable bool&) -> f64 can[Abort.Panic]:
+            constant_as_float(expression, fold_const_expr(expression, structs, ok), structs)
+
+        # Whether EXPRESSION is made of written numbers only, without the name of a constant.
+        def is_written_arithmetic(expression: Expr) -> bool:
+            match expression:
+                Expr.IntLit(_, _) | Expr.FloatLit(_, _): true
+                Expr.Paren(inner, _) | Expr.Unary(_, inner, _): is_written_arithmetic(inner)
+                Expr.Binary(left, _, right, _): is_written_arithmetic(left) and is_written_arithmetic(right)
+                _: false
+
+        # `LEFT OPERATOR RIGHT` for constants that fold to LEFT_VALUE and RIGHT_VALUE.
+        def fold_const_operands(left: Expr, left_value: i64, operator: TokenKind, right: Expr, right_value: i64, structs: mutable StructTable&, ok: mutable bool&) -> i64 can[Abort.Panic]:
+            left_is_large: bool = is_large_unsigned(left, left_value, structs)
+            right_is_large: bool = is_large_unsigned(right, right_value, structs)
+            return fold_const_binary_values(left_value, operator, right_value, ok) if not left_is_large and not right_is_large
+            # The large one is above every number that an `i64` holds, and the bits of two large
+            # ones are in the order of the numbers.
+            if operator in {TokenKind.EqEq, TokenKind.BangEq, TokenKind.Lt, TokenKind.LtEq, TokenKind.Gt, TokenKind.GtEq} and left_is_large != right_is_large:
+                return fold_const_binary_values((1 if left_is_large else 0), operator, (1 if right_is_large else 0), ok)
+            if operator == TokenKind.Slash or operator == TokenKind.Percent:
+                if right_value == 0 or (right_value < 0 and not right_is_large) or (left_value < 0 and not left_is_large):
+                    ok <- false
+                    return 0
+                return (left_value.u64() / right_value.u64()).i64() if operator == TokenKind.Slash else (left_value.u64() % right_value.u64()).i64()
+            if operator == TokenKind.RShift and BackendConstArithmetic::shift_count_is_safe(right_value):
+                return (left_value.u64() >> right_value.u64()).i64()
+            fold_const_binary_values(left_value, operator, right_value, ok)

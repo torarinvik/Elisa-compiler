@@ -39,10 +39,12 @@ extend Backend:
             for alias_index in 0..<local_scope.ref_alias_names.count |local_scope, name, depth, untracked|:
                 continue if local_scope.ref_alias_names[alias_index] != name
                 alias_root: sview = local_scope.ref_alias_roots[alias_index]
-                continue if alias_root == ""
+                continue if alias_root == "" or alias_root == name
                 root_index: i64 = -1 if alias_root == "?" else lookup_index(local_scope, alias_root)
                 if root_index < 0:
-                    untracked <- true if not is_captured_global(alias_root, local_scope)
+                    is_ended: bool = alias_root != "?" and is_ended_alias(alias_root, local_scope)
+                    leads_nowhere: bool = ref_local_referent_untracked(alias_root, local_scope, depth + 1) if is_ended else not is_captured_global(alias_root, local_scope)
+                    untracked <- true if leads_nowhere
                     continue
                 root_type: ValueType = lookup_type(local_scope, alias_root)
                 continue if loop_scratch_scalar_type(root_type) or (root_type.kind != TypeKind.Ref and root_type.kind != TypeKind.Optional)
@@ -55,16 +57,18 @@ extend Backend:
 
         # Whether all that a value of VALUE_TYPE can grow lives in regions that the value owns,
         # so that a function handed the value needs no region for it.
-        def grows_in_own_regions(value_type: ValueType, structs: mutable StructTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+        def grows_in_own_regions(value_type: ValueType, structs: mutable StructTable&, depth: u32 = 0) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             behind: ValueType = placement_type_behind(value_type, structs)
-            return false if behind.kind != TypeKind.Struct or not aggregate_owns_region(behind, structs)
+            # A struct may lead to its own type again.
+            return false if depth > 4 or behind.kind != TypeKind.Struct or not aggregate_owns_region(behind, structs)
             slot: usize = behind.bits.usize()
             first: usize = structs.records.field_start[slot]
             for position in first..<first + structs.records.field_count[slot] |behind, slot, structs|:
                 field: sview = structs.records.field_names[position]
                 continue if field_owns_region(structs, slot, field) or placement_region_of_field(behind, field, structs) != ""
                 field_type: ValueType = copied_type(structs.records.field_types[position])
-                return false if ref_type_can_grow(field_type, structs) and not grows_in_own_regions(field_type, structs)
+                can_grow: bool = ref_type_can_grow(field_type, structs) or value_type_owns_region_storage(field_type, structs, 0) or holds_growable_reference(field_type, structs, depth + 1)
+                return false if can_grow and not grows_in_own_regions(field_type, structs, depth + 1)
             true
 
         # Whether EXPRESSION is a part of a holder, in a region of the holder, that is reached
@@ -91,7 +95,7 @@ extend Backend:
             mark: usize = local_scope.ref_alias_names.count
             ref_alias_record(CALLED_REFERENCE, call, local_scope.ref_alias_names, local_scope.ref_alias_roots)
             known: bool = not ref_local_referent_untracked(CALLED_REFERENCE, local_scope, 0) and not ref_alias_names_owner(mark, local_scope, structs)
-            region: LLVMValueRef? = growth_arena_for_alias(CALLED_REFERENCE, local_scope, runtime, 0) if known else null
+            region: LLVMValueRef? = growth_arena_for_alias(CALLED_REFERENCE, local_scope, runtime, structs, 0) if known else null
             local_scope.ref_alias_names <- local_scope.ref_alias_names.truncate(mark)
             local_scope.ref_alias_roots <- local_scope.ref_alias_roots.truncate(mark)
             return region if region is not null or not known
@@ -123,6 +127,16 @@ extend Backend:
                 return llvm_value_is_null(pinned_region)
             ref_local_referent_untracked(root, local_scope, 0)
 
+        # The region for ARGUMENT, which starts at a name. It does not matter where a value is
+        # that grows in regions of its own: the callee finds them in the value.
+        def named_argument_region(argument: Expr, local_scope: mutable Scope&, runtime: Runtime&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> LLVMValueRef can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            was_unknown: bool = local_scope.alias_growth_ambiguous
+            region: LLVMValueRef = growth_arena_for(argument, local_scope, runtime, structs)
+            return region if was_unknown or not local_scope.alias_growth_ambiguous
+            return region if not grows_in_own_regions(expression_type(argument, local_scope, fns, structs, generics), structs)
+            local_scope.alias_growth_ambiguous <- false
+            runtime.arena if llvm_value_is_null(region) else region
+
         # The region that a callee grows the storage of ARGUMENT in, or null when it is not
         # known. A value that a call leads to and that grows in regions of its own needs none,
         # wherever it is. An untracked argument inside a program-lifetime block (`in perm:`, a
@@ -131,7 +145,7 @@ extend Backend:
         def grown_argument_region(argument: Expr, local_scope: mutable Scope&, runtime: Runtime&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
             call: Expr = Expr.Absent if argument_is_resumed_capture(argument) else growth_root_call(argument)
             if call is Expr.Absent:
-                return growth_arena_for(argument, local_scope, runtime) if not region_argument_untracked(argument, local_scope)
+                return named_argument_region(argument, local_scope, runtime, fns, structs, generics) if not region_argument_untracked(argument, local_scope)
             elif grows_in_own_regions(expression_type(argument, local_scope, fns, structs, generics), structs):
                 return runtime.arena
             elif called_reference_region(argument, call, local_scope, runtime, fns, structs, generics) is region:

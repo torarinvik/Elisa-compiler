@@ -301,6 +301,7 @@ run_native_contract "handler_private_capture_types.elisa"
 run_native_result "chained_module_alias_effect_identity.elisa" 42
 run_native_result "helper_explicit_chain.elisa" 31
 run_native_contract "install_keeps_module_sibling_calls.elisa"
+run_native_contract "operation_in_the_block.elisa"
 run_native_contract "handler_capture_keeps_region.elisa"
 run_negative "handler_capture_resets_region.neg.elisa" 'region dependency facts were invalidated by destroy of region "owner"'
 run_native_result "helper_qualified_chain.elisa" 47
