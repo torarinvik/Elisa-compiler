@@ -79,9 +79,26 @@ package main
 
 import (
 	"os"
+	"sort"
+	"strings"
+	"time"
 )
 
+// Leaves the variables that a real Stage0 has in the key of its caches, and works as long as it is told.
 func main() {
+	settings := []string{}
+	for _, setting := range os.Environ() {
+		if strings.HasPrefix(setting, "ELISA") {
+			settings = append(settings, setting+"\n")
+		}
+	}
+	sort.Strings(settings)
+	if os.WriteFile(os.Getenv("FAKE_STAGE0_SETTINGS"), []byte(strings.Join(settings, "")), 0o644) != nil {
+		os.Exit(1)
+	}
+	if work, err := time.ParseDuration(os.Getenv("FAKE_STAGE0_WORK")); err == nil {
+		time.Sleep(work)
+	}
 	for index := 1; index+1 < len(os.Args); index++ {
 		if os.Args[index] == "-o" {
 			if err := os.WriteFile(os.Args[index+1], []byte("fake object\\n"), 0o644); err != nil {
@@ -212,6 +229,8 @@ seed() {
   ELISA_RUNTIME_OBJ="$WORK/build/runtime/elisacore_runtime.o" \
   ELISA_PARSE_REPORT="$WORK/build/parse_report" \
   FAKE_CLANG_ARGS="$WORK/clang.args" \
+  FAKE_STAGE0_SETTINGS="$WORK/stage0.settings" \
+  ELISACORE_SMT_CACHE_DIR="$WORK/proofs" \
   FAKE_LINKER="$WORK/ld" \
   ELISA_CORE="$WORK/core" \
   ELISA_STAGE0_SOURCE_ROOT="$WORK/core/compiler" \
@@ -283,6 +302,19 @@ case "$(uname -s)" in
     exit 2
     ;;
 esac
+# A seed after edits that misses its five seconds says so and goes on to its product.
+mkdir -p "$WORK/proofs"
+mv "$WORK/stage0.settings" "$WORK/stage0.settings.first"
+rm "$WORK/bin/elisac-stage1"
+if ! FAKE_STAGE0_WORK=7s ELISA_NPROC=1 ELISA_STAGE1_SEED_WAIT=1 seed; then
+  cat "$WORK/seed.log" >&2
+  exit 1
+fi
+must_fail grep -F "seed: cold caches" "$WORK/seed.log" >/dev/null
+grep -F "seed: the seed after edits takes more than 5s; it goes on" "$WORK/seed.log" >/dev/null
+[[ -x "$WORK/bin/elisac-stage1" ]] || failed_here
+# Stage0 finds what the last seed stored only when both were given the same settings.
+diff "$WORK/stage0.settings.first" "$WORK/stage0.settings"
 # A failure after linking the compiler must preserve the last published set.
 product="$WORK/bin/elisac-stage1"
 runtime="$WORK/build/runtime/elisacore_runtime.o"

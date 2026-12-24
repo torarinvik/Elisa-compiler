@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""The wall-clock deadline of a Stage1 seed: five seconds after edits, an hour from cold caches.
+"""How long a Stage1 seed should take: five seconds after edits, up to an hour from cold caches.
 
 A seed after edits reuses what the last seed of this tree left behind: the proven SMT
-obligations, kept per bootstrap compiler, and the optimized object partitions, kept per LLVM
-release and optimization level. A seed starts from cold caches when this tree has no earlier
-seed, when ELISACORE_ANALYSIS_BOOTSTRAP turns off the checkpoints that a longer seed resumes from,
-when the bootstrap compiler is a stage1 product (which keeps none of these caches), when the
-bootstrap compiler, LLVM release or optimization level differs from that seed's, or when the SMT
-proof cache is gone. Such a seed may take many minutes, so it runs under a
-one-hour guard against hangs instead of the five-second limit.
+obligations and the finished analysis, kept per bootstrap compiler, and the optimized object
+partitions, kept per LLVM release and optimization level. A seed starts from cold caches when this
+tree has no earlier seed, when the bootstrap compiler is a stage1 product (which keeps none of
+these caches), when the bootstrap compiler, LLVM release or optimization level differs from that seed's, or when the SMT
+proof cache is gone. Such a seed may take many minutes.
 
-Prints the deadline in seconds, and says on standard error why a seed counts as cold.
+Prints the seconds, and says on standard error why a seed counts as cold. A seed after edits that
+takes longer says so and goes on; only a one-hour guard against hangs stops a seed.
 """
 import argparse
 import json
@@ -44,9 +43,6 @@ def cold_reason(product, bootstrap, llvm_config):
         record = None
     if not isinstance(record, dict):
         return "this tree has no earlier seed"
-    # A seed that misses five seconds goes on from the checkpoint that Stage0 saves; any value here turns that off.
-    if os.environ.get("ELISACORE_ANALYSIS_BOOTSTRAP"):
-        return "the bootstrap compiler saves no checkpoints to resume from"
     # The caches above belong to Stage0; a stage1 bootstrap analyses and optimizes anew.
     if os.environ.get("ELISA_STAGE1_SEED_BOOTSTRAP_KIND") == "stage1":
         return "a stage1 bootstrap keeps no seed caches"
@@ -76,7 +72,7 @@ def main(argv=None):
         print(f"stage1_seed_deadline.py: {error}", file=sys.stderr)
         return 2
     if reason:
-        print(f"seed: cold caches ({reason}): the one-hour guard applies instead of the five-second limit",
+        print(f"seed: cold caches ({reason}): it may take longer than the five seconds of a seed after edits",
               file=sys.stderr)
     print(COLD_BUILD_SECONDS if reason else REBUILD_SECONDS)
     return 0
