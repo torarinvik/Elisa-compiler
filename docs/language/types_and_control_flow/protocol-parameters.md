@@ -88,6 +88,41 @@ export fn push_positive(push: dyn Push, value: i32) -> i32 error[Fault] = Pushes
 The exported signature must name the very package that the target takes. `dyn Store[i64]` and
 `dyn Store[u8]` have different tables of methods, as `dyn Push` and `owned dyn Push` have.
 
-Receiverless protocol methods remain valid for operations that belong to a type. For instance operations, declare `self: Self` and pass a value. In elisa-ui, `UiPaint::replay(painter)` and `replay_range(painter, start, end)` now use the value receiver. Builtin backends expose `painter()` factories. AppKit and UIKit painter values capture their current graphics context; other backends retain their existing managed backend state.
+## Functions without a receiver
+
+A protocol may declare functions without `self`, for operations that belong to a type. They are
+called with a dot after the type, or after a type parameter that the protocol bounds:
+
+```elisa
+protocol Sized:
+    def count(number: i64) -> i64 error[Refusal]
+
+struct Item:
+    held: i64
+
+impl Sized for Item:
+    def count(number: i64) -> i64 error[Refusal]:
+        raise Refusal.Wrong if number > 9
+        number + 10
+
+def counted[Value: Sized](number: i64) -> i64:
+    catch Value.count(number):      # Item.count for counted[Item]
+        count: count
+        Refusal.Wrong: 0
+
+def direct() -> i64 error[Refusal]:
+    try Item.count(4)
+```
+
+Each instance of a generic function calls the function of its own type. The errors that the
+protocol declares are those that `try` passes on and that `catch` has to handle.
+
+`Item::count(4)` is refused, since `::` follows a module. So is a call that two protocols
+answer for one type. The type may be a struct, an enum or a number. An implementation for every
+`Box[T]`, as in `impl[T] Sized for Box[T]:`, does not yet offer its functions without `self`.
+
+Checked by `test/parity/ownership_and_borrowing/protocols/protocol_functions_smoke.sh`.
+
+For an operation on a value, declare `self: Self` and pass a value. In elisa-ui, `UiPaint::replay(painter)` and `replay_range(painter, start, end)` now use the value receiver. Builtin backends expose `painter()` factories. AppKit and UIKit painter values capture their current graphics context; other backends retain their existing managed backend state.
 
 Runtime regression checks: `bash test/parity/ownership_and_borrowing/protocols/protocol_parameters_smoke.sh`. This executes both compilers' objects and checks rejected protocol uses. elisa-ui also has `test/painter_instance_test.elisa` and its existing Skia recorder suite.
