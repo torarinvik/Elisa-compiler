@@ -43,12 +43,20 @@ fi
 BIN="${ELISA_STAGE1_BIN:-$ROOT/bin/elisac-stage1}"
 # `ELISA_STAGE1_BIN` is a product override, but callers commonly obtain it from
 # `command -v elisac-stage1`, which is the installed host wrapper rather than the
-# snapshot's product. Preserving that wrapper as BIN makes the product re-enter
-# this script recursively through ELISA_STAGE1_SELF. Normalize wrapper overrides
-# to the product in the same snapshot before exporting the self path below.
-if [[ -n "${ELISA_STAGE1_BIN:-}" && -f "$BIN" ]] && head -c 20 "$BIN" | grep -a -q '^#!/usr/bin/env bash$'; then
+# snapshot's product. Started as the product, that wrapper would start this script again,
+# without end. A product is never a script, so an override that is one stands for the
+# product in this snapshot.
+if [[ -n "${ELISA_STAGE1_BIN:-}" && -f "$BIN" ]] && head -c 2 "$BIN" | grep -a -q '^#!'; then
   BIN="$ROOT/bin/elisac-stage1"
 fi
+# The product started here names this process as its launcher (run_stage1_driver_guarded). If
+# this script is what was started, or a script that started this one in turn, the product is a
+# wrapper that leads back to it. The compiler itself may start this script for a part of its work.
+if [[ -n "${ELISA_STAGE1_LAUNCHER:-}" ]] && { [[ "$ELISA_STAGE1_LAUNCHER" == "$PPID" ]] || { [[ -f "$BIN" ]] && head -c 2 "$BIN" | grep -a -q '^#!'; }; }; then
+  echo "error: the compiler \"$BIN\" starts scripts/elisac_stage1.sh, which starts the compiler; set ELISA_STAGE1_BIN to the compiled product" >&2
+  exit 2
+fi
+unset ELISA_STAGE1_LAUNCHER
 LLVM_CONFIG="${LLVM_CONFIG:-$ELISA_LLVM_BIN_DIR/llvm-config}"
 # Keep the host linker in the same LLVM installation as the C API library used to
 # build the stage1 product. Apple clang can link ordinary objects, but it may not
@@ -330,9 +338,9 @@ run_stage1_driver_guarded() {
   # Ordinary CLI requests never consume stdin. Persistent session subcommands own line
   # protocols, so preserve the caller's stream only for those explicit modes.
   if [[ "${driver_args[0]:-}" == "semantic-session" || "${driver_args[0]:-}" == "compile-session" ]]; then
-    "$BIN" "${driver_args[@]+${driver_args[@]}}" <&0 &
+    ELISA_STAGE1_LAUNCHER="$$" "$BIN" "${driver_args[@]+${driver_args[@]}}" <&0 &
   else
-    "$BIN" "${driver_args[@]+${driver_args[@]}}" </dev/null &
+    ELISA_STAGE1_LAUNCHER="$$" "$BIN" "${driver_args[@]+${driver_args[@]}}" </dev/null &
   fi
   driver_pid=$!
   # The memory guard runs in a watcher beside the compiler, and this shell waits on the
