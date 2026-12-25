@@ -1,0 +1,96 @@
+"""
+What a call that changes a list in place gives, such as `push`: the list itself where nobody else
+holds it, as in `rows().push(last)`, and a reference to it where a name, a field, an element or
+another reference leads to it, as in `kept.push(last)`. A place for a list of its own takes only
+the first: with the second, two lists would share their elements.
+"""
+extend Semantic:
+    private:
+        # Whether METHOD, given ARGUMENT_COUNT arguments, changes a list in place and gives it.
+        def changes_list_in_place(method: sview, argument_count: usize) -> bool:
+            when method:
+                "push" | "extend" | "reserve" | "resize" | "truncate" -> argument_count == 1
+                "clear" -> argument_count == 0
+                _ -> false
+
+        # The first call that changes a list in the chain VALUE, `rows().push(first)` in
+        # `rows().push(first).push(last)`, or Absent where VALUE ends in no such call.
+        def first_list_change(value: Ast::Expr) -> Ast::Expr:
+            match value:
+                Ast::Expr.Paren(inner, _):
+                    first_list_change(inner)
+                Ast::Expr.Call(Ast::Expr.Field(receiver, method, _), arguments, _, _) if changes_list_in_place(method, arguments.count):
+                    earlier: Ast::Expr = first_list_change(receiver)
+                    value if earlier is Ast::Expr.Absent else earlier
+                _:
+                    Ast::Expr.Absent
+
+        # Whether RECEIVER is a place, which holds its value after the expression as well.
+        def is_held_place(receiver: Ast::Expr) -> bool:
+            match receiver:
+                Ast::Expr.Paren(inner, _): is_held_place(inner)
+                Ast::Expr.Ident(_, _) | Ast::Expr.Scope(_, _, _) | Ast::Expr.Field(_, _, _) | Ast::Expr.Index(_, _, _): true
+                _: false
+
+        # Whether TYPE_ID is a dynamic array.
+        def is_dynamic_array_type(type_id: u32, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                described: AssignmentType = assignment_type_at(type_id, table)
+                described.kind == AssignmentTypeKind.Collection and described.name == "darray"
+
+        # The type of `RECEIVER.METHOD(..)`, with ARGUMENT_COUNT arguments, where it changes a list
+        # that a call has just made: that of the list. 0 for any other.
+        def made_list_type(receiver: Ast::Expr, method: sview, argument_count: usize, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                return 0 if not changes_list_in_place(method, argument_count) or not (paren_free_call(receiver) is Ast::Expr.Call(_, _, _, _))
+                made: u32 = assignment_value_type(receiver, locals, globals, table) can Global{Read,Write}
+                made if is_dynamic_array_type(made, table) else 0
+
+        # The call inside the parentheses of EXPRESSION, or EXPRESSION itself.
+        def paren_free_call(expression: Ast::Expr) -> Ast::Expr:
+            match expression:
+                Ast::Expr.Paren(inner, _): paren_free_call(inner)
+                _: expression
+
+        # The reference `mutable darray[E]&` that VALUE gives where it changes a list that is held
+        # elsewhere, and 0 for any other value.
+        def held_list_reference(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Ast::Expr.Paren(inner, _):
+                        held_list_reference(inner, locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.Block(statements, block_value, _, _):
+                        inner_locals: darray[ViewArgumentLocal] = typed_locals_inside_block(statements, locals, globals, table) can Global{Read,Write}
+                        held_list_reference(block_value, inner_locals, globals, table) can Global{Read,Write}
+                    Ast::Expr.If(_, then_value, else_value, _):
+                        chosen: u32 = held_list_reference(then_value, locals, globals, table) can Global{Read,Write}
+                        return chosen if chosen != 0
+                        held_list_reference(else_value, locals, globals, table) can Global{Read,Write}
+                    _:
+                        changed: Ast::Expr = first_list_change(value)
+                        if changed is Ast::Expr.Call(Ast::Expr.Field(receiver, _, _), _, _, _):
+                            given: u32 = assignment_value_type(receiver, locals, globals, table) can Global{Read,Write}
+                            list: u32 = referenced_assignment_type(given, table)
+                            is_held: bool = is_dynamic_array_type(list, table) and (list != given or is_held_place(receiver))
+                            return wrapping_assignment_type(AssignmentTypeKind.Reference, "", "", list, "&", true, table) if is_held
+                        0
+
+        # Refuses VALUE where it changes the result of a call that may raise an error and that no
+        # `try` of its own handles, as in `try rows().push(last)`: that is no list yet.
+        def refuse_change_of_union(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                changed: Ast::Expr = first_list_change(value)
+                if changed is Ast::Expr.Call(Ast::Expr.Field(receiver, _, method_pos), _, _, _):
+                    given: u32 = assignment_value_type(receiver, locals, globals, table) can Global{Read,Write}
+                    return if assignment_type_kind(given, table) != AssignmentTypeKind.ErrorUnion or is_already_refused_at(method_pos, table)
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.FieldAccessOnPrimitive, name: "", pos: method_pos, line: method_pos.line, expected: "", actual: assignment_type_at(given, table).spelling})
+
+        # Refuses VALUE, given to the local NAME or returned where a list of its own is expected,
+        # DESTINATION, if it gives a reference to a list that is held elsewhere.
+        def check_changed_list(value: Ast::Expr, destination: u32, form: ValueDestination, name: sview @source, pos: Ast::Pos, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if assignment_type_kind(bare_assignment_destination(destination, table), table) != AssignmentTypeKind.Collection
+                table <- refuse_change_of_union(value, locals, globals, table) can Global{Read,Write}
+                reference: u32 = held_list_reference(value, locals, globals, table) can Global{Read,Write}
+                return if reference == 0
+                table <- refuse_assigned_type(reference, destination, form, name, 0, pos, table)
