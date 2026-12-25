@@ -29,6 +29,7 @@ RUNS_HERE_RE = re.compile(r"^\s*if forked_pass_runs_here\(&(\w+)\):\s*$")
 SEND_RE = re.compile(r"^\s*forked_pass_send\(&(\w+), table\)")
 JOIN_RE = re.compile(r"^\s*forked_pass_join\(move (\w+), table\)")
 TABLE_CALL_RE = re.compile(r"^\s*table <- (\w+)\(")
+CALLED_RE = re.compile(r"\b(\w+)\(")
 PAR_RUN_RE = re.compile(r"^\s*table <- par_pass_run\(.*?,\s*(\d+),\s*(\d+)\)")
 ARM_RE = re.compile(r"table <- (\w+)\(.*\bif pass_id == (\d+)\b")
 
@@ -217,6 +218,13 @@ def pipeline_entries(source_lines, start, end, arms):
     return entries
 
 
+def functions_of(entry, info):
+    """The functions that a statement of the pipeline calls, also where it keeps a result beside the
+    table: `origins: Origins = check_calls(file, table)`."""
+    _line, kind, names, text = entry
+    return names if kind == "call" else [name for name in CALLED_RE.findall(text) if name in info]
+
+
 def fork_problems(info, defs, source_lines, start, end, arms, runtime, defaults):
     """Every reason the pipeline's forked checks may differ from a serial run."""
     entries = pipeline_entries(source_lines, start, end, arms)
@@ -237,19 +245,22 @@ def fork_problems(info, defs, source_lines, start, end, arms, runtime, defaults)
         problems.extend(check_problems(info, defs, check, runtime))
         emitted = {kind for function in closure(info, check, runtime) for line in code_lines(defs, function) for kind in KIND_RE.findall(line)}
         check_interns = bool(closure(info, check, runtime) & INTERNING)
-        for line, kind, names, text in entries[index + 2:joins[0]]:
+        for between in entries[index + 2:joins[0]]:
+            line, kind, _names, text = between
             if kind == "other":
                 if DIAGNOSTICS_RE.search(text):
                     problems.append(f"line {line}: in the window of {check}, the pipeline touches diagnostics: {text[:100]}")
-                continue
-            for name in names:
+                    continue
+            for name in functions_of(between, info) if kind in ("call", "other") else ():
+                if name in runtime:
+                    continue
                 why = window_problem(info, defs, name, emitted, check_interns, lookup_readers, runtime)
                 if why:
                     problems.append(f"line {line}: {name} runs in the window of {check} but {why}")
         later_reached = set()
-        for _line, kind, names, _text in entries[index + 2:]:
-            for name in names:
-                if kind == "call":
+        for later in entries[index + 2:]:
+            if later[1] in ("call", "other"):
+                for name in functions_of(later, info):
                     later_reached |= closure(info, name, runtime)
         problems.extend(side_state_problems(info, defs, check, runtime, later_reached, defaults))
     return problems

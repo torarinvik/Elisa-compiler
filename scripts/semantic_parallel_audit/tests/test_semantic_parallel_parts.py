@@ -19,14 +19,14 @@ PIPELINE = ["def check_full_into_pipeline(table):",
 ADDS = "table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.%s})"
 
 
-def problems(heeds="", **functions):
+def problems(heeds="", pipeline=PIPELINE, **functions):
     """The problems of PIPELINE where FUNCTIONS: name -> (body lines, callees, writes)."""
     functions = {name: functions.get(name, ([], [], [])) for name in ("first", "between", "late", "last", *functions)}
     functions["forked_part_heeds"] = ([f"PipelinePart.Late -> kind in {{{heeds}}}"] if heeds else [], [], [])
     info = {name: (set(writes), False, set(callees)) for name, (_body, callees, writes) in functions.items()}
     defs = {name: [{"body": [line + "\n" for line in body], "params": "table: lmut SymbolTable", "file": "x.elisa"}]
             for name, (body, _callees, _writes) in functions.items()}
-    return parts.part_problems(info, defs, PIPELINE, 0, len(PIPELINE), {}, set(), {})
+    return parts.part_problems(info, defs, pipeline, 0, len(pipeline), {}, set(), {})
 
 
 class PartTests(unittest.TestCase):
@@ -39,6 +39,22 @@ class PartTests(unittest.TestCase):
         self.assertIn("looks at ['Early']", problems(between=between, late=late)[0])
         self.assertEqual(problems(heeds="DiagnosticKind.Early", between=between, late=late), [])
         self.assertEqual(problems(last=between, late=late), [])
+
+    def test_a_check_whose_result_is_kept_beside_the_table_counts(self):
+        late = (["seen: bool = any found in table.diagnostics where found.kind == DiagnosticKind.Early"], [], [])
+        kept = [line.replace("table <- late(", "origins: Origins = late(") for line in PIPELINE]
+        self.assertIn("looks at ['Early']", problems(pipeline=kept, between=([ADDS % "Early"], [], []), late=late)[0])
+        kept = [line.replace("table <- between(", "origins: Origins = between(") for line in PIPELINE]
+        self.assertIn("looks at ['Early']", problems(pipeline=kept, between=([ADDS % "Early"], [], []), late=late)[0])
+
+    def test_a_field_that_the_pipeline_stores_must_not_cross_a_part(self):
+        stores = [line.replace("table <- between(table)", "table.scratch <- found") for line in PIPELINE]
+        self.assertIn("late reads scratch", problems(pipeline=stores, late=(["return table.scratch.count"], [], []))[0])
+
+    def test_a_kind_that_a_predicate_names_counts(self):
+        late = (["continue if not explains(table.diagnostics[row].kind)"], [], [])
+        told = (["kind in {DiagnosticKind.Early, DiagnosticKind.Other}"], [], [])
+        self.assertIn("looks at ['Early']", problems(between=([ADDS % "Early"], [], []), late=late, explains=told)[0])
 
     def test_a_kind_that_the_caller_names_counts(self):
         helper = (["any found in table.diagnostics where found.kind == kind and found.line == line"], [], [])
