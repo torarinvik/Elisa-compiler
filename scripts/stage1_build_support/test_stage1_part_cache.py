@@ -10,6 +10,8 @@ import unittest
 
 import stage1_part_cache
 
+ROOT = Path(__file__).resolve().parents[2]
+
 
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -21,6 +23,9 @@ class EmitterRecipeTests(unittest.TestCase):
         self.folder = tempfile.TemporaryDirectory()
         self.snapshot = Path(self.folder.name)
         write(self.snapshot / "src/backend/target_machine/emit.elisa", "emit")
+        write(self.snapshot / "src/backend/llvm_passes/fold.elisa",
+              "extend Backend:\n    def fold() -> void:\n        strip_body(\"unused_name\")\n")
+        self.write_code_generator()
         write(self.snapshot / "src/semantic/check.elisa", "check")
         write(self.snapshot / "elisacore_std/runtime.elisa", "runtime")
         write(self.snapshot / "scripts/build_stage1_llvm_bridge.sh", "bridge")
@@ -33,6 +38,24 @@ class EmitterRecipeTests(unittest.TestCase):
     def write_provenance(self) -> None:
         write(self.snapshot / "bin/elisac-stage1.provenance.json", json.dumps({"llvm_toolchain": self.toolchain}))
 
+    def write_code_generator(self, message: str = "no such field", limit: int = 4, body: str = "erase()",
+                             condition: str = "LINUX") -> None:
+        """A file of the code generator. The pass uses `strip_body` and, through it, `LIMIT`."""
+        write(self.snapshot / "src/backend/expressions/fields.elisa", f"""extend Backend:
+    const LIMIT: i64 = {limit}
+    static if {condition}:
+        def nothing() -> void:
+            pass
+    static else:
+        def strip_body(name: sview) -> void:
+            {body}
+
+            count(LIMIT)
+
+    def emit_field() -> void:
+        refuse("{message}")
+""")
+
     def recipe(self) -> str:
         return stage1_part_cache.emitter_recipe(str(self.snapshot))
 
@@ -41,16 +64,41 @@ class EmitterRecipeTests(unittest.TestCase):
         write(self.snapshot / "src/semantic/check.elisa", "edited")
         self.assertEqual(before, self.recipe())
 
-    def test_the_backend_the_standard_library_and_the_bridge_script_change_it(self) -> None:
-        for path in ("src/backend/target_machine/emit.elisa", "elisacore_std/runtime.elisa",
+    def test_a_text_in_the_code_generator_keeps_the_recipe(self) -> None:
+        before = self.recipe()
+        self.write_code_generator(message="the record has no such field")
+        self.assertEqual(before, self.recipe())
+        write(self.snapshot / "src/backend/expressions/new.elisa", "def emit_other() -> void:\n    pass\n")
+        self.assertEqual(before, self.recipe())
+
+    def test_what_a_pass_uses_of_the_code_generator_changes_the_recipe(self) -> None:
+        before = self.recipe()
+        for change in ({"body": "keep()"}, {"limit": 5}, {"condition": "MACOS"}):
+            self.write_code_generator(**change)
+            self.assertNotEqual(before, self.recipe(), change)
+
+    def test_the_passes_of_this_tree_find_what_they_share(self) -> None:
+        own = [path for source in stage1_part_cache.EMITTER_SOURCES
+               for path in stage1_part_cache.files_under(str(ROOT), source)]
+        shared = [path for path in stage1_part_cache.files_under(str(ROOT), "src/backend") if path not in own]
+        found = "\n".join(stage1_part_cache.shared_definitions(
+            [(ROOT / path).read_text() for path in own if path.startswith("src/backend") and path.endswith(".elisa")],
+            [(ROOT / path).read_text() for path in shared if path.endswith(".elisa")]))
+        for used in ("def strip_function_body(", "def sview_to_cstr(", "def add_function_string_attribute("):
+            self.assertIn(used, found)
+        self.assertNotIn("def emit_branch_value(", found)
+
+    def test_the_emitter_the_standard_library_and_the_bridge_script_change_it(self) -> None:
+        for path in ("src/backend/target_machine/emit.elisa", "src/backend/llvm_passes/fold.elisa",
+                     "src/backend/llvm_c_api/bridge.cpp", "elisacore_std/runtime.elisa",
                      "scripts/build_stage1_llvm_bridge.sh"):
             before = self.recipe()
             write(self.snapshot / path, "edited " + path)
             self.assertNotEqual(before, self.recipe(), path)
 
-    def test_a_new_backend_file_changes_it(self) -> None:
+    def test_a_new_pass_changes_it(self) -> None:
         before = self.recipe()
-        write(self.snapshot / "src/backend/new.elisa", "")
+        write(self.snapshot / "src/backend/llvm_passes/new.elisa", "")
         self.assertNotEqual(before, self.recipe())
 
     def test_another_llvm_library_changes_it(self) -> None:

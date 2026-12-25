@@ -35,13 +35,23 @@ The key is the SHA-256 of two things:
   features and relocation model, the LLVM pass options set from the environment, the LLVM
   version, and whatever the caller adds in `ELISA_STAGE1_PART_CACHE_RECIPE`.
 
-The rebuild adds a digest of the bootstrap compiler's backend and standard library sources, the
-script that builds its LLVM bridge, and the LLVM libraries it links. These decide what the
-bootstrap does with a partition's bitcode. The rest of the bootstrap (its parser, its semantic
-checks, its driver) only decides what bitcode it produces, and the bitcode is already in the
-key. So an edit under `src/semantic` keeps every entry the edit does not reach. An edit under
-`src/backend` misses everything once: on the rebuild after next, when the edited compiler is
-the one doing the emission.
+The rebuild adds a digest of the bootstrap's emitter, which is what a partition passes through
+after its key is taken:
+
+- the passes Elisa adds to LLVM's (`src/backend/llvm_passes`), the set-up of the target machine
+  and the emission (`src/backend/target_machine`), and the bindings and the bridge to LLVM
+  (`src/backend/llvm_c_api`, `src/backend/llvm_c.elisa` and the script that builds the bridge);
+- the definitions elsewhere under `src/backend` that those files use, directly or through each
+  other, such as `strip_function_body`. `stage1_part_cache.py` finds them by name, so a
+  definition that only shares its name with one in use counts too;
+- the standard library, which the passes are written with;
+- the LLVM libraries the bootstrap links.
+
+The rest of the bootstrap (its parser, its semantic checks, its code generator, its driver) only
+decides what bitcode it produces, and the bitcode is already in the key. So an edit to a message
+in the code generator keeps every entry, and an edit to the code it generates misses where the
+bitcode changes. An edit to the emitter misses everything once: on the rebuild after next, when
+the edited compiler is the one doing the emission.
 
 The key does not include the whole compiler binary. Each rebuild uses the previous product as
 its bootstrap, so a key with the binary in it would never match twice.

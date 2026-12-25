@@ -12,6 +12,8 @@
 # 5. A function that calls three heavy helpers of its own makes a chain of single callers over
 #    40,000 instructions. The cached emission cuts it at the helpers, so no partition holds
 #    more than 40,000 there either.
+# 6. Another optimisation level, or another LLVM option from the environment, takes nothing from
+#    the cache.
 #
 # It also runs the unit tests of the rebuild's side of the cache (stage1_part_cache.py).
 set -euo pipefail
@@ -56,12 +58,12 @@ write_program() {
     } > "$path"
 }
 
-# build CACHE OUTPUT SOURCE [EMIT]: a partitioned, partition-optimised -O1 build with CACHE as
-# the cache folder. OUTPUT.log keeps one `hit` or `miss` line per partition.
+# build CACHE OUTPUT SOURCE [EMIT [LEVEL]]: a partitioned, partition-optimised build, at -O1
+# unless LEVEL says otherwise, with CACHE as the cache folder. OUTPUT.log keeps one `hit` or `miss` line per partition.
 build() {
-    local cache="$1" output="$2" source="$3" emit="${4:-obj}"
+    local cache="$1" output="$2" source="$3" emit="${4:-obj}" level="${5:--O1}"
     ELISA_STAGE1_JOBS=3 ELISA_STAGE1_PARTITION_OPTIMIZE=1 ELISA_STAGE1_PART_CACHE_DIR="$cache" \
-    ELISA_STAGE1_TIMINGS=1 "$STAGE1" -emit "$emit" -O1 -o "$output" "$source" >"$output.out" 2>&1 || {
+    ELISA_STAGE1_TIMINGS=1 "$STAGE1" -emit "$emit" "$level" -o "$output" "$source" >"$output.out" 2>&1 || {
         echo "partition object cache smoke: building $(basename "$output") failed" >&2
         cat "$output.out" >&2
         exit 1
@@ -98,6 +100,19 @@ build "$WORK/cache" "$WORK/warm.o" "$WORK/wide.elisa"
     exit 1
 }
 cmp "$WORK/cold.o" "$WORK/warm.o" || { echo "partition object cache smoke: the warm object differs from the cold one" >&2; exit 1; }
+
+ELISA_LLVM_OPTIONS="-unroll-threshold=151" build "$WORK/cache" "$WORK/option.o" "$WORK/wide.elisa"
+(( $(count miss "$WORK/option.o.log") == parts )) || {
+    echo "partition object cache smoke: a build with another LLVM option took objects made without it:" >&2
+    cat "$WORK/option.o.log" >&2
+    exit 1
+}
+build "$WORK/cache" "$WORK/level.o" "$WORK/wide.elisa" obj -O2
+(( $(count hit "$WORK/level.o.log") == 0 && $(count miss "$WORK/level.o.log") >= 4 )) || {
+    echo "partition object cache smoke: a build at -O2 took objects made at -O1:" >&2
+    cat "$WORK/level.o.log" >&2
+    exit 1
+}
 
 write_program "$WORK/wide.elisa" 12
 build "$WORK/cache" "$WORK/edited-warm.o" "$WORK/wide.elisa"
