@@ -1,7 +1,8 @@
 # The length of a fixed-size array
 
 A fixed-size array `T[N]` holds exactly `N` values, and `N` is known when the program is
-compiled. Its two fields `count` and `len` both read that length, as a `usize`. They read
+compiled. `N` may be 0, also through a constant: such an array takes no room, is written `[]`, and has no
+element to read. Its two fields `count` and `len` both read that length, as a `usize`. They read
 the same through a reference to the array, and nothing is loaded from the array to answer
 them.
 

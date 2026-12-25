@@ -218,8 +218,8 @@ Dynamic arrays, dictionaries, fixed arrays, JSON documents and queries.
 
 | Folder | Programs | What the programs check |
 |---|---|---|
-| `dynamic_arrays_and_dictionaries` | 17 | Dynamic arrays and dictionaries: growth, extension, pushes of a whole sequence, global arrays and checked lookup. |
-| `fixed_arrays_json_and_queries` | 13 | Fixed arrays, the JSON document API and query expressions. |
+| `dynamic_arrays_and_dictionaries` | 20 | Dynamic arrays and dictionaries: growth, extension, pushes of a whole sequence, global arrays and checked lookup. |
+| `fixed_arrays_json_and_queries` | 15 | Fixed arrays, the JSON document API and query expressions. |
 | `sequence_protocols` | 8 | The sequence protocols `Iterable[T]` and `Seq[T]`: length spellings, open-ended slices, and loops, folds, comprehensions and queries over every source. |
 
 ### `concurrency`
