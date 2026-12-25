@@ -86,14 +86,14 @@ Name resolution and every semantic check. `semantic.elisa` is the hub, and the e
 | `effects/grants_and_permissions` | 14 | Effect grants in `can` blocks and signatures: an effect such as a panic needs a covering grant, function values carry effect rows, and permission declarations must be valid. |
 | `effects/unsafe_operations` | 13 | Strict-mode unsafe operations: unsafe calls and views, pointer arithmetic and pointer-erasing casts, fixed index ranges and atomic storage. |
 | `error_handling` | 0 | Error unions: declaring error sets, raising, catching and propagating errors with `try`. |
-| `error_handling/error_sets_and_catch` | 10 | Error sets and `catch` arms: which variants exist, whether a catch is exhaustive or names a variant outside the callee's set, and error-set parameters. |
+| `error_handling/error_sets_and_catch` | 20 | Error sets and `catch` arms: what a call runs and may raise, which variants exist, whether a catch is exhaustive or names a variant outside the callee's set, and error-set parameters. |
 | `error_handling/raise_and_try` | 14 | Raising and propagating errors: `raise` needs an error-union return, error-union results must be handled, `try` targets must be fallible, and removed fallback syntax is reported. |
 | `incremental` | 5 | Incremental re-checking: the portable per-function facts, option fingerprints and snapshot encoding that let unchanged function bodies reuse earlier semantic results. |
 | `infrastructure` | 7 | Shared plumbing for the semantic passes: the include list of the late checks, the loop-aware view of a file that checkers walk, phase timings, the compiler's build target and target predicates, and small name and type-name helpers. |
 | `lints` | 0 | Warnings about code that compiles but is likely a mistake or poor style. |
 | `lints/expressions` | 16 | Suspicious expressions: constant or self comparisons, redundant arithmetic or casts, float equality and unused expressions. |
 | `lints/flow_shapes` | 7 | The opt-in structured-control-flow lints (`# flow`): flow flags, nesting depth, loop progress, classifier folds and machine tag coverage. |
-| `lints/optional_rules` | 1 | Rules of the language that a program is held to only where it asks for them (`-Wprivate-in-public`, `-Wundeclared-change`). |
+| `lints/optional_rules` | 1 | Rules of the language whose level the command line sets (`-Wprivate-in-public`, `-Wundeclared-change`, `-Wcontinued-list`). |
 | `lints/never_leak` | 9 | The opt-in never-leak lint (`-Wnever-leak`): every local must be used in the last statement of the block that declares it. |
 | `lints/statements` | 13 | Suspicious statements: self-assignment, immediate overwrites, discarded results, duplicate literal keys, empty loops, unused imports and growth of by-value container parameters. |
 | `ownership` | 0 | Checks that values are owned, moved, borrowed and threaded correctly: affine and linear values, borrows, aliasing, references, value threading and typestate. |
@@ -101,6 +101,7 @@ Name resolution and every semantic check. `semantic.elisa` is the hub, and the e
 | `ownership/aliasing` | 10 | Aliasing rules for mutable references: a `mutable T&` or `lmut` argument must not alias another argument of the same call or a borrowed local. |
 | `ownership/binding_flow` | 8 | The binding facts recorded during resolution (capabilities, moves, named-state identity) and the ownership flow lattice that tracks whether each binding is live or consumed along every path. |
 | `ownership/borrows` | 8 | Borrows that outlive or overlap their owner: a borrow used after its owner moved, interior references used after the owner is consumed, re-borrows of references, and nullable-reference flow. |
+| `ownership/continued_lists` | 3 | Lists that two calls went on from: a result that a second call has written over is not read. Each called function is read for whether it puts more behind a list it is given and hands it back. |
 | `ownership/references` | 15 | Reference capability rules (a plain `T&` is read-only, and no part of a constant is written): which writes, copies, conditions and arguments a reference binding allows. |
 | `ownership/typestate` | 14 | Typestate and protocol states: a value's state must match what a call, field or scope exit expects, and only allowed transitions may change it. |
 | `ownership/value_threading` | 9 | Value threading and `lmut` parameters: a threaded value must be passed as a place, handed back by the callee, and not used after it was moved into the call. |
@@ -152,7 +153,7 @@ Lowers checked programs to LLVM IR. `codegen.elisa` is the hub; files left at th
 | `generics` | 7 | Generic code: inferring type arguments, generic calls, instantiating generic structs and function bodies, static effect lowering, and the mangled symbols monomorphized declarations get. |
 | `memory_management` | 14 | Where values live and when memory is freed: regions and hidden arena parameters, automatic region inference, growth arenas, function-local scratch, stack blocks, stable-base arrays, memory speed proofs, global rehoming and deep copies. |
 | `module_emission` | 20 | Emitting a whole module: the canonical `module Backend` declaration and its option switches, the emit_module entry points, declaration selection, the expression and statement dispatchers, lambda lifting, DWARF debug info, and the reporting of declines, compiler faults and trace identities. |
-| `name_resolution` | 12 | Resolving a name to what it denotes: overload selection, name and annotation lookup indexes, module-qualified owners, and selective imports. |
+| `name_resolution` | 14 | Resolving a name to what it denotes: overload selection, name and annotation lookup indexes, module-qualified owners, and selective imports. |
 | `pattern_matching` | 17 | Match statements and match expressions, `is` pattern tests, the facts and tests a match arm needs, and the rewrites that desugar enum shorthand patterns. |
 | `statements` | 7 | Statement emission for prefix blocks, expression statements, contracts and their runtime guards; assignments and locals, and control flow, live in subfolders. |
 | `statements/assignments_and_locals` | 15 | Assignment statements, stores into a slice, local variable declarations and `return`. |

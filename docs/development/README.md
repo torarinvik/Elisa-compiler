@@ -453,6 +453,20 @@ file by its folder being named `elisacore_std`, and programs everywhere include
 its files as `std:NAME.elisa`. Grouping its files into subfolders therefore has
 to start in Elisa-core and reach this copy through the next synchronization.
 
+Stage0 compiles this copy too when it seeds the compiler, but only the files
+that the compiler's own source includes: the runtime, the arenas, the
+collections, the stores and what those include. These must keep to the language
+that Stage0 knows. Every other file, the JSON library for one, may use what only
+Stage1 has. List the files that a seed reads, and have Stage0 read them with the
+rest of the compiler's source before a change to one of them is handed in:
+
+```sh
+bin/elisac-stage1 -emit deps src/driver/elisac.elisa | grep elisacore_std/
+ELISACORE_STD_INTERNALS=1 \
+ELISACORE_TRUSTED_RUNTIME_SOURCE="$PWD/elisacore_std/elisacore_runtime_concurrency.elisa" \
+  "$ELISACORE_BIN" -emit check src/driver/elisac.elisa
+```
+
 ## Scripts layout
 
 [`scripts/`](../../scripts/) holds the build wrappers and the host-side
@@ -501,6 +515,15 @@ compiling there. A snapshot installed with `scripts/install_stage1.sh`
 keeps its own compiler and runtime. The installer verifies the compiler against
 its receipt once; each compile then only checks that LLVM's release series is
 still the one the compiler was built with.
+
+A seed builds the compiler and its runtime object for a fixed processor, so that
+two machines build the same product and either runs it: `x86-64-v2` on x86-64
+Linux and `generic` on AArch64 Linux. On macOS and Windows it is still the
+machine's own. `ELISACORE_TARGET_CPU` names another one, and
+`ELISACORE_TARGET_CPU=native` is for a compiler that never leaves its machine.
+The provenance record holds the name as `target_processor`. On x86-64 Linux, a
+compiler started on a processor that lacks something it needs ends with a
+sentence that says what is missing.
 
 A seed publishes the compiler and its runtime object together, and only
 after both are built. While Stage0 compiles the compiler's sources, the seed

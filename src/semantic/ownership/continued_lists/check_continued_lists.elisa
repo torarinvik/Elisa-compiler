@@ -1,0 +1,395 @@
+"""
+Two values that go on in one list.
+
+    first = digits(prefix, 12)      # puts `12` behind the elements of `prefix`
+    second = digits(prefix, 34)     # puts `34` at the same places
+    first[prefix.count]             # reads 3
+
+Copying a list copies its header: the elements stay where they are, and the free places behind them
+belong to every copy. So a function may go on in the list that it is given, which is how a value is
+threaded without a cost (`name <- digits(name, 12)`). Going on from one list twice writes over what the
+first call put there. That is a loss only where the first result is read afterwards, and that read is
+refused; `prefix.clone()` for one of the two makes the second list.
+
+The compiler is certain where both calls and the read lie on one way through the function and the called
+functions do it on every way through them (grown_parameters.elisa). Where a branch, a loop or a called
+function leaves it open, it warns, or as `-Wcontinued-list` and its kin say.
+
+Nothing is said of a list that is written out as empty, since it has no places to share, nor of the
+length `first.count`, which every copy holds for itself.
+"""
+extend Semantic:
+    private:
+        # COPY, a name, holds a list that the call of FUNCTION at STARTED went on with from the
+        # list of SOURCE, or of its field FIELD.
+        struct ContinuedList:
+            copy: sview @source
+            source: sview @source
+            field: sview @source
+            function: sview @source
+            started: Ast::Pos
+            is_held: mutable Certainty
+            # Whether the call of WRITER at WRITTEN has gone on from the same list since.
+            is_overwritten: mutable Certainty = Certainty.No
+            writer: mutable sview @source = ""
+            written: mutable Ast::Pos
+
+        # What holds at one place of a function.
+        struct ContinuedLists:
+            lists: mutable darray[ContinuedList] @source = []
+            # The names that hold a list written out as empty.
+            empty_names: mutable darray[sview @source] @source = []
+            # Whether no way leads to this place, as after a `return`.
+            is_unreached: mutable bool = false
+
+        # A name, or a field of it, that a call is given.
+        struct ListPlace:
+            name: sview @source = ""
+            field: sview @source = ""
+            pos: Ast::Pos
+
+        def list_place(value: Ast::Expr) -> ListPlace:
+            match value:
+                Expr.Paren(inner, _) | Expr.Unary(TokenKind.Ampersand, inner, _): list_place(inner)
+                Expr.Ident(name, pos): ListPlace{name: name, pos: pos}
+                Expr.Field(Expr.Ident(name, pos), field, _): ListPlace{name: name, field: field, pos: pos}
+                _: ListPlace{pos: Ast::expr_pos(value)}
+
+        def is_address(value: Ast::Expr) -> bool:
+            match value:
+                Expr.Unary(operator, _, _): operator == TokenKind.Ampersand
+                _: false
+
+        def is_same_list(list: ContinuedList&, place: ListPlace) -> bool:
+            list.source == place.name and (list.field == place.field or list.field == "" or place.field == "")
+
+        # What the message calls the list that LIST went on from.
+        def source_text(list: ContinuedList&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                return list.source if list.field == ""
+                text: mutable darray[u8] = []
+                text.extend(f"{list.source}.{list.field}")
+                Parser::persist_name_bytes(&text, 0) can Global{Read,Write}
+
+        # Whether VALUE is a list written out as empty, or a struct with no other list.
+        def is_written_empty(value: Ast::Expr) -> bool:
+            can Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _): is_written_empty(inner)
+                    Expr.Array(elements, _): elements.count == 0
+                    Expr.Construct(_, fields, _): fields.count > 0 and all field in fields where field.value is Expr.IntLit(_, _) or field.value is Expr.BoolLit(_, _) or is_written_empty(field.value)
+                    _: false
+
+        # What VALUE went on with by a call, held by NAME from now on. What only some of the ways to
+        # the value do is not certain, and nor is what an element of a comprehension does.
+        def continued_values(name: sview @source, value: Ast::Expr, functions: mutable GrownParameters&, table: SymbolTable&) -> darray[ContinuedList]:
+            can Memory.Allocate, Abort.Panic:
+                values: darray[Ast::Expr] = possible_values(value)
+                reached: Certainty = Certainty.Yes if values.count == 1 else Certainty.Maybe
+                for one in values |lists: darray[ContinuedList] = [], functions| -> lists:
+                    match one:
+                        Expr.Field(object, field, _) if is_list_field(field, table):
+                            lists.extend(with_certainty(continued_values(name, object, functions, table), reached))
+                        Expr.Construct(_, fields, _):
+                            for field in fields |lists, functions|:
+                                lists.extend(with_certainty(continued_values(name, field.value, functions, table), reached))
+                        Expr.Comprehension(body: body, _):
+                            for list in continued_values(name, body, functions, table) |lists|:
+                                lists.push(ContinuedList{..list, is_held: Certainty.Maybe, is_overwritten: Certainty.Maybe, writer: list.function, written: list.started})
+                        Expr.Call(callee, arguments, _, pos):
+                            if callee is Expr.Field(receiver, method, _) and is_growing_method(method, arguments.count):
+                                lists.extend(with_certainty(continued_values(name, receiver, functions, table), reached))
+                            else:
+                                continue if functions.returning_names.get(name_hash(called_name(callee))) is null
+                                for argument in call_arguments(one) |lists, functions|:
+                                    place: ListPlace = list_place(argument.value)
+                                    continue if place.name == "" or place.name == name
+                                    taken: TakenList = taken_list(one, argument, functions, table)
+                                    known: Certainty = both(reached, both(taken.is_returned, taken.is_grown))
+                                    lists.push(ContinuedList{copy: name, source: place.name, field: place.field, function: called_name(callee), started: pos, is_held: known, written: pos}) if is_possible(known)
+                        _:
+                            pass
+
+        def with_certainty(lists: darray[ContinuedList], reached: Certainty) -> darray[ContinuedList]:
+            can Memory.Allocate, Abort.Panic:
+                [ContinuedList{..list, is_held: both(list.is_held, reached)} for list in lists]
+
+        # Whether some struct has a field called NAME that holds a list.
+        def is_list_field(name: sview, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                any row in 0..<table.struct_field_name.count where table.struct_field_name[row] == name and held_lists(table.struct_field_type_id[row], table).count > 0
+
+        # Whether the part at PLACE of what CALL gives back holds a list.
+        def is_list_part(call: Ast::Expr, place: usize, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match call:
+                    Expr.Call(callee, values, labels, _):
+                        rows: darray[u32] = functions_of_call(callee, values, labels, table)
+                        any row in rows where held_lists(interned_elem(table.symbols[row.usize()].return_type_id, place.u32(), table), table).count > 0
+                    _:
+                        false
+
+        # The list of PLACE is gone on from by the call of WRITER, as far as is KNOWN.
+        def note_growth(place: ListPlace, writer: sview @source, known: Certainty, state: mutable ContinuedLists&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for index in 0..<state.lists.count |state|:
+                    list: ContinuedList = state.lists[index]
+                    continue if not is_same_list(list, place) or list.is_overwritten == Certainty.Yes
+                    overwritten: Certainty = both(list.is_held, known)
+                    continue if not is_possible(overwritten) or (list.is_overwritten == Certainty.Maybe and overwritten == Certainty.Maybe)
+                    state.lists[index].is_overwritten <- overwritten
+                    state.lists[index].writer <- writer
+                    state.lists[index].written <- place.pos
+
+        # Goes through EXPRESSION: reads of what was written over, and calls that write.
+        def pass_expression(expression: Ast::Expr, functions: mutable GrownParameters&, state: mutable ContinuedLists&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                parts: mutable BodyParts = BodyParts{}
+                push_parts(expression, false, &parts)
+                for part in parts.expressions |functions, state, table|:
+                    reached: Certainty = Certainty.Maybe if part.is_conditional else Certainty.Yes
+                    match part.expression:
+                        Expr.Ident(name, pos):
+                            table <- report_overwritten(name, pos, state, table) can Global{Read,Write}
+                        Expr.Call(callee, arguments, _, _):
+                            if callee is Expr.Field(receiver, method, _) and is_mutating_method(method):
+                                forget_empty(list_place(receiver).name, state)
+                                note_growth(list_place(receiver), method, reached, state) if is_growing_method(method, arguments.count)
+                            else:
+                                for argument in call_arguments(part.expression) |functions, state|:
+                                    place: ListPlace = list_place(argument.value)
+                                    forget_empty(place.name, state) if is_address(argument.value)
+                                    continue if not any list in state.lists where is_same_list(list, place)
+                                    note_growth(place, called_name(callee), both(reached, taken_list(part.expression, argument, functions, table).is_grown), state)
+                        _:
+                            pass
+
+        # Refuses the read of NAME at POS where its list was written over, once for each two calls.
+        # Where the second call may not take the list at all, that is said already.
+        def report_overwritten(name: sview @source, pos: Ast::Pos, state: ContinuedLists&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for list in state.lists |table|:
+                    continue if list.copy != name or not is_possible(list.is_overwritten)
+                    continue if list.is_overwritten == Certainty.Maybe and rule_level(OptionalRule.ContinuedList) == RuleLevel.Off
+                    written: Ast::Pos = list.written
+                    continue if any known in table.diagnostics where (known.kind == DiagnosticKind.OverwrittenList and known.name == name and known.secondary_line == written.line and known.secondary_column == written.column) or (known.kind == DiagnosticKind.ValueThreadUseAfterMove and known.pos.offset == written.offset)
+                    started: u32 = Lexer::source_original_line(list.started.line) can Unsafe.PointerCast, Global{Read,Write}
+                    source: sview @source = source_text(list) can Global{Read,Write}
+                    table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.OverwrittenList, name: name, pos: pos, line: pos.line, expected: source, actual: list.function, detail: list.writer, secondary_line: written.line, secondary_column: written.column, secondary_end_column: written.end_column, actual_count: started, state_code: list.is_overwritten.u32()})
+
+        def forget_empty(name: sview, state: mutable ContinuedLists&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                kept: darray[sview @source] @source = [empty for empty in state.empty_names if empty != name]
+                state.empty_names <- kept
+
+        # NAME is given VALUE, or the part of it at PLACE. Its former list is gone, and so is the one
+        # that others went on from, unless VALUE goes on in it.
+        def note_given(given: GivenValue, functions: mutable GrownParameters&, state: mutable ContinuedLists&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                is_source: bool = any list in state.lists where list.source == given.name
+                goes_on: bool = is_source and goes_on_from(given.value, given.name, functions, table)
+                kept: darray[ContinuedList] @source = [list for list in state.lists if list.copy != given.name and (goes_on or list.source != given.name)]
+                state.lists <- kept
+                forget_empty(given.name, state)
+                part: Ast::Expr = part_of_value(given.value, place, table) if given.place is place else given.value
+                state.empty_names.push(given.name) if is_written_empty(part)
+                for list in continued_values(given.name, part, functions, table) |state|:
+                    state.lists.push(list) if not vtc_listed(state.empty_names, list.source)
+
+        # Whether VALUE holds the list of NAME, as `name.push(1)` and what a call hands back.
+        def goes_on_from(value: Ast::Expr, name: sview, functions: mutable GrownParameters&, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for one in possible_values(value) |functions|:
+                    match one:
+                        Expr.Call(Expr.Field(receiver, method, _), arguments, _, _) if is_growing_method(method, arguments.count):
+                            return true if list_place(receiver).name == name or goes_on_from(receiver, name, functions, table)
+                        Expr.Call(_, _, _, _):
+                            for argument in call_arguments(one) |functions|:
+                                return true if list_place(argument.value).name == name and is_possible(taken_list(one, argument, functions, table).is_returned)
+                        _:
+                            pass
+                false
+
+        # The part of VALUE at PLACE where it is written out, else a call that may give it a list.
+        def part_of_value(value: Ast::Expr, place: usize, table: SymbolTable&) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                values: darray[Ast::Expr] = possible_values(value)
+                return Ast::Expr.Absent if values.count != 1
+                match values[0]:
+                    Expr.Tuple(elements, _) | Expr.Array(elements, _): elements[place] if place < elements.count else Ast::Expr.Absent
+                    _: values[0] if is_list_part(values[0], place, table) else Ast::Expr.Absent
+
+        # The same with lists of its own, since either is changed after this.
+        def separate_lists(state: ContinuedLists&) -> ContinuedLists:
+            can Memory.Allocate, Abort.Panic:
+                ContinuedLists{lists: [list for list in state.lists], empty_names: [name for name in state.empty_names], is_unreached: state.is_unreached}
+
+        # What holds where two ways meet.
+        def joined_lists(first: ContinuedLists&, second: ContinuedLists&) -> ContinuedLists:
+            can Memory.Allocate, Abort.Panic:
+                return separate_lists(second) if first.is_unreached
+                return separate_lists(first) if second.is_unreached
+                lists: mutable darray[ContinuedList] @source = [joined_list(list, second) for list in first.lists]
+                lists.extend([joined_list(list, first) for list in second.lists if place_of_list(list, first) == first.lists.count])
+                ContinuedLists{lists: lists, empty_names: [name for name in first.empty_names if vtc_listed(second.empty_names, name)]}
+
+        def place_of_list(list: ContinuedList&, state: ContinuedLists&) -> usize:
+            can Abort.Panic:
+                for index, other in state.lists.enumerate():
+                    return index if other.copy == list.copy and other.source == list.source and other.field == list.field and other.started.offset == list.started.offset
+                state.lists.count
+
+        def joined_list(list: ContinuedList, other: ContinuedLists&) -> ContinuedList:
+            can Abort.Panic:
+                index: usize = place_of_list(list, other)
+                return ContinuedList{..list, is_held: Certainty.Maybe, is_overwritten: either(list.is_overwritten, Certainty.No)} if index == other.lists.count
+                same: ContinuedList = other.lists[index]
+                overwritten: Certainty = either(list.is_overwritten, same.is_overwritten)
+                nearer: ContinuedList = list if is_possible(list.is_overwritten) else same
+                ContinuedList{..nearer, is_held: either(list.is_held, same.is_held), is_overwritten: overwritten}
+
+        def pass_statements(statements: darray[Ast::Stmt], functions: mutable GrownParameters&, state: mutable ContinuedLists&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for statement in statements |functions, state, table|:
+                    table <- pass_statement(statement, functions, state, table) can Global{Read,Write}
+
+        # Goes through VALUE, whose blocks are statements of their own.
+        def pass_value(value: Ast::Expr, functions: mutable GrownParameters&, state: mutable ContinuedLists&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Block(statements, inner, _, _):
+                        table <- pass_statements(statements, functions, state, table) can Global{Read,Write}
+                        table <- pass_value(inner, functions, state, table) can Global{Read,Write}
+                    _:
+                        table <- pass_expression(value, functions, state, table) can Global{Read,Write}
+
+        def pass_statement(statement: Ast::Stmt, functions: mutable GrownParameters&, state: mutable ContinuedLists&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match statement:
+                    Stmt.Expr(expression, _):
+                        table <- pass_value(expression, functions, state, table) can Global{Read,Write}
+                        note_kept_element(expression, functions, state, table)
+                    Stmt.VarDecl(name, _, value, _):
+                        table <- pass_value(value, functions, state, table) can Global{Read,Write}
+                        note_given(GivenValue{name: name, value: value, place: null}, functions, state, table)
+                    Stmt.Assign(target, operator, value, _):
+                        table <- pass_value(value, functions, state, table) can Global{Read,Write}
+                        table <- pass_target(target, operator, value, functions, state, table) can Global{Read,Write}
+                    Stmt.Return(returned, _):
+                        if returned is value:
+                            table <- pass_value(value, functions, state, table) can Global{Read,Write}
+                        state.is_unreached <- true
+                    Stmt.Break(_, _) | Stmt.Continue(_, _):
+                        state.is_unreached <- true
+                    Stmt.Block(kind: kind, body: body, _):
+                        table <- pass_statements(body, functions, state, table) can Global{Read,Write} if kind != "defer"
+                    Stmt.If(condition, then_body, else_body, _):
+                        table <- pass_expression(condition, functions, state, table) can Global{Read,Write}
+                        otherwise: mutable ContinuedLists = separate_lists(state)
+                        table <- pass_statements(then_body, functions, state, table) can Global{Read,Write}
+                        table <- pass_statements(else_body, functions, &otherwise, table) can Global{Read,Write}
+                        replace_lists(state, joined_lists(state, otherwise))
+                    Stmt.While(condition, body, _):
+                        table <- pass_expression(condition, functions, state, table) can Global{Read,Write}
+                        table <- pass_loop(body, functions, state, table) can Global{Read,Write}
+                    Stmt.For(_, variables, iterable, body, _):
+                        table <- pass_expression(iterable, functions, state, table) can Global{Read,Write}
+                        for variable in variables |functions, state|:
+                            note_given(GivenValue{name: variable, value: Ast::Expr.Absent, place: null}, functions, state, table)
+                        table <- pass_loop(body, functions, state, table) can Global{Read,Write}
+                    Stmt.Match(subject, arms, _):
+                        table <- pass_expression(subject, functions, state, table) can Global{Read,Write}
+                        table <- pass_arms(arms, functions, state, table) can Global{Read,Write}
+                    _:
+                        pass
+
+        def replace_lists(state: mutable ContinuedLists&, joined: ContinuedLists) -> void:
+            state.lists <- joined.lists
+            state.empty_names <- joined.empty_names
+            state.is_unreached <- joined.is_unreached
+
+        # The body of a loop is gone through twice, so that one turn meets what another did.
+        def pass_loop(body: darray[Ast::Stmt], functions: mutable GrownParameters&, state: mutable ContinuedLists&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                before: ContinuedLists = separate_lists(state)
+                for _ in 0..<2 |functions, state, table|:
+                    table <- pass_statements(body, functions, state, table) can Global{Read,Write}
+                    replace_lists(state, joined_lists(before, state))
+
+        def pass_arms(arms: darray[Ast::MatchArm], functions: mutable GrownParameters&, state: mutable ContinuedLists&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if arms.count == 0
+                before: ContinuedLists = separate_lists(state)
+                state.is_unreached <- true
+                for arm in arms |functions, state, table|:
+                    here: mutable ContinuedLists = separate_lists(before)
+                    table <- pass_expression(arm.guard, functions, &here, table) can Global{Read,Write}
+                    table <- pass_statements(arm.body, functions, &here, table) can Global{Read,Write}
+                    replace_lists(state, joined_lists(state, here))
+
+        # `TARGET OPERATOR VALUE`: names that are given a value, or a part of one that is written.
+        def pass_target(target: Ast::Expr, operator: TokenKind, value: Ast::Expr, functions: mutable GrownParameters&, state: mutable ContinuedLists&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                given: mutable BodyParts = BodyParts{}
+                push_given_values(target, operator, value, &given)
+                for one in given.given |functions, state|:
+                    note_given(one, functions, state, table)
+                if target is Expr.Field(_, _, _):
+                    place: ListPlace = list_place(target)
+                    forget_empty(place.name, state)
+                    is_source: bool = any list in state.lists where is_same_list(list, place)
+                    if is_source and not goes_on_from(value, place.name, functions, table):
+                        kept: darray[ContinuedList] @source = [list for list in state.lists if not is_same_list(list, place)]
+                        state.lists <- kept
+
+        # `KEPT.push(VALUE)`: KEPT holds the list that VALUE went on with, next to the earlier ones.
+        def note_kept_element(expression: Ast::Expr, functions: mutable GrownParameters&, state: mutable ContinuedLists&, table: SymbolTable&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if expression is Expr.Call(Expr.Field(Expr.Ident(kept, _), "push", _), arguments, _, _):
+                    return if arguments.count != 1
+                    for list in continued_values(kept, arguments[0], functions, table) |state|:
+                        state.lists.push(list) if not vtc_listed(state.empty_names, list.source) and place_of_list(list, state) == state.lists.count
+
+        # Whether BODY calls a function that may hand back a list. No other can lose one.
+        def calls_returning_function(body: darray[Ast::Stmt], functions: GrownParameters&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                parts: mutable BodyParts = BodyParts{}
+                push_statement_parts(body, false, &parts)
+                any part in parts.expressions where part.expression is Expr.Call(callee, _, _, _) and functions.returning_names.get(name_hash(called_name(callee))) is found
+
+        def check_function_lists(declarations: darray[Ast::Decl], functions: mutable GrownParameters&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                for declaration in declarations |functions, table|:
+                    match declaration:
+                        Decl.Func(body: body, _):
+                            if calls_returning_function(body, functions):
+                                state: mutable ContinuedLists = ContinuedLists{}
+                                table <- pass_statements(body, functions, &state, table) can Global{Read,Write}
+                        Decl.Module(_, body, _) | Decl.Scoped(body, _):
+                            table <- check_function_lists(body, functions, table) can Global{Read,Write}
+                        _:
+                            pass
+
+        # Appends the message of DIAGNOSTIC, whose kind is OverwrittenList and whose second call is
+        # at WRITTEN_AT, `PATH:LINE:COLUMNS`, which is empty where that is not known.
+        def push_overwritten_list_message(diagnostic: Diagnostic, written_at: sview, buffer: mutable darray[u8]&) -> void:
+            can Memory.Allocate, Abort.Panic:
+                is_certain: bool = diagnostic.state_code == Certainty.Yes.u32()
+                buffer.extend(rule_label(OptionalRule.ContinuedList)) if not is_certain
+                buffer.extend(f"\"{diagnostic.name}\" goes on in the list of \"{diagnostic.expected}\", which \"{diagnostic.actual}\" was given on line ")
+                push_int(buffer, diagnostic.actual_count.i64())
+                buffer.extend(f"; \"{diagnostic.detail}\"")
+                buffer.extend(f" at {written_at}") if written_at != ""
+                effect: sview = " goes on in the same list and writes over" if is_certain else " may go on in the same list and write over"
+                buffer.extend(effect)
+                buffer.extend(f" what \"{diagnostic.name}\" holds; clone() the list for one of the two, `{diagnostic.expected}.clone()`")
+
+    public:
+        # Refuses the read of a list that a second call has written over.
+        def check_continued_lists(file: Ast::File&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                functions: mutable GrownParameters = GrownParameters{}
+                collect_returning_names(&functions, table)
+                return if functions.returning_names.count == 0
+                collect_function_bodies(file.top_decls, &functions)
+                table <- check_function_lists(file.top_decls, &functions, table) can Global{Read,Write}

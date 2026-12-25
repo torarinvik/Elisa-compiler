@@ -1,0 +1,143 @@
+"""
+What a call runs, for the checks that need the errors it may raise: a function or method, an
+operation of an effect, or a function that a value holds. A name says it alone only for a plain call.
+`checked[i64](x)` gives a function its type and `handlers[0](x)` calls an element. `value.name(x)`
+calls what the field `name` holds only where the type of `value` has such a field.
+"""
+extend Semantic:
+    private:
+        const enum CalleeKind:
+            Function
+            Operation
+            HeldFunction
+            Unknown
+
+        def callee_kind(file: Ast::File&, callee: Ast::Expr, depth: u32, table: mutable SymbolTable&) -> CalleeKind:
+            can Memory.Allocate, Abort.Panic:
+                match called_function_head(callee):
+                    Expr.Ident(name, position):
+                        return CalleeKind.HeldFunction if ownership_binding_at_position(table, table.current_function_decl_id, position).known
+                        return CalleeKind.Function if is_function_name(name, table)
+                        CalleeKind.HeldFunction if has_brackets(callee) else CalleeKind.Function
+                    Expr.Scope(_, name, position):
+                        return CalleeKind.Operation if names_operation(name, position, table)
+                        CalleeKind.HeldFunction if has_brackets(callee) and not is_function_name(name, table) else CalleeKind.Function
+                    Expr.Field(receiver, name, position):
+                        return CalleeKind.Operation if names_operation(name, position, table)
+                        return CalleeKind.Function if not may_be_held_as(name, table)
+                        return CalleeKind.Function if receiver is Ast::Expr.Ident(type_name, type_position) and names_no_value(type_name, type_position, table) and is_type_name(type_name, table)
+                        owner: WrittenType = bare_written_type((written_type_of(file, receiver, depth + 1, table) can Global{Read,Write}), 0, table)
+                        return CalleeKind.Unknown if owner.annotation is Ast::Expr.Absent
+                        CalleeKind.Function if written_field_type(owner, name, table).annotation is Ast::Expr.Absent else CalleeKind.HeldFunction
+                    _:
+                        CalleeKind.HeldFunction
+
+        # The value whose method CALLEE is; Absent where it is no method.
+        def receiver_of(callee: Ast::Expr) -> Ast::Expr:
+            match called_function_head(callee):
+                Expr.Field(object, _, _): object
+                _: Ast::Expr.Absent
+
+        def receiver_of_call(called: Ast::Expr) -> Ast::Expr:
+            match called:
+                Expr.Paren(inner, _): receiver_of_call(inner)
+                Expr.Call(callee, _, _, _): receiver_of(callee)
+                _: Ast::Expr.Absent
+
+        # The name of the function that CALLEE is, "" where it has none.
+        def name_of_callee(callee: Ast::Expr) -> sview @source:
+            match called_function_head(callee):
+                Expr.Ident(name, _) | Expr.Scope(_, name, _) | Expr.Field(_, name, _): name
+                _: ""
+
+        def has_brackets(callee: Ast::Expr) -> bool:
+            match callee:
+                Expr.Paren(inner, _): has_brackets(inner)
+                Expr.Index(_, _, _) | Expr.IndexN(_, _, _): true
+                _: false
+
+        # Whether the member NAME, read or called at POSITION, is an operation of an effect.
+        def names_operation(name: sview, position: Ast::Pos, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                operation_at(name, position, table).identity_id != 0
+
+        # The reference that the parser recorded at POSITION to the operation NAME, with the effect's
+        # identity; identity 0 where there is none.
+        def operation_at(name: sview, position: Ast::Pos, table: SymbolTable&) -> Ast::EnumAnnotation:
+            can Memory.Allocate, Abort.Panic:
+                for row in annotation_rows_at(table.annotation_indexes, table.protocol_annotations, position.line, position.offset):
+                    reference: Ast::EnumAnnotation = table.protocol_annotations[row.usize()]
+                    return reference if reference.owner == "__effect_operation_ref" and reference.name == name and reference.identity_id != 0
+                Ast::EnumAnnotation{owner: "", name: "", line: 0}
+
+        def is_function_name(name: sview, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                while row != SYMBOL_INDEX_ROW_NONE |row: u32 = symbol_chain_head(table, name), found: bool = false| -> found:
+                    found <- true if table.symbols[row.usize()].kind == SymbolKind.Func and table.symbols[row.usize()].name == name
+                    row <- table.symbol_name_next[row.usize()]
+
+        def is_type_name(name: sview, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                assignment_type_declaration(name, Ast::Expr.Absent, table.current_module, table) != SYMBOL_INDEX_ROW_NONE or type_parameter_bounds(name, table).count > 0
+
+        # Whether some struct has a field NAME that may hold a function: its type is a function type,
+        # a name for one, or a type parameter.
+        def may_be_held_as(name: sview, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                for row in 0..<table.struct_field_name.count:
+                    continue if table.struct_field_name[row] != name
+                    return true if row >= table.private_field_types.count
+                    field: WrittenType = bare_written_type(written_type_without_errors(table.private_field_types[row], table.struct_field_module[row]), 0, table)
+                    holds_function: bool = match field.annotation:
+                        Expr.Lambda(_, _, _) | Expr.Absent: true
+                        Expr.Ident(spelling, _): (any alias_name in table.fn_alias_names where alias_name == spelling) or (any parameter in table.generic_param_names where parameter == spelling)
+                        Expr.Scope(_, spelling, _): any alias_name in table.fn_alias_names where alias_name == spelling
+                        _: false
+                    return true if holds_function
+                false
+
+        # Append to VARIANTS each error that CALLEE, an operation, declares in its effect. False where
+        # it declares none or they cannot be told.
+        def collect_operation_variants(file: Ast::File&, callee: Ast::Expr, variants: mutable darray[CaughtVariant]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                errors: Ast::EnumAnnotation = operation_errors(callee, table)
+                return false if errors.owner == ""
+                parameters: mutable darray[sview @source] = []
+                collect_errors_declared_at(file, ErrorPlace{module: errors.module, line: errors.line, offset: errors.offset, identity_id: errors.identity_id, occurrence_offset: errors.occurrence_offset}, variants, parameters, table) and parameters.count == 0
+
+        # The row that tells where the operation CALLEE declares its errors; one without an owner
+        # where it declares none.
+        def operation_errors(callee: Ast::Expr, table: SymbolTable&) -> Ast::EnumAnnotation:
+            can Memory.Allocate, Abort.Panic:
+                no_errors: Ast::EnumAnnotation = Ast::EnumAnnotation{owner: "", name: "", line: 0}
+                operation: Ast::EnumAnnotation = match called_function_head(callee):
+                    Expr.Field(_, name, position) | Expr.Scope(_, name, position): operation_at(name, position, table)
+                    _: no_errors
+                for row in table.protocol_annotations:
+                    return row if row.owner == "__effect_operation_errors" and row.identity_id == operation.identity_id and row.name == operation.name
+                no_errors
+
+        # Whether WRITTEN is a function type without an `error[..]`.
+        def held_function_raises_nothing(written: WrittenType, table: SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match bare_written_type(written, 0, table).annotation:
+                    Expr.Lambda(_, _, position): not (any row in annotations_at(position.line, position.offset, table) where row.owner == "__fn_error_union")
+                    _: false
+
+        # Whether GUARDED is a call of functions of which none can fail, which a check of its own
+        # reports.
+        def raises_nothing(file: Ast::File&, guarded: Ast::Expr, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match guarded:
+                    Expr.Paren(inner, _):
+                        raises_nothing(file, inner, table) can Global{Read,Write}
+                    Expr.Call(callee, _, _, _):
+                        name: sview = name_of_call(guarded)
+                        kind: CalleeKind = callee_kind(file, callee, 0, table) can Global{Read,Write}
+                        match kind:
+                            CalleeKind.Function: not (any row in table.protocol_annotations where row.owner == name and row.name == "__error_return")
+                            CalleeKind.Operation: operation_errors(callee, table).owner == ""
+                            CalleeKind.HeldFunction: held_function_raises_nothing((written_type_of(file, callee, 1, table) can Global{Read,Write}), table)
+                            CalleeKind.Unknown: false
+                    _:
+                        false

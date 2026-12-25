@@ -59,7 +59,8 @@ copy[0] <- 9
 
 Either `start` is declared `mutable`, or the copy begins with `start.clone()`. A push counts as a
 change although the original keeps its length: two copies of one list write to the same free places
-behind it.
+behind it. Where two calls do so and the first result is read afterwards, that is refused also of a
+`mutable` list ([continued-lists.md](continued-lists.md)).
 
 A reference or a view leads out of the name that holds it. What it leads to may be changed where its
 own type says so: `all: view[mutable Thing&]` needs no `mutable` of its own, but the field does.

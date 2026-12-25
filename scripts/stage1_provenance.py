@@ -174,7 +174,11 @@ def seed_configuration_fingerprint(previous=None, exact=False):
             or os.environ.get("ELISA_CLANG")
             or ""
         )
+        # The processor the product runs on. Only the seed knows it: a later check sees the
+        # settings of its own caller, which may name one for the program it compiles.
+        processor = os.environ.get("ELISA_STAGE1_SEED_TARGET_PROCESSOR") or previous.get("target_processor")
         return {
+            **({"target_processor": processor} if processor else {}),
             "bootstrap_compiler": bootstrap,
             "bootstrap_kind": bootstrap_kind,
             "optimization_level": optimization_level,

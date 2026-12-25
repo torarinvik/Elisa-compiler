@@ -27,9 +27,12 @@ extend Backend:
         # their parameter types, so when the owner declares several the call's arguments
         # choose among them, as for an ordinary call. The name alone gave every overload the
         # first row's fallibility and types: `try f(5, 10)` beside a plain `f(box)` read the
-        # error status as the payload.
-        def error_callee_row(fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, local_scope: mutable Scope&, name: sview, arguments: darray[Expr]&, owner_hint: sview = "") -> i64 can[Abort.Panic, Memory.Allocate]:
-            return -1 if names_local_function_value(name, owner_hint, local_scope)
+        # error status as the payload. TYPE_ARGUMENTS are those that the call writes, if any: only a
+        # template takes them, so `try f[Pear](value)` never runs a plain `f`.
+        def error_callee_row(fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, local_scope: mutable Scope&, name: sview, arguments: darray[Expr]&, owner_hint: sview, type_arguments: darray[ValueType]) -> i64 can[Abort.Panic, Memory.Allocate]:
+            return -1 if type_arguments.count > 0 or names_local_function_value(name, owner_hint, local_scope)
+            decided: i64 = decided_by_labels(name, arguments, fns, generics)
+            return generics.callees_of_labels[decided.usize()].row if decided >= 0
             owner: sview = error_callee_owner(fns, generics, structs, name, owner_hint)
             first: i64 = function_index_of(fns, owner, name)
             return -1 if first < 0 or (owner_hint == "" and names_local_callable(local_scope, name, structs))
@@ -38,7 +41,7 @@ extend Backend:
             return first if not overloaded and template < 0
             unlabelled: darray[sview] = []
             return -1 if template >= 0 and template_runs(template, name, arguments, unlabelled, local_scope, fns, structs, generics)
-            typed: i64 = overload_index_for_args(fns, owner, name, arguments, local_scope, structs, generics)
+            typed: i64 = overload_index_for_call_args(fns, owner, name, arguments, unlabelled, local_scope, structs, generics)
             typed if typed >= 0 or overloaded else first
 
 
@@ -126,23 +129,13 @@ extend Backend:
 
         # A QUALIFIED try callee (`try Mods::B::step(x)`) reaches the try emitters as a Scope,
         # and every one of their arms matches `Expr.Ident` only. Present its last segment only
-        # when try_callee_owner confirms that exact qualified function is fallible. Dropping the
-        # owner first and asking error_callee_owner to guess is unsound: a same-named fallible
-        # function in an unrelated module can capture an ordinary call (`Application::initialize`
-        # must stay ordinary when `RenderScene::initialize` is fallible).
-        def try_callee_as_ident(callee: Expr, fns: FnTable&, structs: StructTable&) -> Expr can[Abort.Panic]:
-            can Abort.Panic:
-                match callee:
-                    Expr.Scope(scope_base, scope_name, scope_pos):
-                        return (Expr.Ident(scope_name, scope_pos)) if try_callee_owner(callee, fns, structs) != ""
-                        return callee
-                    _:
-                        return callee
-
-
-        # As try_callee_as_ident, and an explicit instantiation of a fallible generic
-        # (`f[T]`, `M::f[K, V]`) is presented by its template's name. Its type arguments
-        # are read by try_callee_type_arguments and passed beside that name, so every
+        # when try_callee_owner_with_generics confirms that exact qualified function is fallible.
+        # Dropping the owner first and asking error_callee_owner to guess is unsound: a same-named
+        # fallible function in an unrelated module can capture an ordinary call
+        # (`Application::initialize` must stay ordinary when `RenderScene::initialize` is fallible).
+        #
+        # An explicit instantiation of a fallible generic (`f[T]`, `M::f[K, V]`) is presented by its
+        # template's name. Its type arguments are read by try_callee_type_arguments and passed beside that name, so every
         # try/catch lowering instantiates what the source wrote instead of re-inferring it.
         def try_callee_as_ident_with_generics(callee: Expr, fns: FnTable&, structs: StructTable&, generics: GenericTable&) -> Expr can[Abort.Panic, Memory.Allocate]:
             can Abort.Panic, Memory.Allocate:
@@ -157,38 +150,37 @@ extend Backend:
                         return callee
 
 
+        # The module of the fallible function that the qualified CALLEE names, "" for none. The first
+        # part of its path may be an alias whose own target begins with an alias, as after
+        # `using Outer as First` and `using First::Provider as Second`.
+        def try_callee_owner_with_generics(callee: Expr, fns: FnTable&, structs: StructTable&, generics: GenericTable&) -> sview can[Abort.Panic, Memory.Allocate]:
+            owner: sview = written_try_callee_owner_with_generics(callee, fns, structs, generics)
+            owner if owner != "" else owner_behind_aliases(callee, fns, structs)
+
+
+        # The same for a path that begins with an alias, with every alias in it followed. The result is
+        # a row of FNS, so that it lives as long as the program.
+        def owner_behind_aliases(callee: Expr, fns: FnTable&, structs: StructTable&) -> sview can[Abort.Panic, Memory.Allocate]:
+            match callee:
+                Expr.Scope(path, name, _):
+                    root: sview = chain_root(path)
+                    return "" if root == "" or module_alias_target(root, structs) == root
+                    written: mutable darray[u8] = []
+                    return "" if not append_scope_owner_path(path, structs, written)
+                    module: sview = bytes_view_range(written, 0, written.count)
+                    owner: sview =
+                        while row >= 0 and found == "" |row: i64 = first_function_named(fns, name), found: sview = ""| -> found:
+                            found <- fns.owners[row.usize()] if fns.owners[row.usize()] == module and function_is_error(fns, module, name)
+                            row <- next_function_named(fns, name, row)
+                    owner
+                _: ""
+
+
         # The registered owner a QUALIFIED try callee names. A module declared with a
         # qualified name is registered VERBATIM ("A::B"), while its USE nests Scope inside
         # Scope, so the two parts are matched against the recorded names rather than joined
         # (the rule codegen_call_receiver already uses for ordinary calls).
-        def try_callee_owner(callee: Expr, fns: FnTable&, structs: StructTable&) -> sview can[Abort.Panic]:
-            can Abort.Panic:
-                match callee:
-                    Expr.Scope(scope_base, scope_name, scope_pos):
-                        match scope_base:
-                            Expr.Ident(single_root, single_root_pos):
-                                single_owner: mutable sview = module_alias_target(single_root, structs)
-                                single_owner <- single_root if single_owner == ""
-                                return single_owner if function_is_error(fns, single_owner, scope_name)
-                                for relative_owner in fns.owners:
-                                    if qualified_owner_matches(relative_owner, structs.visibility.current_owner, single_owner):
-                                        return relative_owner if function_is_error(fns, relative_owner, scope_name)
-                            Expr.Scope(nested_base, nested_mid, nested_pos):
-                                match nested_base:
-                                    Expr.Ident(nested_root, nested_root_pos):
-                                        if qualified_owner_of(fns, nested_root, nested_mid) is nested_owner:
-                                            return nested_owner if function_is_error(fns, nested_owner, scope_name)
-                                        return ""
-                                    _:
-                                        return ""
-                            _:
-                                return ""
-                    _:
-                        return ""
-                return ""
-
-
-        def try_callee_owner_with_generics(callee: Expr, fns: FnTable&, structs: StructTable&, generics: GenericTable&) -> sview can[Abort.Panic, Memory.Allocate]:
+        def written_try_callee_owner_with_generics(callee: Expr, fns: FnTable&, structs: StructTable&, generics: GenericTable&) -> sview can[Abort.Panic, Memory.Allocate]:
             can Abort.Panic, Memory.Allocate:
                 match callee:
                     Expr.Scope(scope_base, scope_name, scope_pos):
@@ -223,7 +215,7 @@ extend Backend:
                             _:
                                 return ""
                     Expr.Index(index_head, _, _) | Expr.IndexN(index_head, _, _):
-                        return try_callee_owner_with_generics(index_head, fns, structs, generics) if explicit_error_generic_head(index_head, fns, structs, generics)
+                        return written_try_callee_owner_with_generics(index_head, fns, structs, generics) if explicit_error_generic_head(index_head, fns, structs, generics)
                         return ""
                     _:
                         return ""
@@ -232,17 +224,14 @@ extend Backend:
 
         # A qualified fallible generic must keep the owner chosen at its source call site.
         # Bare-name lookup alone can select a same-named template from another module.
-        # Of several templates of that module, the first argument chooses as a method's
-        # receiver does.
-        def error_callee_generic_index(name: sview, arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, owner_hint: sview = "") -> i64 can[Abort.Panic, Memory.Allocate]:
+        # Of several templates of that module the one that takes the arguments runs. TYPE_ARGUMENTS
+        # are those that the call writes, if any.
+        def error_callee_generic_index(name: sview, arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, owner_hint: sview, type_arguments: darray[ValueType]) -> i64 can[Abort.Panic, Memory.Allocate]:
             hinted: i64 = generic_index_of_owner(generics, owner_hint, name) if owner_hint != "" else -1
             first: i64 = hinted if hinted >= 0 else generic_index_for_call(fns, generics, structs, name)
             return -1 if first < 0 or (owner_hint == "" and names_local_callable(local_scope, name, structs))
-            return first if arguments.count == 0 or not template_overloaded_after(generics, name, first)
-            first_type: ValueType = expression_type(arguments[0], local_scope, fns, structs, generics)
-            following: darray[Expr] = [arguments[position] for position in 1..<arguments.count]
-            fitting: (slot: i64, fit: ReceiverFit) = fitting_template(first, name, arguments[0], first_type, following, local_scope, fns, structs, generics)
-            fitting.slot if fitting.slot >= 0 else first
+            no_names: darray[sview] = []
+            template_slot_for_call(first, name, type_arguments, arguments, no_names, local_scope, fns, structs, generics)
 
 
         # Whether a template after FIRST also declares NAME in the same module.
@@ -253,11 +242,11 @@ extend Backend:
             slot >= 0
 
 
-        def error_callee_is(fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, local_scope: mutable Scope&, name: sview, arguments: darray[Expr]&, owner_hint: sview = "") -> bool can[Abort.Panic, Memory.Allocate]:
+        def error_callee_is(fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, local_scope: mutable Scope&, name: sview, arguments: darray[Expr]&, owner_hint: sview, type_arguments: darray[ValueType]) -> bool can[Abort.Panic, Memory.Allocate]:
             can Abort.Panic, Memory.Allocate:
                 return false if names_local_function_value(name, owner_hint, local_scope)
-                return true if error_row_is_error(fns, error_callee_row(fns, structs, generics, local_scope, name, arguments, owner_hint))
-                generic_index: i64 = error_callee_generic_index(name, arguments, local_scope, fns, structs, generics, owner_hint)
+                return true if error_row_is_error(fns, error_callee_row(fns, structs, generics, local_scope, name, arguments, owner_hint, type_arguments))
+                generic_index: i64 = error_callee_generic_index(name, arguments, local_scope, fns, structs, generics, owner_hint, type_arguments)
                 return generic_index >= 0 and generics.is_error[generic_index.usize()]
 
 
@@ -268,9 +257,9 @@ extend Backend:
         # `type_arguments` holds the explicit `f[T]` arguments of the call (see
         # try_callee_type_arguments); empty, a generic callee's are inferred.
         def error_callee_value_type[@scope_region, @fns_region, @structs_region, @generics_region](name: sview, arguments: darray[Expr], local_scope: mutable Scope& @scope_region, fns: FnTable& @fns_region, structs: mutable StructTable& @structs_region, generics: mutable GenericTable& @generics_region, owner_hint: sview = "", type_arguments: darray[ValueType] = []) -> ValueType can[Abort.Panic, Memory.Allocate]:
-            row: i64 = error_callee_row(fns, structs, generics, local_scope, name, arguments, owner_hint)
+            row: i64 = error_callee_row(fns, structs, generics, local_scope, name, arguments, owner_hint, type_arguments)
             return copied_type(fns.returns[row.usize()]) if error_row_is_error(fns, row)
-            generic_index: i64 = error_callee_generic_index(name, arguments, local_scope, fns, structs, generics, owner_hint)
+            generic_index: i64 = error_callee_generic_index(name, arguments, local_scope, fns, structs, generics, owner_hint, type_arguments)
             return unmodeled_type() if generic_index < 0
             resolved: mutable bool = false
             instance_arguments: darray[ValueType] = error_callee_generic_arguments(generic_index.usize(), arguments, type_arguments, &resolved, local_scope, fns, structs, generics)
@@ -281,9 +270,9 @@ extend Backend:
 
 
         def error_callee_target(name: sview, arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, m: LLVMModuleRef, ctx: LLVMContextRef, owner_hint: sview = "", type_arguments: darray[ValueType] = []) -> LLVMValueRef? can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
-            row: i64 = error_callee_row(fns, structs, generics, local_scope, name, arguments, owner_hint)
+            row: i64 = error_callee_row(fns, structs, generics, local_scope, name, arguments, owner_hint, type_arguments)
             return fns.handles[row.usize()] if error_row_is_error(fns, row)
-            generic_index: i64 = error_callee_generic_index(name, arguments, local_scope, fns, structs, generics, owner_hint)
+            generic_index: i64 = error_callee_generic_index(name, arguments, local_scope, fns, structs, generics, owner_hint, type_arguments)
             return null if generic_index < 0
             resolved: mutable bool = false
             instance_arguments: darray[ValueType] = error_callee_generic_arguments(generic_index.usize(), arguments, type_arguments, &resolved, local_scope, fns, structs, generics)
@@ -306,9 +295,9 @@ extend Backend:
         # argument list around the out-param slot, so they cannot inherit emit_generic_call's push.
         def error_callee_arena_count(name: sview, arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, owner_hint: sview = "", type_arguments: darray[ValueType] = []) -> usize can[Abort.Panic, Memory.Allocate]:
             # A non-generic error fn's count is already recorded in the FnTable.
-            arena_row: i64 = error_callee_row(fns, structs, generics, local_scope, name, arguments, owner_hint)
+            arena_row: i64 = error_callee_row(fns, structs, generics, local_scope, name, arguments, owner_hint, type_arguments)
             return fns.arena_counts[arena_row.usize()] if error_row_is_error(fns, arena_row)
-            generic_index: i64 = error_callee_generic_index(name, arguments, local_scope, fns, structs, generics, owner_hint)
+            generic_index: i64 = error_callee_generic_index(name, arguments, local_scope, fns, structs, generics, owner_hint, type_arguments)
             return 0.usize() if generic_index < 0
             resolved: mutable bool = false
             instance_arguments: darray[ValueType] = error_callee_generic_arguments(generic_index.usize(), arguments, type_arguments, &resolved, local_scope, fns, structs, generics)
@@ -328,11 +317,11 @@ extend Backend:
 
 
         def error_callee_param_type(name: sview, arguments: darray[Expr]&, position: usize, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, owner_hint: sview = "", type_arguments: darray[ValueType] = []) -> ValueType can[Abort.Panic, Memory.Allocate]:
-            row: i64 = error_callee_row(fns, structs, generics, local_scope, name, arguments, owner_hint)
+            row: i64 = error_callee_row(fns, structs, generics, local_scope, name, arguments, owner_hint, type_arguments)
             if error_row_is_error(fns, row):
                 return unmodeled_type() if position >= fns.param_count[row.usize()]
                 return copied_type(fns.param_types[fns.param_start[row.usize()] + position])
-            generic_index: i64 = error_callee_generic_index(name, arguments, local_scope, fns, structs, generics, owner_hint)
+            generic_index: i64 = error_callee_generic_index(name, arguments, local_scope, fns, structs, generics, owner_hint, type_arguments)
             return unmodeled_type() if generic_index < 0
             resolved: mutable bool = false
             instance_arguments: darray[ValueType] = error_callee_generic_arguments(generic_index.usize(), arguments, type_arguments, &resolved, local_scope, fns, structs, generics)

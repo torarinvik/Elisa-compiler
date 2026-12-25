@@ -247,6 +247,24 @@ elisa_archive_objects() {
     "$ELISA_LLVM_BIN_DIR/llvm-ar" rcs "$output" "$@"
 }
 
+# The processor a compiler and its runtime object are built for: the one ELISACORE_TARGET_CPU
+# names, else a fixed one, so that two machines build the same product and either runs it.
+# x86-64-v2 is what every x86-64 processor since about 2009 can do. `native` is this machine's
+# own, for a product that never leaves it.
+elisa_product_processor() {
+    case "${ELISACORE_TARGET_CPU:-}" in
+        [Nn][Aa][Tt][Ii][Vv][Ee]|[Hh][Oo][Ss][Tt]) echo native ;;
+        ?*) printf '%s\n' "$ELISACORE_TARGET_CPU" ;;
+        *)
+            case "$ELISA_HOST_OS-$ELISA_HOST_ARCH" in
+                Linux-x86_64) echo x86-64-v2 ;;
+                Linux-aarch64) echo generic ;;
+                *) echo native ;;
+            esac
+            ;;
+    esac
+}
+
 elisa_sha256() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
 }

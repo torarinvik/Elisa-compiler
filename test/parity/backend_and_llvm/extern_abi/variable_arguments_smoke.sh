@@ -63,15 +63,20 @@ for level in -O0 -O2; do
     [[ "$printed" == "7 eleven 19 2.50 4 5 6 123456789012 8 9.5" ]] || fail "printed at $level: $printed"
 done
 
-# A `va_list` is one pointer large only on some targets. Where it is larger, an Elisa function that
-# starts to read its own variable arguments must not compile; elsewhere it must work.
-definition="$ROOT/test/fixtures/backend/foreign_interface/variadic_definition.elisa"
-if [[ "$ELISA_HOST_OS" == Darwin && "$(uname -m)" == arm64 ]]; then
-    "$STAGE1" -emit obj -o "$WORK/definition.o" "$definition" >"$WORK/definition.log" 2>&1 || fail "an Elisa function with variable arguments does not compile"
-    "${ELISA_CLANG:-clang}" -o "$WORK/definition" "$WORK/hooks.c" "$WORK/definition.o" "${link_flags[@]}"
-    [[ "$("$WORK/definition")" == "value=42 word=hello" ]] || fail "an Elisa function reads its variable arguments wrongly"
-else
-    if "$STAGE1" -emit obj -o "$WORK/definition.o" "$definition" >"$WORK/definition.log" 2>&1; then fail "an Elisa function with variable arguments compiles"; fi
-    grep -q "reads C's variable arguments" "$WORK/definition.log" || fail "the refusal does not name the variable arguments"
-fi
+# An Elisa function reads its own variable arguments, whatever a `va_list` is on this target.
+runs() { # FIXTURE EXPECTED: compiles, links and runs it at each level
+    for level in -O0 -O2; do
+        "$STAGE1" -emit obj "$level" -o "$WORK/reads.o" "$ROOT/test/fixtures/backend/foreign_interface/$1" >"$WORK/reads.log" 2>&1 || {
+            grep -v 'warning:' "$WORK/reads.log" | head -20 >&2
+            fail "$1 does not compile at $level"
+        }
+        "${ELISA_CLANG:-clang}" -o "$WORK/reads" "$WORK/hooks.c" "$WORK/reads.o" "${link_flags[@]}" || fail "$1 does not link at $level"
+        printed="$("$WORK/reads")" || fail "$1 crashes at $level"
+        [[ "$printed" == "$2" ]] || fail "$1 printed at $level: $printed"
+    done
+}
+runs variadic_definition.elisa "value=42 word=hello"
+runs variadic_vsnprintf.elisa "value=42"
+line="7 eleven 2.5 3 4 5 6 123456789012|"
+runs variadic_reads.elisa "$line${line}45 22.5"
 echo "variable arguments smoke OK"

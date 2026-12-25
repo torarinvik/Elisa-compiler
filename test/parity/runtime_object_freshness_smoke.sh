@@ -94,16 +94,24 @@ for tool in "$ELISA_STAGE1_BIN" "$ELISA_CLANG" "$FIXTURE/scripts/build_runtime_o
 done
 expect_compiles 13
 # An object built for one processor is not the one for another, and `native` is this machine's.
-ELISACORE_TARGET_CPU=x86-64-v2 build
-expect_compiles 14
-ELISACORE_TARGET_CPU=x86-64-v2 build
+ELISACORE_TARGET_CPU=x86-64-v3 build
 expect_compiles 14
 ELISACORE_TARGET_CPU=x86-64-v3 build
+expect_compiles 14
+ELISACORE_TARGET_CPU=x86-64-v4 build
 expect_compiles 15
 build
 expect_compiles 16
-ELISACORE_TARGET_CPU=Native build
+# Without a name it is the one that compilers are built for, and `native` is spelled in any case.
+default_processor="$(. "$FIXTURE/scripts/platform.sh"; elisa_product_processor)"
+ELISACORE_TARGET_CPU="$default_processor" build
 expect_compiles 16
+native_compiles=17
+[[ "$default_processor" != native ]] || native_compiles=16
+ELISACORE_TARGET_CPU=native build
+expect_compiles "$native_compiles"
+ELISACORE_TARGET_CPU=Native build
+expect_compiles "$native_compiles"
 if find "$WORK/output" -type f ! -name runtime.o ! -name runtime.o.inputs.sha256 | read -r unused; then
   echo 'runtime build leaked temporary files' >&2
   exit 1

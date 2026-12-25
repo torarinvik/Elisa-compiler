@@ -35,6 +35,11 @@ explicit list of *decisions*:
 * **Packed `common:` physical row layout.** stage1 gives each inline common its own word;
   stage0 byte-packs inline commons into the tag's prefix word. Self-consistent on each side, a
   store never crosses compilers, and `-emit packed` reports each compiler's real layout.
+* **A text written in a call** goes to the `sview` of several functions, then to the `view[u8]`,
+  the `cstr` and the `u8&`, so that its length is kept. stage0 has another order, partly that of
+  the declarations. See "Texts that fit several parameters" in
+  `docs/language/types_and_control_flow/function-overloads.md`; the smoke
+  `texts_for_several_functions` holds the answers of both compilers.
 * **`host_platform_name()` is the constant `"macos"`.** A Linux build must change it.
 * **`-emit semantic` / `facts` / `serve`** are not implemented (a fact system stage1 does
   not have; a network compile server) — open work, not an exclusion.

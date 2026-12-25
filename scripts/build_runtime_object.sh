@@ -67,6 +67,12 @@ else
   echo "missing SHA-256 tool (sha256sum or shasum)" >&2
   exit 2
 fi
+# The runtime goes where its compiler goes, so it is built for the same processor. Another
+# target has its own.
+if [[ -z "${ELISA_STAGE1_TRIPLE:-}" ]]; then
+  ELISACORE_TARGET_CPU="$(elisa_product_processor)"
+  export ELISACORE_TARGET_CPU
+fi
 # The processor the object is built for: the one ELISACORE_TARGET_CPU names, else this machine's
 # own, with everything it can do. The compiler chooses the same way.
 runtime_processor() {
