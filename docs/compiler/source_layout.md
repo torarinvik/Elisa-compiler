@@ -152,7 +152,7 @@ Lowers checked programs to LLVM IR. `codegen.elisa` is the hub; files left at th
 | `generics` | 7 | Generic code: inferring type arguments, generic calls, instantiating generic structs and function bodies, static effect lowering, and the mangled symbols monomorphized declarations get. |
 | `memory_management` | 14 | Where values live and when memory is freed: regions and hidden arena parameters, automatic region inference, growth arenas, function-local scratch, stack blocks, stable-base arrays, memory speed proofs, global rehoming and deep copies. |
 | `module_emission` | 20 | Emitting a whole module: the canonical `module Backend` declaration and its option switches, the emit_module entry points, declaration selection, the expression and statement dispatchers, lambda lifting, DWARF debug info, and the reporting of declines, compiler faults and trace identities. |
-| `name_resolution` | 12 | Resolving a name to what it denotes: overload selection, name and annotation lookup indexes, module-qualified owners, and selective imports. |
+| `name_resolution` | 14 | Resolving a name to what it denotes: overload selection, name and annotation lookup indexes, module-qualified owners, and selective imports. |
 | `pattern_matching` | 17 | Match statements and match expressions, `is` pattern tests, the facts and tests a match arm needs, and the rewrites that desugar enum shorthand patterns. |
 | `statements` | 7 | Statement emission for prefix blocks, expression statements, contracts and their runtime guards; assignments and locals, and control flow, live in subfolders. |
 | `statements/assignments_and_locals` | 15 | Assignment statements, stores into a slice, local variable declarations and `return`. |

@@ -48,12 +48,25 @@ take, and a second one lists how the functions of that name are declared.
 
 ## Texts that fit several parameters
 
-A text written in the call, `size("abcd")`, fits a `cstr`, a `u8&`, a `view[u8]` and a `sview`.
+A text written in the call, `size("abcd")`, fits a `sview`, a `view[u8]`, a `cstr` and a `u8&`.
 Where several functions take one of these, the call goes to the first of them in that order, and
-never to a function that takes a number or a truth value instead.
+never to a function that takes a number or a truth value instead. A `sview` and a view know how
+long the text is, while a `cstr` and an address end at the first zero byte:
 
-Elisa-core differs in two cases, without a message in either compiler. Beside a `u8&` it does not
-choose the `cstr`, and of a `cstr` and a `sview` it takes the function declared first.
+```elisa
+def size(text: sview) -> i64: text.len.i64()
+
+def size(text: cstr) -> i64: 0
+
+def main() -> i64:
+    size("ab\0cd")      # size(sview): 5, with the zero byte
+```
+
+A variable goes to the function for its own type: one of the type `cstr` to `size(cstr)`.
+
+This differs from the bootstrap compiler, Elisa-core, on purpose, and neither compiler gives a
+message. Elisa-core takes a `u8&` or a `view[u8]` before a `cstr` or a `sview`, and of two that are
+left the function that is declared first.
 
 A name for such a text, as in `text = "abcd"` or `for text in ["abcd"]:`, is a `static u8&`. It fits
 only a parameter for an address. A call for which no function has one is refused:
@@ -68,6 +81,49 @@ def main() -> i64:
     size("abcd")        # size(sview)
     size(text)          # refused: expects sview, got static u8&
 ```
+
+## Several generic functions
+
+Generic functions of one module may share a name as well. A call runs the one whose parameters take
+the arguments, whether the call writes the types, as in `taken[Pear](pear, 4)`, or leaves them to
+the arguments. Which one is declared first decides nothing:
+
+```elisa
+def taken[T](value: T&, count: i32) -> i64:
+    return 1
+
+def taken[T](value: T&, count: u32) -> i64:
+    return 2
+
+def main() -> i64:
+    flag: bool = true
+    count: u32 = 4
+    return taken[bool](&flag, count) + taken(&flag, count)    # 2 + 2
+```
+
+A call that writes the types always runs a generic function, never a plain one of the same name.
+The same holds for a function that can fail, wherever its `try` or `catch` stands.
+
+Where several take the arguments, the first of these in which they differ decides:
+
+1. A function that takes the numbers as they are comes before one that converts them.
+2. One whose types all follow from the arguments comes before one that needs the type of the result.
+3. One whose parameters have the very types of the arguments comes before another, such as one
+   with an `i32?` for an `i32`. A text such as `"abc"` has the type of each parameter for texts.
+4. Of two that convert a number, the one with the closer type runs, and of two that take a text the
+   first in the order of the previous section. One such as `T` or `view[T]` comes after these.
+5. One that says more about the first parameter in which they differ runs: `Box[T]&` before `T&`.
+6. One that may change an argument, `mutable Box[T]&`, runs before one that only reads it.
+
+A function that may change an argument takes no part where the caller may not change that argument.
+So a call with a `Box` that is not mutable runs the function that reads it, and a call with a mutable
+one runs the function that changes it.
+
+The compiler refuses a call that still fits two functions equally well, and names both. It does the
+same where only the right to change an argument tells them apart and it cannot see that right, as for
+the variable of a loop or the result of another call.
+Elisa-core compares the first parameters and the number of arguments only, and otherwise takes the
+function that is declared first.
 
 ## A generic function beside a plain one
 
@@ -160,6 +216,11 @@ that name: the module the call is in, the top level, the modules around it from 
 out, and then its [imports](imports.md). An `extern` in a module's private part is found like
 any other function there, and a function of a module that the call neither is in nor imports
 takes no part, whatever its parameters are.
+
+The same holds for a method call, `value.keep(path)`: a function `keep` of a module that the call
+neither is in nor imports takes no part, private or not. In a generic function with `Value: Kept`,
+the call runs the `keep` that the type has for the protocol `Kept`, whatever other functions of
+that name are in sight.
 
 ## Parameter names alone do not make a different function
 

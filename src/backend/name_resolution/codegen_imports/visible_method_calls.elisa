@@ -9,6 +9,9 @@ extend Backend:
         struct ReceiverFit:
             fits: bool = false
             rank: i64 = 0
+            # Where the function is declared, and another that fits as well where there is one.
+            place: Ast::Pos = Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
+            rival: Ast::Pos = Ast::Pos{line: 0, column: 0, offset: 0, end_line: 0, end_column: 0, end_offset: 0}
 
         # What every module the current one can see declares under NAME: the modules around it,
         # the top level and the imports. A module seen in two ways is listed once.
@@ -36,12 +39,12 @@ extend Backend:
         # The better of two fitting declarations; equally good ones of two modules are ambiguous.
         def better_method_call(best: VisibleCall, best_fit: ReceiverFit, candidate: VisibleCall, fit: ReceiverFit) -> (call: VisibleCall, fit: ReceiverFit):
             return (best, best_fit) if not fit.fits or (best_fit.fits and fit.rank < best_fit.rank)
-            return (VisibleCall{ambiguous: true}, fit) if best_fit.fits and fit.rank == best_fit.rank
+            return (VisibleCall{ambiguous: true}, ReceiverFit{fits: true, rank: fit.rank, place: best_fit.place, rival: fit.place}) if best_fit.fits and fit.rank == best_fit.rank
             (candidate, fit)
 
         # How well the plain functions NAME of the module that declares ROW take the call. The
         # method of an `impl` for the receiver's type comes first. A protocol's implementation
-        # is no candidate: it is reached only when no function takes the receiver.
+        # is no candidate here, see implementation_call.
         def function_receiver_fit(fns: FnTable&, structs: mutable StructTable&, row: i64, name: sview, receiver: Expr, receiver_type: ValueType, arguments: darray[Expr]&, argument_names: darray[sview]&) -> ReceiverFit can[Abort.Panic, Memory.Allocate]:
             candidate: mutable i64 = row
             while candidate >= 0 |candidate, structs, best: mutable ReceiverFit = ReceiverFit{}| -> best:
@@ -49,12 +52,12 @@ extend Backend:
                 candidate <- next_function_named(fns, name, candidate)
                 continue if fns.owners[index] != fns.owners[row.usize()]
                 continue if not overload_candidate_matches_call_shape(index, arguments, argument_names, fns, true)
-                continue if not overload_candidate_matches_argument(index, 0, receiver, receiver_type, fns, structs)
+                continue if not parameter_takes_argument(index, 0, receiver, receiver_type, fns, structs)
                 implemented: (member: bool, protocol: sview) = impl_member_protocol(structs, fns.lines[index], fns.offsets[index])
                 continue if implemented.protocol != ""
                 by_reference: bool = receiver_type.kind == TypeKind.Ref and fns.param_types[fns.param_start[index]].kind == TypeKind.Ref
                 rank: i64 = (2 if implemented.member else 0) + (1 if by_reference else 0)
-                best <- ReceiverFit{fits: true, rank: rank} if not best.fits or rank > best.rank
+                best <- ReceiverFit{fits: true, rank: rank, place: function_row_position(index, fns)} if not best.fits or rank > best.rank
 
         # Whether the function at LINE and OFFSET is the method of an `impl`, and the protocol
         # that `impl` implements, "" for `impl Type:`.
@@ -82,7 +85,7 @@ extend Backend:
                     return ReceiverFit{} if parameters.count < argument_count + 1
                     return ReceiverFit{} if omits_required_parameter(parameters, argument_count, argument_names)
                     by_reference: bool = receiver_type.kind == TypeKind.Ref and annotation_is_reference(parameters[0].type_expression)
-                    return ReceiverFit{fits: true, rank: annotation_concreteness(parameters[0].type_expression, generics, slot) + (1 if by_reference else 0)}
+                    return ReceiverFit{fits: true, rank: annotation_concreteness(parameters[0].type_expression, generics, slot) + (1 if by_reference else 0), place: function_position_of(generics.decls[slot])}
                 _:
                     return ReceiverFit{}
 
@@ -101,17 +104,28 @@ extend Backend:
                 _: false
 
         # The declaration a method call reaches among those its module can see. A plain
-        # function that takes the receiver's own type beats every template. Nothing is found
+        # function that takes the receiver's own type beats every template, and so does the
+        # implementation that this type has of a protocol. Nothing is found
         # when none takes the receiver, or when the name has a single declaration, so that there
         # is nothing to choose.
         def method_call_target(receiver: Expr, name: sview, arguments: darray[Expr]&, argument_names: darray[sview], local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, depth: i64, chained_receiver: ValueType? = null) -> VisibleCall can[Abort.Panic, Memory.Allocate]:
             return VisibleCall{} if name_has_one_declaration(fns, generics, name)
-            calls: darray[VisibleCall] = visible_method_calls(fns, generics, structs, name)
-            return VisibleCall{} if calls.count == 0
             receiver_type: ValueType = known if chained_receiver is known else expression_type_depth(receiver, local_scope, fns, structs, generics, depth + 1)
+            required_row: i64 = required_implementation_row(receiver_type, name, fns, structs, generics)
+            return VisibleCall{function_row: required_row} if required_row >= 0
+            implementation: VisibleCall = |local_scope, structs, generics|
+                receiver_first: mutable darray[Expr] = [receiver]
+                receiver_first.extend(arguments)
+                names: mutable darray[sview] = [""]
+                names.extend(argument_names) if argument_names.count == arguments.count
+                names.extend(["" for _ in arguments]) if argument_names.count != arguments.count
+                implementation_call(name, receiver_type, receiver_first, names, local_scope, fns, structs, generics)
+            return implementation if implementation.ambiguous or visible_call_found(implementation)
+            calls: darray[VisibleCall] = visible_method_calls(fns, generics, structs, name)
             function: (call: VisibleCall, fit: ReceiverFit) = for call in calls |structs, best: mutable (call: VisibleCall, fit: ReceiverFit) = (VisibleCall{}, ReceiverFit{})| -> best:
                 continue if call.function_row < 0
                 best <- better_method_call(best.call, best.fit, VisibleCall{function_row: call.function_row}, function_receiver_fit(fns, structs, call.function_row, name, receiver, receiver_type, arguments, argument_names))
+            refuse_between_modules(function.call, function.fit, receiver, local_scope, structs)
             if function.fit.fits:
                 own_slot: i64 = own_template_before_top_level(function.call, name, receiver, receiver_type, arguments, argument_names, local_scope, fns, structs, generics)
                 return VisibleCall{generic_slot: own_slot} if own_slot >= 0 else function.call
@@ -119,7 +133,14 @@ extend Backend:
                 continue if call.generic_slot < 0
                 fitting: (slot: i64, fit: ReceiverFit) = fitting_template(call.generic_slot, name, receiver, receiver_type, arguments, local_scope, fns, structs, generics, argument_names)
                 best <- better_method_call(best.call, best.fit, VisibleCall{generic_slot: fitting.slot}, fitting.fit)
+            refuse_between_modules(template.call, template.fit, receiver, local_scope, structs)
             template.call
+
+        # Names both functions where the method call on RECEIVER fits those of two modules equally well.
+        # A scope without slots only asks for a type, and the call is emitted later.
+        def refuse_between_modules(call: VisibleCall, fit: ReceiverFit, receiver: Expr, local_scope: Scope&, structs: mutable StructTable&) -> void:
+            return if not call.ambiguous or local_scope.slots.count < local_scope.names.count
+            decline_between_functions(Ast::expr_pos(receiver), fit.place, fit.rival, structs)
 
         # The template of the calling module that takes the receiver when CHOSEN is a plain function
         # of the top level, or -1. Stage0 names the function it chose and looks that name up as a
@@ -139,22 +160,59 @@ extend Backend:
             return next_function_named(fns, name, row) < 0 if row >= 0
             name_chain_next(generics.name_buckets, generics.name_next, generics.names, name, slot) < 0
 
-        # The template NAME of the module that declares FIRST_SLOT whose receiver fits best; the
-        # earliest of equally good ones.
+        # The template NAME of the module that declares FIRST_SLOT that takes the receiver and the
+        # arguments best, and how it fits the receiver. Where none takes the arguments it is the one
+        # whose receiver fits best, and the call is refused for them.
         def fitting_template(first_slot: i64, name: sview, receiver: Expr, receiver_type: ValueType, arguments: darray[Expr]&, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, argument_names: darray[sview] = []) -> (slot: i64, fit: ReceiverFit) can[Abort.Panic, Memory.Allocate]:
             candidate: mutable i64 = first_slot
-            while candidate >= 0 |candidate, local_scope, structs, generics, best: mutable (slot: i64, fit: ReceiverFit) = (-1, ReceiverFit{})| -> best:
+            # `found` has a name of its own: Stage0 takes a push onto `fitting` for a change of what
+            # the loop reads.
+            fitting: darray[i64] = while candidate >= 0 |candidate, local_scope, structs, generics, found: mutable darray[i64] = []| -> found:
                 slot: usize = candidate.usize()
                 candidate <- name_chain_next(generics.name_buckets, generics.name_next, generics.names, name, candidate)
                 continue if generics.owners[slot] != generics.owners[first_slot.usize()]
-                fit: ReceiverFit = template_receiver_fit(generics, slot, receiver_type, arguments.count, argument_names)
-                continue if not fit.fits or (best.fit.fits and fit.rank <= best.fit.rank)
+                continue if not template_receiver_fit(generics, slot, receiver_type, arguments.count, argument_names).fits
                 type_arguments: darray[ValueType] = infer_generic_args_ufcs(slot, receiver, arguments, local_scope, fns, structs, generics, receiver_type, argument_names)
-                best <- (slot.i64(), fit) if type_arguments.count != 0
+                found.push(slot.i64()) if type_arguments.count != 0
+            return (-1, ReceiverFit{}) if fitting.count == 0
+            chosen: i64 = fitting[0] if fitting.count == 1 else best_method_template(fitting, receiver, receiver_type, arguments, argument_names, local_scope, fns, structs, generics)
+            return (-1, ReceiverFit{}) if chosen < 0
+            (chosen, template_receiver_fit(generics, chosen.usize(), receiver_type, arguments.count, argument_names))
+
+        # Which of the templates FITTING, whose receivers all fit, a method call runs, or -1 where two
+        # take its arguments equally well.
+        def best_method_template(fitting: darray[i64]&, receiver: Expr, receiver_type: ValueType, arguments: darray[Expr]&, argument_names: darray[sview], local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> i64 can[Abort.Panic, Memory.Allocate]:
+            receiver_first: mutable darray[Expr] = [receiver]
+            receiver_first.extend(arguments)
+            found: (choice: TemplateChoice, fit: TemplateFit) = for slot in fitting |local_scope, structs, generics, best: mutable (choice: TemplateChoice, fit: TemplateFit) = (TemplateChoice{slot: -1}, TemplateFit{})| -> best:
+                fit: TemplateFit =
+                    type_arguments: darray[ValueType] = infer_generic_args_ufcs(slot.usize(), receiver, arguments, local_scope, fns, structs, generics, receiver_type, argument_names)
+                    names: mutable darray[sview] = [""]
+                    names.extend(argument_names)
+                    template_fit_for_call(slot.usize(), type_arguments, receiver_first, names, local_scope, fns, structs, generics)
+                best <- better_template(best.choice, best.fit, TemplateChoice{slot: slot}, fit)
+            return best_receiver_template(fitting, receiver_type, arguments.count, argument_names, generics) if found.choice.slot < 0
+            only_choice(found.choice, Ast::expr_pos(receiver), local_scope, structs, generics)
+
+        def best_receiver_template(fitting: darray[i64]&, receiver_type: ValueType, argument_count: usize, argument_names: darray[sview]&, generics: GenericTable&) -> i64 can[Abort.Panic, Memory.Allocate]:
+            found: (slot: i64, rank: i64) = for slot in fitting |best: mutable (slot: i64, rank: i64) = (-1, -1)| -> best:
+                rank: i64 = template_receiver_fit(generics, slot.usize(), receiver_type, argument_count, argument_names).rank
+                best <- (slot, rank) if rank > best.rank
+            found.slot
+
+        # The template NAME that takes the receiver, of a module that the caller can see, or -1.
+        def visible_template_for_method(receiver: Expr, name: sview, arguments: darray[Expr]&, argument_names: darray[sview], local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&, chained_receiver: ValueType? = null) -> i64 can[Abort.Panic, Memory.Allocate]:
+            return -1 if generic_index_of(generics, name) < 0
+            for call in visible_method_calls(fns, generics, structs, name) |local_scope, structs, generics|:
+                continue if call.generic_slot < 0
+                receiver_type: ValueType = known if chained_receiver is known else expression_type(receiver, local_scope, fns, structs, generics)
+                fitting: (slot: i64, fit: ReceiverFit) = fitting_template(call.generic_slot, name, receiver, receiver_type, arguments, local_scope, fns, structs, generics, argument_names)
+                return fitting.slot if fitting.slot >= 0
+            -1
 
         # The plain function's row for a method call that no declaration takes by its receiver's
         # type, or -1: the one visible module whose function has the call's shape, otherwise the
-        # unique owner by name or by call shape.
+        # method of an `impl` that is alone in its name or its shape.
         def function_index_for_method_owner(fns: FnTable&, generics: GenericTable&, structs: StructTable&, name: sview, arguments: darray[Expr]&, argument_names: darray[sview]&) -> i64 can[Abort.Panic, Memory.Allocate]:
             calls: darray[VisibleCall] = visible_method_calls(fns, generics, structs, name)
             shaped: VisibleCall = for call in calls |best: mutable VisibleCall = VisibleCall{}| -> best:
@@ -162,4 +220,8 @@ extend Backend:
                 continue if not function_has_call_shape(fns, fns.owners[call.function_row.usize()], name, arguments, argument_names, true)
                 best <- VisibleCall{ambiguous: true} if visible_call_found(best) else VisibleCall{function_row: call.function_row}
             return shaped.function_row if shaped.ambiguous or visible_call_found(shaped)
-            function_index_for_unique_call_owner(fns, structs, name, arguments, argument_names, true)
+            # A method of an `impl` belongs to its type, wherever that is written. Any other function of
+            # a module that the call cannot see is none it means.
+            row: i64 = function_index_for_unique_call_owner(fns, structs, name, arguments, argument_names, true)
+            return -1 if row < 0
+            row if fns.owners[row.usize()] == "" or impl_member_protocol(structs, fns.lines[row.usize()], fns.offsets[row.usize()]).member else -1
