@@ -39,6 +39,13 @@ Generated-code quality is never traded for compile speed.
 - `ELISA_STAGE1_CHECK_BESIDE_GENERATION=0` checks the program before it generates code, in one
   process, and `=1` does both at the same time in two. Without it, programs of a megabyte or more
   take two. The output and the messages are the same (`src/driver/host/generation_process.elisa`).
+- `ELISA_STAGE1_CHECK_PARTS=N` lets at most N parts of the check run at once beside its main
+  process, and `=0` none; `ELISA_STAGE1_CHECK_THREADS=N` sets the threads for the small checks.
+  Both follow the number of fast cores where the system tells it (macOS), else the parts all run
+  at once and there is a thread for each core, up to ten.
+- `ELISA_STAGE1_PRIORITY`: on macOS the check's main process and the code generator ask for the
+  fast cores (the user-interactive class), and the parts of the check do not. `=1` asks less
+  strongly (user-initiated), `=0` leaves every process as it is started.
 - `ELISA_STAGE1_PART_CACHE_DIR=FOLDER` keeps the object of each partition of such a build in
   FOLDER and reuses it when the partition comes up again unchanged, so a rebuild after a small
   edit compiles only the partitions the edit reaches. The development rebuild uses

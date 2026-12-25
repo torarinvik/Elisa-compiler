@@ -19,7 +19,13 @@
 # every such kind, that a part asks for a row only where the question is noted, and that no part
 # writes another table field that a later statement reads.
 #
-# ELISA_SEMANTIC_SERIAL=1, a failed fork and hosts without fork run every part in place.
+# The forks take turns where fewer may run at once than there are parts: each takes a place before
+# it begins and gives it back before it sends its results, so that it never waits for a reader while
+# another waits for its place. ELISA_STAGE1_CHECK_PARTS names the number of places. Without it there
+# is one for each fast core, or one for each part where the system does not tell the fast cores.
+#
+# ELISA_SEMANTIC_SERIAL=1, ELISA_STAGE1_CHECK_PARTS=0, a failed fork and hosts without fork run every
+# part in place.
 #
 # Continues forked_passes.elisa.
 extend Semantic:
@@ -60,6 +66,24 @@ extend Semantic:
             writer: mutable i32 = -1
             rows_at_fork: mutable usize = 0
             diagnostics_at_fork: mutable usize = 0
+            # How many parts may run at once; 0 runs all of them in place.
+            places: usize = PARTS_AHEAD
+            # A pipe that holds a byte for each place that is free, where the parts take turns.
+            free_places: mutable darray[i32] = []
+            holds_place: mutable bool = false
+
+        # The parts beside Front.
+        const PARTS_AHEAD: usize = 7
+        # A fork whose turn does not come in this time runs all the same: another may have ended
+        # without giving its place back.
+        const PLACE_PATIENCE_MS: i32 = 120000
+        const POLL_READABLE: i32 = 1
+        # fcntl's F_SETFL, and O_NONBLOCK.
+        const SET_FILE_FLAGS: i32 = 4
+        static if ELISA_TARGET_OS_LINUX:
+            const NOT_BLOCKING: i32 = 2048
+        static else:
+            const NOT_BLOCKING: i32 = 4
 
         # Instead of the TypeId of a row that a fork added: this process has no such row, or it belongs
         # to a region and was not looked for.
@@ -77,10 +101,33 @@ extend Semantic:
                 PipelinePart.RegionResults -> kind in {DiagnosticKind.AssignValueMismatch, DiagnosticKind.ConstructFieldTypeMismatch, DiagnosticKind.DArrayElementTypeMismatch, DiagnosticKind.DestinationTypeMismatch, DiagnosticKind.FirmArgTypeMismatch, DiagnosticKind.TernaryBranchMismatch, DiagnosticKind.TypeMismatch, DiagnosticKind.FieldAccessOnPrimitive, DiagnosticKind.GenericInterfaceBoundUnsatisfied, DiagnosticKind.UndefinedName, DiagnosticKind.UnknownFieldAccess, DiagnosticKind.UfcsAmbiguousCall, DiagnosticKind.ExpressionAnalysisDepthExceeded, DiagnosticKind.RegionReturnDependency, DiagnosticKind.RegionStoreEscape, DiagnosticKind.RegionAggregateReturnEscape, DiagnosticKind.RegionValueEscapesReturn, DiagnosticKind.RegionReturnEscape, DiagnosticKind.CallerViewInOwnedRegion}
                 _ -> false
 
+        def forked_parts_begin() -> ForkedParts:
+            can Memory.Allocate, Abort.Panic, Unsafe.PointerCast:
+                wanted: usize = get ProcessorShare::fast_cores() else PARTS_AHEAD
+                places: usize = ProcessorShare::number_from("ELISA_STAGE1_CHECK_PARTS", wanted, PARTS_AHEAD)
+                return ForkedParts{places: places} if places == 0 or places == PARTS_AHEAD or par_pass_serial()
+                descriptors: mutable darray[i32] = [-1, -1]
+                return ForkedParts{places: PARTS_AHEAD} if forked_pipe((&descriptors[0]).cast[void&]) != 0
+                # Two forks may wake for one place, and the one that finds it taken waits on.
+                _ = forked_control(descriptors[0], SET_FILE_FLAGS, NOT_BLOCKING)
+                free: darray[u8] = [1 for _ in 0..<places]
+                _ = forked_write(descriptors[1].FileDescriptor(), (&free[0]).cast[void&], free.count) can Console.Write
+                ForkedParts{places: places, free_places: descriptors}
+
+        # Wait in a fork until fewer parts run than may.
+        def forked_place_taken(free_places: darray[i32]&) -> bool:
+            can Memory.Allocate, Abort.Panic, Unsafe.PointerCast:
+                return false if free_places.count == 0
+                # A `struct pollfd`: the descriptor, and the events asked for in the low half.
+                asked: mutable darray[i32] = [free_places[0], POLL_READABLE]
+                while forked_poll((&asked[0]).cast[void&], 1, PLACE_PATIENCE_MS) == 1 |asked, place: u8 = 0| -> false:
+                    return true if forked_read(free_places[0], &place, 1) == 1
+                    asked[1] <- POLL_READABLE
+
         # Let a fork run PART from here on. It leaves the threads of POOL to this process.
         def forked_part_ahead(parts: mutable ForkedParts&, part: PipelinePart, table: SymbolTable&, pool: mutable ThreadPool&) -> void:
             can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}:
-                return if parts.mine != PipelinePart.Front or par_pass_serial()
+                return if parts.mine != PipelinePart.Front or parts.places == 0 or par_pass_serial()
                 descriptors: mutable darray[i32] = [0, 0]
                 return if forked_pipe((&descriptors[0]).cast[void&]) != 0
                 child: i32 = forked_process()
@@ -93,6 +140,11 @@ extend Semantic:
                     parts.diagnostics_at_fork <- table.diagnostics.count
                     pool.handle <- null
                     missed_rows_note_from(table.type_row_kind.count) can Global.Write
+                    ProcessorShare::ask_for_any_core()
+                    parts.holds_place <- forked_place_taken(parts.free_places)
+                    if parts.free_places.count > 0 and not parts.holds_place:
+                        can Global{Read,Write}:
+                            PhaseTimer::counter("sem:part_out_of_turn", part.u64())
                     return
                 _ = forked_close(descriptors[1])
                 if child < 0:
@@ -116,10 +168,17 @@ extend Semantic:
         # After PART: a fork sends what it added, and ends.
         def forked_part_done(parts: ForkedParts&, table: SymbolTable&) -> void:
             can Memory.Allocate, Abort.Panic, Unsafe{PointerArithmetic,PointerCast,RawExtern}, Console.Write:
-                forked_results_send(parts.writer, (missed_row_foreword() can Global.Read), parts.rows_at_fork, parts.diagnostics_at_fork, table) if parts.mine != PipelinePart.Front
+                return if parts.mine == PipelinePart.Front
+                if parts.holds_place:
+                    place: mutable u8 = 1
+                    _ = forked_write(parts.free_places[1].FileDescriptor(), (&place).cast[void&], 1)
+                forked_results_send(parts.writer, (missed_row_foreword() can Global.Read), parts.rows_at_fork, parts.diagnostics_at_fork, table)
 
         def forked_parts_end(parts: ForkedParts) -> void:
-            _ = move parts
+            can Abort.Panic:
+                for descriptor in parts.free_places:
+                    _ = forked_close(descriptor)
+                _ = move parts
 
         # Wait for the fork AHEAD and add its type rows and diagnostics to TABLE, unless they may differ
         # from those of a run in place.
