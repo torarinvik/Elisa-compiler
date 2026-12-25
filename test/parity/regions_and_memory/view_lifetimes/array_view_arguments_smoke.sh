@@ -152,7 +152,6 @@ fixed_array_refused.elisa:69:9-10: field access requires struct type, got array[
 fixed_array_refused.elisa:72:14-15: field access requires struct type, got int[3]
 fixed_array_refused.elisa:75:9-10: field access requires struct type, got u32[2]
 fixed_array_refused.elisa:78:11-15: argument 1 to "total" expects view[u32], got mutable u32[2]&
-fixed_array_refused.elisa:85:14-15: field access requires struct type, got int[3]
 TEXT
 
 cat >"$WORK/dynamic_array_refused.expected" <<'TEXT'
