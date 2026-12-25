@@ -1,0 +1,122 @@
+# The last value of a function's body, which the function returns: at the end of the body itself,
+# of each branch of an `if` or a `static if`, of each arm of a `match` or `catch`, and of a `can`
+# or `trusted` block there.
+# Continues parser_types_function.elisa.
+
+extend Parser:
+    private:
+        # Where a branch of a `static if` stands, or that a statement is none.
+        struct StaticBranchPlace:
+            offset: u32
+            is_branch: bool
+            is_chain_head: bool
+
+        # Normalize only value-returning function tails before semantic analysis.
+        # A branch tail inherits the function's return position; loops and deferred
+        # blocks do not. Reuse Return so typing, contracts and cleanup stay identical.
+        # STATIC_BRANCHES are the branches of `static if` in the function.
+        def function_tail_returns(body: darray[Ast::Stmt], static_branches: darray[StaticBranchPlace]) -> darray[Ast::Stmt] @source:
+            tail_start: usize = function_tail_start(body, static_branches)
+            return [function_tail_statement(body[index], static_branches) if index >= tail_start else body[index] for index in 0..<body.count]
+
+        # Where the statement that BODY ends in starts. A `static if` is a statement for each of
+        # its branches, of which the target takes one, so all of them are the end of BODY.
+        def function_tail_start(body: darray[Ast::Stmt], static_branches: darray[StaticBranchPlace]) -> usize:
+            can Memory.Allocate, Abort.Panic:
+                last: usize = body.count - 1 if body.count > 0 else 0
+                for distance in 0..<body.count:
+                    place: StaticBranchPlace = static_branch_place(body[last - distance], static_branches)
+                    return last - distance if place.is_chain_head
+                    return last if not place.is_branch
+                last
+
+        # Where STATEMENT is a branch of a `static if`, and whether it is the first one of it.
+        def static_branch_place(statement: Ast::Stmt, static_branches: darray[StaticBranchPlace]) -> StaticBranchPlace:
+            can Memory.Allocate, Abort.Panic:
+                if statement is Ast::Stmt.Block("static", _, _, _, position):
+                    for branch in static_branches:
+                        return branch if branch.offset == position.offset
+                StaticBranchPlace{offset: 0, is_branch: false, is_chain_head: false}
+
+        # The branches of `static if` that were read since the row FIRST.
+        def static_branches_from(parser: Parser&, first: usize) -> darray[StaticBranchPlace]:
+            can Memory.Allocate, Abort.Panic:
+                [StaticBranchPlace{offset: parser.static_if_offsets[row], is_branch: true, is_chain_head: parser.static_if_kinds[row] == StaticIfBranch::Kind.ChainHead} for row in first..<parser.static_if_offsets.count]
+
+        def function_tail_statement(statement: Ast::Stmt, static_branches: darray[StaticBranchPlace]) -> Ast::Stmt:
+            can Memory.Allocate, Abort.Panic:
+                match statement:
+                    Ast::Stmt.Expr(value, position):
+                        match value:
+                            Ast::Expr.Catch(guarded, catch_arms, catch_position):
+                                normalized_catch: mutable darray[Ast::MatchArm] @source = []
+                                for arm in catch_arms |normalized_catch|:
+                                    tail_body: darray[Ast::Stmt] @source = function_tail_returns(arm.body, static_branches)
+                                    normalized_catch.push(Ast::MatchArm{pattern: arm.pattern, body: tail_body, guard: arm.guard, pos: arm.pos})
+                                return Ast::Stmt.Expr(Ast::Expr.Catch(guarded, normalized_catch, catch_position), position)
+                            Ast::Expr.Call(callee: callee, _):
+                                match callee:
+                                    Ast::Expr.Ident(name, _):
+                                        return statement if name == "raise" or name == "panic" or name == "error"
+                                    _:
+                                        pass
+                            Ast::Expr.Invalid:
+                                # `pass` parses to `Stmt.Expr(Expr.Invalid)` (parser_stmt), so as a
+                                # body's LAST statement it was promoted to `return <invalid>` --
+                                # `statement_terminates` then saw a Return and check_missing_return
+                                # went silent on `def f() -> i32:` ending in `pass`, which stage0
+                                # rejects with "may fall through without returning a value". Same
+                                # defect as the Expr.Block case below, one level up, and with the
+                                # same second symptom: `-emit fmt` printed the tail back as
+                                # `return <expr>`.
+                                return statement
+                            Ast::Expr.Block(value: block_value, _):
+                                # A capture-carrying loop in STATEMENT form is wrapped as
+                                # `Expr.Block(statements, Invalid, captures)` — parser_core_blocks
+                                # wrap_loop_header: "the value is the yield (Invalid for the
+                                # statement form)". It yields nothing, so promoting it here built a
+                                # `Return` over a null value: `statement_terminates` then saw a
+                                # Return and stayed silent, and codegen handed LLVMTypeOf a NULL —
+                                # `def f() -> i64:` ending in `for i in 0..<4 |total|:` SEGFAULTED
+                                # where stage0 reports "may fall through without returning a value".
+                                # Leaving it a statement is what the rule above already intends:
+                                # loops do not inherit the function's return position.
+                                match block_value:
+                                    Ast::Expr.Invalid:
+                                        return statement
+                                    _:
+                                        pass
+                            _:
+                                pass
+                        # The implicit return spans the WHOLE tail expression, as stage0's does:
+                        # from the statement's first token through the expression's own end. The
+                        # statement pos alone is the first token, 2 columns short on a quoted
+                        # string (its content, not its lexeme).
+                        value_position: Ast::Pos = Ast::expr_pos(value)
+                        return Ast::Stmt.Return(value, Ast::pos_span(position, value_position))
+                    Ast::Stmt.If(condition, then_body, else_body, position):
+                        return Ast::Stmt.If(condition, function_tail_returns(then_body, static_branches), function_tail_returns(else_body, static_branches), position)
+                    Ast::Stmt.Match(scrutinee, arms, position):
+                        # Statement-form `catch` is represented as `Stmt.Match`, while
+                        # expression-form `catch` is `Expr.Catch`. Both inherit the
+                        # enclosing function's tail-return position; leaving the arm
+                        # bodies unchanged makes a terminal `catch` decline even though
+                        # an equivalent value-form catch succeeds.
+                        normalized: mutable darray[Ast::MatchArm] @source = []
+                        for arm in arms |normalized|:
+                            tail_body: darray[Ast::Stmt] @source = function_tail_returns(arm.body, static_branches)
+                            normalized.push(Ast::MatchArm{pattern: arm.pattern, body: tail_body, guard: arm.guard, pos: arm.pos})
+                        return Ast::Stmt.Match(scrutinee, normalized, position)
+                    Ast::Stmt.Block(kind, clause, binding, body, position) if kind == "can" or kind == "trusted":
+                        # A `can E:` or `trusted E:` grant block is transparent to flow: its
+                        # tail is the function's tail, as in stage0, which parses `trusted` as
+                        # a plain CanStmt (`def f() -> i64:` whose body is `can Abort.Panic:`
+                        # around a value loop returns that value).
+                        tail_body: darray[Ast::Stmt] @source = function_tail_returns(body, static_branches)
+                        return Ast::Stmt.Block(kind, clause, binding, tail_body, position)
+                    Ast::Stmt.Block(kind, clause, binding, body, position) if static_branch_place(statement, static_branches).is_branch:
+                        # A bare `static:` block runs at compile time and gives no value.
+                        tail_body: darray[Ast::Stmt] @source = function_tail_returns(body, static_branches)
+                        return Ast::Stmt.Block(kind, clause, binding, tail_body, position)
+                    _:
+                        return statement
