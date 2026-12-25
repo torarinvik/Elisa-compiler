@@ -45,6 +45,13 @@ needs a value-checking differential fixture, not just a compile check.
 Moving a value up the ladder is always sound and only costs speed. Moving it
 down requires a lifetime proof.
 
+A placement that depends on a call asks which functions the call can run, by the rules that the
+call itself follows: the module it names, else the caller's own module, the top level, the modules
+around it and its imports; for a method the type of the receiver; and the protocol implementation
+for the first argument's type before all of these. Every function that remains must allow the
+placement. A function that only has the same name in another module says nothing about the call
+(`functions_reached`, and `region_callee_owner` before the functions are declared).
+
 Within its arena, an array grows in place while it is the last allocation there. Otherwise it is
 copied, and the old copy stays until the arena is freed. An array that reaches 1 MiB this way moves
 once into a block of its own with room for sixteen times that size, and grows there in place

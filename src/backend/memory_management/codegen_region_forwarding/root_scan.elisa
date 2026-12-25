@@ -376,77 +376,81 @@ extend Backend:
 
 
 
-        # Resolve the owner used by the region-forwarding pre-pass: the function ordinary
-        # codegen will actually CALL, found with its rules over the fact rows. A qualified
-        # call names its owner in the scope expression; the module alias table is consulted
-        # too, so `using Box as B` and `B::add(...)` do not lose the region fact merely
-        # because the source spelling is short.
+        # The owner of the function that a call of CALLEE runs, found over the fact rows by the rules
+        # of the call's emission, and whether they alone tell it. Where they do not, every function of
+        # the name counts: a region too many costs a parameter, while one that is missing frees
+        # what the callee grew in the caller's value.
         #
-        # A bare call follows emit_call_named: the enclosing module's own member at that
-        # arity, then a top-level function, then the one owner declaring that name (or that
-        # name at that arity). A receiver call follows the UFCS path: top level first, then
-        # the unique owner. `arity` counts the receiver.
-        #
-        # Answering "the enclosing module" for every bare call was a use-after-free. A helper
-        # in `extend Semantic` that only FORWARDS its `mutable darray[u8]&` to `push_sview`
-        # (declared in `module Bytes`, reached through `using Bytes`) found no Semantic row
-        # and no top-level row, so its parameter was not marked. The helper then took no
-        # caller arena, gave the callee its own `auto.region`, and freed the buffer's new
-        # storage on return: the self-hosted compiler printed diagnostics whose first bytes
-        # were zero.
-        def region_callee_owner(callee: Expr, arity: usize, structs: StructTable&) -> (owner: sview, resolved: bool) can[Abort.Panic]:
-            can Abort.Panic:
-                # Explicit generic application wraps the callee in Index/IndexN. Preserve
-                # the module owner from its head (`M::f[T](...)`) instead of resolving the
-                # extracted name as a bare call that could pick a same-named top-level row.
-                if callee is Expr.Index(region_owner_generic_head, region_owner_generic_arg, region_owner_generic_line):
-                    if region_owner_generic_head is Expr.Scope(_, _, _):
-                        return region_callee_owner(region_owner_generic_head, arity, structs)
-                if callee is Expr.IndexN(region_owner_generic_heads, region_owner_generic_args, region_owner_generic_lines):
-                    if region_owner_generic_heads is Expr.Scope(_, _, _):
-                        return region_callee_owner(region_owner_generic_heads, arity, structs)
-                if callee is Expr.Scope(region_owner_base, region_owner_name, region_owner_line):
-                    if region_owner_base is Expr.Ident(region_owner_ident, region_owner_ident_line):
-                        for alias_index in 0..<structs.aliases.module_alias_names.count |structs, region_owner_ident|:
-                            return (structs.aliases.module_alias_targets[alias_index], true) if structs.aliases.module_alias_names[alias_index] == region_owner_ident
-                        return (region_owner_ident, true)
-                    return (structs.visibility.current_owner, false)
-                receiver_call: mutable bool = false
-                if callee is Expr.Field(region_owner_receiver, region_owner_method, region_owner_method_line):
-                    receiver_call <- true
-                name: sview = region_callee_name(callee)
-                top_level_name: mutable bool = false
-                name_hits: mutable i64 = 0
-                name_owner: mutable sview = ""
-                name_owner_conflict: mutable bool = false
-                own_arity_hits: mutable i64 = 0
-                indexed: bool = structs.regions.region_fact_buckets.count == REGION_FACT_BUCKET_COUNT and structs.regions.region_fact_next.count == structs.regions.region_fact_names.count
-                cursor: mutable i64 = structs.regions.region_fact_buckets[region_fact_name_bucket(name)] if indexed else 0
-                while cursor >= 0 and cursor.usize() < structs.regions.region_fact_names.count |cursor, structs, name, arity, top_level_name, name_hits, name_owner, name_owner_conflict, own_arity_hits|:
-                    row: usize = cursor.usize()
-                    cursor <- structs.regions.region_fact_next[row] if indexed else cursor + 1
-                    continue if structs.regions.region_fact_names[row] != name
-                    row_owner: sview = structs.regions.region_fact_owners[row]
-                    top_level_name <- true if row_owner == ""
-                    name_owner_conflict <- true if name_hits > 0 and name_owner != row_owner
-                    name_owner <- row_owner if name_hits == 0
-                    name_hits <- name_hits + 1
-                    if structs.regions.region_fact_counts[row] == arity:
-                        own_arity_hits <- own_arity_hits + 1 if row_owner == structs.visibility.current_owner
-                if receiver_call:
-                    # A receiver may select a top-level UFCS function or an owned method
-                    # after type-based dispatch. Keep a resolved owner only when every
-                    # same-name declaration belongs to it; otherwise union the candidates.
-                    return (name_owner, true) if name_hits > 0 and not name_owner_conflict
-                    return (structs.visibility.current_owner, false)
-                # emit_call_named prefers an enclosing-module declaration only when
-                # exactly one row has the supplied arity, then gives any top-level name
-                # precedence regardless of arity. The latter matters for defaulted
-                # parameters, which are selected after this name-level dispatch.
-                return (structs.visibility.current_owner, true) if structs.visibility.current_owner != "" and own_arity_hits == 1
-                return ("", true) if top_level_name
-                return (name_owner, true) if name_hits > 0 and not name_owner_conflict
-                return (structs.visibility.current_owner, false)
+        # ARITY counts the receiver of a method call. IS_LABELLED says that an argument has a label,
+        # which may rule out a function that has room for all arguments.
+        def region_callee_owner(callee: Expr, arity: usize, is_labelled: bool, structs: StructTable&) -> (owner: sview, resolved: bool) can[Abort.Panic]:
+            name: sview = region_callee_name(callee)
+            match callee:
+                # `M::f[T](...)` keeps the module of `M::f`.
+                Expr.Index(head, _, _) | Expr.IndexN(head, _, _): region_callee_owner(head, arity, is_labelled, structs)
+                Expr.Scope(path, _, _):
+                    nearest: (owner: sview, rank: i64) = while row >= 0 |row: i64 = region_fact_first(name, structs), best: mutable (owner: sview, rank: i64) = ("", -1)| -> best:
+                        rank: i64 = enum_scope_path_rank(structs.regions.region_fact_owners[row.usize()], path, structs)
+                        best <- (structs.regions.region_fact_owners[row.usize()], rank) if rank > best.rank
+                        row <- region_fact_after(name, row, structs)
+                    (nearest.owner, nearest.rank >= 0)
+                _: region_owner_by_name(name, arity, is_labelled or callee is Expr.Field(_, _, _), structs)
+
+        # The owner of NAME for a call that says no module. The only owner of the name is the one.
+        # Among several the module's own function runs where it takes ARITY arguments, else one of
+        # the top level. The types decide for a method, and labels may as well: IS_OPEN. They also
+        # decide where a protocol's implementation has the name, or defaults may fill a call.
+        def region_owner_by_name(name: sview, arity: usize, is_open: bool, structs: StructTable&) -> (owner: sview, resolved: bool) can[Abort.Panic]:
+            current: sview = structs.visibility.current_owner
+            first: i64 = region_fact_first(name, structs)
+            return (current, false) if first < 0
+            only: sview = structs.regions.region_fact_owners[first.usize()]
+            seen: NamesakeOwners = while row >= 0 |row: i64 = first, seen: mutable NamesakeOwners = NamesakeOwners{}| -> seen:
+                index: usize = row.usize()
+                owner: sview = structs.regions.region_fact_owners[index]
+                seen.is_shared <- true if owner != only
+                seen.has_top_level <- true if owner == ""
+                seen.own_takes_all <- true if owner == current and structs.regions.region_fact_counts[index] == arity
+                seen.own_has_more <- true if owner == current and structs.regions.region_fact_counts[index] > arity
+                row <- region_fact_after(name, row, structs)
+            return (only, true) if not seen.is_shared
+            return (current, false) if is_open or region_name_is_implemented(name, structs)
+            return (current, true) if seen.own_takes_all
+            ("", seen.has_top_level and not seen.own_has_more)
+
+        # What the functions of one name tell about a call: whether they have several owners, one of
+        # them the top level, and whether the caller's module has one with as many parameters as the
+        # call has arguments, or with more.
+        struct NamesakeOwners:
+            is_shared: mutable bool = false
+            has_top_level: mutable bool = false
+            own_takes_all: mutable bool = false
+            own_has_more: mutable bool = false
+
+        # Whether a function of the name implements a protocol.
+        def region_name_is_implemented(name: sview, structs: StructTable&) -> bool can[Abort.Panic]:
+            while row >= 0 and not found |row: i64 = region_fact_first(name, structs), found: bool = false| -> found:
+                implemented: (member: bool, protocol: sview) = impl_member_protocol(structs, structs.regions.region_fact_lines[row.usize()], structs.regions.region_fact_offsets[row.usize()])
+                found <- implemented.protocol != ""
+                row <- region_fact_after(name, row, structs)
+
+        # The first fact row of a function called NAME, or -1, and the one after ROW.
+        def region_fact_first(name: sview, structs: StructTable&) -> i64 can[Abort.Panic]:
+            return region_fact_after(name, -1, structs) if not region_facts_are_indexed(structs)
+            first: i64 = structs.regions.region_fact_buckets[region_fact_name_bucket(name)]
+            return first if first < 0 or structs.regions.region_fact_names[first.usize()] == name
+            region_fact_after(name, first, structs)
+
+        def region_fact_after(name: sview, row: i64, structs: StructTable&) -> i64 can[Abort.Panic]:
+            is_indexed: bool = region_facts_are_indexed(structs)
+            count: i64 = structs.regions.region_fact_names.count.i64()
+            first: i64 = structs.regions.region_fact_next[row.usize()] if is_indexed else row + 1
+            next: i64 = while next >= 0 and next < count and structs.regions.region_fact_names[next.usize()] != name |next: i64 = first| -> next:
+                next <- structs.regions.region_fact_next[next.usize()] if is_indexed else next + 1
+            next if next < count else -1
+
+        def region_facts_are_indexed(structs: StructTable&) -> bool:
+            structs.regions.region_fact_buckets.count == REGION_FACT_BUCKET_COUNT and structs.regions.region_fact_next.count == structs.regions.region_fact_names.count
 
 
 
