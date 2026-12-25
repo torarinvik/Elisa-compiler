@@ -156,5 +156,22 @@ judge_visit field_of_an_element accepted 'def site(all: darray[Visited]&) -> i64
 judge_visit protocol_method refused 'def site(own: Mine&) -> i64:
     own.visit(speaking)'
 
+# An implementation may need no effect that its protocol does not state.
+judge_measured() {
+    printf '%s\n%s\nprotocol Measured:\n    def size(self: Self) -> i64\nimpl Measured for Holder:\n    def size(self: Holder) -> i64:\n        self.%s\n' "$types" "$3" "$4" > "$work/$1.elisa"
+    ELISA_DIAGNOSTIC_STYLE=plain "$ELISAC" -emit check "$work/$1.elisa" > "$work/$1.txt" 2>&1 || true
+    if grep -Fq 'not granted by the protocol' "$work/$1.txt"; then
+        [[ "$2" == accepted ]] || return 0
+        echo "FAIL $1: refused"
+    else
+        [[ "$2" == refused ]] || return 0
+        echo "FAIL $1: not refused"
+    fi
+    grep -v 'warning:' "$work/$1.txt" | head -5
+    failed=1
+}
+judge_measured implementation_of_other accepted "$from_text" 'text.sview().len.i64()'
+judge_measured implementation refused "$(converted 'view[u8]' "$unsafe" 'value.len.i64()')" 'text.i64()'
+
 [[ "$failed" == 0 ]] || exit 1
 echo 'called function effects smoke OK'
