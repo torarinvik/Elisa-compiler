@@ -6,7 +6,8 @@
 # (docs/compiler/stage1_scope.md); its answers are held here where ELISACORE_BIN names it. The name of a written text is a `static u8&`, which is no
 # `sview`: the call is refused by the check, also beside the generic functions of the library. It
 # used to reach the backend, which gave invalid LLVM IR. So did a text from `rev` or from a tuple,
-# and a `sview` from a loop given for a `cstr`.
+# and a `sview` from a loop given for a `cstr`. Every program runs, also after one that fails, and
+# the failures are listed at the end.
 #
 # Usage: test/parity/semantic_analysis/types_of_names/texts_for_several_functions_smoke.sh   (ELISAC overrides bin/elisac-stage1)
 set -euo pipefail
@@ -15,7 +16,22 @@ ELISAC="${ELISAC:-$REPO_ROOT/bin/elisac-stage1}"
 RUNTIME="$REPO_ROOT/build/runtime/elisacore_runtime.o"
 work="$(mktemp -d "${TMPDIR:-/tmp}/texts-for-several.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-fail() { echo "texts for several functions smoke FAIL: $*" >&2; exit 1; }
+failures=()
+fail() { failures+=("$*"); echo "texts for several functions smoke FAIL: $*" >&2; }
+
+# built NAME LEVEL WHAT: compiles and links the program NAME, or says that WHAT does not build.
+built() {
+    "$ELISAC" -emit obj "-O$2" -o "$work/$1.o" "$work/$1.elisa" > "$work/log" 2>&1 || { fail "$3 not built at -O$2: $(grep -v warning: "$work/log" | head -3)"; return 1; }
+    cc $ELISA_LINK_EXE_FLAGS "$work/$1.o" "$RUNTIME" -o "$work/$1" -lm -lpthread || { fail "$3 not linked at -O$2"; return 1; }
+}
+
+# refused NAME MESSAGE WHAT: the check refuses the lines of NAME that end in `# refused` with
+# MESSAGE, an expression after the line's number, and no others.
+refused() {
+    if "$ELISAC" -emit check "$work/$1.elisa" > "$work/log" 2>&1; then fail "$3 is accepted"; return; fi
+    sed -nE "s/.*$1\\.elisa:([0-9]+):.*$2.*/\\1/p" "$work/log" | sort -n > "$work/lines"
+    grep -n '# refused$' "$work/$1.elisa" | cut -d: -f1 | diff - "$work/lines" >&2 || fail "$3: other lines are refused: $(grep -v warning: "$work/log")"
+}
 
 # The types of two functions, and which of them the text written in the call goes to.
 while IFS='|' read -r first second chosen; do
@@ -28,8 +44,7 @@ def size(second: $second) -> i32: 2
 
 def main() -> i32: size("abcd")
 EOF
-    "$ELISAC" -emit obj -o "$work/chosen.o" "$work/chosen.elisa" > "$work/log" 2>&1 || fail "$first and $second: $(grep -v warning: "$work/log" | head -2)"
-    cc $ELISA_LINK_EXE_FLAGS "$work/chosen.o" "$RUNTIME" -o "$work/chosen" -lm -lpthread
+    built chosen 0 "$first and $second:" || continue
     status=0; "$work/chosen" || status=$?
     [ "$status" = "$chosen" ] || fail "of $first and $second, function $status is called instead of $chosen"
 done <<'EOF'
@@ -90,8 +105,7 @@ EOF
     echo '    0'
 } > "$work/pairs.elisa"
 for level in 0 2; do
-    "$ELISAC" -emit obj "-O$level" -o "$work/pairs.o" "$work/pairs.elisa" > "$work/log" 2>&1 || fail "the pairs do not build at -O$level: $(grep -v warning: "$work/log" | head -3)"
-    cc $ELISA_LINK_EXE_FLAGS "$work/pairs.o" "$RUNTIME" -o "$work/pairs" -lm -lpthread
+    built pairs "$level" "the pairs:" || continue
     status=0; "$work/pairs" || status=$?
     [ "$status" = 0 ] || fail "at -O$level pair $((status / 10)) calls the wrong function in check $((status % 10)): $(sed -n "$((status / 10))p" <<< "$pairs")"
 done
@@ -109,10 +123,14 @@ if [ -n "${ELISACORE_BIN:-}" ]; then
         while IFS='|' read -r _ _ _ bootstrap; do number=$((number + 1)); printf '    return %s if size_%s("abcd") != %s\n' "$number" "$number" "$bootstrap"; done <<< "$pairs"
         echo '    0'
     } > "$work/bootstrap.elisa"
-    "$ELISACORE_BIN" -emit c-archive -o "$work/bootstrap.a" "$work/bootstrap.elisa" > "$work/log" 2>&1 || fail "Stage0 refuses the pairs: $(grep -v warning: "$work/log" | head -3)"
-    cc $ELISA_LINK_EXE_FLAGS "$work/bootstrap.a" -o "$work/bootstrap" -lm -lpthread
-    status=0; "$work/bootstrap" || status=$?
-    [ "$status" = 0 ] || fail "Stage0 now calls another function for pair $status: $(sed -n "${status}p" <<< "$pairs")"
+    if ! "$ELISACORE_BIN" -emit c-archive -o "$work/bootstrap.a" "$work/bootstrap.elisa" > "$work/log" 2>&1; then
+        fail "Stage0 refuses the pairs: $(grep -v warning: "$work/log" | head -3)"
+    elif ! cc $ELISA_LINK_EXE_FLAGS "$work/bootstrap.a" -o "$work/bootstrap" -lm -lpthread; then
+        fail "Stage0's pairs are not linked"
+    else
+        status=0; "$work/bootstrap" || status=$?
+        [ "$status" = 0 ] || fail "Stage0 now calls another function for pair $status: $(sed -n "${status}p" <<< "$pairs")"
+    fi
 fi
 
 # The length of a written text counts a zero byte, and `try` asks the function that is called.
@@ -145,8 +163,7 @@ def main() -> i32:
     size("ab\0cd") * 100 + bytes("ab\0cd") * 10 + count - 500
 EOF
 for level in 0 2; do
-    "$ELISAC" -emit obj "-O$level" -o "$work/length.o" "$work/length.elisa" > "$work/log" 2>&1 || fail "the lengths do not build at -O$level: $(grep -v warning: "$work/log" | head -3)"
-    cc $ELISA_LINK_EXE_FLAGS "$work/length.o" "$RUNTIME" -o "$work/length" -lm -lpthread
+    built length "$level" "the lengths:" || continue
     status=0; "$work/length" || status=$?
     [ "$status" = 55 ] || fail "the lengths of \"ab\\0cd\" at -O$level: $status instead of 55"
 done
@@ -162,12 +179,11 @@ def read(text: cstr) -> i32 error[Bad]: 2
 def read(text: sview) -> i32: text.len.i32()
 
 def asked() -> i32 error[Bad]:
-    try read("ab")
+    try read("ab")                                      # refused
 
 def main() -> i32: 0
 EOF
-if "$ELISAC" -emit check "$work/plain.elisa" > "$work/log" 2>&1; then fail "a \`try\` of the function that cannot fail is accepted"; fi
-grep -q 'plain\.elisa:11:.*try requires a fallible expression' "$work/log" || fail "the \`try\` is refused otherwise: $(grep -v warning: "$work/log" | head -2)"
+refused plain 'try requires a fallible expression' "a \`try\` of the function that cannot fail"
 
 cat > "$work/refused.elisa" <<'EOF'
 include "std:elisacore_runtime_prelude.elisa"
@@ -228,9 +244,7 @@ def held(small: u8) -> i64: small.bits() + bits(small)
 
 def main() -> i32: held(2).i32()
 EOF
-if "$ELISAC" -emit check "$work/numbers.elisa" > "$work/log" 2>&1; then fail "a number that no function takes is accepted"; fi
-sed -nE 's/.*numbers\.elisa:([0-9]+):.*no version of "bits" takes these arguments without changing a number.*/\1/p' "$work/log" | sort -n > "$work/lines"
-grep -n '# refused$' "$work/numbers.elisa" | cut -d: -f1 | diff - "$work/lines" >&2 || fail "numbers: other lines are refused: $(grep -v warning: "$work/log")"
+refused numbers 'no version of "bits" takes these arguments without changing a number' "a number that no function takes"
 
 cat > "$work/ended.elisa" <<'EOF'
 include "std:elisacore_runtime_prelude.elisa"
@@ -267,14 +281,11 @@ def of_a_cstr(path: cstr) -> i32: Paths::second(path).i32()
 
 def main() -> i32: in_place()
 EOF
-if "$ELISAC" -emit check "$work/ended.elisa" > "$work/log" 2>&1; then fail "a sview is accepted for a cstr"; fi
-sed -nE 's/.*ended\.elisa:([0-9]+):.*argument 1 to "[A-Za-z.]+" expects cstr, got sview.*/\1/p' "$work/log" | sort -n > "$work/lines"
-grep -n '# refused$' "$work/ended.elisa" | cut -d: -f1 | diff - "$work/lines" >&2 || fail "a sview for a cstr: other lines are refused: $(grep -v warning: "$work/log")"
+refused ended 'argument 1 to "[A-Za-z.]+" expects cstr, got sview' "a sview for a cstr"
 
-if "$ELISAC" -emit check "$work/refused.elisa" > "$work/log" 2>&1; then fail "a text of another type is accepted"; fi
-sed -nE 's/.*refused\.elisa:([0-9]+):.*argument 1 to "[a-z]+" expects sview, got (static u8&|cstr).*/\1/p' "$work/log" | sort -n > "$work/lines"
-grep -n '# refused$' "$work/refused.elisa" | cut -d: -f1 | diff - "$work/lines" >&2 || fail "other lines are refused: $(grep -v warning: "$work/log")"
+refused refused 'argument 1 to "[a-z]+" expects sview, got (static u8&|cstr)' "a text of another type"
 sed 's/^def of_a_cstr.*/def of_a_cstr(given: cstr) -> i64: 0/; s/^\( *\).*# refused$/\10/' "$work/refused.elisa" > "$work/accepted.elisa"
 "$ELISAC" -emit check "$work/accepted.elisa" > "$work/log" 2>&1 || fail "the rest is refused: $(grep -v warning: "$work/log" | head -3)"
 
+[ "${#failures[@]}" = 0 ] || { printf 'texts for several functions smoke: %s failure(s):\n' "${#failures[@]}" >&2; printf '  %s\n' "${failures[@]}" >&2; exit 1; }
 echo "texts for several functions smoke OK"
