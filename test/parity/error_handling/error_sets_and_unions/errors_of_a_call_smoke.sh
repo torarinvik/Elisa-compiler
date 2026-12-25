@@ -177,4 +177,29 @@ parameter|Trouble|bridged(read, number)
 parameter_of_another_name|Mishap|bridged(read, number)
 FORMS
 
+# A function type names its error set with the whole path, whatever other set has the last name.
+refused function_type 'missing Trouble.Worse' <<'PROGRAM'
+module Near:
+    public:
+        error Trouble:
+            Bad
+            Worse
+
+module Far:
+    public:
+        error Trouble:
+            Odd
+
+def read(number: i64) -> i64 error[Near::Trouble]:
+    raise Near::Trouble.Worse if number > 3
+    number
+
+def pick(number: i64) -> i64:
+    held: fn(i64) -> i64 error[Near::Trouble] = read
+    result: i64 = catch held(number):
+        value: value
+        Near::Trouble.Bad: 7
+    result
+PROGRAM
+
 echo "errors of a call smoke OK: 3 programs by both compilers at -O0 and -O2, $count refused"
