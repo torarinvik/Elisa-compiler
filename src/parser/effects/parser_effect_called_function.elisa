@@ -24,6 +24,10 @@ extend Parser:
 
         struct EffectCallScope:
             functions: mutable darray[EffectFunction] @source = []
+            # The first of `functions` by the hash of its name, and for each the next one whose
+            # name hashes alike.
+            first_named: mutable dict[u64, u32] @source = {}
+            next_named: mutable darray[u32] @source = []
             # The rows of `using MODULE` and `from MODULE import NAME`, and of the branches of
             # `static if` that hold them.
             imports: mutable darray[Ast::EnumAnnotation] @source = []
@@ -37,21 +41,46 @@ extend Parser:
             return if helpers.len == 0
             # Gathered once: a program has a row for almost every declaration, and many functions.
             methods: darray[Ast::EnumAnnotation] @source = [row for row in parser.enum_annotations if row.owner == "__protocol_impl_method"]
-            parser <- parser.collect_effect_functions(declarations, "", helpers, methods[:]) can Global{Read,Write}
+            helper_names: mutable dict[u64, u32] = {}
+            for helper in helpers |helper_names|:
+                helper_names <- helper_names.put(OptionalProofs::hash_of_name(helper.name), 1)
+            parser <- parser.collect_effect_functions(declarations, "", helpers, helper_names, methods[:]) can Global{Read,Write}
+            # From the last function to the first, so that each chain begins with its first one.
+            count: usize = parser.effect_call_scope.functions.count
+            next_named: mutable darray[u32] @source = [NO_EFFECT_ROW for _ in 0..<count]
+            for behind in 0..<count |parser, next_named|:
+                place: usize = count - 1 - behind
+                key: u64 = OptionalProofs::hash_of_name(parser.effect_call_scope.functions[place].name)
+                next_named[place] <- later if parser.effect_call_scope.first_named.get(key) is later else NO_EFFECT_ROW
+                parser.effect_call_scope.first_named <- parser.effect_call_scope.first_named.put(key, place.u32())
+            parser.effect_call_scope.next_named <- next_named
             imports: darray[Ast::EnumAnnotation] @source = [row for row in parser.enum_annotations if is_effect_import_row(row)]
             parser.effect_call_scope.imports <- imports
 
-        # Note the functions among DECLARATIONS, in MODULE, that have the name of one of HELPERS. METHODS
-        # are the rows of the methods that implement a protocol.
-        def collect_effect_functions(parser: lmut Parser, declarations: darray[Ast::Decl]&, module: sview @source, helpers: view[AbstractHelper], methods: view[Ast::EnumAnnotation]) -> void:
+        # The first of the functions called NAME, or NO_EFFECT_ROW.
+        def first_effect_function(parser: Parser&, name: sview) -> u32:
+            parser.effect_function_from(name, first if parser.effect_call_scope.first_named.get(OptionalProofs::hash_of_name(name)) is first else NO_EFFECT_ROW)
+
+        # The one that follows PLACE.
+        def next_effect_function(parser: Parser&, name: sview, place: u32) -> u32:
+            parser.effect_function_from(name, parser.effect_call_scope.next_named[place.usize()])
+
+        def effect_function_from(parser: Parser&, name: sview, start: u32) -> u32:
+            while place != NO_EFFECT_ROW |place: u32 = start| -> place:
+                break if parser.effect_call_scope.functions[place.usize()].name == name
+                place <- parser.effect_call_scope.next_named[place.usize()]
+
+        # Note the functions among DECLARATIONS, in MODULE, that have the name of one of HELPERS, whose
+        # hashed names are in HELPER_NAMES. METHODS are the rows of the methods that implement a protocol.
+        def collect_effect_functions(parser: lmut Parser, declarations: darray[Ast::Decl]&, module: sview @source, helpers: view[AbstractHelper], helper_names: dict[u64, u32]&, methods: view[Ast::EnumAnnotation]) -> void:
             for declaration in declarations |parser|:
                 match declaration:
                     Decl.Module(name, members, _):
-                        parser <- parser.collect_effect_functions(members, name, helpers, methods) can Global{Read,Write}
+                        parser <- parser.collect_effect_functions(members, name, helpers, helper_names, methods) can Global{Read,Write}
                     Decl.Scoped(members, _):
-                        parser <- parser.collect_effect_functions(members, module, helpers, methods) can Global{Read,Write}
+                        parser <- parser.collect_effect_functions(members, module, helpers, helper_names, methods) can Global{Read,Write}
                     Decl.Func(name, parameters, _, _, _, _, position):
-                        continue if not (any helper in helpers where helper.name == name)
+                        continue if not (helper_names.contains(OptionalProofs::hash_of_name(name)) and (any helper in helpers where helper.name == name))
                         # A method of a protocol's implementation is chosen by its receiver.
                         is_method: bool = any row in methods where row.name == name and row.line == position.line and row.offset == position.offset
                         if not is_method:
@@ -69,12 +98,14 @@ extend Parser:
                 _: UNRESOLVED_EFFECT_OWNER
 
         def effect_module_declares(parser: Parser&, module: sview, name: sview) -> bool:
-            any function in parser.effect_call_scope.functions where function.name == name and function.module == module
+            while place != NO_EFFECT_ROW |place: u32 = parser.first_effect_function(name)| -> false:
+                return true if parser.effect_call_scope.functions[place.usize()].module == module
+                place <- parser.next_effect_function(name, place)
 
         # A bare name means the function of its own module, or else the one at the file's level, that
         # of the nearest module around, or an imported one: the order of lexical_call_rank.
         def effect_bare_module(parser: Parser&, name: sview, place: sview, position: Ast::Pos) -> sview:
-            return UNRESOLVED_EFFECT_OWNER if not (any function in parser.effect_call_scope.functions where function.name == name)
+            return UNRESOLVED_EFFECT_OWNER if parser.first_effect_function(name) == NO_EFFECT_ROW
             return place if parser.effect_module_declares(place, name)
             return "" if parser.effect_module_declares("", name)
             around: mutable sview = effect_module_around(place)
@@ -118,12 +149,16 @@ extend Parser:
         def effect_qualified_module(parser: Parser&, path: Ast::Expr, name: sview, place: sview, position: Ast::Pos) -> sview:
             enclosing: mutable sview = place
             while enclosing != "" |enclosing|:
-                for function in parser.effect_call_scope.functions |enclosing|:
-                    return function.module if function.name == name and path_reaches_module(path, function.module, enclosing)
+                place_in_scope: mutable u32 = parser.first_effect_function(name)
+                while place_in_scope != NO_EFFECT_ROW |place_in_scope, enclosing|:
+                    module: sview = parser.effect_call_scope.functions[place_in_scope.usize()].module
+                    return module if path_reaches_module(path, module, enclosing)
+                    place_in_scope <- parser.next_effect_function(name, place_in_scope)
                 enclosing <- effect_module_around(enclosing)
-            for function in parser.effect_call_scope.functions:
-                return function.module if function.name == name and parser.effect_path_names_module(path, function.module, place, position)
-            UNRESOLVED_EFFECT_OWNER
+            while candidate != NO_EFFECT_ROW |candidate: u32 = parser.first_effect_function(name)| -> UNRESOLVED_EFFECT_OWNER:
+                module: sview = parser.effect_call_scope.functions[candidate.usize()].module
+                return module if parser.effect_path_names_module(path, module, place, position)
+                candidate <- parser.next_effect_function(name, candidate)
 
         # Whether PATH, written at POSITION in module PLACE, spells MODULE, its first name perhaps
         # being an alias.
@@ -141,7 +176,10 @@ extend Parser:
         # Whether another function than the one at POSITION has the NAME in MODULE and takes
         # ARITY arguments too. Their types tell the two apart, which the parser does not know.
         def effect_call_is_undecided(parser: Parser&, name: sview, module: sview, arity: usize, line: u32, offset: u32) -> bool:
-            any function in parser.effect_call_scope.functions where function.name == name and function.module == module and arity >= function.required and arity <= function.count and (function.position.line != line or function.position.offset != offset)
+            while place != NO_EFFECT_ROW |place: u32 = parser.first_effect_function(name)| -> false:
+                function: EffectFunction = parser.effect_call_scope.functions[place.usize()]
+                return true if function.module == module and arity >= function.required and arity <= function.count and (function.position.line != line or function.position.offset != offset)
+                place <- parser.next_effect_function(name, place)
 
         # Mark each template that shares its name, module and an argument count with another
         # function, so that the check of a call that stays unlowered can say why.
@@ -150,5 +188,5 @@ extend Parser:
                 line: u32 = function.position.line
                 offset: u32 = function.position.offset
                 shares_count: bool = any arity in function.required..=function.count where parser.effect_call_is_undecided(function.name, function.module, arity, line, offset)
-                is_template: bool = shares_count and (any row in parser.enum_annotations where row.owner == "__effect_template" and row.name == function.name and row.line == line and row.offset == offset)
+                is_template: bool = shares_count and parser.is_effect_template(function.name, line, offset)
                 parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__effect_call_undecided", name: function.name, module: function.module, line: line, offset: offset}) if is_template
