@@ -14,6 +14,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 REPO_ROOT="$ROOT"
 ELISA_CORE="${ELISA_CORE:-$ROOT/../../Go projects/Elisa-core}"
 source "$ROOT/test/parity/shared/resolve_elisac.sh"
+source "$ROOT/test/parity/shared/stage0_programs.sh"
 FIXTURES="$ROOT/test/repro/error_handling/errors_of_a_call"
 STAGE1="$ROOT/scripts/elisac_stage1.sh"
 CLANG="${ELISA_CLANG:-$ELISA_LLVM_BIN_DIR/clang}"
@@ -31,10 +32,12 @@ for program in followed_calls fitted_arguments beside_a_raising_module named_err
     # Stage0 compares an arm with the path of the error set as they are written.
     [[ "$program" == arms_by_alias ]] && compilers=("$STAGE1")
     for compiler in "${compilers[@]}"; do
+        link_flags="$ELISA_LINK_EXE_FLAGS"
+        [[ "$compiler" == "$STAGE1" ]] || link_flags+=" $ELISA_STAGE0_ARCHIVE_FLAGS"
         for level in -O0 -O2; do
             "$compiler" -emit obj "$level" -o "$WORK/program.o" "$FIXTURES/$program.elisa" > "$WORK/log" 2>&1 ||
                 fail "$compiler $level refused $program: $(grep -v warning "$WORK/log" | head -3)"
-            "$CLANG" $ELISA_LINK_EXE_FLAGS -o "$WORK/program" "$WORK/program.o" "$RUNTIME" ||
+            "$CLANG" $link_flags -o "$WORK/program" "$WORK/program.o" "$RUNTIME" ||
                 fail "$compiler $level: $program does not link"
             status=0
             "$WORK/program" || status=$?
@@ -206,4 +209,4 @@ def pick(number: i64) -> i64:
     result
 PROGRAM
 
-echo "errors of a call smoke OK: 4 programs by both compilers and one by stage1 at -O0 and -O2, $count refused"
+echo "errors of a call smoke OK: 5 programs by both compilers and one by stage1 at -O0 and -O2, $count refused"
