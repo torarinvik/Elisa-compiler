@@ -38,7 +38,7 @@ if "extern_modules[index] == resolved_module" not in SOURCE or \
 if "typestate_call_leaf(callee)" not in SOURCE or \
         "typestate_call_qualifier(callee, table)" not in SOURCE or \
         "callable_qualified_module_matches_candidate(annotations, symbol.module_owner, lexical_module, qualifier, name, table, call_position.offset)" not in SOURCE or \
-        "callable_program_selective_import_row_visible(annotations, name, symbol.module_owner, lexical_module)" not in SOURCE or \
+        "callable_program_selective_import_row_visible(annotations, name, symbol.module_owner, lexical_module, table)" not in SOURCE or \
         "typestate_possible_import_may_select(name, lexical_module, possible_imports)" not in SOURCE or \
         "typestate_resolve_callable_owner(called, current_module, qualifier, call_line, file, table)" not in SOURCE or \
         "errorset_import_precedes_call(annotation, call_position.line, call_position.offset, call_offset_present)" not in SOURCE or \

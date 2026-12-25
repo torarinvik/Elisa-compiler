@@ -48,7 +48,7 @@ if "esh_local_type_name_exists(" in fallback:
     raise SystemExit("unordered any-scope type lookup must not decide alias target precedence")
 
 visibility = function_source("esh_is_error_set_visible")
-private_module_gate = "try_error_alias_module_visible(annotations, declaration.module, function_module)"
+private_module_gate = "try_error_alias_module_visible(annotations, declaration.module, function_module, table)"
 imported_fallback = "esh_error_set_imported(annotations, declaration, function_module)"
 if private_module_gate not in visibility or imported_fallback not in visibility:
     raise SystemExit("ErrorSet import fallback must respect private module paths")

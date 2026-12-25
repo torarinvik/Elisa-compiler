@@ -407,6 +407,18 @@ taken further: emit ThinLTO bitcode partitions from the existing fork tree and l
 link run the backends (the executable link is where internalization is legal); this changes
 the product from an object to a link step and would need the same parity proof.
 
+### Chains through the annotation tables
+
+Most questions about a name searched the whole of `enum_annotations` or `protocol_annotations`, which
+are long for the compiler's own source. `AnnotationChains`
+(`src/semantic/symbol_table/annotation_chains.elisa`) links the rows with one name, one owner or one
+place in table order, built once from each table; `first_annotation_named` and
+`next_annotation_named` walk them, and search a table that no chains describe. `LocalRegionChains`
+does the same for `local_region_annotations`. On the compiler's own source, one core, with the
+summaries of `store_through_summary.elisa` reading each function once and arenas of many blocks
+chaining larger ones, both compilers in one run: whole check 95.9 -> 55.3 s, resolve_declarations 32.8 -> 3.3 s. The messages
+are the same, byte for byte.
+
 ### Parallel per-function checking: inventory and plan
 
 408 `PhaseTimer::minor("sem:...")` passes in `src/semantic/semantic_api.elisa`. Apart from

@@ -134,7 +134,7 @@ entry = compact(function_section(consumer_text, "check_assoc_index_bounds"))
 if ("method_names:mutabledarray[sview]=[]" not in entry or
         "method_refined:mutabledarray[bool]=[]" not in entry or
         "assertmethod_names.count==method_refined.count" not in entry or
-        "aib_collect_impl_methods(file.top_decls,file.enum_annotations,method_names,method_refined)" not in entry or
+        "aib_collect_impl_methods(file.top_decls,impl_scopes,method_names,method_refined)" not in entry or
         entry.count("assertmethod_names.count==method_refined.count") != 2):
     raise SystemExit("top-level impl collection must establish equal empty vectors before recursive scanning")
 if semantic_text.count('include "./declarations/generics_and_interfaces/check_assoc_index_bounds.elisa"') != 1:

@@ -92,11 +92,11 @@ if "ewr_imported_callable_scope(table.ewr_import_rows, name, current_module, cal
 function_arm = callable_lookup.find("Decl.Func(function_name")
 extern_arm = callable_lookup.find("Decl.Extern(extern_name")
 function_visibility_guard = callable_lookup.find(
-    "candidate_visible <- false if candidate_visible and not ewr_callable_name_visible(annotations, name, current_module, caller_module, line.line, line.offset) and not receiver_rank_active",
+    "candidate_visible <- false if candidate_visible and not ewr_callable_name_visible(annotations, name, current_module, caller_module, line.line, line.offset, table) and not receiver_rank_active",
     function_arm,
 )
 extern_visibility_guard = callable_lookup.find(
-    "candidate_visible <- false if candidate_visible and not ewr_callable_name_visible(annotations, name, current_module, caller_module, position.line, position.offset) and not receiver_rank_active",
+    "candidate_visible <- false if candidate_visible and not ewr_callable_name_visible(annotations, name, current_module, caller_module, position.line, position.offset, table) and not receiver_rank_active",
     extern_arm,
 )
 function_rank_update = callable_lookup.find("if candidate_visible:", function_visibility_guard)
@@ -122,9 +122,9 @@ if not all(fragment in visibility_atom for fragment in (
         'owner: "__section_private", name: "dispatch", line: 0, module: "Api", pos: zero_private_pos',
         'Ast::Pos{line: 0, column: 1, offset: 0, end_line: 0, end_column: 2, end_offset: 1}',
         'owner: "__section_public", name: "dispatch", line: 0, module: "Api", pos: same_line_public_pos',
-        'ewr_callable_name_visible(annotations, "dispatch", "Api", "Client", 0, 0)',
-        'ewr_callable_name_visible(annotations, "dispatch", "Api", "Api", 0, 0)',
-        'ewr_callable_name_visible(annotations, "dispatch", "Api", "Client", 0, 20)',
+        'ewr_callable_name_visible(annotations, "dispatch", "Api", "Client", 0, 0, table)',
+        'ewr_callable_name_visible(annotations, "dispatch", "Api", "Api", 0, 0, table)',
+        'ewr_callable_name_visible(annotations, "dispatch", "Api", "Client", 0, 20, table)',
         'owner: "__section_private", name: "legacy", line: 0, module: "Api"')):
     raise SystemExit("EWR visibility atom must cover a valid private marker at byte zero, a same-line public sibling, and legacy marker fail-closed behavior")
 private_position = function_source(PARSER, "private_member_declaration_position")
@@ -151,8 +151,8 @@ if not all(fragment in visibility_smoke for fragment in (
         "grep -c 'is private to module'")):
     raise SystemExit("Formatter regression coverage must round-trip mixed-visibility overloads without hiding the public sibling")
 if not all(fragment in callable_lookup for fragment in (
-        "ewr_callable_name_visible(annotations, name, current_module, caller_module, line.line, line.offset)",
-        "ewr_callable_name_visible(annotations, name, current_module, caller_module, position.line, position.offset)")):
+        "ewr_callable_name_visible(annotations, name, current_module, caller_module, line.line, line.offset, table)",
+        "ewr_callable_name_visible(annotations, name, current_module, caller_module, position.line, position.offset, table)")):
     raise SystemExit("EWR infallible callable candidates must filter private names before shadowing")
 
 local_rank = function_source(EWR, "ewr_local_scope_rank")
@@ -170,7 +170,7 @@ if not all(fragment in binding_scope for fragment in (
         "Decl.Extern(extern_name",
         "ewr_imported_callable_scope(table.ewr_import_rows, name, current_module, caller_module)",
         "ewr_callable_binding_consider(binding, candidate_scope_length)",
-        "not ewr_callable_name_visible(annotations, name, current_module, caller_module, position.line, position.offset)")):
+        "not ewr_callable_name_visible(annotations, name, current_module, caller_module, position.line, position.offset, table)")):
     raise SystemExit("EWR ordinary binding scan must preserve Core's visible Func/Extern name precedence")
 
 inaccessible_binding_scope = function_source(EWR, "ewr_inaccessible_callable_binding_in_scope")
@@ -348,13 +348,13 @@ if not all(fragment in fallible_selection for fragment in (
         "candidate_type_viable: bool = candidate_match.viable if receiver_rank_active else true",
         "call_argument_names, has_argument_forward, annotations, table)",
         "return ewr_empty_family_ref() if not receiver_type.known",
-        "ewr_callable_name_visible(annotations, name, candidate_module, caller_module, annotation.line, annotation.offset)",
+        "ewr_callable_name_visible(annotations, name, candidate_module, caller_module, annotation.line, annotation.offset, table)",
         "if receiver_rank_active:",
         "elif not selected_scope_known or candidate_scope_length > selected_scope_length")):
     raise SystemExit("EWR fallible lookup must use specificity only under the receiver gate and keep scope ordering outside it")
 inaccessible_candidate_rank = (
     "candidate_in_rank_set: bool = candidate_visible",
-    "candidate_accessible: bool = ewr_callable_name_visible(annotations, name, candidate_module, caller_module, annotation.line, annotation.offset) if candidate_in_rank_set else false",
+    "candidate_accessible: bool = ewr_callable_name_visible(annotations, name, candidate_module, caller_module, annotation.line, annotation.offset, table) if candidate_in_rank_set else false",
     "inaccessible_candidate: bool = candidate_in_rank_set and not candidate_accessible",
     "if receiver_rank_active and inaccessible_candidate and candidate_type_viable:",
     "inaccessible_rank_unknown <- true",
