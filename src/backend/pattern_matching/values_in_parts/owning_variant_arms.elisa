@@ -1,0 +1,86 @@
+# Stage1 backend — the arm of a variant as the owner of what the variant holds. Each payload that
+# ends with its holder becomes a local of the arm: under the name that the pattern gives it, or
+# under one that no program can write. Part of `module Backend` (see codegen.elisa).
+
+extend Backend:
+    private:
+        # The beginning of the names given here. No name of a program has a space.
+        const UNNAMED_PAYLOAD: sview = "unnamed payload"
+
+        # A pattern that names each owner in what it matches, and the statements by which the names
+        # that it was given, or their parts, become locals of the arm.
+        struct OwningPattern:
+            pattern: Pattern
+            names: darray[sview @source] @source
+            parts: darray[Stmt] @source
+
+        # ARMS with an arm for each of the variants that `|` joins where OWNER_TYPE is an enum: what
+        # an arm has to end differs between them.
+        def arms_of_single_variants(arms: darray[MatchArm]&, owner_type: ValueType) -> darray[MatchArm] @source can[Abort.Panic, Memory.Allocate]:
+            for arm in arms |single: darray[MatchArm] @source = []| -> single:
+                match arm.pattern:
+                    Pattern.Or(options) if owner_type.kind == TypeKind.PayloadEnum:
+                        single.extend([MatchArm{pattern: option, body: arm.body, guard: arm.guard, pos: arm.pos} for option in options])
+                    _: single.push(arm)
+
+        # ARM, whose pattern is a variant of OWNER_TYPE, as the owner of what the variant holds.
+        def variant_arm_that_owns(arm: MatchArm, owner_type: ValueType, position: Ast::Pos, structs: mutable StructTable&) -> MatchArm can[Abort.Panic, Memory.Allocate]:
+            owning: OwningPattern = owning_variant(arm.pattern, owner_type, arm.pos.offset, arm.body, position, 0, structs)
+            return arm if any name in owning.names where owns_already(arm.body, name)
+            taken: mutable darray[Stmt] @source = [Stmt.Assign(Expr.Ident(name, position), TokenKind.Assign, Expr.Move(Expr.Ident(name, position), position), position) for name in owning.names if not only_gives(arm.body, name)]
+            taken.extend(owning.parts)
+            taken.extend(arm.body)
+            MatchArm{pattern: owning.pattern, body: taken, guard: arm.guard, pos: arm.pos}
+
+        # PATTERN, a variant of ENUMERATION in an arm at SOURCE_OFFSET with BODY, with a name for
+        # each owner. TAKEN names stand in patterns around it.
+        def owning_variant(pattern: Pattern, enumeration: ValueType, source_offset: u32, body: darray[Stmt], position: Ast::Pos, taken: usize, structs: mutable StructTable&) -> OwningPattern can[Abort.Panic, Memory.Allocate]:
+            unchanged: OwningPattern = OwningPattern{pattern: pattern, names: [], parts: []}
+            path, written = match pattern:
+                Pattern.Variant(path, fields): (path, fields)
+                _: return unchanged
+            index: i64 = matched_variant_index(path, enumeration, source_offset, structs)
+            return unchanged if index < 0
+            row: usize = structs.payload_enums.penum_variant_start[enumeration.bits.usize()] + index.usize()
+            types: darray[ValueType] = [copied_type(payload) for payload in payload_types(row, structs)]
+            return unchanged if not (any payload in types where dies_with_its_scope(payload, structs))
+            fields: darray[Pattern] = written if written.count > 0 else [Pattern.Wildcard for _ in types]
+            for place, field in fields.enumerate() |structs, names: darray[sview @source] @source = [], parts: darray[Stmt] @source = [], owning: darray[Pattern] @source = []| -> OwningPattern{pattern: Pattern.Variant(path, owning), names: names, parts: parts}:
+                payload: i64 = payload_named_by(field, place, row, structs)
+                if payload < 0 or payload.usize() >= types.count or not dies_with_its_scope(types[payload.usize()], structs):
+                    owning.push(field)
+                    continue
+                named: OwningPattern = owning_payload(pattern_of_field(field), types[payload.usize()], source_offset, body, position, taken + names.count, structs)
+                names.extend(named.names)
+                parts.extend(named.parts)
+                owning.push(Pattern.Field(label, [named.pattern]) if field is Pattern.Field(label, _) else named.pattern)
+
+        # PATTERN, for a payload of PAYLOAD_TYPE that ends with its holder, with a name for each owner.
+        def owning_payload(pattern: Pattern, payload_type: ValueType, source_offset: u32, body: darray[Stmt], position: Ast::Pos, taken: usize, structs: mutable StructTable&) -> OwningPattern can[Abort.Panic, Memory.Allocate]:
+            shaped: Pattern = struct_shaped_pattern(pattern, structs)
+            match shaped:
+                Pattern.Binding(name) if name != "_": OwningPattern{pattern: pattern, names: [name], parts: []}
+                Pattern.Wildcard | Pattern.Binding(_):
+                    unnamed: sview @source = unnamed_payload(taken, structs)
+                    OwningPattern{pattern: Pattern.Binding(unnamed), names: [unnamed], parts: []}
+                Pattern.Variant(_, _) if payload_type.kind == TypeKind.PayloadEnum:
+                    owning_variant(pattern, payload_type, source_offset, body, position, taken, structs)
+                Pattern.As(name, inner) if inner.count == 1:
+                    OwningPattern{pattern: pattern, names: [name], parts: named_parts_taken(inner[0], Expr.Ident(name, position), payload_type, body, position, structs)}
+                Pattern.Struct(_, _):
+                    unnamed: sview @source = unnamed_payload(taken, structs)
+                    OwningPattern{pattern: Pattern.As(unnamed, [shaped]), names: [unnamed], parts: named_parts_taken(shaped, Expr.Ident(unnamed, position), payload_type, body, position, structs)}
+                _: OwningPattern{pattern: pattern, names: [], parts: []}
+
+        # Which payload of the variant in ROW the pattern FIELD at PLACE stands for, or -1.
+        def payload_named_by(field: Pattern, place: usize, row: usize, structs: StructTable&) -> i64 can[Abort.Panic]:
+            label: sview = selector if field is Pattern.Field(selector, _) else ""
+            return place.i64() if label == ""
+            first: usize = structs.payload_enums.penum_field_type_start[row]
+            for index, name in structs.payload_enums.penum_field_flat_names[first..<first + structs.payload_enums.penum_field_type_count[row]].enumerate():
+                return index.i64() if name == label
+            -1
+
+        # The name of the payload that is the NUMBERth without one in its arm, counted from 0.
+        def unnamed_payload(number: usize, structs: mutable StructTable&) -> sview @source can[Abort.Panic, Memory.Allocate]:
+            part_region_name(unnamed_payload(number - 1, structs), "next", structs) if number > 0 else UNNAMED_PAYLOAD
