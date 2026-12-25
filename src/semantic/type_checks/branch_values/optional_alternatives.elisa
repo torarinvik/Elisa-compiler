@@ -1,0 +1,210 @@
+# An alternative that may be null itself: `get first() else second()`, where `second()` gives an
+# optional. The whole is then an optional too, as nothing shows that a value is there.
+#
+# So it may be given where an optional is wanted, held by a name without a type, tested, or be
+# the `get` of another `else`. Where the value itself is wanted it is refused, and the message
+# names the alternative: `get fallback expects i64, got i64?: second(...) may be null itself`.
+# `try ... else` and `values[at] else ...` are told the same way.
+
+extend Semantic:
+    private:
+        # The value that VALUE takes where another is missing: `other` in `get found else other`,
+        # in `try found() else other` and in `values[at] else other`. Absent for any other value.
+        def alternative_of(value: Ast::Expr) -> Ast::Expr:
+            match value:
+                Expr.Paren(inner, _) | Expr.Move(inner, _): alternative_of(inner)
+                Expr.Refinement(alternative, _, _): alternative
+                Expr.Binary(Expr.Index(_, _, _), TokenKind.Else, alternative, _): alternative
+                _: Expr.Absent
+
+        # Whether VALUE is an optional, or a choice with one among its branches, that no test has
+        # shown to hold a value.
+        def may_be_null(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Absent | Expr.Invalid:
+                        false
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        may_be_null(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.If(_, then_value, else_value, _):
+                        return true if (may_be_null(then_value, locals, globals, table) can Global{Read,Write})
+                        may_be_null(else_value, locals, globals, table) can Global{Read,Write}
+                    Expr.Block(statements, yielded, _, _):
+                        inner: darray[ViewArgumentLocal] = typed_locals_inside_block(statements, locals, globals, table) can Global{Read,Write}
+                        may_be_null(yielded, inner, globals, table) can Global{Read,Write}
+                    Expr.Match(_, arms, _) | Expr.Catch(_, arms, _):
+                        for arm in arms |table|:
+                            inner: darray[ViewArgumentLocal] = locals_inside_arm(arm, locals, globals, table) can Global{Read,Write}
+                            return true if (may_be_null(yielded_by_arm(arm), inner, globals, table) can Global{Read,Write})
+                        false
+                    _:
+                        return false if is_proven_optional(value, table)
+                        type_id: u32 = assignment_value_type(value, locals, globals, table) can Global{Read,Write}
+                        return assignment_type_kind(type_id, table) == AssignmentTypeKind.Optional if type_id != 0
+                        interned_kind((view_argument_value_row(value, locals, globals, table) can Global{Read,Write}), table) == SemTypeKind.Optional
+
+        # What the arm ARM yields, and Absent where it yields nothing.
+        def yielded_by_arm(arm: Ast::MatchArm) -> Ast::Expr:
+            can Abort.Panic:
+                return Expr.Absent if arm.body.count == 0
+                match arm.body[arm.body.count - 1]:
+                    Stmt.Expr(yielded, _): yielded
+                    _: Expr.Absent
+
+        # LOCALS with the names that the pattern and the statements of the arm ARM bind.
+        def locals_inside_arm(arm: Ast::MatchArm, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> darray[ViewArgumentLocal]:
+            can Memory.Allocate, Abort.Panic:
+                bound: mutable darray[ViewArgumentLocal] = [local for local in locals]
+                push_pattern_locals(arm.pattern, bound)
+                typed_locals_inside_block(arm.body, bound, globals, table) can Global{Read,Write}
+
+        # The assignment type of a value that is HELD, or else ALTERNATIVE.
+        def type_with_alternative(held: u32, alternative: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> u32:
+            can Memory.Allocate, Abort.Panic:
+                return held if assignment_type_kind(held, table) == AssignmentTypeKind.Optional
+                return held if not (may_be_null(alternative, locals, globals, table) can Global{Read,Write})
+                wrapping_assignment_type(AssignmentTypeKind.Optional, "", "", held, "?", false, table)
+
+        # The same for the branch value HELD.
+        def value_with_alternative(held: BranchValue, alternative: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> BranchValue:
+            can Memory.Allocate, Abort.Panic:
+                return held if held.type_id == 0 or interned_kind(held.type_id, table) == SemTypeKind.Optional
+                return held if not (may_be_null(alternative, locals, globals, table) can Global{Read,Write})
+                BranchValue{..held, type_id: intern_type_one(SemTypeKind.Optional, "optional", held.type_id, table) can Global{Read,Write}}
+
+        # What the messages call the value VALUE.
+        def value_text(value: Ast::Expr, table: mutable SymbolTable&) -> sview @source:
+            can Memory.Allocate, Abort.Panic:
+                bytes: mutable darray[u8] = []
+                match value:
+                    Expr.Ident(name, _) | Expr.Scope(_, name, _):
+                        return name
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        return value_text(inner, table)
+                    Expr.Field(object, name, _):
+                        bytes.extend(value_text(object, table))
+                        bytes.extend(".")
+                        bytes.extend(name)
+                    Expr.Call(callee, arguments, _, _):
+                        bytes.extend(value_text(callee, table))
+                        given: sview = "(...)" if arguments.count > 0 else "()"
+                        bytes.extend(given)
+                    Expr.Index(object, _, _):
+                        bytes.extend(value_text(object, table))
+                        bytes.extend("[...]")
+                    _:
+                        return "the value after `else`"
+                intern_joined_text(bytes, table)
+
+        # What takes the alternative of VALUE, as the messages name it, and where it stands.
+        def recovering_form(value: Ast::Expr, table: SymbolTable&) -> (name: sview @source, pos: Ast::Pos):
+            can Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _): recovering_form(inner, table)
+                    Expr.Refinement(_, _, pos): ("try" if is_try_recovery(pos, table) else "get", pos)
+                    _: ("index", nl_expr_start(value))
+
+        # Whether an alternative was refused at POS already.
+        def has_refused_alternative(pos: Ast::Pos, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                any diagnostic in table.diagnostics where diagnostic.kind == DiagnosticKind.OptionalAlternative and diagnostic.pos.offset == pos.offset and diagnostic.line == pos.line
+
+        # Whether DIAGNOSTIC only says that a value is an optional, on a line where the alternative
+        # that makes it one was refused.
+        def restates_optional_alternative(diagnostic: Diagnostic, table: SymbolTable&) -> bool:
+            can Abort.Panic:
+                names_optional: bool = diagnostic.actual == "optional" or (diagnostic.kind == DiagnosticKind.DestinationTypeMismatch and diagnostic.actual.len > 0 and diagnostic.actual[diagnostic.actual.len - 1] == 63)
+                is_operand: bool = diagnostic.kind in {DiagnosticKind.NonNumericOperand, DiagnosticKind.OrderingNonNumeric, DiagnosticKind.OptionalLiteralCompare}
+                (names_optional or is_operand) and poe_line_has_kind(table, diagnostic.line, DiagnosticKind.OptionalAlternative)
+
+        # The branch of VALUE, which may be null, that is the optional.
+        def optional_branch(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: mutable SymbolTable&) -> Ast::Expr:
+            can Memory.Allocate, Abort.Panic:
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        optional_branch(inner, locals, globals, table) can Global{Read,Write}
+                    Expr.If(_, then_value, else_value, _):
+                        is_first: bool = may_be_null(then_value, locals, globals, table) can Global{Read,Write}
+                        optional_branch(then_value if is_first else else_value, locals, globals, table) can Global{Read,Write}
+                    _:
+                        value
+
+        # Refuses VALUE, given where the value itself is wanted, if its alternative may be null.
+        def refuse_optional_alternative(value: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                given: Ast::Expr = alternative_of(value)
+                return if not (may_be_null(given, locals, globals, table) can Global{Read,Write})
+                alternative: Ast::Expr = optional_branch(given, locals, globals, table) can Global{Read,Write}
+                if alternative_of(alternative) is not Expr.Absent:
+                    table <- refuse_optional_alternative(alternative, locals, globals, table) can Global{Read,Write}
+                    return
+                form: (name: sview @source, pos: Ast::Pos) = recovering_form(value, table)
+                return if has_refused_alternative(form.pos, table)
+                optional: u32 = assignment_value_type(alternative, locals, globals, table) can Global{Read,Write}
+                is_known: bool = assignment_type_kind(optional, table) == AssignmentTypeKind.Optional
+                expected: sview @source = assignment_type_at(assignment_type_part(optional, 0, table), table).spelling if is_known else "a value"
+                actual: sview @source = assignment_type_at(optional, table).spelling if is_known else "an optional"
+                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.OptionalAlternative, name: value_text(alternative, table), detail2: form.name, pos: form.pos, line: form.pos.line, expected: expected, actual: actual})
+
+        # Refuses each alternative that may be null among what VALUE yields to a place of the row
+        # WANTED, unless the place takes an optional. WANTED is 0 where any value but null will do.
+        def check_optional_alternatives(value: Ast::Expr, wanted: u32, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                return if wanted != 0 and (takes_optional(wanted, table) can Global{Read,Write})
+                match value:
+                    Expr.Paren(inner, _) | Expr.Move(inner, _):
+                        table <- check_optional_alternatives(inner, wanted, locals, globals, table) can Global{Read,Write}
+                    Expr.If(_, then_value, else_value, _):
+                        table <- check_optional_alternatives(then_value, wanted, locals, globals, table) can Global{Read,Write}
+                        table <- check_optional_alternatives(else_value, wanted, locals, globals, table) can Global{Read,Write}
+                    Expr.Block(statements, yielded, _, _):
+                        inner: darray[ViewArgumentLocal] = typed_locals_inside_block(statements, locals, globals, table) can Global{Read,Write}
+                        table <- check_optional_alternatives(yielded, wanted, inner, globals, table) can Global{Read,Write}
+                    Expr.Match(_, arms, _) | Expr.Catch(_, arms, _):
+                        for arm in arms |table|:
+                            inner: darray[ViewArgumentLocal] = locals_inside_arm(arm, locals, globals, table) can Global{Read,Write}
+                            table <- check_optional_alternatives(yielded_by_arm(arm), wanted, inner, globals, table) can Global{Read,Write}
+                    _:
+                        table <- refuse_optional_alternative(value, locals, globals, table) can Global{Read,Write}
+
+        # Whether a place of the row WANTED takes an optional, or is of a type that is not known.
+        def takes_optional(wanted: u32, table: mutable SymbolTable&) -> bool:
+            can Memory.Allocate, Abort.Panic:
+                return true if interned_kind(wanted, table) == SemTypeKind.Optional
+                not is_definite_row((held_row(wanted, table) can Global{Read,Write}), table)
+
+        # Checks the parts of EXPRESSION that it needs the value of: operands, what is indexed or
+        # read from, an index, and a condition.
+        def check_needed_values(expression: Ast::Expr, locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                match expression:
+                    Expr.Binary(_, TokenKind.Is, _, _) | Expr.Binary(_, TokenKind.Else, _, _):
+                        pass
+                    Expr.Binary(left, operator, right, _):
+                        is_null_test: bool = expression_is_null(left) or expression_is_null(right)
+                        return if is_null_test and (operator == TokenKind.EqEq or operator == TokenKind.BangEq)
+                        table <- check_optional_alternatives(left, 0, locals, globals, table) can Global{Read,Write}
+                        table <- check_optional_alternatives(right, 0, locals, globals, table) can Global{Read,Write}
+                    Expr.Unary(_, needed, _) | Expr.Field(needed, _, _) | Expr.If(needed, _, _, _):
+                        table <- check_optional_alternatives(needed, 0, locals, globals, table) can Global{Read,Write}
+                    Expr.Index(object, index, _):
+                        table <- check_optional_alternatives(object, 0, locals, globals, table) can Global{Read,Write}
+                        table <- check_optional_alternatives(index, 0, locals, globals, table) can Global{Read,Write}
+                    Expr.Slice(object, low, high, _):
+                        table <- check_optional_alternatives(object, 0, locals, globals, table) can Global{Read,Write}
+                        table <- check_optional_alternatives(low, 0, locals, globals, table) can Global{Read,Write}
+                        table <- check_optional_alternatives(high, 0, locals, globals, table) can Global{Read,Write}
+                    Expr.Call(callee, arguments, argument_names, _):
+                        table <- check_method_receiver_value(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
+                    _:
+                        pass
+
+        # Checks the receiver of the method call CALLEE(ARGUMENTS), unless the method declares that
+        # it takes an optional.
+        def check_method_receiver_value(callee: Ast::Expr, arguments: darray[Ast::Expr] @source, argument_names: darray[sview @source], locals: darray[ViewArgumentLocal]&, globals: darray[ViewArgumentLocal]&, table: lmut SymbolTable) -> void:
+            can Memory.Allocate, Abort.Panic:
+                if callee is Expr.Field(receiver, _, _):
+                    return if alternative_of(receiver) is Expr.Absent
+                    called: (row: u32, receivers: usize) = called_view_function(callee, arguments, argument_names, locals, globals, table) can Global{Read,Write}
+                    declared: u32 = called_parameter_type(called.row, 0, "", table) if called.row != SYMBOL_INDEX_ROW_NONE and called.receivers > 0 else 0
+                    table <- check_optional_alternatives(receiver, declared, locals, globals, table) can Global{Read,Write}
