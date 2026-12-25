@@ -45,6 +45,7 @@ for source in "$FIXTURES"/moved/*.elisa; do
   fi
 done
 check_ended lent/threaded
+check_ended lent/every_borrowing_parameter
 
 [[ "$programs" -gt 0 ]] || fail "no programs in $FIXTURES"
 [[ "$failures" -eq 0 ]] || { echo "given owner smoke: $failures failure(s)" >&2; exit 1; }
