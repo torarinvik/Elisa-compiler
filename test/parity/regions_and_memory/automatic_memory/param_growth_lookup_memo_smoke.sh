@@ -35,6 +35,8 @@ for opt in 0 2; do
         "$WORK/control-$opt.o" "${LINK_OBJECTS[@]}" \
         -L"$ELISA_LLVM_LIBDIR" $ELISA_LLVM_LIBS \
         -Wl,-rpath,"$ELISA_LLVM_LIBDIR" $ELISA_LD_STACK_512M -o "$WORK/control-$opt"
-    "$WORK/control-$opt"
+    # The control reads rows that a pass leaves in the symbol table. A fork that runs the pass sends
+    # back only its messages and types, so the control's own check runs in one process.
+    ELISA_SEMANTIC_SERIAL=1 "$WORK/control-$opt"
 done
 echo "parameter-growth memo control OK at O0/O2: accumulator order/dedup, exact-key chain, cached misses"
