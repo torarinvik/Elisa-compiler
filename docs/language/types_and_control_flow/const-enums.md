@@ -67,6 +67,11 @@ def may_change(access: Access) -> bool:
 is a function of its own, such as `def __add__(self: Tone, other: i64) -> Tone`. An enum with its own
 `impl Eq` is compared by that.
 
+A range asks where a member stands in the enum and needs no operator: `kind in {Tone.Low..=Tone.High}` holds
+for both bounds and what lies between them, in the order of the declaration or, in a const enum, of the
+numbers. Functions that order their arguments with `<`, such as
+`max` and `clamp` of the standard library, need the enum's own `impl Ord`.
+
 To calculate with the number of a member, convert it: `Tone.High.i64() - Tone.Low.i64()`. For a set of
 flags that are set one by one, `Flags[Access]` of `std:collections.elisa` holds any combination, while
 a value of `Access` always is one of its members.
