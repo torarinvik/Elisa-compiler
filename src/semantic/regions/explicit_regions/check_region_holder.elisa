@@ -27,6 +27,8 @@ extend Semantic:
             holder_is_parameter: mutable darray[bool] = []
             holder_is_reference: mutable darray[bool] = []
             holder_is_mutable: mutable darray[bool] = []
+            # The holder that keeps this one, for the name of an arm, or "" (lent_holders.elisa).
+            holder_keepers: mutable darray[sview @source] = []
             # Latest entry wins: a name rebound to an unborrowed value has holder "".
             dependents: mutable darray[sview @source] = []
             dependent_holders: mutable darray[sview @source] = []
@@ -58,16 +60,16 @@ extend Semantic:
                     _:
                         return false
 
-        # The holder struct a type annotation names, through qualifiers and `&`, or "".
-        def region_holder_type_of(declarations: darray[Ast::Decl]&, type_expression: Ast::Expr) -> sview:
+        # The holder that a type annotation names, a struct or an enum, through qualifiers and `&`, or "".
+        def region_holder_type_of(declarations: darray[Ast::Decl]&, type_expression: Ast::Expr, table: SymbolTable&) -> sview:
             can Memory.Allocate, Abort.Panic:
                 match type_expression:
                     Expr.Unary(operator, operand, unary_pos):
-                        return region_holder_type_of(declarations, operand)
+                        return region_holder_type_of(declarations, operand, table)
                     Expr.Paren(inner, paren_pos):
-                        return region_holder_type_of(declarations, inner)
+                        return region_holder_type_of(declarations, inner, table)
                     Expr.Ident(name, ident_pos):
-                        return name if declared_struct_owns_region(declarations, name, 0) else ""
+                        return name if declared_struct_owns_region(declarations, name, 0) or (is_region_owner(name, table) and is_enum_name(table, name)) else ""
                     _:
                         return ""
 
@@ -118,11 +120,12 @@ extend Semantic:
                     _:
                         ""
 
+        # The latest entry wins: the name of an arm may stand for another holder outside it.
         def region_holder_index(flow: RegionHolderFlow&, name: sview) -> i64:
             can Abort.Panic:
-                for position in 0..<flow.holders.count:
-                    return position.i64() if flow.holders[position] == name
-                -1
+                while remaining > 0 |remaining: usize = flow.holders.count| -> -1:
+                    remaining <- remaining - 1
+                    return remaining.i64() if name != "" and flow.holders[remaining] == name
 
         # The holder a dependent NAME borrows from, or "".
         def region_holder_dependency(flow: RegionHolderFlow&, name: sview) -> sview:
@@ -149,7 +152,7 @@ extend Semantic:
         def region_holder_handed(declarations: darray[Ast::Decl]&, flow: RegionHolderFlow&, argument: Ast::Expr) -> sview:
             can Memory.Allocate, Abort.Panic:
                 named: sview = region_holder_named(flow, argument)
-                named if named != "" else region_holder_borrowed(declarations, flow, argument)
+                region_holder_keeper(flow, named) if named != "" else region_holder_borrowed(declarations, flow, argument)
 
         # The holder whose storage VALUE borrows, or "".
         def region_holder_borrowed(declarations: darray[Ast::Decl]&, flow: RegionHolderFlow&, value: Ast::Expr) -> sview:
@@ -168,7 +171,7 @@ extend Semantic:
                         root: sview = region_holder_field_chain(value, fields)
                         holder_slot: i64 = region_holder_index(flow, root)
                         if holder_slot >= 0:
-                            return root if region_holder_chain_borrows(declarations, flow.holder_types[holder_slot.usize()], &fields, 0, false)
+                            return region_holder_keeper(flow, root) if region_holder_chain_borrows(declarations, flow.holder_types[holder_slot.usize()], &fields, 0, false)
                             return ""
                         region_holder_dependency(flow, root)
                     Expr.Index(object, _, _):
@@ -384,16 +387,6 @@ extend Semantic:
                     table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionHolderUseAfterDestroy, name: name, pos: scan.positions[position], line: line, expected: holder, actual: ""})
                     return
 
-        # A returned VALUE that borrows from a holder this function owns.
-        def region_holder_check_return(declarations: darray[Ast::Decl]&, flow: RegionHolderFlow&, value: Ast::Expr, line: u32, table: lmut SymbolTable) -> void:
-            can Memory.Allocate, Abort.Panic:
-                return if not flow.result_can_borrow
-                holder: sview = region_holder_borrowed(declarations, flow, value)
-                return if holder == ""
-                slot: i64 = region_holder_index(flow, holder)
-                return if slot < 0 or flow.holder_is_parameter[slot.usize()]
-                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionHolderReturnEscape, name: holder, line: line, expected: "", actual: ""})
-
         def region_holder_add(flow: mutable RegionHolderFlow&, name: sview @source, type_name: sview @source, is_parameter: bool, is_reference: bool, is_mutable: bool) -> void:
             can Memory.Allocate, Abort.Panic:
                 flow.holders.push(name)
@@ -401,6 +394,7 @@ extend Semantic:
                 flow.holder_is_parameter.push(is_parameter)
                 flow.holder_is_reference.push(is_reference)
                 flow.holder_is_mutable.push(is_mutable)
+                flow.holder_keepers.push("")
 
         # The holder a destroy through a reference reset, if NAME was read out of it before.
         def region_holder_reset_by(flow: RegionHolderFlow&, name: sview) -> sview:
@@ -438,23 +432,16 @@ extend Semantic:
                     kept.push(destroyed) if destroyed != name
                 flow.destroyed <- kept
 
-        def region_holder_bind(declarations: darray[Ast::Decl]&, flow: mutable RegionHolderFlow&, name: sview @source, scalar: bool, value: Ast::Expr) -> void:
-            can Memory.Allocate, Abort.Panic:
-                holder: sview @source = "" if scalar else region_holder_borrowed(declarations, flow, value)
-                region_holder_unreset(flow, name)
-                flow.dependents.push(name)
-                flow.dependent_holders.push(holder)
-
         # The holder type a declaration's value gives its local when it has no annotation.
-        def region_holder_value_type(declarations: darray[Ast::Decl]&, value: Ast::Expr) -> sview:
+        def region_holder_value_type(declarations: darray[Ast::Decl]&, value: Ast::Expr, table: SymbolTable&) -> sview:
             can Memory.Allocate, Abort.Panic:
                 match value:
                     Expr.Construct(construct_type, _, _):
-                        region_holder_type_of(declarations, construct_type)
+                        region_holder_type_of(declarations, construct_type, table)
                     Expr.Move(operand, _):
-                        region_holder_value_type(declarations, operand)
+                        region_holder_value_type(declarations, operand, table)
                     Expr.Paren(inner, _):
-                        region_holder_value_type(declarations, inner)
+                        region_holder_value_type(declarations, inner, table)
                     _:
                         ""
 
@@ -470,17 +457,19 @@ extend Semantic:
                             scan: mutable RegionHolderScan = RegionHolderScan{}
                             region_holder_scan(value, &scan)
                             table <- region_holder_check_constructs(declarations, &scan, pos.line, table)
-                            annotated_type: sview @source = region_holder_type_of(declarations, type_expression)
-                            holder_type: sview @source = annotated_type if annotated_type != "" else region_holder_value_type(declarations, value)
+                            annotated_type: sview @source = region_holder_type_of(declarations, type_expression, table)
+                            holder_type: sview @source = annotated_type if annotated_type != "" else region_holder_value_type(declarations, value, table)
                             region_holder_add(flow, name, holder_type, false, type_marker_present_here(type_expression, TokenKind.Ampersand), type_marker_present_here(type_expression, TokenKind.Mutable)) if holder_type != ""
-                            region_holder_bind(declarations, flow, name, region_holder_scalar_type(type_expression) or region_holder_refers_to_nothing(region_escape_annotation_type_id(type_expression, table), table), value)
+                            region_holder_bind(declarations, flow, name, region_holder_scalar_type(type_expression) or region_holder_refers_to_nothing(region_escape_annotation_type_id(type_expression, table), table), value, table)
                         Stmt.Assign(target, operator, value, pos):
                             target_name: sview @source = ident_name_of(target)
                             if target_name != "" and target_name != "_":
                                 checked: Ast::Stmt = Stmt.Expr(value, pos)
                                 table <- region_holder_report_uses(checked, flow, pos.line, table)
                                 region_holder_revive(flow, target_name)
-                                region_holder_bind(declarations, flow, target_name, false, value)
+                                given_type: sview @source = region_holder_given_type(flow, value, table) if operator == TokenKind.Assign and region_holder_index(flow, target_name) < 0 else ""
+                                region_holder_add(flow, target_name, given_type, false, false, true) if given_type != ""
+                                region_holder_bind(declarations, flow, target_name, false, value, table)
                             else:
                                 table <- region_holder_report_uses(statement, flow, pos.line, table)
                         Stmt.Expr(expression, pos):
@@ -502,7 +491,9 @@ extend Semantic:
                                     slot: i64 = region_holder_index(flow, destroyed)
                                     continue if slot < 0
                                     if flow.holder_is_reference[slot.usize()]:
-                                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionHolderResetNeedsMutable, name: destroyed, line: pos.line, expected: "", actual: ""}) if not flow.holder_is_mutable[slot.usize()]
+                                        # An enum has no value that holds nothing, so there is none to leave behind.
+                                        is_enum: bool = is_enum_name(table, flow.holder_types[slot.usize()])
+                                        table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.RegionHolderResetNeedsMutable, name: destroyed, line: pos.line, expected: "enum" if is_enum else "", actual: ""}) if is_enum or not flow.holder_is_mutable[slot.usize()]
                                         region_holder_reset(flow, destroyed)
                                     else:
                                         flow.destroyed.push(destroyed)
@@ -511,7 +502,11 @@ extend Semantic:
                         Stmt.If(condition, then_body, else_body, pos):
                             table <- region_holder_report_uses(Stmt.Expr(condition, pos), flow, pos.line, table)
                             mark: usize = flow.destroyed.count
+                            outside: OutsideHolders = region_holder_outside(flow)
+                            region_holder_enter_condition(declarations, condition, flow, table)
+                            entered: usize = flow.holders.count
                             table <- region_holder_walk(declarations, &then_body, flow, is_tail, table)
+                            region_holder_leave(flow, outside, entered)
                             then_destroyed: darray[sview @source] = [flow.destroyed[position] for position in mark..<flow.destroyed.count]
                             flow.destroyed <- flow.destroyed.truncate(mark)
                             table <- region_holder_walk(declarations, &else_body, flow, is_tail, table)
@@ -520,7 +515,11 @@ extend Semantic:
                             table <- region_holder_report_uses(Stmt.Expr(scrutinee, pos), flow, pos.line, table)
                             mark: usize = flow.destroyed.count
                             arm_destroyed: darray[sview @source] = for arm in arms |flow, table, arm_destroyed: mutable darray[sview @source] = []| -> arm_destroyed:
+                                outside: OutsideHolders = region_holder_outside(flow)
+                                region_holder_enter_arm(declarations, scrutinee, arm.pattern, flow, table)
+                                entered: usize = flow.holders.count
                                 table <- region_holder_walk(declarations, &arm.body, flow, is_tail, table)
+                                region_holder_leave(flow, outside, entered)
                                 for position in mark..<flow.destroyed.count |arm_destroyed, flow|:
                                     arm_destroyed.push(flow.destroyed[position])
                                 flow.destroyed <- flow.destroyed.truncate(mark)
@@ -529,8 +528,12 @@ extend Semantic:
                         # in the body reaches a use early in it.
                         Stmt.While(condition, body, pos):
                             table <- region_holder_report_uses(Stmt.Expr(condition, pos), flow, pos.line, table)
+                            outside: OutsideHolders = region_holder_outside(flow)
+                            region_holder_enter_condition(declarations, condition, flow, table)
+                            entered: usize = flow.holders.count
                             table <- region_holder_walk(declarations, &body, flow, false, table)
                             table <- region_holder_walk(declarations, &body, flow, false, table)
+                            region_holder_leave(flow, outside, entered)
                         Stmt.For(_, _, iterable, body, pos):
                             table <- region_holder_report_uses(Stmt.Expr(iterable, pos), flow, pos.line, table)
                             table <- region_holder_walk(declarations, &body, flow, false, table)
@@ -549,9 +552,13 @@ extend Semantic:
                             is_plain: bool = region_holder_scalar_return(return_type) or region_holder_refers_to_nothing(borrow_declared_return_type_id(function_name, position, table), table)
                             flow: mutable RegionHolderFlow = RegionHolderFlow{result_can_borrow: not is_plain, independent_results: independent_results.clone()}
                             for parameter in parameters |flow|:
-                                holder_type: sview @source = region_holder_type_of(all_declarations, parameter.type_expression)
+                                holder_type: sview @source = region_holder_type_of(all_declarations, parameter.type_expression, table)
                                 region_holder_add(&flow, parameter.name, holder_type, true, type_marker_present_here(parameter.type_expression, TokenKind.Ampersand), type_marker_present_here(parameter.type_expression, TokenKind.Mutable)) if holder_type != ""
                             table <- region_holder_walk(all_declarations, &body, &flow, true, table)
+                        Decl.Enum(_, variants, _, _, position):
+                            for variant in variants |table| -> table:
+                                holds_region: bool = any payload in variant.fields where type_is_owned_region(payload)
+                                table.diagnostics <- table.diagnostics.push(Diagnostic{kind: DiagnosticKind.OwnedRegionMoveOnly, name: variant.name, line: position.line, expected: "", actual: "", detail: "variant"}) if holds_region
                         Decl.Module(_, module_body, _):
                             table <- check_region_holder_walk(all_declarations, &module_body, independent_results, table)
                         Decl.Scoped(scoped_body, _):
@@ -565,6 +572,8 @@ extend Semantic:
                     match declaration:
                         Decl.Struct(members: struct_members, _):
                             return true if any member in struct_members where type_is_owned_region(member.type_expression)
+                        Decl.Enum(_, variants, _, _, _):
+                            return true if any variant in variants where (any payload in variant.fields where type_is_owned_region(payload))
                         Decl.Module(_, body, _):
                             return true if declarations_have_region_holder(&body)
                         Decl.Scoped(body, _):
