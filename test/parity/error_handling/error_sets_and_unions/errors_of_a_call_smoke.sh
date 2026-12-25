@@ -6,7 +6,8 @@
 # once passed without a word, and the program went on with a value that nobody had set. So did one of
 # an error set that `error[..]` names by some of its variants, by another name or by a parameter.
 #
-# Both compilers run the first three programs at -O0 and -O2 and refuse each of the others.
+# Both compilers run the first three programs at -O0 and -O2 and refuse each of the others but
+# arms_by_alias, which Stage1 alone runs.
 set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -25,8 +26,11 @@ fail() { echo "errors of a call smoke FAIL: $1" >&2; exit 1; }
 [[ -x "$ELISACORE_BIN" ]] || fail "stage0 unavailable at $ELISACORE_BIN"
 [[ -x "$CLANG" && -f "$RUNTIME" ]] || fail "no clang or no runtime object to link with"
 
-for program in followed_calls beside_a_raising_module named_error_sets; do
-    for compiler in "$ELISACORE_BIN" "$STAGE1"; do
+for program in followed_calls beside_a_raising_module named_error_sets arms_by_alias; do
+    compilers=("$ELISACORE_BIN" "$STAGE1")
+    # Stage0 compares an arm with the path of the error set as they are written.
+    [[ "$program" == arms_by_alias ]] && compilers=("$STAGE1")
+    for compiler in "${compilers[@]}"; do
         for level in -O0 -O2; do
             "$compiler" -emit obj "$level" -o "$WORK/program.o" "$FIXTURES/$program.elisa" > "$WORK/log" 2>&1 ||
                 fail "$compiler $level refused $program: $(grep -v warning "$WORK/log" | head -3)"
@@ -202,4 +206,4 @@ def pick(number: i64) -> i64:
     result
 PROGRAM
 
-echo "errors of a call smoke OK: 3 programs by both compilers at -O0 and -O2, $count refused"
+echo "errors of a call smoke OK: 3 programs by both compilers and one by stage1 at -O0 and -O2, $count refused"
