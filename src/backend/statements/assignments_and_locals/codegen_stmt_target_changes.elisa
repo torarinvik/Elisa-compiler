@@ -1,8 +1,9 @@
-# Stage1 backend: the values of `first, second <- (…, …)` that are calls changing a target.
-# `pair.advance()` with `advance(pair: lmut Counted) -> void` changes `pair` where it lies and
-# gives no value, and `items.push(1)` changes the list that the reference `items` leads to. The
-# target holds an address, so nothing is stored for either. Any other value has to have the shape
-# of its place, and is declined where it has not.
+# Stage1 backend: where the values of `first, second <- (…, …)` go when a target holds a reference
+# or is changed by its own value. As for a single target, a value is stored where the reference
+# leads, unless the name is bound to another reference. `pair.advance()` with `advance(pair: lmut
+# Counted) -> void` changes `pair` where it lies and gives no value, and `items.push(1)` changes
+# the list that `items` leads to: nothing is stored for either. Any other value has to have the
+# shape of its place, and is declined where it has not.
 # Part of `module Backend` (see codegen.elisa).
 
 extend Backend:
@@ -17,17 +18,115 @@ extend Backend:
         def is_list_change(name: sview) -> bool:
             name in {"push", "extend", "resize", "truncate", "clear"}
 
-        # Whether EMITTED, which VALUE gave for the target NAME of the type EXPECTED at SLOT, is a
-        # change of the target that was made where it lies.
-        def is_changed_in_place(emitted: LLVMValueRef, value: Expr, name: sview, slot: LLVMValueRef, expected: ValueType, local_scope: mutable Scope&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+        # Whether SLOT is that of the target whose own slot is KEPT, or the address that the
+        # reference in KEPT holds.
+        def is_slot_of_target(slot: LLVMValueRef, kept: LLVMValueRef) -> bool:
+            slot == kept or (LLVMIsALoadInst(slot) != null and LLVMGetOperand(slot, 0) == kept)
+
+        # Whether EMITTED, which VALUE gave for the target NAME at SLOT, is a change of the target
+        # that was made where it lies. KEPT_TYPE is the target's own type.
+        def is_changed_in_place(emitted: LLVMValueRef, value: Expr, name: sview, slot: LLVMValueRef, kept_type: ValueType, local_scope: mutable Scope&, structs: mutable StructTable&) -> bool can[Abort.Panic]:
+            kept: LLVMValueRef = get lookup_slot(local_scope, name) else return false
+            return false if not is_slot_of_target(slot, kept)
             match value:
-                Expr.Call(Expr.Field(Expr.Ident(receiver, _), method, _), _, _, _):
-                    kept: LLVMValueRef = get lookup_slot(local_scope, name) else return false
-                    return false if receiver != name or kept != slot
-                    is_list: bool = expected.kind == TypeKind.Ref and ref_target_of(expected, structs).kind == TypeKind.DArray
-                    is_without_value(emitted) or (is_list and is_list_change(method))
+                Expr.Call(callee, arguments, _, position):
+                    return call_is_given(callee, arguments, Expr.Ident(name, position)) if is_without_value(emitted)
+                    is_list: bool = kept_type.kind == TypeKind.Ref and ref_target_of(kept_type, structs).kind == TypeKind.DArray
+                    is_list and callee is Expr.Field(Expr.Ident(receiver, _), method, _) and receiver == name and is_list_change(method)
                 _:
                     false
+
+        # Whether VALUE names the target NAME at SLOT itself, which then stays as it is.
+        def restates_target(value: Expr, name: sview, slot: LLVMValueRef, local_scope: mutable Scope&) -> bool can[Abort.Panic]:
+            return false if not (value is Expr.Ident(given, _) and given == name)
+            kept: LLVMValueRef = get lookup_slot(local_scope, name) else return false
+            is_slot_of_target(slot, kept)
+
+        # Whether VALUE, for the target NAME, changes it where it lies: a call that is given the
+        # target and gives nothing, one that takes it by reference and gives a value of another
+        # type, which is dropped as in `reader <- reader.advance()`, or a change of the list to
+        # which it leads.
+        def changes_referent(value: Expr, name: sview, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            match value:
+                Expr.Call(callee, arguments, argument_names, position):
+                    target: Expr = Expr.Ident(name, position)
+                    return false if not call_is_given(callee, arguments, target)
+                    kept_type: ValueType = lookup_type(local_scope, name)
+                    is_reference: bool = kept_type.kind == TypeKind.Ref
+                    referent: ValueType = ref_target_of(kept_type, structs) if is_reference else kept_type
+                    return true if is_reference and referent.kind == TypeKind.DArray and callee is Expr.Field(Expr.Ident(receiver, _), method, _) and receiver == name and is_list_change(method)
+                    given: ValueType = expression_type(value, local_scope, fns, structs, generics)
+                    return given.kind == TypeKind.Void if given.kind == TypeKind.Void or given.kind == TypeKind.Unmodeled or may_be_taken_as(given, referent, structs)
+                    called: sview = called_name(value)
+                    reached: ReachedFunctions = called_functions(called, callee, arguments, argument_names, local_scope, fns, structs, generics)
+                    call_lends(called, reached, callee, arguments, argument_names, target, fns, generics)
+                _:
+                    false
+
+        # Whether a value of the type GIVEN is one for a place of the type WANTED, as it is or
+        # converted: the same type, a number for a number, or what an optional holds.
+        def may_be_taken_as(given: ValueType, wanted: ValueType, structs: StructTable&) -> bool can[Abort.Panic]:
+            return may_be_taken_as(given, optional_payload_of(wanted, structs), structs) if wanted.kind == TypeKind.Optional and given.kind != TypeKind.Optional
+            value_type_identity_equal(given, wanted) or (is_numeric_type(given) and is_numeric_type(wanted))
+
+        # Whether VALUE changes the target NAME at SLOT where it lies.
+        def changes_target(value: Expr, name: sview, slot: LLVMValueRef, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            kept: LLVMValueRef = get lookup_slot(local_scope, name) else return false
+            is_slot_of_target(slot, kept) and changes_referent(value, name, local_scope, fns, structs, generics)
+
+        # The type at which VALUE is worked out for the target NAME, of the type WANTED. A change
+        # of the target is given the target's own type, or that of the value which it drops.
+        def wanted_element_type(value: Expr, name: sview, is_changed: bool, wanted: ValueType, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> ValueType can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return wanted if not is_changed
+            kept_type: ValueType = lookup_type(local_scope, name)
+            return kept_type if kept_type.kind == TypeKind.Ref and ref_target_of(kept_type, structs).kind == TypeKind.DArray
+            given: ValueType = expression_type(value, local_scope, fns, structs, generics)
+            kept_type if given.kind == TypeKind.Void else given
+
+        # What VALUE, a tuple or a choice between tuples, gives at POSITION: the element of the
+        # first tuple that is written, or absent where none is, as for a call.
+        def written_component(value: Expr, position: usize) -> Expr can[Abort.Panic]:
+            match value:
+                Expr.Block(_, last_value, _, _): written_component(last_value, position)
+                Expr.Paren(inner, _): written_component(inner, position)
+                Expr.Tuple(elements, _): elements[position] if position < elements.count else Expr.Absent
+                Expr.If(_, then_value, else_value, _):
+                    first: Expr = written_component(then_value, position)
+                    written_component(else_value, position) if first is Expr.Absent else first
+                Expr.Match(_, arms, _) | Expr.Catch(_, arms, _):
+                    for arm in arms |found: Expr = Expr.Absent| -> found:
+                        continue if not (found is Expr.Absent) or arm.body.count == 0
+                        found <- match arm.body[arm.body.count - 1]:
+                            Stmt.Expr(yielded, _): written_component(yielded, position)
+                            _: found
+                _: Expr.Absent
+
+        # Whether the target NAME of the type KEPT_TYPE holds a reference and takes its value,
+        # the one of VALUE at POSITION, where that leads, as `NAME <- value` alone does. A name
+        # that may be bound anew takes another reference itself.
+        def is_written_through(name: sview, kept_type: ValueType, value: Expr, position: usize, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            return false if kept_type.kind != TypeKind.Ref
+            referent: ValueType = ref_target_of(kept_type, structs)
+            return false if referent.kind == TypeKind.Void or referent.kind == TypeKind.Unmodeled
+            return true if not local_binding_is_mutable(local_scope, name)
+            written: Expr = written_component(value, position)
+            return rebindable_ref_assign_writes_through(written, kept_type, local_scope, fns, structs, generics) if not (written is Expr.Absent)
+            given: ValueType = expression_type(value, local_scope, fns, structs, generics)
+            return false if tuple_width(given, structs) <= position
+            component: ValueType = structs.records.field_types[structs.records.field_start[given.bits.usize()] + position]
+            is_scalar: bool = is_numeric_type(component) or component.kind == TypeKind.Bool
+            is_scalar and (is_numeric_type(referent) or referent.kind == TypeKind.Bool)
+
+        # Whether one of TARGETS, all names, takes one of VALUES through the reference that it
+        # holds, and is neither restated nor changed in place.
+        def writes_through_reference(targets: darray[Expr]&, values: darray[Expr]&, position: Ast::Pos, local_scope: mutable Scope&, fns: FnTable&, structs: mutable StructTable&, generics: mutable GenericTable&) -> bool can[Abort.Panic, Memory.Allocate, Unsafe.PointerCast]:
+            written: Expr = Expr.Tuple(values, position)
+            for index, target in targets.enumerate() |found: bool = false, local_scope, structs, generics| -> found:
+                continue if found or index >= values.count
+                if target is Expr.Ident(name, _) and name != "_":
+                    is_kept: bool = values[index] is Expr.Ident(given, _) and given == name
+                    kept_type: ValueType = lookup_type(local_scope, name)
+                    found <- not is_kept and is_written_through(name, kept_type, written, index, local_scope, fns, structs, generics) and not changes_referent(values[index], name, local_scope, fns, structs, generics)
 
         # Whether EMITTED, which VALUE gave, can be stored as a value of the type EXPECTED. Says
         # why where it cannot.
