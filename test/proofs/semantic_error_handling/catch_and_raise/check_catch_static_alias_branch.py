@@ -186,7 +186,7 @@ if not all(fragment in alias_unknown_marker for fragment in (
     "return alias.detail_name",
     "catch_module_alias_annotation_is_unknown(alias)",
     "return alias.name")) or not all(fragment in qualifier_alias_lookup for fragment in (
-    "catch_module_alias_target(annotations, alias_name, lexical_module, catch_line, 4294967295)",
+    "catch_module_alias_target(annotations, alias_name, lexical_module, catch_line, 4294967295, table)",
     "alias_target.uncertain",
     'return (false, true, "", "", suffixes)',
     'return (true, false, candidate_path, candidate_scope, suffixes)')):

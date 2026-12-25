@@ -5,25 +5,24 @@ extend Parser:
             while required > 0 and parameters[required - 1].has_default |required: usize = parameters.count| -> required:
                 required <- required - 1
 
-        def effect_template_decl_at(declarations: darray[Ast::Decl]&, source_name: sview, source_line: u32, source_offset: u32) -> Ast::Decl?:
-            for declaration in declarations:
-                if declaration is Decl.Func(function_name, parameters, return_type, body, effects, decorators, line):
-                    return declaration if function_name == source_name and line.line == source_line and line.offset == source_offset
-                if declaration is Decl.Module(module_name, module_body, module_pos):
-                    if effect_template_decl_at(module_body, source_name, source_line, source_offset) is nested_decl:
-                        return nested_decl
-                if declaration is Decl.Scoped(scoped_body, scoped_pos):
-                    if effect_template_decl_at(scoped_body, source_name, source_line, source_offset) is nested_scope_decl:
-                        return nested_scope_decl
+        # The one of TEMPLATES, all functions, that is called SOURCE_NAME and stands at the place given.
+        def effect_template_decl_at(templates: darray[Ast::Decl]&, source_name: sview, source_line: u32, source_offset: u32) -> Ast::Decl?:
+            for declaration in templates:
+                if declaration is Decl.Func(function_name, _, _, _, _, _, line):
+                    return declaration if line.offset == source_offset and line.line == source_line and function_name == source_name
             return null
 
         # Freeze the marked source declarations once, in declaration traversal order.
         # The sparse marker list excludes installation/handler/clone metadata. Both lists
         # stay local to this transaction, so clone registration cannot invalidate them.
+        def effect_collect_templates(parser: Parser&, declarations: darray[Ast::Decl]&, templates: mutable darray[Ast::Decl]&, owners: mutable darray[sview @source]&) -> void:
+            markers: darray[Ast::EnumAnnotation] = [annotation for annotation in parser.enum_annotations if annotation.owner == "__effect_template" or annotation.owner == "__protocol_effect_helper"]
+            effect_collect_template_declarations(declarations, markers, "", templates, owners) can Global{Read,Write} if markers.count > 0
+
         def effect_collect_template_declarations(declarations: darray[Ast::Decl]&, markers: darray[Ast::EnumAnnotation]&, source_owner: sview @source, templates: mutable darray[Ast::Decl]&, owners: mutable darray[sview @source]&) -> void:
             for declaration in declarations |templates, owners, markers, source_owner|:
                 if declaration is Decl.Func(source_name, source_params, source_return, source_body, source_effects, source_decorators, source_line):
-                    if any marker in markers where marker.name == source_name and marker.line == source_line.line and marker.offset == source_line.offset:
+                    if any marker in markers where marker.offset == source_line.offset and marker.line == source_line.line and marker.name == source_name:
                         templates.push(declaration) can Memory.Allocate
                         owners.push(source_owner) can Memory.Allocate
                 elif declaration is Decl.Module(module_name, module_body, module_pos):
@@ -87,17 +86,11 @@ extend Parser:
         # Register every source-template/installation pair before creating any clone body.
         # That makes helper-to-helper calls inside a clone resolve in the same pass, including
         # recursive helpers, without a runtime dispatch fallback.
-        def effect_register_clones(parser: lmut Parser, declarations: darray[Ast::Decl]&) -> void:
-            markers: mutable darray[Ast::EnumAnnotation] = []
-            for annotation in parser.enum_annotations |markers|:
-                markers.push(annotation) can Memory.Allocate if annotation.owner == "__effect_template" or annotation.owner == "__protocol_effect_helper"
+        def effect_register_clones(parser: lmut Parser, templates: darray[Ast::Decl]&, owners: darray[sview @source]&) -> void:
             # Most installations perform operations directly and need no helper clones.
-            if markers.count == 0:
+            if templates.count == 0:
                 parser.effect_active_install <- 0
                 return
-            templates: mutable darray[Ast::Decl] = []
-            owners: mutable darray[sview @source] = []
-            effect_collect_template_declarations(declarations, markers, "", templates, owners) can Global{Read,Write}
             no_site: EffectSite = EffectSite{}
             # Walk only the annotations present on entry: effect_register_clone pushes clone
             # markers onto parser.enum_annotations, so iterating the field itself would walk a
@@ -282,7 +275,7 @@ extend Parser:
             visible: darray[sview @source] @source = [name for name in parser.effect_rows.helper_module_functions]
             parser.effect_clone_visible_names <- visible
 
-        def effect_build_clone(parser: lmut Parser, declarations: darray[Ast::Decl]&, clone_index: usize) -> Ast::Decl?:
+        def effect_build_clone(parser: lmut Parser, declarations: darray[Ast::Decl]&, templates: darray[Ast::Decl]&, clone_index: usize) -> Ast::Decl?:
             source_name: sview = parser.effect_clone_sources[clone_index]
             source_line_number: u32 = parser.effect_clone_source_lines[clone_index]
             source_offset: u32 = parser.effect_clone_source_offsets[clone_index]
@@ -290,7 +283,7 @@ extend Parser:
             clone_handler: sview = parser.effect_clone_handlers[clone_index]
             clone_name: sview = parser.effect_clone_names[clone_index]
             clone_owner: sview @source = parser.effect_clone_owners[clone_index] if clone_index < parser.effect_clone_owners.count else ""
-            source: Ast::Decl? = effect_template_decl_at(declarations, source_name, source_line_number, source_offset)
+            source: Ast::Decl? = effect_template_decl_at(templates, source_name, source_line_number, source_offset)
             if source is source_decl:
                 if source_decl is Decl.Func(source_name, source_params, source_return, source_body, source_effects, source_decorators, source_line):
                     clone_parameters: mutable darray[Ast::ParamDecl] @source = []
@@ -388,16 +381,16 @@ extend Parser:
                     # callbacks in the clone. Emitting the abstract source
                     # body would compile it without those bindings.
                     if forwards_protocol_effects and callback_bindings.count > 0:
-                        already_template: bool = any marker in parser.enum_annotations where marker.owner == "__effect_template" and marker.name == source_name and marker.line == source_line.line and marker.offset == source_line.offset
-                        parser.enum_annotations <- parser.enum_annotations.push(Ast::EnumAnnotation{owner: "__effect_template", name: source_name, line: source_line.line, offset: source_line.offset}) if not already_template
+                        already_template: bool = parser.is_effect_template(source_name, source_line.line, source_line.offset)
+                        parser <- parser.record_effect_template(Ast::EnumAnnotation{owner: "__effect_template", name: source_name, line: source_line.line, offset: source_line.offset}) if not already_template
                     return (Decl.Func(clone_name, clone_parameters, source_return, clone_body, residual_effects, clone_decorators, source_line))
             return null
 
-        def effect_build_clones(parser: lmut Parser, declarations: darray[Ast::Decl]&) -> darray[Ast::Decl]:
+        def effect_build_clones(parser: lmut Parser, declarations: darray[Ast::Decl]&, templates: darray[Ast::Decl]&) -> darray[Ast::Decl]:
             clones: mutable darray[Ast::Decl] = []
             parser.effect_rows.knows_helper_module <- false
             for clone_index in 0..<parser.effect_clone_names.count |parser, clone_index, declarations, clones|:
-                rebind clone_opt: Ast::Decl?, parser = parser.effect_build_clone(declarations, clone_index) can Global{Read,Write}
+                rebind clone_opt: Ast::Decl?, parser = parser.effect_build_clone(declarations, templates, clone_index) can Global{Read,Write}
                 clones.push(clone) if clone_opt is clone
             return clones
 
@@ -444,7 +437,7 @@ extend Parser:
             type_arguments: darray[Ast::Expr] @source = parser.handler_type_arguments_for(handler, handler_identity, effect)
             return [] if type_parameters.count != type_arguments.count
             suspends: bool = parser.handler_identity_is_resumable(handler, handler_identity)
-            signatures: darray[Ast::EnumAnnotation] @source = [signature for signature in parser.enum_annotations if signature.owner == "__protocol_callback_type" and signature.identity_id == effect_identity and Ast::protocol_callback_instances_match(signature.detail_name, effect)]
+            signatures: darray[Ast::EnumAnnotation] @source = [parser.enum_annotations[row.usize()] for row in parser.effect_rows.questions.callbacks if parser.enum_annotations[row.usize()].identity_id == effect_identity and Ast::protocol_callback_instances_match(parser.enum_annotations[row.usize()].detail_name, effect)]
             bindings: mutable darray[Ast::Stmt] @source = []
             for signature in signatures |parser, bindings|:
                 continue if not parser.handler_declares_operation_identity(handler, signature.name, handler_identity)

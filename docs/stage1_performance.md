@@ -429,6 +429,31 @@ summaries of `store_through_summary.elisa` reading each function once and arenas
 chaining larger ones, both compilers in one run: whole check 95.9 -> 55.3 s, resolve_declarations 32.8 -> 3.3 s. The messages
 are the same, byte for byte.
 
+### Lists for the parser's effects and for the checks of `try`
+
+The parser asks about its own annotation rows while it copies effect templates. `EffectQuestionRows`
+(`src/parser/effects/effect_annotation_rows.elisa`) lists the rows that mark a template, name a requirement, declare an
+operation or hold a callback, and chains the effects by name. A row of one of these kinds is added by the function that also
+lists it (`record_effect_template` and its neighbours), never by a plain `push`.
+
+The checks of `try`, of `catch` and of errors nobody handles walk the chains of `AnnotationChains`, which also lists the
+module aliases. `check_try_fallible` collects the program's callables once, and each module adds only which of them it sees.
+
+Checks in one process on a Mac, three runs of each compiler in turn, which differ by less than 0.4 %. The memory is the
+footprint, which counts pages that the system has compressed; the resident size leaves them out and depends on what else runs:
+
+| Source | Thousand million instructions | Highest footprint |
+|---|---|---|
+| Elisa Learn, networks | 177.3 -> 143.0 | 5.17 -> 4.73 GB |
+| Elisa Learn, mixtures | 46.1 -> 37.9 | 1.28 -> 1.18 GB |
+| Elisa Learn, credit | 25.6 -> 21.9 | 0.92 -> 0.85 GB |
+| Elisa Distributed, ridge_train | 15.2 -> 14.1 | 0.48 -> 0.44 GB |
+| Elisa Distributed, group | 8.0 -> 7.7 | 0.30 -> 0.29 GB |
+| the compiler | 469.1 -> 467.7 | 18.42 -> 18.46 GB |
+
+In networks, `check_try_fallible` takes 5.7 instead of 19.7 thousand million, and the parser 17.6 instead of 26.3. The messages
+are the same.
+
 ### Parallel per-function checking: inventory and plan
 
 408 `PhaseTimer::minor("sem:...")` passes in `src/semantic/semantic_api.elisa`. Apart from

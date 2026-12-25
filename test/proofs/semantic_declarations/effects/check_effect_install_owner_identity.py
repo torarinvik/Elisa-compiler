@@ -179,7 +179,7 @@ if "parser.handler_capture_identity_ids[owner_index] == handler_identity_id" not
         "parser.handler_identity_owner(handler_identity_id)" not in parser_operation_callee or \
         "parser.effect_active_install <- install_id" not in install_specializer or \
         "parser.rewrite_handler_statements(inner_body, effect_ref, handler_name, actual_captures)" not in install_specializer or \
-        parser_operations.count("annotation.identity_id == handler_identity_id") < 2 or \
+        "parser.enum_annotations[row.usize()].identity_id == handler_identity_id" not in parser_operations or \
         "annotation.identity_id == handler_identity_id" not in parser_known or \
         "parser.handler_capture_identity_ids[owner_index] != handler_identity_id" not in clone_capture or \
         "parser.effect_install_handler_identity_at(install_id) == 0" not in clone_register or \
