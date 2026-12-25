@@ -38,6 +38,7 @@ def function_source(source: str, name: str) -> str:
 core = CORE.read_text()
 core_init = CORE_INIT.read_text()
 specialization = SPECIALIZATION.read_text() + SPECIALIZATION.with_name("parser_effect_clones.elisa").read_text()
+annotation_rows = SPECIALIZATION.with_name("effect_annotation_rows.elisa").read_text()
 deferred = DEFERRED.read_text()
 parser_block = PARSER_BLOCK.read_text()
 parser_clause = PARSER_CLAUSE.read_text()
@@ -85,9 +86,11 @@ if "effect_install_capture_ids[index] == install_id" not in captures:
 for caller in (specialization, deferred):
     if "effect_install_parent(current)" not in caller:
         raise SystemExit("all install-chain walks must follow the ID-indexed parent relation")
-if "latest: u32 = parser.latest_effect_clone(parser.effect_active_install)" not in specialization or \
-        "parser.effect_rows.earlier_clones <- parser.effect_rows.earlier_clones.push(latest)" not in specialization or \
-        "parser.effect_rows.installation_clones.put(parser.effect_active_install, parser.effect_clone_names.count.u32())" not in specialization or \
+recorded_clone = function_source(annotation_rows, "record_effect_clone")
+if "clone: mutable u32 = parser.latest_effect_clone(parser.effect_active_install)" not in specialization or \
+        "parser <- parser.record_effect_clone(source_name)" not in specialization or \
+        "earlier_clones.push(parser.latest_effect_clone(parser.effect_active_install))" not in recorded_clone or \
+        "installation_clones.put(parser.effect_active_install, clone)" not in recorded_clone or \
         "parser.effect_clone_install_ids <- parser.effect_clone_install_ids.push(parser.effect_active_install)" not in specialization:
     raise SystemExit("clone selection and registration must retain the install identity")
 
