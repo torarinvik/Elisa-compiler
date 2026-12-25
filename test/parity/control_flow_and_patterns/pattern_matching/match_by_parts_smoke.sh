@@ -185,7 +185,7 @@ def pick(named: Named) -> i64:
         Named{pair: Size{width}}: width
         _: 0
 PROGRAM
-UNTRIED='this call may raise Trouble, for which a `match` has no arm; write `match try` to match the value, or `catch` to handle the error as well'
+UNTRIED='"judged" may raise Trouble, for which a `match` has no arm; write `match try` to match the value, or `catch` to handle the error as well'
 FALLIBLE='error Trouble:
     Stopped
 
@@ -208,7 +208,7 @@ def pick(number: i64) -> i64 error[Trouble]:
         _: 2
     result
 PROGRAM
-refused untried_function_value "$UNTRIED" <<PROGRAM
+refused untried_function_value "${UNTRIED/judged/form}" <<PROGRAM
 $FALLIBLE
 def pick(form: fn(i64) -> i64 error[Trouble], number: i64) -> i64:
     match form(number):
