@@ -16,7 +16,7 @@ positions supply one:
 - an argument of a call whose parameter is written as a `darray`, `dict` or `set`:
   `total([1, 2, 3])`. It is built in the region of the function that the call is written in, or,
   if the callee hands it on in its result or stores it, where that result or owner lives. A
-  comprehension is taken where the parameter is a `darray` by value;
+  comprehension is taken where the parameter is a `darray` by value or a `darray[T]&`;
 - for a comprehension only, the single argument of `xs.extend(...)`, which appends straight
   into `xs`. `xs.extend(&[...])` still needs a destination.
 
